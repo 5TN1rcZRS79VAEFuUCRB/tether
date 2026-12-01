@@ -85,6 +85,9 @@ gst-plugin-pipewire pipewire clang`).
 cargo run -p tether-desktop --release
 ```
 
+To install it for your user, with a launcher entry and icon, run
+`desktop/linux/install.sh` (it builds first; files go under `~/.local`).
+
 The local database key is kept in the system keyring (GNOME Keyring, KWallet
 or any Secret Service). To try several accounts on one machine, give each a
 profile: `TETHER_PROFILE=second cargo run -p tether-desktop`.

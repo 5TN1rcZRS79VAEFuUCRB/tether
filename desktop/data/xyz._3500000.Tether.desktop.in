@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Tether
+GenericName=Messenger
+Comment=Private messages and calls, encrypted end to end
+Exec=@BINDIR@/tether
+Icon=xyz._3500000.Tether
+Terminal=false
+Categories=Network;InstantMessaging;Chat;
+Keywords=chat;message;call;video;screen;share;encrypted;
+StartupNotify=true
+StartupWMClass=xyz._3500000.Tether
