@@ -420,7 +420,7 @@ async fn upload_key_packages(
         return Err(AppError::bad_request("too_many", "Upload at most 200 key packages at once."));
     }
     let crypto = state.crypto.clone();
-    state
+    let deliveries = state
         .db
         .call(move |connection| {
             let signature_key: Vec<u8> = connection.query_row(
@@ -466,10 +466,34 @@ async fn upload_key_packages(
                     params![caller.device_id, last_resort],
                 )?;
             }
+            // A newly linked device is ready to be added: tell the account's other devices.
+            let mut deliveries = Vec::new();
+            let announce = transaction.execute(
+                "UPDATE devices SET announced = 1 WHERE device_id = ?1 AND announced = 0",
+                params![caller.device_id],
+            )? > 0;
+            if announce {
+                let others: Vec<String> = transaction
+                    .prepare("SELECT device_id FROM devices WHERE user_id = ?1 AND device_id != ?2 AND removed = 0")?
+                    .query_map(params![caller.user_id, caller.device_id], |row| row.get(0))?
+                    .collect::<Result<_, _>>()?;
+                for other in others {
+                    deliveries.push(ds::enqueue(
+                        &transaction,
+                        &other,
+                        InboxKind::DeviceAdded,
+                        "",
+                        &caller,
+                        caller.device_id.as_bytes(),
+                        false,
+                    )?);
+                }
+            }
             transaction.commit()?;
-            Ok(())
+            Ok(deliveries)
         })
         .await?;
+    state.deliver(deliveries).await;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -926,7 +950,7 @@ async fn complete_link(
 ) -> AppResult<Json<SessionResponse>> {
     check_uuid(&request.device_id)?;
     check_new_device(&request.device)?;
-    let (session, deliveries) = state
+    let session = state
         .db
         .call(move |connection| {
             let transaction = connection.transaction()?;
@@ -948,29 +972,14 @@ async fn complete_link(
             )?;
             insert_device(&transaction, &request.user_id, &request.device_id, &request.device, &request.certificate)?;
             transaction.execute("DELETE FROM links WHERE link_id = ?1", params![link_id])?;
+            // The other devices hear about it once it has key packages (see upload_key_packages).
+            transaction.execute("UPDATE devices SET announced = 0 WHERE device_id = ?1", params![request.device_id])?;
             let device = DeviceRef { user_id: request.user_id.clone(), device_id: request.device_id.clone() };
-            let others: Vec<String> = transaction
-                .prepare("SELECT device_id FROM devices WHERE user_id = ?1 AND device_id != ?2 AND removed = 0")?
-                .query_map(params![request.user_id, request.device_id], |row| row.get(0))?
-                .collect::<Result<_, _>>()?;
-            let mut deliveries = Vec::new();
-            for other in others {
-                deliveries.push(ds::enqueue(
-                    &transaction,
-                    &other,
-                    InboxKind::DeviceAdded,
-                    "",
-                    &device,
-                    request.device_id.as_bytes(),
-                    false,
-                )?);
-            }
             let session = new_session(&transaction, &device)?;
             transaction.commit()?;
-            Ok((session, deliveries))
+            Ok(session)
         })
         .await?;
-    state.deliver(deliveries).await;
     Ok(Json(session))
 }
 

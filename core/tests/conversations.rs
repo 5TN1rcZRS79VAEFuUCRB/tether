@@ -382,6 +382,37 @@ async fn live_stream_delivers_without_polling() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn linked_devices_join_live_without_polling() {
+    // The existing device hears about the new one over its stream and must
+    // add it as soon as it can, with nothing syncing by hand.
+    let server = server("").await;
+    let laptop = server.register("alice", "laptop").await;
+    let bob = server.register("bob", "phone").await;
+    let dm = laptop.start_dm("bob").await.unwrap();
+    let laptop_stream = laptop.spawn_stream();
+    let phone = server.link(&laptop, "phone").await;
+    let phone_stream = phone.spawn_stream();
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while phone.conversation(&dm).is_err() {
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("the phone joined the conversation on its own");
+    bob.sync().await.unwrap();
+    bob.send_text(&dm, "hi phone").await.unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while texts(&phone, &dm) != ["bob: hi phone"] {
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("the phone got bob's message");
+    laptop_stream.abort();
+    phone_stream.abort();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn deleted_accounts_leave_their_conversations() {
     let server = server("").await;
     let alice = server.register("alice", "laptop").await;

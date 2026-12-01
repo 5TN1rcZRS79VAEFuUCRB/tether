@@ -36,7 +36,8 @@ impl Codec for JsonCodec {
 pub type MlsStorage<'a> = SqliteStorageProvider<JsonCodec, &'a Connection>;
 
 /// Our tables. Each entry upgrades the schema by one version.
-const MIGRATIONS: &[&str] = &[r#"
+const MIGRATIONS: &[&str] = &[
+    r#"
 CREATE TABLE users (
     user_id TEXT PRIMARY KEY,
     username TEXT NOT NULL UNIQUE,
@@ -126,7 +127,13 @@ CREATE TABLE settings (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
 );
-"#];
+"#,
+    // A linked device is announced to the account's other devices once it has key
+    // packages, so they can add it to their conversations right away.
+    r#"
+ALTER TABLE devices ADD COLUMN announced INTEGER NOT NULL DEFAULT 1;
+"#,
+];
 
 /// Milliseconds since the Unix epoch.
 pub fn now_ms() -> i64 {
