@@ -2,6 +2,7 @@
 name = "tether-core"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 description = "Everything a Tether app shares: accounts, MLS encryption, local storage and the server API."
 
 [dependencies]

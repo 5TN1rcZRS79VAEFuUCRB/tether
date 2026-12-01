@@ -80,3 +80,15 @@ database and check, among other things, that several people and devices can
 all read each other, that racing group changes both land, that offline
 devices catch up, and that no message text or file content can be found in
 the server's files.
+
+## License
+
+Tether is free software under the [GNU Affero General Public License,
+version 3](LICENSE) (AGPL-3.0-only). If you run a changed version of the
+server for other people, you must offer them its source code.
+
+## Contributing
+
+By sending a contribution, you agree that it's licensed under the AGPL-3.0,
+and that the project's owner may also publish it under other terms (for
+example, so the apps can be offered in app stores).
