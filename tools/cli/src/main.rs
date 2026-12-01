@@ -239,6 +239,10 @@ async fn main() -> Result<()> {
         bail!("No account in {}. Use `register` or `link` first.", cli.data.display());
     }
     let client = Client::open(config).await?;
+    // Catch up first, so conversation names and ids are current.
+    if !matches!(cli.command, Command::Approve { .. } | Command::Whoami | Command::Listen) {
+        client.sync().await?;
+    }
     let me = client.account().clone();
     match cli.command {
         Command::Register { .. } | Command::Link { .. } => unreachable!(),
@@ -315,7 +319,7 @@ async fn main() -> Result<()> {
             let id = resolve(&client, &conversation)?;
             let bytes = std::fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
             let name = path.file_name().and_then(|name| name.to_str()).unwrap_or("file");
-            client.send_attachment(&id, &bytes, "application/octet-stream", name, caption.as_deref()).await?;
+            client.send_attachment(&id, &bytes, mime_for(name), name, caption.as_deref()).await?;
         }
         Command::GetFile { conversation, message_id, output } => {
             let id = resolve(&client, &conversation)?;
@@ -387,4 +391,20 @@ async fn main() -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// A file's type from its extension, for the few kinds apps show inline.
+fn mime_for(name: &str) -> &'static str {
+    let extension = name.rsplit_once('.').map(|(_, extension)| extension.to_ascii_lowercase());
+    match extension.as_deref() {
+        Some("png") => "image/png",
+        Some("jpg" | "jpeg") => "image/jpeg",
+        Some("gif") => "image/gif",
+        Some("webp") => "image/webp",
+        Some("txt") => "text/plain",
+        Some("pdf") => "application/pdf",
+        Some("mp4") => "video/mp4",
+        Some("mp3") => "audio/mpeg",
+        _ => "application/octet-stream",
+    }
 }
