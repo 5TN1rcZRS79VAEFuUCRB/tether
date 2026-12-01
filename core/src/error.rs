@@ -18,6 +18,23 @@ pub enum Error {
     /// A verified contact's identity key changed; they must be verified again.
     #[error("{0}'s safety number changed. Compare it again before sending.")]
     KeyChanged(String),
+    /// This device's clock is this many seconds ahead of the server's
+    /// (negative: behind), too far for encryption to work.
+    #[error("{}", clock_message(*.0))]
+    ClockWrong(i64),
+}
+
+/// What to tell someone whose clock is `skew` seconds off.
+pub fn clock_message(skew: i64) -> String {
+    let minutes = skew.unsigned_abs().div_ceil(60);
+    let amount = if minutes >= 90 {
+        let hours = (minutes + 30) / 60;
+        format!("{hours} hour{}", if hours == 1 { "" } else { "s" })
+    } else {
+        format!("{minutes} minute{}", if minutes == 1 { "" } else { "s" })
+    };
+    let direction = if skew > 0 { "ahead" } else { "behind" };
+    format!("Your clock is {amount} {direction}. Turn on automatic date and time so encryption works.")
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -49,5 +66,21 @@ impl From<rusqlite::Error> for Error {
 impl From<reqwest::Error> for Error {
     fn from(error: reqwest::Error) -> Self {
         Self::Network(error.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::clock_message;
+
+    #[test]
+    fn clock_messages_read_naturally() {
+        assert_eq!(
+            clock_message(5 * 3600 + 20),
+            "Your clock is 5 hours ahead. Turn on automatic date and time so encryption works."
+        );
+        assert!(clock_message(-3600).starts_with("Your clock is 60 minutes behind."));
+        assert!(clock_message(-61).starts_with("Your clock is 2 minutes behind."));
+        assert!(clock_message(95 * 60).starts_with("Your clock is 2 hours ahead."));
     }
 }

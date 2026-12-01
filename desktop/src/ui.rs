@@ -95,6 +95,7 @@ pub struct Ui {
     content: adw::NavigationPage,
     empty: adw::StatusPage,
     toasts: adw::ToastOverlay,
+    clock_banner: adw::Banner,
     current: RefCell<Option<Rc<ConversationView>>>,
     refresh_queued: Cell<bool>,
     /// Decrypted attachments, by blob id.
@@ -141,6 +142,9 @@ impl Ui {
         sidebar_header.pack_end(&menu_button);
         let sidebar_toolbar = adw::ToolbarView::new();
         sidebar_toolbar.add_top_bar(&sidebar_header);
+        // Shown while this computer's clock is too far off for encryption.
+        let clock_banner = adw::Banner::new("");
+        sidebar_toolbar.add_top_bar(&clock_banner);
         sidebar_toolbar.set_content(Some(&list_stack));
         let sidebar = adw::NavigationPage::builder().title("Tether").child(&sidebar_toolbar).build();
 
@@ -178,6 +182,7 @@ impl Ui {
             content,
             empty,
             toasts,
+            clock_banner,
             current: RefCell::default(),
             refresh_queued: Cell::new(false),
             files: RefCell::default(),
@@ -233,6 +238,7 @@ impl Ui {
         ui.add_actions();
         ui.listen(client);
         ui.refresh_list();
+        ui.watch_clock();
         // Handlers only hold weak references; the window keeps the UI alive until it closes.
         let keep = RefCell::new(Some(ui.clone()));
         window.connect_destroy(move |_| drop(keep.borrow_mut().take()));
@@ -332,6 +338,54 @@ impl Ui {
 
     pub fn current_id(&self) -> Option<String> {
         self.current.borrow().as_ref().map(|view| view.id.clone())
+    }
+
+    /// Warn while the clock is wrong: soon after starting, then every
+    /// half minute, judged by the server's newest answer.
+    fn watch_clock(self: &Rc<Self>) {
+        glib::timeout_add_seconds_local_once(
+            5,
+            clone!(
+                #[weak(rename_to = ui)]
+                self,
+                move || ui.show_clock_problem()
+            ),
+        );
+        glib::timeout_add_seconds_local(
+            30,
+            clone!(
+                #[weak(rename_to = ui)]
+                self,
+                #[upgrade_or]
+                glib::ControlFlow::Break,
+                move || {
+                    if ui.clock_banner.is_revealed() {
+                        // Nothing else may ask the server for a while; ask
+                        // now so a fixed clock clears the warning.
+                        let client = ui.client.clone();
+                        glib::spawn_future_local(clone!(
+                            #[weak]
+                            ui,
+                            async move {
+                                let _ = rt::runtime().spawn(async move { client.recheck_clock().await }).await;
+                                ui.show_clock_problem();
+                            }
+                        ));
+                    } else {
+                        ui.show_clock_problem();
+                    }
+                    glib::ControlFlow::Continue
+                }
+            ),
+        );
+    }
+
+    fn show_clock_problem(&self) {
+        let problem = self.client.clock_problem();
+        if let Some(problem) = &problem {
+            self.clock_banner.set_title(problem);
+        }
+        self.clock_banner.set_revealed(problem.is_some());
     }
 
     pub fn toast(&self, text: &str) {

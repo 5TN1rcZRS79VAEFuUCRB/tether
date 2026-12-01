@@ -5206,6 +5206,7 @@ dependencies = [
  "futures-util",
  "hex",
  "hkdf 0.12.4",
+ "httpdate",
  "openmls",
  "openmls_basic_credential",
  "openmls_rust_crypto",

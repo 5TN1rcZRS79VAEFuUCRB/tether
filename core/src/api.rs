@@ -1,6 +1,12 @@
 //! The HTTP client for the Tether server.
 
-use std::sync::RwLock;
+use std::{
+    sync::{
+        RwLock,
+        atomic::{AtomicBool, AtomicI64, Ordering},
+    },
+    time::{SystemTime, UNIX_EPOCH},
+};
 
 use ed25519_dalek::{Signer, SigningKey};
 use reqwest::{Method, StatusCode};
@@ -8,6 +14,11 @@ use serde::{Serialize, de::DeserializeOwned};
 use tether_proto::{ChallengeRequest, ChallengeResponse, ErrorBody, LoginRequest, SessionResponse, login_message};
 
 use crate::error::{Error, Result};
+
+/// How far this device's clock may be from the server's. Encryption keys
+/// carry a start time with an hour's slack, so past that, others reject
+/// them as "from the future" (or this device rejects theirs).
+pub const CLOCK_TOLERANCE_SECONDS: i64 = 30 * 60;
 
 /// What a device needs to log in again when its session ends.
 pub struct Login {
@@ -20,6 +31,10 @@ pub struct Api {
     base: String,
     token: RwLock<Option<String>>,
     login: RwLock<Option<Login>>,
+    /// Seconds this device's clock is ahead of the server's (negative if
+    /// behind), from the newest answer's Date header.
+    clock_skew: AtomicI64,
+    clock_known: AtomicBool,
 }
 
 impl Api {
@@ -34,6 +49,8 @@ impl Api {
             base: base.trim_end_matches('/').to_owned(),
             token: RwLock::default(),
             login: RwLock::default(),
+            clock_skew: AtomicI64::new(0),
+            clock_known: AtomicBool::new(false),
         })
     }
 
@@ -62,7 +79,42 @@ impl Api {
                 )
                 .body(body);
         }
-        Ok(request.send().await?)
+        let response = request.send().await?;
+        self.note_clock(&response);
+        Ok(response)
+    }
+
+    fn note_clock(&self, response: &reqwest::Response) {
+        let Some(server) = response
+            .headers()
+            .get(reqwest::header::DATE)
+            .and_then(|date| date.to_str().ok())
+            .and_then(|date| httpdate::parse_http_date(date).ok())
+        else {
+            return;
+        };
+        let seconds = |time: SystemTime| match time.duration_since(UNIX_EPOCH) {
+            Ok(after) => after.as_secs() as i64,
+            Err(before) => -(before.duration().as_secs() as i64),
+        };
+        self.clock_skew.store(seconds(SystemTime::now()) - seconds(server), Ordering::Relaxed);
+        self.clock_known.store(true, Ordering::Relaxed);
+    }
+
+    /// Seconds this device's clock is ahead of the server's (negative if
+    /// behind), once any answer has come back.
+    pub fn clock_skew(&self) -> Option<i64> {
+        self.clock_known.load(Ordering::Relaxed).then(|| self.clock_skew.load(Ordering::Relaxed))
+    }
+
+    /// Ask the server the time and fail if this device's clock is too far
+    /// off for encryption to work. Any answer carries the time, even a 404.
+    pub async fn check_clock(&self) -> Result<()> {
+        self.send(Method::GET, "/", None, false).await?;
+        match self.clock_skew() {
+            Some(skew) if skew.abs() > CLOCK_TOLERANCE_SECONDS => Err(Error::ClockWrong(skew)),
+            _ => Ok(()),
+        }
     }
 
     /// Send a request, logging in again once if the session ended.

@@ -184,6 +184,7 @@ impl Client {
         let user_id = uuid::Uuid::new_v4().to_string();
         let device_id = uuid::Uuid::new_v4().to_string();
         let api = Api::new(&config.server_url)?;
+        api.check_clock().await?;
         let session: SessionResponse = api
             .post(
                 "/v1/register",
@@ -212,6 +213,7 @@ impl Client {
             return Err(Error::Invalid("This device already has an account.".into()));
         }
         let api = Api::new(&config.server_url)?;
+        api.check_clock().await?;
         let key = LinkKey::generate();
         let created: LinkCreated = api.post("/v1/link", &LinkRequest { ephemeral_key: key.public().to_vec() }).await?;
         Ok(PendingLink {
@@ -256,6 +258,19 @@ impl Client {
             client.follow_ups().key_packages = true;
         }
         Ok(client)
+    }
+
+    /// A warning to show if this device's clock is too far from the
+    /// server's for encryption to keep working, judged by the newest answer.
+    pub fn clock_problem(&self) -> Option<String> {
+        let skew = self.api().clock_skew()?;
+        (skew.abs() > crate::api::CLOCK_TOLERANCE_SECONDS).then(|| crate::error::clock_message(skew))
+    }
+
+    /// Ask the server the time again, so `clock_problem` notices a fixed
+    /// clock even when nothing else is being sent.
+    pub async fn recheck_clock(&self) {
+        let _ = self.api().check_clock().await;
     }
 
     /// Open the account already on this device.
