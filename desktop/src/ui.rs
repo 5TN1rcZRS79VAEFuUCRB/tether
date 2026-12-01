@@ -236,7 +236,7 @@ impl Ui {
                 if window.is_active()
                     && let Some(id) = ui.current_id()
                 {
-                    let _ = ui.client.mark_read(&id);
+                    ui.read(&id);
                     ui.queue_refresh();
                 }
             }
@@ -295,7 +295,7 @@ impl Ui {
                     view.reload();
                 }
                 if open && self.window.is_active() {
-                    let _ = self.client.mark_read(&message.conversation_id);
+                    self.read(&message.conversation_id);
                 }
                 let notice = matches!(message.body, MessageBody::Notice { .. });
                 if !message.outgoing && !notice && !(open && self.window.is_active()) {
@@ -322,7 +322,29 @@ impl Ui {
                 self.calls.ended(&conversation_id, &call_id, declined)
             }
             Event::EpochChanged { conversation_id, .. } => self.calls.epoch_changed(&conversation_id),
+            Event::Typing { conversation_id } => {
+                if let Some(view) = self.current.borrow().as_ref().filter(|view| view.id == conversation_id) {
+                    view.refresh_typing();
+                }
+            }
+            Event::Seen { conversation_id } => {
+                if let Some(view) = self.current.borrow().as_ref().filter(|view| view.id == conversation_id) {
+                    view.reload();
+                }
+            }
         }
+    }
+
+    /// The conversation is on screen: nothing in it is unread any more, and
+    /// the others may hear so.
+    fn read(&self, id: &str) {
+        let _ = self.client.mark_read(id);
+        let (client, id) = (self.client.clone(), id.to_owned());
+        rt::runtime().spawn(async move {
+            if let Err(error) = client.send_read_receipt(&id).await {
+                tracing::info!("couldn't send a read receipt: {error}");
+            }
+        });
     }
 
     fn notify(&self, message: &Message) {
@@ -486,7 +508,7 @@ impl Ui {
         self.content.set_title(&view.title());
         *self.current.borrow_mut() = Some(view.clone());
         self.split.set_show_content(true);
-        let _ = self.client.mark_read(id);
+        self.read(id);
         view.focus_composer();
         self.queue_refresh();
     }

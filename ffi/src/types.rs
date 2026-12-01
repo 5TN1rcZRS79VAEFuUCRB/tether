@@ -241,6 +241,28 @@ pub struct Message {
     pub preview: String,
     pub status: MessageStatus,
     pub edited: bool,
+    pub reactions: Vec<Reaction>,
+    /// For your own messages: how many others have read this far.
+    pub seen_by: u32,
+    /// What this message replies to.
+    pub reply: Option<Quote>,
+}
+
+#[derive(uniffi::Record)]
+pub struct Reaction {
+    pub emoji: String,
+    pub count: u32,
+    /// One of them is yours.
+    pub mine: bool,
+}
+
+/// The message a reply answers.
+#[derive(uniffi::Record)]
+pub struct Quote {
+    pub message_id: String,
+    /// "You" for your own; empty when the message isn't on this device.
+    pub sender_username: String,
+    pub preview: String,
 }
 
 impl From<core::Message> for Message {
@@ -269,6 +291,17 @@ impl From<core::Message> for Message {
                 core::MessageStatus::Received => MessageStatus::Received,
             },
             edited: message.edited,
+            reactions: message
+                .reactions
+                .into_iter()
+                .map(|reaction| Reaction { emoji: reaction.emoji, count: reaction.count, mine: reaction.mine })
+                .collect(),
+            seen_by: message.seen_by,
+            reply: message.reply.map(|quote| Quote {
+                message_id: quote.message_id,
+                sender_username: quote.sender_username,
+                preview: quote.preview,
+            }),
         }
     }
 }
@@ -340,6 +373,14 @@ pub enum Event {
         conversation_id: String,
         epoch: u64,
     },
+    /// Who's typing here changed; ask `typing`.
+    Typing {
+        conversation_id: String,
+    },
+    /// Someone read further here.
+    Seen {
+        conversation_id: String,
+    },
 }
 
 impl From<core::Event> for Event {
@@ -357,6 +398,8 @@ impl From<core::Event> for Event {
                 Self::CallEnded { conversation_id, call_id, declined }
             }
             core::Event::EpochChanged { conversation_id, epoch } => Self::EpochChanged { conversation_id, epoch },
+            core::Event::Typing { conversation_id } => Self::Typing { conversation_id },
+            core::Event::Seen { conversation_id } => Self::Seen { conversation_id },
         }
     }
 }

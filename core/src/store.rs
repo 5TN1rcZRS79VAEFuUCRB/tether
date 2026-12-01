@@ -29,7 +29,8 @@ impl Codec for JsonCodec {
 
 pub type MlsStorage<'a> = SqliteStorageProvider<JsonCodec, &'a Connection>;
 
-const MIGRATIONS: &[&str] = &[r#"
+const MIGRATIONS: &[&str] = &[
+    r#"
 CREATE TABLE account (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     server_url TEXT NOT NULL,
@@ -83,7 +84,28 @@ CREATE TABLE messages (
     PRIMARY KEY (group_id, id)
 );
 CREATE INDEX messages_order ON messages(group_id, received_at);
-"#];
+"#,
+    r#"
+-- One reaction per person per message.
+CREATE TABLE reactions (
+    group_id TEXT NOT NULL,
+    message_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    emoji TEXT NOT NULL,
+    at INTEGER NOT NULL,
+    PRIMARY KEY (group_id, message_id, user_id)
+);
+-- How far each person has read: a server time.
+CREATE TABLE read_marks (
+    group_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    until INTEGER NOT NULL,
+    PRIMARY KEY (group_id, user_id)
+);
+-- How far this account last said it had read.
+ALTER TABLE conversations ADD COLUMN read_sent INTEGER NOT NULL DEFAULT 0;
+"#,
+];
 
 /// Open (or create) the database at `path`, unlocked with `key`.
 pub fn open(path: &Path, key: &[u8; 32]) -> Result<Connection> {

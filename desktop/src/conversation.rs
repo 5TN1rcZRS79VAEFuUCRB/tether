@@ -1,7 +1,7 @@
 //! One open conversation: its messages and the composer.
 
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     rc::{Rc, Weak},
 };
 
@@ -16,6 +16,9 @@ use crate::{dialogs, rt, ui::Ui};
 
 /// Images up to this size are shown inline.
 const INLINE_IMAGE_LIMIT: u64 = 20 * 1024 * 1024;
+
+/// Offered first when reacting.
+const QUICK_REACTIONS: [&str; 6] = ["👍", "❤️", "😂", "😮", "😢", "🙏"];
 
 pub struct ConversationView {
     pub id: String,
@@ -33,6 +36,11 @@ pub struct ConversationView {
     composer: gtk::Box,
     input: gtk::TextView,
     stick_to_bottom: Cell<bool>,
+    typing: gtk::Label,
+    reply_bar: gtk::Revealer,
+    reply_label: gtk::Label,
+    /// The message the next one answers.
+    replying_to: RefCell<Option<String>>,
 }
 
 impl ConversationView {
@@ -102,7 +110,26 @@ impl ConversationView {
         composer.append(&attach);
         composer.append(&frame);
         composer.append(&send);
-        let composer_clamp = adw::Clamp::builder().maximum_size(860).child(&composer).build();
+
+        let typing = gtk::Label::builder().xalign(0.0).margin_start(20).margin_top(4).visible(false).build();
+        typing.add_css_class("typing");
+        typing.add_css_class("dim-label");
+        let reply_label =
+            gtk::Label::builder().xalign(0.0).hexpand(true).ellipsize(gtk::pango::EllipsizeMode::End).build();
+        let cancel_reply =
+            gtk::Button::builder().icon_name("window-close-symbolic").tooltip_text("Cancel Reply").build();
+        cancel_reply.add_css_class("flat");
+        cancel_reply.add_css_class("circular");
+        let reply_line = gtk::Box::builder().spacing(6).margin_start(16).margin_end(8).margin_top(6).build();
+        reply_line.add_css_class("replying");
+        reply_line.append(&reply_label);
+        reply_line.append(&cancel_reply);
+        let reply_bar = gtk::Revealer::builder().child(&reply_line).build();
+        let bottom = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        bottom.append(&typing);
+        bottom.append(&reply_bar);
+        bottom.append(&composer);
+        let composer_clamp = adw::Clamp::builder().maximum_size(860).child(&bottom).build();
 
         let root = adw::ToolbarView::new();
         root.add_top_bar(&header);
@@ -128,7 +155,29 @@ impl ConversationView {
             composer,
             input,
             stick_to_bottom: Cell::new(true),
+            typing,
+            reply_bar,
+            reply_label,
+            replying_to: RefCell::default(),
         });
+        cancel_reply.connect_clicked(clone!(
+            #[weak]
+            view,
+            move |_| view.set_reply(None)
+        ));
+        // Tell the others while there's text in the box.
+        view.input.buffer().connect_changed(clone!(
+            #[weak]
+            view,
+            move |buffer| {
+                let Some(ui) = view.ui.upgrade() else { return };
+                let typing = buffer.char_count() > 0;
+                let (client, id) = (ui.client.clone(), view.id.clone());
+                rt::runtime().spawn(async move {
+                    let _ = client.set_typing(&id, typing).await;
+                });
+            }
+        ));
 
         // Stay at the newest message unless the user scrolled up.
         let adjustment = view.scroller.vadjustment();
@@ -161,6 +210,10 @@ impl ConversationView {
                 let enter = matches!(key, gdk::Key::Return | gdk::Key::KP_Enter);
                 if enter && !state.contains(gdk::ModifierType::SHIFT_MASK) {
                     view.send_text();
+                    return glib::Propagation::Stop;
+                }
+                if key == gdk::Key::Escape && view.replying_to.borrow().is_some() {
+                    view.set_reply(None);
                     return glib::Propagation::Stop;
                 }
                 glib::Propagation::Proceed
@@ -215,7 +268,43 @@ impl ConversationView {
         view.add_actions(&conversation);
         view.refresh_header();
         view.reload();
+        view.refresh_typing();
         Ok(view)
+    }
+
+    /// Show who's typing, under the messages.
+    pub fn refresh_typing(&self) {
+        let Some(ui) = self.ui.upgrade() else { return };
+        let names = ui.client.typing(&self.id);
+        let text = match names.as_slice() {
+            [] => String::new(),
+            [one] => format!("{one} is typing…"),
+            [one, two] => format!("{one} and {two} are typing…"),
+            _ => "Several people are typing…".into(),
+        };
+        self.typing.set_label(&text);
+        self.typing.set_visible(!names.is_empty());
+    }
+
+    /// Answer `message` with the next one, or stop (`None`).
+    fn set_reply(&self, message: Option<&Message>) {
+        match message {
+            Some(message) => {
+                let who = if message.outgoing { "yourself".to_owned() } else { message.sender_username.clone() };
+                self.reply_label.set_markup(&format!(
+                    "Replying to <b>{}</b>: {}",
+                    glib::markup_escape_text(&who),
+                    glib::markup_escape_text(&message.body.preview())
+                ));
+                *self.replying_to.borrow_mut() = Some(message.id.clone());
+                self.reply_bar.set_reveal_child(true);
+                self.input.grab_focus();
+            }
+            None => {
+                self.replying_to.borrow_mut().take();
+                self.reply_bar.set_reveal_child(false);
+            }
+        }
     }
 
     pub fn root(&self) -> &adw::ToolbarView {
@@ -278,7 +367,7 @@ impl ConversationView {
         for message in &messages {
             let show_sender =
                 group && !message.outgoing && previous_sender.as_deref() != Some(message.sender_user_id.as_str());
-            self.messages.append(&self.message_widget(&ui, message, show_sender));
+            self.messages.append(&self.message_widget(&ui, message, show_sender, group));
             previous_sender = match message.body {
                 MessageBody::Notice { .. } => None,
                 _ => Some(message.sender_user_id.clone()),
@@ -286,7 +375,7 @@ impl ConversationView {
         }
     }
 
-    fn message_widget(self: &Rc<Self>, ui: &Rc<Ui>, message: &Message, show_sender: bool) -> gtk::Widget {
+    fn message_widget(self: &Rc<Self>, ui: &Rc<Ui>, message: &Message, show_sender: bool, group: bool) -> gtk::Widget {
         if let MessageBody::Notice { text } = &message.body {
             let label = gtk::Label::builder()
                 .label(text)
@@ -310,6 +399,24 @@ impl ConversationView {
             let sender = gtk::Label::builder().label(&message.sender_username).xalign(0.0).build();
             sender.add_css_class("sender");
             bubble.append(&sender);
+        }
+        if let Some(quote) = &message.reply {
+            let quoted = gtk::Box::new(gtk::Orientation::Vertical, 0);
+            quoted.add_css_class("quote");
+            if !quote.sender_username.is_empty() {
+                let who = gtk::Label::builder().label(&quote.sender_username).xalign(0.0).build();
+                who.add_css_class("sender");
+                quoted.append(&who);
+            }
+            quoted.append(
+                &gtk::Label::builder()
+                    .label(&quote.preview)
+                    .xalign(0.0)
+                    .ellipsize(gtk::pango::EllipsizeMode::End)
+                    .max_width_chars(50)
+                    .build(),
+            );
+            bubble.append(&quoted);
         }
         let text_label = |text: &str| {
             gtk::Label::builder()
@@ -357,6 +464,10 @@ impl ConversationView {
         match message.status {
             MessageStatus::Sending => meta.push_str(" · sending…"),
             MessageStatus::Failed => meta.push_str(" · not sent"),
+            MessageStatus::Sent if message.seen_by > 0 && group => {
+                meta.push_str(&format!(" · seen by {}", message.seen_by));
+            }
+            MessageStatus::Sent if message.seen_by > 0 => meta.push_str(" · seen"),
             MessageStatus::Sent | MessageStatus::Received => {}
         }
         let meta = gtk::Label::builder().label(&meta).xalign(if message.outgoing { 1.0 } else { 0.0 }).build();
@@ -364,7 +475,7 @@ impl ConversationView {
         bubble.append(&meta);
         self.add_message_menu(&bubble, message);
 
-        let row = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        let row = gtk::Box::new(gtk::Orientation::Vertical, 2);
         row.set_halign(if message.outgoing { gtk::Align::End } else { gtk::Align::Start });
         if message.outgoing {
             row.set_margin_start(48);
@@ -372,7 +483,45 @@ impl ConversationView {
             row.set_margin_end(48);
         }
         row.append(&bubble);
+        if !message.reactions.is_empty() {
+            let pills = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+            pills.set_halign(if message.outgoing { gtk::Align::End } else { gtk::Align::Start });
+            for reaction in &message.reactions {
+                let label = if reaction.count > 1 {
+                    format!("{} {}", reaction.emoji, reaction.count)
+                } else {
+                    reaction.emoji.clone()
+                };
+                let pill = gtk::Button::builder()
+                    .label(&label)
+                    .tooltip_text(if reaction.mine { "Take Back" } else { "React the Same" })
+                    .build();
+                pill.add_css_class("reaction");
+                if reaction.mine {
+                    pill.add_css_class("mine");
+                }
+                let (id, emoji, mine) = (message.id.clone(), reaction.emoji.clone(), reaction.mine);
+                pill.connect_clicked(clone!(
+                    #[weak(rename_to = view)]
+                    self,
+                    move |_| view.react(&id, (!mine).then(|| emoji.clone()))
+                ));
+                pills.append(&pill);
+            }
+            row.append(&pills);
+        }
         row.upcast()
+    }
+
+    /// Send (or with `None`, take back) this account's reaction.
+    fn react(self: &Rc<Self>, message_id: &str, emoji: Option<String>) {
+        let Some(ui) = self.ui.upgrade() else { return };
+        let (client, id, message_id) = (ui.client.clone(), self.id.clone(), message_id.to_owned());
+        glib::spawn_future_local(async move {
+            if let Err(error) = rt::run(async move { client.react(&id, &message_id, emoji.as_deref()).await }).await {
+                ui.toast(&error.to_string());
+            }
+        });
     }
 
     fn attachment_widget(self: &Rc<Self>, ui: &Rc<Ui>, attachment: &Attachment) -> gtk::Widget {
@@ -448,6 +597,44 @@ impl ConversationView {
     fn add_message_menu(self: &Rc<Self>, bubble: &gtk::Box, message: &Message) {
         let actions = gio::SimpleActionGroup::new();
         let menu = gio::Menu::new();
+        let active = self.composer.is_sensitive();
+        let answerable = matches!(message.body, MessageBody::Text { .. } | MessageBody::Attachment(_));
+        if active && answerable && message.status != MessageStatus::Failed {
+            let react = gio::SimpleAction::new("react", Some(glib::VariantTy::STRING));
+            let (id, mine) = (
+                message.id.clone(),
+                message.reactions.iter().find(|reaction| reaction.mine).map(|reaction| reaction.emoji.clone()),
+            );
+            react.connect_activate(clone!(
+                #[weak(rename_to = view)]
+                self,
+                move |_, emoji| {
+                    let Some(emoji) = emoji.and_then(|emoji| emoji.get::<String>()) else { return };
+                    // Choosing your current reaction again takes it back.
+                    view.react(&id, (mine.as_deref() != Some(emoji.as_str())).then_some(emoji));
+                }
+            ));
+            actions.add_action(&react);
+            let row = gio::Menu::new();
+            for emoji in QUICK_REACTIONS {
+                let item = gio::MenuItem::new(Some(emoji), None);
+                item.set_action_and_target_value(Some("msg.react"), Some(&emoji.to_variant()));
+                row.append_item(&item);
+            }
+            let section = gio::MenuItem::new_section(None, &row);
+            section.set_attribute_value("display-hint", Some(&"horizontal-buttons".to_variant()));
+            menu.append_item(&section);
+
+            let reply = gio::SimpleAction::new("reply", None);
+            let message = message.clone();
+            reply.connect_activate(clone!(
+                #[weak(rename_to = view)]
+                self,
+                move |_, _| view.set_reply(Some(&message))
+            ));
+            actions.add_action(&reply);
+            menu.append(Some("Reply"), Some("msg.reply"));
+        }
         if let MessageBody::Text { text, .. } = &message.body {
             let copy = gio::SimpleAction::new("copy", None);
             let text = text.clone();
@@ -553,9 +740,12 @@ impl ConversationView {
         }
         buffer.set_text("");
         self.stick_to_bottom.set(true);
+        let reply_to = self.replying_to.borrow().clone();
+        self.set_reply(None);
         let (client, id) = (ui.client.clone(), self.id.clone());
         glib::spawn_future_local(async move {
-            if let Err(error) = rt::run(async move { client.send_text(&id, &text).await }).await {
+            let sent = rt::run(async move { client.send_reply(&id, &text, reply_to.as_deref()).await }).await;
+            if let Err(error) = sent {
                 ui.toast(&format!("Not sent: {error}"));
             }
         });

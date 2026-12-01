@@ -21,6 +21,28 @@ const CSS: &str = r#"
 .notice {
     font-size: 0.85em;
 }
+.bubble .quote {
+    border-left: 3px solid currentColor;
+    padding: 2px 0 2px 8px;
+    margin: 2px 0 4px 0;
+    opacity: 0.8;
+    font-size: 0.9em;
+}
+button.reaction {
+    padding: 0 8px;
+    min-height: 24px;
+    border-radius: 999px;
+    background-color: var(--card-bg-color);
+}
+button.reaction.mine {
+    background-color: alpha(var(--accent-bg-color), 0.35);
+}
+.typing {
+    font-size: 0.85em;
+}
+.replying {
+    font-size: 0.9em;
+}
 .unread-badge {
     background-color: var(--accent-bg-color);
     color: var(--accent-fg-color);

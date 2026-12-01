@@ -64,6 +64,69 @@ pub(crate) fn apply_edit(
     Ok(true)
 }
 
+/// Store (or with `remove`, take back) `user`'s reaction to a message.
+pub(crate) fn apply_reaction(
+    connection: &Connection,
+    conversation_id: &str,
+    message_id: &str,
+    user: &str,
+    emoji: &str,
+    remove: bool,
+) -> Result<bool> {
+    let changed = if remove {
+        connection.execute(
+            "DELETE FROM reactions WHERE group_id = ?1 AND message_id = ?2 AND user_id = ?3 AND emoji = ?4",
+            params![conversation_id, message_id, user, emoji],
+        )?
+    } else {
+        if !crate::groups::valid_reaction(emoji) {
+            return Ok(false);
+        }
+        let exists = connection
+            .query_row(
+                "SELECT 1 FROM messages WHERE group_id = ?1 AND id = ?2 AND deleted = 0",
+                params![conversation_id, message_id],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some();
+        if !exists {
+            return Ok(false);
+        }
+        connection.execute(
+            "INSERT INTO reactions (group_id, message_id, user_id, emoji, at) VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT (group_id, message_id, user_id) DO UPDATE SET emoji = excluded.emoji, at = excluded.at",
+            params![conversation_id, message_id, user, emoji, crate::now_ms()],
+        )?
+    };
+    Ok(changed > 0)
+}
+
+/// Note that `reader` has read up to `until`. When it's this account (on
+/// another device), what's unread here follows.
+pub(crate) fn apply_read(
+    connection: &Connection,
+    me: &str,
+    conversation_id: &str,
+    reader: &str,
+    until: i64,
+) -> Result<bool> {
+    let changed = connection.execute(
+        "INSERT INTO read_marks (group_id, user_id, until) VALUES (?1, ?2, ?3)
+         ON CONFLICT (group_id, user_id) DO UPDATE SET until = excluded.until WHERE excluded.until > read_marks.until",
+        params![conversation_id, reader, until],
+    )?;
+    if changed > 0 && reader == me {
+        connection.execute(
+            "UPDATE conversations SET read_sent = MAX(read_sent, ?3),
+             unread = (SELECT COUNT(*) FROM messages WHERE group_id = ?1 AND sender_user_id != ?2 AND received_at > ?3)
+             WHERE group_id = ?1",
+            params![conversation_id, me, until],
+        )?;
+    }
+    Ok(changed > 0)
+}
+
 pub(crate) fn apply_delete(
     connection: &Connection,
     conversation_id: &str,
@@ -101,6 +164,9 @@ pub(crate) fn add_notice(
         body: MessageBody::Notice { text },
         status: MessageStatus::Received,
         edited: false,
+        reactions: Vec::new(),
+        seen_by: 0,
+        reply: None,
     };
     store_message(connection, &message)?;
     // Notices don't count as unread.
@@ -337,6 +403,9 @@ impl Client {
             body,
             status: if outgoing { MessageStatus::Sent } else { MessageStatus::Received },
             edited: false,
+            reactions: Vec::new(),
+            seen_by: 0,
+            reply: None,
         };
         let changed = |events: &mut Vec<Event>, target: &str| {
             events.push(Event::MessageChanged {
@@ -349,8 +418,10 @@ impl Client {
                 if blocked {
                     return Ok(());
                 }
-                let message = message(MessageBody::Text { text: text.clone(), reply_to: reply_to.clone() });
+                let mut message = message(MessageBody::Text { text: text.clone(), reply_to: reply_to.clone() });
                 if store_message(connection, &message)? {
+                    crate::groups::decorate(connection, &me, &mut message)?;
+                    self.stopped_typing(conversation_id, sender, events);
                     events.push(Event::Message(message));
                 }
             }
@@ -360,7 +431,22 @@ impl Client {
                 }
                 let message = message(MessageBody::Attachment(attachment.clone()));
                 if store_message(connection, &message)? {
+                    self.stopped_typing(conversation_id, sender, events);
                     events.push(Event::Message(message));
+                }
+            }
+            Body::Reaction { target, emoji, remove } => {
+                if !blocked && apply_reaction(connection, conversation_id, target, sender, emoji, *remove)? {
+                    changed(events, target);
+                }
+            }
+            Body::Read { until } => {
+                if !blocked && apply_read(connection, &me, conversation_id, sender, *until)? {
+                    events.push(if outgoing {
+                        Event::ConversationsChanged
+                    } else {
+                        Event::Seen { conversation_id: conversation_id.to_owned() }
+                    });
                 }
             }
             Body::Edit { target, text } => {
@@ -472,7 +558,7 @@ impl Client {
                     }
                 }
             },
-            Body::Reaction { .. } | Body::Unknown => {}
+            Body::Unknown => {}
         }
         Ok(())
     }
@@ -701,13 +787,17 @@ impl Client {
         let (mut sink, mut stream) = socket.split();
         while let Some(frame) = stream.next().await {
             match frame.map_err(|error| Error::Network(error.to_string()))? {
-                tungstenite::Message::Text(text) => {
-                    if let Ok(StreamEvent::Inbox { .. }) = serde_json::from_str(&text)
-                        && let Err(error) = self.sync().await
-                    {
-                        tracing::warn!("sync failed: {error}");
+                tungstenite::Message::Text(text) => match serde_json::from_str(&text) {
+                    Ok(StreamEvent::Inbox { .. }) => {
+                        if let Err(error) = self.sync().await {
+                            tracing::warn!("sync failed: {error}");
+                        }
                     }
-                }
+                    Ok(StreamEvent::Signal { group_id, sender_user_id, sender_device_id, payload }) => {
+                        self.receive_signal(&group_id, &sender_user_id, &sender_device_id, &payload);
+                    }
+                    Err(_) => {}
+                },
                 tungstenite::Message::Ping(data) => {
                     let _ = sink.send(tungstenite::Message::Pong(data)).await;
                 }

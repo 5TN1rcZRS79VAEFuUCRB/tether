@@ -17,7 +17,8 @@ use crate::{
     provider::Provider,
     seal,
     views::{
-        CallJoin, Conversation, ConversationKind, ConversationState, Event, Message, MessageBody, MessageStatus, Person,
+        CallJoin, Conversation, ConversationKind, ConversationState, Event, Message, MessageBody, MessageStatus,
+        Person, Quote, Reaction,
     },
 };
 
@@ -115,6 +116,69 @@ fn username(connection: &Connection, user_id: &str) -> String {
         .ok()
         .flatten()
         .unwrap_or_else(|| "someone".into())
+}
+
+/// Fill in what's stored beside a message: its reactions, how many have
+/// seen it, and what it replies to.
+pub(crate) fn decorate(connection: &Connection, me: &str, message: &mut Message) -> Result<()> {
+    let mut reactions: Vec<Reaction> = Vec::new();
+    let mut statement = connection
+        .prepare_cached("SELECT emoji, user_id FROM reactions WHERE group_id = ?1 AND message_id = ?2 ORDER BY at")?;
+    let rows = statement.query_map(params![message.conversation_id, message.id], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+    })?;
+    for row in rows {
+        let (emoji, user) = row?;
+        match reactions.iter_mut().find(|reaction| reaction.emoji == emoji) {
+            Some(reaction) => {
+                reaction.count += 1;
+                reaction.mine |= user == me;
+            }
+            None => reactions.push(Reaction { emoji, count: 1, mine: user == me }),
+        }
+    }
+    message.reactions = reactions;
+    if message.outgoing && message.status == MessageStatus::Sent {
+        message.seen_by = connection
+            .prepare_cached("SELECT COUNT(*) FROM read_marks WHERE group_id = ?1 AND user_id != ?2 AND until >= ?3")?
+            .query_row(params![message.conversation_id, me, message.received_at], |row| row.get(0))?;
+    }
+    if let MessageBody::Text { reply_to: Some(target), .. } = &message.body {
+        message.reply = Some(quote(connection, me, &message.conversation_id, target)?);
+    }
+    Ok(())
+}
+
+fn quote(connection: &Connection, me: &str, conversation_id: &str, message_id: &str) -> Result<Quote> {
+    let row: Option<(String, String, bool)> = connection
+        .prepare_cached("SELECT sender_user_id, body, deleted FROM messages WHERE group_id = ?1 AND id = ?2")?
+        .query_row(params![conversation_id, message_id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+        .optional()?;
+    let Some((sender, body, deleted)) = row else {
+        return Ok(Quote {
+            message_id: message_id.to_owned(),
+            sender_username: String::new(),
+            preview: "An earlier message".into(),
+        });
+    };
+    let body = if deleted {
+        MessageBody::Deleted
+    } else {
+        serde_json::from_str(&body).unwrap_or(MessageBody::Notice { text: String::new() })
+    };
+    Ok(Quote {
+        message_id: message_id.to_owned(),
+        sender_username: if sender == me { "You".into() } else { username(connection, &sender) },
+        preview: body.preview(),
+    })
+}
+
+/// Whether `emoji` looks like one reaction rather than arbitrary text.
+pub(crate) fn valid_reaction(emoji: &str) -> bool {
+    !emoji.is_empty()
+        && emoji.len() <= 32
+        && emoji.chars().count() <= 10
+        && !emoji.chars().any(|character| character.is_whitespace() || character.is_control())
 }
 
 impl Client {
@@ -531,6 +595,17 @@ impl Client {
 
     /// Encrypt and send. Caller holds the op lock. Returns the server's time.
     pub(crate) async fn send_envelope(&self, conversation_id: &str, envelope: &Envelope, ring: bool) -> Result<i64> {
+        self.send_envelope_with(conversation_id, envelope, ring, false).await
+    }
+
+    /// `send_envelope`, optionally without waking the others' sleeping devices.
+    pub(crate) async fn send_envelope_with(
+        &self,
+        conversation_id: &str,
+        envelope: &Envelope,
+        ring: bool,
+        quiet: bool,
+    ) -> Result<i64> {
         let plaintext = envelope.encode();
         for _ in 0..ATTEMPTS {
             let message = {
@@ -548,7 +623,7 @@ impl Client {
             };
             let result: Result<MessageAccepted> = self
                 .api()
-                .post(&format!("/v1/groups/{conversation_id}/messages"), &SendMessage { message, ring })
+                .post(&format!("/v1/groups/{conversation_id}/messages"), &SendMessage { message, ring, quiet })
                 .await;
             match result {
                 Ok(accepted) => return Ok(accepted.server_time),
@@ -573,8 +648,12 @@ impl Client {
             body: shown,
             status: MessageStatus::Sending,
             edited: false,
+            reactions: Vec::new(),
+            seen_by: 0,
+            reply: None,
         };
         store_message(&self.db(), &message)?;
+        decorate(&self.db(), &self.account().user_id, &mut message)?;
         self.emit(Event::Message(message.clone()));
         let _op = self.inner.op.lock().await;
         let result = self.send_envelope(conversation_id, &envelope, ring).await;
@@ -596,6 +675,11 @@ impl Client {
     }
 
     pub async fn send_text(&self, conversation_id: &str, text: &str) -> Result<Message> {
+        self.send_reply(conversation_id, text, None).await
+    }
+
+    /// Send text, answering message `reply_to` when given.
+    pub async fn send_reply(&self, conversation_id: &str, text: &str, reply_to: Option<&str>) -> Result<Message> {
         let text = text.trim_end();
         if text.trim().is_empty() {
             return Err(Error::Invalid("The message is empty.".into()));
@@ -603,9 +687,82 @@ impl Client {
         if text.len() > 64 * 1024 {
             return Err(Error::Invalid("The message is too long.".into()));
         }
-        let body = Body::Text { text: text.to_owned(), reply_to: None };
-        let shown = MessageBody::Text { text: text.to_owned(), reply_to: None };
+        let reply_to = reply_to.map(str::to_owned);
+        let body = Body::Text { text: text.to_owned(), reply_to: reply_to.clone() };
+        let shown = MessageBody::Text { text: text.to_owned(), reply_to };
+        let _ = self.set_typing(conversation_id, false).await;
         self.send_body(conversation_id, body, shown, false).await
+    }
+
+    /// React to a message with `emoji`, replacing your earlier reaction to
+    /// it; `None` takes yours away.
+    pub async fn react(&self, conversation_id: &str, message_id: &str, emoji: Option<&str>) -> Result<()> {
+        let me = self.account().user_id.clone();
+        let current: Option<String> = self
+            .db()
+            .query_row(
+                "SELECT emoji FROM reactions WHERE group_id = ?1 AND message_id = ?2 AND user_id = ?3",
+                params![conversation_id, message_id, me],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let (emoji, remove) = match (emoji, current) {
+            (Some(emoji), _) if !valid_reaction(emoji) => {
+                return Err(Error::Invalid("Reactions are a single emoji.".into()));
+            }
+            (Some(emoji), current) if current.as_deref() == Some(emoji) => return Ok(()),
+            (Some(emoji), _) => (emoji.to_owned(), false),
+            (None, Some(current)) => (current, true),
+            (None, None) => return Ok(()),
+        };
+        let _op = self.inner.op.lock().await;
+        let body = Body::Reaction { target: message_id.to_owned(), emoji: emoji.clone(), remove };
+        self.send_envelope(conversation_id, &Envelope::new(body), false).await?;
+        crate::sync::apply_reaction(&self.db(), conversation_id, message_id, &me, &emoji, remove)?;
+        self.emit(Event::MessageChanged {
+            conversation_id: conversation_id.to_owned(),
+            message_id: message_id.to_owned(),
+        });
+        Ok(())
+    }
+
+    /// Tell the others in the conversation (and your other devices) how far
+    /// you've read. Call it while the conversation is on screen; it only
+    /// sends when there's something newer, and never in a message request.
+    pub async fn send_read_receipt(&self, conversation_id: &str) -> Result<()> {
+        let me = self.account().user_id.clone();
+        let (until, sent, state): (Option<i64>, i64, String) = {
+            let connection = self.db();
+            let Some((sent, state)) = connection
+                .query_row(
+                    "SELECT read_sent, state FROM conversations WHERE group_id = ?1",
+                    params![conversation_id],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()?
+            else {
+                return Ok(());
+            };
+            let until = connection.query_row(
+                "SELECT MAX(received_at) FROM messages WHERE group_id = ?1 AND sender_user_id NOT IN (?2, '')",
+                params![conversation_id, me],
+                |row| row.get(0),
+            )?;
+            (until, sent, state)
+        };
+        let Some(until) = until.filter(|until| *until > sent) else {
+            return Ok(());
+        };
+        if state != "active" {
+            return Ok(());
+        }
+        let _op = self.inner.op.lock().await;
+        self.send_envelope_with(conversation_id, &Envelope::new(Body::Read { until }), false, true).await?;
+        self.db().execute(
+            "UPDATE conversations SET read_sent = MAX(read_sent, ?2) WHERE group_id = ?1",
+            params![conversation_id, until],
+        )?;
+        Ok(())
     }
 
     /// Encrypt a file, upload it, and send it.
@@ -859,6 +1016,9 @@ impl Client {
                     status: serde_json::from_value(serde_json::Value::String(status))
                         .unwrap_or(MessageStatus::Received),
                     edited: row.get::<_, Option<i64>>(6)?.is_some(),
+                    reactions: Vec::new(),
+                    seen_by: 0,
+                    reply: None,
                 })
             })?
             .collect::<std::result::Result<_, _>>()?;
@@ -868,6 +1028,7 @@ impl Client {
             } else {
                 username(&connection, &message.sender_user_id)
             };
+            decorate(&connection, &self.account().user_id, message)?;
         }
         messages.reverse();
         Ok(messages)

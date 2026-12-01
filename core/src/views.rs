@@ -105,6 +105,29 @@ pub struct Message {
     pub body: MessageBody,
     pub status: MessageStatus,
     pub edited: bool,
+    /// One entry per emoji, in the order they were first used.
+    pub reactions: Vec<Reaction>,
+    /// For your own messages: how many others have read this far.
+    pub seen_by: u32,
+    /// What this message replies to.
+    pub reply: Option<Quote>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reaction {
+    pub emoji: String,
+    pub count: u32,
+    /// One of them is yours.
+    pub mine: bool,
+}
+
+/// The message a reply answers, shortened for showing above it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Quote {
+    pub message_id: String,
+    /// "You" for your own; empty when the message isn't on this device.
+    pub sender_username: String,
+    pub preview: String,
 }
 
 impl MessageBody {
@@ -138,6 +161,8 @@ pub struct CallJoin {
 }
 
 /// Things that happened, for the apps to update their screens.
+// Messages are most of the traffic; boxing them would buy nothing.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
     ConversationsChanged,
@@ -163,5 +188,13 @@ pub enum Event {
     EpochChanged {
         conversation_id: String,
         epoch: u64,
+    },
+    /// Who's typing here changed; ask `Client::typing`.
+    Typing {
+        conversation_id: String,
+    },
+    /// Someone read further here, so your messages' "seen" changed.
+    Seen {
+        conversation_id: String,
     },
 }

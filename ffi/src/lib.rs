@@ -316,6 +316,41 @@ impl TetherClient {
         Ok(call!(self, |client| client.send_text(&conversation_id, &text))?.into())
     }
 
+    /// Send text answering message `reply_to`.
+    pub async fn send_reply(
+        &self,
+        conversation_id: String,
+        text: String,
+        reply_to: Option<String>,
+    ) -> Result<Message, TetherError> {
+        Ok(call!(self, |client| client.send_reply(&conversation_id, &text, reply_to.as_deref()))?.into())
+    }
+
+    /// React with `emoji`, replacing your earlier reaction; null takes it away.
+    pub async fn react(
+        &self,
+        conversation_id: String,
+        message_id: String,
+        emoji: Option<String>,
+    ) -> Result<(), TetherError> {
+        call!(self, |client| client.react(&conversation_id, &message_id, emoji.as_deref()))
+    }
+
+    /// Tell the others how far you've read; call while the chat is on screen.
+    pub async fn send_read_receipt(&self, conversation_id: String) -> Result<(), TetherError> {
+        call!(self, |client| client.send_read_receipt(&conversation_id))
+    }
+
+    /// Say whether you're typing; call as the text changes.
+    pub async fn set_typing(&self, conversation_id: String, typing: bool) -> Result<(), TetherError> {
+        call!(self, |client| client.set_typing(&conversation_id, typing))
+    }
+
+    /// Who's typing in a conversation right now.
+    pub fn typing(&self, conversation_id: String) -> Vec<String> {
+        self.client.typing(&conversation_id)
+    }
+
     pub async fn send_attachment(
         &self,
         conversation_id: String,

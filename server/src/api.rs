@@ -29,7 +29,8 @@ use tether_proto::{
     ChallengeResponse, ClaimKeyPackages, ClaimedKeyPackage, ClaimedKeyPackages, CommitAccepted, CreateGroup,
     DeviceInfo, GroupStatus, InboxItem, InboxKind, InboxPage, KeyPackageCount, LinkApproval, LinkComplete, LinkCreated,
     LinkInfo, LinkRequest, LoginRequest, MessageAccepted, NewDevice, RegisterPush, RegisterRequest, SendCommit,
-    SendMessage, SendProposal, SessionResponse, StreamEvent, UploadKeyPackages, UserInfo, cert::DeviceCertificate,
+    SendMessage, SendProposal, SendSignal, SessionResponse, StreamEvent, UploadKeyPackages, UserInfo,
+    cert::DeviceCertificate,
 };
 
 use crate::{
@@ -70,7 +71,7 @@ impl AppState {
     pub async fn deliver(&self, deliveries: Vec<Delivery>) {
         for delivery in deliveries {
             let connected = self.notifier.notify(&delivery.device_id, delivery.seq);
-            if !connected || delivery.ring {
+            if (!connected && !delivery.quiet) || delivery.ring {
                 self.pusher.wake(&self.db, &delivery.device_id, delivery.ring).await;
             }
         }
@@ -94,6 +95,7 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/groups/{group_id}/commit", post(send_commit))
         .route("/v1/groups/{group_id}/proposals", post(send_proposal))
         .route("/v1/groups/{group_id}/messages", post(send_message))
+        .route("/v1/groups/{group_id}/signal", post(send_signal))
         .route("/v1/inbox", get(inbox))
         .route("/v1/inbox/ack", post(ack_inbox))
         .route("/v1/stream", get(stream))
@@ -637,10 +639,11 @@ async fn send_message(
     Json(request): Json<SendMessage>,
 ) -> AppResult<Json<MessageAccepted>> {
     let inbox_limit = state.config.quota.inbox_items as i64;
-    let deliveries = state
+    let (deliveries, server_time) = state
         .db
         .call(move |connection| {
-            let deliveries = ds::application_message(connection, &caller, &group_id, &request.message, request.ring)?;
+            let (deliveries, server_time) =
+                ds::application_message(connection, &caller, &group_id, &request.message, request.ring, request.quiet)?;
             // Don't let anyone fill a device's inbox without bound.
             for delivery in &deliveries {
                 let waiting: i64 = connection.query_row(
@@ -656,11 +659,39 @@ async fn send_message(
                     )?;
                 }
             }
-            Ok(deliveries)
+            Ok((deliveries, server_time))
         })
         .await?;
     state.deliver(deliveries).await;
-    Ok(Json(MessageAccepted { server_time: now_ms() }))
+    Ok(Json(MessageAccepted { server_time }))
+}
+
+/// Pass a short-lived signal to the group's connected devices. Nothing is
+/// stored and nobody is woken.
+async fn send_signal(
+    State(state): State<AppState>,
+    Auth(caller): Auth,
+    Path(group_id): Path<String>,
+    Json(request): Json<SendSignal>,
+) -> AppResult<StatusCode> {
+    if request.payload.is_empty() || request.payload.len() > proto::MAX_SIGNAL_SIZE {
+        return Err(AppError::bad_request("bad_signal", "Signals are 1 to 1024 bytes."));
+    }
+    let sender = caller.clone();
+    let group = group_id.clone();
+    let recipients = state.db.call(move |connection| ds::signal_recipients(connection, &sender, &group)).await?;
+    for device_id in recipients {
+        state.notifier.signal(
+            &device_id,
+            StreamEvent::Signal {
+                group_id: group_id.clone(),
+                sender_user_id: caller.user_id.clone(),
+                sender_device_id: caller.device_id.clone(),
+                payload: request.payload.clone(),
+            },
+        );
+    }
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[derive(serde::Deserialize)]
@@ -725,11 +756,12 @@ async fn ack_inbox(
 }
 
 async fn stream(State(state): State<AppState>, Auth(caller): Auth, upgrade: WebSocketUpgrade) -> Response {
-    let receiver = state.notifier.subscribe(&caller.device_id);
-    upgrade.on_upgrade(move |socket| run_stream(socket, receiver))
+    let subscription = state.notifier.subscribe(&caller.device_id);
+    upgrade.on_upgrade(move |socket| run_stream(socket, subscription))
 }
 
-async fn run_stream(mut socket: WebSocket, mut receiver: tokio::sync::watch::Receiver<u64>) {
+async fn run_stream(mut socket: WebSocket, subscription: crate::notify::Subscription) {
+    let crate::notify::Subscription { seq: mut receiver, mut signals } = subscription;
     let mut ping = tokio::time::interval(Duration::from_secs(25));
     // Tell the device to check its inbox once when it connects.
     let hello = serde_json::to_string(&StreamEvent::Inbox { seq: *receiver.borrow() }).unwrap_or_default();
@@ -746,6 +778,19 @@ async fn run_stream(mut socket: WebSocket, mut receiver: tokio::sync::watch::Rec
                 let event = serde_json::to_string(&StreamEvent::Inbox { seq }).unwrap_or_default();
                 if socket.send(Message::Text(event.into())).await.is_err() {
                     break;
+                }
+            }
+            signal = signals.recv() => {
+                match signal {
+                    Ok(event) => {
+                        let event = serde_json::to_string(&event).unwrap_or_default();
+                        if socket.send(Message::Text(event.into())).await.is_err() {
+                            break;
+                        }
+                    }
+                    // Fell behind: those signals are stale anyway.
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                 }
             }
             _ = ping.tick() => {

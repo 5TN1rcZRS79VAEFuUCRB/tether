@@ -71,6 +71,7 @@ pub(crate) struct Inner {
     pub op: tokio::sync::Mutex<()>,
     pub events: broadcast::Sender<Event>,
     pub follow_ups: Mutex<crate::sync::FollowUps>,
+    pub typing: Mutex<crate::signals::Typing>,
 }
 
 /// What an existing device hands a new one when linking.
@@ -342,6 +343,7 @@ impl Client {
                 op: tokio::sync::Mutex::new(()),
                 events,
                 follow_ups: Mutex::default(),
+                typing: Mutex::default(),
             }),
         })
     }

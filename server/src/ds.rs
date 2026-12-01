@@ -31,6 +31,8 @@ pub struct Delivery {
     pub seq: u64,
     /// Ring for a call rather than a plain wake-up.
     pub ring: bool,
+    /// Don't wake a sleeping device for it.
+    pub quiet: bool,
 }
 
 pub fn parse_group_id(hex_id: &str) -> AppResult<GroupId> {
@@ -128,13 +130,29 @@ pub fn enqueue(
     payload: &[u8],
     ring: bool,
 ) -> AppResult<Delivery> {
+    enqueue_at(connection, device_id, kind, group_id, sender, payload, ring, now_ms())
+}
+
+/// Like `enqueue`, stamped `server_time`: every copy of one message carries
+/// the same time, which the sender is told too.
+#[allow(clippy::too_many_arguments)]
+pub fn enqueue_at(
+    connection: &Connection,
+    device_id: &str,
+    kind: InboxKind,
+    group_id: &str,
+    sender: &DeviceRef,
+    payload: &[u8],
+    ring: bool,
+    server_time: i64,
+) -> AppResult<Delivery> {
     let kind = serde_json::to_value(kind).ok().and_then(|value| value.as_str().map(str::to_owned)).unwrap_or_default();
     connection.execute(
         "INSERT INTO inbox (device_id, kind, group_id, sender_user_id, sender_device_id, payload, server_time)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-        params![device_id, kind, group_id, sender.user_id, sender.device_id, payload, now_ms()],
+        params![device_id, kind, group_id, sender.user_id, sender.device_id, payload, server_time],
     )?;
-    Ok(Delivery { device_id: device_id.to_owned(), seq: connection.last_insert_rowid() as u64, ring })
+    Ok(Delivery { device_id: device_id.to_owned(), seq: connection.last_insert_rowid() as u64, ring, quiet: false })
 }
 
 fn blocked_between(connection: &Connection, blocker: &str, blocked: &str) -> AppResult<bool> {
@@ -375,7 +393,8 @@ pub fn application_message(
     group_id_hex: &str,
     message_bytes: &[u8],
     ring: bool,
-) -> AppResult<Vec<Delivery>> {
+    quiet: bool,
+) -> AppResult<(Vec<Delivery>, i64)> {
     let group_id = parse_group_id(group_id_hex)?;
     let message = MlsMessageIn::tls_deserialize_exact(message_bytes)
         .map_err(|_| AppError::bad_request("bad_message", "Malformed message."))?
@@ -400,9 +419,10 @@ pub fn application_message(
         .prepare("SELECT device_id FROM group_members WHERE group_id = ?1 AND device_id != ?2")?
         .query_map(params![group_id_hex, caller.device_id], |row| row.get(0))?
         .collect::<Result<_, _>>()?;
+    let server_time = now_ms();
     let mut deliveries = Vec::new();
     for device_id in recipients {
-        deliveries.push(enqueue(
+        let mut delivery = enqueue_at(
             &transaction,
             &device_id,
             InboxKind::Message,
@@ -410,8 +430,23 @@ pub fn application_message(
             caller,
             message_bytes,
             ring,
-        )?);
+            server_time,
+        )?;
+        delivery.quiet = quiet && !ring;
+        deliveries.push(delivery);
     }
     transaction.commit()?;
-    Ok(deliveries)
+    Ok((deliveries, server_time))
+}
+
+/// The devices to pass a member's signal to: the group's other devices.
+pub fn signal_recipients(connection: &Connection, caller: &DeviceRef, group_id_hex: &str) -> AppResult<Vec<String>> {
+    parse_group_id(group_id_hex)?;
+    if !is_member(connection, group_id_hex, &caller.device_id)? {
+        return Err(AppError::forbidden("not_member", "You're not in this group."));
+    }
+    Ok(connection
+        .prepare("SELECT device_id FROM group_members WHERE group_id = ?1 AND device_id != ?2")?
+        .query_map(params![group_id_hex, caller.device_id], |row| row.get(0))?
+        .collect::<Result<_, _>>()?)
 }

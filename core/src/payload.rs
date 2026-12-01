@@ -40,6 +40,10 @@ pub enum Body {
         #[serde(default)]
         remove: bool,
     },
+    /// The sender has read everything up to this server time.
+    Read {
+        until: i64,
+    },
     /// What kind of conversation this is. Sent after every commit that adds
     /// devices, so new members learn it.
     Meta {

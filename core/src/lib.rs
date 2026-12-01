@@ -11,6 +11,7 @@ mod groups;
 pub mod payload;
 mod provider;
 pub mod seal;
+mod signals;
 mod store;
 mod sync;
 mod views;

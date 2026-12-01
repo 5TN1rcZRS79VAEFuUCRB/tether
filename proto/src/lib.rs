@@ -255,7 +255,23 @@ pub struct SendMessage {
     /// Ring the other members' devices: this message starts a call.
     #[serde(default)]
     pub ring: bool,
+    /// Don't wake sleeping devices for it: there's nothing to show (a read
+    /// receipt). They get it the next time they check.
+    #[serde(default)]
+    pub quiet: bool,
 }
+
+/// `POST /v1/groups/{group_id}/signal`: something short-lived, like "typing",
+/// passed to the members' devices that are connected right now and then
+/// forgotten. Encrypted by the sender with a key from the group's secrets.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SendSignal {
+    #[serde(with = "b64")]
+    pub payload: Vec<u8>,
+}
+
+/// The largest signal the server passes on.
+pub const MAX_SIGNAL_SIZE: usize = 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MessageAccepted {
@@ -316,6 +332,14 @@ pub struct AckInbox {
 pub enum StreamEvent {
     /// New inbox items are waiting; fetch them with `GET /v1/inbox`.
     Inbox { seq: u64 },
+    /// A member's device sent a signal to the group.
+    Signal {
+        group_id: String,
+        sender_user_id: String,
+        sender_device_id: String,
+        #[serde(with = "b64")]
+        payload: Vec<u8>,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
