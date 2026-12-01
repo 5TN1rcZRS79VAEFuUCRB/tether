@@ -26,7 +26,7 @@ jobs:
     runs-on: ubuntu-latest
     container: archlinux:latest
     steps:
-      - run: pacman -Syu --noconfirm --needed base-devel git gtk4 libadwaita gstreamer gst-plugins-base rust
+      - run: pacman -Syu --noconfirm --needed base-devel git gtk4 libadwaita gstreamer gst-plugins-base clang rust
       - uses: actions/checkout@v5
       - uses: Swatinem/rust-cache@v2
       - run: cargo clippy -p tether-desktop --all-targets -- -D warnings

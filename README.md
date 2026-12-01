@@ -73,8 +73,8 @@ tether-cli --data bob read alice
 
 ## The desktop app
 
-It needs GTK 4.14+, libadwaita 1.6+ and GStreamer (on Arch:
-`pacman -S gtk4 libadwaita gstreamer gst-plugins-base`).
+It needs GTK 4.14+, libadwaita 1.6+, GStreamer, and clang to build WebRTC (on
+Arch: `pacman -S gtk4 libadwaita gstreamer gst-plugins-base clang`).
 
 ```sh
 cargo run -p tether-desktop --release
