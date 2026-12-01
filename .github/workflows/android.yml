@@ -14,6 +14,12 @@ jobs:
       - uses: actions/checkout@v5
         with:
           clean: ${{ github.event_name != 'push' }}
+      - name: Keep this job's build folder between runs
+        if: github.event_name == 'push'
+        run: |
+          mkdir -p ~/ci-cache/${{ github.job }}
+          [ -L target ] || rm -rf target
+          ln -sfn ~/ci-cache/${{ github.job }} target
       - uses: actions/setup-java@v5
         if: github.event_name != 'push'
         with:
