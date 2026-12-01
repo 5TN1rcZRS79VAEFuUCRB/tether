@@ -8,25 +8,34 @@ on:
 env:
   CARGO_TERM_COLOR: always
 
+# Pushes to main build on our own server (tether-arch: warm caches, many
+# cores); pull requests, which anyone can open, build on GitHub's machines.
 jobs:
   test:
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event_name == 'push' && 'tether-arch' || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@v5
+        with:
+          clean: ${{ github.event_name != 'push' }}
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
       - uses: Swatinem/rust-cache@v2
+        if: github.event_name != 'push'
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --exclude tether-desktop --all-targets -- -D warnings
       - run: cargo test --workspace --exclude tether-desktop
 
   desktop:
     # Ubuntu's libadwaita is too old for the desktop app; Arch has current GTK.
-    runs-on: ubuntu-latest
-    container: archlinux:latest
+    runs-on: ${{ github.event_name == 'push' && 'tether-arch' || 'ubuntu-latest' }}
+    container: ${{ github.event_name != 'push' && 'archlinux:latest' || '' }}
     steps:
-      - run: pacman -Syu --noconfirm --needed base-devel git gtk4 libadwaita gstreamer gst-plugins-base gst-plugin-pipewire pipewire clang rust
+      - if: github.event_name != 'push'
+        run: pacman -Syu --noconfirm --needed base-devel git gtk4 libadwaita gstreamer gst-plugins-base gst-plugin-pipewire pipewire clang rust
       - uses: actions/checkout@v5
+        with:
+          clean: ${{ github.event_name != 'push' }}
       - uses: Swatinem/rust-cache@v2
+        if: github.event_name != 'push'
       - run: cargo clippy -p tether-desktop --all-targets -- -D warnings
