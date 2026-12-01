@@ -15,6 +15,10 @@ path = "src/main.rs"
 name = "tether-sound"
 path = "src/bin/tether-sound/main.rs"
 
+[build-dependencies]
+# Windows only: the exe's icon and name (does nothing elsewhere).
+embed-resource = "3.0.12"
+
 [dependencies]
 adw = { package = "libadwaita", version = "0.9", features = ["v1_6"] }
 anyhow = "1"
@@ -45,5 +49,5 @@ windows-sys = { version = "0.61", features = [
     "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
     "Win32_Security_Cryptography",
-    "Win32_UI_WindowsAndMessaging",
+    "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging",
 ] }

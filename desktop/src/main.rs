@@ -22,12 +22,23 @@ pub fn platform() -> &'static str {
     if cfg!(windows) { "windows" } else { "linux" }
 }
 
+/// Windows groups a program's windows and notifications by app id; using the
+/// one on the Start menu shortcut shows them as "Tether" with its icon.
+#[cfg(windows)]
+fn set_windows_app_id() {
+    let id: Vec<u16> = APP_ID.encode_utf16().chain([0]).collect();
+    // SAFETY: a NUL-terminated UTF-16 string that outlives the call.
+    unsafe { windows_sys::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID(id.as_ptr()) };
+}
+
 fn main() -> glib::ExitCode {
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "warn,tether=info".into()),
         )
         .init();
+    #[cfg(windows)]
+    set_windows_app_id();
     // TETHER_PROFILE runs a separate account (for testing several on one machine).
     let profile = std::env::var("TETHER_PROFILE").ok().filter(|profile| !profile.is_empty());
     let flags = if profile.is_some() { gio::ApplicationFlags::NON_UNIQUE } else { gio::ApplicationFlags::empty() };

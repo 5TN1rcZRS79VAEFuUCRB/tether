@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Tether's app icon: the Android launcher's shield on a rounded square. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 108 108">
+  <rect x="6" y="6" width="96" height="96" rx="22" fill="#2B4C7E"/>
+  <g transform="translate(54 55) scale(1.4) translate(-54 -55)">
+    <path fill="#FFFFFF" d="M54,30 L74,37 L74,54 C74,67 65,76 54,80 C43,76 34,67 34,54 L34,37 Z"/>
+    <path fill="#2B4C7E" d="M54,38 L67,42.5 L67,54 C67,62.5 61.5,68.5 54,71.5 C46.5,68.5 41,62.5 41,54 L41,42.5 Z"/>
+  </g>
+</svg>

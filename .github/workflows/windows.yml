@@ -23,7 +23,21 @@ jobs:
         run: desktop/windows/deps.ps1 -GithubEnv
       - run: cargo clippy -p tether-desktop --all-targets -- -D warnings
       - run: cargo build --release -p tether-desktop
+      - name: Bundle
+        shell: pwsh
+        run: desktop/windows/bundle.ps1
+      - name: Installer
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+              choco install innosetup --yes --no-progress | Out-Null
+          }
+          $version = (cargo metadata --no-deps --format-version 1 | ConvertFrom-Json).packages |
+              Where-Object name -eq "tether-desktop" | Select-Object -ExpandProperty version
+          & $iscc /Q "/DVersion=$version" desktop\windows\tether.iss
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@v4
         with:
-          name: tether-windows-exe
-          path: target/release/tether.exe
+          name: tether-windows-setup
+          path: dist/Tether-*-setup.exe

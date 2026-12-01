@@ -7,8 +7,8 @@ iPhone.
 **Status:** early. The server, the shared client core, a terminal client and
 the desktop app (Linux and Windows) work: chats, voice and video calls, and
 screen sharing with sound. The Android app has chats and calls, watches
-shared screens with their sound, and rings while closed. Windows packaging
-and the iPhone app come next.
+shared screens with their sound, and rings while closed. The iPhone app
+comes next.
 
 ## How it works
 
@@ -111,6 +111,18 @@ the Visual Studio Build Tools):
 . desktop\windows\deps.ps1
 cargo run -p tether-desktop --release
 ```
+
+To make the installer, bundle the app with everything it loads, then build
+it with [Inno Setup](https://jrsoftware.org/isinfo.php) 6. CI does this on
+every push and keeps the result as a download on the run.
+
+```powershell
+desktop\windows\bundle.ps1
+iscc /DVersion=0.1.0 desktop\windows\tether.iss
+```
+
+It installs for the current user, without an administrator prompt, and
+upgrading or uninstalling keeps your account and messages.
 
 The database key is sealed with Windows' own data protection for your user
 account. Screen sharing shows Tether's own list of screens and windows; the

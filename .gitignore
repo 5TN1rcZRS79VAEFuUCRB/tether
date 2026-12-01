@@ -5,3 +5,4 @@ tether-device/
 *.db-shm
 db.key
 /server/tether.toml
+/dist
