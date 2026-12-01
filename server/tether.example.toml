@@ -28,3 +28,8 @@ inbox_items = 50000
 # api_url = "http://127.0.0.1:7880"
 # api_key = "tether"
 # api_secret = "at least 32 random characters"
+
+# Waking Android phones through Firebase Cloud Messaging. Pushes carry no
+# content, only "check your inbox" or "a call is ringing".
+# [push]
+# fcm_credentials = "/etc/tether/fcm.json"

@@ -23,6 +23,16 @@ pub struct Config {
     pub quota: QuotaConfig,
     /// Without this, calls are turned off.
     pub livekit: Option<LivekitConfig>,
+    #[serde(default)]
+    pub push: PushConfig,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PushConfig {
+    /// A Firebase service account key (JSON) for waking Android phones.
+    /// Without it, Android only hears about messages while Tether is open.
+    pub fcm_credentials: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

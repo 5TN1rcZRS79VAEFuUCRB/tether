@@ -16,22 +16,24 @@ use std::{net::SocketAddr, sync::Arc, time::Duration};
 use rusqlite::params;
 use tokio::net::TcpListener;
 
-use crate::{api::AppState, config::Config, db::Db, limits::RateLimiter};
+use crate::{api::AppState, config::Config, db::Db, limits::RateLimiter, push::Pusher};
 
 /// Build the server's state from its settings, opening the database.
 pub fn state(config: Config) -> anyhow::Result<AppState> {
     std::fs::create_dir_all(&config.data_dir)?;
     let db = Db::open(&config.data_dir.join("tether.db"))?;
     let signups = RateLimiter::new(config.signup.per_ip_per_day, Duration::from_secs(24 * 3600));
+    let http = reqwest::Client::builder().timeout(Duration::from_secs(10)).build()?;
+    let pusher = Pusher::new(config.push.fcm_credentials.as_deref(), http.clone())?;
     Ok(AppState {
         db,
         signups,
         links: RateLimiter::new(20, Duration::from_secs(3600)),
         config: Arc::new(config),
         notifier: Default::default(),
-        pusher: Default::default(),
+        pusher,
         crypto: Default::default(),
-        http: reqwest::Client::builder().timeout(Duration::from_secs(10)).build()?,
+        http,
     })
 }
 

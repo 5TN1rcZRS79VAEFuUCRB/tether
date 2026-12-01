@@ -36,6 +36,7 @@ import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -77,6 +78,13 @@ fun Chat(tether: Tether, client: TetherClient, conversationId: String, onBack: (
     val scope = rememberCoroutineScope()
     val list = rememberLazyListState()
 
+    DisposableEffect(conversationId) {
+        tether.visibleConversation.value = conversationId
+        tether.notifications.clearMessages(conversationId)
+        onDispose {
+            if (tether.visibleConversation.value == conversationId) tether.visibleConversation.value = null
+        }
+    }
     LaunchedEffect(conversationId) {
         suspend fun reload() {
             withContext(Dispatchers.IO) {

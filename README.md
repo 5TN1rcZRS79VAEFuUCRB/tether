@@ -115,6 +115,27 @@ Gradle builds the Rust core for the phone and generates its Kotlin bindings
 on the way. The database key is sealed by a key in the Android Keystore, so
 it never leaves the phone.
 
+APKs come out one per CPU type (`arm64-v8a` for phones, `x86_64` for the
+emulator). `./gradlew assembleRelease` signs with the key described in
+`~/.config/tether-release/signing.properties` (`storeFile`, `storePassword`,
+`keyAlias`, `keyPassword`); keep that key safe, since updates must be signed
+with the same one.
+
+### Push
+
+Without push, Android only hears about messages and calls while Tether is
+open. To wake it otherwise, create a Firebase project with an Android app
+for `xyz.t3500000.tether`, then:
+
+- put its `google-services.json` in `android/app/` (it stays out of git), and
+- give the server a service account key (Project settings → Service
+  accounts → Generate new private key) with `fcm_credentials` under `[push]`
+  in `tether.toml`.
+
+Pushes carry nothing but "check your inbox" or "a call is ringing". The
+phone then fetches and decrypts everything itself, so Google never sees who
+wrote what, or to whom.
+
 ## Tests
 
 ```sh

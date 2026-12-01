@@ -1,3 +1,5 @@
+import groovy.json.JsonSlurper
+import java.util.Properties
 import org.gradle.api.tasks.Exec
 
 plugins {
@@ -9,6 +11,32 @@ val ndk = "28.2.13676358"
 val repo = rootDir.parentFile
 val jniOut = layout.buildDirectory.dir("generated/jniLibs")
 val bindingsOut = layout.buildDirectory.dir("generated/uniffi")
+
+// The release key stays outside the repo. Without it, release builds are unsigned.
+val signing = Properties().apply {
+    val path = providers.gradleProperty("tetherSigning")
+        .getOrElse(System.getProperty("user.home") + "/.config/tether-release/signing.properties")
+    file(path).takeIf { it.exists() }?.inputStream()?.use(::load)
+}
+
+// The Firebase project's settings for push, from the console's
+// google-services.json. They identify the project, so they stay out of the
+// public repo; without them Tether builds without push.
+val firebase: Map<String, String> = file("google-services.json").takeIf { it.exists() }?.let { json ->
+    @Suppress("UNCHECKED_CAST")
+    val root = JsonSlurper().parse(json) as Map<String, Any?>
+    val project = root["project_info"] as Map<String, Any?>
+    val client = (root["client"] as List<Map<String, Any?>>).first {
+        ((it["client_info"] as Map<String, Any?>)["android_client_info"] as Map<String, Any?>)["package_name"] ==
+            "xyz.t3500000.tether"
+    }
+    mapOf(
+        "google_app_id" to (client["client_info"] as Map<String, Any?>)["mobilesdk_app_id"] as String,
+        "gcm_defaultSenderId" to project["project_number"] as String,
+        "google_api_key" to ((client["api_key"] as List<Map<String, Any?>>).first()["current_key"] as String),
+        "project_id" to project["project_id"] as String,
+    )
+} ?: emptyMap()
 
 android {
     namespace = "xyz.t3500000.tether"
@@ -23,16 +51,44 @@ android {
         targetSdk = 36
         versionCode = 1
         versionName = "0.1.0"
-        ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
+        // Firebase starts itself from these.
+        firebase.forEach { (name, value) -> resValue("string", name, value) }
+    }
+
+    signingConfigs {
+        if (signing.isNotEmpty()) {
+            create("release") {
+                storeFile = file(signing.getProperty("storeFile"))
+                storePassword = signing.getProperty("storePassword")
+                keyAlias = signing.getProperty("keyAlias")
+                keyPassword = signing.getProperty("keyPassword")
+            }
+        }
     }
 
     buildTypes {
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            signingConfig = signingConfigs.findByName("release")
         }
     }
 
-    buildFeatures { compose = true }
+    buildFeatures {
+        compose = true
+        resValues = true
+    }
+
+    // One APK per kind of phone CPU, instead of one carrying both.
+    splits {
+        abi {
+            isEnable = true
+            reset()
+            include("arm64-v8a", "x86_64")
+            isUniversalApk = false
+        }
+    }
 
     sourceSets["main"].jniLibs.directories.add(jniOut.get().asFile.path)
     sourceSets["main"].kotlin.directories.add(bindingsOut.get().asFile.path)
@@ -43,6 +99,9 @@ val buildCore by tasks.registering(Exec::class) {
     workingDir = repo
     val ndkDirectory = androidComponents.sdkComponents.ndkDirectory
     doFirst { environment("ANDROID_NDK_HOME", ndkDirectory.get().asFile.path) }
+    // Smaller and faster on phones; the desktop builds keep their own settings.
+    environment("CARGO_PROFILE_RELEASE_LTO", "fat")
+    environment("CARGO_PROFILE_RELEASE_CODEGEN_UNITS", "1")
     commandLine(
         "cargo", "ndk", "-t", "arm64-v8a", "-t", "x86_64", "--platform", "26",
         "-o", jniOut.get().asFile.path, "build", "-p", "tether-ffi", "--release",
@@ -68,11 +127,14 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-extended")
     implementation("androidx.core:core-ktx:1.18.0")
+    implementation(platform("com.google.firebase:firebase-bom:35.2.0"))
+    implementation("com.google.firebase:firebase-messaging")
     implementation("androidx.activity:activity-compose:1.13.0")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.11.1")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.11.1")
     implementation("androidx.lifecycle:lifecycle-process:2.11.1")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-play-services:1.11.0")
     implementation("io.livekit:livekit-android:2.31.0")
     // UniFFI's Kotlin calls into the Rust library through JNA.
     implementation("net.java.dev.jna:jna:5.19.1@aar")

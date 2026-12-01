@@ -60,6 +60,12 @@ fun App(tether: Tether) {
     val call by tether.calls.active.collectAsStateWithLifecycle()
     val ringing by tether.calls.ringing.collectAsStateWithLifecycle()
     val askForCall = rememberCallPermissions()
+    val answer by tether.answerRequest.collectAsStateWithLifecycle()
+    LaunchedEffect(answer) {
+        val request = answer ?: return@LaunchedEffect
+        tether.answerRequest.value = null
+        askForCall(request.video) { tether.calls.join(request.conversationId, request.callId, request.video) }
+    }
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         val signedIn = client
         when {
@@ -112,6 +118,11 @@ private fun Signedin(
     onJoin: (String, String, Boolean) -> Unit,
 ) {
     var open by rememberSaveable { mutableStateOf<String?>(null) }
+    val requested by tether.openRequest.collectAsStateWithLifecycle()
+    LaunchedEffect(requested) {
+        requested?.let { open = it }
+        tether.openRequest.value = null
+    }
     val conversation = open
     if (conversation == null) {
         Conversations(tether, client, onOpen = { open = it })

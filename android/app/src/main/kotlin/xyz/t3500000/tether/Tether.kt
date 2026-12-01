@@ -14,6 +14,11 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.tasks.await
+import android.util.Log
+import com.google.firebase.FirebaseApp
+import com.google.firebase.messaging.FirebaseMessaging
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import xyz.t3500000.tether.calls.Calls
@@ -54,8 +59,20 @@ class Tether(private val app: Application) {
     val problem: StateFlow<String?> = problemState
     val events: SharedFlow<Event> = eventFlow
     val calls = Calls(app, this, scope)
+    val notifications = Notifications(app)
 
-    private val foreground: Boolean
+    /** The conversation on screen, which needs no notifications. */
+    val visibleConversation = MutableStateFlow<String?>(null)
+
+    /** A notification asked to open this conversation. */
+    val openRequest = MutableStateFlow<String?>(null)
+
+    /** "Answer" was pressed on a ringing notification. */
+    val answerRequest = MutableStateFlow<Answer?>(null)
+
+    data class Answer(val conversationId: String, val callId: String, val video: Boolean)
+
+    val foreground: Boolean
         get() = ProcessLifecycleOwner.get().lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
 
     init {
@@ -83,6 +100,41 @@ class Tether(private val app: Application) {
             }
         })
         scope.launch { eventFlow.collect(calls::onEvent) }
+        scope.launch { eventFlow.collect(::notify) }
+    }
+
+    private fun notify(event: Event) {
+        if (event !is Event.Message || event.message.outgoing) return
+        val message = event.message
+        if (foreground && visibleConversation.value == message.conversationId) return
+        val conversation = runCatching { clientState.value?.conversation(message.conversationId) }.getOrNull() ?: return
+        notifications.message(message, conversation.title, conversation.kind)
+    }
+
+    /** The account, once it's open (or null if there is none). */
+    suspend fun awaitClient(): TetherClient? {
+        startingState.first { !it }
+        return clientState.value
+    }
+
+    /** A push arrived: fetch what's waiting. */
+    suspend fun wake() {
+        val client = awaitClient() ?: return
+        runCatching { client.sync() }.onFailure { Log.w("Tether", "couldn't sync after a push", it) }
+    }
+
+    /** Tell the server where to push, if this build has Firebase. */
+    fun registerPush(token: String? = null) {
+        val client = clientState.value ?: return
+        if (FirebaseApp.getApps(app).isEmpty()) return
+        scope.launch {
+            try {
+                val current = token ?: FirebaseMessaging.getInstance().token.await()
+                client.registerPush("fcm", current, null)
+            } catch (error: Exception) {
+                Log.w("Tether", "couldn't register for push", error)
+            }
+        }
     }
 
     /** A call ended: drop the live connection too if Tether is in the background. */
@@ -117,5 +169,6 @@ class Tether(private val app: Application) {
         })
         clientState.value = client
         if (foreground) client.connect()
+        registerPush()
     }
 }

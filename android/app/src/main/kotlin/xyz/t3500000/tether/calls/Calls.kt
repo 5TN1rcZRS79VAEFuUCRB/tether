@@ -75,12 +75,15 @@ class Calls(private val app: Application, private val tether: Tether, private va
 
     fun decline() {
         val ringing = ringingState.value ?: return
-        stopRinging()
-        val client = client ?: return
-        scope.launch {
-            runCatching { client.endCall(ringing.conversationId, ringing.callId, true) }
-                .onFailure { Log.w("Tether", "couldn't decline the call", it) }
-        }
+        scope.launch { decline(ringing.conversationId, ringing.callId) }
+    }
+
+    /** Also from the notification, when Tether may have only just started. */
+    suspend fun decline(conversationId: String, callId: String) {
+        if (ringingState.value?.callId == callId || ringingState.value == null) stopRinging()
+        val client = tether.awaitClient() ?: return
+        runCatching { client.endCall(conversationId, callId, true) }
+            .onFailure { Log.w("Tether", "couldn't decline the call", it) }
     }
 
     private fun open(conversationId: String, callId: String?, video: Boolean) {
@@ -320,16 +323,19 @@ class Calls(private val app: Application, private val tether: Tether, private va
         val heading = if (conversation.kind == ConversationKind.GROUP) "$caller in ${conversation.title}" else caller
         val active = activeState.value
         if (active != null) {
-            if (active.callId != callId) toast("$heading called while you were in a call.")
+            if (active.callId != callId) tether.notifications.missedCall("$heading called while you were in a call", conversationId)
             return
         }
         stopRinging()
-        ringingState.value = Ringing(conversationId, callId, heading, video)
-        startRingtone()
+        val ringing = Ringing(conversationId, callId, heading, video)
+        ringingState.value = ringing
+        // In the background (or with the screen off) the notification rings
+        // and opens the ringing screen; in the app, the app does.
+        if (tether.foreground) startRingtone() else tether.notifications.incomingCall(ringing, RING_SECONDS)
         ringTimeout = scope.launch {
             delay(RING_SECONDS * 1000)
             stopRinging()
-            toast("Missed call from $heading.")
+            tether.notifications.missedCall("Missed call from $heading", conversationId)
         }
     }
 
@@ -337,7 +343,7 @@ class Calls(private val app: Application, private val tether: Tether, private va
         val ringing = ringingState.value
         if (ringing != null && ringing.callId == callId) {
             stopRinging()
-            toast("Missed call from ${ringing.caller}.")
+            tether.notifications.missedCall("Missed call from ${ringing.caller}", conversationId)
         }
         val call = activeState.value ?: return
         val room = call.room
@@ -360,6 +366,7 @@ class Calls(private val app: Application, private val tether: Tether, private va
         ringTimeout?.cancel()
         ringTimeout = null
         ringingState.value = null
+        tether.notifications.stopRinging()
         ringtone?.stop()
         ringtone = null
         vibrator()?.cancel()
