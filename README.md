@@ -5,7 +5,7 @@ calls with screen sharing, sound included, on Linux, Windows, Android and
 iPhone.
 
 **Status:** early. The server, the shared client core, a terminal client and
-the Linux app's chats and voice calls work. Camera and screen sharing in the
+the Linux app's chats, voice and video calls work. Screen sharing with sound in the
 desktop app, then the phone apps, come next.
 
 ## How it works

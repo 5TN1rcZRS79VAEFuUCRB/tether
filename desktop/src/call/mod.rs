@@ -3,6 +3,7 @@
 //! One call at a time. The media lives in [`engine`] on the tokio runtime;
 //! this side owns the window and decides when a call ends.
 
+mod camera;
 pub mod engine;
 mod ring;
 mod view;
@@ -55,6 +56,7 @@ struct Ringing {
     conversation_id: String,
     call_id: String,
     caller: String,
+    video: bool,
     dialog: adw::AlertDialog,
     _ringer: Option<Ringer>,
     timeout: Option<glib::SourceId>,
@@ -74,17 +76,18 @@ impl Calls {
     }
 
     /// Call everyone in a conversation.
-    pub fn start(self: &Rc<Self>, conversation_id: &str) {
-        self.open(conversation_id, None);
+    pub fn start(self: &Rc<Self>, conversation_id: &str, video: bool) {
+        self.open(conversation_id, None, video);
     }
 
-    /// Join a call someone started.
+    /// Join a call someone started. Answering a video call turns your camera on.
     pub fn join(self: &Rc<Self>, conversation_id: &str, call_id: &str) {
+        let video = self.ringing.borrow().as_ref().is_some_and(|ringing| ringing.call_id == call_id && ringing.video);
         self.stop_ringing(false);
-        self.open(conversation_id, Some(call_id.to_owned()));
+        self.open(conversation_id, Some(call_id.to_owned()), video);
     }
 
-    fn open(self: &Rc<Self>, conversation_id: &str, call_id: Option<String>) {
+    fn open(self: &Rc<Self>, conversation_id: &str, call_id: Option<String>, video: bool) {
         let Some(ui) = self.ui() else { return };
         if let Some(active) = self.active.borrow().as_ref() {
             active.window.window.present();
@@ -135,6 +138,13 @@ impl Calls {
                 active.window.set_muted(ME, !button.is_active());
             }
         ));
+        active.window.camera.connect_toggled(clone!(
+            #[weak(rename_to = calls)]
+            self,
+            #[weak]
+            active,
+            move |button| calls.camera_toggled(&active, button.is_active())
+        ));
         active.window.window.present();
         *self.active.borrow_mut() = Some(active.clone());
 
@@ -144,7 +154,7 @@ impl Calls {
             let id = active.conversation_id.clone();
             let joined: tether_core::Result<CallJoin> = match call_id {
                 Some(call_id) => rt::run(async move { client.join_call(&id, &call_id).await }).await,
-                None => rt::run(async move { client.start_call(&id, false).await }).await,
+                None => rt::run(async move { client.start_call(&id, video).await }).await,
             };
             let join = match joined {
                 Ok(join) => join,
@@ -181,6 +191,9 @@ impl Calls {
                 ui.toast("No microphone found. Others can't hear you.");
             }
             active.window.connected();
+            if video {
+                active.window.camera.set_active(true);
+            }
             if active.dm && active.window.people() == 0 {
                 active.window.set_status(Some(if active.someone_came.get() { "" } else { "Calling…" }));
                 calls.no_answer_timer(&active);
@@ -194,6 +207,30 @@ impl Calls {
                     break;
                 }
                 calls.apply(&active, update);
+            }
+        });
+    }
+
+    fn camera_toggled(self: &Rc<Self>, active: &Rc<Active>, on: bool) {
+        let Some(engine) = active.engine.borrow().clone() else {
+            // Not connected yet: the button waits.
+            if on {
+                active.window.camera.set_active(false);
+            }
+            return;
+        };
+        let calls = self.clone();
+        let active = active.clone();
+        glib::spawn_future_local(async move {
+            let result = rt::run(async move { engine.set_camera(on).await }).await;
+            if let Err(error) = result {
+                tracing::warn!("camera: {error:#}");
+                if let Some(ui) = calls.ui() {
+                    ui.toast(&error.to_string());
+                }
+                if on {
+                    active.window.camera.set_active(false);
+                }
             }
         });
     }
@@ -252,10 +289,12 @@ impl Calls {
             Update::Encryption { identity, ok } => window.set_encryption(&Self::key_for(active, &identity), ok),
             Update::VideoStarted { identity, screen, slot } => {
                 let name = active.names.borrow().get(&identity).cloned().unwrap_or_default();
-                window.video_started(&identity, &name, screen, slot);
+                window.video_started(&Self::key_for(active, &identity), &name, screen, slot);
             }
-            Update::VideoFrame { identity, screen } => window.video_frame(&identity, screen),
-            Update::VideoStopped { identity, screen } => window.video_stopped(&identity, screen),
+            Update::VideoFrame { identity, screen } => window.video_frame(&Self::key_for(active, &identity), screen),
+            Update::VideoStopped { identity, screen } => {
+                window.video_stopped(&Self::key_for(active, &identity), screen)
+            }
             Update::Reconnecting => window.set_status(Some("Reconnecting…")),
             Update::Reconnected => window.set_status(None),
             Update::Ended { reason } => {
@@ -374,6 +413,7 @@ impl Calls {
             conversation_id: conversation_id.to_owned(),
             call_id: call_id.to_owned(),
             caller: heading,
+            video,
             dialog,
             _ringer: Ringer::start(),
             timeout: Some(timeout),

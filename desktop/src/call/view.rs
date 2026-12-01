@@ -35,6 +35,7 @@ pub struct CallWindow {
     order: RefCell<Vec<String>>,
     status: gtk::Label,
     pub microphone: gtk::ToggleButton,
+    pub camera: gtk::ToggleButton,
     pub hang_up: gtk::Button,
     tiles: RefCell<HashMap<String, Tile>>,
     started: Cell<Option<Instant>>,
@@ -72,6 +73,10 @@ impl CallWindow {
             .build();
         microphone.add_css_class("circular");
         microphone.add_css_class("call-control");
+        let camera =
+            gtk::ToggleButton::builder().icon_name("camera-disabled-symbolic").tooltip_text("Turn Camera On").build();
+        camera.add_css_class("circular");
+        camera.add_css_class("call-control");
         let hang_up = gtk::Button::builder().icon_name("call-stop-symbolic").tooltip_text("Leave Call").build();
         hang_up.add_css_class("circular");
         hang_up.add_css_class("destructive-action");
@@ -84,6 +89,7 @@ impl CallWindow {
             .margin_bottom(14)
             .build();
         controls.append(&microphone);
+        controls.append(&camera);
         controls.append(&hang_up);
 
         let toolbar = adw::ToolbarView::new();
@@ -97,6 +103,8 @@ impl CallWindow {
             .content(&toolbar)
             .transient_for(parent)
             .build();
+        // Part of the app, so it carries the app's id and keeps it running.
+        window.set_application(parent.as_ref().application().as_ref());
         window.add_css_class("call-window");
 
         let view = Rc::new(Self {
@@ -106,6 +114,7 @@ impl CallWindow {
             order: RefCell::default(),
             status,
             microphone,
+            camera,
             hang_up,
             tiles: RefCell::default(),
             started: Cell::new(None),
@@ -116,6 +125,11 @@ impl CallWindow {
             let on = button.is_active();
             button.set_icon_name(if on { "audio-input-microphone-symbolic" } else { "microphone-disabled-symbolic" });
             button.set_tooltip_text(Some(if on { "Mute" } else { "Unmute" }));
+        });
+        view.camera.connect_toggled(|button| {
+            let on = button.is_active();
+            button.set_icon_name(if on { "camera-web-symbolic" } else { "camera-disabled-symbolic" });
+            button.set_tooltip_text(Some(if on { "Turn Camera Off" } else { "Turn Camera On" }));
         });
         glib::timeout_add_seconds_local(
             1,

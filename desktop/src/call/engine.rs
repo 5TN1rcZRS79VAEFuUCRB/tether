@@ -17,12 +17,15 @@ use livekit::{
         audio_source::native::NativeAudioSource,
         audio_stream::native::NativeAudioStream,
         native::frame_cryptor::EncryptionState,
-        prelude::{AudioFrame, AudioSourceOptions, RtcAudioSource, VideoFormatType},
+        prelude::{AudioFrame, AudioSourceOptions, RtcAudioSource, RtcVideoSource, VideoFormatType, VideoResolution},
         stats::RtcStats,
+        video_source::native::NativeVideoSource,
         video_stream::native::NativeVideoStream,
     },
 };
 use tether_core::CallJoin;
+
+use super::camera::{self, Camera};
 
 /// One decoded video frame, ready for a GTK texture (bytes in R, G, B, A order).
 pub struct Frame {
@@ -38,7 +41,7 @@ pub struct FrameSlot(Arc<Mutex<Option<Frame>>>);
 
 impl FrameSlot {
     /// Store a frame; true if the window needs telling (the slot was empty).
-    fn put(&self, frame: Frame) -> bool {
+    pub fn put(&self, frame: Frame) -> bool {
         self.0.lock().unwrap().replace(frame).is_none()
     }
 
@@ -96,6 +99,8 @@ pub struct Engine {
     _audio: Option<PlatformAudio>,
     /// Muting the publication (not just the track) tells the others.
     microphone: Option<LocalTrackPublication>,
+    camera: tokio::sync::Mutex<Option<(Camera, LocalTrackPublication)>>,
+    updates: async_channel::Sender<Update>,
     tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
 }
 
@@ -157,7 +162,15 @@ impl Engine {
             None => None,
         };
 
-        let engine = Arc::new(Self { room, key_provider, _audio: audio, microphone, tasks: Mutex::default() });
+        let engine = Arc::new(Self {
+            room,
+            key_provider,
+            _audio: audio,
+            microphone,
+            camera: tokio::sync::Mutex::default(),
+            updates: sender.clone(),
+            tasks: Mutex::default(),
+        });
         // People already in the room.
         for participant in engine.room.remote_participants().values() {
             let _ = sender
@@ -260,6 +273,42 @@ impl Engine {
         }
     }
 
+    /// Turn the camera on or off. Others see it as a video track that comes
+    /// and goes; your own tile shows it too.
+    pub async fn set_camera(&self, on: bool) -> anyhow::Result<()> {
+        let mut camera = self.camera.lock().await;
+        let identity = self.room.local_participant().identity().to_string();
+        if !on {
+            if let Some((capture, publication)) = camera.take() {
+                drop(capture);
+                self.room.local_participant().unpublish_track(&publication.sid()).await?;
+                let _ = self.updates.send(Update::VideoStopped { identity, screen: false }).await;
+            }
+            return Ok(());
+        }
+        if camera.is_some() {
+            return Ok(());
+        }
+        let source = NativeVideoSource::new(VideoResolution { width: camera::WIDTH, height: camera::HEIGHT }, false);
+        let preview = FrameSlot::default();
+        let capture = {
+            let (source, preview, updates, identity) =
+                (source.clone(), preview.clone(), self.updates.clone(), identity.clone());
+            tokio::task::spawn_blocking(move || {
+                Camera::start(source, preview, move || {
+                    let _ = updates.try_send(Update::VideoFrame { identity: identity.clone(), screen: false });
+                })
+            })
+            .await??
+        };
+        let track = LocalVideoTrack::create_video_track("camera", RtcVideoSource::Native(source));
+        let options = TrackPublishOptions { source: TrackSource::Camera, simulcast: true, ..Default::default() };
+        let publication = self.room.local_participant().publish_track(LocalTrack::Video(track), options).await?;
+        let _ = self.updates.send(Update::VideoStarted { identity, screen: false, slot: preview }).await;
+        *camera = Some((capture, publication));
+        Ok(())
+    }
+
     pub fn has_microphone(&self) -> bool {
         self.microphone.is_some()
     }
@@ -269,6 +318,7 @@ impl Engine {
     }
 
     pub async fn leave(&self) {
+        self.camera.lock().await.take();
         for handle in self.tasks.lock().unwrap().drain(..) {
             handle.abort();
         }

@@ -24,6 +24,7 @@ pub struct ConversationView {
     title: adw::WindowTitle,
     menu: gtk::MenuButton,
     call: gtk::Button,
+    video_call: gtk::Button,
     request: adw::Banner,
     warning: adw::Banner,
     left: adw::Banner,
@@ -44,6 +45,8 @@ impl ConversationView {
         header.pack_end(&menu);
         let call = gtk::Button::builder().icon_name("call-start-symbolic").tooltip_text("Call").build();
         header.pack_end(&call);
+        let video_call = gtk::Button::builder().icon_name("camera-web-symbolic").tooltip_text("Video Call").build();
+        header.pack_end(&video_call);
 
         let request = adw::Banner::builder().button_label("Accept").build();
         let warning = adw::Banner::new("");
@@ -116,6 +119,7 @@ impl ConversationView {
             title,
             menu,
             call,
+            video_call,
             request,
             warning,
             left,
@@ -195,7 +199,16 @@ impl ConversationView {
             view,
             move |_| {
                 if let Some(ui) = view.ui.upgrade() {
-                    ui.calls.start(&view.id);
+                    ui.calls.start(&view.id, false);
+                }
+            }
+        ));
+        view.video_call.connect_clicked(clone!(
+            #[weak]
+            view,
+            move |_| {
+                if let Some(ui) = view.ui.upgrade() {
+                    ui.calls.start(&view.id, true);
                 }
             }
         ));
@@ -248,6 +261,7 @@ impl ConversationView {
         self.composer.set_sensitive(conversation.state == ConversationState::Active);
         self.menu.set_menu_model(Some(&menu_for(&conversation)));
         self.call.set_sensitive(conversation.state == ConversationState::Active);
+        self.video_call.set_sensitive(conversation.state == ConversationState::Active);
     }
 
     pub fn reload(self: &Rc<Self>) {
