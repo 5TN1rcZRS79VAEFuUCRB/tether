@@ -58,6 +58,7 @@ pub struct AppState {
     pub links: RateLimiter,
     pub crypto: Arc<RustCrypto>,
     pub http: reqwest::Client,
+    pub releases: crate::releases::Releases,
 }
 
 impl AppState {
@@ -79,6 +80,7 @@ impl AppState {
 pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/v1/health", get(|| async { "ok" }))
+        .route("/v1/updates", get(updates))
         .route("/v1/register", post(register))
         .route("/v1/auth/challenge", post(challenge))
         .route("/v1/auth/login", post(login))
@@ -229,6 +231,11 @@ fn insert_device(
         return Err(AppError::conflict("device_exists", "That device id or key is already registered."));
     }
     Ok(())
+}
+
+/// The newest release of the apps, if the server knows one. Anyone may ask.
+async fn updates(State(state): State<AppState>) -> Json<Option<tether_proto::Release>> {
+    Json(state.releases.latest())
 }
 
 async fn register(

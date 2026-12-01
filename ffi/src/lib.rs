@@ -216,6 +216,12 @@ impl TetherClient {
         call!(self, |client| client.sync())
     }
 
+    /// The newest release, if it's newer than `current_version` (the app's
+    /// own). Asked of the Tether server only.
+    pub async fn newer_release(&self, current_version: String) -> Result<Option<Release>, TetherError> {
+        Ok(call!(self, |client| client.newer_release(&current_version))?.map(Into::into))
+    }
+
     pub fn conversations(&self) -> Result<Vec<Conversation>, TetherError> {
         Ok(self.client.conversations()?.into_iter().map(Into::into).collect())
     }

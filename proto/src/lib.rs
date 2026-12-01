@@ -35,6 +35,35 @@ pub fn parse_credential_identity(identity: &[u8]) -> Option<(String, String)> {
     (!user.is_empty() && !device.is_empty()).then(|| (user.to_owned(), device.to_owned()))
 }
 
+/// The newest release of the apps, as the server last saw it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Release {
+    /// Like "0.2.0".
+    pub version: String,
+    /// The release page, with what changed and every download.
+    pub page_url: String,
+    /// The Windows installer.
+    pub windows_url: Option<String>,
+    /// The Android APK.
+    pub android_url: Option<String>,
+}
+
+/// Whether version `candidate` (like "0.10.1", maybe with a leading "v")
+/// comes after `current`. Numbers compare as numbers; anything after a "-"
+/// or "+" is ignored.
+pub fn is_newer_version(candidate: &str, current: &str) -> bool {
+    fn parts(version: &str) -> Vec<u64> {
+        let version = version.trim().trim_start_matches('v');
+        let core = version.split(['-', '+']).next().unwrap_or_default();
+        let mut numbers: Vec<u64> = core.split('.').map(|part| part.parse().unwrap_or(0)).collect();
+        while numbers.last() == Some(&0) {
+            numbers.pop();
+        }
+        numbers
+    }
+    parts(candidate) > parts(current)
+}
+
 /// An error answer from the server.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ErrorBody {
@@ -391,5 +420,21 @@ mod tests {
         assert_eq!(parse_credential_identity(identity.as_bytes()), Some(("u1".to_owned(), "d1".to_owned())));
         assert_eq!(parse_credential_identity(b"nocolon"), None);
         assert_eq!(parse_credential_identity(b":d"), None);
+    }
+}
+
+#[cfg(test)]
+mod version_tests {
+    use super::is_newer_version;
+
+    #[test]
+    fn versions_compare_as_numbers() {
+        assert!(is_newer_version("0.10.0", "0.9.3"));
+        assert!(is_newer_version("v0.2.0", "0.1.0"));
+        assert!(is_newer_version("1.0", "0.99.99"));
+        assert!(!is_newer_version("0.1.0", "0.1.0"));
+        assert!(!is_newer_version("0.1", "0.1.0"));
+        assert!(!is_newer_version("0.1.0", "0.2.0"));
+        assert!(!is_newer_version("0.2.0-beta", "0.2.0"));
     }
 }

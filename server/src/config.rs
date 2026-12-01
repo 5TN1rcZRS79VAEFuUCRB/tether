@@ -25,6 +25,16 @@ pub struct Config {
     pub livekit: Option<LivekitConfig>,
     #[serde(default)]
     pub push: PushConfig,
+    #[serde(default)]
+    pub updates: UpdatesConfig,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UpdatesConfig {
+    /// The GitHub repository ("owner/name") whose newest release the apps
+    /// are told about. Without it, apps hear of no updates.
+    pub github_repo: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]

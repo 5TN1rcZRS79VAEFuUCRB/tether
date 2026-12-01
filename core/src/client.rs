@@ -267,6 +267,13 @@ impl Client {
         (skew.abs() > crate::api::CLOCK_TOLERANCE_SECONDS).then(|| crate::error::clock_message(skew))
     }
 
+    /// The newest release, if it's newer than `current_version` (the app's
+    /// own). The server finds it; this device never contacts GitHub.
+    pub async fn newer_release(&self, current_version: &str) -> Result<Option<tether_proto::Release>> {
+        let release: Option<tether_proto::Release> = self.api().get("/v1/updates").await?;
+        Ok(release.filter(|release| tether_proto::is_newer_version(&release.version, current_version)))
+    }
+
     /// Ask the server the time again, so `clock_problem` notices a fixed
     /// clock even when nothing else is being sent.
     pub async fn recheck_clock(&self) {

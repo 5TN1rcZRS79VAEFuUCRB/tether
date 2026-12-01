@@ -108,9 +108,9 @@ impl Api {
     }
 
     /// Ask the server the time and fail if this device's clock is too far
-    /// off for encryption to work. Any answer carries the time, even a 404.
+    /// off for encryption to work. Any answer carries the time.
     pub async fn check_clock(&self) -> Result<()> {
-        self.send(Method::GET, "/", None, false).await?;
+        self.send(Method::GET, "/v1/health", None, false).await?;
         match self.clock_skew() {
             Some(skew) if skew.abs() > CLOCK_TOLERANCE_SECONDS => Err(Error::ClockWrong(skew)),
             _ => Ok(()),

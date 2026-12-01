@@ -18,6 +18,7 @@ mod views;
 pub use client::{Client, ClientConfig, PendingLink};
 pub use error::{Error, Result};
 pub use payload::Attachment;
+pub use tether_proto::Release;
 pub use views::*;
 
 /// Milliseconds since the Unix epoch.

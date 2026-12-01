@@ -10,6 +10,7 @@ pub mod limits;
 pub mod livekit;
 pub mod notify;
 pub mod push;
+pub mod releases;
 
 use std::{net::SocketAddr, sync::Arc, time::Duration};
 
@@ -34,12 +35,16 @@ pub fn state(config: Config) -> anyhow::Result<AppState> {
         pusher,
         crypto: Default::default(),
         http,
+        releases: Default::default(),
     })
 }
 
 /// Serve until the process is stopped.
 pub async fn serve(state: AppState, listener: TcpListener) -> anyhow::Result<()> {
     tokio::spawn(cleanup(state.clone()));
+    if let Some(repo) = state.config.updates.github_repo.clone() {
+        tokio::spawn(state.releases.clone().watch(repo, state.http.clone()));
+    }
     let app = api::router(state).into_make_service_with_connect_info::<SocketAddr>();
     axum::serve(listener, app).await?;
     Ok(())

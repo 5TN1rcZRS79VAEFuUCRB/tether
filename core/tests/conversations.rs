@@ -458,3 +458,20 @@ async fn deleted_accounts_leave_their_conversations() {
     assert_eq!(texts(&carol, &group).last().unwrap(), "alice: just us now");
     assert!(bob.sync().await.is_err(), "bob's sessions are gone");
 }
+
+#[tokio::test]
+async fn apps_hear_of_newer_releases_from_the_server() {
+    let server = common::server("").await;
+    let ana = server.register("ana", "laptop").await;
+    assert_eq!(ana.newer_release("0.1.0").await.unwrap(), None, "nothing known yet");
+
+    server.state.releases.set(Some(tether_core::Release {
+        version: "0.2.0".into(),
+        page_url: "https://example.org/releases/v0.2.0".into(),
+        windows_url: Some("https://example.org/Tether-0.2.0-setup.exe".into()),
+        android_url: None,
+    }));
+    let newer = ana.newer_release("0.1.0").await.unwrap().expect("0.2.0 is newer");
+    assert_eq!(newer.version, "0.2.0");
+    assert_eq!(ana.newer_release("0.2.0").await.unwrap(), None, "already up to date");
+}

@@ -40,6 +40,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -50,6 +52,7 @@ import kotlinx.coroutines.withContext
 import xyz.t3500000.tether.Tether
 import xyz.t3500000.tether.core.Conversation
 import xyz.t3500000.tether.core.ConversationState
+import xyz.t3500000.tether.core.Release
 import xyz.t3500000.tether.core.TetherClient
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -58,6 +61,14 @@ fun Conversations(tether: Tether, client: TetherClient, onOpen: (String) -> Unit
     var conversations by remember { mutableStateOf<List<Conversation>>(emptyList()) }
     var dialog by remember { mutableStateOf<String?>(null) }
     var menu by remember { mutableStateOf(false) }
+    var update by remember { mutableStateOf<Release?>(null) }
+    val context = LocalContext.current
+    LaunchedEffect(client) {
+        // Asked of the Tether server, which watches the releases; the phone
+        // never contacts GitHub just to check.
+        val version = context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: return@LaunchedEffect
+        update = runCatching { client.newerRelease(version) }.getOrNull()
+    }
     LaunchedEffect(client) {
         suspend fun reload() {
             conversations = withContext(Dispatchers.IO) { runCatching { client.conversations() }.getOrDefault(conversations) }
@@ -86,14 +97,17 @@ fun Conversations(tether: Tether, client: TetherClient, onOpen: (String) -> Unit
             )
         },
     ) { padding ->
-        if (conversations.isEmpty()) {
-            Box(Modifier.fillMaxSize().padding(padding).padding(32.dp), contentAlignment = Alignment.Center) {
-                Text("No conversations yet. Start one with New Chat.", color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-        } else {
-            LazyColumn(Modifier.fillMaxSize().padding(padding)) {
-                items(conversations, key = { it.id }) { conversation ->
-                    ConversationRow(conversation) { onOpen(conversation.id) }
+        Column(Modifier.fillMaxSize().padding(padding)) {
+            update?.let { release -> UpdateBanner(release) { update = null } }
+            if (conversations.isEmpty()) {
+                Box(Modifier.fillMaxWidth().weight(1f).padding(32.dp), contentAlignment = Alignment.Center) {
+                    Text("No conversations yet. Start one with New Chat.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            } else {
+                LazyColumn(Modifier.fillMaxWidth().weight(1f)) {
+                    items(conversations, key = { it.id }) { conversation ->
+                        ConversationRow(conversation) { onOpen(conversation.id) }
+                    }
                 }
             }
         }
@@ -107,6 +121,25 @@ fun Conversations(tether: Tether, client: TetherClient, onOpen: (String) -> Unit
             title = { Text(client.account().username) },
             text = { Text("Signed in on ${tether.serverUrl.removePrefix("https://")}.") },
         )
+    }
+}
+
+/** A newer Tether is out: download the APK (or open its page). */
+@Composable
+private fun UpdateBanner(release: Release, onDone: () -> Unit) {
+    val uris = LocalUriHandler.current
+    Row(
+        Modifier.fillMaxWidth()
+            .background(MaterialTheme.colorScheme.secondaryContainer)
+            .padding(start = 16.dp, end = 8.dp, top = 4.dp, bottom = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            "Tether ${release.version} is out.",
+            Modifier.weight(1f),
+            color = MaterialTheme.colorScheme.onSecondaryContainer,
+        )
+        TextButton({ uris.openUri(release.androidUrl ?: release.pageUrl); onDone() }) { Text("Download") }
     }
 }
 

@@ -75,6 +75,22 @@ pub enum ConversationState {
     Left,
 }
 
+/// A newer release of the apps.
+#[derive(uniffi::Record)]
+pub struct Release {
+    pub version: String,
+    /// The release page, with what changed.
+    pub page_url: String,
+    /// The Android APK, when the release has one.
+    pub android_url: Option<String>,
+}
+
+impl From<core::Release> for Release {
+    fn from(release: core::Release) -> Self {
+        Self { version: release.version, page_url: release.page_url, android_url: release.android_url }
+    }
+}
+
 #[derive(uniffi::Record)]
 pub struct Person {
     pub user_id: String,

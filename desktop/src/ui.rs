@@ -96,6 +96,9 @@ pub struct Ui {
     empty: adw::StatusPage,
     toasts: adw::ToastOverlay,
     clock_banner: adw::Banner,
+    update_banner: adw::Banner,
+    /// Where the update banner's button leads.
+    update_url: RefCell<String>,
     current: RefCell<Option<Rc<ConversationView>>>,
     refresh_queued: Cell<bool>,
     /// Decrypted attachments, by blob id.
@@ -145,6 +148,8 @@ impl Ui {
         // Shown while this computer's clock is too far off for encryption.
         let clock_banner = adw::Banner::new("");
         sidebar_toolbar.add_top_bar(&clock_banner);
+        let update_banner = adw::Banner::builder().button_label("Download").build();
+        sidebar_toolbar.add_top_bar(&update_banner);
         sidebar_toolbar.set_content(Some(&list_stack));
         let sidebar = adw::NavigationPage::builder().title("Tether").child(&sidebar_toolbar).build();
 
@@ -183,6 +188,8 @@ impl Ui {
             empty,
             toasts,
             clock_banner,
+            update_banner,
+            update_url: RefCell::default(),
             current: RefCell::default(),
             refresh_queued: Cell::new(false),
             files: RefCell::default(),
@@ -239,6 +246,7 @@ impl Ui {
         ui.listen(client);
         ui.refresh_list();
         ui.watch_clock();
+        ui.watch_updates();
         // Handlers only hold weak references; the window keeps the UI alive until it closes.
         let keep = RefCell::new(Some(ui.clone()));
         window.connect_destroy(move |_| drop(keep.borrow_mut().take()));
@@ -378,6 +386,51 @@ impl Ui {
                 }
             ),
         );
+    }
+
+    /// Tell about a newer release: soon after starting, then every 6 hours.
+    fn watch_updates(self: &Rc<Self>) {
+        self.update_banner.connect_button_clicked(clone!(
+            #[weak(rename_to = ui)]
+            self,
+            move |banner| {
+                banner.set_revealed(false);
+                gtk::UriLauncher::new(&ui.update_url.borrow()).launch(
+                    Some(&ui.window),
+                    None::<&gio::Cancellable>,
+                    |_| {},
+                );
+            }
+        ));
+        let check = clone!(
+            #[weak(rename_to = ui)]
+            self,
+            move || ui.check_for_update()
+        );
+        glib::timeout_add_seconds_local_once(10, check.clone());
+        glib::timeout_add_seconds_local(6 * 3600, move || {
+            check();
+            glib::ControlFlow::Continue
+        });
+    }
+
+    fn check_for_update(self: &Rc<Self>) {
+        let client = self.client.clone();
+        glib::spawn_future_local(clone!(
+            #[weak(rename_to = ui)]
+            self,
+            async move {
+                let found =
+                    rt::runtime().spawn(async move { client.newer_release(env!("CARGO_PKG_VERSION")).await }).await;
+                let Ok(Ok(Some(release))) = found else { return };
+                // Windows gets the installer itself; elsewhere, the release page.
+                let url =
+                    if cfg!(windows) { release.windows_url.unwrap_or(release.page_url) } else { release.page_url };
+                *ui.update_url.borrow_mut() = url;
+                ui.update_banner.set_title(&format!("Tether {} is out.", release.version));
+                ui.update_banner.set_revealed(true);
+            }
+        ));
     }
 
     fn show_clock_problem(&self) {

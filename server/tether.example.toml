@@ -33,3 +33,8 @@ inbox_items = 50000
 # content, only "check your inbox" or "a call is ringing".
 # [push]
 # fcm_credentials = "/etc/tether/fcm.json"
+
+# Tell the apps about new versions. The server checks this repository's
+# latest GitHub release every hour; the apps only ask the server.
+# [updates]
+# github_repo = "5TN1rcZRS79VAEFuUCRB/tether"

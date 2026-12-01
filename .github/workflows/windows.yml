@@ -4,10 +4,15 @@ on:
   push:
     branches: [main]
   pull_request:
+  # Publishing a release builds its installer and attaches it.
+  release:
+    types: [published]
 
 jobs:
   desktop:
     runs-on: windows-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
@@ -41,3 +46,9 @@ jobs:
         with:
           name: tether-windows-setup
           path: dist/Tether-*-setup.exe
+      - name: Attach to the release
+        if: github.event_name == 'release'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "${{ github.event.release.tag_name }}" (Get-Item dist\Tether-*-setup.exe).FullName --clobber
