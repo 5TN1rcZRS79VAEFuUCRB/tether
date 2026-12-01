@@ -1,0 +1,93 @@
+package xyz.t3500000.tether.calls
+
+import android.Manifest
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
+import android.os.Build
+import android.os.IBinder
+import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
+import androidx.core.content.ContextCompat
+import xyz.t3500000.tether.MainActivity
+import xyz.t3500000.tether.R
+import xyz.t3500000.tether.TetherApp
+
+/**
+ * Keeps a call going while Tether is in the background or the screen is off,
+ * with an ongoing notification to get back to it or hang up.
+ */
+class CallService : Service() {
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val calls = (application as TetherApp).tether.calls
+        if (intent?.action == ACTION_HANG_UP) {
+            calls.hangUp()
+            return START_NOT_STICKY
+        }
+        val call = calls.active.value
+        if (call == null) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        val manager = getSystemService(NotificationManager::class.java)
+        manager.createNotificationChannel(
+            NotificationChannel(CHANNEL, "Ongoing calls", NotificationManager.IMPORTANCE_LOW),
+        )
+        val open = PendingIntent.getActivity(
+            this, 0, Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            PendingIntent.FLAG_IMMUTABLE,
+        )
+        val hangUp = PendingIntent.getService(
+            this, 1, Intent(this, CallService::class.java).setAction(ACTION_HANG_UP), PendingIntent.FLAG_IMMUTABLE,
+        )
+        val notification = NotificationCompat.Builder(this, CHANNEL)
+            .setSmallIcon(R.drawable.ic_launcher_foreground)
+            .setContentTitle(call.title)
+            .setContentText(if (call.video) "Video call" else "Call")
+            .setCategory(Notification.CATEGORY_CALL)
+            .setOngoing(true)
+            .setContentIntent(open)
+            .addAction(0, "Hang Up", hangUp)
+            .build()
+        var types = 0
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            types = ServiceInfo.FOREGROUND_SERVICE_TYPE_PHONE_CALL
+            // Android only lets a call keep using these in the background if
+            // the service says so, and only says so if they're allowed.
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                if (granted(Manifest.permission.RECORD_AUDIO)) types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+                if (call.camera.value && granted(Manifest.permission.CAMERA)) {
+                    types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
+                }
+            }
+        }
+        ServiceCompat.startForeground(this, NOTIFICATION, notification, types)
+        return START_NOT_STICKY
+    }
+
+    private fun granted(permission: String) =
+        ContextCompat.checkSelfPermission(this, permission) == PackageManager.PERMISSION_GRANTED
+
+    companion object {
+        private const val CHANNEL = "call"
+        private const val NOTIFICATION = 1
+        private const val ACTION_HANG_UP = "xyz.t3500000.tether.HANG_UP"
+
+        /** Start, or show the call as it is now (e.g. once the camera is on). */
+        fun show(context: Context) {
+            ContextCompat.startForegroundService(context, Intent(context, CallService::class.java))
+        }
+
+        fun stop(context: Context) {
+            context.stopService(Intent(context, CallService::class.java))
+        }
+    }
+}

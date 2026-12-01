@@ -1,0 +1,73 @@
+package xyz.t3500000.tether.calls
+
+import io.livekit.android.room.Room
+import io.livekit.android.room.participant.Participant
+import io.livekit.android.room.track.Track
+import io.livekit.android.room.track.VideoTrack
+import kotlinx.coroutines.flow.MutableStateFlow
+
+/** One square in the call: a person, or the screen they're sharing. */
+data class Tile(
+    val key: String,
+    val name: String,
+    val local: Boolean,
+    val screen: Boolean,
+    val video: VideoTrack?,
+    val muted: Boolean,
+    /** Their media arrives but won't decrypt: a wrong or missing key. */
+    val undecryptable: Boolean,
+)
+
+/** A call this phone is in. */
+class Call(
+    val conversationId: String,
+    val title: String,
+    val dm: Boolean,
+    val video: Boolean,
+) {
+    @Volatile
+    var callId: String? = null
+    var room: Room? = null
+    var keys: CallKeys? = null
+    /** Joined someone else's call, rather than started one. */
+    var joined = false
+    var someoneCame = false
+    var over = false
+
+    val tiles = MutableStateFlow<List<Tile>>(emptyList())
+    val status = MutableStateFlow<String?>("Connecting…")
+    val microphone = MutableStateFlow(true)
+    val camera = MutableStateFlow(false)
+    val speaker = MutableStateFlow(video)
+    /** Identities whose media won't decrypt. */
+    val undecryptable = mutableSetOf<String>()
+
+    /** Rebuild the tiles from the room as it is now. */
+    fun refresh() {
+        val room = room ?: return
+        val tiles = mutableListOf<Tile>()
+        fun add(participant: Participant, local: Boolean) {
+            val identity = participant.identity?.value ?: return
+            val name = if (local) "You" else participant.name?.takeIf { it.isNotBlank() } ?: identity
+            val microphone = participant.getTrackPublication(Track.Source.MICROPHONE)
+            val camera = participant.getTrackPublication(Track.Source.CAMERA)
+            val screen = participant.getTrackPublication(Track.Source.SCREEN_SHARE)
+            val broken = identity in undecryptable
+            tiles += Tile(
+                key = identity,
+                name = name,
+                local = local,
+                screen = false,
+                video = (camera?.track as? VideoTrack)?.takeIf { camera.muted.not() },
+                muted = microphone == null || microphone.muted,
+                undecryptable = broken,
+            )
+            (screen?.track as? VideoTrack)?.let { track ->
+                tiles += Tile("$identity/screen", if (local) "Your screen" else "$name's screen", local, true, track, false, broken)
+            }
+        }
+        room.remoteParticipants.values.forEach { add(it, local = false) }
+        add(room.localParticipant, local = true)
+        this.tiles.value = tiles
+    }
+}

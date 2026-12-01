@@ -1,6 +1,10 @@
 package xyz.t3500000.tether.ui
 
+import android.Manifest
 import android.content.ClipData
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import android.content.Intent
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
@@ -53,26 +57,69 @@ fun App(tether: Tether) {
     val client by tether.client.collectAsStateWithLifecycle()
     val starting by tether.starting.collectAsStateWithLifecycle()
     val problem by tether.problem.collectAsStateWithLifecycle()
+    val call by tether.calls.active.collectAsStateWithLifecycle()
+    val ringing by tether.calls.ringing.collectAsStateWithLifecycle()
+    val askForCall = rememberCallPermissions()
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         val signedIn = client
         when {
             starting -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
             problem != null -> Message("Tether couldn't open your account on this phone.", problem!!)
             signedIn == null -> Onboarding(tether)
-            else -> Signedin(tether, signedIn)
+            else -> Signedin(
+                tether,
+                signedIn,
+                onCall = { conversation, video -> askForCall(video) { tether.calls.start(conversation, video) } },
+                onJoin = { conversation, call, video -> askForCall(video) { tether.calls.join(conversation, call, video) } },
+            )
+        }
+        // Calls cover everything, and leave the chat as it was underneath.
+        val current = call
+        val incoming = ringing
+        if (current != null) {
+            CallScreen(current, tether.calls)
+        } else if (incoming != null) {
+            IncomingCall(incoming, tether.calls) { askForCall(incoming.video) { tether.calls.answer() } }
         }
     }
 }
 
+/** Ask for what a call needs, then go ahead whatever the answer: without the
+ * microphone you can still listen and watch. */
 @Composable
-private fun Signedin(tether: Tether, client: TetherClient) {
+private fun rememberCallPermissions(): (Boolean, () -> Unit) -> Unit {
+    var then by remember { mutableStateOf<(() -> Unit)?>(null) }
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        then?.invoke()
+        then = null
+    }
+    return { video, next ->
+        val wanted = buildList {
+            add(Manifest.permission.RECORD_AUDIO)
+            if (video) add(Manifest.permission.CAMERA)
+            if (Build.VERSION.SDK_INT >= 33) add(Manifest.permission.POST_NOTIFICATIONS)
+        }
+        then = next
+        launcher.launch(wanted.toTypedArray())
+    }
+}
+
+@Composable
+private fun Signedin(
+    tether: Tether,
+    client: TetherClient,
+    onCall: (String, Boolean) -> Unit,
+    onJoin: (String, String, Boolean) -> Unit,
+) {
     var open by rememberSaveable { mutableStateOf<String?>(null) }
     val conversation = open
     if (conversation == null) {
         Conversations(tether, client, onOpen = { open = it })
     } else {
         BackHandler { open = null }
-        Chat(tether, client, conversation, onBack = { open = null })
+        Chat(tether, client, conversation, onBack = { open = null }, onCall = { video -> onCall(conversation, video) },
+            onJoin = { call, video -> onJoin(conversation, call, video) },
+        )
     }
 }
 

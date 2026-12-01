@@ -16,6 +16,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import xyz.t3500000.tether.calls.Calls
 import xyz.t3500000.tether.core.ClientConfig
 import xyz.t3500000.tether.core.Event
 import xyz.t3500000.tether.core.EventListener
@@ -52,6 +53,7 @@ class Tether(private val app: Application) {
     /** The account on this phone couldn't be opened. */
     val problem: StateFlow<String?> = problemState
     val events: SharedFlow<Event> = eventFlow
+    val calls = Calls(app, this, scope)
 
     private val foreground: Boolean
         get() = ProcessLifecycleOwner.get().lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
@@ -76,9 +78,16 @@ class Tether(private val app: Application) {
             }
 
             override fun onStop(owner: LifecycleOwner) {
-                clientState.value?.disconnect()
+                // A call needs to hear about key changes and hang-ups.
+                if (calls.active.value == null) clientState.value?.disconnect()
             }
         })
+        scope.launch { eventFlow.collect(calls::onEvent) }
+    }
+
+    /** A call ended: drop the live connection too if Tether is in the background. */
+    fun callFinished() {
+        if (!foreground) clientState.value?.disconnect()
     }
 
     private fun config() = ClientConfig(serverUrl, File(app.filesDir, "account").path, DbKey.get(app))

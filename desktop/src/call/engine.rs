@@ -4,7 +4,10 @@
 //! Everything here runs on the tokio runtime; the window hears about changes
 //! through [`Update`]s.
 
-use std::sync::{Arc, Mutex};
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicI32, Ordering},
+};
 
 use futures_util::StreamExt;
 use livekit::{
@@ -153,6 +156,8 @@ pub enum Update {
 pub struct Engine {
     room: Room,
     key_provider: KeyProvider,
+    /// The key slot this device encrypts with: the conversation's epoch mod 16.
+    key_index: AtomicI32,
     _audio: Option<PlatformAudio>,
     /// Muting the publication (not just the track) tells the others.
     microphone: Option<LocalTrackPublication>,
@@ -223,6 +228,7 @@ impl Engine {
         let engine = Arc::new(Self {
             room,
             key_provider,
+            key_index: AtomicI32::new(join.key_index.into()),
             _audio: audio,
             microphone,
             camera: tokio::sync::Mutex::default(),
@@ -236,6 +242,7 @@ impl Engine {
                 .send(Update::Joined { identity: participant.identity().to_string(), name: participant.name() })
                 .await;
         }
+        engine.encrypt_with_current_key();
         let handle = tokio::spawn(engine.clone().run(events, sender));
         engine.tasks.lock().unwrap().push(handle);
         Ok((engine, receiver))
@@ -322,6 +329,25 @@ impl Engine {
     pub fn set_key(&self, key: Vec<u8>, key_index: u8) {
         let _runtime = crate::rt::runtime().enter();
         self.key_provider.set_shared_key(key, key_index.into());
+        self.key_index.store(key_index.into(), Ordering::Relaxed);
+        self.encrypt_with_current_key();
+    }
+
+    /// Point this device's encryptors at the current key. WebRTC encrypts
+    /// with whichever slot a sender was told, slot 0 unless told otherwise,
+    /// so this runs after every publish and key change. Receivers read the
+    /// slot from each frame.
+    fn encrypt_with_current_key(&self) {
+        let me = self.room.local_participant().identity();
+        let index = self.key_index.load(Ordering::Relaxed);
+        let mut senders = 0;
+        for ((identity, _), cryptor) in self.room.e2ee_manager().frame_cryptors() {
+            if identity == me {
+                cryptor.set_key_index(index);
+                senders += 1;
+            }
+        }
+        tracing::info!("encrypting {senders} tracks with key slot {index}");
     }
 
     pub fn set_microphone(&self, on: bool) {
@@ -373,6 +399,7 @@ impl Engine {
         let track = LocalVideoTrack::create_video_track("camera", RtcVideoSource::Native(source));
         let options = TrackPublishOptions { source: TrackSource::Camera, simulcast: true, ..Default::default() };
         let publication = self.room.local_participant().publish_track(LocalTrack::Video(track), options).await?;
+        self.encrypt_with_current_key();
         let _ = self.updates.send(Update::VideoStarted { identity, screen: false, slot: preview }).await;
         *camera = Some((capture, publication));
         Ok(())
@@ -435,6 +462,7 @@ impl Engine {
             ..Default::default()
         };
         let video = self.room.local_participant().publish_track(LocalTrack::Video(track), options).await?;
+        self.encrypt_with_current_key();
         let sound = match self.share_sound().await {
             Ok(sound) => Some(sound),
             Err(error) => {
@@ -500,6 +528,7 @@ impl Engine {
                 return Err(error.into());
             }
         };
+        self.encrypt_with_current_key();
         Ok(Sound { _helper: child, feed, publication })
     }
 

@@ -20,6 +20,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.Call
+import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledIconButton
@@ -67,7 +69,7 @@ import xyz.t3500000.tether.core.TetherClient
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun Chat(tether: Tether, client: TetherClient, conversationId: String, onBack: () -> Unit) {
+fun Chat(tether: Tether, client: TetherClient, conversationId: String, onBack: () -> Unit, onCall: (Boolean) -> Unit, onJoin: (String, Boolean) -> Unit) {
     var conversation by remember { mutableStateOf<Conversation?>(null) }
     var messages by remember { mutableStateOf<List<Message>>(emptyList()) }
     var draft by rememberSaveable(conversationId) { mutableStateOf("") }
@@ -110,6 +112,12 @@ fun Chat(tether: Tether, client: TetherClient, conversationId: String, onBack: (
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Avatar(current?.title ?: "", 36.dp)
                         Text(current?.title ?: "", Modifier.padding(start = 12.dp), maxLines = 1)
+                    }
+                },
+                actions = {
+                    if (current?.state == ConversationState.ACTIVE) {
+                        IconButton({ onCall(false) }) { Icon(Icons.Default.Call, "Call") }
+                        IconButton({ onCall(true) }) { Icon(Icons.Default.Videocam, "Video Call") }
                     }
                 },
             )
@@ -159,13 +167,13 @@ fun Chat(tether: Tether, client: TetherClient, conversationId: String, onBack: (
             contentPadding = androidx.compose.foundation.layout.PaddingValues(12.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            items(messages, key = { it.id }) { message -> MessageItem(client, message, group) }
+            items(messages, key = { it.id }) { message -> MessageItem(client, message, group, onJoin) }
         }
     }
 }
 
 @Composable
-private fun MessageItem(client: TetherClient, message: Message, group: Boolean) {
+private fun MessageItem(client: TetherClient, message: Message, group: Boolean, onJoin: (String, Boolean) -> Unit) {
     val body = message.body
     if (body is MessageBody.Notice) {
         Text(
@@ -191,13 +199,18 @@ private fun MessageItem(client: TetherClient, message: Message, group: Boolean) 
                 when (body) {
                     is MessageBody.Text -> Text(body.text, style = MaterialTheme.typography.bodyLarge)
                     is MessageBody.Attachment -> AttachmentView(client, body.attachment)
-                    is MessageBody.Call -> Text(
-                        when {
-                            body.ended -> if (body.video) "📹 Video call ended" else "📞 Call ended"
-                            body.video -> "📹 Video call"
-                            else -> "📞 Call"
-                        },
-                    )
+                    is MessageBody.Call -> {
+                        Text(
+                            when {
+                                body.ended -> if (body.video) "📹 Video call ended" else "📞 Call ended"
+                                body.video -> "📹 Video call"
+                                else -> "📞 Call"
+                            },
+                        )
+                        if (!body.ended) {
+                            Button({ onJoin(body.callId, body.video) }, Modifier.padding(top = 4.dp)) { Text("Join") }
+                        }
+                    }
                     is MessageBody.Deleted -> Text(
                         "Message deleted",
                         color = MaterialTheme.colorScheme.onSurfaceVariant,

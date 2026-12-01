@@ -6,8 +6,9 @@ iPhone.
 
 **Status:** early. The server, the shared client core, a terminal client and
 the Linux app's chats, voice and video calls, and screen sharing with sound
-work. The Android app has chats; calls on it come next, then Windows and
-iPhone.
+work. The Android app has chats and calls, including watching a shared
+screen with its sound; ringing while it's closed (push) comes next, then
+Windows and iPhone.
 
 ## How it works
 
