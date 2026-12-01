@@ -131,6 +131,7 @@ class Tether(private val app: Application) {
             try {
                 val current = token ?: FirebaseMessaging.getInstance().token.await()
                 client.registerPush("fcm", current, null)
+                Log.i("Tether", "registered for push")
             } catch (error: Exception) {
                 Log.w("Tether", "couldn't register for push", error)
             }
