@@ -62,7 +62,15 @@ pub fn delete_account(connection: &mut Connection, username: &str) -> AppResult<
                 .query_map(params![group_id], |row| row.get(0))?
                 .collect::<Result<_, _>>()?;
             for other in others {
-                ds::enqueue(&transaction, &other, InboxKind::DeviceRemoved, &group_id, &gone, payload.as_bytes(), false)?;
+                ds::enqueue(
+                    &transaction,
+                    &other,
+                    InboxKind::DeviceRemoved,
+                    &group_id,
+                    &gone,
+                    payload.as_bytes(),
+                    false,
+                )?;
             }
         }
         transaction.execute("DELETE FROM inbox WHERE device_id = ?1", params![device_id])?;
@@ -83,7 +91,8 @@ pub fn run(db: &Db, blob_dir: &Path, action: Action) -> anyhow::Result<()> {
     db.with(|connection| {
         match action {
             Action::Ban { username } => {
-                let changed = connection.execute("UPDATE users SET banned = 1 WHERE username = ?1", params![username])?;
+                let changed =
+                    connection.execute("UPDATE users SET banned = 1 WHERE username = ?1", params![username])?;
                 connection.execute(
                     "DELETE FROM sessions WHERE device_id IN
                      (SELECT d.device_id FROM devices d JOIN users u ON u.user_id = d.user_id WHERE u.username = ?1)",
@@ -92,7 +101,8 @@ pub fn run(db: &Db, blob_dir: &Path, action: Action) -> anyhow::Result<()> {
                 println!("{}", if changed > 0 { "banned" } else { "no such user" });
             }
             Action::Unban { username } => {
-                let changed = connection.execute("UPDATE users SET banned = 0 WHERE username = ?1", params![username])?;
+                let changed =
+                    connection.execute("UPDATE users SET banned = 0 WHERE username = ?1", params![username])?;
                 println!("{}", if changed > 0 { "unbanned" } else { "no such user" });
             }
             Action::Delete { username } => match delete_account(connection, &username)? {
@@ -108,10 +118,8 @@ pub fn run(db: &Db, blob_dir: &Path, action: Action) -> anyhow::Result<()> {
                 let mut bytes = [0u8; 9];
                 rand::thread_rng().fill_bytes(&mut bytes);
                 let code = tether_proto::b64::encode(&bytes);
-                connection.execute(
-                    "INSERT INTO invites (code, created_at) VALUES (?1, ?2)",
-                    params![code, now_ms()],
-                )?;
+                connection
+                    .execute("INSERT INTO invites (code, created_at) VALUES (?1, ?2)", params![code, now_ms()])?;
                 println!("{code}");
             }
             Action::Signups { mode } => {

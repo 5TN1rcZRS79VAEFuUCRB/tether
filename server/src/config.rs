@@ -38,10 +38,7 @@ pub struct SignupConfig {
 
 impl Default for SignupConfig {
     fn default() -> Self {
-        Self {
-            invite_only: false,
-            per_ip_per_day: default_per_ip_per_day(),
-        }
+        Self { invite_only: false, per_ip_per_day: default_per_ip_per_day() }
     }
 }
 

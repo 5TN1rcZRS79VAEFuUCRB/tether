@@ -127,12 +127,7 @@ mod serde_bytes_compat {
 
 impl Envelope {
     pub fn new(body: Body) -> Self {
-        Self {
-            v: VERSION,
-            id: uuid::Uuid::new_v4().simple().to_string(),
-            sent_at: crate::now_ms(),
-            body,
-        }
+        Self { v: VERSION, id: uuid::Uuid::new_v4().simple().to_string(), sent_at: crate::now_ms(), body }
     }
 
     pub fn encode(&self) -> Vec<u8> {

@@ -70,13 +70,7 @@ pub fn join_token(config: &LivekitConfig, room: &str, identity: &str, name: &str
 
 /// Create the room if it isn't there yet (LiveKit runs with `auto_create: false`).
 pub async fn ensure_room(http: &reqwest::Client, config: &LivekitConfig, room: &str) -> AppResult<()> {
-    let token = sign(
-        config,
-        "tether-server",
-        None,
-        VideoGrant { room_create: true, ..Default::default() },
-        60,
-    )?;
+    let token = sign(config, "tether-server", None, VideoGrant { room_create: true, ..Default::default() }, 60)?;
     let url = format!("{}/twirp/livekit.RoomService/CreateRoom", config.api_url.trim_end_matches('/'));
     let response = http
         .post(url)

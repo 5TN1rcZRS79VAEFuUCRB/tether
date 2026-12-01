@@ -14,10 +14,7 @@ pub struct Provider<'a> {
 
 impl<'a> Provider<'a> {
     pub fn new(crypto: &'a RustCrypto, connection: &'a Connection) -> Self {
-        Self {
-            crypto,
-            storage: MlsStorage::new(connection),
-        }
+        Self { crypto, storage: MlsStorage::new(connection) }
     }
 }
 

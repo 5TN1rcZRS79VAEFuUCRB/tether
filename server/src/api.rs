@@ -95,10 +95,7 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/inbox", get(inbox))
         .route("/v1/inbox/ack", post(ack_inbox))
         .route("/v1/stream", get(stream))
-        .route(
-            "/v1/blobs",
-            post(upload_blob).layer(DefaultBodyLimit::max(proto::MAX_BLOB_SIZE)),
-        )
+        .route("/v1/blobs", post(upload_blob).layer(DefaultBodyLimit::max(proto::MAX_BLOB_SIZE)))
         .route("/v1/blobs/{blob_id}", get(download_blob))
         .route("/v1/push", post(register_push))
         .route("/v1/calls/token", post(call_token))
@@ -176,11 +173,7 @@ fn new_session(connection: &Connection, device: &DeviceRef) -> AppResult<Session
         "INSERT INTO sessions (token_hash, device_id, created_at) VALUES (?1, ?2, ?3)",
         params![Sha256::digest(token.as_bytes()).to_vec(), device.device_id, now_ms()],
     )?;
-    Ok(SessionResponse {
-        user_id: device.user_id.clone(),
-        device_id: device.device_id.clone(),
-        session_token: token,
-    })
+    Ok(SessionResponse { user_id: device.user_id.clone(), device_id: device.device_id.clone(), session_token: token })
 }
 
 fn check_new_device(device: &NewDevice) -> AppResult<()> {
@@ -197,9 +190,7 @@ fn check_new_device(device: &NewDevice) -> AppResult<()> {
 }
 
 fn check_uuid(id: &str) -> AppResult<()> {
-    uuid::Uuid::parse_str(id)
-        .map(|_| ())
-        .map_err(|_| AppError::bad_request("bad_id", "Ids are UUIDs."))
+    uuid::Uuid::parse_str(id).map(|_| ()).map_err(|_| AppError::bad_request("bad_id", "Ids are UUIDs."))
 }
 
 /// The certificate must be signed by `identity_key` and describe exactly this device.
@@ -212,13 +203,22 @@ fn check_certificate(
 ) -> AppResult<()> {
     let certificate = DeviceCertificate::verify(certificate, identity_key)
         .map_err(|error| AppError::bad_request("bad_certificate", error.to_string()))?;
-    if certificate.user_id != user_id || certificate.device_id != device_id || certificate.signature_key != signature_key {
+    if certificate.user_id != user_id
+        || certificate.device_id != device_id
+        || certificate.signature_key != signature_key
+    {
         return Err(AppError::bad_request("bad_certificate", "The certificate is for another device."));
     }
     Ok(())
 }
 
-fn insert_device(connection: &Connection, user_id: &str, device_id: &str, device: &NewDevice, certificate: &[u8]) -> AppResult<()> {
+fn insert_device(
+    connection: &Connection,
+    user_id: &str,
+    device_id: &str,
+    device: &NewDevice,
+    certificate: &[u8],
+) -> AppResult<()> {
     let now = now_ms();
     let inserted = connection.execute(
         "INSERT OR IGNORE INTO devices (device_id, user_id, name, platform, signature_key, certificate, created_at, last_seen)
@@ -265,9 +265,8 @@ async fn register(
         .db
         .call(move |connection| {
             let transaction = connection.transaction()?;
-            let invite_only = setting(&transaction, "invite_only")?
-                .map(|value| value == "true")
-                .unwrap_or(invite_only_default);
+            let invite_only =
+                setting(&transaction, "invite_only")?.map(|value| value == "true").unwrap_or(invite_only_default);
             if invite_only {
                 let code = request.invite_code.as_deref().unwrap_or_default();
                 let used = transaction.execute(
@@ -298,7 +297,10 @@ async fn register(
     Ok(Json(session))
 }
 
-async fn challenge(State(state): State<AppState>, Json(request): Json<ChallengeRequest>) -> AppResult<Json<ChallengeResponse>> {
+async fn challenge(
+    State(state): State<AppState>,
+    Json(request): Json<ChallengeRequest>,
+) -> AppResult<Json<ChallengeResponse>> {
     let mut challenge = vec![0; 32];
     rand::thread_rng().fill_bytes(&mut challenge);
     let stored = challenge.clone();
@@ -374,12 +376,20 @@ fn load_user(connection: &Connection, by: &str, value: &str) -> AppResult<UserIn
     Ok(UserInfo { user_id: user.0, username: user.1, identity_key: user.2, devices })
 }
 
-async fn user_by_name(State(state): State<AppState>, _auth: Auth, Path(username): Path<String>) -> AppResult<Json<UserInfo>> {
+async fn user_by_name(
+    State(state): State<AppState>,
+    _auth: Auth,
+    Path(username): Path<String>,
+) -> AppResult<Json<UserInfo>> {
     let username = username.to_lowercase();
     Ok(Json(state.db.call(move |connection| load_user(connection, "username", &username)).await?))
 }
 
-async fn user_by_id(State(state): State<AppState>, _auth: Auth, Path(user_id): Path<String>) -> AppResult<Json<UserInfo>> {
+async fn user_by_id(
+    State(state): State<AppState>,
+    _auth: Auth,
+    Path(user_id): Path<String>,
+) -> AppResult<Json<UserInfo>> {
     Ok(Json(state.db.call(move |connection| load_user(connection, "user_id", &user_id)).await?))
 }
 
@@ -393,7 +403,9 @@ fn check_key_package(crypto: &RustCrypto, bytes: &[u8], caller: &DeviceRef, sign
     let identity = BasicCredential::try_from(leaf.credential().clone())
         .ok()
         .and_then(|credential| proto::parse_credential_identity(credential.identity()));
-    if identity != Some((caller.user_id.clone(), caller.device_id.clone())) || leaf.signature_key().as_slice() != signature_key {
+    if identity != Some((caller.user_id.clone(), caller.device_id.clone()))
+        || leaf.signature_key().as_slice() != signature_key
+    {
         return Err(AppError::bad_request("bad_key_package", "That key package isn't for this device."));
     }
     Ok(key_package.last_resort())
@@ -424,7 +436,10 @@ async fn upload_key_packages(
             if let Some(last_resort) = &request.last_resort
                 && !check_key_package(&crypto, last_resort, &caller, &signature_key)?
             {
-                return Err(AppError::bad_request("bad_key_package", "The last-resort key package isn't marked as one."));
+                return Err(AppError::bad_request(
+                    "bad_key_package",
+                    "The last-resort key package isn't marked as one.",
+                ));
             }
             let transaction = connection.transaction()?;
             let stored: i64 = transaction.query_row(
@@ -533,12 +548,13 @@ async fn claim_key_packages(
     Ok(Json(ClaimedKeyPackages { key_packages: claimed }))
 }
 
-async fn create_group(State(state): State<AppState>, Auth(caller): Auth, Json(request): Json<CreateGroup>) -> AppResult<StatusCode> {
+async fn create_group(
+    State(state): State<AppState>,
+    Auth(caller): Auth,
+    Json(request): Json<CreateGroup>,
+) -> AppResult<StatusCode> {
     let crypto = state.crypto.clone();
-    state
-        .db
-        .call(move |connection| ds::create_group(connection, &crypto, &caller, &request.group_info))
-        .await?;
+    state.db.call(move |connection| ds::create_group(connection, &crypto, &caller, &request.group_info)).await?;
     Ok(StatusCode::CREATED)
 }
 
@@ -559,7 +575,11 @@ async fn send_commit(
     Ok(Json(CommitAccepted { epoch }))
 }
 
-async fn group_status(State(state): State<AppState>, Auth(caller): Auth, Path(group_id): Path<String>) -> AppResult<Json<GroupStatus>> {
+async fn group_status(
+    State(state): State<AppState>,
+    Auth(caller): Auth,
+    Path(group_id): Path<String>,
+) -> AppResult<Json<GroupStatus>> {
     let epoch = state.db.call(move |connection| ds::status(connection, &caller, &group_id)).await?;
     Ok(Json(GroupStatus { epoch }))
 }
@@ -622,7 +642,11 @@ fn inbox_kind(text: &str) -> InboxKind {
     serde_json::from_value(serde_json::Value::String(text.to_owned())).unwrap_or(InboxKind::Message)
 }
 
-async fn inbox(State(state): State<AppState>, Auth(caller): Auth, Query(query): Query<InboxQuery>) -> AppResult<Json<InboxPage>> {
+async fn inbox(
+    State(state): State<AppState>,
+    Auth(caller): Auth,
+    Query(query): Query<InboxQuery>,
+) -> AppResult<Json<InboxPage>> {
     let page = state
         .db
         .call(move |connection| {
@@ -651,7 +675,11 @@ async fn inbox(State(state): State<AppState>, Auth(caller): Auth, Query(query): 
     Ok(Json(page))
 }
 
-async fn ack_inbox(State(state): State<AppState>, Auth(caller): Auth, Json(request): Json<AckInbox>) -> AppResult<StatusCode> {
+async fn ack_inbox(
+    State(state): State<AppState>,
+    Auth(caller): Auth,
+    Json(request): Json<AckInbox>,
+) -> AppResult<StatusCode> {
     state
         .db
         .call(move |connection| {
@@ -721,7 +749,10 @@ async fn upload_blob(State(state): State<AppState>, Auth(caller): Auth, body: By
                 params![user_id, size, quota],
             )?;
             if updated == 0 {
-                return Err(AppError::forbidden("quota", "Your attachment space is full. Old attachments expire after a while."));
+                return Err(AppError::forbidden(
+                    "quota",
+                    "Your attachment space is full. Old attachments expire after a while.",
+                ));
             }
             connection.execute(
                 "INSERT INTO blobs (blob_id, owner_user_id, size, created_at) VALUES (?1, ?2, ?3, ?4)",
@@ -746,7 +777,11 @@ async fn download_blob(State(state): State<AppState>, _auth: Auth, Path(blob_id)
     Ok(([(header::CONTENT_TYPE, "application/octet-stream")], Body::from(bytes)).into_response())
 }
 
-async fn register_push(State(state): State<AppState>, Auth(caller): Auth, Json(request): Json<RegisterPush>) -> AppResult<StatusCode> {
+async fn register_push(
+    State(state): State<AppState>,
+    Auth(caller): Auth,
+    Json(request): Json<RegisterPush>,
+) -> AppResult<StatusCode> {
     if !matches!(request.service.as_str(), "fcm" | "apns" | "none") {
         return Err(AppError::bad_request("bad_service", "Push service must be fcm, apns or none."));
     }
@@ -763,7 +798,11 @@ async fn register_push(State(state): State<AppState>, Auth(caller): Auth, Json(r
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn call_token(State(state): State<AppState>, Auth(caller): Auth, Json(request): Json<CallTokenRequest>) -> AppResult<Json<CallToken>> {
+async fn call_token(
+    State(state): State<AppState>,
+    Auth(caller): Auth,
+    Json(request): Json<CallTokenRequest>,
+) -> AppResult<Json<CallToken>> {
     let Some(livekit) = state.config.livekit.clone() else {
         return Err(AppError::new(StatusCode::SERVICE_UNAVAILABLE, "calls_off", "Calls aren't set up on this server."));
     };
@@ -836,7 +875,11 @@ fn live_link(connection: &Connection, link_id: &str) -> AppResult<LiveLink> {
         .ok_or_else(|| AppError::not_found("unknown_link", "That link code expired. Start again on the new device."))
 }
 
-async fn link_info(State(state): State<AppState>, _auth: Auth, Path(link_id): Path<String>) -> AppResult<Json<LinkInfo>> {
+async fn link_info(
+    State(state): State<AppState>,
+    _auth: Auth,
+    Path(link_id): Path<String>,
+) -> AppResult<Json<LinkInfo>> {
     let (ephemeral_key, sealed, _) = state.db.call(move |connection| live_link(connection, &link_id)).await?;
     if sealed.is_some() {
         return Err(AppError::conflict("link_used", "That link code was already used."));
@@ -931,7 +974,11 @@ async fn complete_link(
     Ok(Json(session))
 }
 
-async fn block(State(state): State<AppState>, Auth(caller): Auth, Json(request): Json<BlockRequest>) -> AppResult<StatusCode> {
+async fn block(
+    State(state): State<AppState>,
+    Auth(caller): Auth,
+    Json(request): Json<BlockRequest>,
+) -> AppResult<StatusCode> {
     state
         .db
         .call(move |connection| {
@@ -945,7 +992,11 @@ async fn block(State(state): State<AppState>, Auth(caller): Auth, Json(request):
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn unblock(State(state): State<AppState>, Auth(caller): Auth, Json(request): Json<BlockRequest>) -> AppResult<StatusCode> {
+async fn unblock(
+    State(state): State<AppState>,
+    Auth(caller): Auth,
+    Json(request): Json<BlockRequest>,
+) -> AppResult<StatusCode> {
     state
         .db
         .call(move |connection| {

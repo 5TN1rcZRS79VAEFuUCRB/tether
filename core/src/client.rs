@@ -213,9 +213,7 @@ impl Client {
         }
         let api = Api::new(&config.server_url)?;
         let key = LinkKey::generate();
-        let created: LinkCreated = api
-            .post("/v1/link", &LinkRequest { ephemeral_key: key.public().to_vec() })
-            .await?;
+        let created: LinkCreated = api.post("/v1/link", &LinkRequest { ephemeral_key: key.public().to_vec() }).await?;
         Ok(PendingLink {
             config,
             api,
@@ -359,9 +357,8 @@ impl Client {
             .trim()
             .strip_prefix("tether-link:")
             .ok_or_else(|| Error::Invalid("That isn't a Tether link code.".into()))?;
-        let (link_id, key) = rest
-            .split_once(':')
-            .ok_or_else(|| Error::Invalid("That link code is incomplete.".into()))?;
+        let (link_id, key) =
+            rest.split_once(':').ok_or_else(|| Error::Invalid("That link code is incomplete.".into()))?;
         let key: [u8; 32] = proto::b64::decode(key)
             .ok()
             .and_then(|key| key.try_into().ok())
@@ -374,9 +371,7 @@ impl Client {
         .map_err(|error| Error::Invalid(error.to_string()))?;
         // The key comes from the code itself, so the server can't swap in its own.
         let sealed = seal::seal_for_link(&key, &secrets)?;
-        self.api()
-            .post_empty(&format!("/v1/link/{link_id}/approve"), &LinkApproval { sealed })
-            .await
+        self.api().post_empty(&format!("/v1/link/{link_id}/approve"), &LinkApproval { sealed }).await
     }
 
     /// Keep enough key packages on the server for others to add this device.
@@ -393,25 +388,21 @@ impl Client {
             for _ in 0..wanted {
                 key_packages.push(self.new_key_package(&provider, false)?);
             }
-            let last_resort = (!count.has_last_resort)
-                .then(|| self.new_key_package(&provider, true))
-                .transpose()?;
+            let last_resort = (!count.has_last_resort).then(|| self.new_key_package(&provider, true)).transpose()?;
             (key_packages, last_resort)
         };
-        self.api()
-            .post_empty("/v1/keypackages", &UploadKeyPackages { key_packages, last_resort })
-            .await
+        self.api().post_empty("/v1/keypackages", &UploadKeyPackages { key_packages, last_resort }).await
     }
 
     fn new_key_package(&self, provider: &Provider, last_resort: bool) -> Result<Vec<u8>> {
-        let capabilities = Capabilities::new(None, Some(&[CIPHERSUITE]), Some(&[ExtensionType::LastResort]), None, None);
+        let capabilities =
+            Capabilities::new(None, Some(&[CIPHERSUITE]), Some(&[ExtensionType::LastResort]), None, None);
         let mut builder = KeyPackage::builder().leaf_node_capabilities(capabilities);
         if last_resort {
             builder = builder.mark_as_last_resort();
         }
-        let bundle = builder
-            .build(CIPHERSUITE, provider, self.signer(), self.credential_with_key())
-            .map_err(Error::crypto)?;
+        let bundle =
+            builder.build(CIPHERSUITE, provider, self.signer(), self.credential_with_key()).map_err(Error::crypto)?;
         bundle.key_package().tls_serialize_detached().map_err(Error::crypto)
     }
 
@@ -526,19 +517,14 @@ impl Client {
 
     /// Block someone: they can't add you to conversations, and their messages are hidden.
     pub async fn block(&self, user_id: &str) -> Result<()> {
-        self.api()
-            .post_empty("/v1/block", &proto::BlockRequest { user_id: user_id.to_owned() })
-            .await?;
-        self.db()
-            .execute("UPDATE users SET blocked = 1, contact = 0 WHERE user_id = ?1", params![user_id])?;
+        self.api().post_empty("/v1/block", &proto::BlockRequest { user_id: user_id.to_owned() }).await?;
+        self.db().execute("UPDATE users SET blocked = 1, contact = 0 WHERE user_id = ?1", params![user_id])?;
         self.emit(Event::ConversationsChanged);
         Ok(())
     }
 
     pub async fn unblock(&self, user_id: &str) -> Result<()> {
-        self.api()
-            .post_empty("/v1/unblock", &proto::BlockRequest { user_id: user_id.to_owned() })
-            .await?;
+        self.api().post_empty("/v1/unblock", &proto::BlockRequest { user_id: user_id.to_owned() }).await?;
         self.db().execute("UPDATE users SET blocked = 0 WHERE user_id = ?1", params![user_id])?;
         self.emit(Event::ConversationsChanged);
         Ok(())
@@ -546,12 +532,7 @@ impl Client {
 
     /// Tell the server where to wake this device (phones).
     pub async fn register_push(&self, service: &str, token: Option<String>, voip_token: Option<String>) -> Result<()> {
-        self.api()
-            .post_empty(
-                "/v1/push",
-                &proto::RegisterPush { service: service.to_owned(), token, voip_token },
-            )
-            .await
+        self.api().post_empty("/v1/push", &proto::RegisterPush { service: service.to_owned(), token, voip_token }).await
     }
 }
 

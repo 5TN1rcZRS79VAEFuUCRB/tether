@@ -37,7 +37,6 @@ impl Api {
         })
     }
 
-
     pub fn set_token(&self, token: Option<String>) {
         *self.token.write().expect("token lock") = token;
     }
@@ -67,7 +66,13 @@ impl Api {
     }
 
     /// Send a request, logging in again once if the session ended.
-    async fn request(&self, method: Method, path: &str, body: Option<Vec<u8>>, json: bool) -> Result<reqwest::Response> {
+    async fn request(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<Vec<u8>>,
+        json: bool,
+    ) -> Result<reqwest::Response> {
         let response = self.send(method.clone(), path, body.clone(), json).await?;
         if response.status() == StatusCode::UNAUTHORIZED && self.login.read().expect("login lock").is_some() {
             self.relogin().await?;
@@ -133,9 +138,8 @@ impl Api {
             (login.device_id.clone(), login.signing_key.clone())
         };
         self.set_token(None);
-        let challenge: ChallengeResponse = self
-            .post_unauthenticated("/v1/auth/challenge", &ChallengeRequest { device_id: device_id.clone() })
-            .await?;
+        let challenge: ChallengeResponse =
+            self.post_unauthenticated("/v1/auth/challenge", &ChallengeRequest { device_id: device_id.clone() }).await?;
         let signature = signing_key.sign(&login_message(&challenge.challenge)).to_bytes().to_vec();
         let session: SessionResponse = self
             .post_unauthenticated(
@@ -148,7 +152,16 @@ impl Api {
     }
 
     async fn post_unauthenticated<B: Serialize, T: DeserializeOwned>(&self, path: &str, body: &B) -> Result<T> {
-        let response = Self::check(self.send(Method::POST, path, Some(serde_json::to_vec(body).map_err(|e| Error::Invalid(e.to_string()))?), true).await?).await?;
+        let response = Self::check(
+            self.send(
+                Method::POST,
+                path,
+                Some(serde_json::to_vec(body).map_err(|e| Error::Invalid(e.to_string()))?),
+                true,
+            )
+            .await?,
+        )
+        .await?;
         Ok(response.json().await?)
     }
 

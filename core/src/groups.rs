@@ -17,8 +17,7 @@ use crate::{
     provider::Provider,
     seal,
     views::{
-        CallJoin, Conversation, ConversationKind, ConversationState, Event, Message, MessageBody, MessageStatus,
-        Person,
+        CallJoin, Conversation, ConversationKind, ConversationState, Event, Message, MessageBody, MessageStatus, Person,
     },
 };
 
@@ -100,10 +99,8 @@ pub(crate) fn store_message(connection: &Connection, message: &Message) -> Resul
 }
 
 fn set_status(connection: &Connection, conversation_id: &str, message_id: &str, status: MessageStatus) -> Result<()> {
-    let status = serde_json::to_value(status)
-        .ok()
-        .and_then(|value| value.as_str().map(str::to_owned))
-        .unwrap_or_default();
+    let status =
+        serde_json::to_value(status).ok().and_then(|value| value.as_str().map(str::to_owned)).unwrap_or_default();
     connection.execute(
         "UPDATE messages SET status = ?3 WHERE group_id = ?1 AND id = ?2",
         params![conversation_id, message_id, status],
@@ -349,7 +346,11 @@ impl Client {
     /// to do any more.
     pub(crate) async fn commit_with_retry<F>(&self, conversation_id: &str, mut build: F) -> Result<bool>
     where
-        F: FnMut(&mut MlsGroup, &Provider, &openmls_basic_credential::SignatureKeyPair) -> Result<Option<(MlsMessageOut, Option<MlsMessageOut>)>>,
+        F: FnMut(
+            &mut MlsGroup,
+            &Provider,
+            &openmls_basic_credential::SignatureKeyPair,
+        ) -> Result<Option<(MlsMessageOut, Option<MlsMessageOut>)>>,
     {
         for _ in 0..ATTEMPTS {
             let built = {
@@ -426,10 +427,7 @@ impl Client {
         let present: BTreeSet<String> = {
             let connection = self.db();
             let provider = Provider::new(self.crypto(), &connection);
-            group_devices(&load_group(&provider, conversation_id)?)
-                .into_iter()
-                .map(|(_, device)| device)
-                .collect()
+            group_devices(&load_group(&provider, conversation_id)?).into_iter().map(|(_, device)| device).collect()
         };
         let wanted: Vec<String> = {
             let connection = self.db();
@@ -489,7 +487,13 @@ impl Client {
 
     /// A claimed key package must be valid and belong to the device the
     /// server said, with the key that device's certificate vouches for.
-    fn check_key_package(&self, connection: &Connection, user_id: &str, device_id: &str, bytes: &[u8]) -> Result<KeyPackage> {
+    fn check_key_package(
+        &self,
+        connection: &Connection,
+        user_id: &str,
+        device_id: &str,
+        bytes: &[u8],
+    ) -> Result<KeyPackage> {
         let key_package = KeyPackageIn::tls_deserialize_exact(bytes)
             .map_err(Error::crypto)?
             .validate(self.crypto(), ProtocolVersion::Mls10)
@@ -522,9 +526,7 @@ impl Client {
             |row| Ok((row.get(0)?, row.get(1)?)),
         )?;
         let kind = if kind == "dm" { payload::ConversationKind::Dm } else { payload::ConversationKind::Group };
-        self.send_envelope(conversation_id, &Envelope::new(Body::Meta { kind, name }), false)
-            .await
-            .map(drop)
+        self.send_envelope(conversation_id, &Envelope::new(Body::Meta { kind, name }), false).await.map(drop)
     }
 
     /// Encrypt and send. Caller holds the op lock. Returns the server's time.
@@ -607,7 +609,14 @@ impl Client {
     }
 
     /// Encrypt a file, upload it, and send it.
-    pub async fn send_attachment(&self, conversation_id: &str, bytes: &[u8], mime: &str, name: &str, caption: Option<&str>) -> Result<Message> {
+    pub async fn send_attachment(
+        &self,
+        conversation_id: &str,
+        bytes: &[u8],
+        mime: &str,
+        name: &str,
+        caption: Option<&str>,
+    ) -> Result<Message> {
         if bytes.len() + 12 + 16 > proto::MAX_BLOB_SIZE {
             return Err(Error::Invalid("Files can be at most 100 MB.".into()));
         }
@@ -647,7 +656,10 @@ impl Client {
         )
         .await?;
         crate::sync::apply_edit(&self.db(), conversation_id, message_id, &self.account().user_id, text)?;
-        self.emit(Event::MessageChanged { conversation_id: conversation_id.to_owned(), message_id: message_id.to_owned() });
+        self.emit(Event::MessageChanged {
+            conversation_id: conversation_id.to_owned(),
+            message_id: message_id.to_owned(),
+        });
         Ok(())
     }
 
@@ -657,7 +669,10 @@ impl Client {
         self.send_envelope(conversation_id, &Envelope::new(Body::Delete { target: message_id.to_owned() }), false)
             .await?;
         crate::sync::apply_delete(&self.db(), conversation_id, message_id, &self.account().user_id)?;
-        self.emit(Event::MessageChanged { conversation_id: conversation_id.to_owned(), message_id: message_id.to_owned() });
+        self.emit(Event::MessageChanged {
+            conversation_id: conversation_id.to_owned(),
+            message_id: message_id.to_owned(),
+        });
         Ok(())
     }
 
@@ -705,9 +720,7 @@ impl Client {
         let connection = self.db();
         let provider = Provider::new(self.crypto(), &connection);
         let group = load_group(&provider, conversation_id)?;
-        let key = group
-            .export_secret(provider.crypto(), "tether call", &call_id, 32)
-            .map_err(Error::crypto)?;
+        let key = group.export_secret(provider.crypto(), "tether call", &call_id, 32).map_err(Error::crypto)?;
         Ok((key, (group.epoch().as_u64() % 16) as u8))
     }
 
@@ -742,15 +755,21 @@ impl Client {
 
     pub fn conversation(&self, conversation_id: &str) -> Result<Conversation> {
         let connection = self.db();
-        let (kind, name, state, last_activity, unread, warning): (String, Option<String>, String, i64, i64, Option<String>) =
-            connection
-                .query_row(
-                    "SELECT kind, name, state, last_activity, unread, warning FROM conversations WHERE group_id = ?1",
-                    params![conversation_id],
-                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?)),
-                )
-                .optional()?
-                .ok_or_else(|| Error::NotFound("That conversation".into()))?;
+        let (kind, name, state, last_activity, unread, warning): (
+            String,
+            Option<String>,
+            String,
+            i64,
+            i64,
+            Option<String>,
+        ) = connection
+            .query_row(
+                "SELECT kind, name, state, last_activity, unread, warning FROM conversations WHERE group_id = ?1",
+                params![conversation_id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?)),
+            )
+            .optional()?
+            .ok_or_else(|| Error::NotFound("That conversation".into()))?;
         let provider = Provider::new(self.crypto(), &connection);
         let users: BTreeSet<String> = load_group(&provider, conversation_id)
             .map(|group| group_devices(&group).into_iter().map(|(user, _)| user).collect())
@@ -831,7 +850,8 @@ impl Client {
                     } else {
                         serde_json::from_str(&body).unwrap_or(MessageBody::Notice { text: "Unreadable message".into() })
                     },
-                    status: serde_json::from_value(serde_json::Value::String(status)).unwrap_or(MessageStatus::Received),
+                    status: serde_json::from_value(serde_json::Value::String(status))
+                        .unwrap_or(MessageStatus::Received),
                     edited: row.get::<_, Option<i64>>(6)?.is_some(),
                 })
             })?
@@ -848,8 +868,7 @@ impl Client {
     }
 
     pub fn mark_read(&self, conversation_id: &str) -> Result<()> {
-        self.db()
-            .execute("UPDATE conversations SET unread = 0 WHERE group_id = ?1", params![conversation_id])?;
+        self.db().execute("UPDATE conversations SET unread = 0 WHERE group_id = ?1", params![conversation_id])?;
         Ok(())
     }
 

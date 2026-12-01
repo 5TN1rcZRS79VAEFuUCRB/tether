@@ -38,9 +38,7 @@ pub fn decrypt_attachment(ciphertext: &[u8], key: &[u8], sha256: &[u8]) -> Resul
     let (nonce, body) = ciphertext.split_at(12);
     let cipher = Aes256Gcm::new_from_slice(key).map_err(Error::crypto)?;
     let nonce: [u8; 12] = nonce.try_into().expect("split at 12");
-    cipher
-        .decrypt(&nonce.into(), body)
-        .map_err(|_| Error::Crypto("the attachment can't be decrypted".into()))
+    cipher.decrypt(&nonce.into(), body).map_err(|_| Error::Crypto("the attachment can't be decrypted".into()))
 }
 
 /// The new device's half of a device link.
@@ -50,9 +48,7 @@ pub struct LinkKey {
 
 impl LinkKey {
     pub fn generate() -> Self {
-        Self {
-            secret: StaticSecret::from(random::<32>()),
-        }
+        Self { secret: StaticSecret::from(random::<32>()) }
     }
 
     pub fn public(&self) -> [u8; 32] {
@@ -83,9 +79,7 @@ pub fn seal_for_link(new_device_public: &[u8; 32], plaintext: &[u8]) -> Result<V
     let shared = ours.diffie_hellman(&PublicKey::from(*new_device_public));
     let key = link_key(shared.as_bytes(), &our_public, new_device_public);
     let nonce = random::<12>();
-    let ciphertext = ChaCha20Poly1305::new(&key.into())
-        .encrypt(&nonce.into(), plaintext)
-        .map_err(Error::crypto)?;
+    let ciphertext = ChaCha20Poly1305::new(&key.into()).encrypt(&nonce.into(), plaintext).map_err(Error::crypto)?;
     let mut sealed = our_public.to_vec();
     sealed.extend_from_slice(&nonce);
     sealed.extend(ciphertext);
@@ -97,9 +91,7 @@ fn link_key(shared: &[u8], sender_public: &[u8], receiver_public: &[u8]) -> [u8;
     info.extend_from_slice(sender_public);
     info.extend_from_slice(receiver_public);
     let mut key = [0; 32];
-    Hkdf::<Sha256>::new(None, shared)
-        .expand(&info, &mut key)
-        .expect("32 bytes is a valid HKDF length");
+    Hkdf::<Sha256>::new(None, shared).expand(&info, &mut key).expect("32 bytes is a valid HKDF length");
     key
 }
 

@@ -249,11 +249,7 @@ async fn the_server_never_sees_plaintext() {
     // The device databases are encrypted too.
     for entry in walk(&server.dir.path().join("clients")) {
         let bytes = std::fs::read(&entry).unwrap();
-        assert!(
-            !bytes.windows(15).any(|window| window == b"purple-elephant"),
-            "plaintext in {}",
-            entry.display()
-        );
+        assert!(!bytes.windows(15).any(|window| window == b"purple-elephant"), "plaintext in {}", entry.display());
     }
 }
 
@@ -322,8 +318,10 @@ async fn calls_ring_and_share_a_key() {
     let mut events = alice.events();
     bob.end_call(&dm, &call.call_id, true).await.unwrap();
     alice.sync().await.unwrap();
-    assert!(std::iter::from_fn(|| events.try_recv().ok())
-        .any(|event| matches!(event, Event::CallEnded { ref call_id, .. } if *call_id == call.call_id)));
+    assert!(
+        std::iter::from_fn(|| events.try_recv().ok())
+            .any(|event| matches!(event, Event::CallEnded { ref call_id, .. } if *call_id == call.call_id))
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -371,9 +369,10 @@ async fn live_stream_delivers_without_polling() {
     let got = tokio::time::timeout(std::time::Duration::from_secs(10), async {
         loop {
             if let Ok(Event::Message(message)) = events.recv().await
-                && message.body == (MessageBody::Text { text: "live!".into(), reply_to: None }) {
-                    return message;
-                }
+                && message.body == (MessageBody::Text { text: "live!".into(), reply_to: None })
+            {
+                return message;
+            }
         }
     })
     .await
@@ -394,11 +393,7 @@ async fn deleted_accounts_leave_their_conversations() {
     bob.send_attachment(&group, b"bob's file", "text/plain", "b.txt", None).await.unwrap();
     sync_all(&[&alice, &bob, &carol]).await;
 
-    let deleted = server
-        .state
-        .db
-        .with(|connection| tether_server::admin::delete_account(connection, "bob"))
-        .unwrap();
+    let deleted = server.state.db.with(|connection| tether_server::admin::delete_account(connection, "bob")).unwrap();
     assert_eq!(deleted.map(|blobs| blobs.len()), Some(1));
 
     // Alice's and Carol's apps remove Bob's device from the group.

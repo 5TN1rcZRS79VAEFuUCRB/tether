@@ -55,9 +55,7 @@ impl DeviceCertificate {
         let (body, signature) = bytes.split_at(split);
         let certificate = Self::parse(body)?;
         let signature = Signature::from_slice(signature).map_err(|_| CertError::Malformed)?;
-        identity_key
-            .verify_strict(body, &signature)
-            .map_err(|_| CertError::BadSignature)?;
+        identity_key.verify_strict(body, &signature).map_err(|_| CertError::BadSignature)?;
         Ok(certificate)
     }
 
@@ -76,12 +74,7 @@ impl DeviceCertificate {
         let device_id = String::from_utf8(field()?).map_err(|_| CertError::Malformed)?;
         let signature_key = field()?;
         let issued_at: [u8; 8] = rest.try_into().map_err(|_| CertError::Malformed)?;
-        Ok(Self {
-            user_id,
-            device_id,
-            signature_key,
-            issued_at: i64::from_be_bytes(issued_at),
-        })
+        Ok(Self { user_id, device_id, signature_key, issued_at: i64::from_be_bytes(issued_at) })
     }
 }
 

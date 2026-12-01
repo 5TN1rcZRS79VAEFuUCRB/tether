@@ -17,14 +17,7 @@ pub type AppResult<T> = Result<T, AppError>;
 
 impl AppError {
     pub fn new(status: StatusCode, code: &str, message: impl Into<String>) -> Self {
-        Self {
-            status,
-            body: ErrorBody {
-                code: code.to_owned(),
-                message: message.into(),
-                current_epoch: None,
-            },
-        }
+        Self { status, body: ErrorBody { code: code.to_owned(), message: message.into(), current_epoch: None } }
     }
 
     pub fn bad_request(code: &str, message: impl Into<String>) -> Self {
@@ -48,10 +41,7 @@ impl AppError {
     }
 
     pub fn stale_epoch(current: u64) -> Self {
-        let mut error = Self::conflict(
-            "stale_epoch",
-            "The group moved on. Fetch your inbox and try again.",
-        );
+        let mut error = Self::conflict("stale_epoch", "The group moved on. Fetch your inbox and try again.");
         error.body.current_epoch = Some(current);
         error
     }

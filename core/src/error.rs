@@ -4,12 +4,7 @@ use tether_proto::ErrorBody;
 pub enum Error {
     /// The server said no.
     #[error("{message}")]
-    Server {
-        status: u16,
-        code: String,
-        message: String,
-        current_epoch: Option<u64>,
-    },
+    Server { status: u16, code: String, message: String, current_epoch: Option<u64> },
     #[error("Couldn't reach the server: {0}")]
     Network(String),
     #[error("Local storage failed: {0}")]
@@ -29,12 +24,7 @@ pub type Result<T> = std::result::Result<T, Error>;
 
 impl Error {
     pub fn server(status: u16, body: ErrorBody) -> Self {
-        Self::Server {
-            status,
-            code: body.code,
-            message: body.message,
-            current_epoch: body.current_epoch,
-        }
+        Self::Server { status, code: body.code, message: body.message, current_epoch: body.current_epoch }
     }
 
     /// The server code, such as `stale_epoch`, if this is a server error.

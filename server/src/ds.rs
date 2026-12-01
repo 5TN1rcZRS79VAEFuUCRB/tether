@@ -112,9 +112,7 @@ pub fn is_member(connection: &Connection, group_id: &str, device_id: &str) -> Ap
 
 fn group_epoch(connection: &Connection, group_id: &str) -> AppResult<u64> {
     connection
-        .query_row("SELECT epoch FROM groups WHERE group_id = ?1", params![group_id], |row| {
-            row.get::<_, i64>(0)
-        })
+        .query_row("SELECT epoch FROM groups WHERE group_id = ?1", params![group_id], |row| row.get::<_, i64>(0))
         .optional()?
         .map(|epoch| epoch as u64)
         .ok_or_else(|| AppError::not_found("unknown_group", "No such group."))
@@ -130,20 +128,13 @@ pub fn enqueue(
     payload: &[u8],
     ring: bool,
 ) -> AppResult<Delivery> {
-    let kind = serde_json::to_value(kind)
-        .ok()
-        .and_then(|value| value.as_str().map(str::to_owned))
-        .unwrap_or_default();
+    let kind = serde_json::to_value(kind).ok().and_then(|value| value.as_str().map(str::to_owned)).unwrap_or_default();
     connection.execute(
         "INSERT INTO inbox (device_id, kind, group_id, sender_user_id, sender_device_id, payload, server_time)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
         params![device_id, kind, group_id, sender.user_id, sender.device_id, payload, now_ms()],
     )?;
-    Ok(Delivery {
-        device_id: device_id.to_owned(),
-        seq: connection.last_insert_rowid() as u64,
-        ring,
-    })
+    Ok(Delivery { device_id: device_id.to_owned(), seq: connection.last_insert_rowid() as u64, ring })
 }
 
 fn blocked_between(connection: &Connection, blocker: &str, blocked: &str) -> AppResult<bool> {
@@ -158,7 +149,12 @@ fn blocked_between(connection: &Connection, blocker: &str, blocked: &str) -> App
 }
 
 /// Start following a new group. Only its creator's device may be in it.
-pub fn create_group(connection: &mut Connection, crypto: &RustCrypto, caller: &DeviceRef, group_info: &[u8]) -> AppResult<String> {
+pub fn create_group(
+    connection: &mut Connection,
+    crypto: &RustCrypto,
+    caller: &DeviceRef,
+    group_info: &[u8],
+) -> AppResult<String> {
     let message = MlsMessageIn::tls_deserialize_exact(group_info)
         .map_err(|_| AppError::bad_request("bad_message", "Malformed group info."))?;
     let MlsMessageBodyIn::GroupInfo(group_info) = message.extract() else {
@@ -212,9 +208,8 @@ pub fn commit(
     let group_id = parse_group_id(group_id_hex)?;
     let message = MlsMessageIn::tls_deserialize_exact(commit)
         .map_err(|_| AppError::bad_request("bad_message", "Malformed commit."))?;
-    let message = message
-        .try_into_protocol_message()
-        .map_err(|_| AppError::bad_request("bad_message", "Expected a commit."))?;
+    let message =
+        message.try_into_protocol_message().map_err(|_| AppError::bad_request("bad_message", "Expected a commit."))?;
     if message.group_id() != &group_id {
         return Err(AppError::bad_request("bad_message", "The commit is for another group."));
     }
@@ -228,8 +223,8 @@ pub fn commit(
         return Err(AppError::stale_epoch(epoch));
     }
     let storage = MlsStorage::new(&transaction);
-    let mut group = PublicGroup::load(&storage, &group_id)?
-        .ok_or_else(|| AppError::internal("group state is missing"))?;
+    let mut group =
+        PublicGroup::load(&storage, &group_id)?.ok_or_else(|| AppError::internal("group state is missing"))?;
     let before = tree_members(&group);
 
     let processed = group
@@ -268,10 +263,7 @@ pub fn commit(
     }
 
     let new_epoch = group.group_context().epoch().as_u64();
-    transaction.execute(
-        "UPDATE groups SET epoch = ?2 WHERE group_id = ?1",
-        params![group_id_hex, new_epoch as i64],
-    )?;
+    transaction.execute("UPDATE groups SET epoch = ?2 WHERE group_id = ?1", params![group_id_hex, new_epoch as i64])?;
     transaction.execute("DELETE FROM group_members WHERE group_id = ?1", params![group_id_hex])?;
     for device in &after {
         // Deleted accounts' devices stay in the tree until someone removes them.
@@ -284,11 +276,27 @@ pub fn commit(
     let mut deliveries = Vec::new();
     // Everyone who was in the group, including removed devices, learns of the commit.
     for device in before.iter().filter(|device| *device != caller) {
-        deliveries.push(enqueue(&transaction, &device.device_id, InboxKind::Commit, group_id_hex, caller, commit, false)?);
+        deliveries.push(enqueue(
+            &transaction,
+            &device.device_id,
+            InboxKind::Commit,
+            group_id_hex,
+            caller,
+            commit,
+            false,
+        )?);
     }
     if let Some(welcome) = welcome {
         for device in &added {
-            deliveries.push(enqueue(&transaction, &device.device_id, InboxKind::Welcome, group_id_hex, caller, welcome, false)?);
+            deliveries.push(enqueue(
+                &transaction,
+                &device.device_id,
+                InboxKind::Welcome,
+                group_id_hex,
+                caller,
+                welcome,
+                false,
+            )?);
         }
     }
     transaction.commit()?;
@@ -322,8 +330,8 @@ pub fn proposal(
         return Err(AppError::stale_epoch(epoch));
     }
     let storage = MlsStorage::new(&transaction);
-    let mut group = PublicGroup::load(&storage, &group_id)?
-        .ok_or_else(|| AppError::internal("group state is missing"))?;
+    let mut group =
+        PublicGroup::load(&storage, &group_id)?.ok_or_else(|| AppError::internal("group state is missing"))?;
     let processed = group
         .process_message(crypto, message)
         .map_err(|error| AppError::bad_request("bad_proposal", format!("The proposal isn't valid: {error}")))?;
@@ -394,7 +402,15 @@ pub fn application_message(
         .collect::<Result<_, _>>()?;
     let mut deliveries = Vec::new();
     for device_id in recipients {
-        deliveries.push(enqueue(&transaction, &device_id, InboxKind::Message, group_id_hex, caller, message_bytes, ring)?);
+        deliveries.push(enqueue(
+            &transaction,
+            &device_id,
+            InboxKind::Message,
+            group_id_hex,
+            caller,
+            message_bytes,
+            ring,
+        )?);
     }
     transaction.commit()?;
     Ok(deliveries)

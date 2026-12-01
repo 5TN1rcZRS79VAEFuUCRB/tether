@@ -37,7 +37,13 @@ pub(crate) struct FollowUps {
     pub gone_devices: Vec<(String, String, String)>,
 }
 
-pub(crate) fn apply_edit(connection: &Connection, conversation_id: &str, message_id: &str, editor: &str, text: &str) -> Result<bool> {
+pub(crate) fn apply_edit(
+    connection: &Connection,
+    conversation_id: &str,
+    message_id: &str,
+    editor: &str,
+    text: &str,
+) -> Result<bool> {
     let body: Option<String> = connection
         .query_row(
             "SELECT body FROM messages WHERE group_id = ?1 AND id = ?2 AND sender_user_id = ?3 AND deleted = 0",
@@ -45,7 +51,8 @@ pub(crate) fn apply_edit(connection: &Connection, conversation_id: &str, message
             |row| row.get(0),
         )
         .optional()?;
-    let Some(Ok(MessageBody::Text { reply_to, .. })) = body.map(|body| serde_json::from_str::<MessageBody>(&body)) else {
+    let Some(Ok(MessageBody::Text { reply_to, .. })) = body.map(|body| serde_json::from_str::<MessageBody>(&body))
+    else {
         return Ok(false);
     };
     let body = serde_json::to_string(&MessageBody::Text { text: text.to_owned(), reply_to })
@@ -57,7 +64,12 @@ pub(crate) fn apply_edit(connection: &Connection, conversation_id: &str, message
     Ok(true)
 }
 
-pub(crate) fn apply_delete(connection: &Connection, conversation_id: &str, message_id: &str, deleter: &str) -> Result<bool> {
+pub(crate) fn apply_delete(
+    connection: &Connection,
+    conversation_id: &str,
+    message_id: &str,
+    deleter: &str,
+) -> Result<bool> {
     let changed = connection.execute(
         "UPDATE messages SET deleted = 1, body = '{\"type\":\"deleted\"}' WHERE group_id = ?1 AND id = ?2 AND sender_user_id = ?3",
         params![conversation_id, message_id, deleter],
@@ -71,7 +83,12 @@ fn sender_of(credential: &Credential) -> Option<(String, String)> {
         .and_then(|credential| proto::parse_credential_identity(credential.identity()))
 }
 
-pub(crate) fn add_notice(connection: &Connection, conversation_id: &str, text: String, events: &mut Vec<Event>) -> Result<()> {
+pub(crate) fn add_notice(
+    connection: &Connection,
+    conversation_id: &str,
+    text: String,
+    events: &mut Vec<Event>,
+) -> Result<()> {
     let now = crate::now_ms();
     let message = Message {
         id: uuid::Uuid::new_v4().simple().to_string(),
@@ -138,9 +155,7 @@ impl Client {
     }
 
     fn inbox_seq(&self) -> Result<u64> {
-        Ok(self
-            .db()
-            .query_row("SELECT inbox_seq FROM account WHERE id = 1", [], |row| row.get::<_, i64>(0))? as u64)
+        Ok(self.db().query_row("SELECT inbox_seq FROM account WHERE id = 1", [], |row| row.get::<_, i64>(0))? as u64)
     }
 
     /// Apply one item and record that it's done, all or nothing. An item that
@@ -188,9 +203,8 @@ impl Client {
 
     fn apply_welcome(&self, connection: &Connection, item: &InboxItem, events: &mut Vec<Event>) -> Result<()> {
         let provider = Provider::new(self.crypto(), connection);
-        let MlsMessageBodyIn::Welcome(welcome) = MlsMessageIn::tls_deserialize_exact(&item.payload)
-            .map_err(Error::crypto)?
-            .extract()
+        let MlsMessageBodyIn::Welcome(welcome) =
+            MlsMessageIn::tls_deserialize_exact(&item.payload).map_err(Error::crypto)?.extract()
         else {
             return Err(Error::Crypto("expected a Welcome".into()));
         };
@@ -212,11 +226,9 @@ impl Client {
         let trusted = item.sender_user_id == *me
             || others.iter().any(|user| {
                 connection
-                    .query_row(
-                        "SELECT contact FROM users WHERE user_id = ?1 AND blocked = 0",
-                        params![user],
-                        |row| row.get::<_, bool>(0),
-                    )
+                    .query_row("SELECT contact FROM users WHERE user_id = ?1 AND blocked = 0", params![user], |row| {
+                        row.get::<_, bool>(0)
+                    })
                     .optional()
                     .ok()
                     .flatten()
@@ -267,7 +279,10 @@ impl Client {
                 let removed_me = staged.self_removed();
                 group.merge_staged_commit(&provider, *staged).map_err(Error::crypto)?;
                 if removed_me {
-                    connection.execute("UPDATE conversations SET state = 'left' WHERE group_id = ?1", params![item.group_id])?;
+                    connection.execute(
+                        "UPDATE conversations SET state = 'left' WHERE group_id = ?1",
+                        params![item.group_id],
+                    )?;
                     add_notice(connection, &item.group_id, "You're no longer in this conversation.".into(), events)?;
                     events.push(Event::ConversationsChanged);
                     return Ok(());
@@ -360,7 +375,9 @@ impl Client {
             }
             Body::Meta { kind, name } => {
                 let current: String = connection
-                    .query_row("SELECT kind FROM conversations WHERE group_id = ?1", params![conversation_id], |row| row.get(0))
+                    .query_row("SELECT kind FROM conversations WHERE group_id = ?1", params![conversation_id], |row| {
+                        row.get(0)
+                    })
                     .optional()?
                     .unwrap_or_default();
                 let kind = match kind {
@@ -370,7 +387,11 @@ impl Client {
                 // A conversation's kind is set once; only groups have names.
                 if current == "pending" || current == kind {
                     let old_name: Option<String> = connection
-                        .query_row("SELECT name FROM conversations WHERE group_id = ?1", params![conversation_id], |row| row.get(0))
+                        .query_row(
+                            "SELECT name FROM conversations WHERE group_id = ?1",
+                            params![conversation_id],
+                            |row| row.get(0),
+                        )
                         .optional()?
                         .flatten();
                     let name = if kind == "group" { name.clone() } else { None };
@@ -378,11 +399,19 @@ impl Client {
                         "UPDATE conversations SET kind = ?2, name = ?3 WHERE group_id = ?1",
                         params![conversation_id, kind, name],
                     )?;
-                    if current == "group" && old_name != name && !outgoing
-                        && let Some(name) = &name {
-                            let who = username_or(connection, sender, "Someone");
-                            add_notice(connection, conversation_id, format!("{who} renamed the group to “{name}”."), events)?;
-                        }
+                    if current == "group"
+                        && old_name != name
+                        && !outgoing
+                        && let Some(name) = &name
+                    {
+                        let who = username_or(connection, sender, "Someone");
+                        add_notice(
+                            connection,
+                            conversation_id,
+                            format!("{who} renamed the group to “{name}”."),
+                            events,
+                        )?;
+                    }
                     events.push(Event::ConversationsChanged);
                 }
             }
@@ -396,7 +425,11 @@ impl Client {
                         events.push(Event::Message(message));
                     }
                     let state: Option<String> = connection
-                        .query_row("SELECT state FROM conversations WHERE group_id = ?1", params![conversation_id], |row| row.get(0))
+                        .query_row(
+                            "SELECT state FROM conversations WHERE group_id = ?1",
+                            params![conversation_id],
+                            |row| row.get(0),
+                        )
                         .optional()?;
                     let fresh = crate::now_ms() - server_time < RING_WINDOW_MS;
                     if !outgoing && fresh && state.as_deref() == Some("active") {
@@ -408,13 +441,15 @@ impl Client {
                         });
                     }
                 }
-                CallAction::End => events.push(Event::CallEnded {
-                    conversation_id: conversation_id.to_owned(),
-                    call_id: call_id.clone(),
-                }),
+                CallAction::End => events
+                    .push(Event::CallEnded { conversation_id: conversation_id.to_owned(), call_id: call_id.clone() }),
                 CallAction::Decline => {
                     let dm: bool = connection
-                        .query_row("SELECT kind = 'dm' FROM conversations WHERE group_id = ?1", params![conversation_id], |row| row.get(0))
+                        .query_row(
+                            "SELECT kind = 'dm' FROM conversations WHERE group_id = ?1",
+                            params![conversation_id],
+                            |row| row.get(0),
+                        )
                         .optional()?
                         .unwrap_or(false);
                     // Declining on one of your devices stops the others ringing;
@@ -447,10 +482,11 @@ impl Client {
             }
         };
         if work.own_devices
-            && let Err(error) = self.add_own_devices().await {
-                self.follow_ups().own_devices = true;
-                keep(error);
-            }
+            && let Err(error) = self.add_own_devices().await
+        {
+            self.follow_ups().own_devices = true;
+            keep(error);
+        }
         for (id, user, device) in &work.gone_devices {
             if let Err(error) = self.remove_gone_device(id, user, device).await {
                 self.follow_ups().gone_devices.push((id.clone(), user.clone(), device.clone()));
@@ -471,10 +507,9 @@ impl Client {
         }
         for (id, user, joined) in &work.membership {
             let known = crate::client::person(&self.db(), user)?.is_some();
-            if !known
-                && let Err(error) = self.refresh_user(user).await {
-                    tracing::warn!("couldn't look up a member: {error}");
-                }
+            if !known && let Err(error) = self.refresh_user(user).await {
+                tracing::warn!("couldn't look up a member: {error}");
+            }
             let mut events = Vec::new();
             let connection = self.db();
             let name = username_or(&connection, user, "Someone");
@@ -486,10 +521,11 @@ impl Client {
             }
         }
         if work.key_packages
-            && let Err(error) = self.replenish_key_packages().await {
-                self.follow_ups().key_packages = true;
-                keep(error);
-            }
+            && let Err(error) = self.replenish_key_packages().await
+        {
+            self.follow_ups().key_packages = true;
+            keep(error);
+        }
         // Commits above may have let more items in.
         self.sync_inbox_locked().await?;
         result
@@ -657,9 +693,10 @@ impl Client {
             match frame.map_err(|error| Error::Network(error.to_string()))? {
                 tungstenite::Message::Text(text) => {
                     if let Ok(StreamEvent::Inbox { .. }) = serde_json::from_str(&text)
-                        && let Err(error) = self.sync().await {
-                            tracing::warn!("sync failed: {error}");
-                        }
+                        && let Err(error) = self.sync().await
+                    {
+                        tracing::warn!("sync failed: {error}");
+                    }
                 }
                 tungstenite::Message::Ping(data) => {
                     let _ = sink.send(tungstenite::Message::Pong(data)).await;
@@ -679,11 +716,8 @@ impl Client {
             tungstenite::Error,
         >,
     > {
-        let mut request = self
-            .api()
-            .stream_url()
-            .into_client_request()
-            .map_err(|error| Error::Network(error.to_string()))?;
+        let mut request =
+            self.api().stream_url().into_client_request().map_err(|error| Error::Network(error.to_string()))?;
         if let Some(token) = self.api().token() {
             request.headers_mut().insert(
                 "authorization",

@@ -20,9 +20,7 @@ pub fn valid_username(name: &str) -> bool {
     let bytes = name.as_bytes();
     (3..=32).contains(&bytes.len())
         && bytes[0].is_ascii_lowercase()
-        && bytes
-            .iter()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'_' || *b == b'.')
+        && bytes.iter().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'_' || *b == b'.')
 }
 
 /// The MLS credential identity of a device: `<user_id>:<device_id>`.
@@ -390,10 +388,7 @@ mod tests {
     #[test]
     fn credential_identities() {
         let identity = credential_identity("u1", "d1");
-        assert_eq!(
-            parse_credential_identity(identity.as_bytes()),
-            Some(("u1".to_owned(), "d1".to_owned()))
-        );
+        assert_eq!(parse_credential_identity(identity.as_bytes()), Some(("u1".to_owned(), "d1".to_owned())));
         assert_eq!(parse_credential_identity(b"nocolon"), None);
         assert_eq!(parse_credential_identity(b":d"), None);
     }

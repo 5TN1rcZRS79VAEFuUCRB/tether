@@ -40,7 +40,9 @@ enum Command {
         device: String,
     },
     /// Approve a new device, given the code it shows.
-    Approve { code: String },
+    Approve {
+        code: String,
+    },
     /// Show this device's account.
     Whoami,
     /// List conversations.
@@ -52,21 +54,42 @@ enum Command {
         limit: u32,
     },
     /// Start (or open) a conversation with one person.
-    Dm { username: String },
+    Dm {
+        username: String,
+    },
     /// Start a group.
-    Group { name: String, usernames: Vec<String> },
+    Group {
+        name: String,
+        usernames: Vec<String>,
+    },
     /// Add people to a group.
-    Add { conversation: String, usernames: Vec<String> },
+    Add {
+        conversation: String,
+        usernames: Vec<String>,
+    },
     /// Remove someone from a group.
-    Remove { conversation: String, username: String },
+    Remove {
+        conversation: String,
+        username: String,
+    },
     /// Rename a group.
-    Rename { conversation: String, name: String },
+    Rename {
+        conversation: String,
+        name: String,
+    },
     /// Leave a conversation.
-    Leave { conversation: String },
+    Leave {
+        conversation: String,
+    },
     /// Accept a message request.
-    Accept { conversation: String },
+    Accept {
+        conversation: String,
+    },
     /// Send a text.
-    Send { conversation: String, text: Vec<String> },
+    Send {
+        conversation: String,
+        text: Vec<String>,
+    },
     /// Send a file.
     SendFile {
         conversation: String,
@@ -85,11 +108,19 @@ enum Command {
     /// Stay connected and print what happens.
     Listen,
     /// Show the safety number to compare with someone.
-    Safety { username: String },
+    Safety {
+        username: String,
+    },
     /// Mark someone's safety number as compared.
-    Verify { username: String },
-    Block { username: String },
-    Unblock { username: String },
+    Verify {
+        username: String,
+    },
+    Block {
+        username: String,
+    },
+    Unblock {
+        username: String,
+    },
     /// Start a call and print what's needed to join its room.
     Call {
         conversation: String,
@@ -97,7 +128,10 @@ enum Command {
         video: bool,
     },
     /// Join a call someone started.
-    Join { conversation: String, call_id: String },
+    Join {
+        conversation: String,
+        call_id: String,
+    },
 }
 
 fn config(cli: &Cli) -> Result<ClientConfig> {
@@ -136,7 +170,9 @@ fn resolve(client: &Client, wanted: &str) -> Result<String> {
     let matches: Vec<&Conversation> = conversations
         .iter()
         .filter(|conversation| {
-            conversation.id == wanted || conversation.id.starts_with(&lower) || conversation.title.to_lowercase() == lower
+            conversation.id == wanted
+                || conversation.id.starts_with(&lower)
+                || conversation.title.to_lowercase() == lower
         })
         .collect();
     match matches.as_slice() {
@@ -221,7 +257,8 @@ async fn main() -> Result<()> {
                     tether_core::ConversationState::Request => " [request]",
                     tether_core::ConversationState::Left => " [left]",
                 };
-                let unread = if conversation.unread > 0 { format!(" ({} new)", conversation.unread) } else { String::new() };
+                let unread =
+                    if conversation.unread > 0 { format!(" ({} new)", conversation.unread) } else { String::new() };
                 println!(
                     "{}  {}{state}{unread}  {}",
                     &conversation.id[..8],
@@ -278,9 +315,7 @@ async fn main() -> Result<()> {
             let id = resolve(&client, &conversation)?;
             let bytes = std::fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
             let name = path.file_name().and_then(|name| name.to_str()).unwrap_or("file");
-            client
-                .send_attachment(&id, &bytes, "application/octet-stream", name, caption.as_deref())
-                .await?;
+            client.send_attachment(&id, &bytes, "application/octet-stream", name, caption.as_deref()).await?;
         }
         Command::GetFile { conversation, message_id, output } => {
             let id = resolve(&client, &conversation)?;

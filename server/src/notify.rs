@@ -15,10 +15,7 @@ impl Notifier {
     /// Listen for new inbox items for `device_id`.
     pub fn subscribe(&self, device_id: &str) -> watch::Receiver<u64> {
         let mut channels = self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        channels
-            .entry(device_id.to_owned())
-            .or_insert_with(|| watch::channel(0).0)
-            .subscribe()
+        channels.entry(device_id.to_owned()).or_insert_with(|| watch::channel(0).0).subscribe()
     }
 
     /// Tell `device_id` that item `seq` is waiting. Returns whether anyone is

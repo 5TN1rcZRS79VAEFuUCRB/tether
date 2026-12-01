@@ -16,11 +16,7 @@ pub struct RateLimiter {
 
 impl RateLimiter {
     pub fn new(limit: u32, window: Duration) -> Self {
-        Self {
-            window,
-            limit,
-            hits: Arc::default(),
-        }
+        Self { window, limit, hits: Arc::default() }
     }
 
     /// Count one attempt from `address`; `false` means it's over the limit.

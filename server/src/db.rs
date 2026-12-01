@@ -130,18 +130,14 @@ CREATE TABLE settings (
 
 /// Milliseconds since the Unix epoch.
 pub fn now_ms() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_millis() as i64)
-        .unwrap_or_default()
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|duration| duration.as_millis() as i64).unwrap_or_default()
 }
 
 impl Db {
     pub fn open(path: &Path) -> anyhow::Result<Self> {
         let mut connection = Connection::open(path)?;
-        connection.execute_batch(
-            "PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON;",
-        )?;
+        connection
+            .execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON;")?;
         migrate(&mut connection)?;
         Ok(Self(Arc::new(Mutex::new(connection))))
     }
@@ -184,9 +180,7 @@ fn migrate(connection: &mut Connection) -> anyhow::Result<()> {
 
 /// A setting stored in the database, or `None`.
 pub fn setting(connection: &Connection, key: &str) -> rusqlite::Result<Option<String>> {
-    connection
-        .query_row("SELECT value FROM settings WHERE key = ?1", params![key], |row| row.get(0))
-        .optional()
+    connection.query_row("SELECT value FROM settings WHERE key = ?1", params![key], |row| row.get(0)).optional()
 }
 
 pub fn set_setting(connection: &Connection, key: &str, value: &str) -> rusqlite::Result<()> {
