@@ -246,7 +246,7 @@ impl Client {
                 inbox_seq: 0,
             },
         )?;
-        let client = Self::assemble(config, connection, api)?;
+        let client = Self::assemble(connection, api)?;
         client.replenish_key_packages().await?;
         Ok(client)
     }
@@ -257,8 +257,11 @@ impl Client {
             return Err(Error::NotFound("An account on this device".into()));
         }
         let connection = store::open(&config.db_path(), &config.db_key)?;
-        let api = Api::new(&config.server_url)?;
-        let client = Self::assemble(config, connection, api)?;
+        // The account stays on the server it was created on.
+        let server_url =
+            store::load_account(&connection)?.ok_or_else(|| Error::NotFound("The account".into()))?.server_url;
+        let api = Api::new(&server_url)?;
+        let client = Self::assemble(connection, api)?;
         {
             // Catch up on anything a previous run didn't finish.
             let mut follow_ups = client.follow_ups();
@@ -277,7 +280,7 @@ impl Client {
         config.db_path().exists()
     }
 
-    fn assemble(config: ClientConfig, connection: Connection, api: Api) -> Result<Self> {
+    fn assemble(connection: Connection, api: Api) -> Result<Self> {
         let row = store::load_account(&connection)?.ok_or_else(|| Error::NotFound("The account".into()))?;
         let identity_secret: [u8; 32] = row
             .identity_secret
@@ -303,7 +306,7 @@ impl Client {
                     user_id: row.user_id,
                     username: row.username,
                     device_id: row.device_id,
-                    server_url: config.server_url,
+                    server_url: row.server_url,
                 },
                 identity: SigningKey::from_bytes(&identity_secret),
                 signer,

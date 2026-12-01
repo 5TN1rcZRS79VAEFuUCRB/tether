@@ -1,0 +1,757 @@
+//! One open conversation: its messages and the composer.
+
+use std::{
+    cell::Cell,
+    rc::{Rc, Weak},
+};
+
+use adw::prelude::*;
+use gtk::{
+    gdk, gio,
+    glib::{self, clone},
+};
+use tether_core::{Attachment, Conversation, ConversationKind, ConversationState, Message, MessageBody, MessageStatus};
+
+use crate::{dialogs, rt, ui::Ui};
+
+/// Images up to this size are shown inline.
+const INLINE_IMAGE_LIMIT: u64 = 20 * 1024 * 1024;
+
+pub struct ConversationView {
+    pub id: String,
+    ui: Weak<Ui>,
+    root: adw::ToolbarView,
+    title: adw::WindowTitle,
+    menu: gtk::MenuButton,
+    request: adw::Banner,
+    warning: adw::Banner,
+    left: adw::Banner,
+    messages: gtk::Box,
+    scroller: gtk::ScrolledWindow,
+    composer: gtk::Box,
+    input: gtk::TextView,
+    stick_to_bottom: Cell<bool>,
+}
+
+impl ConversationView {
+    pub fn new(ui: &Rc<Ui>, id: &str) -> tether_core::Result<Rc<Self>> {
+        let conversation = ui.client.conversation(id)?;
+        let title = adw::WindowTitle::new(&conversation.title, "");
+        let menu = gtk::MenuButton::builder().icon_name("view-more-symbolic").tooltip_text("Conversation Menu").build();
+        let header = adw::HeaderBar::new();
+        header.set_title_widget(Some(&title));
+        header.pack_end(&menu);
+
+        let request = adw::Banner::builder().button_label("Accept").build();
+        let warning = adw::Banner::new("");
+        let left = adw::Banner::new("You're no longer in this conversation.");
+
+        let messages = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(4)
+            .margin_top(12)
+            .margin_bottom(12)
+            .margin_start(12)
+            .margin_end(12)
+            .valign(gtk::Align::End)
+            .build();
+        let clamp = adw::Clamp::builder().maximum_size(860).tightening_threshold(600).child(&messages).build();
+        let scroller = gtk::ScrolledWindow::builder()
+            .child(&clamp)
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .vexpand(true)
+            .build();
+
+        let input = gtk::TextView::builder()
+            .wrap_mode(gtk::WrapMode::WordChar)
+            .accepts_tab(false)
+            .hexpand(true)
+            .top_margin(2)
+            .bottom_margin(2)
+            .build();
+        input.update_property(&[gtk::accessible::Property::Label("Message")]);
+        let frame = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        frame.add_css_class("composer-frame");
+        frame.set_hexpand(true);
+        frame.append(&input);
+        let attach = gtk::Button::builder()
+            .icon_name("mail-attachment-symbolic")
+            .tooltip_text("Send a File")
+            .valign(gtk::Align::End)
+            .build();
+        attach.add_css_class("circular");
+        attach.add_css_class("flat");
+        let send =
+            gtk::Button::builder().icon_name("mail-send-symbolic").tooltip_text("Send").valign(gtk::Align::End).build();
+        send.add_css_class("circular");
+        send.add_css_class("suggested-action");
+        let composer = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(6)
+            .margin_top(6)
+            .margin_bottom(8)
+            .margin_start(8)
+            .margin_end(8)
+            .build();
+        composer.append(&attach);
+        composer.append(&frame);
+        composer.append(&send);
+        let composer_clamp = adw::Clamp::builder().maximum_size(860).child(&composer).build();
+
+        let root = adw::ToolbarView::new();
+        root.add_top_bar(&header);
+        root.add_top_bar(&request);
+        root.add_top_bar(&warning);
+        root.add_top_bar(&left);
+        root.set_content(Some(&scroller));
+        root.add_bottom_bar(&composer_clamp);
+
+        let view = Rc::new(Self {
+            id: id.to_owned(),
+            ui: Rc::downgrade(ui),
+            root,
+            title,
+            menu,
+            request,
+            warning,
+            left,
+            messages,
+            scroller,
+            composer,
+            input,
+            stick_to_bottom: Cell::new(true),
+        });
+
+        // Stay at the newest message unless the user scrolled up.
+        let adjustment = view.scroller.vadjustment();
+        adjustment.connect_value_changed(clone!(
+            #[weak]
+            view,
+            move |adjustment| {
+                let bottom = adjustment.upper() - adjustment.page_size();
+                view.stick_to_bottom.set(adjustment.value() >= bottom - 24.0);
+            }
+        ));
+        adjustment.connect_upper_notify(clone!(
+            #[weak]
+            view,
+            move |adjustment| {
+                if view.stick_to_bottom.get() {
+                    adjustment.set_value(adjustment.upper() - adjustment.page_size());
+                }
+            }
+        ));
+
+        // Capture phase: the text view would otherwise take Enter as a newline first.
+        let keys = gtk::EventControllerKey::builder().propagation_phase(gtk::PropagationPhase::Capture).build();
+        keys.connect_key_pressed(clone!(
+            #[weak]
+            view,
+            #[upgrade_or]
+            glib::Propagation::Proceed,
+            move |_, key, _, state| {
+                let enter = matches!(key, gdk::Key::Return | gdk::Key::KP_Enter);
+                if enter && !state.contains(gdk::ModifierType::SHIFT_MASK) {
+                    view.send_text();
+                    return glib::Propagation::Stop;
+                }
+                glib::Propagation::Proceed
+            }
+        ));
+        view.input.add_controller(keys);
+        send.connect_clicked(clone!(
+            #[weak]
+            view,
+            move |_| view.send_text()
+        ));
+        attach.connect_clicked(clone!(
+            #[weak]
+            view,
+            move |_| {
+                glib::spawn_future_local(async move { view.send_file().await });
+            }
+        ));
+        view.request.connect_button_clicked(clone!(
+            #[weak]
+            view,
+            move |_| {
+                if let Some(ui) = view.ui.upgrade() {
+                    match ui.client.accept_request(&view.id) {
+                        Ok(()) => {
+                            view.refresh_header();
+                            view.focus_composer();
+                        }
+                        Err(error) => ui.toast(&error.to_string()),
+                    }
+                }
+            }
+        ));
+        view.add_actions(&conversation);
+        view.refresh_header();
+        view.reload();
+        Ok(view)
+    }
+
+    pub fn root(&self) -> &adw::ToolbarView {
+        &self.root
+    }
+
+    pub fn title(&self) -> String {
+        self.title.title().to_string()
+    }
+
+    pub fn focus_composer(&self) {
+        self.input.grab_focus();
+    }
+
+    fn conversation(&self) -> Option<Conversation> {
+        self.ui.upgrade()?.client.conversation(&self.id).ok()
+    }
+
+    pub fn refresh_header(&self) {
+        let Some(conversation) = self.conversation() else {
+            return;
+        };
+        self.title.set_title(&conversation.title);
+        let subtitle = match conversation.kind {
+            ConversationKind::Group => format!("{} people", conversation.members.len() + 1),
+            _ if conversation.members.iter().all(|member| member.verified) && !conversation.members.is_empty() => {
+                "Safety number verified".into()
+            }
+            _ => String::new(),
+        };
+        self.title.set_subtitle(&subtitle);
+        let names: Vec<&str> = conversation.members.iter().map(|member| member.username.as_str()).collect();
+        self.request.set_title(&format!(
+            "{} {} in your contacts. Accept to reply, or block from the menu.",
+            names.join(", "),
+            if names.len() == 1 { "isn't" } else { "aren't" }
+        ));
+        self.request.set_revealed(conversation.state == ConversationState::Request);
+        self.warning.set_title(conversation.warning.as_deref().unwrap_or(""));
+        self.warning.set_revealed(conversation.warning.is_some());
+        self.left.set_revealed(conversation.state == ConversationState::Left);
+        // Replying waits for Accept; leaving ends it.
+        self.composer.set_sensitive(conversation.state == ConversationState::Active);
+        self.menu.set_menu_model(Some(&menu_for(&conversation)));
+    }
+
+    pub fn reload(self: &Rc<Self>) {
+        let Some(ui) = self.ui.upgrade() else { return };
+        let messages = match ui.client.messages(&self.id, None, 300) {
+            Ok(messages) => messages,
+            Err(error) => return ui.toast(&error.to_string()),
+        };
+        let group = self.conversation().is_some_and(|conversation| conversation.kind == ConversationKind::Group);
+        while let Some(child) = self.messages.first_child() {
+            self.messages.remove(&child);
+        }
+        let mut previous_sender: Option<String> = None;
+        for message in &messages {
+            let show_sender =
+                group && !message.outgoing && previous_sender.as_deref() != Some(message.sender_user_id.as_str());
+            self.messages.append(&self.message_widget(&ui, message, show_sender));
+            previous_sender = match message.body {
+                MessageBody::Notice { .. } => None,
+                _ => Some(message.sender_user_id.clone()),
+            };
+        }
+    }
+
+    fn message_widget(self: &Rc<Self>, ui: &Rc<Ui>, message: &Message, show_sender: bool) -> gtk::Widget {
+        if let MessageBody::Notice { text } = &message.body {
+            let label = gtk::Label::builder()
+                .label(text)
+                .wrap(true)
+                .justify(gtk::Justification::Center)
+                .margin_top(6)
+                .margin_bottom(6)
+                .build();
+            label.add_css_class("dim-label");
+            label.add_css_class("notice");
+            return label.upcast();
+        }
+        let bubble = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        bubble.add_css_class("bubble");
+        // Fit the content; an expanding child would otherwise stretch the bubble's measured height.
+        bubble.set_hexpand(false);
+        if message.outgoing {
+            bubble.add_css_class("outgoing");
+        }
+        if show_sender {
+            let sender = gtk::Label::builder().label(&message.sender_username).xalign(0.0).build();
+            sender.add_css_class("sender");
+            bubble.append(&sender);
+        }
+        let text_label = |text: &str| {
+            gtk::Label::builder()
+                .label(text)
+                .wrap(true)
+                .wrap_mode(gtk::pango::WrapMode::WordChar)
+                .xalign(0.0)
+                .max_width_chars(60)
+                .build()
+        };
+        match &message.body {
+            MessageBody::Text { text, .. } => bubble.append(&text_label(text)),
+            MessageBody::Attachment(attachment) => bubble.append(&self.attachment_widget(ui, attachment)),
+            MessageBody::Call { video, .. } => {
+                bubble.append(&text_label(if *video { "📹 Video call" } else { "📞 Call" }));
+            }
+            MessageBody::Deleted => {
+                let label = text_label("Message deleted");
+                label.add_css_class("dim-label");
+                bubble.append(&label);
+            }
+            MessageBody::Notice { .. } => unreachable!(),
+        }
+        let mut meta = format_time(message.sent_at);
+        if message.edited {
+            meta.push_str(" · edited");
+        }
+        match message.status {
+            MessageStatus::Sending => meta.push_str(" · sending…"),
+            MessageStatus::Failed => meta.push_str(" · not sent"),
+            MessageStatus::Sent | MessageStatus::Received => {}
+        }
+        let meta = gtk::Label::builder().label(&meta).xalign(if message.outgoing { 1.0 } else { 0.0 }).build();
+        meta.add_css_class("meta");
+        bubble.append(&meta);
+        self.add_message_menu(&bubble, message);
+
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        row.set_halign(if message.outgoing { gtk::Align::End } else { gtk::Align::Start });
+        if message.outgoing {
+            row.set_margin_start(48);
+        } else {
+            row.set_margin_end(48);
+        }
+        row.append(&bubble);
+        row.upcast()
+    }
+
+    fn attachment_widget(self: &Rc<Self>, ui: &Rc<Ui>, attachment: &Attachment) -> gtk::Widget {
+        let column = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        let image = mime_of(attachment).starts_with("image/");
+        if image && attachment.size <= INLINE_IMAGE_LIMIT {
+            let picture = gtk::Picture::builder()
+                .content_fit(gtk::ContentFit::Contain)
+                .can_shrink(true)
+                .halign(gtk::Align::Start)
+                .width_request(160)
+                .height_request(120)
+                .build();
+            // At most 320 pixels either way.
+            let tall =
+                adw::Clamp::builder().orientation(gtk::Orientation::Vertical).maximum_size(320).child(&picture).build();
+            column.append(
+                &adw::Clamp::builder()
+                    .maximum_size(320)
+                    .tightening_threshold(320)
+                    .halign(gtk::Align::Start)
+                    .child(&tall)
+                    .build(),
+            );
+            let attachment = attachment.clone();
+            glib::spawn_future_local(clone!(
+                #[weak]
+                ui,
+                #[weak]
+                picture,
+                async move {
+                    if let Some(bytes) = fetch(&ui, &attachment).await
+                        && let Ok(texture) = gdk::Texture::from_bytes(&bytes)
+                    {
+                        picture.set_size_request(-1, -1);
+                        picture.set_paintable(Some(&texture));
+                    }
+                }
+            ));
+        }
+        let icon =
+            gtk::Image::from_icon_name(if image { "image-x-generic-symbolic" } else { "text-x-generic-symbolic" });
+        let name = gtk::Label::builder()
+            .label(format!("{} ({})", attachment.name, glib::format_size(attachment.size)))
+            .ellipsize(gtk::pango::EllipsizeMode::Middle)
+            .max_width_chars(40)
+            .xalign(0.0)
+            .hexpand(true)
+            .build();
+        let save = gtk::Button::builder().icon_name("document-save-symbolic").tooltip_text("Save").build();
+        save.add_css_class("flat");
+        save.add_css_class("circular");
+        let line = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        line.append(&icon);
+        line.append(&name);
+        line.append(&save);
+        column.append(&line);
+        if let Some(caption) = &attachment.caption {
+            column.append(&gtk::Label::builder().label(caption).wrap(true).xalign(0.0).build());
+        }
+        let attachment = attachment.clone();
+        save.connect_clicked(clone!(
+            #[weak]
+            ui,
+            move |_| {
+                let attachment = attachment.clone();
+                glib::spawn_future_local(async move { save_attachment(ui, attachment).await });
+            }
+        ));
+        column.upcast()
+    }
+
+    fn add_message_menu(self: &Rc<Self>, bubble: &gtk::Box, message: &Message) {
+        let actions = gio::SimpleActionGroup::new();
+        let menu = gio::Menu::new();
+        if let MessageBody::Text { text, .. } = &message.body {
+            let copy = gio::SimpleAction::new("copy", None);
+            let text = text.clone();
+            copy.connect_activate(clone!(
+                #[weak]
+                bubble,
+                move |_, _| bubble.clipboard().set_text(&text)
+            ));
+            actions.add_action(&copy);
+            menu.append(Some("Copy Text"), Some("msg.copy"));
+            if message.outgoing && message.status != MessageStatus::Failed {
+                let edit = gio::SimpleAction::new("edit", None);
+                let (id, current) = (message.id.clone(), text_of(message));
+                edit.connect_activate(clone!(
+                    #[weak(rename_to = view)]
+                    self,
+                    move |_, _| {
+                        let (id, current) = (id.clone(), current.clone());
+                        glib::spawn_future_local(async move { view.edit(id, current).await });
+                    }
+                ));
+                actions.add_action(&edit);
+                menu.append(Some("Edit"), Some("msg.edit"));
+            }
+        }
+        if message.outgoing && message.body != MessageBody::Deleted && message.status != MessageStatus::Failed {
+            let delete = gio::SimpleAction::new("delete", None);
+            let id = message.id.clone();
+            delete.connect_activate(clone!(
+                #[weak(rename_to = view)]
+                self,
+                move |_, _| {
+                    let id = id.clone();
+                    glib::spawn_future_local(async move { view.delete(id).await });
+                }
+            ));
+            actions.add_action(&delete);
+            menu.append(Some("Delete for Everyone"), Some("msg.delete"));
+        }
+        if menu.n_items() == 0 {
+            return;
+        }
+        bubble.insert_action_group("msg", Some(&actions));
+        let click = gtk::GestureClick::builder().button(gdk::BUTTON_SECONDARY).build();
+        click.connect_pressed(clone!(
+            #[weak]
+            bubble,
+            move |_, _, x, y| {
+                let popover = gtk::PopoverMenu::from_model(Some(&menu));
+                popover.set_parent(&bubble);
+                popover.set_has_arrow(false);
+                popover.set_pointing_to(Some(&gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
+                popover.connect_closed(|popover| {
+                    // Unparent after any chosen action has run.
+                    glib::idle_add_local_once(clone!(
+                        #[weak]
+                        popover,
+                        move || popover.unparent()
+                    ));
+                });
+                popover.popup();
+            }
+        ));
+        bubble.add_controller(click);
+    }
+
+    async fn edit(self: Rc<Self>, message_id: String, current: String) {
+        let Some(ui) = self.ui.upgrade() else { return };
+        let Some(text) = dialogs::ask_text(&ui.window, "Edit Message", "", "Message", &current, "Save").await else {
+            return;
+        };
+        let (client, id) = (ui.client.clone(), self.id.clone());
+        if let Err(error) = rt::run(async move { client.edit_message(&id, &message_id, &text).await }).await {
+            ui.toast(&error.to_string());
+        }
+    }
+
+    async fn delete(self: Rc<Self>, message_id: String) {
+        let Some(ui) = self.ui.upgrade() else { return };
+        if !dialogs::confirm(
+            &ui.window,
+            "Delete for Everyone?",
+            "It disappears for everyone in this conversation.",
+            "Delete",
+        )
+        .await
+        {
+            return;
+        }
+        let (client, id) = (ui.client.clone(), self.id.clone());
+        if let Err(error) = rt::run(async move { client.delete_message(&id, &message_id).await }).await {
+            ui.toast(&error.to_string());
+        }
+    }
+
+    fn send_text(self: &Rc<Self>) {
+        let Some(ui) = self.ui.upgrade() else { return };
+        let buffer = self.input.buffer();
+        let (start, end) = buffer.bounds();
+        let text = buffer.text(&start, &end, false).trim().to_owned();
+        if text.is_empty() {
+            return;
+        }
+        buffer.set_text("");
+        self.stick_to_bottom.set(true);
+        let (client, id) = (ui.client.clone(), self.id.clone());
+        glib::spawn_future_local(async move {
+            if let Err(error) = rt::run(async move { client.send_text(&id, &text).await }).await {
+                ui.toast(&format!("Not sent: {error}"));
+            }
+        });
+    }
+
+    async fn send_file(self: Rc<Self>) {
+        let Some(ui) = self.ui.upgrade() else { return };
+        let Ok(file) = gtk::FileDialog::builder().title("Send a File").build().open_future(Some(&ui.window)).await
+        else {
+            return;
+        };
+        let Some(path) = file.path() else { return };
+        let name = path.file_name().and_then(|name| name.to_str()).unwrap_or("file").to_owned();
+        let (content_type, _) = gio::content_type_guess(Some(&path), None::<&[u8]>);
+        let mime = gio::content_type_get_mime_type(&content_type)
+            .map(|mime| mime.to_string())
+            .unwrap_or_else(|| "application/octet-stream".into());
+        self.stick_to_bottom.set(true);
+        ui.toast(&format!("Sending {name}…"));
+        let (client, id) = (ui.client.clone(), self.id.clone());
+        let result = rt::run(async move {
+            let bytes = tokio::fs::read(&path).await.map_err(|error| tether_core::Error::Invalid(error.to_string()))?;
+            client.send_attachment(&id, &bytes, &mime, &name, None).await
+        })
+        .await;
+        if let Err(error) = result {
+            ui.toast(&format!("Not sent: {error}"));
+        }
+    }
+
+    fn add_actions(self: &Rc<Self>, conversation: &Conversation) {
+        let actions = gio::SimpleActionGroup::new();
+        let add = |name: &str, run: fn(Rc<ConversationView>, Rc<Ui>)| {
+            let action = gio::SimpleAction::new(name, None);
+            action.connect_activate(clone!(
+                #[weak(rename_to = view)]
+                self,
+                move |_, _| {
+                    if let Some(ui) = view.ui.upgrade() {
+                        run(view, ui);
+                    }
+                }
+            ));
+            actions.add_action(&action);
+        };
+        add("safety", |view, ui| view.show_safety(&ui));
+        add("add-people", |view, ui| {
+            glib::spawn_future_local(async move {
+                let Some(names) = dialogs::ask_text(
+                    &ui.window,
+                    "Add People",
+                    "Usernames, separated by spaces.",
+                    "Usernames",
+                    "",
+                    "Add",
+                )
+                .await
+                else {
+                    return;
+                };
+                let names: Vec<String> =
+                    names.split_whitespace().map(|name| name.trim_start_matches('@').to_owned()).collect();
+                let (client, id) = (ui.client.clone(), view.id.clone());
+                if let Err(error) = rt::run(async move { client.add_members(&id, &names).await }).await {
+                    ui.toast(&error.to_string());
+                }
+            });
+        });
+        add("rename", |view, ui| {
+            glib::spawn_future_local(async move {
+                let current = view.title();
+                let Some(name) =
+                    dialogs::ask_text(&ui.window, "Rename Group", "", "Group name", &current, "Rename").await
+                else {
+                    return;
+                };
+                let (client, id) = (ui.client.clone(), view.id.clone());
+                if let Err(error) = rt::run(async move { client.rename_group(&id, &name).await }).await {
+                    ui.toast(&error.to_string());
+                }
+            });
+        });
+        add("leave", |view, ui| {
+            glib::spawn_future_local(async move {
+                if !dialogs::confirm(&ui.window, "Leave Group?", "You won't get its messages any more.", "Leave").await
+                {
+                    return;
+                }
+                let (client, id) = (ui.client.clone(), view.id.clone());
+                match rt::run(async move { client.leave(&id).await }).await {
+                    Ok(()) => ui.close_conversation(),
+                    Err(error) => ui.toast(&error.to_string()),
+                }
+            });
+        });
+        add("block", |view, ui| {
+            glib::spawn_future_local(async move {
+                let Some(conversation) = view.conversation() else {
+                    return;
+                };
+                let Some(person) = conversation.members.first().cloned() else {
+                    return;
+                };
+                if !dialogs::confirm(
+                    &ui.window,
+                    &format!("Block {}?", person.username),
+                    "They won't be able to add you to conversations, and this conversation is hidden.",
+                    "Block",
+                )
+                .await
+                {
+                    return;
+                }
+                let client = ui.client.clone();
+                match rt::run(async move { client.block(&person.user_id).await }).await {
+                    Ok(()) => ui.close_conversation(),
+                    Err(error) => ui.toast(&error.to_string()),
+                }
+            });
+        });
+        let _ = conversation;
+        self.root.insert_action_group("conv", Some(&actions));
+    }
+
+    fn show_safety(&self, ui: &Rc<Ui>) {
+        let Some(conversation) = self.conversation() else {
+            return;
+        };
+        let list = gtk::ListBox::new();
+        list.add_css_class("boxed-list");
+        list.set_selection_mode(gtk::SelectionMode::None);
+        for person in &conversation.members {
+            let number = ui.client.safety_number(&person.user_id).unwrap_or_else(|_| "Unknown".into());
+            let row = adw::ActionRow::builder().title(&person.username).subtitle(&number).build();
+            row.add_css_class("property");
+            let verified = gtk::Switch::builder()
+                .active(person.verified)
+                .valign(gtk::Align::Center)
+                .tooltip_text("Verified")
+                .build();
+            let user_id = person.user_id.clone();
+            verified.connect_active_notify(clone!(
+                #[weak]
+                ui,
+                move |switch| {
+                    if let Err(error) = ui.client.set_verified(&user_id, switch.is_active()) {
+                        ui.toast(&error.to_string());
+                    }
+                }
+            ));
+            row.add_suffix(&verified);
+            list.append(&row);
+        }
+        let dialog = adw::AlertDialog::new(
+            Some("Safety Numbers"),
+            Some(
+                "Compare these numbers with each person, in person or on a call. If they match, turn on Verified. You'll be warned if they ever change.",
+            ),
+        );
+        dialog.set_extra_child(Some(&list));
+        dialog.add_response("close", "Done");
+        dialog.present(Some(&ui.window));
+    }
+}
+
+fn menu_for(conversation: &Conversation) -> gio::Menu {
+    let menu = gio::Menu::new();
+    let left = conversation.state == ConversationState::Left;
+    match conversation.kind {
+        ConversationKind::Group => {
+            menu.append(Some("Safety Numbers"), Some("conv.safety"));
+            if !left {
+                menu.append(Some("Add People…"), Some("conv.add-people"));
+                menu.append(Some("Rename…"), Some("conv.rename"));
+                menu.append(Some("Leave Group…"), Some("conv.leave"));
+            }
+        }
+        _ => {
+            menu.append(Some("Safety Number"), Some("conv.safety"));
+            menu.append(Some("Block…"), Some("conv.block"));
+        }
+    }
+    menu
+}
+
+/// The attachment's type, guessed from its name when the sender didn't say.
+fn mime_of(attachment: &Attachment) -> String {
+    if !attachment.mime.is_empty() && attachment.mime != "application/octet-stream" {
+        return attachment.mime.clone();
+    }
+    let (content_type, _) = gio::content_type_guess(Some(attachment.name.as_str()), None::<&[u8]>);
+    gio::content_type_get_mime_type(&content_type).map(|mime| mime.to_string()).unwrap_or_default()
+}
+
+fn text_of(message: &Message) -> String {
+    match &message.body {
+        MessageBody::Text { text, .. } => text.clone(),
+        _ => String::new(),
+    }
+}
+
+fn format_time(milliseconds: i64) -> String {
+    let Ok(time) = glib::DateTime::from_unix_local(milliseconds / 1000) else {
+        return String::new();
+    };
+    let today = glib::DateTime::now_local().ok().map(|now| (now.year(), now.day_of_year()));
+    let format = if today == Some((time.year(), time.day_of_year())) { "%H:%M" } else { "%b %e, %H:%M" };
+    time.format(format).map(|text| text.to_string()).unwrap_or_default()
+}
+
+/// The decrypted bytes of an attachment, from the cache or the server.
+async fn fetch(ui: &Rc<Ui>, attachment: &Attachment) -> Option<glib::Bytes> {
+    if let Some(bytes) = ui.files.borrow().get(&attachment.blob_id) {
+        return Some(bytes.clone());
+    }
+    let (client, wanted) = (ui.client.clone(), attachment.clone());
+    match rt::run(async move { client.download_attachment(&wanted).await }).await {
+        Ok(bytes) => {
+            let bytes = glib::Bytes::from_owned(bytes);
+            ui.files.borrow_mut().insert(attachment.blob_id.clone(), bytes.clone());
+            Some(bytes)
+        }
+        Err(error) => {
+            ui.toast(&format!("Couldn't get {}: {error}", attachment.name));
+            None
+        }
+    }
+}
+
+async fn save_attachment(ui: Rc<Ui>, attachment: Attachment) {
+    let dialog = gtk::FileDialog::builder().title("Save File").initial_name(attachment.name.as_str()).build();
+    let Ok(file) = dialog.save_future(Some(&ui.window)).await else {
+        return;
+    };
+    let Some(path) = file.path() else { return };
+    let Some(bytes) = fetch(&ui, &attachment).await else {
+        return;
+    };
+    let data = bytes.to_vec();
+    match rt::run(async move { tokio::fs::write(&path, data).await }).await {
+        Ok(()) => ui.toast(&format!("Saved {}", attachment.name)),
+        Err(error) => ui.toast(&format!("Couldn't save: {error}")),
+    }
+}

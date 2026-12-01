@@ -1,0 +1,258 @@
+//! First run: create an account, or link this device to one.
+
+use std::rc::Rc;
+
+use adw::prelude::*;
+use gtk::glib::{self, clone};
+use tether_core::{Client, ClientConfig};
+
+use crate::{DEFAULT_SERVER, platform, rt};
+
+type Done = Rc<dyn Fn(Client)>;
+
+fn entry_row(title: &str, text: &str) -> adw::EntryRow {
+    let row = adw::EntryRow::builder().title(title).build();
+    row.set_text(text);
+    row
+}
+
+fn group(title: &str, rows: &[&adw::EntryRow]) -> adw::PreferencesGroup {
+    let group = adw::PreferencesGroup::builder().title(title).build();
+    for row in rows {
+        group.add(*row);
+    }
+    group
+}
+
+fn page(title: &str, content: &impl IsA<gtk::Widget>) -> adw::NavigationPage {
+    let toolbar = adw::ToolbarView::new();
+    toolbar.add_top_bar(&adw::HeaderBar::new());
+    let clamp = adw::Clamp::builder().maximum_size(480).child(content).build();
+    let scroller = gtk::ScrolledWindow::builder().child(&clamp).vexpand(true).build();
+    toolbar.set_content(Some(&scroller));
+    adw::NavigationPage::builder().title(title).child(&toolbar).build()
+}
+
+fn column() -> gtk::Box {
+    gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(24)
+        .margin_top(24)
+        .margin_bottom(24)
+        .margin_start(12)
+        .margin_end(12)
+        .build()
+}
+
+fn pill(label: &str, suggested: bool) -> gtk::Button {
+    let button = gtk::Button::builder().label(label).halign(gtk::Align::Center).build();
+    button.add_css_class("pill");
+    if suggested {
+        button.add_css_class("suggested-action");
+    }
+    button
+}
+
+fn error_label() -> gtk::Label {
+    let label = gtk::Label::builder().wrap(true).visible(false).build();
+    label.add_css_class("error");
+    label
+}
+
+pub fn show(window: &adw::ApplicationWindow, config: ClientConfig, done: impl Fn(Client) + 'static) {
+    let done: Done = Rc::new(done);
+    let navigation = adw::NavigationView::new();
+
+    let welcome = adw::StatusPage::builder()
+        .icon_name("security-high-symbolic")
+        .title("Welcome to Tether")
+        .description("Private messages and calls, encrypted end to end.")
+        .build();
+    let buttons = gtk::Box::new(gtk::Orientation::Vertical, 12);
+    let create = pill("Create Account", true);
+    let link = pill("Link This Device", false);
+    buttons.append(&create);
+    buttons.append(&link);
+    welcome.set_child(Some(&buttons));
+    let welcome_toolbar = adw::ToolbarView::new();
+    welcome_toolbar.add_top_bar(&adw::HeaderBar::builder().show_title(false).build());
+    welcome_toolbar.set_content(Some(&welcome));
+    navigation.add(&adw::NavigationPage::builder().title("Tether").child(&welcome_toolbar).build());
+
+    let create_page = create_page(config.clone(), done.clone());
+    let link_page = link_page(config, done);
+    create.connect_clicked(clone!(
+        #[weak]
+        navigation,
+        move |_| navigation.push(&create_page)
+    ));
+    link.connect_clicked(clone!(
+        #[weak]
+        navigation,
+        move |_| navigation.push(&link_page)
+    ));
+    window.set_content(Some(&navigation));
+}
+
+fn create_page(config: ClientConfig, done: Done) -> adw::NavigationPage {
+    let username = entry_row("Username", "");
+    let device = entry_row("Device name", &glib::host_name());
+    let server = entry_row("Server", DEFAULT_SERVER);
+    let content = column();
+    let account = group("Your account", &[&username]);
+    account.set_description(Some(
+        "3 to 32 lowercase letters, digits, _ or ., starting with a letter. People find you by it.",
+    ));
+    content.append(&account);
+    content.append(&group("This device", &[&device]));
+    content.append(&group("Server", &[&server]));
+    let error = error_label();
+    content.append(&error);
+    let button = pill("Create Account", true);
+    content.append(&button);
+    button.connect_clicked(clone!(
+        #[weak]
+        username,
+        #[weak]
+        device,
+        #[weak]
+        server,
+        #[weak]
+        error,
+        move |button| {
+            let mut config = config.clone();
+            config.server_url = server.text().trim().to_owned();
+            let (name, device_name) = (username.text().to_string(), device.text().to_string());
+            let done = done.clone();
+            button.set_sensitive(false);
+            button.set_label("Creating…");
+            error.set_visible(false);
+            glib::spawn_future_local(clone!(
+                #[weak]
+                button,
+                #[weak]
+                error,
+                async move {
+                    let result =
+                        rt::run(async move { Client::register(config, &name, &device_name, platform()).await }).await;
+                    match result {
+                        Ok(client) => done(client),
+                        Err(problem) => {
+                            error.set_label(&problem.to_string());
+                            error.set_visible(true);
+                            button.set_sensitive(true);
+                            button.set_label("Create Account");
+                        }
+                    }
+                }
+            ));
+        }
+    ));
+    page("Create Account", &content)
+}
+
+fn link_page(config: ClientConfig, done: Done) -> adw::NavigationPage {
+    let device = entry_row("Device name", &glib::host_name());
+    let server = entry_row("Server", DEFAULT_SERVER);
+    let content = column();
+    let explain = gtk::Label::builder()
+        .label("Use this if you already have Tether on another device. You'll get a code to approve there.")
+        .wrap(true)
+        .build();
+    // The form hides while the code shows, so the code is never below the fold.
+    let form = gtk::Box::new(gtk::Orientation::Vertical, 24);
+    form.append(&explain);
+    form.append(&group("This device", &[&device]));
+    form.append(&group("Server", &[&server]));
+    let button = pill("Get Link Code", true);
+    form.append(&button);
+    content.append(&form);
+    let error = error_label();
+    content.append(&error);
+
+    let code_group = adw::PreferencesGroup::builder()
+        .title("Link code")
+        .description("On your other device, open the menu, choose Link Another Device, and paste this code. It works for 10 minutes.")
+        .visible(false)
+        .build();
+    let code =
+        gtk::Label::builder().selectable(true).wrap(true).wrap_mode(gtk::pango::WrapMode::Char).xalign(0.0).build();
+    code.add_css_class("link-code");
+    let copy = gtk::Button::builder().label("Copy Code").halign(gtk::Align::Start).build();
+    let waiting = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    waiting.append(&adw::Spinner::new());
+    waiting.append(&gtk::Label::new(Some("Waiting for approval…")));
+    let code_box = gtk::Box::new(gtk::Orientation::Vertical, 12);
+    code_box.append(&code);
+    code_box.append(&copy);
+    code_box.append(&waiting);
+    code_group.add(&code_box);
+    content.append(&code_group);
+    copy.connect_clicked(clone!(
+        #[weak]
+        code,
+        move |button| button.clipboard().set_text(&code.text())
+    ));
+
+    button.connect_clicked(clone!(
+        #[weak]
+        device,
+        #[weak]
+        server,
+        #[weak]
+        error,
+        #[weak]
+        code,
+        #[weak]
+        code_group,
+        #[weak]
+        form,
+        move |button| {
+            let mut config = config.clone();
+            config.server_url = server.text().trim().to_owned();
+            let device_name = device.text().to_string();
+            let done = done.clone();
+            button.set_sensitive(false);
+            error.set_visible(false);
+            glib::spawn_future_local(clone!(
+                #[weak]
+                button,
+                #[weak]
+                error,
+                #[weak]
+                code,
+                #[weak]
+                code_group,
+                #[weak]
+                form,
+                async move {
+                    let begun =
+                        rt::run(async move { Client::begin_link(config, &device_name, platform()).await }).await;
+                    let pending = match begun {
+                        Ok(pending) => pending,
+                        Err(problem) => {
+                            error.set_label(&problem.to_string());
+                            error.set_visible(true);
+                            button.set_sensitive(true);
+                            return;
+                        }
+                    };
+                    code.set_label(&pending.code());
+                    code_group.set_visible(true);
+                    form.set_visible(false);
+                    match rt::run(pending.wait()).await {
+                        Ok(client) => done(client),
+                        Err(problem) => {
+                            code_group.set_visible(false);
+                            error.set_label(&format!("Linking didn't finish: {problem}"));
+                            error.set_visible(true);
+                            form.set_visible(true);
+                            button.set_sensitive(true);
+                        }
+                    }
+                }
+            ));
+        }
+    ));
+    page("Link This Device", &content)
+}

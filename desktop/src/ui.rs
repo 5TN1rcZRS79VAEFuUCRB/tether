@@ -1,0 +1,542 @@
+//! The main window: conversations on the left, the open one on the right.
+
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashMap,
+    rc::Rc,
+};
+
+use adw::prelude::*;
+use gtk::{
+    gio,
+    glib::{self, clone},
+};
+use tether_core::{Client, ClientConfig, Conversation, ConversationState, Event, Message, MessageBody};
+
+use crate::{DEFAULT_SERVER, conversation::ConversationView, dialogs, keystore, onboarding, rt};
+
+pub fn activate(application: &adw::Application, profile: Option<String>) {
+    if let Some(window) = application.active_window() {
+        window.present();
+        return;
+    }
+    let window = adw::ApplicationWindow::builder()
+        .application(application)
+        .title("Tether")
+        .default_width(980)
+        .default_height(700)
+        .build();
+    let spinner = adw::Spinner::builder().width_request(32).height_request(32).build();
+    window.set_content(Some(&spinner));
+    window.present();
+
+    glib::spawn_future_local(clone!(
+        #[weak]
+        window,
+        #[weak]
+        application,
+        async move {
+            let key = match rt::run(keystore::db_key(profile.clone())).await {
+                Ok(key) => key,
+                Err(error) => {
+                    return show_error(&window, "Couldn't open your keyring", &format!("{error:#}"));
+                }
+            };
+            let config = ClientConfig {
+                server_url: DEFAULT_SERVER.into(),
+                data_dir: keystore::data_dir(profile.as_deref()),
+                db_key: key,
+            };
+            if Client::exists(&config) {
+                match rt::run(Client::open(config)).await {
+                    Ok(client) => {
+                        Ui::start(&application, &window, client);
+                    }
+                    Err(error) => show_error(&window, "Couldn't open Tether", &error.to_string()),
+                }
+            } else {
+                onboarding::show(
+                    &window,
+                    config,
+                    clone!(
+                        #[weak]
+                        window,
+                        #[weak]
+                        application,
+                        move |client| {
+                            Ui::start(&application, &window, client);
+                        }
+                    ),
+                );
+            }
+        }
+    ));
+}
+
+fn show_error(window: &adw::ApplicationWindow, title: &str, detail: &str) {
+    let page = adw::StatusPage::builder()
+        .icon_name("dialog-error-symbolic")
+        .title(title)
+        .description(glib::markup_escape_text(detail).as_str())
+        .build();
+    let toolbar = adw::ToolbarView::new();
+    toolbar.add_top_bar(&adw::HeaderBar::new());
+    toolbar.set_content(Some(&page));
+    window.set_content(Some(&toolbar));
+}
+
+pub struct Ui {
+    pub client: Client,
+    pub application: adw::Application,
+    pub window: adw::ApplicationWindow,
+    split: adw::NavigationSplitView,
+    list: gtk::ListBox,
+    list_stack: gtk::Stack,
+    content: adw::NavigationPage,
+    empty: adw::StatusPage,
+    toasts: adw::ToastOverlay,
+    current: RefCell<Option<Rc<ConversationView>>>,
+    refresh_queued: Cell<bool>,
+    /// Decrypted attachments, by blob id.
+    pub files: RefCell<HashMap<String, glib::Bytes>>,
+}
+
+impl Ui {
+    pub fn start(application: &adw::Application, window: &adw::ApplicationWindow, client: Client) -> Rc<Self> {
+        let list = gtk::ListBox::new();
+        list.add_css_class("navigation-sidebar");
+        let list_scroller =
+            gtk::ScrolledWindow::builder().child(&list).hscrollbar_policy(gtk::PolicyType::Never).vexpand(true).build();
+        let no_conversations = adw::StatusPage::builder()
+            .icon_name("mail-send-symbolic")
+            .title("No Conversations")
+            .description("Start one with the + button.")
+            .build();
+        no_conversations.add_css_class("compact");
+        let list_stack = gtk::Stack::new();
+        list_stack.add_named(&list_scroller, Some("list"));
+        list_stack.add_named(&no_conversations, Some("empty"));
+
+        let new_menu = gio::Menu::new();
+        new_menu.append(Some("New Conversation…"), Some("app.new-dm"));
+        new_menu.append(Some("New Group…"), Some("app.new-group"));
+        let new_button = gtk::MenuButton::builder()
+            .icon_name("list-add-symbolic")
+            .tooltip_text("New Conversation")
+            .menu_model(&new_menu)
+            .build();
+        let main_menu = gio::Menu::new();
+        main_menu.append(Some("Link Another Device…"), Some("app.link-device"));
+        main_menu.append(Some("Your Account"), Some("app.account"));
+        main_menu.append(Some("About Tether"), Some("app.about"));
+        let menu_button = gtk::MenuButton::builder()
+            .icon_name("open-menu-symbolic")
+            .tooltip_text("Main Menu")
+            .menu_model(&main_menu)
+            .primary(true)
+            .build();
+        let sidebar_header = adw::HeaderBar::new();
+        sidebar_header.pack_start(&new_button);
+        sidebar_header.pack_end(&menu_button);
+        let sidebar_toolbar = adw::ToolbarView::new();
+        sidebar_toolbar.add_top_bar(&sidebar_header);
+        sidebar_toolbar.set_content(Some(&list_stack));
+        let sidebar = adw::NavigationPage::builder().title("Tether").child(&sidebar_toolbar).build();
+
+        let empty = adw::StatusPage::builder()
+            .icon_name("security-high-symbolic")
+            .title("Tether")
+            .description("Pick a conversation. Everything here is encrypted end to end.")
+            .build();
+        let empty_toolbar = adw::ToolbarView::new();
+        empty_toolbar.add_top_bar(&adw::HeaderBar::builder().show_title(false).build());
+        empty_toolbar.set_content(Some(&empty));
+        let content = adw::NavigationPage::builder().title("Tether").child(&empty_toolbar).build();
+
+        let split = adw::NavigationSplitView::builder()
+            .sidebar(&sidebar)
+            .content(&content)
+            .min_sidebar_width(260.0)
+            .max_sidebar_width(360.0)
+            .build();
+        let toasts = adw::ToastOverlay::new();
+        toasts.set_child(Some(&split));
+        window.set_content(Some(&toasts));
+        let narrow =
+            adw::Breakpoint::new(adw::BreakpointCondition::parse("max-width: 640sp").expect("valid condition"));
+        narrow.add_setter(&split, "collapsed", Some(&true.to_value()));
+        window.add_breakpoint(narrow);
+
+        let ui = Rc::new(Self {
+            client: client.clone(),
+            application: application.clone(),
+            window: window.clone(),
+            split,
+            list,
+            list_stack,
+            content,
+            empty,
+            toasts,
+            current: RefCell::default(),
+            refresh_queued: Cell::new(false),
+            files: RefCell::default(),
+        });
+        ui.empty.set_child(None::<&gtk::Widget>);
+        ui.list.connect_row_selected(clone!(
+            #[weak]
+            ui,
+            move |_, row| {
+                // Selecting a row opens it; redrawing the list re-selects the open one.
+                if let Some(row) = row {
+                    let id = row.widget_name().to_string();
+                    if ui.current_id().as_deref() != Some(id.as_str()) {
+                        ui.open(&id);
+                    }
+                }
+            }
+        ));
+        ui.list.connect_row_activated(clone!(
+            #[weak]
+            ui,
+            move |_, row| {
+                // Clicking the open conversation again on a narrow window shows it.
+                if ui.current_id().as_deref() == Some(row.widget_name().as_str()) {
+                    ui.split.set_show_content(true);
+                }
+            }
+        ));
+        ui.content.connect_hidden(clone!(
+            #[weak]
+            ui,
+            move |_| {
+                // Back to the list on a narrow window.
+                if ui.split.is_collapsed() {
+                    ui.current.borrow_mut().take();
+                }
+            }
+        ));
+        window.connect_is_active_notify(clone!(
+            #[weak]
+            ui,
+            move |window| {
+                if window.is_active()
+                    && let Some(id) = ui.current_id()
+                {
+                    let _ = ui.client.mark_read(&id);
+                    ui.queue_refresh();
+                }
+            }
+        ));
+        ui.add_actions();
+        ui.listen(client);
+        ui.refresh_list();
+        // Handlers only hold weak references; the window keeps the UI alive until it closes.
+        let keep = RefCell::new(Some(ui.clone()));
+        window.connect_destroy(move |_| drop(keep.borrow_mut().take()));
+        ui
+    }
+
+    fn listen(self: &Rc<Self>, client: Client) {
+        let (sender, receiver) = async_channel::unbounded();
+        let mut events = client.events();
+        rt::runtime().spawn(async move {
+            loop {
+                match events.recv().await {
+                    Ok(event) => {
+                        if sender.send(event).await.is_err() {
+                            break;
+                        }
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                        let _ = sender.send(Event::ConversationsChanged).await;
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                }
+            }
+        });
+        let stream = {
+            let _context = rt::runtime().enter();
+            client.spawn_stream()
+        };
+        self.window.connect_destroy(move |_| stream.abort());
+        glib::spawn_future_local(clone!(
+            #[weak(rename_to = ui)]
+            self,
+            async move {
+                while let Ok(event) = receiver.recv().await {
+                    ui.handle(event);
+                }
+            }
+        ));
+    }
+
+    fn handle(self: &Rc<Self>, event: Event) {
+        match event {
+            Event::Message(message) => {
+                let open = self.current_id().as_deref() == Some(message.conversation_id.as_str());
+                if let Some(view) = self.current.borrow().as_ref().filter(|_| open) {
+                    view.reload();
+                }
+                if open && self.window.is_active() {
+                    let _ = self.client.mark_read(&message.conversation_id);
+                }
+                let notice = matches!(message.body, MessageBody::Notice { .. });
+                if !message.outgoing && !notice && !(open && self.window.is_active()) {
+                    self.notify(&message);
+                }
+                self.queue_refresh();
+            }
+            Event::MessageChanged { conversation_id, .. } => {
+                if let Some(view) = self.current.borrow().as_ref().filter(|view| view.id == conversation_id) {
+                    view.reload();
+                }
+                self.queue_refresh();
+            }
+            Event::ConversationsChanged => {
+                if let Some(view) = self.current.borrow().as_ref() {
+                    view.refresh_header();
+                }
+                self.queue_refresh();
+            }
+            _ => {}
+        }
+    }
+
+    fn notify(&self, message: &Message) {
+        let Ok(conversation) = self.client.conversation(&message.conversation_id) else {
+            return;
+        };
+        if conversation.state == ConversationState::Left {
+            return;
+        }
+        let title = if conversation.kind == tether_core::ConversationKind::Group {
+            format!("{} in {}", message.sender_username, conversation.title)
+        } else {
+            message.sender_username.clone()
+        };
+        let notification = gio::Notification::new(&title);
+        notification.set_body(Some(&message.body.preview()));
+        notification
+            .set_default_action_and_target_value("app.open-conversation", Some(&message.conversation_id.to_variant()));
+        self.application.send_notification(Some(&message.conversation_id), &notification);
+    }
+
+    pub fn current_id(&self) -> Option<String> {
+        self.current.borrow().as_ref().map(|view| view.id.clone())
+    }
+
+    pub fn toast(&self, text: &str) {
+        self.toasts.add_toast(adw::Toast::new(text));
+    }
+
+    /// Redraw the conversation list once things settle.
+    pub fn queue_refresh(self: &Rc<Self>) {
+        if self.refresh_queued.replace(true) {
+            return;
+        }
+        glib::idle_add_local_once(clone!(
+            #[weak(rename_to = ui)]
+            self,
+            move || {
+                ui.refresh_queued.set(false);
+                ui.refresh_list();
+            }
+        ));
+    }
+
+    fn refresh_list(&self) {
+        let conversations = match self.client.conversations() {
+            Ok(conversations) => conversations,
+            Err(error) => return self.toast(&error.to_string()),
+        };
+        let current = self.current_id();
+        self.list.remove_all();
+        for conversation in &conversations {
+            let row = conversation_row(conversation);
+            self.list.append(&row);
+            if current.as_deref() == Some(conversation.id.as_str()) {
+                self.list.select_row(Some(&row));
+            }
+        }
+        self.list_stack.set_visible_child_name(if conversations.is_empty() { "empty" } else { "list" });
+    }
+
+    pub fn open(self: &Rc<Self>, id: &str) {
+        let view = match ConversationView::new(self, id) {
+            Ok(view) => view,
+            Err(error) => return self.toast(&error.to_string()),
+        };
+        self.content.set_child(Some(view.root()));
+        self.content.set_title(&view.title());
+        *self.current.borrow_mut() = Some(view.clone());
+        self.split.set_show_content(true);
+        let _ = self.client.mark_read(id);
+        view.focus_composer();
+        self.queue_refresh();
+    }
+
+    /// Show the empty page (after leaving a conversation, for example).
+    pub fn close_conversation(self: &Rc<Self>) {
+        self.current.borrow_mut().take();
+        let toolbar = adw::ToolbarView::new();
+        toolbar.add_top_bar(&adw::HeaderBar::builder().show_title(false).build());
+        let empty = adw::StatusPage::builder()
+            .icon_name("security-high-symbolic")
+            .title("Tether")
+            .description("Pick a conversation. Everything here is encrypted end to end.")
+            .build();
+        toolbar.set_content(Some(&empty));
+        self.content.set_child(Some(&toolbar));
+        self.split.set_show_content(false);
+        self.queue_refresh();
+    }
+
+    fn add_actions(self: &Rc<Self>) {
+        let app = &self.application;
+        let action = |name: &str, run: Box<dyn Fn(Rc<Ui>)>| {
+            let action = gio::SimpleAction::new(name, None);
+            action.connect_activate(clone!(
+                #[weak(rename_to = ui)]
+                self,
+                move |_, _| run(ui)
+            ));
+            app.add_action(&action);
+        };
+        action(
+            "new-dm",
+            Box::new(|ui| {
+                glib::spawn_future_local(async move { ui.new_dm().await });
+            }),
+        );
+        action(
+            "new-group",
+            Box::new(|ui| {
+                glib::spawn_future_local(async move { ui.new_group().await });
+            }),
+        );
+        action(
+            "link-device",
+            Box::new(|ui| {
+                glib::spawn_future_local(async move { ui.link_device().await });
+            }),
+        );
+        action("account", Box::new(|ui| ui.show_account()));
+        action("about", Box::new(|ui| dialogs::about(&ui.window)));
+
+        let open = gio::SimpleAction::new("open-conversation", Some(glib::VariantTy::STRING));
+        open.connect_activate(clone!(
+            #[weak(rename_to = ui)]
+            self,
+            move |_, parameter| {
+                ui.window.present();
+                if let Some(id) = parameter.and_then(|parameter| parameter.get::<String>()) {
+                    ui.open(&id);
+                }
+            }
+        ));
+        app.add_action(&open);
+    }
+
+    async fn new_dm(self: Rc<Self>) {
+        let Some(username) =
+            dialogs::ask_text(&self.window, "New Conversation", "Who do you want to talk to?", "Username", "", "Start")
+                .await
+        else {
+            return;
+        };
+        let client = self.client.clone();
+        match rt::run(async move { client.start_dm(&username).await }).await {
+            Ok(id) => self.open(&id),
+            Err(error) => self.toast(&error.to_string()),
+        }
+    }
+
+    async fn new_group(self: Rc<Self>) {
+        let Some((name, usernames)) = dialogs::ask_group(&self.window).await else {
+            return;
+        };
+        let client = self.client.clone();
+        match rt::run(async move { client.create_group(&name, &usernames).await }).await {
+            Ok(id) => self.open(&id),
+            Err(error) => self.toast(&error.to_string()),
+        }
+    }
+
+    async fn link_device(self: Rc<Self>) {
+        let Some(code) = dialogs::ask_text(
+            &self.window,
+            "Link Another Device",
+            "On the new device, choose Link This Device and paste its code here. Only do this for your own devices: they can read all your new messages.",
+            "tether-link:…",
+            "",
+            "Link",
+        )
+        .await
+        else {
+            return;
+        };
+        let client = self.client.clone();
+        match rt::run(async move { client.approve_link(&code).await }).await {
+            Ok(()) => self.toast("Approved. The new device finishes setting up on its own."),
+            Err(error) => self.toast(&error.to_string()),
+        }
+    }
+
+    fn show_account(&self) {
+        let account = self.client.account();
+        let dialog = adw::AlertDialog::new(
+            Some(&format!("@{}", account.username)),
+            Some(&format!("This device: {}\nServer: {}", account.device_id, account.server_url)),
+        );
+        dialog.add_response("close", "Close");
+        dialog.present(Some(&self.window));
+    }
+}
+
+fn conversation_row(conversation: &Conversation) -> gtk::ListBoxRow {
+    let avatar = adw::Avatar::new(40, Some(&conversation.title), true);
+    let title =
+        gtk::Label::builder().label(&conversation.title).xalign(0.0).ellipsize(gtk::pango::EllipsizeMode::End).build();
+    if conversation.unread > 0 {
+        title.add_css_class("heading");
+    }
+    let subtitle = gtk::Label::builder()
+        .label(conversation.last_message.as_deref().unwrap_or(""))
+        .xalign(0.0)
+        .ellipsize(gtk::pango::EllipsizeMode::End)
+        .single_line_mode(true)
+        .build();
+    subtitle.add_css_class("dim-label");
+    subtitle.add_css_class("caption");
+    subtitle.set_visible(conversation.last_message.as_deref().is_some_and(|text| !text.is_empty()));
+    let text = gtk::Box::new(gtk::Orientation::Vertical, 2);
+    text.set_hexpand(true);
+    text.set_valign(gtk::Align::Center);
+    text.append(&title);
+    text.append(&subtitle);
+    let row_box = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+    row_box.set_margin_top(4);
+    row_box.set_margin_bottom(4);
+    row_box.append(&avatar);
+    row_box.append(&text);
+    let tag = match conversation.state {
+        ConversationState::Request => Some(("Request", "request-pill")),
+        ConversationState::Left => Some(("Left", "request-pill")),
+        ConversationState::Active => None,
+    };
+    if let Some((label, class)) = tag {
+        let pill = gtk::Label::new(Some(label));
+        pill.add_css_class(class);
+        pill.set_valign(gtk::Align::Center);
+        row_box.append(&pill);
+    }
+    if conversation.unread > 0 {
+        let badge = gtk::Label::new(Some(&conversation.unread.min(99).to_string()));
+        badge.add_css_class("unread-badge");
+        badge.set_valign(gtk::Align::Center);
+        row_box.append(&badge);
+    }
+    let row = gtk::ListBoxRow::builder().child(&row_box).build();
+    row.set_widget_name(&conversation.id);
+    row
+}

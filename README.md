@@ -4,8 +4,9 @@ A small end-to-end encrypted messenger: texts, files, and voice and video
 calls with screen sharing, sound included, on Linux, Windows, Android and
 iPhone.
 
-**Status:** early. The server, the shared client core and a terminal client
-work. The desktop and phone apps come next.
+**Status:** early. The server, the shared client core, a terminal client and
+the Linux app's chats work. Calls in the desktop app and the phone apps come
+next.
 
 ## How it works
 
@@ -37,6 +38,7 @@ work. The desktop and phone apps come next.
 | `server/`     | The server: accounts, delivery, attachments, call tokens (axum + SQLite) |
 | `core/`       | The client core every app uses: keys, MLS, storage, sync, calls      |
 | `tools/cli/`  | `tether-cli`, a terminal client for testing                          |
+| `desktop/`    | The Linux and Windows app (GTK 4 + libadwaita)                       |
 
 ## Running the server
 
@@ -68,6 +70,18 @@ tether-cli --data alice dm bob
 tether-cli --data alice send bob hello
 tether-cli --data bob read alice
 ```
+
+## The desktop app
+
+It needs GTK 4.14+ and libadwaita 1.6+ (on Arch: `pacman -S gtk4 libadwaita`).
+
+```sh
+cargo run -p tether-desktop --release
+```
+
+The local database key is kept in the system keyring (GNOME Keyring, KWallet
+or any Secret Service). To try several accounts on one machine, give each a
+profile: `TETHER_PROFILE=second cargo run -p tether-desktop`.
 
 ## Tests
 

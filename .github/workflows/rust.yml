@@ -18,5 +18,15 @@ jobs:
           components: clippy, rustfmt
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all --check
-      - run: cargo clippy --workspace --all-targets -- -D warnings
-      - run: cargo test --workspace
+      - run: cargo clippy --workspace --exclude tether-desktop --all-targets -- -D warnings
+      - run: cargo test --workspace --exclude tether-desktop
+
+  desktop:
+    # Ubuntu's libadwaita is too old for the desktop app; Arch has current GTK.
+    runs-on: ubuntu-latest
+    container: archlinux:latest
+    steps:
+      - run: pacman -Syu --noconfirm --needed base-devel git gtk4 libadwaita rust
+      - uses: actions/checkout@v5
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo clippy -p tether-desktop --all-targets -- -D warnings

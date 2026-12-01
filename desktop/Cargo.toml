@@ -1,0 +1,22 @@
+[package]
+name = "tether-desktop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Tether for Linux and Windows."
+
+[[bin]]
+name = "tether"
+path = "src/main.rs"
+
+[dependencies]
+adw = { package = "libadwaita", version = "0.9", features = ["v1_6"] }
+anyhow = "1"
+async-channel = "2"
+gtk = { package = "gtk4", version = "0.11", features = ["v4_14"] }
+oo7 = { version = "0.7", default-features = false, features = ["tokio", "native_crypto"] }
+rand = "0.8"
+tether-core = { path = "../core" }
+tokio = { workspace = true }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
