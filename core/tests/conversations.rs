@@ -319,9 +319,27 @@ async fn calls_ring_and_share_a_key() {
     bob.end_call(&dm, &call.call_id, true).await.unwrap();
     alice.sync().await.unwrap();
     assert!(
-        std::iter::from_fn(|| events.try_recv().ok())
-            .any(|event| matches!(event, Event::CallEnded { ref call_id, .. } if *call_id == call.call_id))
+        std::iter::from_fn(|| events.try_recv().ok()).any(
+            |event| matches!(event, Event::CallEnded { ref call_id, declined: true, .. } if *call_id == call.call_id)
+        ),
+        "a decline in a DM tells the caller"
     );
+
+    // An ended call no longer offers to join, on either side.
+    let call_ended =
+        |client: &tether_core::Client, call_id: &str| {
+            client.messages(&dm, None, 50).unwrap().iter().any(
+                |message| matches!(&message.body, MessageBody::Call { call_id: id, ended: true, .. } if id == call_id),
+            )
+        };
+    assert!(call_ended(&alice, &call.call_id) && call_ended(&bob, &call.call_id));
+    let second = alice.start_call(&dm, false).await.unwrap();
+    sync_all(&[&bob, &bob_phone_two]).await;
+    assert!(!call_ended(&bob, &second.call_id));
+    alice.end_call(&dm, &second.call_id, false).await.unwrap();
+    sync_all(&[&bob, &bob_phone_two]).await;
+    assert!(call_ended(&alice, &second.call_id) && call_ended(&bob, &second.call_id));
+    assert!(call_ended(&bob_phone_two, &second.call_id));
 }
 
 #[tokio::test(flavor = "multi_thread")]

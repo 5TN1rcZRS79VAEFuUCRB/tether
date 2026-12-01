@@ -1,5 +1,6 @@
 //! Tether for the desktop: GTK 4 and libadwaita on top of tether-core.
 
+mod call;
 mod conversation;
 mod dialogs;
 mod keystore;

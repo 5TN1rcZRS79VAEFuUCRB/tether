@@ -43,6 +43,36 @@ const CSS: &str = r#"
 .composer-frame textview {
     background: none;
 }
+.call-tile {
+    border-radius: 12px;
+    background-color: alpha(currentColor, 0.08);
+}
+.call-tile.speaking {
+    outline: 3px solid var(--accent-color);
+    outline-offset: -3px;
+}
+.call-name {
+    margin: 8px;
+    padding: 2px 8px;
+    border-radius: 6px;
+    background-color: rgba(0, 0, 0, 0.55);
+    color: white;
+}
+.call-warning {
+    margin: 8px;
+    padding: 2px 8px;
+    border-radius: 6px;
+    background-color: var(--error-bg-color);
+    color: var(--error-fg-color);
+}
+.call-control {
+    min-width: 52px;
+    min-height: 52px;
+}
+button.small {
+    padding: 2px 12px;
+    min-height: 24px;
+}
 .link-code {
     font-family: monospace;
 }

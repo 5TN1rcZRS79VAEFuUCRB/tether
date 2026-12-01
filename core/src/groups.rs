@@ -684,7 +684,7 @@ impl Client {
         self.send_body(
             conversation_id,
             Body::Call { call_id: call_id.clone(), action: CallAction::Start { video } },
-            MessageBody::Call { call_id: call_id.clone(), video },
+            MessageBody::Call { call_id: call_id.clone(), video, ended: false },
             true,
         )
         .await?;
@@ -729,8 +729,14 @@ impl Client {
         let action = if declined { CallAction::Decline } else { CallAction::End };
         let _op = self.inner.op.lock().await;
         self.send_envelope(conversation_id, &Envelope::new(Body::Call { call_id: call_id.to_owned(), action }), false)
-            .await
-            .map(drop)
+            .await?;
+        let dm = self.conversation(conversation_id).is_ok_and(|conversation| conversation.kind == ConversationKind::Dm);
+        if !declined || dm {
+            let mut events = Vec::new();
+            crate::sync::mark_call_ended(&self.db(), conversation_id, call_id, &mut events)?;
+            events.into_iter().for_each(|event| self.emit(event));
+        }
+        Ok(())
     }
 
     /// Every conversation, newest activity first.

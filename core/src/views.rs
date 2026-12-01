@@ -71,6 +71,9 @@ pub enum MessageBody {
     Call {
         call_id: String,
         video: bool,
+        /// Everyone has left, so there's nothing to join.
+        #[serde(default)]
+        ended: bool,
     },
     /// Something happened in the conversation, such as someone joining.
     Notice {
@@ -153,6 +156,8 @@ pub enum Event {
     CallEnded {
         conversation_id: String,
         call_id: String,
+        /// The other side of a DM declined, rather than the call finishing.
+        declined: bool,
     },
     /// The conversation's keys changed; calls in it must switch keys.
     EpochChanged {

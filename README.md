@@ -5,8 +5,8 @@ calls with screen sharing, sound included, on Linux, Windows, Android and
 iPhone.
 
 **Status:** early. The server, the shared client core, a terminal client and
-the Linux app's chats work. Calls in the desktop app and the phone apps come
-next.
+the Linux app's chats and voice calls work. Camera and screen sharing in the
+desktop app, then the phone apps, come next.
 
 ## How it works
 
@@ -73,7 +73,8 @@ tether-cli --data bob read alice
 
 ## The desktop app
 
-It needs GTK 4.14+ and libadwaita 1.6+ (on Arch: `pacman -S gtk4 libadwaita`).
+It needs GTK 4.14+, libadwaita 1.6+ and GStreamer (on Arch:
+`pacman -S gtk4 libadwaita gstreamer gst-plugins-base`).
 
 ```sh
 cargo run -p tether-desktop --release
@@ -82,6 +83,11 @@ cargo run -p tether-desktop --release
 The local database key is kept in the system keyring (GNOME Keyring, KWallet
 or any Secret Service). To try several accounts on one machine, give each a
 profile: `TETHER_PROFILE=second cargo run -p tether-desktop`.
+
+Calls use the microphone and speakers through PulseAudio or PipeWire. Each
+call's media is encrypted with a key only the conversation's devices can
+derive; a person whose device can't decrypt shows as "Can't decrypt" in the
+call window.
 
 ## Tests
 

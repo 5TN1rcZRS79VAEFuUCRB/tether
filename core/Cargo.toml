@@ -20,7 +20,7 @@ openmls_sqlite_storage.workspace = true
 openmls_traits.workspace = true
 rand = "0.8"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
-rusqlite = { workspace = true, features = ["bundled-sqlcipher-vendored-openssl"] }
+rusqlite = { workspace = true, features = ["bundled-sqlcipher"] }
 serde.workspace = true
 serde_json.workspace = true
 sha2 = "0.10"
@@ -31,6 +31,12 @@ tokio-tungstenite = { version = "0.30", features = ["rustls-tls-webpki-roots"] }
 tracing = "0.1"
 uuid = { version = "1", features = ["v4"] }
 x25519-dalek = { version = "2", features = ["static_secrets"] }
+
+[features]
+# Build OpenSSL into SQLCipher, for platforms without a system copy (phones).
+# Not on Linux desktops: LiveKit's WebRTC carries BoringSSL, and two of its
+# symbols clash with a static OpenSSL.
+vendored-openssl = ["rusqlite/bundled-sqlcipher-vendored-openssl"]
 
 [dev-dependencies]
 tempfile = "3"

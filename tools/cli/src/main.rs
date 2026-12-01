@@ -189,7 +189,13 @@ fn print_message(message: &Message) {
         MessageBody::Attachment(attachment) => {
             format!("[file {} ({} bytes, {}) id {}]", attachment.name, attachment.size, attachment.mime, message.id)
         }
-        MessageBody::Call { call_id, video } => format!("[{} call {call_id}]", if *video { "video" } else { "voice" }),
+        MessageBody::Call { call_id, video, ended } => {
+            format!(
+                "[{} call {call_id}{}]",
+                if *video { "video" } else { "voice" },
+                if *ended { ", ended" } else { "" }
+            )
+        }
         MessageBody::Notice { text } => format!("* {text}"),
         MessageBody::Deleted => "[deleted]".into(),
     };

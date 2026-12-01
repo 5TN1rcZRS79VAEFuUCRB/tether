@@ -420,7 +420,7 @@ impl Client {
                     if blocked {
                         return Ok(());
                     }
-                    let message = message(MessageBody::Call { call_id: call_id.clone(), video: *video });
+                    let message = message(MessageBody::Call { call_id: call_id.clone(), video: *video, ended: false });
                     if store_message(connection, &message)? {
                         events.push(Event::Message(message));
                     }
@@ -441,8 +441,14 @@ impl Client {
                         });
                     }
                 }
-                CallAction::End => events
-                    .push(Event::CallEnded { conversation_id: conversation_id.to_owned(), call_id: call_id.clone() }),
+                CallAction::End => {
+                    mark_call_ended(connection, conversation_id, call_id, events)?;
+                    events.push(Event::CallEnded {
+                        conversation_id: conversation_id.to_owned(),
+                        call_id: call_id.clone(),
+                        declined: false,
+                    });
+                }
                 CallAction::Decline => {
                     let dm: bool = connection
                         .query_row(
@@ -454,10 +460,14 @@ impl Client {
                         .unwrap_or(false);
                     // Declining on one of your devices stops the others ringing;
                     // in a DM it also tells the caller.
+                    if dm {
+                        mark_call_ended(connection, conversation_id, call_id, events)?;
+                    }
                     if outgoing || dm {
                         events.push(Event::CallEnded {
                             conversation_id: conversation_id.to_owned(),
                             call_id: call_id.clone(),
+                            declined: dm && !outgoing,
                         });
                     }
                 }
@@ -731,4 +741,32 @@ impl Client {
     pub fn is_pending(&self, conversation_id: &str) -> Result<bool> {
         Ok(self.conversation(conversation_id)?.kind == ConversationKind::Pending)
     }
+}
+
+/// Mark a call's message as ended, so it no longer offers to join.
+pub(crate) fn mark_call_ended(
+    connection: &rusqlite::Connection,
+    conversation_id: &str,
+    call_id: &str,
+    events: &mut Vec<Event>,
+) -> Result<()> {
+    let message_id: Option<String> = connection
+        .query_row(
+            "SELECT id FROM messages WHERE group_id = ?1 AND json_extract(body, '$.type') = 'call'
+             AND json_extract(body, '$.call_id') = ?2",
+            params![conversation_id, call_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if let Some(message_id) = message_id {
+        let changed = connection.execute(
+            "UPDATE messages SET body = json_set(body, '$.ended', json('true'))
+             WHERE group_id = ?1 AND id = ?2 AND json_extract(body, '$.ended') IS NOT 1",
+            params![conversation_id, message_id],
+        )?;
+        if changed > 0 {
+            events.push(Event::MessageChanged { conversation_id: conversation_id.to_owned(), message_id });
+        }
+    }
+    Ok(())
 }

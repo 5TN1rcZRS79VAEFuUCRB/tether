@@ -13,7 +13,7 @@ use gtk::{
 };
 use tether_core::{Client, ClientConfig, Conversation, ConversationState, Event, Message, MessageBody};
 
-use crate::{DEFAULT_SERVER, conversation::ConversationView, dialogs, keystore, onboarding, rt};
+use crate::{DEFAULT_SERVER, call::Calls, conversation::ConversationView, dialogs, keystore, onboarding, rt};
 
 pub fn activate(application: &adw::Application, profile: Option<String>) {
     if let Some(window) = application.active_window() {
@@ -99,6 +99,7 @@ pub struct Ui {
     refresh_queued: Cell<bool>,
     /// Decrypted attachments, by blob id.
     pub files: RefCell<HashMap<String, glib::Bytes>>,
+    pub calls: Rc<Calls>,
 }
 
 impl Ui {
@@ -180,6 +181,7 @@ impl Ui {
             current: RefCell::default(),
             refresh_queued: Cell::new(false),
             files: RefCell::default(),
+            calls: Calls::new(),
         });
         ui.empty.set_child(None::<&gtk::Widget>);
         ui.list.connect_row_selected(clone!(
@@ -227,6 +229,7 @@ impl Ui {
                 }
             }
         ));
+        ui.calls.attach(&ui);
         ui.add_actions();
         ui.listen(client);
         ui.refresh_list();
@@ -298,7 +301,13 @@ impl Ui {
                 }
                 self.queue_refresh();
             }
-            _ => {}
+            Event::Ring { conversation_id, call_id, from_user_id, video } => {
+                self.calls.ring(&conversation_id, &call_id, &from_user_id, video);
+            }
+            Event::CallEnded { conversation_id, call_id, declined } => {
+                self.calls.ended(&conversation_id, &call_id, declined)
+            }
+            Event::EpochChanged { conversation_id, .. } => self.calls.epoch_changed(&conversation_id),
         }
     }
 
@@ -422,6 +431,26 @@ impl Ui {
         );
         action("account", Box::new(|ui| ui.show_account()));
         action("about", Box::new(|ui| dialogs::about(&ui.window)));
+
+        // Notification buttons for incoming calls; the target is "conversation call".
+        for (name, answer) in [("answer-call", true), ("decline-call", false)] {
+            let action = gio::SimpleAction::new(name, Some(glib::VariantTy::STRING));
+            action.connect_activate(clone!(
+                #[weak(rename_to = ui)]
+                self,
+                move |_, parameter| {
+                    let Some(target) = parameter.and_then(|parameter| parameter.get::<String>()) else { return };
+                    let Some((conversation_id, call_id)) = target.split_once(' ') else { return };
+                    if answer {
+                        ui.window.present();
+                        ui.calls.join(conversation_id, call_id);
+                    } else {
+                        ui.calls.decline(conversation_id, call_id);
+                    }
+                }
+            ));
+            app.add_action(&action);
+        }
 
         let open = gio::SimpleAction::new("open-conversation", Some(glib::VariantTy::STRING));
         open.connect_activate(clone!(

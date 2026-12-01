@@ -23,6 +23,7 @@ pub struct ConversationView {
     root: adw::ToolbarView,
     title: adw::WindowTitle,
     menu: gtk::MenuButton,
+    call: gtk::Button,
     request: adw::Banner,
     warning: adw::Banner,
     left: adw::Banner,
@@ -41,6 +42,8 @@ impl ConversationView {
         let header = adw::HeaderBar::new();
         header.set_title_widget(Some(&title));
         header.pack_end(&menu);
+        let call = gtk::Button::builder().icon_name("call-start-symbolic").tooltip_text("Call").build();
+        header.pack_end(&call);
 
         let request = adw::Banner::builder().button_label("Accept").build();
         let warning = adw::Banner::new("");
@@ -112,6 +115,7 @@ impl ConversationView {
             root,
             title,
             menu,
+            call,
             request,
             warning,
             left,
@@ -186,6 +190,15 @@ impl ConversationView {
                 }
             }
         ));
+        view.call.connect_clicked(clone!(
+            #[weak]
+            view,
+            move |_| {
+                if let Some(ui) = view.ui.upgrade() {
+                    ui.calls.start(&view.id);
+                }
+            }
+        ));
         view.add_actions(&conversation);
         view.refresh_header();
         view.reload();
@@ -234,6 +247,7 @@ impl ConversationView {
         // Replying waits for Accept; leaving ends it.
         self.composer.set_sensitive(conversation.state == ConversationState::Active);
         self.menu.set_menu_model(Some(&menu_for(&conversation)));
+        self.call.set_sensitive(conversation.state == ConversationState::Active);
     }
 
     pub fn reload(self: &Rc<Self>) {
@@ -295,8 +309,25 @@ impl ConversationView {
         match &message.body {
             MessageBody::Text { text, .. } => bubble.append(&text_label(text)),
             MessageBody::Attachment(attachment) => bubble.append(&self.attachment_widget(ui, attachment)),
-            MessageBody::Call { video, .. } => {
-                bubble.append(&text_label(if *video { "📹 Video call" } else { "📞 Call" }));
+            MessageBody::Call { video, ended: true, .. } => {
+                let label = text_label(if *video { "📹 Video call ended" } else { "📞 Call ended" });
+                label.add_css_class("dim-label");
+                bubble.append(&label);
+            }
+            MessageBody::Call { call_id, video, ended: false } => {
+                let line = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+                line.append(&text_label(if *video { "📹 Video call" } else { "📞 Call" }));
+                let join = gtk::Button::builder().label("Join").valign(gtk::Align::Center).build();
+                join.add_css_class("pill");
+                join.add_css_class("small");
+                let (conversation_id, call_id) = (self.id.clone(), call_id.clone());
+                join.connect_clicked(clone!(
+                    #[weak]
+                    ui,
+                    move |_| ui.calls.join(&conversation_id, &call_id)
+                ));
+                line.append(&join);
+                bubble.append(&line);
             }
             MessageBody::Deleted => {
                 let label = text_label("Message deleted");
