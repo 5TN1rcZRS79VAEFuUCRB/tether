@@ -165,6 +165,9 @@ pub struct Attachment {
     pub mime: String,
     pub name: String,
     pub caption: Option<String>,
+    /// A voice message, to play in the app.
+    pub voice: bool,
+    pub duration_ms: Option<u64>,
 }
 
 impl From<core::Attachment> for Attachment {
@@ -177,6 +180,8 @@ impl From<core::Attachment> for Attachment {
             mime: attachment.mime,
             name: attachment.name,
             caption: attachment.caption,
+            voice: attachment.voice,
+            duration_ms: attachment.duration_ms,
         }
     }
 }
@@ -191,6 +196,8 @@ impl From<Attachment> for core::Attachment {
             mime: attachment.mime,
             name: attachment.name,
             caption: attachment.caption,
+            voice: attachment.voice,
+            duration_ms: attachment.duration_ms,
         }
     }
 }

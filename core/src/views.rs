@@ -135,6 +135,10 @@ impl MessageBody {
     pub fn preview(&self) -> String {
         match self {
             Self::Text { text, .. } => text.lines().next().unwrap_or_default().chars().take(120).collect(),
+            Self::Attachment(attachment) if attachment.voice => match attachment.duration_ms {
+                Some(duration) => format!("🎤 Voice message ({})", format_duration(duration)),
+                None => "🎤 Voice message".into(),
+            },
             Self::Attachment(attachment) => format!("📎 {}", attachment.name),
             Self::Call { video: true, .. } => "📹 Video call".into(),
             Self::Call { video: false, .. } => "📞 Call".into(),
@@ -142,6 +146,12 @@ impl MessageBody {
             Self::Deleted => "Message deleted".into(),
         }
     }
+}
+
+/// Like "0:07" or "12:30".
+pub fn format_duration(milliseconds: u64) -> String {
+    let seconds = (milliseconds + 500) / 1000;
+    format!("{}:{:02}", seconds / 60, seconds % 60)
 }
 
 /// Everything needed to join a call's LiveKit room with end-to-end encryption.

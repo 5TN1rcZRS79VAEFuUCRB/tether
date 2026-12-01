@@ -1,8 +1,8 @@
 # Tether
 
-A small end-to-end encrypted messenger: texts, files, and voice and video
-calls with screen sharing, sound included, on Linux, Windows, Android and
-iPhone.
+A small end-to-end encrypted messenger: texts, files, voice messages,
+reactions and replies, and voice and video calls with screen sharing, sound
+included, on Linux, Windows, Android and iPhone.
 
 **Status:** early. The server, the shared client core, a terminal client and
 the desktop app (Linux and Windows) work: chats, voice and video calls, and

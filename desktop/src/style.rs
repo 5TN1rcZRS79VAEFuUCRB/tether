@@ -41,6 +41,9 @@ button.reaction {
 button.reaction.mine {
     background-color: alpha(var(--accent-bg-color), 0.35);
 }
+.recording-dot {
+    color: var(--error-color);
+}
 .typing {
     font-size: 0.85em;
 }

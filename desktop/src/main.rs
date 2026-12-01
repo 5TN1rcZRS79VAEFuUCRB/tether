@@ -11,6 +11,7 @@ mod onboarding;
 mod rt;
 mod style;
 mod ui;
+mod voice;
 
 use adw::prelude::*;
 use gtk::{gio, glib};

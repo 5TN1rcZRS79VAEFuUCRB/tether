@@ -774,20 +774,37 @@ impl Client {
         name: &str,
         caption: Option<&str>,
     ) -> Result<Message> {
+        let mut attachment = self.upload_attachment(bytes, mime, name).await?;
+        attachment.caption = caption.map(str::to_owned);
+        self.send_attached(conversation_id, attachment).await
+    }
+
+    /// Send a voice message: a recording (Ogg Opus, or MP4 AAC from older
+    /// phones) lasting `duration_ms`.
+    pub async fn send_voice(
+        &self,
+        conversation_id: &str,
+        bytes: &[u8],
+        mime: &str,
+        duration_ms: u64,
+    ) -> Result<Message> {
+        let extension = if mime.contains("mp4") { "m4a" } else { "ogg" };
+        let mut attachment = self.upload_attachment(bytes, mime, &format!("Voice message.{extension}")).await?;
+        attachment.voice = true;
+        attachment.duration_ms = Some(duration_ms);
+        self.send_attached(conversation_id, attachment).await
+    }
+
+    async fn upload_attachment(&self, bytes: &[u8], mime: &str, name: &str) -> Result<Attachment> {
         if bytes.len() + 12 + 16 > proto::MAX_BLOB_SIZE {
             return Err(Error::Invalid("Files can be at most 100 MB.".into()));
         }
         let (ciphertext, key, sha256) = seal::encrypt_attachment(bytes)?;
         let uploaded: BlobUploaded = self.api().upload("/v1/blobs", ciphertext).await?.json().await?;
-        let attachment = Attachment {
-            blob_id: uploaded.blob_id,
-            key,
-            sha256,
-            size: bytes.len() as u64,
-            mime: mime.to_owned(),
-            name: name.to_owned(),
-            caption: caption.map(str::to_owned),
-        };
+        Ok(Attachment::file(uploaded.blob_id, key, sha256, bytes.len() as u64, mime, name))
+    }
+
+    async fn send_attached(&self, conversation_id: &str, attachment: Attachment) -> Result<Message> {
         self.send_body(
             conversation_id,
             Body::Attachment(attachment.clone()),

@@ -12,7 +12,7 @@ use gtk::{
 };
 use tether_core::{Attachment, Conversation, ConversationKind, ConversationState, Message, MessageBody, MessageStatus};
 
-use crate::{dialogs, rt, ui::Ui};
+use crate::{dialogs, rt, ui::Ui, voice};
 
 /// Images up to this size are shown inline.
 const INLINE_IMAGE_LIMIT: u64 = 20 * 1024 * 1024;
@@ -41,6 +41,24 @@ pub struct ConversationView {
     reply_label: gtk::Label,
     /// The message the next one answers.
     replying_to: RefCell<Option<String>>,
+    attach: gtk::Button,
+    frame: gtk::Box,
+    mic: gtk::Button,
+    recording: gtk::Box,
+    record_label: gtk::Label,
+    recorder: RefCell<Option<voice::Recorder>>,
+    playing: RefCell<Option<Rc<Playing>>>,
+}
+
+/// The voice message being played.
+struct Playing {
+    blob_id: String,
+    player: voice::Player,
+    paused: Cell<bool>,
+    /// The bubble's controls; replaced when the messages are redrawn.
+    button: RefCell<gtk::Button>,
+    label: RefCell<gtk::Label>,
+    total: String,
 }
 
 impl ConversationView {
@@ -95,6 +113,24 @@ impl ConversationView {
             .build();
         attach.add_css_class("circular");
         attach.add_css_class("flat");
+        let mic = gtk::Button::builder()
+            .icon_name("audio-input-microphone-symbolic")
+            .tooltip_text("Record a Voice Message")
+            .valign(gtk::Align::End)
+            .build();
+        mic.add_css_class("circular");
+        mic.add_css_class("flat");
+        let cancel_recording =
+            gtk::Button::builder().icon_name("user-trash-symbolic").tooltip_text("Throw Away the Recording").build();
+        cancel_recording.add_css_class("circular");
+        cancel_recording.add_css_class("flat");
+        let dot = gtk::Label::new(Some("●"));
+        dot.add_css_class("recording-dot");
+        let record_label = gtk::Label::builder().label("Recording 0:00").xalign(0.0).hexpand(true).build();
+        let recording = gtk::Box::builder().spacing(8).hexpand(true).visible(false).build();
+        recording.append(&cancel_recording);
+        recording.append(&dot);
+        recording.append(&record_label);
         let send =
             gtk::Button::builder().icon_name("mail-send-symbolic").tooltip_text("Send").valign(gtk::Align::End).build();
         send.add_css_class("circular");
@@ -109,6 +145,8 @@ impl ConversationView {
             .build();
         composer.append(&attach);
         composer.append(&frame);
+        composer.append(&recording);
+        composer.append(&mic);
         composer.append(&send);
 
         let typing = gtk::Label::builder().xalign(0.0).margin_start(20).margin_top(4).visible(false).build();
@@ -159,7 +197,24 @@ impl ConversationView {
             reply_bar,
             reply_label,
             replying_to: RefCell::default(),
+            attach: attach.clone(),
+            frame,
+            mic,
+            recording,
+            record_label,
+            recorder: RefCell::default(),
+            playing: RefCell::default(),
         });
+        view.mic.connect_clicked(clone!(
+            #[weak]
+            view,
+            move |_| view.start_recording()
+        ));
+        cancel_recording.connect_clicked(clone!(
+            #[weak]
+            view,
+            move |_| drop(view.stop_recording())
+        ));
         cancel_reply.connect_clicked(clone!(
             #[weak]
             view,
@@ -271,6 +326,165 @@ impl ConversationView {
         view.reload();
         view.refresh_typing();
         Ok(view)
+    }
+
+    fn start_recording(self: &Rc<Self>) {
+        let Some(ui) = self.ui.upgrade() else { return };
+        let recorder = match voice::Recorder::start() {
+            Ok(recorder) => recorder,
+            Err(error) => return ui.toast(&format!("Couldn't record: {error}")),
+        };
+        *self.recorder.borrow_mut() = Some(recorder);
+        self.show_recording(true);
+        self.record_label.set_label("Recording 0:00");
+        glib::timeout_add_local(
+            std::time::Duration::from_millis(250),
+            clone!(
+                #[weak(rename_to = view)]
+                self,
+                #[upgrade_or]
+                glib::ControlFlow::Break,
+                move || {
+                    let Some(recorder) = view.recorder.borrow().as_ref().map(|recorder| recorder.elapsed()) else {
+                        return glib::ControlFlow::Break;
+                    };
+                    view.record_label
+                        .set_label(&format!("Recording {}", tether_core::format_duration(recorder.as_millis() as u64)));
+                    glib::ControlFlow::Continue
+                }
+            ),
+        );
+    }
+
+    /// Stop recording and throw it away (or hand it back).
+    fn stop_recording(&self) -> Option<voice::Recorder> {
+        self.show_recording(false);
+        self.recorder.borrow_mut().take()
+    }
+
+    fn show_recording(&self, recording: bool) {
+        self.attach.set_visible(!recording);
+        self.frame.set_visible(!recording);
+        self.mic.set_visible(!recording);
+        self.recording.set_visible(recording);
+    }
+
+    fn send_recording(self: &Rc<Self>, recorder: voice::Recorder) {
+        let Some(ui) = self.ui.upgrade() else { return };
+        if recorder.elapsed() < voice::SHORTEST {
+            return ui.toast("Too short to send.");
+        }
+        self.stick_to_bottom.set(true);
+        let (client, id) = (ui.client.clone(), self.id.clone());
+        glib::spawn_future_local(async move {
+            let result = rt::run(async move {
+                let (bytes, duration) = tokio::task::spawn_blocking(move || recorder.finish())
+                    .await
+                    .map_err(|error| tether_core::Error::Invalid(error.to_string()))?
+                    .map_err(|error| tether_core::Error::Invalid(error.to_string()))?;
+                client.send_voice(&id, &bytes, "audio/ogg", duration.as_millis() as u64).await
+            })
+            .await;
+            if let Err(error) = result {
+                ui.toast(&format!("Not sent: {error}"));
+            }
+        });
+    }
+
+    /// A voice message: play/pause, and where it's at.
+    fn voice_widget(self: &Rc<Self>, ui: &Rc<Ui>, attachment: &Attachment) -> gtk::Widget {
+        let total = attachment.duration_ms.map(tether_core::format_duration).unwrap_or_default();
+        let button = gtk::Button::builder().icon_name("media-playback-start-symbolic").tooltip_text("Play").build();
+        button.add_css_class("circular");
+        let label = gtk::Label::builder().label(format!("🎤 {total}")).xalign(0.0).build();
+        label.add_css_class("numeric");
+        let line = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+        line.append(&button);
+        line.append(&label);
+        // Redrawn while playing: take over the new controls.
+        if let Some(playing) = self.playing.borrow().as_ref().filter(|playing| playing.blob_id == attachment.blob_id) {
+            *playing.button.borrow_mut() = button.clone();
+            *playing.label.borrow_mut() = label.clone();
+            if !playing.paused.get() {
+                button.set_icon_name("media-playback-pause-symbolic");
+            }
+        }
+        let attachment = attachment.clone();
+        button.connect_clicked(clone!(
+            #[weak(rename_to = view)]
+            self,
+            #[weak]
+            ui,
+            #[weak]
+            label,
+            move |button| {
+                let current = view.playing.borrow().clone();
+                if let Some(playing) = current.filter(|playing| playing.blob_id == attachment.blob_id) {
+                    if playing.paused.replace(!playing.paused.get()) {
+                        playing.player.play();
+                        button.set_icon_name("media-playback-pause-symbolic");
+                    } else {
+                        playing.player.pause();
+                        button.set_icon_name("media-playback-start-symbolic");
+                    }
+                    return;
+                }
+                view.stop_playing();
+                let (attachment, button, total) = (
+                    attachment.clone(),
+                    button.clone(),
+                    attachment.duration_ms.map(tether_core::format_duration).unwrap_or_default(),
+                );
+                glib::spawn_future_local(clone!(
+                    #[weak]
+                    view,
+                    #[weak]
+                    ui,
+                    #[weak]
+                    label,
+                    async move {
+                        let Some(bytes) = fetch(&ui, &attachment).await else { return };
+                        let ended = Rc::downgrade(&view);
+                        let player = match voice::Player::new(bytes, move || {
+                            if let Some(view) = ended.upgrade() {
+                                view.stop_playing();
+                            }
+                        }) {
+                            Ok(player) => player,
+                            Err(error) => return ui.toast(&format!("Couldn't play it: {error}")),
+                        };
+                        player.play();
+                        button.set_icon_name("media-playback-pause-symbolic");
+                        let playing = Rc::new(Playing {
+                            blob_id: attachment.blob_id.clone(),
+                            player,
+                            paused: Cell::new(false),
+                            button: RefCell::new(button),
+                            label: RefCell::new(label),
+                            total,
+                        });
+                        *view.playing.borrow_mut() = Some(playing.clone());
+                        let weak = Rc::downgrade(&playing);
+                        glib::timeout_add_local(std::time::Duration::from_millis(250), move || {
+                            let Some(playing) = weak.upgrade() else { return glib::ControlFlow::Break };
+                            let at = tether_core::format_duration(playing.player.position().as_millis() as u64);
+                            playing.label.borrow().set_label(&format!("🎤 {at} / {}", playing.total));
+                            glib::ControlFlow::Continue
+                        });
+                    }
+                ));
+            }
+        ));
+        line.upcast()
+    }
+
+    /// Stop the voice message that's playing, if any.
+    fn stop_playing(&self) {
+        if let Some(playing) = self.playing.borrow_mut().take() {
+            playing.player.rewind();
+            playing.button.borrow().set_icon_name("media-playback-start-symbolic");
+            playing.label.borrow().set_label(&format!("🎤 {}", playing.total));
+        }
     }
 
     /// Show who's typing, under the messages.
@@ -430,6 +644,9 @@ impl ConversationView {
         };
         match &message.body {
             MessageBody::Text { text, .. } => bubble.append(&text_label(text)),
+            MessageBody::Attachment(attachment) if attachment.voice => {
+                bubble.append(&self.voice_widget(ui, attachment))
+            }
             MessageBody::Attachment(attachment) => bubble.append(&self.attachment_widget(ui, attachment)),
             MessageBody::Call { video, ended: true, .. } => {
                 let label = text_label(if *video { "📹 Video call ended" } else { "📞 Call ended" });
@@ -764,6 +981,9 @@ impl ConversationView {
     }
 
     fn send_text(self: &Rc<Self>) {
+        if let Some(recorder) = self.stop_recording() {
+            return self.send_recording(recorder);
+        }
         let Some(ui) = self.ui.upgrade() else { return };
         let buffer = self.input.buffer();
         let (start, end) = buffer.bounds();

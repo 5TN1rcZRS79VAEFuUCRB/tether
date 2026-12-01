@@ -364,6 +364,17 @@ impl TetherClient {
         Ok(message.into())
     }
 
+    /// Send a voice message: an Ogg Opus (or MP4 AAC) recording.
+    pub async fn send_voice(
+        &self,
+        conversation_id: String,
+        bytes: Vec<u8>,
+        mime: String,
+        duration_ms: u64,
+    ) -> Result<Message, TetherError> {
+        Ok(call!(self, |client| client.send_voice(&conversation_id, &bytes, &mime, duration_ms))?.into())
+    }
+
     pub async fn download_attachment(&self, attachment: Attachment) -> Result<Vec<u8>, TetherError> {
         let attachment: tether_core::Attachment = attachment.into();
         call!(self, |client| client.download_attachment(&attachment))

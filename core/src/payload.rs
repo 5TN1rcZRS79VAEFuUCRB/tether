@@ -94,6 +94,29 @@ pub struct Attachment {
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub caption: Option<String>,
+    /// Recorded in the app to be played there, rather than a file.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub voice: bool,
+    /// How long a recording lasts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
+}
+
+impl Attachment {
+    /// A file, as opposed to a voice message.
+    pub fn file(blob_id: String, key: Vec<u8>, sha256: Vec<u8>, size: u64, mime: &str, name: &str) -> Self {
+        Self {
+            blob_id,
+            key,
+            sha256,
+            size,
+            mime: mime.to_owned(),
+            name: name.to_owned(),
+            caption: None,
+            voice: false,
+            duration_ms: None,
+        }
+    }
 }
 
 /// Write byte vectors as CBOR byte strings rather than arrays of numbers.
@@ -163,6 +186,19 @@ mod tests {
                 mime: "image/png".into(),
                 name: "a.png".into(),
                 caption: None,
+                voice: false,
+                duration_ms: None,
+            })),
+            Envelope::new(Body::Attachment(Attachment {
+                blob_id: "v".into(),
+                key: vec![1; 32],
+                sha256: vec![2; 32],
+                size: 4000,
+                mime: "audio/ogg".into(),
+                name: "Voice message.ogg".into(),
+                caption: None,
+                voice: true,
+                duration_ms: Some(3200),
             })),
         ];
         for envelope in envelopes {

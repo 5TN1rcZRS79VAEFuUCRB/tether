@@ -108,6 +108,14 @@ enum Command {
         #[arg(long, default_value_t = 10)]
         seconds: u64,
     },
+    /// Send an Ogg Opus (or .m4a) recording as a voice message.
+    Voice {
+        conversation: String,
+        path: PathBuf,
+        /// How long it lasts.
+        #[arg(long)]
+        ms: u64,
+    },
     /// Send a file.
     SendFile {
         conversation: String,
@@ -385,6 +393,13 @@ async fn main() -> Result<()> {
                 tokio::time::sleep(std::time::Duration::from_secs(1)).await;
             }
             client.set_typing(&id, false).await?;
+        }
+        Command::Voice { conversation, path, ms } => {
+            let id = resolve(&client, &conversation)?;
+            let bytes = std::fs::read(&path)?;
+            let mime =
+                if path.extension().is_some_and(|extension| extension == "m4a") { "audio/mp4" } else { "audio/ogg" };
+            client.send_voice(&id, &bytes, mime, ms).await?;
         }
         Command::SendFile { conversation, path, caption } => {
             let id = resolve(&client, &conversation)?;

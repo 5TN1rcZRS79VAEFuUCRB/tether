@@ -1,6 +1,11 @@
 package xyz.t3500000.tether.ui
 
+import android.Manifest
+import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.combinedClickable
@@ -25,6 +30,8 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
@@ -60,6 +67,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -68,6 +76,7 @@ import androidx.compose.ui.unit.dp
 import java.text.DateFormat
 import java.util.Date
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import xyz.t3500000.tether.Tether
@@ -90,7 +99,28 @@ fun Chat(tether: Tether, client: TetherClient, conversationId: String, onBack: (
     var error by remember { mutableStateOf<String?>(null) }
     var typing by remember { mutableStateOf<List<String>>(emptyList()) }
     var replyingTo by remember(conversationId) { mutableStateOf<Message?>(null) }
+    var recorder by remember { mutableStateOf<VoiceRecorder?>(null) }
+    var recordedMs by remember { mutableStateOf(0L) }
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    fun startRecording() {
+        recorder = try {
+            VoiceRecorder(context)
+        } catch (failure: Exception) {
+            error = "Couldn't record: ${failure.message}"
+            null
+        }
+    }
+    val askMicrophone = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) startRecording() else error = "Tether needs the microphone to record."
+    }
+    LaunchedEffect(recorder) {
+        while (true) {
+            recordedMs = recorder?.elapsedMs() ?: break
+            delay(250)
+        }
+    }
+    DisposableEffect(conversationId) { onDispose { recorder?.cancel() } }
     val list = rememberLazyListState()
 
     DisposableEffect(conversationId) {
@@ -173,6 +203,29 @@ fun Chat(tether: Tether, client: TetherClient, conversationId: String, onBack: (
                     typing = typing,
                     replyingTo = replyingTo,
                     onCancelReply = { replyingTo = null },
+                    recordingMs = recorder?.let { recordedMs },
+                    onRecord = {
+                        val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+                            PackageManager.PERMISSION_GRANTED
+                        if (granted) startRecording() else askMicrophone.launch(Manifest.permission.RECORD_AUDIO)
+                    },
+                    onCancelRecording = { recorder?.cancel(); recorder = null },
+                    onSendRecording = {
+                        val finished = recorder
+                        recorder = null
+                        scope.launch {
+                            val recording = withContext(Dispatchers.IO) { finished?.finish() }
+                            if (recording == null) {
+                                error = "Too short to send."
+                                return@launch
+                            }
+                            try {
+                                client.sendVoice(conversationId, recording.first, finished!!.mime, recording.second.toULong())
+                            } catch (failure: Exception) {
+                                error = failure.message
+                            }
+                        }
+                    },
                     onSend = {
                         val text = draft.trim()
                         if (text.isNotEmpty()) {
@@ -280,7 +333,8 @@ private fun MessageItem(
                 }
                 when (body) {
                     is MessageBody.Text -> Text(body.text, style = MaterialTheme.typography.bodyLarge)
-                    is MessageBody.Attachment -> AttachmentView(client, body.attachment)
+                    is MessageBody.Attachment ->
+                        if (body.attachment.voice) VoiceMessage(client, body.attachment) else AttachmentView(client, body.attachment)
                     is MessageBody.Call -> {
                         Text(
                             when {
@@ -389,6 +443,10 @@ private fun Composer(
     typing: List<String>,
     replyingTo: Message?,
     onCancelReply: () -> Unit,
+    recordingMs: Long?,
+    onRecord: () -> Unit,
+    onCancelRecording: () -> Unit,
+    onSendRecording: () -> Unit,
     onSend: () -> Unit,
 ) {
     val focus = remember { FocusRequester() }
@@ -422,6 +480,15 @@ private fun Composer(
         error?.let {
             Text(it, Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
         }
+        if (recordingMs != null) {
+            Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onCancelRecording) { Icon(Icons.Default.Delete, "Throw Away the Recording") }
+                Text("●", color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(horizontal = 8.dp))
+                Text("Recording ${formatDuration(recordingMs)}", Modifier.weight(1f))
+                FilledIconButton(onSendRecording) { Icon(Icons.AutoMirrored.Filled.Send, "Send") }
+            }
+            return@Column
+        }
         Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
             TextField(
                 value = draft,
@@ -437,8 +504,14 @@ private fun Composer(
                 ),
                 modifier = Modifier.weight(1f).focusRequester(focus),
             )
-            FilledIconButton(onSend, Modifier.padding(start = 8.dp), enabled = enabled && draft.isNotBlank()) {
-                Icon(Icons.AutoMirrored.Filled.Send, "Send")
+            if (draft.isBlank()) {
+                FilledIconButton(onRecord, Modifier.padding(start = 8.dp), enabled = enabled) {
+                    Icon(Icons.Default.Mic, "Record a Voice Message")
+                }
+            } else {
+                FilledIconButton(onSend, Modifier.padding(start = 8.dp), enabled = enabled) {
+                    Icon(Icons.AutoMirrored.Filled.Send, "Send")
+                }
             }
         }
     }
