@@ -1,0 +1,345 @@
+//! The core's types, in shapes UniFFI can carry to Kotlin and Swift.
+
+use tether_core as core;
+
+/// Errors reach Kotlin and Swift as their message, ready to show to people.
+#[derive(Debug, thiserror::Error, uniffi::Error)]
+#[uniffi(flat_error)]
+pub enum TetherError {
+    /// The server said no; `message` is meant for people.
+    #[error("{message}")]
+    Server { status: u16, code: String, message: String },
+    #[error("Couldn't reach the server: {message}")]
+    Network { message: String },
+    #[error("Local storage failed: {message}")]
+    Storage { message: String },
+    #[error("Encryption failed: {message}")]
+    Crypto { message: String },
+    #[error("{message}")]
+    Invalid { message: String },
+    #[error("{message} wasn't found")]
+    NotFound { message: String },
+    /// A verified contact's key changed; they must be verified again.
+    #[error("{username}'s safety number changed. Compare it again before sending.")]
+    KeyChanged { username: String },
+}
+
+impl From<core::Error> for TetherError {
+    fn from(error: core::Error) -> Self {
+        match error {
+            core::Error::Server { status, code, message, .. } => Self::Server { status, code, message },
+            core::Error::Network(message) => Self::Network { message },
+            core::Error::Storage(message) => Self::Storage { message },
+            core::Error::Crypto(message) => Self::Crypto { message },
+            core::Error::Invalid(message) => Self::Invalid { message },
+            core::Error::NotFound(message) => Self::NotFound { message },
+            core::Error::KeyChanged(username) => Self::KeyChanged { username },
+        }
+    }
+}
+
+#[derive(uniffi::Record)]
+pub struct Account {
+    pub user_id: String,
+    pub username: String,
+    pub device_id: String,
+    pub server_url: String,
+}
+
+impl From<core::Account> for Account {
+    fn from(account: core::Account) -> Self {
+        Self {
+            user_id: account.user_id,
+            username: account.username,
+            device_id: account.device_id,
+            server_url: account.server_url,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum ConversationKind {
+    Dm,
+    Group,
+    /// Joined, but the details haven't arrived yet.
+    Pending,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum ConversationState {
+    Active,
+    /// A stranger started it; it waits to be accepted.
+    Request,
+    /// This device left or was removed.
+    Left,
+}
+
+#[derive(uniffi::Record)]
+pub struct Person {
+    pub user_id: String,
+    pub username: String,
+    pub verified: bool,
+    /// Their identity key changed since it was first seen.
+    pub key_changed: bool,
+    pub contact: bool,
+    pub blocked: bool,
+}
+
+impl From<core::Person> for Person {
+    fn from(person: core::Person) -> Self {
+        Self {
+            user_id: person.user_id,
+            username: person.username,
+            verified: person.verified,
+            key_changed: person.key_changed,
+            contact: person.contact,
+            blocked: person.blocked,
+        }
+    }
+}
+
+#[derive(uniffi::Record)]
+pub struct Conversation {
+    pub id: String,
+    pub kind: ConversationKind,
+    /// The group's name, or the other person's username.
+    pub title: String,
+    pub state: ConversationState,
+    /// Everyone in it except you.
+    pub members: Vec<Person>,
+    pub unread: u32,
+    pub last_activity: i64,
+    pub last_message: Option<String>,
+    /// Shown above the conversation when something looks wrong.
+    pub warning: Option<String>,
+}
+
+impl From<core::Conversation> for Conversation {
+    fn from(conversation: core::Conversation) -> Self {
+        Self {
+            id: conversation.id,
+            kind: match conversation.kind {
+                core::ConversationKind::Dm => ConversationKind::Dm,
+                core::ConversationKind::Group => ConversationKind::Group,
+                core::ConversationKind::Pending => ConversationKind::Pending,
+            },
+            title: conversation.title,
+            state: match conversation.state {
+                core::ConversationState::Active => ConversationState::Active,
+                core::ConversationState::Request => ConversationState::Request,
+                core::ConversationState::Left => ConversationState::Left,
+            },
+            members: conversation.members.into_iter().map(Into::into).collect(),
+            unread: conversation.unread,
+            last_activity: conversation.last_activity,
+            last_message: conversation.last_message,
+            warning: conversation.warning,
+        }
+    }
+}
+
+#[derive(Clone, uniffi::Record)]
+pub struct Attachment {
+    pub blob_id: String,
+    pub key: Vec<u8>,
+    pub sha256: Vec<u8>,
+    /// Bytes before encryption.
+    pub size: u64,
+    pub mime: String,
+    pub name: String,
+    pub caption: Option<String>,
+}
+
+impl From<core::Attachment> for Attachment {
+    fn from(attachment: core::Attachment) -> Self {
+        Self {
+            blob_id: attachment.blob_id,
+            key: attachment.key,
+            sha256: attachment.sha256,
+            size: attachment.size,
+            mime: attachment.mime,
+            name: attachment.name,
+            caption: attachment.caption,
+        }
+    }
+}
+
+impl From<Attachment> for core::Attachment {
+    fn from(attachment: Attachment) -> Self {
+        Self {
+            blob_id: attachment.blob_id,
+            key: attachment.key,
+            sha256: attachment.sha256,
+            size: attachment.size,
+            mime: attachment.mime,
+            name: attachment.name,
+            caption: attachment.caption,
+        }
+    }
+}
+
+#[derive(uniffi::Enum)]
+pub enum MessageBody {
+    Text {
+        text: String,
+        reply_to: Option<String>,
+    },
+    Attachment {
+        attachment: Attachment,
+    },
+    Call {
+        call_id: String,
+        video: bool,
+        /// Everyone has left, so there's nothing to join.
+        ended: bool,
+    },
+    /// Something happened in the conversation, such as someone joining.
+    Notice {
+        text: String,
+    },
+    Deleted,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum MessageStatus {
+    Sending,
+    Sent,
+    Failed,
+    Received,
+}
+
+#[derive(uniffi::Record)]
+pub struct Message {
+    pub id: String,
+    pub conversation_id: String,
+    pub sender_user_id: String,
+    pub sender_username: String,
+    pub outgoing: bool,
+    /// The sender's clock, in milliseconds.
+    pub sent_at: i64,
+    /// When this device got it (or sent it).
+    pub received_at: i64,
+    pub body: MessageBody,
+    /// One line for lists and notifications.
+    pub preview: String,
+    pub status: MessageStatus,
+    pub edited: bool,
+}
+
+impl From<core::Message> for Message {
+    fn from(message: core::Message) -> Self {
+        let preview = message.body.preview();
+        Self {
+            id: message.id,
+            conversation_id: message.conversation_id,
+            sender_user_id: message.sender_user_id,
+            sender_username: message.sender_username,
+            outgoing: message.outgoing,
+            sent_at: message.sent_at,
+            received_at: message.received_at,
+            body: match message.body {
+                core::MessageBody::Text { text, reply_to } => MessageBody::Text { text, reply_to },
+                core::MessageBody::Attachment(attachment) => MessageBody::Attachment { attachment: attachment.into() },
+                core::MessageBody::Call { call_id, video, ended } => MessageBody::Call { call_id, video, ended },
+                core::MessageBody::Notice { text } => MessageBody::Notice { text },
+                core::MessageBody::Deleted => MessageBody::Deleted,
+            },
+            preview,
+            status: match message.status {
+                core::MessageStatus::Sending => MessageStatus::Sending,
+                core::MessageStatus::Sent => MessageStatus::Sent,
+                core::MessageStatus::Failed => MessageStatus::Failed,
+                core::MessageStatus::Received => MessageStatus::Received,
+            },
+            edited: message.edited,
+        }
+    }
+}
+
+/// Everything needed to join a call's LiveKit room with end-to-end encryption.
+#[derive(uniffi::Record)]
+pub struct CallJoin {
+    pub conversation_id: String,
+    pub call_id: String,
+    pub url: String,
+    pub token: String,
+    pub room: String,
+    /// This device's participant identity in the room.
+    pub identity: String,
+    /// The shared frame-encryption key for the current MLS epoch.
+    pub key: Vec<u8>,
+    /// Which key slot it goes in (the epoch mod 16).
+    pub key_index: u8,
+}
+
+impl From<core::CallJoin> for CallJoin {
+    fn from(join: core::CallJoin) -> Self {
+        Self {
+            conversation_id: join.conversation_id,
+            call_id: join.call_id,
+            url: join.url,
+            token: join.token,
+            room: join.room,
+            identity: join.identity,
+            key: join.key,
+            key_index: join.key_index,
+        }
+    }
+}
+
+#[derive(uniffi::Record)]
+pub struct CallKey {
+    pub key: Vec<u8>,
+    pub key_index: u8,
+}
+
+// Events are short-lived, and UniFFI can't carry a Box across.
+#[allow(clippy::large_enum_variant)]
+#[derive(uniffi::Enum)]
+pub enum Event {
+    ConversationsChanged,
+    Message {
+        message: Message,
+    },
+    MessageChanged {
+        conversation_id: String,
+        message_id: String,
+    },
+    /// Someone started a call here; ring.
+    Ring {
+        conversation_id: String,
+        call_id: String,
+        from_user_id: String,
+        video: bool,
+    },
+    CallEnded {
+        conversation_id: String,
+        call_id: String,
+        /// The other side of a DM declined, rather than the call finishing.
+        declined: bool,
+    },
+    /// The conversation's keys changed; calls in it must switch keys.
+    EpochChanged {
+        conversation_id: String,
+        epoch: u64,
+    },
+}
+
+impl From<core::Event> for Event {
+    fn from(event: core::Event) -> Self {
+        match event {
+            core::Event::ConversationsChanged => Self::ConversationsChanged,
+            core::Event::Message(message) => Self::Message { message: message.into() },
+            core::Event::MessageChanged { conversation_id, message_id } => {
+                Self::MessageChanged { conversation_id, message_id }
+            }
+            core::Event::Ring { conversation_id, call_id, from_user_id, video } => {
+                Self::Ring { conversation_id, call_id, from_user_id, video }
+            }
+            core::Event::CallEnded { conversation_id, call_id, declined } => {
+                Self::CallEnded { conversation_id, call_id, declined }
+            }
+            core::Event::EpochChanged { conversation_id, epoch } => Self::EpochChanged { conversation_id, epoch },
+        }
+    }
+}

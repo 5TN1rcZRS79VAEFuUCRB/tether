@@ -1,0 +1,361 @@
+//! Tether's client core for the Android and iOS apps.
+//!
+//! A thin layer over `tether-core` that UniFFI turns into Kotlin and Swift:
+//! plain records and enums for what the apps show, one [`TetherClient`]
+//! object for everything a signed-in device does, and an [`EventListener`]
+//! the app implements to hear about changes. All the work runs on this
+//! library's own tokio runtime; async functions can be awaited from any
+//! Kotlin coroutine or Swift task.
+
+use std::{
+    path::PathBuf,
+    sync::{Arc, Mutex, OnceLock},
+};
+
+use tokio::runtime::Runtime;
+
+uniffi::setup_scaffolding!();
+
+mod types;
+
+pub use types::*;
+
+fn runtime() -> &'static Runtime {
+    static RUNTIME: OnceLock<Runtime> = OnceLock::new();
+    RUNTIME.get_or_init(|| {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .thread_name("tether")
+            .enable_all()
+            .build()
+            .expect("couldn't start Tether's runtime")
+    })
+}
+
+/// Run `future` on Tether's runtime and wait for it from whatever runtime
+/// the app polls with.
+async fn run<T: Send + 'static>(future: impl Future<Output = T> + Send + 'static) -> T {
+    match runtime().spawn(future).await {
+        Ok(value) => value,
+        Err(error) => std::panic::resume_unwind(error.into_panic()),
+    }
+}
+
+/// Where an account lives on this device.
+#[derive(uniffi::Record)]
+pub struct ClientConfig {
+    pub server_url: String,
+    /// A private folder for the encrypted database.
+    pub data_dir: String,
+    /// 32 random bytes, kept by the app in the platform's key store.
+    pub db_key: Vec<u8>,
+}
+
+impl TryFrom<ClientConfig> for tether_core::ClientConfig {
+    type Error = TetherError;
+
+    fn try_from(config: ClientConfig) -> Result<Self, TetherError> {
+        let db_key: [u8; 32] = config
+            .db_key
+            .try_into()
+            .map_err(|_| TetherError::Invalid { message: "The database key must be 32 bytes.".into() })?;
+        Ok(Self { server_url: config.server_url, data_dir: PathBuf::from(config.data_dir), db_key })
+    }
+}
+
+/// Things the app hears about; see [`TetherClient::listen`].
+#[uniffi::export(with_foreign)]
+pub trait EventListener: Send + Sync {
+    fn on_event(&self, event: Event);
+}
+
+/// Whether this device already has an account in `config.data_dir`.
+#[uniffi::export]
+pub fn account_exists(config: ClientConfig) -> Result<bool, TetherError> {
+    Ok(tether_core::Client::exists(&config.try_into()?))
+}
+
+/// A new account, with this device as its first.
+#[uniffi::export]
+pub async fn register(
+    config: ClientConfig,
+    username: String,
+    device_name: String,
+    platform: String,
+) -> Result<Arc<TetherClient>, TetherError> {
+    let config = config.try_into()?;
+    let client =
+        run(async move { tether_core::Client::register(config, &username, &device_name, &platform).await }).await?;
+    Ok(TetherClient::new(client))
+}
+
+/// Open the account already on this device.
+#[uniffi::export]
+pub async fn open(config: ClientConfig) -> Result<Arc<TetherClient>, TetherError> {
+    let config = config.try_into()?;
+    let client = run(async move { tether_core::Client::open(config).await }).await?;
+    Ok(TetherClient::new(client))
+}
+
+/// Start linking this device to an account on another one: show
+/// [`PendingLink::code`] as a QR code there, then wait.
+#[uniffi::export]
+pub async fn begin_link(
+    config: ClientConfig,
+    device_name: String,
+    platform: String,
+) -> Result<Arc<PendingLink>, TetherError> {
+    let config = config.try_into()?;
+    let pending = run(async move { tether_core::Client::begin_link(config, &device_name, &platform).await }).await?;
+    Ok(Arc::new(PendingLink { code: pending.code(), pending: Mutex::new(Some(pending)) }))
+}
+
+#[derive(uniffi::Object)]
+pub struct PendingLink {
+    code: String,
+    pending: Mutex<Option<tether_core::PendingLink>>,
+}
+
+#[uniffi::export]
+impl PendingLink {
+    /// What the other device scans or pastes.
+    pub fn code(&self) -> String {
+        self.code.clone()
+    }
+
+    /// Wait for the other device to approve. Works once.
+    pub async fn wait(&self) -> Result<Arc<TetherClient>, TetherError> {
+        let pending = self
+            .pending
+            .lock()
+            .unwrap()
+            .take()
+            .ok_or_else(|| TetherError::Invalid { message: "This link was already used.".into() })?;
+        let client = run(async move { pending.wait().await }).await?;
+        Ok(TetherClient::new(client))
+    }
+}
+
+/// A signed-in device.
+#[derive(uniffi::Object)]
+pub struct TetherClient {
+    client: tether_core::Client,
+    listeners: Mutex<Vec<tokio::task::JoinHandle<()>>>,
+    stream: Mutex<Option<tokio::task::JoinHandle<()>>>,
+}
+
+impl TetherClient {
+    fn new(client: tether_core::Client) -> Arc<Self> {
+        Arc::new(Self { client, listeners: Mutex::default(), stream: Mutex::default() })
+    }
+}
+
+impl Drop for TetherClient {
+    fn drop(&mut self) {
+        for task in self.listeners.lock().unwrap().drain(..) {
+            task.abort();
+        }
+        if let Some(stream) = self.stream.lock().unwrap().take() {
+            stream.abort();
+        }
+    }
+}
+
+/// Run a core call that borrows the client on the runtime.
+macro_rules! call {
+    ($self:ident, |$client:ident| $body:expr) => {{
+        let $client = $self.client.clone();
+        run(async move { $body.await.map_err(TetherError::from) }).await
+    }};
+}
+
+#[uniffi::export]
+impl TetherClient {
+    pub fn account(&self) -> Account {
+        self.client.account().clone().into()
+    }
+
+    /// Hear about new messages, calls and changes until the client goes away.
+    pub fn listen(&self, listener: Arc<dyn EventListener>) {
+        let mut events = self.client.events();
+        let task = runtime().spawn(async move {
+            loop {
+                match events.recv().await {
+                    Ok(event) => listener.on_event(event.into()),
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                        // Missed some: have the app reload everything.
+                        listener.on_event(Event::ConversationsChanged);
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                }
+            }
+        });
+        self.listeners.lock().unwrap().push(task);
+    }
+
+    /// Stay connected and receive messages live, until [`Self::disconnect`].
+    pub fn connect(&self) {
+        let mut stream = self.stream.lock().unwrap();
+        if stream.as_ref().is_some_and(|task| !task.is_finished()) {
+            return;
+        }
+        let _runtime = runtime().enter();
+        *stream = Some(self.client.spawn_stream());
+    }
+
+    /// Stop the live connection, e.g. when the app goes to the background.
+    /// Event listeners stay.
+    pub fn disconnect(&self) {
+        if let Some(stream) = self.stream.lock().unwrap().take() {
+            stream.abort();
+        }
+    }
+
+    /// Catch up with everything waiting on the server.
+    pub async fn sync(&self) -> Result<(), TetherError> {
+        call!(self, |client| client.sync())
+    }
+
+    pub fn conversations(&self) -> Result<Vec<Conversation>, TetherError> {
+        Ok(self.client.conversations()?.into_iter().map(Into::into).collect())
+    }
+
+    pub fn conversation(&self, conversation_id: String) -> Result<Conversation, TetherError> {
+        Ok(self.client.conversation(&conversation_id)?.into())
+    }
+
+    /// Newest last; `before` is a received_at to page back from.
+    pub fn messages(
+        &self,
+        conversation_id: String,
+        before: Option<i64>,
+        limit: u32,
+    ) -> Result<Vec<Message>, TetherError> {
+        Ok(self.client.messages(&conversation_id, before, limit)?.into_iter().map(Into::into).collect())
+    }
+
+    pub fn mark_read(&self, conversation_id: String) -> Result<(), TetherError> {
+        Ok(self.client.mark_read(&conversation_id)?)
+    }
+
+    pub fn person(&self, user_id: String) -> Result<Person, TetherError> {
+        Ok(self.client.person(&user_id)?.into())
+    }
+
+    pub async fn find_user(&self, username: String) -> Result<Person, TetherError> {
+        Ok(call!(self, |client| client.find_user(&username))?.into())
+    }
+
+    pub fn safety_number(&self, user_id: String) -> Result<String, TetherError> {
+        Ok(self.client.safety_number(&user_id)?)
+    }
+
+    pub fn set_verified(&self, user_id: String, verified: bool) -> Result<(), TetherError> {
+        Ok(self.client.set_verified(&user_id, verified)?)
+    }
+
+    pub async fn block(&self, user_id: String) -> Result<(), TetherError> {
+        call!(self, |client| client.block(&user_id))
+    }
+
+    pub async fn unblock(&self, user_id: String) -> Result<(), TetherError> {
+        call!(self, |client| client.unblock(&user_id))
+    }
+
+    /// Approve a device that showed a link code.
+    pub async fn approve_link(&self, code: String) -> Result<(), TetherError> {
+        call!(self, |client| client.approve_link(&code))
+    }
+
+    /// Tell the server where to send wake-up pushes (ids only, never content).
+    pub async fn register_push(
+        &self,
+        service: String,
+        token: Option<String>,
+        voip_token: Option<String>,
+    ) -> Result<(), TetherError> {
+        call!(self, |client| client.register_push(&service, token, voip_token))
+    }
+
+    /// Returns the new conversation's id.
+    pub async fn start_dm(&self, username: String) -> Result<String, TetherError> {
+        call!(self, |client| client.start_dm(&username))
+    }
+
+    pub async fn create_group(&self, name: String, usernames: Vec<String>) -> Result<String, TetherError> {
+        call!(self, |client| client.create_group(&name, &usernames))
+    }
+
+    pub async fn add_members(&self, conversation_id: String, usernames: Vec<String>) -> Result<(), TetherError> {
+        call!(self, |client| client.add_members(&conversation_id, &usernames))
+    }
+
+    pub async fn rename_group(&self, conversation_id: String, name: String) -> Result<(), TetherError> {
+        call!(self, |client| client.rename_group(&conversation_id, &name))
+    }
+
+    pub async fn remove_member(&self, conversation_id: String, user_id: String) -> Result<(), TetherError> {
+        call!(self, |client| client.remove_member(&conversation_id, &user_id))
+    }
+
+    pub async fn leave(&self, conversation_id: String) -> Result<(), TetherError> {
+        call!(self, |client| client.leave(&conversation_id))
+    }
+
+    pub fn accept_request(&self, conversation_id: String) -> Result<(), TetherError> {
+        Ok(self.client.accept_request(&conversation_id)?)
+    }
+
+    pub async fn send_text(&self, conversation_id: String, text: String) -> Result<Message, TetherError> {
+        Ok(call!(self, |client| client.send_text(&conversation_id, &text))?.into())
+    }
+
+    pub async fn send_attachment(
+        &self,
+        conversation_id: String,
+        bytes: Vec<u8>,
+        mime: String,
+        name: String,
+        caption: Option<String>,
+    ) -> Result<Message, TetherError> {
+        let message =
+            call!(self, |client| client.send_attachment(&conversation_id, &bytes, &mime, &name, caption.as_deref()))?;
+        Ok(message.into())
+    }
+
+    pub async fn download_attachment(&self, attachment: Attachment) -> Result<Vec<u8>, TetherError> {
+        let attachment: tether_core::Attachment = attachment.into();
+        call!(self, |client| client.download_attachment(&attachment))
+    }
+
+    pub async fn edit_message(
+        &self,
+        conversation_id: String,
+        message_id: String,
+        text: String,
+    ) -> Result<(), TetherError> {
+        call!(self, |client| client.edit_message(&conversation_id, &message_id, &text))
+    }
+
+    pub async fn delete_message(&self, conversation_id: String, message_id: String) -> Result<(), TetherError> {
+        call!(self, |client| client.delete_message(&conversation_id, &message_id))
+    }
+
+    pub async fn start_call(&self, conversation_id: String, video: bool) -> Result<CallJoin, TetherError> {
+        Ok(call!(self, |client| client.start_call(&conversation_id, video))?.into())
+    }
+
+    pub async fn join_call(&self, conversation_id: String, call_id: String) -> Result<CallJoin, TetherError> {
+        Ok(call!(self, |client| client.join_call(&conversation_id, &call_id))?.into())
+    }
+
+    /// The call's media key for the conversation's current members.
+    pub fn call_key(&self, conversation_id: String, call_id: String) -> Result<CallKey, TetherError> {
+        let (key, key_index) = self.client.call_key(&conversation_id, &call_id)?;
+        Ok(CallKey { key, key_index })
+    }
+
+    pub async fn end_call(&self, conversation_id: String, call_id: String, declined: bool) -> Result<(), TetherError> {
+        call!(self, |client| client.end_call(&conversation_id, &call_id, declined))
+    }
+}

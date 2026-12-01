@@ -1,0 +1,112 @@
+package xyz.t3500000.tether
+
+import android.app.Application
+import android.os.Build
+import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.ProcessLifecycleOwner
+import java.io.File
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import xyz.t3500000.tether.core.ClientConfig
+import xyz.t3500000.tether.core.Event
+import xyz.t3500000.tether.core.EventListener
+import xyz.t3500000.tether.core.PendingLink
+import xyz.t3500000.tether.core.TetherClient
+import xyz.t3500000.tether.core.accountExists
+import xyz.t3500000.tether.core.beginLink as beginLinking
+import xyz.t3500000.tether.core.open as openAccount
+import xyz.t3500000.tether.core.register as registerAccount
+
+class TetherApp : Application() {
+    lateinit var tether: Tether
+        private set
+
+    override fun onCreate() {
+        super.onCreate()
+        tether = Tether(this)
+    }
+}
+
+/** The signed-in account, if any, and everything that happens to it. */
+class Tether(private val app: Application) {
+    val serverUrl = "https://t.3500000.xyz"
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val clientState = MutableStateFlow<TetherClient?>(null)
+    private val startingState = MutableStateFlow(true)
+    private val problemState = MutableStateFlow<String?>(null)
+    private val eventFlow = MutableSharedFlow<Event>(extraBufferCapacity = 256)
+
+    val client: StateFlow<TetherClient?> = clientState
+    /** Still opening the account on this phone. */
+    val starting: StateFlow<Boolean> = startingState
+    /** The account on this phone couldn't be opened. */
+    val problem: StateFlow<String?> = problemState
+    val events: SharedFlow<Event> = eventFlow
+
+    private val foreground: Boolean
+        get() = ProcessLifecycleOwner.get().lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+
+    init {
+        scope.launch {
+            try {
+                val config = withContext(Dispatchers.IO) { config() }
+                if (accountExists(config)) signedIn(openAccount(config))
+            } catch (error: Exception) {
+                problemState.value = error.message ?: error.toString()
+            }
+            startingState.value = false
+        }
+        // Live while the app is open; push wakes it otherwise.
+        ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {
+            override fun onStart(owner: LifecycleOwner) {
+                clientState.value?.let { client ->
+                    client.connect()
+                    scope.launch { runCatching { client.sync() } }
+                }
+            }
+
+            override fun onStop(owner: LifecycleOwner) {
+                clientState.value?.disconnect()
+            }
+        })
+    }
+
+    private fun config() = ClientConfig(serverUrl, File(app.filesDir, "account").path, DbKey.get(app))
+
+    private val deviceName: String
+        get() = listOf(Build.MANUFACTURER.replaceFirstChar { it.uppercase() }, Build.MODEL)
+            .distinct()
+            .joinToString(" ")
+
+    suspend fun signUp(username: String) {
+        val config = withContext(Dispatchers.IO) { config() }
+        signedIn(registerAccount(config, username.trim(), deviceName, "android"))
+    }
+
+    suspend fun startLinking(): PendingLink {
+        val config = withContext(Dispatchers.IO) { config() }
+        return beginLinking(config, deviceName, "android")
+    }
+
+    suspend fun finishLinking(pending: PendingLink) = signedIn(pending.wait())
+
+    private fun signedIn(client: TetherClient) {
+        client.listen(object : EventListener {
+            override fun onEvent(event: Event) {
+                eventFlow.tryEmit(event)
+            }
+        })
+        clientState.value = client
+        if (foreground) client.connect()
+    }
+}

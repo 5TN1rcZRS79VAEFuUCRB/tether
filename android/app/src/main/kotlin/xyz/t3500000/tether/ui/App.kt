@@ -1,0 +1,205 @@
+package xyz.t3500000.tether.ui
+
+import android.content.ClipData
+import android.content.Intent
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.ClipEntry
+import androidx.compose.ui.platform.LocalClipboard
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.launch
+import xyz.t3500000.tether.Tether
+import xyz.t3500000.tether.core.PendingLink
+import xyz.t3500000.tether.core.TetherClient
+
+@Composable
+fun App(tether: Tether) {
+    val client by tether.client.collectAsStateWithLifecycle()
+    val starting by tether.starting.collectAsStateWithLifecycle()
+    val problem by tether.problem.collectAsStateWithLifecycle()
+    Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+        val signedIn = client
+        when {
+            starting -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+            problem != null -> Message("Tether couldn't open your account on this phone.", problem!!)
+            signedIn == null -> Onboarding(tether)
+            else -> Signedin(tether, signedIn)
+        }
+    }
+}
+
+@Composable
+private fun Signedin(tether: Tether, client: TetherClient) {
+    var open by rememberSaveable { mutableStateOf<String?>(null) }
+    val conversation = open
+    if (conversation == null) {
+        Conversations(tether, client, onOpen = { open = it })
+    } else {
+        BackHandler { open = null }
+        Chat(tether, client, conversation, onBack = { open = null })
+    }
+}
+
+@Composable
+private fun Message(title: String, detail: String) {
+    Column(
+        Modifier.fillMaxSize().safeDrawingPadding().padding(32.dp),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Text(title, style = MaterialTheme.typography.titleLarge, textAlign = TextAlign.Center)
+        Text(detail, Modifier.padding(top = 12.dp), textAlign = TextAlign.Center)
+    }
+}
+
+private enum class Step { Welcome, SignUp, Link }
+
+@Composable
+private fun Onboarding(tether: Tether) {
+    var step by rememberSaveable { mutableStateOf(Step.Welcome) }
+    if (step != Step.Welcome) BackHandler { step = Step.Welcome }
+    Column(
+        Modifier.fillMaxSize().safeDrawingPadding().imePadding().padding(24.dp),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Column(Modifier.widthIn(max = 420.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            Text("Tether", style = MaterialTheme.typography.displaySmall)
+            Text(
+                "Messages and calls only the people in them can read.",
+                Modifier.padding(top = 8.dp, bottom = 32.dp),
+                textAlign = TextAlign.Center,
+                style = MaterialTheme.typography.bodyLarge,
+            )
+            when (step) {
+                Step.Welcome -> {
+                    Button({ step = Step.SignUp }, Modifier.fillMaxWidth()) { Text("Create an account") }
+                    OutlinedButton({ step = Step.Link }, Modifier.fillMaxWidth().padding(top = 8.dp)) {
+                        Text("I already have one")
+                    }
+                }
+                Step.SignUp -> SignUp(tether)
+                Step.Link -> Link(tether)
+            }
+        }
+    }
+}
+
+@Composable
+private fun SignUp(tether: Tether) {
+    val scope = rememberCoroutineScope()
+    var username by rememberSaveable { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    val submit = {
+        if (!busy && username.isNotBlank()) {
+            busy = true
+            error = null
+            scope.launch {
+                try {
+                    tether.signUp(username)
+                } catch (failure: Exception) {
+                    error = failure.message
+                    busy = false
+                }
+            }
+        }
+    }
+    OutlinedTextField(
+        value = username,
+        onValueChange = { username = it.lowercase().filter { char -> !char.isWhitespace() } },
+        label = { Text("Username") },
+        supportingText = { Text(error ?: "Others find you by this. Letters, numbers, . _ -") },
+        isError = error != null,
+        singleLine = true,
+        enabled = !busy,
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
+        keyboardActions = KeyboardActions(onGo = { submit() }),
+        modifier = Modifier.fillMaxWidth(),
+    )
+    Button({ submit() }, Modifier.fillMaxWidth().padding(top = 8.dp), enabled = !busy && username.isNotBlank()) {
+        Text(if (busy) "Creating…" else "Create account")
+    }
+}
+
+@Composable
+private fun Link(tether: Tether) {
+    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    val clipboard = LocalClipboard.current
+    var pending by remember { mutableStateOf<PendingLink?>(null) }
+    var error by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(Unit) {
+        try {
+            val link = tether.startLinking()
+            pending = link
+            tether.finishLinking(link)
+        } catch (failure: Exception) {
+            error = failure.message
+        }
+    }
+    val code = pending?.code()
+    Text(
+        "On a device that's already signed in, choose Link a Device and enter this code.",
+        textAlign = TextAlign.Center,
+    )
+    when {
+        error != null -> Text(error!!, Modifier.padding(top = 16.dp), color = MaterialTheme.colorScheme.error)
+        code == null -> CircularProgressIndicator(Modifier.padding(top = 24.dp))
+        else -> {
+            Surface(
+                Modifier.fillMaxWidth().padding(top = 16.dp).semantics { contentDescription = "Link code" },
+                color = MaterialTheme.colorScheme.surfaceVariant,
+                shape = MaterialTheme.shapes.medium,
+            ) {
+                SelectionContainer {
+                    Text(code, Modifier.padding(16.dp), fontFamily = FontFamily.Monospace)
+                }
+            }
+            TextButton({ scope.launch { clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("Tether link code", code))) } }) {
+                Text("Copy")
+            }
+            TextButton({
+                val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, code)
+                context.startActivity(Intent.createChooser(send, "Send the link code"))
+            }) { Text("Send to my computer") }
+            Text("Waiting for the other device…", Modifier.padding(top = 8.dp), style = MaterialTheme.typography.bodySmall)
+        }
+    }
+}

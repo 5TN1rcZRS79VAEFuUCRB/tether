@@ -6,7 +6,8 @@ iPhone.
 
 **Status:** early. The server, the shared client core, a terminal client and
 the Linux app's chats, voice and video calls, and screen sharing with sound
-work. The phone apps come next.
+work. The Android app has chats; calls on it come next, then Windows and
+iPhone.
 
 ## How it works
 
@@ -39,6 +40,8 @@ work. The phone apps come next.
 | `core/`       | The client core every app uses: keys, MLS, storage, sync, calls      |
 | `tools/cli/`  | `tether-cli`, a terminal client for testing                          |
 | `desktop/`    | The Linux and Windows app (GTK 4 + libadwaita)                       |
+| `ffi/`        | The core for the phone apps, through UniFFI (Kotlin, Swift)          |
+| `android/`    | The Android app (Kotlin + Jetpack Compose)                           |
 
 ## Running the server
 
@@ -95,6 +98,21 @@ asks which screen or window to share. The sound of every app on the computer
 goes along with it, except Tether's own (so nobody hears themselves back). A
 small helper, `tether-sound`, captures it from PipeWire; it's built alongside
 `tether` and must sit next to it.
+
+## The Android app
+
+It needs JDK 21, the Android SDK with NDK 28.2.13676358 and the
+`android-37.1` platform, Rust's `aarch64-linux-android` and
+`x86_64-linux-android` targets, and `cargo install cargo-ndk`. Then:
+
+```sh
+cd android
+./gradlew assembleDebug
+```
+
+Gradle builds the Rust core for the phone and generates its Kotlin bindings
+on the way. The database key is sealed by a key in the Android Keystore, so
+it never leaves the phone.
 
 ## Tests
 
