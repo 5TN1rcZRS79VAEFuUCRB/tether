@@ -67,6 +67,8 @@ async fn cleanup(state: AppState) {
                 let now = db::now_ms();
                 transaction.execute("DELETE FROM links WHERE expires_at < ?1", params![now])?;
                 transaction.execute("DELETE FROM challenges WHERE expires_at < ?1", params![now])?;
+                // Items for devices that no longer exist (deleted accounts).
+                transaction.execute("DELETE FROM inbox WHERE device_id NOT IN (SELECT device_id FROM devices)", [])?;
                 transaction.commit()?;
                 Ok(expired)
             })

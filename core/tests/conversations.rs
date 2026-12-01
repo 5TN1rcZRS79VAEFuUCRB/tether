@@ -381,3 +381,36 @@ async fn live_stream_delivers_without_polling() {
     assert_eq!(got.sender_username, "alice");
     stream.abort();
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn deleted_accounts_leave_their_conversations() {
+    let server = server("").await;
+    let alice = server.register("alice", "laptop").await;
+    let bob = server.register("bob", "phone").await;
+    let carol = server.register("carol", "phone").await;
+    let group = alice.create_group("Trio", &["bob".into(), "carol".into()]).await.unwrap();
+    bob.sync().await.unwrap();
+    bob.send_text(&group, "attachment incoming").await.unwrap();
+    bob.send_attachment(&group, b"bob's file", "text/plain", "b.txt", None).await.unwrap();
+    sync_all(&[&alice, &bob, &carol]).await;
+
+    let deleted = server
+        .state
+        .db
+        .with(|connection| tether_server::admin::delete_account(connection, "bob"))
+        .unwrap();
+    assert_eq!(deleted.map(|blobs| blobs.len()), Some(1));
+
+    // Alice's and Carol's apps remove Bob's device from the group.
+    sync_all(&[&alice, &carol]).await;
+    for client in [&alice, &carol] {
+        let members: Vec<String> =
+            client.conversation(&group).unwrap().members.into_iter().map(|person| person.username).collect();
+        assert_eq!(members.len(), 1, "{members:?}");
+        assert!(notices(client, &group).contains(&"bob left.".to_string()));
+    }
+    alice.send_text(&group, "just us now").await.unwrap();
+    carol.sync().await.unwrap();
+    assert_eq!(texts(&carol, &group).last().unwrap(), "alice: just us now");
+    assert!(bob.sync().await.is_err(), "bob's sessions are gone");
+}

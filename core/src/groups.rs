@@ -372,17 +372,39 @@ impl Client {
                 )
                 .await;
             let accepted = result.is_ok();
+            let mut events = Vec::new();
             let epoch = {
                 let connection = self.db();
                 let provider = Provider::new(self.crypto(), &connection);
                 let mut group = load_group(&provider, conversation_id)?;
+                let users = |group: &MlsGroup| -> BTreeSet<String> {
+                    group_devices(group).into_iter().map(|(user, _)| user).collect()
+                };
+                let before = users(&group);
                 if accepted {
                     group.merge_pending_commit(&provider).map_err(Error::crypto)?;
+                    let after = users(&group);
+                    let me = &self.account().user_id;
+                    // Not for the people added to a brand-new conversation.
+                    if before.iter().any(|user| user != me) {
+                        for (changed, joined) in after
+                            .difference(&before)
+                            .map(|user| (user, true))
+                            .chain(before.difference(&after).map(|user| (user, false)))
+                        {
+                            let name = crate::sync::username_or(&connection, changed, "Someone");
+                            let text = if joined { format!("{name} joined.") } else { format!("{name} left.") };
+                            crate::sync::add_notice(&connection, conversation_id, text, &mut events)?;
+                        }
+                    }
                 } else {
                     group.clear_pending_commit(provider.storage()).map_err(Error::crypto)?;
                 }
                 group.epoch().as_u64()
             };
+            for event in events {
+                self.emit(event);
+            }
             match result {
                 Ok(_) => {
                     self.emit(Event::EpochChanged { conversation_id: conversation_id.to_owned(), epoch });

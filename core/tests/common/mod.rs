@@ -13,6 +13,7 @@ use tokio::{
 pub struct TestServer {
     pub url: String,
     pub dir: tempfile::TempDir,
+    pub state: tether_server::api::AppState,
 }
 
 impl TestServer {
@@ -68,8 +69,8 @@ pub async fn server(extra: &str) -> TestServer {
     let state = tether_server::state(config).unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
-    tokio::spawn(tether_server::serve(state, listener));
-    TestServer { url, dir }
+    tokio::spawn(tether_server::serve(state.clone(), listener));
+    TestServer { url, dir, state }
 }
 
 /// A stand-in for LiveKit's API that accepts every CreateRoom.

@@ -33,6 +33,8 @@ pub(crate) struct FollowUps {
     pub key_packages: bool,
     /// `(conversation, user, joined)`: written once the user's name is known.
     pub membership: Vec<(String, String, bool)>,
+    /// `(conversation, user, device)`: devices the server says are gone.
+    pub gone_devices: Vec<(String, String, String)>,
 }
 
 pub(crate) fn apply_edit(connection: &Connection, conversation_id: &str, message_id: &str, editor: &str, text: &str) -> Result<bool> {
@@ -69,7 +71,7 @@ fn sender_of(credential: &Credential) -> Option<(String, String)> {
         .and_then(|credential| proto::parse_credential_identity(credential.identity()))
 }
 
-fn add_notice(connection: &Connection, conversation_id: &str, text: String, events: &mut Vec<Event>) -> Result<()> {
+pub(crate) fn add_notice(connection: &Connection, conversation_id: &str, text: String, events: &mut Vec<Event>) -> Result<()> {
     let now = crate::now_ms();
     let message = Message {
         id: uuid::Uuid::new_v4().simple().to_string(),
@@ -93,7 +95,7 @@ fn add_notice(connection: &Connection, conversation_id: &str, text: String, even
     Ok(())
 }
 
-fn username_or(connection: &Connection, user_id: &str, fallback: &str) -> String {
+pub(crate) fn username_or(connection: &Connection, user_id: &str, fallback: &str) -> String {
     connection
         .query_row("SELECT username FROM users WHERE user_id = ?1", params![user_id], |row| row.get(0))
         .optional()
@@ -175,7 +177,12 @@ impl Client {
                 }
                 Ok(())
             }
-            InboxKind::DeviceRemoved => Ok(()),
+            InboxKind::DeviceRemoved => {
+                if let Some((user, device)) = proto::parse_credential_identity(&item.payload) {
+                    self.follow_ups().gone_devices.push((item.group_id.clone(), user, device));
+                }
+                Ok(())
+            }
         }
     }
 
@@ -444,6 +451,12 @@ impl Client {
                 self.follow_ups().own_devices = true;
                 keep(error);
             }
+        for (id, user, device) in &work.gone_devices {
+            if let Err(error) = self.remove_gone_device(id, user, device).await {
+                self.follow_ups().gone_devices.push((id.clone(), user.clone(), device.clone()));
+                keep(error);
+            }
+        }
         for id in &work.proposals {
             if let Err(error) = self.commit_proposals(id).await {
                 self.follow_ups().proposals.insert(id.clone());
@@ -480,6 +493,38 @@ impl Client {
         // Commits above may have let more items in.
         self.sync_inbox_locked().await?;
         result
+    }
+
+    /// Remove a device the server says was deleted, after checking that its
+    /// owner's account really no longer lists it.
+    async fn remove_gone_device(&self, conversation_id: &str, user_id: &str, device_id: &str) -> Result<()> {
+        let still_listed = match self.api().get::<proto::UserInfo>(&format!("/v1/users/{user_id}")).await {
+            Ok(info) => info.devices.iter().any(|device| device.device_id == device_id),
+            Err(Error::Server { status: 404, .. }) => false,
+            Err(error) => return Err(error),
+        };
+        if still_listed {
+            tracing::warn!(device = %device_id, "the server said a device was removed, but it's still listed");
+            return Ok(());
+        }
+        let wanted = (user_id.to_owned(), device_id.to_owned());
+        self.commit_with_retry(conversation_id, |group, provider, signer| {
+            if !group.is_active() {
+                return Ok(None);
+            }
+            let leaves: Vec<LeafNodeIndex> = group
+                .members()
+                .filter(|member| sender_of(&member.credential).as_ref() == Some(&wanted))
+                .map(|member| member.index)
+                .collect();
+            if leaves.is_empty() {
+                return Ok(None);
+            }
+            let (commit, welcome, _) = group.remove_members(provider, signer, &leaves).map_err(Error::crypto)?;
+            Ok(Some((commit, welcome)))
+        })
+        .await?;
+        Ok(())
     }
 
     /// Commit proposals waiting in a group (such as someone leaving).

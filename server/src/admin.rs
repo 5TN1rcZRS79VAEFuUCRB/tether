@@ -1,12 +1,16 @@
 //! `tether-server admin ...`: run on the server itself.
 
+use std::path::Path;
+
 use clap::Subcommand;
 use rand::RngCore;
-use rusqlite::params;
+use rusqlite::{Connection, OptionalExtension, params};
+use tether_proto::InboxKind;
 
 use crate::{
     db::{Db, now_ms, set_setting, setting},
-    error::AppError,
+    ds::{self, DeviceRef},
+    error::{AppError, AppResult},
 };
 
 #[derive(Debug, Subcommand)]
@@ -25,7 +29,57 @@ pub enum Action {
     Stats,
 }
 
-pub fn run(db: &Db, action: Action) -> anyhow::Result<()> {
+/// Delete an account: its devices leave every conversation (the other
+/// members' apps finish the removal), and its files and queued items go.
+/// Returns the attachment ids to delete from disk, or `None` if there's no
+/// such user.
+pub fn delete_account(connection: &mut Connection, username: &str) -> AppResult<Option<Vec<String>>> {
+    let transaction = connection.transaction()?;
+    let Some(user_id) = transaction
+        .query_row("SELECT user_id FROM users WHERE username = ?1", params![username], |row| row.get::<_, String>(0))
+        .optional()?
+    else {
+        return Ok(None);
+    };
+    let devices: Vec<String> = transaction
+        .prepare("SELECT device_id FROM devices WHERE user_id = ?1")?
+        .query_map(params![user_id], |row| row.get(0))?
+        .collect::<Result<_, _>>()?;
+    for device_id in &devices {
+        let groups: Vec<String> = transaction
+            .prepare("SELECT group_id FROM group_members WHERE device_id = ?1")?
+            .query_map(params![device_id], |row| row.get(0))?
+            .collect::<Result<_, _>>()?;
+        let gone = DeviceRef { user_id: user_id.clone(), device_id: device_id.clone() };
+        let payload = tether_proto::credential_identity(&user_id, device_id);
+        for group_id in groups {
+            transaction.execute(
+                "DELETE FROM group_members WHERE group_id = ?1 AND device_id = ?2",
+                params![group_id, device_id],
+            )?;
+            let others: Vec<String> = transaction
+                .prepare("SELECT device_id FROM group_members WHERE group_id = ?1")?
+                .query_map(params![group_id], |row| row.get(0))?
+                .collect::<Result<_, _>>()?;
+            for other in others {
+                ds::enqueue(&transaction, &other, InboxKind::DeviceRemoved, &group_id, &gone, payload.as_bytes(), false)?;
+            }
+        }
+        transaction.execute("DELETE FROM inbox WHERE device_id = ?1", params![device_id])?;
+    }
+    let blobs: Vec<String> = transaction
+        .prepare("SELECT blob_id FROM blobs WHERE owner_user_id = ?1")?
+        .query_map(params![user_id], |row| row.get(0))?
+        .collect::<Result<_, _>>()?;
+    transaction.execute("DELETE FROM blobs WHERE owner_user_id = ?1", params![user_id])?;
+    transaction.execute("DELETE FROM blocks WHERE user_id = ?1 OR blocked_user_id = ?1", params![user_id])?;
+    // Devices, sessions and key packages go with the user.
+    transaction.execute("DELETE FROM users WHERE user_id = ?1", params![user_id])?;
+    transaction.commit()?;
+    Ok(Some(blobs))
+}
+
+pub fn run(db: &Db, blob_dir: &Path, action: Action) -> anyhow::Result<()> {
     db.with(|connection| {
         match action {
             Action::Ban { username } => {
@@ -41,10 +95,15 @@ pub fn run(db: &Db, action: Action) -> anyhow::Result<()> {
                 let changed = connection.execute("UPDATE users SET banned = 0 WHERE username = ?1", params![username])?;
                 println!("{}", if changed > 0 { "unbanned" } else { "no such user" });
             }
-            Action::Delete { username } => {
-                let changed = connection.execute("DELETE FROM users WHERE username = ?1", params![username])?;
-                println!("{}", if changed > 0 { "deleted" } else { "no such user" });
-            }
+            Action::Delete { username } => match delete_account(connection, &username)? {
+                Some(blobs) => {
+                    for blob in blobs {
+                        let _ = std::fs::remove_file(blob_dir.join(blob));
+                    }
+                    println!("deleted");
+                }
+                None => println!("no such user"),
+            },
             Action::Invite => {
                 let mut bytes = [0u8; 9];
                 rand::thread_rng().fill_bytes(&mut bytes);

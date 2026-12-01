@@ -42,7 +42,7 @@ async fn main() -> anyhow::Result<()> {
         }
         Command::Admin { action } => {
             let state = tether_server::state(config)?;
-            admin::run(&state.db, action)
+            admin::run(&state.db, &state.blob_dir(), action)
         }
     }
 }

@@ -65,11 +65,38 @@ fn member_device(connection: &Connection, credential: &Credential, signature_key
     }
 }
 
-fn members(connection: &Connection, group: &PublicGroup) -> AppResult<BTreeSet<DeviceRef>> {
+/// Every device in the group's tree, as its credential names it. Existing
+/// members aren't re-checked: banned or deleted devices stay in the tree
+/// until someone removes them, and that must keep working.
+fn tree_members(group: &PublicGroup) -> BTreeSet<DeviceRef> {
     group
         .members()
-        .map(|member| member_device(connection, &member.credential, &member.signature_key))
+        .filter_map(|member| {
+            let basic = BasicCredential::try_from(member.credential).ok()?;
+            let (user_id, device_id) = parse_credential_identity(basic.identity())?;
+            Some(DeviceRef { user_id, device_id })
+        })
         .collect()
+}
+
+/// Check every device that a change adds.
+fn check_added(connection: &Connection, group: &PublicGroup, added: &BTreeSet<DeviceRef>) -> AppResult<()> {
+    for member in group.members() {
+        let device = member_device(connection, &member.credential, &member.signature_key);
+        match device {
+            Ok(_) => {}
+            Err(error) => {
+                let named = BasicCredential::try_from(member.credential.clone())
+                    .ok()
+                    .and_then(|basic| parse_credential_identity(basic.identity()))
+                    .map(|(user_id, device_id)| DeviceRef { user_id, device_id });
+                if named.is_none_or(|named| added.contains(&named)) {
+                    return Err(error);
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 pub fn is_member(connection: &Connection, group_id: &str, device_id: &str) -> AppResult<bool> {
@@ -156,7 +183,8 @@ pub fn create_group(connection: &mut Connection, crypto: &RustCrypto, caller: &D
     let storage = MlsStorage::new(&transaction);
     let (group, _) = PublicGroup::from_external(crypto, &storage, ratchet_tree, group_info, ProposalStore::new())
         .map_err(|error| AppError::bad_request("bad_group", format!("The group isn't valid: {error}")))?;
-    let devices = members(&transaction, &group)?;
+    let devices = tree_members(&group);
+    check_added(&transaction, &group, &devices)?;
     if devices.len() != 1 || !devices.contains(caller) {
         return Err(AppError::bad_request("bad_group", "A new group must hold only your device."));
     }
@@ -202,7 +230,7 @@ pub fn commit(
     let storage = MlsStorage::new(&transaction);
     let mut group = PublicGroup::load(&storage, &group_id)?
         .ok_or_else(|| AppError::internal("group state is missing"))?;
-    let before = members(&transaction, &group)?;
+    let before = tree_members(&group);
 
     let processed = group
         .process_message(crypto, message)
@@ -219,8 +247,10 @@ pub fn commit(
     group
         .merge_commit(&storage, *staged)
         .map_err(|error| AppError::internal(format!("merging a checked commit failed: {error}")))?;
-    let after = members(&transaction, &group)?;
-    let added: Vec<&DeviceRef> = after.difference(&before).collect();
+    let after = tree_members(&group);
+    let added_set: BTreeSet<DeviceRef> = after.difference(&before).cloned().collect();
+    check_added(&transaction, &group, &added_set)?;
+    let added: Vec<&DeviceRef> = added_set.iter().collect();
 
     for device in &added {
         if blocked_between(&transaction, &device.user_id, &caller.user_id)? {
@@ -244,8 +274,9 @@ pub fn commit(
     )?;
     transaction.execute("DELETE FROM group_members WHERE group_id = ?1", params![group_id_hex])?;
     for device in &after {
+        // Deleted accounts' devices stay in the tree until someone removes them.
         transaction.execute(
-            "INSERT INTO group_members (group_id, device_id) VALUES (?1, ?2)",
+            "INSERT INTO group_members (group_id, device_id) SELECT ?1, ?2 WHERE EXISTS (SELECT 1 FROM devices WHERE device_id = ?2)",
             params![group_id_hex, device.device_id],
         )?;
     }
