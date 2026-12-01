@@ -6,6 +6,10 @@ const CSS: &str = r#"
     border-radius: 16px;
     background-color: var(--card-bg-color);
 }
+.bubble:focus-visible {
+    outline: 2px solid var(--accent-color);
+    outline-offset: 1px;
+}
 .bubble.outgoing {
     background-color: var(--accent-bg-color);
     color: var(--accent-fg-color);

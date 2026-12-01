@@ -239,6 +239,7 @@ impl ConversationView {
                 if let Some(ui) = view.ui.upgrade() {
                     match ui.client.accept_request(&view.id) {
                         Ok(()) => {
+                            ui.read(&view.id);
                             view.refresh_header();
                             view.focus_composer();
                         }
@@ -678,27 +679,59 @@ impl ConversationView {
             return;
         }
         bubble.insert_action_group("msg", Some(&actions));
+        let popup = Rc::new(move |bubble: &gtk::Box, x: i32, y: i32| {
+            let popover = gtk::PopoverMenu::from_model(Some(&menu));
+            popover.set_parent(bubble);
+            popover.set_has_arrow(false);
+            popover.set_pointing_to(Some(&gdk::Rectangle::new(x, y, 1, 1)));
+            popover.connect_closed(|popover| {
+                // Unparent after any chosen action has run.
+                glib::idle_add_local_once(clone!(
+                    #[weak]
+                    popover,
+                    move || popover.unparent()
+                ));
+            });
+            popover.popup();
+        });
         let click = gtk::GestureClick::builder().button(gdk::BUTTON_SECONDARY).build();
         click.connect_pressed(clone!(
             #[weak]
             bubble,
-            move |_, _, x, y| {
-                let popover = gtk::PopoverMenu::from_model(Some(&menu));
-                popover.set_parent(&bubble);
-                popover.set_has_arrow(false);
-                popover.set_pointing_to(Some(&gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
-                popover.connect_closed(|popover| {
-                    // Unparent after any chosen action has run.
-                    glib::idle_add_local_once(clone!(
-                        #[weak]
-                        popover,
-                        move || popover.unparent()
-                    ));
-                });
-                popover.popup();
-            }
+            #[strong]
+            popup,
+            move |_, _, x, y| popup(&bubble, x as i32, y as i32)
         ));
         bubble.add_controller(click);
+        // Touchscreens: press and hold.
+        let hold = gtk::GestureLongPress::builder().touch_only(true).build();
+        hold.connect_pressed(clone!(
+            #[weak]
+            bubble,
+            #[strong]
+            popup,
+            move |_, x, y| popup(&bubble, x as i32, y as i32)
+        ));
+        bubble.add_controller(hold);
+        // Keyboard: the Menu key or Shift+F10 on a focused message.
+        bubble.set_focusable(true);
+        let keys = gtk::EventControllerKey::new();
+        keys.connect_key_pressed(clone!(
+            #[weak]
+            bubble,
+            #[upgrade_or]
+            glib::Propagation::Proceed,
+            move |_, key, _, state| {
+                let menu_key =
+                    key == gdk::Key::Menu || (key == gdk::Key::F10 && state.contains(gdk::ModifierType::SHIFT_MASK));
+                if !menu_key {
+                    return glib::Propagation::Proceed;
+                }
+                popup(&bubble, bubble.width() / 2, bubble.height() / 2);
+                glib::Propagation::Stop
+            }
+        ));
+        bubble.add_controller(keys);
     }
 
     async fn edit(self: Rc<Self>, message_id: String, current: String) {

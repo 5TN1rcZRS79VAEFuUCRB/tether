@@ -51,7 +51,7 @@ class Calls(private val app: Application, private val tether: Tether, private va
     private val client get() = tether.client.value
 
     fun onEvent(event: Event) {
-        if (event !is Event.Message && event !is Event.ConversationsChanged) Log.i("Tether", "call event: ${event::class.simpleName}")
+        if (event is Event.Ring || event is Event.CallEnded || event is Event.EpochChanged) Log.i("Tether", "call event: ${event::class.simpleName}")
         when (event) {
             is Event.Ring -> ring(event.conversationId, event.callId, event.fromUserId, event.video)
             is Event.CallEnded -> ended(event.conversationId, event.callId, event.declined)

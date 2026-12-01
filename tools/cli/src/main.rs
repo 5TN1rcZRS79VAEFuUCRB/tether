@@ -90,6 +90,24 @@ enum Command {
         conversation: String,
         text: Vec<String>,
     },
+    /// Answer a message (given by the start of its id, as `read` shows it).
+    Reply {
+        conversation: String,
+        message: String,
+        text: Vec<String>,
+    },
+    /// React to a message; leave out the emoji to take yours back.
+    React {
+        conversation: String,
+        message: String,
+        emoji: Option<String>,
+    },
+    /// Say you're typing for a while, then that you stopped.
+    Typing {
+        conversation: String,
+        #[arg(long, default_value_t = 10)]
+        seconds: u64,
+    },
     /// Send a file.
     SendFile {
         conversation: String,
@@ -201,7 +219,34 @@ fn print_message(message: &Message) {
     };
     let edited = if message.edited { " (edited)" } else { "" };
     let sender = if message.sender_username.is_empty() { "" } else { &message.sender_username };
-    println!("{when} {sender}: {body}{edited}");
+    let reply = message
+        .reply
+        .as_ref()
+        .map(|quote| format!("(re {}: {}) ", quote.sender_username, quote.preview))
+        .unwrap_or_default();
+    let mut extras = String::new();
+    for reaction in &message.reactions {
+        extras.push_str(&format!(
+            " {}{}",
+            reaction.emoji,
+            if reaction.count > 1 { reaction.count.to_string() } else { String::new() }
+        ));
+    }
+    if message.seen_by > 0 {
+        extras.push_str(&format!(" [seen by {}]", message.seen_by));
+    }
+    let short = &message.id[..message.id.len().min(8)];
+    println!("{when} {short} {sender}: {reply}{body}{edited}{extras}");
+}
+
+/// The message in a conversation whose id starts with `prefix`.
+fn resolve_message(client: &Client, conversation_id: &str, prefix: &str) -> Result<String> {
+    client
+        .messages(conversation_id, None, 1000)?
+        .into_iter()
+        .find(|message| message.id.starts_with(prefix))
+        .map(|message| message.id)
+        .ok_or_else(|| anyhow::anyhow!("no message starting with {prefix}"))
 }
 
 fn print_call(call: &CallJoin) {
@@ -287,6 +332,7 @@ async fn main() -> Result<()> {
                 print_message(&message);
             }
             client.mark_read(&id)?;
+            client.send_read_receipt(&id).await?;
         }
         Command::Dm { username } => {
             let id = client.start_dm(&username).await?;
@@ -320,6 +366,25 @@ async fn main() -> Result<()> {
         Command::Send { conversation, text } => {
             let id = resolve(&client, &conversation)?;
             client.send_text(&id, &text.join(" ")).await?;
+        }
+        Command::Reply { conversation, message, text } => {
+            let id = resolve(&client, &conversation)?;
+            let target = resolve_message(&client, &id, &message)?;
+            client.send_reply(&id, &text.join(" "), Some(&target)).await?;
+        }
+        Command::React { conversation, message, emoji } => {
+            let id = resolve(&client, &conversation)?;
+            let target = resolve_message(&client, &id, &message)?;
+            client.react(&id, &target, emoji.as_deref()).await?;
+        }
+        Command::Typing { conversation, seconds } => {
+            let id = resolve(&client, &conversation)?;
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(seconds);
+            while std::time::Instant::now() < until {
+                client.set_typing(&id, true).await?;
+                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            }
+            client.set_typing(&id, false).await?;
         }
         Command::SendFile { conversation, path, caption } => {
             let id = resolve(&client, &conversation)?;
@@ -359,6 +424,14 @@ async fn main() -> Result<()> {
                         }
                         Ok(Event::CallEnded { call_id, .. }) => println!("Call {call_id} ended."),
                         Ok(Event::ConversationsChanged) => {}
+                        Ok(Event::Typing { conversation_id }) => {
+                            let names = client.typing(&conversation_id);
+                            if names.is_empty() {
+                                println!("[{}] nobody is typing", &conversation_id[..8]);
+                            } else {
+                                println!("[{}] typing: {}", &conversation_id[..8], names.join(", "));
+                            }
+                        }
                         Ok(other) => println!("{other:?}"),
                         Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
                         Err(_) => break,

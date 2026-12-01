@@ -337,7 +337,7 @@ impl Ui {
 
     /// The conversation is on screen: nothing in it is unread any more, and
     /// the others may hear so.
-    fn read(&self, id: &str) {
+    pub fn read(&self, id: &str) {
         let _ = self.client.mark_read(id);
         let (client, id) = (self.client.clone(), id.to_owned());
         rt::runtime().spawn(async move {

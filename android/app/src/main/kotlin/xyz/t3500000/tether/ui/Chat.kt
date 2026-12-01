@@ -1,7 +1,10 @@
 package xyz.t3500000.tether.ui
 
 import android.graphics.BitmapFactory
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,8 +24,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Call
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
@@ -47,9 +54,15 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import java.text.DateFormat
@@ -75,6 +88,8 @@ fun Chat(tether: Tether, client: TetherClient, conversationId: String, onBack: (
     var messages by remember { mutableStateOf<List<Message>>(emptyList()) }
     var draft by rememberSaveable(conversationId) { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
+    var typing by remember { mutableStateOf<List<String>>(emptyList()) }
+    var replyingTo by remember(conversationId) { mutableStateOf<Message?>(null) }
     val scope = rememberCoroutineScope()
     val list = rememberLazyListState()
 
@@ -94,15 +109,20 @@ fun Chat(tether: Tether, client: TetherClient, conversationId: String, onBack: (
                     client.markRead(conversationId)
                 }
             }
+            // On screen, so the others may hear it was read.
+            runCatching { client.sendReadReceipt(conversationId) }
         }
         reload()
+        typing = client.typing(conversationId)
         tether.events.collect { event ->
             val mine = when (event) {
                 is Event.Message -> event.message.conversationId == conversationId
                 is Event.MessageChanged -> event.conversationId == conversationId
+                is Event.Seen -> event.conversationId == conversationId
                 is Event.ConversationsChanged -> true
                 else -> false
             }
+            if (event is Event.Typing && event.conversationId == conversationId) typing = client.typing(conversationId)
             if (mine) reload()
         }
     }
@@ -142,16 +162,26 @@ fun Chat(tether: Tether, client: TetherClient, conversationId: String, onBack: (
                 )
                 else -> Composer(
                     draft = draft,
-                    onDraft = { draft = it; error = null },
+                    onDraft = {
+                        draft = it
+                        error = null
+                        val now = it.isNotEmpty()
+                        scope.launch { runCatching { client.setTyping(conversationId, now) } }
+                    },
                     error = error,
                     enabled = current != null,
+                    typing = typing,
+                    replyingTo = replyingTo,
+                    onCancelReply = { replyingTo = null },
                     onSend = {
                         val text = draft.trim()
                         if (text.isNotEmpty()) {
                             draft = ""
+                            val reply = replyingTo?.id
+                            replyingTo = null
                             scope.launch {
                                 try {
-                                    client.sendText(conversationId, text)
+                                    client.sendReply(conversationId, text, reply)
                                 } catch (failure: Exception) {
                                     error = failure.message
                                     if (draft.isEmpty()) draft = text
@@ -175,13 +205,37 @@ fun Chat(tether: Tether, client: TetherClient, conversationId: String, onBack: (
             contentPadding = androidx.compose.foundation.layout.PaddingValues(12.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            items(messages, key = { it.id }) { message -> MessageItem(client, message, group, onJoin) }
+            items(messages, key = { it.id }) { message ->
+                MessageItem(
+                    client, message, group, onJoin,
+                    canAnswer = current?.state == ConversationState.ACTIVE,
+                    onReact = { emoji ->
+                        scope.launch {
+                            runCatching { client.react(conversationId, message.id, emoji) }
+                                .onFailure { error = it.message }
+                        }
+                    },
+                    onReply = { replyingTo = message },
+                )
+            }
         }
     }
 }
 
+/** Offered first when reacting. */
+private val QUICK_REACTIONS = listOf("👍", "❤️", "😂", "😮", "😢", "🙏")
+
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun MessageItem(client: TetherClient, message: Message, group: Boolean, onJoin: (String, Boolean) -> Unit) {
+private fun MessageItem(
+    client: TetherClient,
+    message: Message,
+    group: Boolean,
+    onJoin: (String, Boolean) -> Unit,
+    canAnswer: Boolean,
+    onReact: (String?) -> Unit,
+    onReply: () -> Unit,
+) {
     val body = message.body
     if (body is MessageBody.Notice) {
         Text(
@@ -194,15 +248,35 @@ private fun MessageItem(client: TetherClient, message: Message, group: Boolean, 
         return
     }
     val outgoing = message.outgoing
-    Box(Modifier.fillMaxWidth(), contentAlignment = if (outgoing) Alignment.CenterEnd else Alignment.CenterStart) {
+    val answerable = canAnswer && message.status != MessageStatus.FAILED &&
+        (body is MessageBody.Text || body is MessageBody.Attachment)
+    val mine = message.reactions.firstOrNull { it.mine }?.emoji
+    var menu by remember { mutableStateOf(false) }
+    val clipboard = LocalClipboardManager.current
+    Column(Modifier.fillMaxWidth(), horizontalAlignment = if (outgoing) Alignment.End else Alignment.Start) {
+      Box {
         Surface(
             color = if (outgoing) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
             shape = RoundedCornerShape(18.dp),
-            modifier = Modifier.widthIn(max = 300.dp),
+            modifier = Modifier.widthIn(max = 300.dp).combinedClickable(onClick = {}, onLongClick = { menu = true }),
         ) {
             Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
                 if (group && !outgoing) {
                     Text(message.senderUsername, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                }
+                message.reply?.let { quote ->
+                    Surface(
+                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.5f),
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier.padding(bottom = 4.dp),
+                    ) {
+                        Column(Modifier.padding(horizontal = 8.dp, vertical = 4.dp)) {
+                            if (quote.senderUsername.isNotEmpty()) {
+                                Text(quote.senderUsername, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                            }
+                            Text(quote.preview, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
                 }
                 when (body) {
                     is MessageBody.Text -> Text(body.text, style = MaterialTheme.typography.bodyLarge)
@@ -226,9 +300,11 @@ private fun MessageItem(client: TetherClient, message: Message, group: Boolean, 
                     is MessageBody.Notice -> Unit
                 }
                 val time = DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(message.sentAt))
-                val status = when (message.status) {
-                    MessageStatus.SENDING -> " · Sending"
-                    MessageStatus.FAILED -> " · Not sent"
+                val status = when {
+                    message.status == MessageStatus.SENDING -> " · Sending"
+                    message.status == MessageStatus.FAILED -> " · Not sent"
+                    message.seenBy > 0u && group -> " · Seen by ${message.seenBy}"
+                    message.seenBy > 0u -> " · Seen"
                     else -> ""
                 }
                 Text(
@@ -237,6 +313,39 @@ private fun MessageItem(client: TetherClient, message: Message, group: Boolean, 
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+            }
+        }
+        DropdownMenu(menu, { menu = false }) {
+            if (answerable) {
+                Row(Modifier.padding(horizontal = 4.dp)) {
+                    QUICK_REACTIONS.forEach { emoji ->
+                        TextButton(
+                            { menu = false; onReact(if (mine == emoji) null else emoji) },
+                            Modifier.width(48.dp),
+                        ) { Text(emoji, style = MaterialTheme.typography.titleLarge) }
+                    }
+                }
+                DropdownMenuItem({ Text("Reply") }, { menu = false; onReply() })
+            }
+            if (body is MessageBody.Text) {
+                DropdownMenuItem({ Text("Copy Text") }, { menu = false; clipboard.setText(AnnotatedString(body.text)) })
+            }
+        }
+      }
+        if (message.reactions.isNotEmpty()) {
+            Row(Modifier.padding(top = 2.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                message.reactions.forEach { reaction ->
+                    Surface(
+                        onClick = { if (canAnswer) onReact(if (reaction.mine) null else reaction.emoji) },
+                        shape = RoundedCornerShape(50),
+                        color = if (reaction.mine) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceVariant,
+                    ) {
+                        Text(
+                            if (reaction.count > 1u) "${reaction.emoji} ${reaction.count}" else reaction.emoji,
+                            Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                        )
+                    }
+                }
             }
         }
     }
@@ -272,8 +381,44 @@ private fun size(bytes: ULong): String = when {
 }
 
 @Composable
-private fun Composer(draft: String, onDraft: (String) -> Unit, error: String?, enabled: Boolean, onSend: () -> Unit) {
+private fun Composer(
+    draft: String,
+    onDraft: (String) -> Unit,
+    error: String?,
+    enabled: Boolean,
+    typing: List<String>,
+    replyingTo: Message?,
+    onCancelReply: () -> Unit,
+    onSend: () -> Unit,
+) {
+    val focus = remember { FocusRequester() }
+    // Choosing Reply puts the cursor here.
+    LaunchedEffect(replyingTo?.id) { if (replyingTo != null) runCatching { focus.requestFocus() } }
     Column(Modifier.fillMaxWidth().navigationBarsPadding().imePadding()) {
+        if (typing.isNotEmpty()) {
+            Text(
+                when (typing.size) {
+                    1 -> "${typing[0]} is typing…"
+                    2 -> "${typing[0]} and ${typing[1]} are typing…"
+                    else -> "Several people are typing…"
+                },
+                Modifier.padding(horizontal = 20.dp, vertical = 2.dp),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        replyingTo?.let { message ->
+            Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "Replying to ${if (message.outgoing) "yourself" else message.senderUsername}: ${message.preview}",
+                    Modifier.weight(1f),
+                    style = MaterialTheme.typography.bodySmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                IconButton(onCancelReply) { Icon(Icons.Default.Close, "Cancel Reply") }
+            }
+        }
         error?.let {
             Text(it, Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
         }
@@ -290,7 +435,7 @@ private fun Composer(draft: String, onDraft: (String) -> Unit, error: String?, e
                     unfocusedIndicatorColor = androidx.compose.ui.graphics.Color.Transparent,
                     disabledIndicatorColor = androidx.compose.ui.graphics.Color.Transparent,
                 ),
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.weight(1f).focusRequester(focus),
             )
             FilledIconButton(onSend, Modifier.padding(start = 8.dp), enabled = enabled && draft.isNotBlank()) {
                 Icon(Icons.AutoMirrored.Filled.Send, "Send")
