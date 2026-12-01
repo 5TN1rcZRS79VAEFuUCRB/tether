@@ -1,5 +1,14 @@
-//! The camera: GStreamer captures it, converts each frame to I420, and hands
-//! it to WebRTC. A smaller copy of every other frame goes to your own tile.
+//! Video capture for calls: the camera and the screen. GStreamer captures,
+//! converts each frame to I420 and hands it to WebRTC; a share of the frames
+//! also goes to your own tile.
+
+use std::{
+    os::fd::RawFd,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 
 use anyhow::{Context, anyhow};
 use gst::prelude::*;
@@ -11,17 +20,32 @@ use livekit::webrtc::{
 
 use super::engine::{Frame, FrameSlot};
 
-pub const WIDTH: u32 = 1280;
-pub const HEIGHT: u32 = 720;
+pub const CAMERA_WIDTH: u32 = 1280;
+pub const CAMERA_HEIGHT: u32 = 720;
+pub const SCREEN_WIDTH: u32 = 1920;
+pub const SCREEN_HEIGHT: u32 = 1080;
 
-pub struct Camera {
+/// Where frames go.
+pub struct Outputs {
+    pub video: NativeVideoSource,
+    pub preview: FrameSlot,
+    /// A preview frame is waiting.
+    pub on_preview: Box<dyn Fn() + Send + Sync>,
+    /// The capture stopped by itself: the camera went away, or the screen
+    /// share was ended from outside the app.
+    pub on_end: Box<dyn Fn() + Send + Sync>,
+}
+
+pub struct Capture {
     pipeline: gst::Pipeline,
+    stopping: Arc<AtomicBool>,
 }
 
 /// The camera to use: the system's first one, or a moving test pattern for
 /// test rigs without one.
-fn source() -> anyhow::Result<gst::Element> {
-    if std::env::var_os("TETHER_TEST_VIDEO").is_some() {
+fn camera_source() -> anyhow::Result<gst::Element> {
+    // Test rigs never reach a real camera, whichever switch they set.
+    if std::env::var_os("TETHER_TEST_VIDEO").is_some() || std::env::var_os("TETHER_TEST_AUDIO").is_some() {
         return gst::ElementFactory::make("videotestsrc")
             .property("is-live", true)
             .property_from_str("pattern", "ball")
@@ -38,32 +62,43 @@ fn source() -> anyhow::Result<gst::Element> {
     device.create_element(None).context("couldn't open the camera")
 }
 
-impl Camera {
-    /// Start capturing into `video`; `preview` gets frames for your own tile,
-    /// and `on_preview` runs when one is waiting.
-    pub fn start(
-        video: NativeVideoSource,
-        preview: FrameSlot,
-        on_preview: impl Fn() + Send + Sync + 'static,
-    ) -> anyhow::Result<Self> {
+impl Capture {
+    pub fn camera(outputs: Outputs) -> anyhow::Result<Self> {
         gst::init()?;
         // decodebin only links up reliably at the top level, so the camera
         // joins the parsed pipeline rather than the other way round.
-        let pipeline = gst::parse::launch(&format!(
+        let pipeline = parse(&format!(
             "decodebin name=decode ! videoconvert ! videoscale add-borders=true ! \
-             video/x-raw,format=I420,width={WIDTH},height={HEIGHT},pixel-aspect-ratio=1/1 ! \
+             video/x-raw,format=I420,width={CAMERA_WIDTH},height={CAMERA_HEIGHT},pixel-aspect-ratio=1/1 ! \
              appsink name=sink sync=false max-buffers=1 drop=true"
-        ))?
-        .downcast::<gst::Pipeline>()
-        .map_err(|_| anyhow!("not a pipeline"))?;
-        let source = source()?;
+        ))?;
+        let source = camera_source()?;
         pipeline.add(&source)?;
         source.link(&pipeline.by_name("decode").ok_or_else(|| anyhow!("no decodebin"))?)?;
+        Self::run(pipeline, outputs, 2, "camera")
+    }
+
+    /// A screen (or window) from the ScreenCast portal: `fd` is the portal's
+    /// PipeWire connection and `node` the stream on it.
+    pub fn screen(fd: RawFd, node: u32, outputs: Outputs) -> anyhow::Result<Self> {
+        gst::init()?;
+        // Keep the screen's shape, at most 1080p, at most 30 frames a second.
+        let pipeline = parse(&format!(
+            "pipewiresrc fd={fd} path={node} do-timestamp=true keepalive-time=1000 resend-last=true \
+             always-copy=true ! videorate max-rate=30 drop-only=true ! videoconvert ! videoscale ! \
+             video/x-raw,format=I420,width=[16,{SCREEN_WIDTH}],height=[16,{SCREEN_HEIGHT}],pixel-aspect-ratio=1/1 ! \
+             appsink name=sink sync=false max-buffers=1 drop=true"
+        ))?;
+        // A preview of your own screen is only a reminder; keep it cheap.
+        Self::run(pipeline, outputs, 6, "screen")
+    }
+
+    fn run(pipeline: gst::Pipeline, outputs: Outputs, preview_every: u64, what: &str) -> anyhow::Result<Self> {
+        let Outputs { video, preview, on_preview, on_end } = outputs;
         let sink = pipeline
             .by_name("sink")
             .and_then(|sink| sink.downcast::<gst_app::AppSink>().ok())
             .ok_or_else(|| anyhow!("no appsink"))?;
-
         let mut count = 0u64;
         sink.set_callbacks(
             gst_app::AppSinkCallbacks::builder()
@@ -78,7 +113,7 @@ impl Camera {
                     };
                     let i420 = to_i420(&frame);
                     count += 1;
-                    if count.is_multiple_of(2) {
+                    if count.is_multiple_of(preview_every) {
                         let (width, height) = (i420.width(), i420.height());
                         let mut rgba = vec![0u8; (width * height * 4) as usize];
                         (&i420 as &dyn VideoBuffer).to_argb(
@@ -104,29 +139,59 @@ impl Camera {
                 .build(),
         );
 
-        pipeline.set_state(gst::State::Playing).context("couldn't start the camera")?;
-        // Fail now, not silently later, when the camera is busy or missing.
+        pipeline.set_state(gst::State::Playing).with_context(|| format!("couldn't start the {what}"))?;
+        // Fail now, not silently later, when the device is busy or missing.
         let bus = pipeline.bus().ok_or_else(|| anyhow!("no bus"))?;
         let (result, state, _) = pipeline.state(gst::ClockTime::from_seconds(5));
         if let Some(message) = bus.pop_filtered(&[gst::MessageType::Error]) {
             let _ = pipeline.set_state(gst::State::Null);
             if let gst::MessageView::Error(error) = message.view() {
-                return Err(anyhow!("The camera couldn't start: {}", error.error()));
+                return Err(anyhow!("The {what} couldn't start: {}", error.error()));
             }
         }
         if result.is_err() || state != gst::State::Playing {
             let _ = pipeline.set_state(gst::State::Null);
-            tracing::warn!(?result, ?state, "camera pipeline");
-            return Err(anyhow!("The camera didn't start."));
+            tracing::warn!(?result, ?state, "{what} pipeline");
+            return Err(anyhow!("The {what} didn't start."));
         }
-        Ok(Self { pipeline })
+
+        // Notice when it stops by itself.
+        let stopping = Arc::new(AtomicBool::new(false));
+        std::thread::spawn({
+            let stopping = stopping.clone();
+            let what = what.to_owned();
+            move || {
+                while !stopping.load(Ordering::Relaxed) {
+                    let Some(message) = bus.timed_pop_filtered(
+                        gst::ClockTime::from_mseconds(250),
+                        &[gst::MessageType::Error, gst::MessageType::Eos],
+                    ) else {
+                        continue;
+                    };
+                    if stopping.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    if let gst::MessageView::Error(error) = message.view() {
+                        tracing::warn!("{what} stopped: {}", error.error());
+                    }
+                    on_end();
+                    break;
+                }
+            }
+        });
+        Ok(Self { pipeline, stopping })
     }
 }
 
-impl Drop for Camera {
+impl Drop for Capture {
     fn drop(&mut self) {
+        self.stopping.store(true, Ordering::Relaxed);
         let _ = self.pipeline.set_state(gst::State::Null);
     }
+}
+
+fn parse(description: &str) -> anyhow::Result<gst::Pipeline> {
+    gst::parse::launch(description)?.downcast::<gst::Pipeline>().map_err(|_| anyhow!("not a pipeline"))
 }
 
 /// Copy a GStreamer I420 frame into a WebRTC one, row by row (the strides

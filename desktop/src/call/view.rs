@@ -36,6 +36,7 @@ pub struct CallWindow {
     status: gtk::Label,
     pub microphone: gtk::ToggleButton,
     pub camera: gtk::ToggleButton,
+    pub screen: gtk::ToggleButton,
     pub hang_up: gtk::Button,
     tiles: RefCell<HashMap<String, Tile>>,
     started: Cell<Option<Instant>>,
@@ -77,6 +78,10 @@ impl CallWindow {
             gtk::ToggleButton::builder().icon_name("camera-disabled-symbolic").tooltip_text("Turn Camera On").build();
         camera.add_css_class("circular");
         camera.add_css_class("call-control");
+        let screen =
+            gtk::ToggleButton::builder().icon_name("video-display-symbolic").tooltip_text("Share Screen").build();
+        screen.add_css_class("circular");
+        screen.add_css_class("call-control");
         let hang_up = gtk::Button::builder().icon_name("call-stop-symbolic").tooltip_text("Leave Call").build();
         hang_up.add_css_class("circular");
         hang_up.add_css_class("destructive-action");
@@ -90,6 +95,7 @@ impl CallWindow {
             .build();
         controls.append(&microphone);
         controls.append(&camera);
+        controls.append(&screen);
         controls.append(&hang_up);
 
         let toolbar = adw::ToolbarView::new();
@@ -115,6 +121,7 @@ impl CallWindow {
             status,
             microphone,
             camera,
+            screen,
             hang_up,
             tiles: RefCell::default(),
             started: Cell::new(None),
@@ -130,6 +137,11 @@ impl CallWindow {
             let on = button.is_active();
             button.set_icon_name(if on { "camera-web-symbolic" } else { "camera-disabled-symbolic" });
             button.set_tooltip_text(Some(if on { "Turn Camera Off" } else { "Turn Camera On" }));
+        });
+        view.screen.connect_toggled(|button| {
+            let on = button.is_active();
+            button.set_icon_name(if on { "screen-shared-symbolic" } else { "video-display-symbolic" });
+            button.set_tooltip_text(Some(if on { "Stop Sharing" } else { "Share Screen" }));
         });
         glib::timeout_add_seconds_local(
             1,
@@ -289,7 +301,8 @@ impl CallWindow {
     pub fn video_started(&self, key: &str, name: &str, screen: bool, slot: FrameSlot) {
         let tile_key = if screen { format!("{key}#screen") } else { key.to_owned() };
         if screen {
-            self.add_person(&tile_key, &format!("{name}'s screen"));
+            let label = if key == ME { "Your screen".to_owned() } else { format!("{name}'s screen") };
+            self.add_person(&tile_key, &label);
         }
         if let Some(tile) = self.tiles.borrow().get(&tile_key) {
             *tile.slot.borrow_mut() = Some(slot);

@@ -4,17 +4,26 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 description = "Tether for Linux and Windows."
+default-run = "tether"
 
 [[bin]]
 name = "tether"
 path = "src/main.rs"
 
+# Captures app sound for screen shares, in its own process (see the file).
+[[bin]]
+name = "tether-sound"
+path = "src/bin/tether-sound.rs"
+
 [dependencies]
 adw = { package = "libadwaita", version = "0.9", features = ["v1_6"] }
+ashpd = { version = "0.14", default-features = false, features = ["tokio", "screencast"] }
 anyhow = "1"
 async-channel = "2"
 livekit = { version = "0.12.1", default-features = false, features = ["native", "rustls-tls-webpki-roots"] }
 futures-util = "0.3"
+pipewire = "0.10"
+libspa-sys = "0.10"
 gst = { package = "gstreamer", version = "0.25" }
 gst-app = { package = "gstreamer-app", version = "0.25" }
 gst-video = { package = "gstreamer-video", version = "0.25" }

@@ -3,7 +3,7 @@
 //! One call at a time. The media lives in [`engine`] on the tokio runtime;
 //! this side owns the window and decides when a call ends.
 
-mod camera;
+mod capture;
 pub mod engine;
 mod ring;
 mod view;
@@ -145,6 +145,13 @@ impl Calls {
             active,
             move |button| calls.camera_toggled(&active, button.is_active())
         ));
+        active.window.screen.connect_toggled(clone!(
+            #[weak(rename_to = calls)]
+            self,
+            #[weak]
+            active,
+            move |button| calls.screen_toggled(&active, button.is_active())
+        ));
         active.window.window.present();
         *self.active.borrow_mut() = Some(active.clone());
 
@@ -235,6 +242,34 @@ impl Calls {
         });
     }
 
+    fn screen_toggled(self: &Rc<Self>, active: &Rc<Active>, on: bool) {
+        let Some(engine) = active.engine.borrow().clone() else {
+            if on {
+                active.window.screen.set_active(false);
+            }
+            return;
+        };
+        let calls = self.clone();
+        let active = active.clone();
+        glib::spawn_future_local(async move {
+            let result = rt::run(async move { engine.set_screen(on).await }).await;
+            let Some(ui) = calls.ui() else { return };
+            match result {
+                Ok(false) if on => ui.toast("Sharing your screen without sound: the sound helper couldn't start."),
+                Ok(_) => {}
+                Err(error) => {
+                    if error.downcast_ref::<engine::Cancelled>().is_none() {
+                        tracing::warn!("screen share: {error:#}");
+                        ui.toast(&format!("Couldn't share the screen: {error}"));
+                    }
+                    if on {
+                        active.window.screen.set_active(false);
+                    }
+                }
+            }
+        });
+    }
+
     fn no_answer_timer(self: &Rc<Self>, active: &Rc<Active>) {
         glib::timeout_add_seconds_local_once(
             NO_ANSWER_SECONDS,
@@ -294,6 +329,14 @@ impl Calls {
             Update::VideoFrame { identity, screen } => window.video_frame(&Self::key_for(active, &identity), screen),
             Update::VideoStopped { identity, screen } => {
                 window.video_stopped(&Self::key_for(active, &identity), screen)
+            }
+            Update::CaptureEnded { screen } => {
+                // The button's handler tidies up the rest.
+                if screen {
+                    window.screen.set_active(false);
+                } else {
+                    window.camera.set_active(false);
+                }
             }
             Update::Reconnecting => window.set_status(Some("Reconnecting…")),
             Update::Reconnected => window.set_status(None),

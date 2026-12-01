@@ -5,8 +5,8 @@ calls with screen sharing, sound included, on Linux, Windows, Android and
 iPhone.
 
 **Status:** early. The server, the shared client core, a terminal client and
-the Linux app's chats, voice and video calls work. Screen sharing with sound in the
-desktop app, then the phone apps, come next.
+the Linux app's chats, voice and video calls, and screen sharing with sound
+work. The phone apps come next.
 
 ## How it works
 
@@ -73,8 +73,9 @@ tether-cli --data bob read alice
 
 ## The desktop app
 
-It needs GTK 4.14+, libadwaita 1.6+, GStreamer, and clang to build WebRTC (on
-Arch: `pacman -S gtk4 libadwaita gstreamer gst-plugins-base clang`).
+It needs GTK 4.14+, libadwaita 1.6+, GStreamer, PipeWire, and clang to build
+WebRTC (on Arch: `pacman -S gtk4 libadwaita gstreamer gst-plugins-base
+gst-plugin-pipewire pipewire clang`).
 
 ```sh
 cargo run -p tether-desktop --release
@@ -88,6 +89,12 @@ Calls use the microphone and speakers through PulseAudio or PipeWire. Each
 call's media is encrypted with a key only the conversation's devices can
 derive; a person whose device can't decrypt shows as "Can't decrypt" in the
 call window.
+
+Screen sharing goes through the desktop's screen-cast portal, so the system
+asks which screen or window to share. The sound of every app on the computer
+goes along with it, except Tether's own (so nobody hears themselves back). A
+small helper, `tether-sound`, captures it from PipeWire; it's built alongside
+`tether` and must sit next to it.
 
 ## Tests
 

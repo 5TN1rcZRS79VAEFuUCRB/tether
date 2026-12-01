@@ -25,7 +25,59 @@ use livekit::{
 };
 use tether_core::CallJoin;
 
-use super::camera::{self, Camera};
+use std::os::fd::{AsRawFd, OwnedFd};
+
+use anyhow::Context;
+use ashpd::desktop::{
+    PersistMode, Session,
+    screencast::{CursorMode, Screencast, SelectSourcesOptions, SourceType},
+};
+
+use livekit::options::{AudioEncoding, VideoEncoding};
+
+use super::capture::{self, Capture, Outputs};
+
+const SOUND_RATE: u32 = 48_000;
+
+/// The person closed the system's screen picker without choosing.
+#[derive(Debug)]
+pub struct Cancelled;
+
+impl std::fmt::Display for Cancelled {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("Screen sharing was cancelled.")
+    }
+}
+
+impl std::error::Error for Cancelled {}
+
+struct Sound {
+    /// Killed when dropped; its stdin closing also tells it to stop.
+    _helper: tokio::process::Child,
+    feed: tokio::task::JoinHandle<()>,
+    publication: LocalTrackPublication,
+}
+
+struct ScreenShare {
+    _capture: Capture,
+    _fd: OwnedFd,
+    session: Session<Screencast>,
+    _portal: Screencast,
+    video: LocalTrackPublication,
+    sound: Option<Sound>,
+}
+
+impl ScreenShare {
+    async fn stop(self, room: &Room) {
+        let participant = room.local_participant();
+        if let Some(sound) = self.sound {
+            sound.feed.abort();
+            let _ = participant.unpublish_track(&sound.publication.sid()).await;
+        }
+        let _ = participant.unpublish_track(&self.video.sid()).await;
+        let _ = self.session.close().await;
+    }
+}
 
 /// One decoded video frame, ready for a GTK texture (bytes in R, G, B, A order).
 pub struct Frame {
@@ -86,6 +138,11 @@ pub enum Update {
         identity: String,
         screen: bool,
     },
+    /// A capture stopped by itself (the camera went away, or the screen
+    /// share was ended from outside the app).
+    CaptureEnded {
+        screen: bool,
+    },
     Reconnecting,
     Reconnected,
     Ended {
@@ -99,7 +156,8 @@ pub struct Engine {
     _audio: Option<PlatformAudio>,
     /// Muting the publication (not just the track) tells the others.
     microphone: Option<LocalTrackPublication>,
-    camera: tokio::sync::Mutex<Option<(Camera, LocalTrackPublication)>>,
+    camera: tokio::sync::Mutex<Option<(Capture, LocalTrackPublication)>>,
+    screen: tokio::sync::Mutex<Option<ScreenShare>>,
     updates: async_channel::Sender<Update>,
     tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
 }
@@ -168,6 +226,7 @@ impl Engine {
             _audio: audio,
             microphone,
             camera: tokio::sync::Mutex::default(),
+            screen: tokio::sync::Mutex::default(),
             updates: sender.clone(),
             tasks: Mutex::default(),
         });
@@ -215,7 +274,8 @@ impl Engine {
                             self.tasks.lock().unwrap().push(handle);
                         }
                         RemoteTrack::Audio(audio) if test_audio() => {
-                            let handle = tokio::spawn(measure_audio(audio, identity));
+                            let source = format!("{:?}", publication.source());
+                            let handle = tokio::spawn(measure_audio(audio, identity, source));
                             self.tasks.lock().unwrap().push(handle);
                         }
                         RemoteTrack::Audio(_) => {}
@@ -273,6 +333,22 @@ impl Engine {
         }
     }
 
+    /// Where a capture's frames go: WebRTC, and your own tile.
+    fn outputs(&self, video: &NativeVideoSource, preview: &FrameSlot, screen: bool) -> Outputs {
+        let identity = self.room.local_participant().identity().to_string();
+        let (frames, ended) = (self.updates.clone(), self.updates.clone());
+        Outputs {
+            video: video.clone(),
+            preview: preview.clone(),
+            on_preview: Box::new(move || {
+                let _ = frames.try_send(Update::VideoFrame { identity: identity.clone(), screen });
+            }),
+            on_end: Box::new(move || {
+                let _ = ended.try_send(Update::CaptureEnded { screen });
+            }),
+        }
+    }
+
     /// Turn the camera on or off. Others see it as a video track that comes
     /// and goes; your own tile shows it too.
     pub async fn set_camera(&self, on: bool) -> anyhow::Result<()> {
@@ -289,24 +365,142 @@ impl Engine {
         if camera.is_some() {
             return Ok(());
         }
-        let source = NativeVideoSource::new(VideoResolution { width: camera::WIDTH, height: camera::HEIGHT }, false);
+        let resolution = VideoResolution { width: capture::CAMERA_WIDTH, height: capture::CAMERA_HEIGHT };
+        let source = NativeVideoSource::new(resolution, false);
         let preview = FrameSlot::default();
-        let capture = {
-            let (source, preview, updates, identity) =
-                (source.clone(), preview.clone(), self.updates.clone(), identity.clone());
-            tokio::task::spawn_blocking(move || {
-                Camera::start(source, preview, move || {
-                    let _ = updates.try_send(Update::VideoFrame { identity: identity.clone(), screen: false });
-                })
-            })
-            .await??
-        };
+        let outputs = self.outputs(&source, &preview, false);
+        let capture = tokio::task::spawn_blocking(move || Capture::camera(outputs)).await??;
         let track = LocalVideoTrack::create_video_track("camera", RtcVideoSource::Native(source));
         let options = TrackPublishOptions { source: TrackSource::Camera, simulcast: true, ..Default::default() };
         let publication = self.room.local_participant().publish_track(LocalTrack::Video(track), options).await?;
         let _ = self.updates.send(Update::VideoStarted { identity, screen: false, slot: preview }).await;
         *camera = Some((capture, publication));
         Ok(())
+    }
+
+    /// Share a screen or window, with the sound of everything on this
+    /// computer except Tether. The system asks which screen; if the person
+    /// cancels, this returns [`Cancelled`]. Returns whether sound is shared.
+    pub async fn set_screen(&self, on: bool) -> anyhow::Result<bool> {
+        let mut share = self.screen.lock().await;
+        let identity = self.room.local_participant().identity().to_string();
+        if !on {
+            if let Some(share) = share.take() {
+                share.stop(&self.room).await;
+                let _ = self.updates.send(Update::VideoStopped { identity, screen: true }).await;
+            }
+            return Ok(false);
+        }
+        if let Some(share) = share.as_ref() {
+            return Ok(share.sound.is_some());
+        }
+
+        let portal = Screencast::new().await.context("Screen sharing isn't available here")?;
+        let session = portal.create_session(Default::default()).await?;
+        let options = SelectSourcesOptions::default()
+            .set_cursor_mode(CursorMode::EMBEDDED)
+            .set_sources(SourceType::MONITOR | SourceType::WINDOW)
+            .set_multiple(false)
+            .set_persist_mode(PersistMode::DoNot);
+        portal.select_sources(&session, options).await?.response()?;
+        let streams = match portal.start(&session, None, Default::default()).await?.response() {
+            Ok(streams) => streams,
+            Err(ashpd::Error::Response(ashpd::desktop::ResponseError::Cancelled)) => {
+                let _ = session.close().await;
+                return Err(Cancelled.into());
+            }
+            Err(error) => return Err(error.into()),
+        };
+        let node = streams.streams().first().ok_or_else(|| anyhow::anyhow!("Nothing was picked to share."))?;
+        let node = node.pipe_wire_node_id();
+        let fd = portal.open_pipe_wire_remote(&session, Default::default()).await?;
+
+        let resolution = VideoResolution { width: capture::SCREEN_WIDTH, height: capture::SCREEN_HEIGHT };
+        let source = NativeVideoSource::new(resolution, true);
+        let preview = FrameSlot::default();
+        let outputs = self.outputs(&source, &preview, true);
+        let raw = fd.as_raw_fd();
+        let capture = match tokio::task::spawn_blocking(move || Capture::screen(raw, node, outputs)).await? {
+            Ok(capture) => capture,
+            Err(error) => {
+                let _ = session.close().await;
+                return Err(error);
+            }
+        };
+        let track = LocalVideoTrack::create_video_track("screen", RtcVideoSource::Native(source));
+        let options = TrackPublishOptions {
+            source: TrackSource::Screenshare,
+            simulcast: false,
+            video_encoding: Some(VideoEncoding { max_bitrate: 3_000_000, max_framerate: 30.0 }),
+            ..Default::default()
+        };
+        let video = self.room.local_participant().publish_track(LocalTrack::Video(track), options).await?;
+        let sound = match self.share_sound().await {
+            Ok(sound) => Some(sound),
+            Err(error) => {
+                tracing::warn!("screen share sound: {error:#}");
+                None
+            }
+        };
+        let shared_sound = sound.is_some();
+        let _ = self.updates.send(Update::VideoStarted { identity, screen: true, slot: preview }).await;
+        *share = Some(ScreenShare { _capture: capture, _fd: fd, session, _portal: portal, video, sound });
+        Ok(shared_sound)
+    }
+
+    /// Start tether-sound and publish what it hears.
+    async fn share_sound(&self) -> anyhow::Result<Sound> {
+        let helper = std::env::current_exe()?.with_file_name("tether-sound");
+        let mut child = tokio::process::Command::new(&helper)
+            .arg("--exclude-pid")
+            .arg(std::process::id().to_string())
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .with_context(|| format!("couldn't start {}", helper.display()))?;
+        let mut stdout = child.stdout.take().ok_or_else(|| anyhow::anyhow!("no output"))?;
+        // Music and films, not a voice: no echo cancelling, noise removal or levelling.
+        let options =
+            AudioSourceOptions { echo_cancellation: false, noise_suppression: false, auto_gain_control: false };
+        let source = NativeAudioSource::new(options, SOUND_RATE, 2, 100);
+        let feed = tokio::spawn({
+            let source = source.clone();
+            async move {
+                use tokio::io::AsyncReadExt;
+                // 10 ms of 16-bit stereo at a time.
+                let mut chunk = vec![0u8; (SOUND_RATE / 100 * 2 * 2) as usize];
+                while stdout.read_exact(&mut chunk).await.is_ok() {
+                    let samples: Vec<i16> =
+                        chunk.as_chunks::<2>().0.iter().map(|pair| i16::from_le_bytes(*pair)).collect();
+                    let frame = AudioFrame {
+                        data: samples.into(),
+                        sample_rate: SOUND_RATE,
+                        num_channels: 2,
+                        samples_per_channel: SOUND_RATE / 100,
+                    };
+                    if source.capture_frame(&frame).await.is_err() {
+                        break;
+                    }
+                }
+            }
+        });
+        let track = LocalAudioTrack::create_audio_track("screen-sound", RtcAudioSource::Native(source));
+        let options = TrackPublishOptions {
+            source: TrackSource::ScreenshareAudio,
+            dtx: false,
+            red: false,
+            audio_encoding: Some(AudioEncoding { max_bitrate: 128_000 }),
+            ..Default::default()
+        };
+        let publication = match self.room.local_participant().publish_track(LocalTrack::Audio(track), options).await {
+            Ok(publication) => publication,
+            Err(error) => {
+                feed.abort();
+                return Err(error.into());
+            }
+        };
+        Ok(Sound { _helper: child, feed, publication })
     }
 
     pub fn has_microphone(&self) -> bool {
@@ -319,6 +513,9 @@ impl Engine {
 
     pub async fn leave(&self) {
         self.camera.lock().await.take();
+        if let Some(share) = self.screen.lock().await.take() {
+            share.stop(&self.room).await;
+        }
         for handle in self.tasks.lock().unwrap().drain(..) {
             handle.abort();
         }
@@ -418,7 +615,7 @@ async fn play_tone(source: NativeAudioSource) {
 }
 
 /// Test rigs: log how loud each person is, once a second.
-async fn measure_audio(track: RemoteAudioTrack, identity: String) {
+async fn measure_audio(track: RemoteAudioTrack, identity: String, source: String) {
     let mut stream = NativeAudioStream::new(track.rtc_track(), 48_000, 1);
     let (mut sum, mut count) = (0f64, 0usize);
     while let Some(frame) = stream.next().await {
@@ -428,7 +625,7 @@ async fn measure_audio(track: RemoteAudioTrack, identity: String) {
         count += frame.data.len();
         if count >= 48_000 {
             let rms = (sum / count as f64).sqrt();
-            tracing::info!(%identity, rms = rms as i64, "test audio level");
+            tracing::info!(%identity, %source, rms = rms as i64, "test audio level");
             (sum, count) = (0.0, 0);
         }
     }
