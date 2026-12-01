@@ -247,7 +247,14 @@ impl Client {
             },
         )?;
         let client = Self::assemble(connection, api)?;
-        client.replenish_key_packages().await?;
+        // The account exists now. If the keys others need to reach this
+        // device don't upload (no network, a wrong clock), the next sync
+        // tries again; failing here would strand an account that can't be
+        // set up a second time.
+        if let Err(error) = client.replenish_key_packages().await {
+            tracing::warn!("couldn't upload key packages yet: {error}");
+            client.follow_ups().key_packages = true;
+        }
         Ok(client)
     }
 

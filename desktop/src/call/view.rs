@@ -307,6 +307,9 @@ impl CallWindow {
         if let Some(tile) = self.tiles.borrow().get(&tile_key) {
             *tile.slot.borrow_mut() = Some(slot);
         }
+        // A frame may already be waiting: its "draw me" came before the tile
+        // existed, and the slot won't ask again until it's emptied.
+        self.video_frame(key, screen);
     }
 
     /// Draw the newest frame waiting for this video.

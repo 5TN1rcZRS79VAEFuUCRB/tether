@@ -1,13 +1,4 @@
-//! tether-sound: the sound of a screen share.
-//!
-//! Captures what every app on this computer plays, except Tether itself (so
-//! the call's own voices never echo back to the others), and writes it to
-//! stdout as 48 kHz stereo signed 16-bit samples. Tether runs this as a
-//! separate process because WebRTC, inside Tether, carries its own copy of
-//! PipeWire's symbols.
-//!
-//! It links each app's output straight into its own input, so nothing about
-//! where those apps play changes. It exits when its stdin closes.
+//! Linux: PipeWire. See main.rs.
 
 use std::{
     cell::{Cell, RefCell},
@@ -125,7 +116,7 @@ impl Graph {
     }
 }
 
-fn main() -> Result<(), Box<dyn std::error::Error>> {
+pub fn main() -> Result<(), Box<dyn std::error::Error>> {
     let exclude: Option<u32> =
         std::env::args().skip_while(|arg| arg != "--exclude-pid").nth(1).and_then(|pid| pid.parse().ok());
 

@@ -6,6 +6,7 @@
 mod capture;
 pub mod engine;
 mod ring;
+mod screen;
 mod view;
 
 use std::{
@@ -252,10 +253,24 @@ impl Calls {
         let calls = self.clone();
         let active = active.clone();
         glib::spawn_future_local(async move {
-            let result = rt::run(async move { engine.set_screen(on).await }).await;
+            let choice = if on {
+                // Windows asks here; Linux's picker comes from the system.
+                match screen::pick(&active.window.window).await {
+                    Some(choice) => Some(choice),
+                    None => {
+                        active.window.screen.set_active(false);
+                        return;
+                    }
+                }
+            } else {
+                None
+            };
+            let result = rt::run(async move { engine.set_screen(choice).await }).await;
             let Some(ui) = calls.ui() else { return };
             match result {
-                Ok(false) if on => ui.toast("Sharing your screen without sound: the sound helper couldn't start."),
+                Ok(false) if on => {
+                    ui.toast("Sharing your screen without sound: couldn't record this computer's sound.")
+                }
                 Ok(_) => {}
                 Err(error) => {
                     if error.downcast_ref::<engine::Cancelled>().is_none() {

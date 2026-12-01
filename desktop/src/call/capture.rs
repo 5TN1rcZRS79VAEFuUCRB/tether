@@ -2,12 +2,14 @@
 //! converts each frame to I420 and hands it to WebRTC; a share of the frames
 //! also goes to your own tile.
 
+#[cfg(target_os = "linux")]
+use std::os::fd::RawFd;
 use std::{
-    os::fd::RawFd,
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
+    time::{Duration, Instant},
 };
 
 use anyhow::{Context, anyhow};
@@ -24,6 +26,8 @@ pub const CAMERA_WIDTH: u32 = 1280;
 pub const CAMERA_HEIGHT: u32 = 720;
 pub const SCREEN_WIDTH: u32 = 1920;
 pub const SCREEN_HEIGHT: u32 = 1080;
+/// Send the last frame again when nothing new has come for this long.
+const REPEAT_AFTER: Duration = Duration::from_secs(1);
 
 /// Where frames go.
 pub struct Outputs {
@@ -80,12 +84,25 @@ impl Capture {
 
     /// A screen (or window) from the ScreenCast portal: `fd` is the portal's
     /// PipeWire connection and `node` the stream on it.
+    #[cfg(target_os = "linux")]
     pub fn screen(fd: RawFd, node: u32, outputs: Outputs) -> anyhow::Result<Self> {
+        Self::screen_from(
+            &format!(
+                "pipewiresrc fd={fd} path={node} do-timestamp=true keepalive-time=1000 resend-last=true \
+                 always-copy=true"
+            ),
+            outputs,
+        )
+    }
+
+    /// A screen from any GStreamer source `description`.
+    pub fn screen_from(description: &str, outputs: Outputs) -> anyhow::Result<Self> {
         gst::init()?;
+        // Windows captures into GPU memory; bring it back for converting.
+        let download = if cfg!(windows) { "d3d11download ! " } else { "" };
         // Keep the screen's shape, at most 1080p, at most 30 frames a second.
         let pipeline = parse(&format!(
-            "pipewiresrc fd={fd} path={node} do-timestamp=true keepalive-time=1000 resend-last=true \
-             always-copy=true ! videorate max-rate=30 drop-only=true ! videoconvert ! videoscale ! \
+            "{description} ! videorate max-rate=30 drop-only=true ! {download}videoconvert ! videoscale ! \
              video/x-raw,format=I420,width=[16,{SCREEN_WIDTH}],height=[16,{SCREEN_HEIGHT}],pixel-aspect-ratio=1/1 ! \
              appsink name=sink sync=false max-buffers=1 drop=true"
         ))?;
@@ -99,42 +116,37 @@ impl Capture {
             .by_name("sink")
             .and_then(|sink| sink.downcast::<gst_app::AppSink>().ok())
             .ok_or_else(|| anyhow!("no appsink"))?;
+        // The newest frame, so it can be sent again while the picture holds
+        // still: a window that isn't changing yields no frames at all, and
+        // someone joining late would otherwise see nothing.
+        let latest: Arc<Mutex<Option<(gst::Sample, Instant)>>> = Arc::default();
         let mut count = 0u64;
         sink.set_callbacks(
             gst_app::AppSinkCallbacks::builder()
-                .new_sample(move |sink| {
-                    let sample = sink.pull_sample().map_err(|_| gst::FlowError::Eos)?;
-                    let (Some(buffer), Some(caps)) = (sample.buffer(), sample.caps()) else {
-                        return Ok(gst::FlowSuccess::Ok);
-                    };
-                    let Ok(info) = gst_video::VideoInfo::from_caps(caps) else { return Ok(gst::FlowSuccess::Ok) };
-                    let Ok(frame) = gst_video::VideoFrameRef::from_buffer_ref_readable(buffer, &info) else {
-                        return Ok(gst::FlowSuccess::Ok);
-                    };
-                    let i420 = to_i420(&frame);
-                    count += 1;
-                    if count.is_multiple_of(preview_every) {
-                        let (width, height) = (i420.width(), i420.height());
-                        let mut rgba = vec![0u8; (width * height * 4) as usize];
-                        (&i420 as &dyn VideoBuffer).to_argb(
-                            VideoFormatType::ABGR,
-                            &mut rgba,
-                            width * 4,
-                            width as i32,
-                            height as i32,
-                        );
-                        if preview.put(Frame { width, height, rgba }) {
-                            on_preview();
+                .new_sample({
+                    let (video, latest) = (video.clone(), latest.clone());
+                    move |sink| {
+                        let sample = sink.pull_sample().map_err(|_| gst::FlowError::Eos)?;
+                        let Some(i420) = sample_to_i420(&sample) else { return Ok(gst::FlowSuccess::Ok) };
+                        count += 1;
+                        if count == 1 || count.is_multiple_of(preview_every) {
+                            let (width, height) = (i420.width(), i420.height());
+                            let mut rgba = vec![0u8; (width * height * 4) as usize];
+                            (&i420 as &dyn VideoBuffer).to_argb(
+                                VideoFormatType::ABGR,
+                                &mut rgba,
+                                width * 4,
+                                width as i32,
+                                height as i32,
+                            );
+                            if preview.put(Frame { width, height, rgba }) {
+                                on_preview();
+                            }
                         }
+                        send(&video, i420);
+                        *latest.lock().unwrap() = Some((sample, Instant::now()));
+                        Ok(gst::FlowSuccess::Ok)
                     }
-                    let timestamp_us = buffer.pts().map_or(0, |pts| pts.useconds() as i64);
-                    video.capture_frame(&VideoFrame {
-                        rotation: VideoRotation::VideoRotation0,
-                        timestamp_us,
-                        frame_metadata: None,
-                        buffer: i420,
-                    });
-                    Ok(gst::FlowSuccess::Ok)
                 })
                 .build(),
         );
@@ -157,6 +169,23 @@ impl Capture {
 
         // Notice when it stops by itself.
         let stopping = Arc::new(AtomicBool::new(false));
+        std::thread::spawn({
+            let stopping = stopping.clone();
+            move || {
+                while !stopping.load(Ordering::Relaxed) {
+                    std::thread::sleep(REPEAT_AFTER / 4);
+                    let mut latest = latest.lock().unwrap();
+                    let Some((sample, at)) = latest.as_mut() else { continue };
+                    if at.elapsed() < REPEAT_AFTER {
+                        continue;
+                    }
+                    *at = Instant::now();
+                    if let Some(i420) = sample_to_i420(sample) {
+                        send(&video, i420);
+                    }
+                }
+            }
+        });
         std::thread::spawn({
             let stopping = stopping.clone();
             let what = what.to_owned();
@@ -196,6 +225,24 @@ fn parse(description: &str) -> anyhow::Result<gst::Pipeline> {
 
 /// Copy a GStreamer I420 frame into a WebRTC one, row by row (the strides
 /// can differ).
+fn sample_to_i420(sample: &gst::Sample) -> Option<I420Buffer> {
+    let (buffer, caps) = (sample.buffer()?, sample.caps()?);
+    let info = gst_video::VideoInfo::from_caps(caps).ok()?;
+    let frame = gst_video::VideoFrameRef::from_buffer_ref_readable(buffer, &info).ok()?;
+    Some(to_i420(&frame))
+}
+
+/// Hand a frame to WebRTC, stamped now: it's a live picture, even when it's
+/// the same one again.
+fn send(video: &NativeVideoSource, buffer: I420Buffer) {
+    video.capture_frame(&VideoFrame {
+        rotation: VideoRotation::VideoRotation0,
+        timestamp_us: 0,
+        frame_metadata: None,
+        buffer,
+    });
+}
+
 fn to_i420(frame: &gst_video::VideoFrameRef<&gst::BufferRef>) -> I420Buffer {
     let (width, height) = (frame.width(), frame.height());
     let mut i420 = I420Buffer::new(width, height);

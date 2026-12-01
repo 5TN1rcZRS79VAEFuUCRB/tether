@@ -1,0 +1,29 @@
+name: Windows
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  desktop:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/cache@v4
+        with:
+          path: C:\downloads
+          key: windows-deps-${{ hashFiles('desktop/windows/deps.ps1') }}
+      - name: GTK, GStreamer and WebRTC
+        shell: pwsh
+        run: desktop/windows/deps.ps1 -GithubEnv
+      - run: cargo clippy -p tether-desktop --all-targets -- -D warnings
+      - run: cargo build --release -p tether-desktop
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tether-windows-exe
+          path: target/release/tether.exe

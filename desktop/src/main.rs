@@ -1,5 +1,8 @@
 //! Tether for the desktop: GTK 4 and libadwaita on top of tether-core.
 
+// No console window behind the app in Windows release builds.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 mod call;
 mod conversation;
 mod dialogs;
@@ -29,7 +32,18 @@ fn main() -> glib::ExitCode {
     let profile = std::env::var("TETHER_PROFILE").ok().filter(|profile| !profile.is_empty());
     let flags = if profile.is_some() { gio::ApplicationFlags::NON_UNIQUE } else { gio::ApplicationFlags::empty() };
     let application = adw::Application::builder().application_id(APP_ID).flags(flags).build();
-    application.connect_startup(|_| style::load());
+    application.connect_startup(|_| {
+        // GTK's Windows input-method context trips over its own message filter
+        // (critical warnings, then a crash in gobject once a call starts), so
+        // use GTK's built-in one; it still handles dead keys and compose.
+        if cfg!(windows)
+            && std::env::var_os("GTK_IM_MODULE").is_none()
+            && let Some(settings) = gtk::Settings::default()
+        {
+            settings.set_gtk_im_module(Some("gtk-im-context-simple"));
+        }
+        style::load();
+    });
     application.connect_activate(move |application| ui::activate(application, profile.clone()));
     application.run_with_args::<&str>(&[])
 }

@@ -5,10 +5,10 @@ calls with screen sharing, sound included, on Linux, Windows, Android and
 iPhone.
 
 **Status:** early. The server, the shared client core, a terminal client and
-the Linux app's chats, voice and video calls, and screen sharing with sound
-work. The Android app has chats and calls, including watching a shared
-screen with its sound; ringing while it's closed (push) comes next, then
-Windows and iPhone.
+the desktop app (Linux and Windows) work: chats, voice and video calls, and
+screen sharing with sound. The Android app has chats and calls, watches
+shared screens with their sound, and rings while closed. Windows packaging
+and the iPhone app come next.
 
 ## How it works
 
@@ -99,6 +99,22 @@ asks which screen or window to share. The sound of every app on the computer
 goes along with it, except Tether's own (so nobody hears themselves back). A
 small helper, `tether-sound`, captures it from PipeWire; it's built alongside
 `tether` and must sit next to it.
+
+### On Windows
+
+The same app builds with the MSVC toolchain. `desktop/windows/deps.ps1`
+downloads and checks GTK 4 with libadwaita, GStreamer and a prebuilt WebRTC,
+then sets up the environment for the current PowerShell session (it needs
+the Visual Studio Build Tools):
+
+```powershell
+. desktop\windows\deps.ps1
+cargo run -p tether-desktop --release
+```
+
+The database key is sealed with Windows' own data protection for your user
+account. Screen sharing shows Tether's own list of screens and windows; the
+sound of everything on the computer except Tether goes along with it.
 
 ## The Android app
 

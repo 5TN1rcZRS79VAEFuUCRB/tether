@@ -28,19 +28,12 @@ use livekit::{
 };
 use tether_core::CallJoin;
 
-use std::os::fd::{AsRawFd, OwnedFd};
-
-use anyhow::Context;
-use ashpd::desktop::{
-    PersistMode, Session,
-    screencast::{CursorMode, Screencast, SelectSourcesOptions, SourceType},
-};
-
 use livekit::options::{AudioEncoding, VideoEncoding};
 
-use super::capture::{self, Capture, Outputs};
-
-const SOUND_RATE: u32 = 48_000;
+use super::{
+    capture::{self, Capture, Outputs},
+    screen::{self, SOUND_CHUNK, SOUND_RATE},
+};
 
 /// The person closed the system's screen picker without choosing.
 #[derive(Debug)]
@@ -55,17 +48,15 @@ impl std::fmt::Display for Cancelled {
 impl std::error::Error for Cancelled {}
 
 struct Sound {
-    /// Killed when dropped; its stdin closing also tells it to stop.
-    _helper: tokio::process::Child,
+    /// Stops capturing when dropped.
+    _capture: Box<dyn Send>,
     feed: tokio::task::JoinHandle<()>,
     publication: LocalTrackPublication,
 }
 
 struct ScreenShare {
     _capture: Capture,
-    _fd: OwnedFd,
-    session: Session<Screencast>,
-    _portal: Screencast,
+    session: screen::Session,
     video: LocalTrackPublication,
     sound: Option<Sound>,
 }
@@ -78,7 +69,7 @@ impl ScreenShare {
             let _ = participant.unpublish_track(&sound.publication.sid()).await;
         }
         let _ = participant.unpublish_track(&self.video.sid()).await;
-        let _ = self.session.close().await;
+        self.session.close().await;
     }
 }
 
@@ -406,54 +397,28 @@ impl Engine {
     }
 
     /// Share a screen or window, with the sound of everything on this
-    /// computer except Tether. The system asks which screen; if the person
-    /// cancels, this returns [`Cancelled`]. Returns whether sound is shared.
-    pub async fn set_screen(&self, on: bool) -> anyhow::Result<bool> {
+    /// computer except Tether. `choice` is what the person picked (on Linux
+    /// the system asks instead); if they cancel the system's picker, this
+    /// returns [`Cancelled`]. Returns whether sound is shared.
+    pub async fn set_screen(&self, choice: Option<screen::Choice>) -> anyhow::Result<bool> {
         let mut share = self.screen.lock().await;
         let identity = self.room.local_participant().identity().to_string();
-        if !on {
+        let Some(choice) = choice else {
             if let Some(share) = share.take() {
                 share.stop(&self.room).await;
                 let _ = self.updates.send(Update::VideoStopped { identity, screen: true }).await;
             }
             return Ok(false);
-        }
+        };
         if let Some(share) = share.as_ref() {
             return Ok(share.sound.is_some());
         }
-
-        let portal = Screencast::new().await.context("Screen sharing isn't available here")?;
-        let session = portal.create_session(Default::default()).await?;
-        let options = SelectSourcesOptions::default()
-            .set_cursor_mode(CursorMode::EMBEDDED)
-            .set_sources(SourceType::MONITOR | SourceType::WINDOW)
-            .set_multiple(false)
-            .set_persist_mode(PersistMode::DoNot);
-        portal.select_sources(&session, options).await?.response()?;
-        let streams = match portal.start(&session, None, Default::default()).await?.response() {
-            Ok(streams) => streams,
-            Err(ashpd::Error::Response(ashpd::desktop::ResponseError::Cancelled)) => {
-                let _ = session.close().await;
-                return Err(Cancelled.into());
-            }
-            Err(error) => return Err(error.into()),
-        };
-        let node = streams.streams().first().ok_or_else(|| anyhow::anyhow!("Nothing was picked to share."))?;
-        let node = node.pipe_wire_node_id();
-        let fd = portal.open_pipe_wire_remote(&session, Default::default()).await?;
 
         let resolution = VideoResolution { width: capture::SCREEN_WIDTH, height: capture::SCREEN_HEIGHT };
         let source = NativeVideoSource::new(resolution, true);
         let preview = FrameSlot::default();
         let outputs = self.outputs(&source, &preview, true);
-        let raw = fd.as_raw_fd();
-        let capture = match tokio::task::spawn_blocking(move || Capture::screen(raw, node, outputs)).await? {
-            Ok(capture) => capture,
-            Err(error) => {
-                let _ = session.close().await;
-                return Err(error);
-            }
-        };
+        let (capture, session) = screen::start(choice, outputs).await?;
         let track = LocalVideoTrack::create_video_track("screen", RtcVideoSource::Native(source));
         let options = TrackPublishOptions {
             source: TrackSource::Screenshare,
@@ -461,7 +426,13 @@ impl Engine {
             video_encoding: Some(VideoEncoding { max_bitrate: 3_000_000, max_framerate: 30.0 }),
             ..Default::default()
         };
-        let video = self.room.local_participant().publish_track(LocalTrack::Video(track), options).await?;
+        let video = match self.room.local_participant().publish_track(LocalTrack::Video(track), options).await {
+            Ok(video) => video,
+            Err(error) => {
+                session.close().await;
+                return Err(error.into());
+            }
+        };
         self.encrypt_with_current_key();
         let sound = match self.share_sound().await {
             Ok(sound) => Some(sound),
@@ -472,22 +443,13 @@ impl Engine {
         };
         let shared_sound = sound.is_some();
         let _ = self.updates.send(Update::VideoStarted { identity, screen: true, slot: preview }).await;
-        *share = Some(ScreenShare { _capture: capture, _fd: fd, session, _portal: portal, video, sound });
+        *share = Some(ScreenShare { _capture: capture, session, video, sound });
         Ok(shared_sound)
     }
 
-    /// Start tether-sound and publish what it hears.
+    /// Capture the computer's sound and publish it.
     async fn share_sound(&self) -> anyhow::Result<Sound> {
-        let helper = std::env::current_exe()?.with_file_name("tether-sound");
-        let mut child = tokio::process::Command::new(&helper)
-            .arg("--exclude-pid")
-            .arg(std::process::id().to_string())
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .kill_on_drop(true)
-            .spawn()
-            .with_context(|| format!("couldn't start {}", helper.display()))?;
-        let mut stdout = child.stdout.take().ok_or_else(|| anyhow::anyhow!("no output"))?;
+        let screen::Sound { _keep: capture, mut chunks } = screen::sound().await?;
         // Music and films, not a voice: no echo cancelling, noise removal or levelling.
         let options =
             AudioSourceOptions { echo_cancellation: false, noise_suppression: false, auto_gain_control: false };
@@ -495,12 +457,8 @@ impl Engine {
         let feed = tokio::spawn({
             let source = source.clone();
             async move {
-                use tokio::io::AsyncReadExt;
-                // 10 ms of 16-bit stereo at a time.
-                let mut chunk = vec![0u8; (SOUND_RATE / 100 * 2 * 2) as usize];
-                while stdout.read_exact(&mut chunk).await.is_ok() {
-                    let samples: Vec<i16> =
-                        chunk.as_chunks::<2>().0.iter().map(|pair| i16::from_le_bytes(*pair)).collect();
+                while let Some(samples) = chunks.recv().await {
+                    debug_assert_eq!(samples.len(), SOUND_CHUNK);
                     let frame = AudioFrame {
                         data: samples.into(),
                         sample_rate: SOUND_RATE,
@@ -529,7 +487,7 @@ impl Engine {
             }
         };
         self.encrypt_with_current_key();
-        Ok(Sound { _helper: child, feed, publication })
+        Ok(Sound { _capture: capture, feed, publication })
     }
 
     pub fn has_microphone(&self) -> bool {
@@ -562,11 +520,15 @@ async fn receive_video(
     sender: async_channel::Sender<Update>,
 ) {
     let mut stream = NativeVideoStream::new(track.rtc_track());
+    let mut first = true;
     while let Some(frame) = stream.next().await {
         let buffer = &frame.buffer;
         let (width, height) = (buffer.width(), buffer.height());
         if width == 0 || height == 0 {
             continue;
+        }
+        if std::mem::take(&mut first) {
+            tracing::info!(%identity, screen, width, height, "receiving video");
         }
         let mut rgba = vec![0u8; (width * height * 4) as usize];
         // libyuv names formats by word order: its "ABGR" is R, G, B, A in memory.

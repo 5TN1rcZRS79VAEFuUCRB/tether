@@ -1,0 +1,4 @@
+# LiveKit's prebuilt WebRTC links the static C runtime on Windows, so
+# everything else must too, or the two runtimes' symbols collide.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

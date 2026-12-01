@@ -13,24 +13,37 @@ path = "src/main.rs"
 # Captures app sound for screen shares, in its own process (see the file).
 [[bin]]
 name = "tether-sound"
-path = "src/bin/tether-sound.rs"
+path = "src/bin/tether-sound/main.rs"
 
 [dependencies]
 adw = { package = "libadwaita", version = "0.9", features = ["v1_6"] }
-ashpd = { version = "0.14", default-features = false, features = ["tokio", "screencast"] }
 anyhow = "1"
 async-channel = "2"
 livekit = { version = "0.12.1", default-features = false, features = ["native", "rustls-tls-webpki-roots"] }
 futures-util = "0.3"
-pipewire = "0.10"
-libspa-sys = "0.10"
 gst = { package = "gstreamer", version = "0.25" }
 gst-app = { package = "gstreamer-app", version = "0.25" }
 gst-video = { package = "gstreamer-video", version = "0.25" }
 gtk = { package = "gtk4", version = "0.11", features = ["v4_14"] }
-oo7 = { version = "0.7", default-features = false, features = ["tokio", "native_crypto"] }
 rand = "0.8"
 tether-core = { path = "../core" }
 tokio = { workspace = true }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# The screen picker and the keyring.
+ashpd = { version = "0.14", default-features = false, features = ["tokio", "screencast"] }
+oo7 = { version = "0.7", default-features = false, features = ["tokio", "native_crypto"] }
+# tether-sound only.
+pipewire = "0.10"
+libspa-sys = "0.10"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Gdi",
+    "Win32_Security_Cryptography",
+    "Win32_UI_WindowsAndMessaging",
+] }
