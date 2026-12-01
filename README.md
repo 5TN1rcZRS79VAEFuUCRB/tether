@@ -1,0 +1,82 @@
+# Tether
+
+A small end-to-end encrypted messenger: texts, files, and voice and video
+calls with screen sharing, sound included, on Linux, Windows, Android and
+iPhone.
+
+**Status:** early. The server, the shared client core and a terminal client
+work. The desktop and phone apps come next.
+
+## How it works
+
+- **Messages** are encrypted with [MLS](https://www.rfc-editor.org/rfc/rfc9420)
+  (via [OpenMLS](https://github.com/openmls/openmls)). Every conversation,
+  one-to-one or group, is an MLS group holding every device of every member.
+  The server sees who talks to whom, but not what they say.
+- **Accounts** have an identity key that signs a certificate for each device.
+  New devices are linked by scanning a code on an existing one; the code
+  carries the key, so the server can't step in between. Compare safety
+  numbers to be sure you're talking to the right person.
+- **Group changes** are signed but not encrypted, so the server can check them
+  and keep one order: the first change for each epoch wins, and the other
+  device catches up and tries again.
+- **Files** are encrypted on the device before upload; the key travels inside
+  the encrypted message.
+- **Calls** run through [LiveKit](https://livekit.io) with end-to-end
+  encryption. The media key comes from the conversation's MLS state, and
+  changes whenever members do. The server only hands call tokens to members.
+- **On the device**, everything is kept in a SQLCipher database whose key lives
+  in the platform's key store.
+- **Push notifications** carry ids only.
+
+## Layout
+
+| Folder        | What                                                                 |
+|---------------|----------------------------------------------------------------------|
+| `proto/`      | Types shared by the server and clients: the HTTP API, device certificates |
+| `server/`     | The server: accounts, delivery, attachments, call tokens (axum + SQLite) |
+| `core/`       | The client core every app uses: keys, MLS, storage, sync, calls      |
+| `tools/cli/`  | `tether-cli`, a terminal client for testing                          |
+
+## Running the server
+
+```sh
+cp server/tether.example.toml tether.toml   # then edit it
+cargo run --release -p tether-server -- --config tether.toml serve
+```
+
+Or with Docker:
+
+```sh
+docker build -f server/Dockerfile -t tether-server .
+docker run -v ./tether.toml:/etc/tether/tether.toml:ro -v tether-data:/data -p 127.0.0.1:8095:8095 tether-server
+```
+
+Admin commands (`ban`, `unban`, `delete`, `invite`, `signups`, `stats`):
+
+```sh
+tether-server --config tether.toml admin --help
+```
+
+## Trying it from a terminal
+
+```sh
+cargo build -p tether-cli
+tether-cli --server http://127.0.0.1:8095 --data alice register alice
+tether-cli --server http://127.0.0.1:8095 --data bob register bob
+tether-cli --data alice dm bob
+tether-cli --data alice send bob hello
+tether-cli --data bob read alice
+```
+
+## Tests
+
+```sh
+cargo test --workspace
+```
+
+The integration tests in `core/tests/` start a real server on a temporary
+database and check, among other things, that several people and devices can
+all read each other, that racing group changes both land, that offline
+devices catch up, and that no message text or file content can be found in
+the server's files.

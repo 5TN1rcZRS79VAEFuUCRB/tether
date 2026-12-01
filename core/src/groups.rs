@@ -1,0 +1,870 @@
+//! Conversations: creating them, changing who's in them, and sending.
+
+use std::collections::BTreeSet;
+
+use openmls::prelude::{tls_codec::Deserialize as _, tls_codec::Serialize as _, *};
+use rand::RngCore;
+use rusqlite::{Connection, OptionalExtension, params};
+use tether_proto::{
+    self as proto, BlobUploaded, CallToken, CallTokenRequest, ClaimKeyPackages, ClaimedKeyPackages, CommitAccepted,
+    CreateGroup, GroupStatus, MessageAccepted, SendCommit, SendMessage, SendProposal,
+};
+
+use crate::{
+    client::{CIPHERSUITE, Client, person},
+    error::{Error, Result},
+    payload::{self, Attachment, Body, CallAction, Envelope},
+    provider::Provider,
+    seal,
+    views::{
+        CallJoin, Conversation, ConversationKind, ConversationState, Event, Message, MessageBody, MessageStatus,
+        Person,
+    },
+};
+
+/// How often to retry when the group moved on while we were sending.
+const ATTEMPTS: usize = 4;
+
+pub(crate) fn create_config() -> MlsGroupCreateConfig {
+    MlsGroupCreateConfig::builder()
+        .ciphersuite(CIPHERSUITE)
+        .use_ratchet_tree_extension(true)
+        .wire_format_policy(PURE_PLAINTEXT_WIRE_FORMAT_POLICY)
+        .max_past_epochs(5)
+        .sender_ratchet_configuration(SenderRatchetConfiguration::new(20, 2000))
+        .build()
+}
+
+pub(crate) fn join_config() -> MlsGroupJoinConfig {
+    MlsGroupJoinConfig::builder()
+        .use_ratchet_tree_extension(true)
+        .wire_format_policy(PURE_PLAINTEXT_WIRE_FORMAT_POLICY)
+        .max_past_epochs(5)
+        .sender_ratchet_configuration(SenderRatchetConfiguration::new(20, 2000))
+        .build()
+}
+
+pub(crate) fn group_id_from_hex(id: &str) -> Result<GroupId> {
+    let bytes = hex::decode(id).map_err(|_| Error::Invalid("bad conversation id".into()))?;
+    Ok(GroupId::from_slice(&bytes))
+}
+
+pub(crate) fn load_group(provider: &Provider, id: &str) -> Result<MlsGroup> {
+    MlsGroup::load(provider.storage(), &group_id_from_hex(id)?)
+        .map_err(Error::crypto)?
+        .ok_or_else(|| Error::NotFound(format!("Conversation {id}")))
+}
+
+/// `(user_id, device_id)` of every device in a group.
+pub(crate) fn group_devices(group: &MlsGroup) -> Vec<(String, String)> {
+    group
+        .members()
+        .filter_map(|member| {
+            let credential = BasicCredential::try_from(member.credential).ok()?;
+            proto::parse_credential_identity(credential.identity())
+        })
+        .collect()
+}
+
+pub(crate) fn is_stale(error: &Error) -> bool {
+    error.code() == Some("stale_epoch")
+}
+
+pub(crate) fn store_message(connection: &Connection, message: &Message) -> Result<bool> {
+    let body = serde_json::to_string(&message.body).map_err(|error| Error::Invalid(error.to_string()))?;
+    let status = serde_json::to_value(message.status)
+        .ok()
+        .and_then(|value| value.as_str().map(str::to_owned))
+        .unwrap_or_default();
+    let inserted = connection.execute(
+        "INSERT OR IGNORE INTO messages (id, group_id, sender_user_id, sender_device_id, sent_at, received_at, body, status)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        params![
+            message.id,
+            message.conversation_id,
+            message.sender_user_id,
+            "",
+            message.sent_at,
+            message.received_at,
+            body,
+            status
+        ],
+    )?;
+    if inserted > 0 {
+        connection.execute(
+            "UPDATE conversations SET last_activity = MAX(last_activity, ?2), unread = unread + ?3 WHERE group_id = ?1",
+            params![message.conversation_id, message.received_at, i64::from(!message.outgoing)],
+        )?;
+    }
+    Ok(inserted > 0)
+}
+
+fn set_status(connection: &Connection, conversation_id: &str, message_id: &str, status: MessageStatus) -> Result<()> {
+    let status = serde_json::to_value(status)
+        .ok()
+        .and_then(|value| value.as_str().map(str::to_owned))
+        .unwrap_or_default();
+    connection.execute(
+        "UPDATE messages SET status = ?3 WHERE group_id = ?1 AND id = ?2",
+        params![conversation_id, message_id, status],
+    )?;
+    Ok(())
+}
+
+fn username(connection: &Connection, user_id: &str) -> String {
+    connection
+        .query_row("SELECT username FROM users WHERE user_id = ?1", params![user_id], |row| row.get(0))
+        .optional()
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| "someone".into())
+}
+
+impl Client {
+    /// Start (or reopen) a one-to-one conversation.
+    pub async fn start_dm(&self, username: &str) -> Result<String> {
+        let peer = self.find_user(username).await?;
+        if peer.user_id == self.account().user_id {
+            return Err(Error::Invalid("That's you.".into()));
+        }
+        if let Some(existing) = self.dm_with(&peer.user_id)? {
+            return Ok(existing);
+        }
+        let _op = self.inner.op.lock().await;
+        let id = self.new_group(ConversationKind::Dm, None).await?;
+        self.mark_contacts(std::slice::from_ref(&peer.user_id))?;
+        self.add_devices(&id, &[self.account().user_id.clone(), peer.user_id.clone()]).await?;
+        self.send_meta(&id).await?;
+        self.emit(Event::ConversationsChanged);
+        Ok(id)
+    }
+
+    /// Start a group conversation with these people.
+    pub async fn create_group(&self, name: &str, usernames: &[String]) -> Result<String> {
+        let name = name.trim();
+        if name.is_empty() || name.chars().count() > 80 {
+            return Err(Error::Invalid("Group names are 1 to 80 characters.".into()));
+        }
+        let mut people = Vec::new();
+        for username in usernames {
+            let person = self.find_user(username).await?;
+            if person.user_id != self.account().user_id {
+                people.push(person.user_id);
+            }
+        }
+        let _op = self.inner.op.lock().await;
+        let id = self.new_group(ConversationKind::Group, Some(name)).await?;
+        self.mark_contacts(&people)?;
+        let mut users = vec![self.account().user_id.clone()];
+        users.extend(people);
+        self.add_devices(&id, &users).await?;
+        self.send_meta(&id).await?;
+        self.emit(Event::ConversationsChanged);
+        Ok(id)
+    }
+
+    /// Add people to a group.
+    pub async fn add_members(&self, conversation_id: &str, usernames: &[String]) -> Result<()> {
+        let mut people = Vec::new();
+        for username in usernames {
+            people.push(self.find_user(username).await?.user_id);
+        }
+        let _op = self.inner.op.lock().await;
+        self.sync_inbox_locked().await?;
+        if self.conversation_kind(conversation_id)? == ConversationKind::Dm {
+            return Err(Error::Invalid("Make a group to talk with more people.".into()));
+        }
+        self.mark_contacts(&people)?;
+        self.add_devices(conversation_id, &people).await?;
+        self.send_meta(conversation_id).await?;
+        self.emit(Event::ConversationsChanged);
+        Ok(())
+    }
+
+    /// Rename a group.
+    pub async fn rename_group(&self, conversation_id: &str, name: &str) -> Result<()> {
+        let name = name.trim();
+        if name.is_empty() || name.chars().count() > 80 {
+            return Err(Error::Invalid("Group names are 1 to 80 characters.".into()));
+        }
+        let _op = self.inner.op.lock().await;
+        self.db().execute(
+            "UPDATE conversations SET name = ?2 WHERE group_id = ?1 AND kind = 'group'",
+            params![conversation_id, name],
+        )?;
+        self.send_meta(conversation_id).await?;
+        self.emit(Event::ConversationsChanged);
+        Ok(())
+    }
+
+    /// Remove someone (all their devices) from a group.
+    pub async fn remove_member(&self, conversation_id: &str, user_id: &str) -> Result<()> {
+        let _op = self.inner.op.lock().await;
+        let user_id = user_id.to_owned();
+        self.commit_with_retry(conversation_id, move |group, provider, signer| {
+            let leaves: Vec<LeafNodeIndex> = group
+                .members()
+                .filter(|member| {
+                    BasicCredential::try_from(member.credential.clone())
+                        .ok()
+                        .and_then(|credential| proto::parse_credential_identity(credential.identity()))
+                        .is_some_and(|(user, _)| user == user_id)
+                })
+                .map(|member| member.index)
+                .collect();
+            if leaves.is_empty() {
+                return Ok(None);
+            }
+            let (commit, welcome, _) = group.remove_members(provider, signer, &leaves).map_err(Error::crypto)?;
+            Ok(Some((commit, welcome)))
+        })
+        .await?;
+        self.emit(Event::ConversationsChanged);
+        Ok(())
+    }
+
+    /// Leave a conversation. Another member's device finishes the removal.
+    pub async fn leave(&self, conversation_id: &str) -> Result<()> {
+        let _op = self.inner.op.lock().await;
+        for _ in 0..ATTEMPTS {
+            let proposal = {
+                let connection = self.db();
+                let provider = Provider::new(self.crypto(), &connection);
+                let mut group = load_group(&provider, conversation_id)?;
+                group
+                    .leave_group(&provider, self.signer())
+                    .map_err(Error::crypto)?
+                    .tls_serialize_detached()
+                    .map_err(Error::crypto)?
+            };
+            match self
+                .api()
+                .post_empty(&format!("/v1/groups/{conversation_id}/proposals"), &SendProposal { proposal })
+                .await
+            {
+                Ok(()) => {
+                    self.db().execute(
+                        "UPDATE conversations SET state = 'left' WHERE group_id = ?1",
+                        params![conversation_id],
+                    )?;
+                    self.emit(Event::ConversationsChanged);
+                    return Ok(());
+                }
+                Err(error) if is_stale(&error) => self.sync_inbox_locked().await?,
+                Err(error) => return Err(error),
+            }
+        }
+        Err(Error::Invalid("The conversation kept changing. Try again.".into()))
+    }
+
+    /// Accept a message request: its people become contacts.
+    pub fn accept_request(&self, conversation_id: &str) -> Result<()> {
+        let users: Vec<String> = {
+            let connection = self.db();
+            let provider = Provider::new(self.crypto(), &connection);
+            let group = load_group(&provider, conversation_id)?;
+            group_devices(&group).into_iter().map(|(user, _)| user).collect()
+        };
+        self.mark_contacts(&users)?;
+        self.db().execute(
+            "UPDATE conversations SET state = 'active' WHERE group_id = ?1 AND state = 'request'",
+            params![conversation_id],
+        )?;
+        self.emit(Event::ConversationsChanged);
+        Ok(())
+    }
+
+    fn mark_contacts(&self, user_ids: &[String]) -> Result<()> {
+        let connection = self.db();
+        for user_id in user_ids {
+            if *user_id != self.account().user_id {
+                connection.execute("UPDATE users SET contact = 1 WHERE user_id = ?1", params![user_id])?;
+            }
+        }
+        Ok(())
+    }
+
+    fn dm_with(&self, user_id: &str) -> Result<Option<String>> {
+        let candidates: Vec<String> = self
+            .db()
+            .prepare("SELECT group_id FROM conversations WHERE kind = 'dm' AND state != 'left' ORDER BY created_at")?
+            .query_map([], |row| row.get(0))?
+            .collect::<std::result::Result<_, _>>()?;
+        let connection = self.db();
+        let provider = Provider::new(self.crypto(), &connection);
+        for id in candidates {
+            let Ok(group) = load_group(&provider, &id) else { continue };
+            let users: BTreeSet<String> = group_devices(&group).into_iter().map(|(user, _)| user).collect();
+            if users.contains(user_id) {
+                return Ok(Some(id));
+            }
+        }
+        Ok(None)
+    }
+
+    fn conversation_kind(&self, conversation_id: &str) -> Result<ConversationKind> {
+        let kind: String = self
+            .db()
+            .query_row("SELECT kind FROM conversations WHERE group_id = ?1", params![conversation_id], |row| row.get(0))
+            .optional()?
+            .ok_or_else(|| Error::NotFound("That conversation".into()))?;
+        Ok(serde_json::from_value(serde_json::Value::String(kind)).unwrap_or(ConversationKind::Pending))
+    }
+
+    /// Make a new MLS group holding only this device, and register it.
+    async fn new_group(&self, kind: ConversationKind, name: Option<&str>) -> Result<String> {
+        let mut raw = [0u8; 16];
+        rand::thread_rng().fill_bytes(&mut raw);
+        let id = hex::encode(raw);
+        let group_info = {
+            let connection = self.db();
+            let provider = Provider::new(self.crypto(), &connection);
+            let group = MlsGroup::new_with_group_id(
+                &provider,
+                self.signer(),
+                &create_config(),
+                GroupId::from_slice(&raw),
+                self.credential_with_key(),
+            )
+            .map_err(Error::crypto)?;
+            group
+                .export_group_info(provider.crypto(), self.signer(), true)
+                .map_err(Error::crypto)?
+                .tls_serialize_detached()
+                .map_err(Error::crypto)?
+        };
+        self.api().post_empty("/v1/groups", &CreateGroup { group_info }).await?;
+        let kind = serde_json::to_value(kind).ok().and_then(|value| value.as_str().map(str::to_owned));
+        let now = crate::now_ms();
+        self.db().execute(
+            "INSERT INTO conversations (group_id, kind, name, state, created_at, last_activity)
+             VALUES (?1, ?2, ?3, 'active', ?4, ?4)",
+            params![id, kind, name, now],
+        )?;
+        Ok(id)
+    }
+
+    /// Commit something to a group, retrying when the group moved on first.
+    /// `build` returns the commit and Welcome, or `None` when there's nothing
+    /// to do any more.
+    pub(crate) async fn commit_with_retry<F>(&self, conversation_id: &str, mut build: F) -> Result<bool>
+    where
+        F: FnMut(&mut MlsGroup, &Provider, &openmls_basic_credential::SignatureKeyPair) -> Result<Option<(MlsMessageOut, Option<MlsMessageOut>)>>,
+    {
+        for _ in 0..ATTEMPTS {
+            let built = {
+                let connection = self.db();
+                let provider = Provider::new(self.crypto(), &connection);
+                let mut group = load_group(&provider, conversation_id)?;
+                match build(&mut group, &provider, self.signer())? {
+                    None => return Ok(false),
+                    Some((commit, welcome)) => (
+                        commit.tls_serialize_detached().map_err(Error::crypto)?,
+                        welcome.map(|welcome| welcome.tls_serialize_detached()).transpose().map_err(Error::crypto)?,
+                    ),
+                }
+            };
+            let result: Result<CommitAccepted> = self
+                .api()
+                .post(
+                    &format!("/v1/groups/{conversation_id}/commit"),
+                    &SendCommit { commit: built.0, welcome: built.1 },
+                )
+                .await;
+            let accepted = result.is_ok();
+            let epoch = {
+                let connection = self.db();
+                let provider = Provider::new(self.crypto(), &connection);
+                let mut group = load_group(&provider, conversation_id)?;
+                if accepted {
+                    group.merge_pending_commit(&provider).map_err(Error::crypto)?;
+                } else {
+                    group.clear_pending_commit(provider.storage()).map_err(Error::crypto)?;
+                }
+                group.epoch().as_u64()
+            };
+            match result {
+                Ok(_) => {
+                    self.emit(Event::EpochChanged { conversation_id: conversation_id.to_owned(), epoch });
+                    return Ok(true);
+                }
+                Err(error) if is_stale(&error) => self.sync_inbox_locked().await?,
+                Err(error) => return Err(error),
+            }
+        }
+        Err(Error::Invalid("The conversation kept changing. Try again.".into()))
+    }
+
+    /// Add every device of `user_ids` that isn't in the group yet. Caller
+    /// holds the op lock. Returns whether anything was added.
+    pub(crate) async fn add_devices(&self, conversation_id: &str, user_ids: &[String]) -> Result<bool> {
+        for user_id in user_ids {
+            self.refresh_user(user_id).await?;
+        }
+        let present: BTreeSet<String> = {
+            let connection = self.db();
+            let provider = Provider::new(self.crypto(), &connection);
+            group_devices(&load_group(&provider, conversation_id)?)
+                .into_iter()
+                .map(|(_, device)| device)
+                .collect()
+        };
+        let wanted: Vec<String> = {
+            let connection = self.db();
+            let mut wanted = Vec::new();
+            for user_id in user_ids {
+                let devices: Vec<String> = connection
+                    .prepare("SELECT device_id FROM devices WHERE user_id = ?1")?
+                    .query_map(params![user_id], |row| row.get(0))?
+                    .collect::<std::result::Result<_, _>>()?;
+                wanted.extend(devices.into_iter().filter(|device| !present.contains(device)));
+            }
+            wanted
+        };
+        if wanted.is_empty() {
+            return Ok(false);
+        }
+        let claimed: ClaimedKeyPackages = self
+            .api()
+            .post("/v1/keypackages/claim", &ClaimKeyPackages { user_ids: user_ids.to_vec(), device_ids: wanted })
+            .await?;
+        let mut key_packages = Vec::new();
+        {
+            let connection = self.db();
+            for claimed in claimed.key_packages {
+                if present.contains(&claimed.device_id) {
+                    continue;
+                }
+                match self.check_key_package(&connection, &claimed.user_id, &claimed.device_id, &claimed.key_package) {
+                    Ok(key_package) => key_packages.push(key_package),
+                    Err(error) => tracing::warn!(device = %claimed.device_id, "skipping a key package: {error}"),
+                }
+            }
+        }
+        if key_packages.is_empty() {
+            return Ok(false);
+        }
+        self.commit_with_retry(conversation_id, |group, provider, signer| {
+            let present: BTreeSet<String> = group_devices(group).into_iter().map(|(_, device)| device).collect();
+            let fresh: Vec<KeyPackage> = key_packages
+                .iter()
+                .filter(|key_package| {
+                    BasicCredential::try_from(key_package.leaf_node().credential().clone())
+                        .ok()
+                        .and_then(|credential| proto::parse_credential_identity(credential.identity()))
+                        .is_some_and(|(_, device)| !present.contains(&device))
+                })
+                .cloned()
+                .collect();
+            if fresh.is_empty() {
+                return Ok(None);
+            }
+            let (commit, welcome, _) = group.add_members(provider, signer, &fresh).map_err(Error::crypto)?;
+            Ok(Some((commit, Some(welcome))))
+        })
+        .await
+    }
+
+    /// A claimed key package must be valid and belong to the device the
+    /// server said, with the key that device's certificate vouches for.
+    fn check_key_package(&self, connection: &Connection, user_id: &str, device_id: &str, bytes: &[u8]) -> Result<KeyPackage> {
+        let key_package = KeyPackageIn::tls_deserialize_exact(bytes)
+            .map_err(Error::crypto)?
+            .validate(self.crypto(), ProtocolVersion::Mls10)
+            .map_err(Error::crypto)?;
+        let leaf = key_package.leaf_node();
+        let identity = BasicCredential::try_from(leaf.credential().clone())
+            .ok()
+            .and_then(|credential| proto::parse_credential_identity(credential.identity()));
+        if identity != Some((user_id.to_owned(), device_id.to_owned())) {
+            return Err(Error::Crypto("the key package is for another device".into()));
+        }
+        let expected = connection
+            .query_row(
+                "SELECT signature_key FROM devices WHERE device_id = ?1 AND user_id = ?2",
+                params![device_id, user_id],
+                |row| row.get::<_, Vec<u8>>(0),
+            )
+            .optional()?;
+        if expected.as_deref() != Some(leaf.signature_key().as_slice()) {
+            return Err(Error::Crypto("the key package's key isn't the device's certified key".into()));
+        }
+        Ok(key_package)
+    }
+
+    /// Tell members what this conversation is (kind and name).
+    pub(crate) async fn send_meta(&self, conversation_id: &str) -> Result<()> {
+        let (kind, name): (String, Option<String>) = self.db().query_row(
+            "SELECT kind, name FROM conversations WHERE group_id = ?1",
+            params![conversation_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        let kind = if kind == "dm" { payload::ConversationKind::Dm } else { payload::ConversationKind::Group };
+        self.send_envelope(conversation_id, &Envelope::new(Body::Meta { kind, name }), false)
+            .await
+            .map(drop)
+    }
+
+    /// Encrypt and send. Caller holds the op lock. Returns the server's time.
+    pub(crate) async fn send_envelope(&self, conversation_id: &str, envelope: &Envelope, ring: bool) -> Result<i64> {
+        let plaintext = envelope.encode();
+        for _ in 0..ATTEMPTS {
+            let message = {
+                let connection = self.db();
+                let provider = Provider::new(self.crypto(), &connection);
+                let mut group = load_group(&provider, conversation_id)?;
+                if !group.is_active() {
+                    return Err(Error::Invalid("You're no longer in this conversation.".into()));
+                }
+                group
+                    .create_message(&provider, self.signer(), &plaintext)
+                    .map_err(Error::crypto)?
+                    .tls_serialize_detached()
+                    .map_err(Error::crypto)?
+            };
+            let result: Result<MessageAccepted> = self
+                .api()
+                .post(&format!("/v1/groups/{conversation_id}/messages"), &SendMessage { message, ring })
+                .await;
+            match result {
+                Ok(accepted) => return Ok(accepted.server_time),
+                Err(error) if is_stale(&error) => self.sync_inbox_locked().await?,
+                Err(error) => return Err(error),
+            }
+        }
+        Err(Error::Invalid("The conversation kept changing. Try again.".into()))
+    }
+
+    /// Store an outgoing message, send it, and record how it went.
+    async fn send_body(&self, conversation_id: &str, body: Body, shown: MessageBody, ring: bool) -> Result<Message> {
+        let envelope = Envelope::new(body);
+        let mut message = Message {
+            id: envelope.id.clone(),
+            conversation_id: conversation_id.to_owned(),
+            sender_user_id: self.account().user_id.clone(),
+            sender_username: self.account().username.clone(),
+            outgoing: true,
+            sent_at: envelope.sent_at,
+            received_at: envelope.sent_at,
+            body: shown,
+            status: MessageStatus::Sending,
+            edited: false,
+        };
+        store_message(&self.db(), &message)?;
+        self.emit(Event::Message(message.clone()));
+        let _op = self.inner.op.lock().await;
+        let result = self.send_envelope(conversation_id, &envelope, ring).await;
+        message.status = if result.is_ok() { MessageStatus::Sent } else { MessageStatus::Failed };
+        set_status(&self.db(), conversation_id, &message.id, message.status)?;
+        if let Ok(server_time) = result {
+            // Sort by the server's clock, like everything received.
+            message.received_at = server_time;
+            self.db().execute(
+                "UPDATE messages SET received_at = ?3 WHERE group_id = ?1 AND id = ?2",
+                params![conversation_id, message.id, server_time],
+            )?;
+        }
+        self.emit(Event::MessageChanged {
+            conversation_id: conversation_id.to_owned(),
+            message_id: message.id.clone(),
+        });
+        result.map(|_| message)
+    }
+
+    pub async fn send_text(&self, conversation_id: &str, text: &str) -> Result<Message> {
+        let text = text.trim_end();
+        if text.trim().is_empty() {
+            return Err(Error::Invalid("The message is empty.".into()));
+        }
+        if text.len() > 64 * 1024 {
+            return Err(Error::Invalid("The message is too long.".into()));
+        }
+        let body = Body::Text { text: text.to_owned(), reply_to: None };
+        let shown = MessageBody::Text { text: text.to_owned(), reply_to: None };
+        self.send_body(conversation_id, body, shown, false).await
+    }
+
+    /// Encrypt a file, upload it, and send it.
+    pub async fn send_attachment(&self, conversation_id: &str, bytes: &[u8], mime: &str, name: &str, caption: Option<&str>) -> Result<Message> {
+        if bytes.len() + 12 + 16 > proto::MAX_BLOB_SIZE {
+            return Err(Error::Invalid("Files can be at most 100 MB.".into()));
+        }
+        let (ciphertext, key, sha256) = seal::encrypt_attachment(bytes)?;
+        let uploaded: BlobUploaded = self.api().upload("/v1/blobs", ciphertext).await?.json().await?;
+        let attachment = Attachment {
+            blob_id: uploaded.blob_id,
+            key,
+            sha256,
+            size: bytes.len() as u64,
+            mime: mime.to_owned(),
+            name: name.to_owned(),
+            caption: caption.map(str::to_owned),
+        };
+        self.send_body(
+            conversation_id,
+            Body::Attachment(attachment.clone()),
+            MessageBody::Attachment(attachment),
+            false,
+        )
+        .await
+    }
+
+    /// Fetch and decrypt an attachment.
+    pub async fn download_attachment(&self, attachment: &Attachment) -> Result<Vec<u8>> {
+        let ciphertext = self.api().download(&format!("/v1/blobs/{}", attachment.blob_id)).await?;
+        seal::decrypt_attachment(&ciphertext, &attachment.key, &attachment.sha256)
+    }
+
+    /// Change the text of a message you sent.
+    pub async fn edit_message(&self, conversation_id: &str, message_id: &str, text: &str) -> Result<()> {
+        let _op = self.inner.op.lock().await;
+        self.send_envelope(
+            conversation_id,
+            &Envelope::new(Body::Edit { target: message_id.to_owned(), text: text.to_owned() }),
+            false,
+        )
+        .await?;
+        crate::sync::apply_edit(&self.db(), conversation_id, message_id, &self.account().user_id, text)?;
+        self.emit(Event::MessageChanged { conversation_id: conversation_id.to_owned(), message_id: message_id.to_owned() });
+        Ok(())
+    }
+
+    /// Delete a message you sent, for everyone.
+    pub async fn delete_message(&self, conversation_id: &str, message_id: &str) -> Result<()> {
+        let _op = self.inner.op.lock().await;
+        self.send_envelope(conversation_id, &Envelope::new(Body::Delete { target: message_id.to_owned() }), false)
+            .await?;
+        crate::sync::apply_delete(&self.db(), conversation_id, message_id, &self.account().user_id)?;
+        self.emit(Event::MessageChanged { conversation_id: conversation_id.to_owned(), message_id: message_id.to_owned() });
+        Ok(())
+    }
+
+    /// Start a call: rings everyone else in the conversation.
+    pub async fn start_call(&self, conversation_id: &str, video: bool) -> Result<CallJoin> {
+        let mut raw = [0u8; 16];
+        rand::thread_rng().fill_bytes(&mut raw);
+        let call_id = hex::encode(raw);
+        self.send_body(
+            conversation_id,
+            Body::Call { call_id: call_id.clone(), action: CallAction::Start { video } },
+            MessageBody::Call { call_id: call_id.clone(), video },
+            true,
+        )
+        .await?;
+        self.join_call(conversation_id, &call_id).await
+    }
+
+    /// Join a call someone started.
+    pub async fn join_call(&self, conversation_id: &str, call_id: &str) -> Result<CallJoin> {
+        let token: CallToken = self
+            .api()
+            .post(
+                "/v1/calls/token",
+                &CallTokenRequest { group_id: conversation_id.to_owned(), call_id: call_id.to_owned() },
+            )
+            .await?;
+        let (key, key_index) = self.call_key(conversation_id, call_id)?;
+        Ok(CallJoin {
+            conversation_id: conversation_id.to_owned(),
+            call_id: call_id.to_owned(),
+            url: token.url,
+            token: token.token,
+            room: token.room,
+            identity: token.identity,
+            key,
+            key_index,
+        })
+    }
+
+    /// The call's media key for the conversation's current epoch. Ask again
+    /// after an [`Event::EpochChanged`].
+    pub fn call_key(&self, conversation_id: &str, call_id: &str) -> Result<(Vec<u8>, u8)> {
+        let call_id = hex::decode(call_id).map_err(|_| Error::Invalid("bad call id".into()))?;
+        let connection = self.db();
+        let provider = Provider::new(self.crypto(), &connection);
+        let group = load_group(&provider, conversation_id)?;
+        let key = group
+            .export_secret(provider.crypto(), "tether call", &call_id, 32)
+            .map_err(Error::crypto)?;
+        Ok((key, (group.epoch().as_u64() % 16) as u8))
+    }
+
+    /// Say the call is over (or that you won't join).
+    pub async fn end_call(&self, conversation_id: &str, call_id: &str, declined: bool) -> Result<()> {
+        let action = if declined { CallAction::Decline } else { CallAction::End };
+        let _op = self.inner.op.lock().await;
+        self.send_envelope(conversation_id, &Envelope::new(Body::Call { call_id: call_id.to_owned(), action }), false)
+            .await
+            .map(drop)
+    }
+
+    /// Every conversation, newest activity first.
+    pub fn conversations(&self) -> Result<Vec<Conversation>> {
+        let ids: Vec<String> = self
+            .db()
+            .prepare("SELECT group_id FROM conversations ORDER BY last_activity DESC")?
+            .query_map([], |row| row.get(0))?
+            .collect::<std::result::Result<_, _>>()?;
+        let mut conversations = Vec::new();
+        for id in ids {
+            let conversation = self.conversation(&id)?;
+            let blocked_dm = conversation.kind == ConversationKind::Dm
+                && conversation.members.iter().all(|member| member.blocked)
+                && !conversation.members.is_empty();
+            if !blocked_dm {
+                conversations.push(conversation);
+            }
+        }
+        Ok(conversations)
+    }
+
+    pub fn conversation(&self, conversation_id: &str) -> Result<Conversation> {
+        let connection = self.db();
+        let (kind, name, state, last_activity, unread, warning): (String, Option<String>, String, i64, i64, Option<String>) =
+            connection
+                .query_row(
+                    "SELECT kind, name, state, last_activity, unread, warning FROM conversations WHERE group_id = ?1",
+                    params![conversation_id],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?)),
+                )
+                .optional()?
+                .ok_or_else(|| Error::NotFound("That conversation".into()))?;
+        let provider = Provider::new(self.crypto(), &connection);
+        let users: BTreeSet<String> = load_group(&provider, conversation_id)
+            .map(|group| group_devices(&group).into_iter().map(|(user, _)| user).collect())
+            .unwrap_or_default();
+        let members: Vec<Person> = users
+            .iter()
+            .filter(|user| **user != self.account().user_id)
+            .map(|user| {
+                person(&connection, user).map(|person| {
+                    person.unwrap_or_else(|| Person {
+                        user_id: user.clone(),
+                        username: "…".into(),
+                        verified: false,
+                        key_changed: false,
+                        contact: false,
+                        blocked: false,
+                    })
+                })
+            })
+            .collect::<Result<_>>()?;
+        let kind: ConversationKind =
+            serde_json::from_value(serde_json::Value::String(kind)).unwrap_or(ConversationKind::Pending);
+        let title = match (&kind, name) {
+            (ConversationKind::Group, Some(name)) => name,
+            _ if members.is_empty() => "Just you".into(),
+            _ => members.iter().map(|member| member.username.as_str()).collect::<Vec<_>>().join(", "),
+        };
+        let last_message = connection
+            .query_row(
+                "SELECT body FROM messages WHERE group_id = ?1 ORDER BY received_at DESC LIMIT 1",
+                params![conversation_id],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?
+            .and_then(|body| serde_json::from_str::<MessageBody>(&body).ok())
+            .map(|body| body.preview());
+        let mut warning = warning;
+        if members.iter().any(|member| member.key_changed) {
+            warning.get_or_insert_with(|| "Someone's safety number changed. Compare it again.".into());
+        }
+        Ok(Conversation {
+            id: conversation_id.to_owned(),
+            kind,
+            title,
+            state: serde_json::from_value(serde_json::Value::String(state)).unwrap_or(ConversationState::Active),
+            members,
+            unread: unread as u32,
+            last_activity,
+            last_message,
+            warning,
+        })
+    }
+
+    /// Messages in a conversation, oldest first: `limit` of them, from before
+    /// `before` (a `received_at` time) when given.
+    pub fn messages(&self, conversation_id: &str, before: Option<i64>, limit: u32) -> Result<Vec<Message>> {
+        let connection = self.db();
+        let mut messages: Vec<Message> = connection
+            .prepare(
+                "SELECT id, sender_user_id, sent_at, received_at, body, status, edited_at, deleted FROM messages
+                 WHERE group_id = ?1 AND received_at < ?2 ORDER BY received_at DESC LIMIT ?3",
+            )?
+            .query_map(params![conversation_id, before.unwrap_or(i64::MAX), limit], |row| {
+                let sender: String = row.get(1)?;
+                let body: String = row.get(4)?;
+                let status: String = row.get(5)?;
+                let deleted: bool = row.get(7)?;
+                Ok(Message {
+                    id: row.get(0)?,
+                    conversation_id: conversation_id.to_owned(),
+                    sender_username: String::new(),
+                    outgoing: sender == self.account().user_id,
+                    sender_user_id: sender,
+                    sent_at: row.get(2)?,
+                    received_at: row.get(3)?,
+                    body: if deleted {
+                        MessageBody::Deleted
+                    } else {
+                        serde_json::from_str(&body).unwrap_or(MessageBody::Notice { text: "Unreadable message".into() })
+                    },
+                    status: serde_json::from_value(serde_json::Value::String(status)).unwrap_or(MessageStatus::Received),
+                    edited: row.get::<_, Option<i64>>(6)?.is_some(),
+                })
+            })?
+            .collect::<std::result::Result<_, _>>()?;
+        for message in &mut messages {
+            message.sender_username = if message.outgoing {
+                self.account().username.clone()
+            } else {
+                username(&connection, &message.sender_user_id)
+            };
+        }
+        messages.reverse();
+        Ok(messages)
+    }
+
+    pub fn mark_read(&self, conversation_id: &str) -> Result<()> {
+        self.db()
+            .execute("UPDATE conversations SET unread = 0 WHERE group_id = ?1", params![conversation_id])?;
+        Ok(())
+    }
+
+    /// After a crash between the server accepting a commit and this device
+    /// applying it: apply it if the server has it, drop it otherwise.
+    pub(crate) async fn recover_pending_commits(&self) -> Result<()> {
+        let ids: Vec<String> = self
+            .db()
+            .prepare("SELECT group_id FROM conversations WHERE state != 'left'")?
+            .query_map([], |row| row.get(0))?
+            .collect::<std::result::Result<_, _>>()?;
+        for id in ids {
+            let pending_epoch = {
+                let connection = self.db();
+                let provider = Provider::new(self.crypto(), &connection);
+                match load_group(&provider, &id) {
+                    Ok(group) if group.pending_commit().is_some() => Some(group.epoch().as_u64()),
+                    _ => None,
+                }
+            };
+            let Some(epoch) = pending_epoch else { continue };
+            let status: GroupStatus = match self.api().get(&format!("/v1/groups/{id}")).await {
+                Ok(status) => status,
+                Err(error) => {
+                    tracing::warn!(group = %id, "couldn't check a pending commit: {error}");
+                    continue;
+                }
+            };
+            let connection = self.db();
+            let provider = Provider::new(self.crypto(), &connection);
+            let mut group = load_group(&provider, &id)?;
+            if status.epoch == epoch + 1 {
+                group.merge_pending_commit(&provider).map_err(Error::crypto)?;
+            } else {
+                group.clear_pending_commit(provider.storage()).map_err(Error::crypto)?;
+            }
+        }
+        Ok(())
+    }
+}

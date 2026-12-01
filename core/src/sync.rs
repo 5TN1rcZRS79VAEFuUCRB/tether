@@ -1,0 +1,655 @@
+//! Receiving: the inbox, the live stream, and the follow-up work they cause.
+
+use std::{collections::BTreeSet, time::Duration};
+
+use futures_util::{SinkExt, StreamExt};
+use openmls::prelude::{tls_codec::Deserialize as _, *};
+use rusqlite::{Connection, OptionalExtension, params};
+use tether_proto::{self as proto, AckInbox, InboxItem, InboxKind, InboxPage, StreamEvent};
+use tokio_tungstenite::tungstenite::{self, client::IntoClientRequest};
+
+use crate::{
+    client::Client,
+    error::{Error, Result},
+    groups::{group_devices, join_config, load_group, store_message},
+    payload::{self, Body, CallAction, Envelope},
+    provider::Provider,
+    views::{ConversationKind, Event, Message, MessageBody, MessageStatus},
+};
+
+/// Calls older than this when they arrive don't ring.
+const RING_WINDOW_MS: i64 = 60_000;
+
+/// Work found while reading the inbox that needs the network, done after.
+#[derive(Default)]
+pub(crate) struct FollowUps {
+    /// Groups with someone's proposal (such as leaving) waiting to be committed.
+    pub proposals: BTreeSet<String>,
+    /// Groups whose new members should be checked against their certificates.
+    pub verify: BTreeSet<String>,
+    /// This account got a new device: add it to every conversation.
+    pub own_devices: bool,
+    /// A key package was used up.
+    pub key_packages: bool,
+    /// `(conversation, user, joined)`: written once the user's name is known.
+    pub membership: Vec<(String, String, bool)>,
+}
+
+pub(crate) fn apply_edit(connection: &Connection, conversation_id: &str, message_id: &str, editor: &str, text: &str) -> Result<bool> {
+    let body: Option<String> = connection
+        .query_row(
+            "SELECT body FROM messages WHERE group_id = ?1 AND id = ?2 AND sender_user_id = ?3 AND deleted = 0",
+            params![conversation_id, message_id, editor],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let Some(Ok(MessageBody::Text { reply_to, .. })) = body.map(|body| serde_json::from_str::<MessageBody>(&body)) else {
+        return Ok(false);
+    };
+    let body = serde_json::to_string(&MessageBody::Text { text: text.to_owned(), reply_to })
+        .map_err(|error| Error::Invalid(error.to_string()))?;
+    connection.execute(
+        "UPDATE messages SET body = ?3, edited_at = ?4 WHERE group_id = ?1 AND id = ?2",
+        params![conversation_id, message_id, body, crate::now_ms()],
+    )?;
+    Ok(true)
+}
+
+pub(crate) fn apply_delete(connection: &Connection, conversation_id: &str, message_id: &str, deleter: &str) -> Result<bool> {
+    let changed = connection.execute(
+        "UPDATE messages SET deleted = 1, body = '{\"type\":\"deleted\"}' WHERE group_id = ?1 AND id = ?2 AND sender_user_id = ?3",
+        params![conversation_id, message_id, deleter],
+    )?;
+    Ok(changed > 0)
+}
+
+fn sender_of(credential: &Credential) -> Option<(String, String)> {
+    BasicCredential::try_from(credential.clone())
+        .ok()
+        .and_then(|credential| proto::parse_credential_identity(credential.identity()))
+}
+
+fn add_notice(connection: &Connection, conversation_id: &str, text: String, events: &mut Vec<Event>) -> Result<()> {
+    let now = crate::now_ms();
+    let message = Message {
+        id: uuid::Uuid::new_v4().simple().to_string(),
+        conversation_id: conversation_id.to_owned(),
+        sender_user_id: String::new(),
+        sender_username: String::new(),
+        outgoing: false,
+        sent_at: now,
+        received_at: now,
+        body: MessageBody::Notice { text },
+        status: MessageStatus::Received,
+        edited: false,
+    };
+    store_message(connection, &message)?;
+    // Notices don't count as unread.
+    connection.execute(
+        "UPDATE conversations SET unread = MAX(unread - 1, 0) WHERE group_id = ?1",
+        params![conversation_id],
+    )?;
+    events.push(Event::Message(message));
+    Ok(())
+}
+
+fn username_or(connection: &Connection, user_id: &str, fallback: &str) -> String {
+    connection
+        .query_row("SELECT username FROM users WHERE user_id = ?1", params![user_id], |row| row.get(0))
+        .optional()
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| fallback.to_owned())
+}
+
+impl Client {
+    /// Fetch and apply everything waiting on the server, then do what it
+    /// calls for (such as adding a new device to conversations).
+    pub async fn sync(&self) -> Result<()> {
+        let _op = self.inner.op.lock().await;
+        self.sync_inbox_locked().await?;
+        self.run_follow_ups().await
+    }
+
+    /// Apply waiting inbox items. Caller holds the op lock.
+    pub(crate) async fn sync_inbox_locked(&self) -> Result<()> {
+        loop {
+            let after = self.inbox_seq()?;
+            let page: InboxPage = self.api().get(&format!("/v1/inbox?after={after}")).await?;
+            let Some(last) = page.items.last().map(|item| item.seq) else {
+                return Ok(());
+            };
+            for item in &page.items {
+                if item.seq <= self.inbox_seq()? {
+                    continue;
+                }
+                let events = self.apply_item(item);
+                for event in events {
+                    self.emit(event);
+                }
+            }
+            self.api().post_empty("/v1/inbox/ack", &AckInbox { seq: last }).await?;
+            if !page.more {
+                return Ok(());
+            }
+        }
+    }
+
+    fn inbox_seq(&self) -> Result<u64> {
+        Ok(self
+            .db()
+            .query_row("SELECT inbox_seq FROM account WHERE id = 1", [], |row| row.get::<_, i64>(0))? as u64)
+    }
+
+    /// Apply one item and record that it's done, all or nothing. An item that
+    /// can't be applied is logged and skipped, so it can't block the inbox.
+    fn apply_item(&self, item: &InboxItem) -> Vec<Event> {
+        let mut events = Vec::new();
+        let mut connection = self.db();
+        let result = (|| -> Result<()> {
+            let transaction = connection.transaction()?;
+            self.apply_item_in(&transaction, item, &mut events)?;
+            transaction.execute("UPDATE account SET inbox_seq = ?1 WHERE id = 1", params![item.seq as i64])?;
+            transaction.commit()?;
+            Ok(())
+        })();
+        if let Err(error) = result {
+            tracing::warn!(seq = item.seq, kind = ?item.kind, group = %item.group_id, "skipping an inbox item: {error}");
+            events.clear();
+            if let Err(error) =
+                connection.execute("UPDATE account SET inbox_seq = ?1 WHERE id = 1", params![item.seq as i64])
+            {
+                tracing::error!("couldn't record the inbox position: {error}");
+            }
+        }
+        events
+    }
+
+    fn apply_item_in(&self, connection: &Connection, item: &InboxItem, events: &mut Vec<Event>) -> Result<()> {
+        match item.kind {
+            InboxKind::Welcome => self.apply_welcome(connection, item, events),
+            InboxKind::Commit | InboxKind::Message => self.apply_group_message(connection, item, events),
+            InboxKind::DeviceAdded => {
+                if item.sender_user_id == self.account().user_id {
+                    self.follow_ups().own_devices = true;
+                }
+                Ok(())
+            }
+            InboxKind::DeviceRemoved => Ok(()),
+        }
+    }
+
+    fn apply_welcome(&self, connection: &Connection, item: &InboxItem, events: &mut Vec<Event>) -> Result<()> {
+        let provider = Provider::new(self.crypto(), connection);
+        let MlsMessageBodyIn::Welcome(welcome) = MlsMessageIn::tls_deserialize_exact(&item.payload)
+            .map_err(Error::crypto)?
+            .extract()
+        else {
+            return Err(Error::Crypto("expected a Welcome".into()));
+        };
+        // Rejoining a conversation this device left: drop the old state first.
+        if let Ok(mut old) = load_group(&provider, &item.group_id) {
+            old.delete(provider.storage()).map_err(Error::crypto)?;
+        }
+        let group = StagedWelcome::new_from_welcome(&provider, &join_config(), welcome, None)
+            .map_err(Error::crypto)?
+            .into_group(&provider)
+            .map_err(Error::crypto)?;
+        let id = hex::encode(group.group_id().as_slice());
+        if id != item.group_id {
+            return Err(Error::Crypto("the Welcome is for a different conversation".into()));
+        }
+        let users: BTreeSet<String> = group_devices(&group).into_iter().map(|(user, _)| user).collect();
+        let me = &self.account().user_id;
+        let others: Vec<&String> = users.iter().filter(|user| *user != me).collect();
+        let trusted = item.sender_user_id == *me
+            || others.iter().any(|user| {
+                connection
+                    .query_row(
+                        "SELECT contact FROM users WHERE user_id = ?1 AND blocked = 0",
+                        params![user],
+                        |row| row.get::<_, bool>(0),
+                    )
+                    .optional()
+                    .ok()
+                    .flatten()
+                    .unwrap_or(false)
+            });
+        let state = if trusted { "active" } else { "request" };
+        let now = crate::now_ms();
+        connection.execute(
+            "INSERT INTO conversations (group_id, kind, state, created_at, last_activity) VALUES (?1, 'pending', ?2, ?3, ?3)
+             ON CONFLICT (group_id) DO UPDATE SET state = ?2, last_activity = ?3",
+            params![id, state, now],
+        )?;
+        let mut follow_ups = self.follow_ups();
+        follow_ups.verify.insert(id);
+        follow_ups.key_packages = true;
+        events.push(Event::ConversationsChanged);
+        Ok(())
+    }
+
+    fn apply_group_message(&self, connection: &Connection, item: &InboxItem, events: &mut Vec<Event>) -> Result<()> {
+        let provider = Provider::new(self.crypto(), connection);
+        let message = MlsMessageIn::tls_deserialize_exact(&item.payload)
+            .map_err(Error::crypto)?
+            .try_into_protocol_message()
+            .map_err(Error::crypto)?;
+        let mut group = load_group(&provider, &item.group_id)?;
+        if !group.is_active() {
+            return Ok(());
+        }
+        let processed = group.process_message(&provider, message).map_err(Error::crypto)?;
+        let (sender_user, _sender_device) =
+            sender_of(processed.credential()).ok_or_else(|| Error::Crypto("unknown sender".into()))?;
+        match processed.into_content() {
+            ProcessedMessageContent::ApplicationMessage(application) => {
+                let envelope = Envelope::decode(&application.into_bytes())?;
+                self.apply_envelope(connection, &item.group_id, &sender_user, item.server_time, envelope, events)
+            }
+            ProcessedMessageContent::ProposalMessage(proposal) => {
+                group.store_pending_proposal(provider.storage(), *proposal).map_err(Error::crypto)?;
+                self.follow_ups().proposals.insert(item.group_id.clone());
+                Ok(())
+            }
+            ProcessedMessageContent::ExternalJoinProposalMessage(_)
+            | ProcessedMessageContent::OwnPendingCommit
+            | ProcessedMessageContent::OwnPrivateMessage => Ok(()),
+            ProcessedMessageContent::StagedCommitMessage(staged) => {
+                let before: BTreeSet<String> = group_devices(&group).into_iter().map(|(user, _)| user).collect();
+                let removed_me = staged.self_removed();
+                group.merge_staged_commit(&provider, *staged).map_err(Error::crypto)?;
+                if removed_me {
+                    connection.execute("UPDATE conversations SET state = 'left' WHERE group_id = ?1", params![item.group_id])?;
+                    add_notice(connection, &item.group_id, "You're no longer in this conversation.".into(), events)?;
+                    events.push(Event::ConversationsChanged);
+                    return Ok(());
+                }
+                let after: BTreeSet<String> = group_devices(&group).into_iter().map(|(user, _)| user).collect();
+                let mut follow_ups = self.follow_ups();
+                for user in after.difference(&before) {
+                    follow_ups.membership.push((item.group_id.clone(), user.clone(), true));
+                }
+                for user in before.difference(&after) {
+                    follow_ups.membership.push((item.group_id.clone(), user.clone(), false));
+                }
+                follow_ups.verify.insert(item.group_id.clone());
+                drop(follow_ups);
+                events.push(Event::EpochChanged {
+                    conversation_id: item.group_id.clone(),
+                    epoch: group.epoch().as_u64(),
+                });
+                events.push(Event::ConversationsChanged);
+                Ok(())
+            }
+        }
+    }
+
+    fn apply_envelope(
+        &self,
+        connection: &Connection,
+        conversation_id: &str,
+        sender: &str,
+        server_time: i64,
+        envelope: Envelope,
+        events: &mut Vec<Event>,
+    ) -> Result<()> {
+        let me = self.account().user_id.clone();
+        let outgoing = sender == me;
+        let blocked: bool = connection
+            .query_row("SELECT blocked FROM users WHERE user_id = ?1", params![sender], |row| row.get(0))
+            .optional()?
+            .unwrap_or(false);
+        let message = |body: MessageBody| Message {
+            id: envelope.id.clone(),
+            conversation_id: conversation_id.to_owned(),
+            sender_user_id: sender.to_owned(),
+            sender_username: if outgoing {
+                self.account().username.clone()
+            } else {
+                username_or(connection, sender, "someone")
+            },
+            outgoing,
+            sent_at: envelope.sent_at,
+            received_at: server_time,
+            body,
+            status: if outgoing { MessageStatus::Sent } else { MessageStatus::Received },
+            edited: false,
+        };
+        let changed = |events: &mut Vec<Event>, target: &str| {
+            events.push(Event::MessageChanged {
+                conversation_id: conversation_id.to_owned(),
+                message_id: target.to_owned(),
+            });
+        };
+        match &envelope.body {
+            Body::Text { text, reply_to } => {
+                if blocked {
+                    return Ok(());
+                }
+                let message = message(MessageBody::Text { text: text.clone(), reply_to: reply_to.clone() });
+                if store_message(connection, &message)? {
+                    events.push(Event::Message(message));
+                }
+            }
+            Body::Attachment(attachment) => {
+                if blocked {
+                    return Ok(());
+                }
+                let message = message(MessageBody::Attachment(attachment.clone()));
+                if store_message(connection, &message)? {
+                    events.push(Event::Message(message));
+                }
+            }
+            Body::Edit { target, text } => {
+                if apply_edit(connection, conversation_id, target, sender, text)? {
+                    changed(events, target);
+                }
+            }
+            Body::Delete { target } => {
+                if apply_delete(connection, conversation_id, target, sender)? {
+                    changed(events, target);
+                }
+            }
+            Body::Meta { kind, name } => {
+                let current: String = connection
+                    .query_row("SELECT kind FROM conversations WHERE group_id = ?1", params![conversation_id], |row| row.get(0))
+                    .optional()?
+                    .unwrap_or_default();
+                let kind = match kind {
+                    payload::ConversationKind::Dm => "dm",
+                    payload::ConversationKind::Group => "group",
+                };
+                // A conversation's kind is set once; only groups have names.
+                if current == "pending" || current == kind {
+                    let old_name: Option<String> = connection
+                        .query_row("SELECT name FROM conversations WHERE group_id = ?1", params![conversation_id], |row| row.get(0))
+                        .optional()?
+                        .flatten();
+                    let name = if kind == "group" { name.clone() } else { None };
+                    connection.execute(
+                        "UPDATE conversations SET kind = ?2, name = ?3 WHERE group_id = ?1",
+                        params![conversation_id, kind, name],
+                    )?;
+                    if current == "group" && old_name != name && !outgoing
+                        && let Some(name) = &name {
+                            let who = username_or(connection, sender, "Someone");
+                            add_notice(connection, conversation_id, format!("{who} renamed the group to “{name}”."), events)?;
+                        }
+                    events.push(Event::ConversationsChanged);
+                }
+            }
+            Body::Call { call_id, action } => match action {
+                CallAction::Start { video } => {
+                    if blocked {
+                        return Ok(());
+                    }
+                    let message = message(MessageBody::Call { call_id: call_id.clone(), video: *video });
+                    if store_message(connection, &message)? {
+                        events.push(Event::Message(message));
+                    }
+                    let state: Option<String> = connection
+                        .query_row("SELECT state FROM conversations WHERE group_id = ?1", params![conversation_id], |row| row.get(0))
+                        .optional()?;
+                    let fresh = crate::now_ms() - server_time < RING_WINDOW_MS;
+                    if !outgoing && fresh && state.as_deref() == Some("active") {
+                        events.push(Event::Ring {
+                            conversation_id: conversation_id.to_owned(),
+                            call_id: call_id.clone(),
+                            from_user_id: sender.to_owned(),
+                            video: *video,
+                        });
+                    }
+                }
+                CallAction::End => events.push(Event::CallEnded {
+                    conversation_id: conversation_id.to_owned(),
+                    call_id: call_id.clone(),
+                }),
+                CallAction::Decline => {
+                    let dm: bool = connection
+                        .query_row("SELECT kind = 'dm' FROM conversations WHERE group_id = ?1", params![conversation_id], |row| row.get(0))
+                        .optional()?
+                        .unwrap_or(false);
+                    // Declining on one of your devices stops the others ringing;
+                    // in a DM it also tells the caller.
+                    if outgoing || dm {
+                        events.push(Event::CallEnded {
+                            conversation_id: conversation_id.to_owned(),
+                            call_id: call_id.clone(),
+                        });
+                    }
+                }
+            },
+            Body::Reaction { .. } | Body::Unknown => {}
+        }
+        Ok(())
+    }
+
+    pub(crate) fn follow_ups(&self) -> std::sync::MutexGuard<'_, FollowUps> {
+        self.inner.follow_ups.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Do the network work the inbox asked for. Caller holds the op lock.
+    pub(crate) async fn run_follow_ups(&self) -> Result<()> {
+        let work = std::mem::take(&mut *self.follow_ups());
+        let mut result = Ok(());
+        let mut keep = |error: Error| {
+            tracing::warn!("follow-up work failed: {error}");
+            if result.is_ok() {
+                result = Err(error);
+            }
+        };
+        if work.own_devices
+            && let Err(error) = self.add_own_devices().await {
+                self.follow_ups().own_devices = true;
+                keep(error);
+            }
+        for id in &work.proposals {
+            if let Err(error) = self.commit_proposals(id).await {
+                self.follow_ups().proposals.insert(id.clone());
+                keep(error);
+            }
+        }
+        for id in &work.verify {
+            if let Err(error) = self.verify_members(id).await {
+                self.follow_ups().verify.insert(id.clone());
+                keep(error);
+            }
+        }
+        for (id, user, joined) in &work.membership {
+            let known = crate::client::person(&self.db(), user)?.is_some();
+            if !known
+                && let Err(error) = self.refresh_user(user).await {
+                    tracing::warn!("couldn't look up a member: {error}");
+                }
+            let mut events = Vec::new();
+            let connection = self.db();
+            let name = username_or(&connection, user, "Someone");
+            let text = if *joined { format!("{name} joined.") } else { format!("{name} left.") };
+            add_notice(&connection, id, text, &mut events)?;
+            drop(connection);
+            for event in events {
+                self.emit(event);
+            }
+        }
+        if work.key_packages
+            && let Err(error) = self.replenish_key_packages().await {
+                self.follow_ups().key_packages = true;
+                keep(error);
+            }
+        // Commits above may have let more items in.
+        self.sync_inbox_locked().await?;
+        result
+    }
+
+    /// Commit proposals waiting in a group (such as someone leaving).
+    async fn commit_proposals(&self, conversation_id: &str) -> Result<()> {
+        self.commit_with_retry(conversation_id, |group, provider, signer| {
+            if !group.is_active() || group.pending_proposals().next().is_none() {
+                return Ok(None);
+            }
+            let (commit, welcome, _) = group.commit_to_pending_proposals(provider, signer).map_err(Error::crypto)?;
+            Ok(Some((commit, welcome)))
+        })
+        .await?;
+        Ok(())
+    }
+
+    /// Add this account's newer devices to every conversation it's in.
+    async fn add_own_devices(&self) -> Result<()> {
+        let ids: Vec<String> = self
+            .db()
+            .prepare("SELECT group_id FROM conversations WHERE state != 'left'")?
+            .query_map([], |row| row.get(0))?
+            .collect::<std::result::Result<_, _>>()?;
+        let me = self.account().user_id.clone();
+        for id in ids {
+            if self.add_devices(&id, std::slice::from_ref(&me)).await? {
+                self.send_meta(&id).await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Check every device in a group against its owner's certificates, and
+    /// warn in the conversation if one doesn't match.
+    async fn verify_members(&self, conversation_id: &str) -> Result<()> {
+        let devices: Vec<(String, String, Vec<u8>)> = {
+            let connection = self.db();
+            let provider = Provider::new(self.crypto(), &connection);
+            let group = load_group(&provider, conversation_id)?;
+            group
+                .members()
+                .filter_map(|member| {
+                    let (user, device) = sender_of(&member.credential)?;
+                    Some((user, device, member.signature_key))
+                })
+                .collect()
+        };
+        let users: BTreeSet<String> = devices.iter().map(|(user, ..)| user.clone()).collect();
+        for user in &users {
+            if *user != self.account().user_id {
+                self.refresh_user(user).await?;
+            }
+        }
+        let own_key = self.inner.identity.verifying_key().to_bytes();
+        let mut bad = Vec::new();
+        for (user, device, key) in &devices {
+            if *user == self.account().user_id {
+                if *device == self.account().device_id {
+                    continue;
+                }
+                let info: proto::UserInfo = self.api().get(&format!("/v1/users/{user}")).await?;
+                let good = info.devices.iter().any(|known| {
+                    known.device_id == *device
+                        && known.signature_key == *key
+                        && proto::cert::DeviceCertificate::verify(&known.certificate, &own_key).is_ok_and(|cert| {
+                            cert.user_id == *user && cert.device_id == *device && cert.signature_key == *key
+                        })
+                });
+                if !good {
+                    bad.push(user.clone());
+                }
+                continue;
+            }
+            let known: Option<Vec<u8>> = self
+                .db()
+                .query_row(
+                    "SELECT signature_key FROM devices WHERE device_id = ?1 AND user_id = ?2",
+                    params![device, user],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            // Devices that were removed since are fine; unknown keys aren't.
+            if known.is_some_and(|known| known != *key) {
+                bad.push(user.clone());
+            }
+        }
+        if !bad.is_empty() {
+            let connection = self.db();
+            let names: Vec<String> = bad.iter().map(|user| username_or(&connection, user, "someone")).collect();
+            connection.execute(
+                "UPDATE conversations SET warning = ?2 WHERE group_id = ?1",
+                params![
+                    conversation_id,
+                    format!("A device of {} doesn't match their keys. Be careful here.", names.join(", "))
+                ],
+            )?;
+            drop(connection);
+            self.emit(Event::ConversationsChanged);
+        }
+        Ok(())
+    }
+
+    /// Keep a live connection to the server and sync whenever it says
+    /// something arrived. Runs until the task is dropped or aborted.
+    pub fn spawn_stream(&self) -> tokio::task::JoinHandle<()> {
+        let client = self.clone();
+        tokio::spawn(async move {
+            let mut backoff = Duration::from_secs(1);
+            loop {
+                match client.stream_once().await {
+                    Ok(()) => backoff = Duration::from_secs(1),
+                    Err(error) => tracing::info!("the live connection dropped: {error}"),
+                }
+                tokio::time::sleep(backoff).await;
+                backoff = (backoff * 2).min(Duration::from_secs(30));
+            }
+        })
+    }
+
+    async fn stream_once(&self) -> Result<()> {
+        let socket = match self.connect_stream().await? {
+            Ok(socket) => socket,
+            Err(tungstenite::Error::Http(response)) if response.status() == 401 => {
+                self.api().relogin().await?;
+                self.connect_stream().await?.map_err(|error| Error::Network(error.to_string()))?
+            }
+            Err(error) => return Err(Error::Network(error.to_string())),
+        };
+        let (mut sink, mut stream) = socket.split();
+        while let Some(frame) = stream.next().await {
+            match frame.map_err(|error| Error::Network(error.to_string()))? {
+                tungstenite::Message::Text(text) => {
+                    if let Ok(StreamEvent::Inbox { .. }) = serde_json::from_str(&text)
+                        && let Err(error) = self.sync().await {
+                            tracing::warn!("sync failed: {error}");
+                        }
+                }
+                tungstenite::Message::Ping(data) => {
+                    let _ = sink.send(tungstenite::Message::Pong(data)).await;
+                }
+                tungstenite::Message::Close(_) => break,
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    async fn connect_stream(
+        &self,
+    ) -> Result<
+        std::result::Result<
+            tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>,
+            tungstenite::Error,
+        >,
+    > {
+        let mut request = self
+            .api()
+            .stream_url()
+            .into_client_request()
+            .map_err(|error| Error::Network(error.to_string()))?;
+        if let Some(token) = self.api().token() {
+            request.headers_mut().insert(
+                "authorization",
+                format!("Bearer {token}").parse().map_err(|_| Error::Invalid("bad session token".into()))?,
+            );
+        }
+        Ok(tokio_tungstenite::connect_async(request).await.map(|(socket, _)| socket))
+    }
+
+    /// Whether a conversation's details are still on their way.
+    pub fn is_pending(&self, conversation_id: &str) -> Result<bool> {
+        Ok(self.conversation(conversation_id)?.kind == ConversationKind::Pending)
+    }
+}

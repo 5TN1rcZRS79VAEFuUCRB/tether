@@ -1,0 +1,169 @@
+//! The device's encrypted local database (SQLCipher).
+//!
+//! It holds the account secrets, OpenMLS group state, contacts,
+//! conversations and messages. The app keeps the 32-byte database key in the
+//! platform's key store (Keychain, Android Keystore, Secret Service).
+
+use std::path::Path;
+
+use openmls_sqlite_storage::{Codec, SqliteStorageProvider};
+use rusqlite::{Connection, OptionalExtension, params};
+
+use crate::error::{Error, Result};
+
+/// The codec OpenMLS uses to store its state.
+#[derive(Default)]
+pub struct JsonCodec;
+
+impl Codec for JsonCodec {
+    type Error = serde_json::Error;
+
+    fn to_vec<T: serde::Serialize>(value: &T) -> std::result::Result<Vec<u8>, Self::Error> {
+        serde_json::to_vec(value)
+    }
+
+    fn from_slice<T: serde::de::DeserializeOwned>(slice: &[u8]) -> std::result::Result<T, Self::Error> {
+        serde_json::from_slice(slice)
+    }
+}
+
+pub type MlsStorage<'a> = SqliteStorageProvider<JsonCodec, &'a Connection>;
+
+const MIGRATIONS: &[&str] = &[r#"
+CREATE TABLE account (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    server_url TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    username TEXT NOT NULL,
+    device_id TEXT NOT NULL,
+    identity_secret BLOB NOT NULL,
+    device_secret BLOB NOT NULL,
+    session_token TEXT,
+    inbox_seq INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE users (
+    user_id TEXT PRIMARY KEY,
+    username TEXT NOT NULL,
+    identity_key BLOB NOT NULL,
+    verified INTEGER NOT NULL DEFAULT 0,
+    key_changed INTEGER NOT NULL DEFAULT 0,
+    contact INTEGER NOT NULL DEFAULT 0,
+    blocked INTEGER NOT NULL DEFAULT 0,
+    fetched_at INTEGER NOT NULL
+);
+CREATE TABLE devices (
+    device_id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    platform TEXT NOT NULL,
+    signature_key BLOB NOT NULL
+);
+CREATE INDEX devices_user ON devices(user_id);
+CREATE TABLE conversations (
+    group_id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL,
+    name TEXT,
+    state TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    last_activity INTEGER NOT NULL,
+    unread INTEGER NOT NULL DEFAULT 0,
+    warning TEXT
+);
+CREATE TABLE messages (
+    id TEXT NOT NULL,
+    group_id TEXT NOT NULL,
+    sender_user_id TEXT NOT NULL,
+    sender_device_id TEXT NOT NULL,
+    sent_at INTEGER NOT NULL,
+    received_at INTEGER NOT NULL,
+    body TEXT NOT NULL,
+    status TEXT NOT NULL,
+    edited_at INTEGER,
+    deleted INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (group_id, id)
+);
+CREATE INDEX messages_order ON messages(group_id, received_at);
+"#];
+
+/// Open (or create) the database at `path`, unlocked with `key`.
+pub fn open(path: &Path, key: &[u8; 32]) -> Result<Connection> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|error| Error::Storage(error.to_string()))?;
+    }
+    let mut connection = Connection::open(path)?;
+    connection.execute_batch(&format!("PRAGMA key = \"x'{}'\";", hex::encode(key)))?;
+    // Fails here, rather than later, when the key is wrong.
+    connection
+        .query_row("SELECT count(*) FROM sqlite_master", [], |row| row.get::<_, i64>(0))
+        .map_err(|_| Error::Storage("the database key is wrong or the file is damaged".into()))?;
+    connection.execute_batch("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;")?;
+    migrate(&mut connection)?;
+    Ok(connection)
+}
+
+fn migrate(connection: &mut Connection) -> Result<()> {
+    let version: usize = connection.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+    for (index, migration) in MIGRATIONS.iter().enumerate().skip(version) {
+        let transaction = connection.transaction()?;
+        transaction.execute_batch(migration)?;
+        transaction.execute_batch(&format!("PRAGMA user_version = {}", index + 1))?;
+        transaction.commit()?;
+    }
+    SqliteStorageProvider::<JsonCodec, &mut Connection>::new(connection)
+        .run_migrations()
+        .map_err(|error| Error::Storage(format!("OpenMLS storage migration failed: {error}")))?;
+    Ok(())
+}
+
+/// The account row, if this database has one.
+pub struct AccountRow {
+    pub server_url: String,
+    pub user_id: String,
+    pub username: String,
+    pub device_id: String,
+    pub identity_secret: Vec<u8>,
+    /// The device's Ed25519 key: its MLS signature key and login key.
+    pub device_secret: Vec<u8>,
+    pub session_token: Option<String>,
+    pub inbox_seq: u64,
+}
+
+pub fn load_account(connection: &Connection) -> Result<Option<AccountRow>> {
+    Ok(connection
+        .query_row(
+            "SELECT server_url, user_id, username, device_id, identity_secret, device_secret, session_token, inbox_seq
+             FROM account WHERE id = 1",
+            [],
+            |row| {
+                Ok(AccountRow {
+                    server_url: row.get(0)?,
+                    user_id: row.get(1)?,
+                    username: row.get(2)?,
+                    device_id: row.get(3)?,
+                    identity_secret: row.get(4)?,
+                    device_secret: row.get(5)?,
+                    session_token: row.get(6)?,
+                    inbox_seq: row.get::<_, i64>(7)? as u64,
+                })
+            },
+        )
+        .optional()?)
+}
+
+pub fn save_account(connection: &Connection, account: &AccountRow) -> Result<()> {
+    connection.execute(
+        "INSERT INTO account (id, server_url, user_id, username, device_id, identity_secret, device_secret, session_token, inbox_seq)
+         VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        params![
+            account.server_url,
+            account.user_id,
+            account.username,
+            account.device_id,
+            account.identity_secret,
+            account.device_secret,
+            account.session_token,
+            account.inbox_seq as i64
+        ],
+    )?;
+    Ok(())
+}

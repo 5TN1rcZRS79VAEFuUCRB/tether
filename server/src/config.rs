@@ -1,0 +1,109 @@
+//! The server's settings, read from a TOML file.
+
+use std::{net::SocketAddr, path::PathBuf};
+
+use serde::Deserialize;
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Config {
+    /// Where to listen. Keep it on loopback behind a tunnel or reverse proxy.
+    #[serde(default = "default_listen")]
+    pub listen: SocketAddr,
+    /// Holds `tether.db` and the `blobs/` folder.
+    pub data_dir: PathBuf,
+    /// Take the client's address from the `CF-Connecting-IP` header (set by
+    /// Cloudflare). Only turn this on when the server is reachable through
+    /// Cloudflare alone.
+    #[serde(default)]
+    pub trust_cloudflare_ip: bool,
+    #[serde(default)]
+    pub signup: SignupConfig,
+    #[serde(default)]
+    pub quota: QuotaConfig,
+    /// Without this, calls are turned off.
+    pub livekit: Option<LivekitConfig>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SignupConfig {
+    /// Need an invite code to sign up. `tether-server admin signups` overrides this.
+    #[serde(default)]
+    pub invite_only: bool,
+    /// Accounts one address may create per day.
+    #[serde(default = "default_per_ip_per_day")]
+    pub per_ip_per_day: u32,
+}
+
+impl Default for SignupConfig {
+    fn default() -> Self {
+        Self {
+            invite_only: false,
+            per_ip_per_day: default_per_ip_per_day(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct QuotaConfig {
+    /// Attachment bytes one account may keep on the server.
+    #[serde(default = "default_storage_bytes")]
+    pub storage_bytes: u64,
+    /// Attachments are deleted after this many days.
+    #[serde(default = "default_blob_days")]
+    pub blob_days: u32,
+    /// Inbox items one device may have waiting before new ones are refused.
+    #[serde(default = "default_inbox_items")]
+    pub inbox_items: u32,
+}
+
+impl Default for QuotaConfig {
+    fn default() -> Self {
+        Self {
+            storage_bytes: default_storage_bytes(),
+            blob_days: default_blob_days(),
+            inbox_items: default_inbox_items(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LivekitConfig {
+    /// The address clients connect to, such as `wss://l.example.com`.
+    pub ws_url: String,
+    /// The address this server reaches LiveKit's API at, such as `http://127.0.0.1:7880`.
+    pub api_url: String,
+    pub api_key: String,
+    pub api_secret: String,
+}
+
+fn default_listen() -> SocketAddr {
+    "127.0.0.1:8095".parse().expect("valid address")
+}
+
+fn default_per_ip_per_day() -> u32 {
+    5
+}
+
+fn default_storage_bytes() -> u64 {
+    2 * 1024 * 1024 * 1024
+}
+
+fn default_blob_days() -> u32 {
+    30
+}
+
+fn default_inbox_items() -> u32 {
+    50_000
+}
+
+impl Config {
+    pub fn load(path: &std::path::Path) -> anyhow::Result<Self> {
+        let text = std::fs::read_to_string(path)
+            .map_err(|error| anyhow::anyhow!("could not read {}: {error}", path.display()))?;
+        Ok(toml::from_str(&text)?)
+    }
+}

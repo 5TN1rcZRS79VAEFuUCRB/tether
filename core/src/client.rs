@@ -1,0 +1,575 @@
+//! The client: one signed-in device.
+
+use std::{
+    path::PathBuf,
+    sync::{Arc, Mutex, MutexGuard},
+};
+
+use ed25519_dalek::SigningKey;
+use openmls::prelude::{tls_codec::Serialize as _, *};
+use openmls_basic_credential::SignatureKeyPair;
+use openmls_rust_crypto::RustCrypto;
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+use tether_proto::{
+    self as proto, KeyPackageCount, LinkApproval, LinkComplete, LinkCreated, LinkRequest, NewDevice, RegisterRequest,
+    SessionResponse, UploadKeyPackages, UserInfo, cert::DeviceCertificate,
+};
+use tokio::sync::broadcast;
+
+use crate::{
+    api::{Api, Login},
+    error::{Error, Result},
+    provider::Provider,
+    seal::{self, LinkKey},
+    store::{self, AccountRow},
+    views::{Account, Event, Person},
+};
+
+pub(crate) const CIPHERSUITE: Ciphersuite = Ciphersuite::MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519;
+
+/// Key packages to keep on the server for this device.
+const KEY_PACKAGE_TARGET: u32 = 60;
+const KEY_PACKAGE_LOW: u32 = 20;
+
+/// Where an account lives on this device.
+#[derive(Debug, Clone)]
+pub struct ClientConfig {
+    pub server_url: String,
+    /// The folder for the encrypted database.
+    pub data_dir: PathBuf,
+    /// The database key, kept by the app in the platform's key store.
+    pub db_key: [u8; 32],
+}
+
+impl ClientConfig {
+    fn db_path(&self) -> PathBuf {
+        self.data_dir.join("tether.db")
+    }
+}
+
+/// A signed-in device. Cheap to clone; clones share everything.
+#[derive(Clone)]
+pub struct Client {
+    pub(crate) inner: Arc<Inner>,
+}
+
+impl std::fmt::Debug for Client {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.debug_struct("Client").field("account", &self.inner.account).finish_non_exhaustive()
+    }
+}
+
+pub(crate) struct Inner {
+    pub db: Mutex<Connection>,
+    pub crypto: RustCrypto,
+    pub api: Api,
+    pub account: Account,
+    pub identity: SigningKey,
+    pub signer: SignatureKeyPair,
+    /// Held while changing MLS state, so sending and syncing never interleave.
+    pub op: tokio::sync::Mutex<()>,
+    pub events: broadcast::Sender<Event>,
+    pub follow_ups: Mutex<crate::sync::FollowUps>,
+}
+
+/// What an existing device hands a new one when linking.
+#[derive(Serialize, Deserialize)]
+struct LinkSecrets {
+    user_id: String,
+    username: String,
+    identity_secret: Vec<u8>,
+}
+
+/// A new device waiting for an existing one to approve it.
+pub struct PendingLink {
+    config: ClientConfig,
+    api: Api,
+    key: LinkKey,
+    link_id: String,
+    device_name: String,
+    platform: String,
+}
+
+impl PendingLink {
+    /// Show this (as a QR code or text) to the existing device.
+    pub fn code(&self) -> String {
+        format!("tether-link:{}:{}", self.link_id, proto::b64::encode(&self.key.public()))
+    }
+
+    /// Wait (up to 10 minutes) for the existing device, then set up this one.
+    pub async fn wait(self) -> Result<Client> {
+        let path = format!("/v1/link/{}/sealed", self.link_id);
+        let sealed = loop {
+            if let Some(approval) = self.api.get_pending::<LinkApproval>(&path).await? {
+                break approval.sealed;
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        };
+        let secrets: LinkSecrets = serde_json::from_slice(&self.key.open(&sealed)?)
+            .map_err(|_| Error::Crypto("the link answer is malformed".into()))?;
+        let identity_secret: [u8; 32] = secrets
+            .identity_secret
+            .as_slice()
+            .try_into()
+            .map_err(|_| Error::Crypto("the identity key is malformed".into()))?;
+        let identity = SigningKey::from_bytes(&identity_secret);
+        let device_key = SigningKey::generate(&mut rand::rngs::OsRng);
+        let signer = signer_for(&device_key);
+        let device_id = uuid::Uuid::new_v4().to_string();
+        let certificate = certificate(&identity, &secrets.user_id, &device_id, signer.public());
+        let session: SessionResponse = self
+            .api
+            .post(
+                &format!("/v1/link/{}/complete", self.link_id),
+                &LinkComplete {
+                    user_id: secrets.user_id.clone(),
+                    device_id: device_id.clone(),
+                    device: NewDevice {
+                        name: self.device_name.clone(),
+                        platform: self.platform.clone(),
+                        signature_key: signer.public().to_vec(),
+                    },
+                    certificate,
+                },
+            )
+            .await?;
+        Client::finish_setup(self.config, self.api, identity, device_key, session, &secrets.username).await
+    }
+}
+
+/// The OpenMLS signer for a device key.
+fn signer_for(device_key: &SigningKey) -> SignatureKeyPair {
+    SignatureKeyPair::from_raw(
+        SignatureScheme::ED25519,
+        device_key.to_bytes().to_vec(),
+        device_key.verifying_key().to_bytes().to_vec(),
+    )
+}
+
+fn certificate(identity: &SigningKey, user_id: &str, device_id: &str, signature_key: &[u8]) -> Vec<u8> {
+    DeviceCertificate {
+        user_id: user_id.to_owned(),
+        device_id: device_id.to_owned(),
+        signature_key: signature_key.to_vec(),
+        issued_at: crate::now_ms(),
+    }
+    .sign(identity)
+}
+
+fn check_platform(platform: &str) -> Result<()> {
+    if matches!(platform, "linux" | "windows" | "android" | "ios" | "cli") {
+        Ok(())
+    } else {
+        Err(Error::Invalid(format!("unknown platform {platform}")))
+    }
+}
+
+impl Client {
+    /// Create a new account, with this device as its first.
+    pub async fn register(config: ClientConfig, username: &str, device_name: &str, platform: &str) -> Result<Self> {
+        let username = username.trim().to_lowercase();
+        if !proto::valid_username(&username) {
+            return Err(Error::Invalid(
+                "Usernames are 3 to 32 lowercase letters, digits, _ or ., starting with a letter.".into(),
+            ));
+        }
+        check_platform(platform)?;
+        if config.db_path().exists() {
+            return Err(Error::Invalid("This device already has an account.".into()));
+        }
+        let identity = SigningKey::generate(&mut rand::rngs::OsRng);
+        let device_key = SigningKey::generate(&mut rand::rngs::OsRng);
+        let signer = signer_for(&device_key);
+        let user_id = uuid::Uuid::new_v4().to_string();
+        let device_id = uuid::Uuid::new_v4().to_string();
+        let api = Api::new(&config.server_url)?;
+        let session: SessionResponse = api
+            .post(
+                "/v1/register",
+                &RegisterRequest {
+                    username: username.clone(),
+                    identity_key: identity.verifying_key().to_bytes().to_vec(),
+                    device: NewDevice {
+                        name: device_name.to_owned(),
+                        platform: platform.to_owned(),
+                        signature_key: signer.public().to_vec(),
+                    },
+                    device_id: device_id.clone(),
+                    user_id: user_id.clone(),
+                    certificate: certificate(&identity, &user_id, &device_id, signer.public()),
+                    invite_code: None,
+                },
+            )
+            .await?;
+        Self::finish_setup(config, api, identity, device_key, session, &username).await
+    }
+
+    /// Start linking this device to an account that exists on another device.
+    pub async fn begin_link(config: ClientConfig, device_name: &str, platform: &str) -> Result<PendingLink> {
+        check_platform(platform)?;
+        if config.db_path().exists() {
+            return Err(Error::Invalid("This device already has an account.".into()));
+        }
+        let api = Api::new(&config.server_url)?;
+        let key = LinkKey::generate();
+        let created: LinkCreated = api
+            .post("/v1/link", &LinkRequest { ephemeral_key: key.public().to_vec() })
+            .await?;
+        Ok(PendingLink {
+            config,
+            api,
+            key,
+            link_id: created.link_id,
+            device_name: device_name.to_owned(),
+            platform: platform.to_owned(),
+        })
+    }
+
+    async fn finish_setup(
+        config: ClientConfig,
+        api: Api,
+        identity: SigningKey,
+        device_key: SigningKey,
+        session: SessionResponse,
+        username: &str,
+    ) -> Result<Self> {
+        let connection = store::open(&config.db_path(), &config.db_key)?;
+        store::save_account(
+            &connection,
+            &AccountRow {
+                server_url: config.server_url.clone(),
+                user_id: session.user_id.clone(),
+                username: username.to_owned(),
+                device_id: session.device_id.clone(),
+                identity_secret: identity.to_bytes().to_vec(),
+                device_secret: device_key.to_bytes().to_vec(),
+                session_token: Some(session.session_token.clone()),
+                inbox_seq: 0,
+            },
+        )?;
+        let client = Self::assemble(config, connection, api)?;
+        client.replenish_key_packages().await?;
+        Ok(client)
+    }
+
+    /// Open the account already on this device.
+    pub async fn open(config: ClientConfig) -> Result<Self> {
+        if !config.db_path().exists() {
+            return Err(Error::NotFound("An account on this device".into()));
+        }
+        let connection = store::open(&config.db_path(), &config.db_key)?;
+        let api = Api::new(&config.server_url)?;
+        let client = Self::assemble(config, connection, api)?;
+        {
+            // Catch up on anything a previous run didn't finish.
+            let mut follow_ups = client.follow_ups();
+            follow_ups.own_devices = true;
+            follow_ups.key_packages = true;
+            follow_ups.proposals = client.groups_with_proposals()?;
+        }
+        if let Err(error) = client.recover_pending_commits().await {
+            tracing::warn!("couldn't check unfinished changes: {error}");
+        }
+        Ok(client)
+    }
+
+    /// Whether this device already has an account.
+    pub fn exists(config: &ClientConfig) -> bool {
+        config.db_path().exists()
+    }
+
+    fn assemble(config: ClientConfig, connection: Connection, api: Api) -> Result<Self> {
+        let row = store::load_account(&connection)?.ok_or_else(|| Error::NotFound("The account".into()))?;
+        let identity_secret: [u8; 32] = row
+            .identity_secret
+            .as_slice()
+            .try_into()
+            .map_err(|_| Error::Storage("the identity key is malformed".into()))?;
+        let device_secret: [u8; 32] = row
+            .device_secret
+            .as_slice()
+            .try_into()
+            .map_err(|_| Error::Storage("the device key is malformed".into()))?;
+        let signing_key = SigningKey::from_bytes(&device_secret);
+        let signer = signer_for(&signing_key);
+        api.set_token(row.session_token.clone());
+        api.set_login(Login { device_id: row.device_id.clone(), signing_key });
+        let (events, _) = broadcast::channel(256);
+        Ok(Self {
+            inner: Arc::new(Inner {
+                db: Mutex::new(connection),
+                crypto: RustCrypto::default(),
+                api,
+                account: Account {
+                    user_id: row.user_id,
+                    username: row.username,
+                    device_id: row.device_id,
+                    server_url: config.server_url,
+                },
+                identity: SigningKey::from_bytes(&identity_secret),
+                signer,
+                op: tokio::sync::Mutex::new(()),
+                events,
+                follow_ups: Mutex::default(),
+            }),
+        })
+    }
+
+    pub fn account(&self) -> &Account {
+        &self.inner.account
+    }
+
+    /// Listen for things that happen.
+    pub fn events(&self) -> broadcast::Receiver<Event> {
+        self.inner.events.subscribe()
+    }
+
+    pub(crate) fn emit(&self, event: Event) {
+        let _ = self.inner.events.send(event);
+    }
+
+    pub(crate) fn db(&self) -> MutexGuard<'_, Connection> {
+        self.inner.db.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    pub(crate) fn api(&self) -> &Api {
+        &self.inner.api
+    }
+
+    pub(crate) fn crypto(&self) -> &RustCrypto {
+        &self.inner.crypto
+    }
+
+    pub(crate) fn signer(&self) -> &SignatureKeyPair {
+        &self.inner.signer
+    }
+
+    pub(crate) fn credential_with_key(&self) -> CredentialWithKey {
+        let identity = proto::credential_identity(&self.inner.account.user_id, &self.inner.account.device_id);
+        CredentialWithKey {
+            credential: BasicCredential::new(identity.into_bytes()).into(),
+            signature_key: self.inner.signer.public().into(),
+        }
+    }
+
+    /// Approve a new device of this account, given the code it shows.
+    pub async fn approve_link(&self, code: &str) -> Result<()> {
+        let rest = code
+            .trim()
+            .strip_prefix("tether-link:")
+            .ok_or_else(|| Error::Invalid("That isn't a Tether link code.".into()))?;
+        let (link_id, key) = rest
+            .split_once(':')
+            .ok_or_else(|| Error::Invalid("That link code is incomplete.".into()))?;
+        let key: [u8; 32] = proto::b64::decode(key)
+            .ok()
+            .and_then(|key| key.try_into().ok())
+            .ok_or_else(|| Error::Invalid("That link code is damaged.".into()))?;
+        let secrets = serde_json::to_vec(&LinkSecrets {
+            user_id: self.inner.account.user_id.clone(),
+            username: self.inner.account.username.clone(),
+            identity_secret: self.inner.identity.to_bytes().to_vec(),
+        })
+        .map_err(|error| Error::Invalid(error.to_string()))?;
+        // The key comes from the code itself, so the server can't swap in its own.
+        let sealed = seal::seal_for_link(&key, &secrets)?;
+        self.api()
+            .post_empty(&format!("/v1/link/{link_id}/approve"), &LinkApproval { sealed })
+            .await
+    }
+
+    /// Keep enough key packages on the server for others to add this device.
+    pub(crate) async fn replenish_key_packages(&self) -> Result<()> {
+        let count: KeyPackageCount = self.api().get("/v1/keypackages/count").await?;
+        if count.count >= KEY_PACKAGE_LOW && count.has_last_resort {
+            return Ok(());
+        }
+        let wanted = KEY_PACKAGE_TARGET.saturating_sub(count.count) as usize;
+        let (key_packages, last_resort) = {
+            let connection = self.db();
+            let provider = Provider::new(self.crypto(), &connection);
+            let mut key_packages = Vec::with_capacity(wanted);
+            for _ in 0..wanted {
+                key_packages.push(self.new_key_package(&provider, false)?);
+            }
+            let last_resort = (!count.has_last_resort)
+                .then(|| self.new_key_package(&provider, true))
+                .transpose()?;
+            (key_packages, last_resort)
+        };
+        self.api()
+            .post_empty("/v1/keypackages", &UploadKeyPackages { key_packages, last_resort })
+            .await
+    }
+
+    fn new_key_package(&self, provider: &Provider, last_resort: bool) -> Result<Vec<u8>> {
+        let capabilities = Capabilities::new(None, Some(&[CIPHERSUITE]), Some(&[ExtensionType::LastResort]), None, None);
+        let mut builder = KeyPackage::builder().leaf_node_capabilities(capabilities);
+        if last_resort {
+            builder = builder.mark_as_last_resort();
+        }
+        let bundle = builder
+            .build(CIPHERSUITE, provider, self.signer(), self.credential_with_key())
+            .map_err(Error::crypto)?;
+        bundle.key_package().tls_serialize_detached().map_err(Error::crypto)
+    }
+
+    /// Look someone up on the server and remember (or re-check) their keys.
+    pub async fn find_user(&self, username: &str) -> Result<Person> {
+        let username = username.trim().trim_start_matches('@').to_lowercase();
+        let info: UserInfo = self.api().get(&format!("/v1/users/by-name/{username}")).await?;
+        self.remember_user(&info)?;
+        self.person(&info.user_id)
+    }
+
+    fn groups_with_proposals(&self) -> Result<std::collections::BTreeSet<String>> {
+        let ids: Vec<String> = self
+            .db()
+            .prepare("SELECT group_id FROM conversations WHERE state != 'left'")?
+            .query_map([], |row| row.get(0))?
+            .collect::<std::result::Result<_, _>>()?;
+        let connection = self.db();
+        let provider = Provider::new(self.crypto(), &connection);
+        Ok(ids
+            .into_iter()
+            .filter(|id| {
+                crate::groups::load_group(&provider, id).is_ok_and(|group| group.pending_proposals().next().is_some())
+            })
+            .collect())
+    }
+
+    pub(crate) async fn refresh_user(&self, user_id: &str) -> Result<()> {
+        let info: UserInfo = self.api().get(&format!("/v1/users/{user_id}")).await?;
+        self.remember_user(&info)
+    }
+
+    /// Store a user's identity key (trusting it the first time) and their
+    /// devices whose certificates check out.
+    fn remember_user(&self, info: &UserInfo) -> Result<()> {
+        if info.user_id == self.inner.account.user_id
+            && info.identity_key != self.inner.identity.verifying_key().to_bytes()
+        {
+            return Err(Error::Crypto("the server sent a different identity key for your own account".into()));
+        }
+        let mut connection = self.db();
+        let transaction = connection.transaction()?;
+        let known: Option<Vec<u8>> = transaction
+            .query_row("SELECT identity_key FROM users WHERE user_id = ?1", params![info.user_id], |row| row.get(0))
+            .optional()?;
+        match known {
+            None => {
+                transaction.execute(
+                    "INSERT INTO users (user_id, username, identity_key, fetched_at) VALUES (?1, ?2, ?3, ?4)",
+                    params![info.user_id, info.username, info.identity_key, crate::now_ms()],
+                )?;
+            }
+            Some(key) if key != info.identity_key => {
+                transaction.execute(
+                    "UPDATE users SET identity_key = ?2, username = ?3, key_changed = 1, verified = 0, fetched_at = ?4
+                     WHERE user_id = ?1",
+                    params![info.user_id, info.identity_key, info.username, crate::now_ms()],
+                )?;
+            }
+            Some(_) => {
+                transaction.execute(
+                    "UPDATE users SET username = ?2, fetched_at = ?3 WHERE user_id = ?1",
+                    params![info.user_id, info.username, crate::now_ms()],
+                )?;
+            }
+        }
+        transaction.execute("DELETE FROM devices WHERE user_id = ?1", params![info.user_id])?;
+        for device in &info.devices {
+            let valid = DeviceCertificate::verify(&device.certificate, &info.identity_key).is_ok_and(|certificate| {
+                certificate.user_id == info.user_id
+                    && certificate.device_id == device.device_id
+                    && certificate.signature_key == device.signature_key
+            });
+            if !valid {
+                tracing::warn!(user = %info.user_id, device = %device.device_id, "skipping a device with a bad certificate");
+                continue;
+            }
+            transaction.execute(
+                "INSERT OR REPLACE INTO devices (device_id, user_id, name, platform, signature_key) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![device.device_id, info.user_id, device.name, device.platform, device.signature_key],
+            )?;
+        }
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// Someone this device knows about.
+    pub fn person(&self, user_id: &str) -> Result<Person> {
+        person(&self.db(), user_id)?.ok_or_else(|| Error::NotFound(format!("User {user_id}")))
+    }
+
+    /// The safety number to compare with someone in person.
+    pub fn safety_number(&self, user_id: &str) -> Result<String> {
+        let theirs: Vec<u8> = self
+            .db()
+            .query_row("SELECT identity_key FROM users WHERE user_id = ?1", params![user_id], |row| row.get(0))
+            .optional()?
+            .ok_or_else(|| Error::NotFound(format!("User {user_id}")))?;
+        let ours = self.inner.identity.verifying_key().to_bytes();
+        Ok(seal::safety_number((&self.inner.account.user_id, &ours), (user_id, &theirs)))
+    }
+
+    /// Mark someone's safety number as compared (or not).
+    pub fn set_verified(&self, user_id: &str, verified: bool) -> Result<()> {
+        self.db().execute(
+            "UPDATE users SET verified = ?2, key_changed = 0 WHERE user_id = ?1",
+            params![user_id, verified],
+        )?;
+        self.emit(Event::ConversationsChanged);
+        Ok(())
+    }
+
+    /// Block someone: they can't add you to conversations, and their messages are hidden.
+    pub async fn block(&self, user_id: &str) -> Result<()> {
+        self.api()
+            .post_empty("/v1/block", &proto::BlockRequest { user_id: user_id.to_owned() })
+            .await?;
+        self.db()
+            .execute("UPDATE users SET blocked = 1, contact = 0 WHERE user_id = ?1", params![user_id])?;
+        self.emit(Event::ConversationsChanged);
+        Ok(())
+    }
+
+    pub async fn unblock(&self, user_id: &str) -> Result<()> {
+        self.api()
+            .post_empty("/v1/unblock", &proto::BlockRequest { user_id: user_id.to_owned() })
+            .await?;
+        self.db().execute("UPDATE users SET blocked = 0 WHERE user_id = ?1", params![user_id])?;
+        self.emit(Event::ConversationsChanged);
+        Ok(())
+    }
+
+    /// Tell the server where to wake this device (phones).
+    pub async fn register_push(&self, service: &str, token: Option<String>, voip_token: Option<String>) -> Result<()> {
+        self.api()
+            .post_empty(
+                "/v1/push",
+                &proto::RegisterPush { service: service.to_owned(), token, voip_token },
+            )
+            .await
+    }
+}
+
+pub(crate) fn person(connection: &Connection, user_id: &str) -> Result<Option<Person>> {
+    Ok(connection
+        .query_row(
+            "SELECT user_id, username, verified, key_changed, contact, blocked FROM users WHERE user_id = ?1",
+            params![user_id],
+            |row| {
+                Ok(Person {
+                    user_id: row.get(0)?,
+                    username: row.get(1)?,
+                    verified: row.get(2)?,
+                    key_changed: row.get(3)?,
+                    contact: row.get(4)?,
+                    blocked: row.get(5)?,
+                })
+            },
+        )
+        .optional()?)
+}

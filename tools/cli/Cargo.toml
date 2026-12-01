@@ -1,0 +1,18 @@
+[package]
+name = "tether-cli"
+version.workspace = true
+edition.workspace = true
+description = "A Tether client for the terminal, for testing and debugging."
+
+[[bin]]
+name = "tether-cli"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive", "env"] }
+hex = "0.4"
+rand = "0.8"
+tether-core = { path = "../../core" }
+tokio = { workspace = true }
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }

@@ -1,0 +1,29 @@
+//! tether-core: everything the Tether apps share.
+//!
+//! Accounts and device keys, end-to-end encrypted conversations (MLS, via
+//! OpenMLS), the encrypted local database, talking to the server, and call
+//! keys. The desktop app uses it directly; the phone apps through UniFFI.
+
+mod api;
+mod client;
+mod error;
+mod groups;
+pub mod payload;
+mod provider;
+pub mod seal;
+mod store;
+mod sync;
+mod views;
+
+pub use client::{Client, ClientConfig, PendingLink};
+pub use error::{Error, Result};
+pub use payload::Attachment;
+pub use views::*;
+
+/// Milliseconds since the Unix epoch.
+pub(crate) fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_millis() as i64)
+        .unwrap_or_default()
+}

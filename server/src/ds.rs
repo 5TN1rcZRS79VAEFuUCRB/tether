@@ -1,0 +1,370 @@
+//! The MLS delivery service.
+//!
+//! The server follows every group with an OpenMLS [`PublicGroup`]: it sees
+//! commits (they're signed but not encrypted), checks them, and so always knows
+//! exactly which devices are in a group. Application messages stay encrypted;
+//! the server only checks their epoch and passes them on.
+
+use std::collections::BTreeSet;
+
+use openmls::prelude::{tls_codec::Deserialize as _, *};
+use openmls_rust_crypto::RustCrypto;
+use rusqlite::{Connection, OptionalExtension, params};
+use tether_proto::{InboxKind, parse_credential_identity};
+
+use crate::{
+    db::{MlsStorage, now_ms},
+    error::{AppError, AppResult},
+};
+
+/// A device that the server knows, from the device's MLS credential.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct DeviceRef {
+    pub user_id: String,
+    pub device_id: String,
+}
+
+/// An inbox item that was just stored, so the device can be woken up.
+#[derive(Debug, Clone)]
+pub struct Delivery {
+    pub device_id: String,
+    pub seq: u64,
+    /// Ring for a call rather than a plain wake-up.
+    pub ring: bool,
+}
+
+pub fn parse_group_id(hex_id: &str) -> AppResult<GroupId> {
+    let bytes = hex::decode(hex_id).map_err(|_| AppError::bad_request("bad_group_id", "Bad group id."))?;
+    if bytes.len() != 16 {
+        return Err(AppError::bad_request("bad_group_id", "Group ids are 16 bytes."));
+    }
+    Ok(GroupId::from_slice(&bytes))
+}
+
+/// Check that an MLS member is a registered, working device, and that its key
+/// is the one the device registered.
+fn member_device(connection: &Connection, credential: &Credential, signature_key: &[u8]) -> AppResult<DeviceRef> {
+    let basic = BasicCredential::try_from(credential.clone())
+        .map_err(|_| AppError::bad_request("bad_credential", "Only basic credentials are allowed."))?;
+    let (user_id, device_id) = parse_credential_identity(basic.identity())
+        .ok_or_else(|| AppError::bad_request("bad_credential", "Malformed credential."))?;
+    let row: Option<(String, Vec<u8>, bool, bool)> = connection
+        .query_row(
+            "SELECT d.user_id, d.signature_key, d.removed, u.banned
+             FROM devices d JOIN users u ON u.user_id = d.user_id WHERE d.device_id = ?1",
+            params![device_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .optional()?;
+    match row {
+        Some((owner, key, false, false)) if owner == user_id && key == signature_key => {
+            Ok(DeviceRef { user_id, device_id })
+        }
+        Some(_) => Err(AppError::forbidden("bad_member", "A device in this group isn't valid.")),
+        None => Err(AppError::bad_request("unknown_device", "A device in this group isn't registered.")),
+    }
+}
+
+fn members(connection: &Connection, group: &PublicGroup) -> AppResult<BTreeSet<DeviceRef>> {
+    group
+        .members()
+        .map(|member| member_device(connection, &member.credential, &member.signature_key))
+        .collect()
+}
+
+pub fn is_member(connection: &Connection, group_id: &str, device_id: &str) -> AppResult<bool> {
+    Ok(connection
+        .query_row(
+            "SELECT 1 FROM group_members WHERE group_id = ?1 AND device_id = ?2",
+            params![group_id, device_id],
+            |_| Ok(()),
+        )
+        .optional()?
+        .is_some())
+}
+
+fn group_epoch(connection: &Connection, group_id: &str) -> AppResult<u64> {
+    connection
+        .query_row("SELECT epoch FROM groups WHERE group_id = ?1", params![group_id], |row| {
+            row.get::<_, i64>(0)
+        })
+        .optional()?
+        .map(|epoch| epoch as u64)
+        .ok_or_else(|| AppError::not_found("unknown_group", "No such group."))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn enqueue(
+    connection: &Connection,
+    device_id: &str,
+    kind: InboxKind,
+    group_id: &str,
+    sender: &DeviceRef,
+    payload: &[u8],
+    ring: bool,
+) -> AppResult<Delivery> {
+    let kind = serde_json::to_value(kind)
+        .ok()
+        .and_then(|value| value.as_str().map(str::to_owned))
+        .unwrap_or_default();
+    connection.execute(
+        "INSERT INTO inbox (device_id, kind, group_id, sender_user_id, sender_device_id, payload, server_time)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![device_id, kind, group_id, sender.user_id, sender.device_id, payload, now_ms()],
+    )?;
+    Ok(Delivery {
+        device_id: device_id.to_owned(),
+        seq: connection.last_insert_rowid() as u64,
+        ring,
+    })
+}
+
+fn blocked_between(connection: &Connection, blocker: &str, blocked: &str) -> AppResult<bool> {
+    Ok(connection
+        .query_row(
+            "SELECT 1 FROM blocks WHERE user_id = ?1 AND blocked_user_id = ?2",
+            params![blocker, blocked],
+            |_| Ok(()),
+        )
+        .optional()?
+        .is_some())
+}
+
+/// Start following a new group. Only its creator's device may be in it.
+pub fn create_group(connection: &mut Connection, crypto: &RustCrypto, caller: &DeviceRef, group_info: &[u8]) -> AppResult<String> {
+    let message = MlsMessageIn::tls_deserialize_exact(group_info)
+        .map_err(|_| AppError::bad_request("bad_message", "Malformed group info."))?;
+    let MlsMessageBodyIn::GroupInfo(group_info) = message.extract() else {
+        return Err(AppError::bad_request("bad_message", "Expected a group info."));
+    };
+    let ratchet_tree = group_info
+        .extensions()
+        .ratchet_tree()
+        .ok_or_else(|| AppError::bad_request("bad_message", "The group info needs its ratchet tree."))?
+        .ratchet_tree()
+        .clone();
+    let group_id = hex::encode(group_info.group_id().as_slice());
+
+    let transaction = connection.transaction()?;
+    let exists = transaction
+        .query_row("SELECT 1 FROM groups WHERE group_id = ?1", params![group_id], |_| Ok(()))
+        .optional()?
+        .is_some();
+    if exists {
+        return Err(AppError::conflict("group_exists", "That group id is taken."));
+    }
+    let storage = MlsStorage::new(&transaction);
+    let (group, _) = PublicGroup::from_external(crypto, &storage, ratchet_tree, group_info, ProposalStore::new())
+        .map_err(|error| AppError::bad_request("bad_group", format!("The group isn't valid: {error}")))?;
+    let devices = members(&transaction, &group)?;
+    if devices.len() != 1 || !devices.contains(caller) {
+        return Err(AppError::bad_request("bad_group", "A new group must hold only your device."));
+    }
+    transaction.execute(
+        "INSERT INTO groups (group_id, epoch, created_at) VALUES (?1, ?2, ?3)",
+        params![group_id, group.group_context().epoch().as_u64() as i64, now_ms()],
+    )?;
+    transaction.execute(
+        "INSERT INTO group_members (group_id, device_id) VALUES (?1, ?2)",
+        params![group_id, caller.device_id],
+    )?;
+    transaction.commit()?;
+    Ok(group_id)
+}
+
+/// Check a commit, apply it, and queue it for everyone it concerns.
+pub fn commit(
+    connection: &mut Connection,
+    crypto: &RustCrypto,
+    caller: &DeviceRef,
+    group_id_hex: &str,
+    commit: &[u8],
+    welcome: Option<&[u8]>,
+) -> AppResult<(u64, Vec<Delivery>)> {
+    let group_id = parse_group_id(group_id_hex)?;
+    let message = MlsMessageIn::tls_deserialize_exact(commit)
+        .map_err(|_| AppError::bad_request("bad_message", "Malformed commit."))?;
+    let message = message
+        .try_into_protocol_message()
+        .map_err(|_| AppError::bad_request("bad_message", "Expected a commit."))?;
+    if message.group_id() != &group_id {
+        return Err(AppError::bad_request("bad_message", "The commit is for another group."));
+    }
+    if !matches!(message, ProtocolMessage::PublicMessage(_)) || message.content_type() != ContentType::Commit {
+        return Err(AppError::bad_request("bad_message", "Commits must be signed, unencrypted commits."));
+    }
+
+    let transaction = connection.transaction()?;
+    let epoch = group_epoch(&transaction, group_id_hex)?;
+    if message.epoch().as_u64() != epoch {
+        return Err(AppError::stale_epoch(epoch));
+    }
+    let storage = MlsStorage::new(&transaction);
+    let mut group = PublicGroup::load(&storage, &group_id)?
+        .ok_or_else(|| AppError::internal("group state is missing"))?;
+    let before = members(&transaction, &group)?;
+
+    let processed = group
+        .process_message(crypto, message)
+        .map_err(|error| AppError::bad_request("bad_commit", format!("The commit isn't valid: {error}")))?;
+    let sender = BasicCredential::try_from(processed.credential().clone())
+        .ok()
+        .and_then(|credential| parse_credential_identity(credential.identity()));
+    if sender != Some((caller.user_id.clone(), caller.device_id.clone())) {
+        return Err(AppError::forbidden("not_sender", "You can only send your own commits."));
+    }
+    let ProcessedMessageContent::StagedCommitMessage(staged) = processed.into_content() else {
+        return Err(AppError::bad_request("bad_message", "Expected a commit."));
+    };
+    group
+        .merge_commit(&storage, *staged)
+        .map_err(|error| AppError::internal(format!("merging a checked commit failed: {error}")))?;
+    let after = members(&transaction, &group)?;
+    let added: Vec<&DeviceRef> = after.difference(&before).collect();
+
+    for device in &added {
+        if blocked_between(&transaction, &device.user_id, &caller.user_id)? {
+            return Err(AppError::forbidden("blocked", "Someone you're adding has blocked you."));
+        }
+    }
+    if !added.is_empty() && welcome.is_none() {
+        return Err(AppError::bad_request("missing_welcome", "Adding devices needs a Welcome."));
+    }
+    if let Some(welcome) = welcome {
+        let parsed = MlsMessageIn::tls_deserialize_exact(welcome).map(MlsMessageIn::extract);
+        if !matches!(parsed, Ok(MlsMessageBodyIn::Welcome(_))) {
+            return Err(AppError::bad_request("bad_message", "Malformed Welcome."));
+        }
+    }
+
+    let new_epoch = group.group_context().epoch().as_u64();
+    transaction.execute(
+        "UPDATE groups SET epoch = ?2 WHERE group_id = ?1",
+        params![group_id_hex, new_epoch as i64],
+    )?;
+    transaction.execute("DELETE FROM group_members WHERE group_id = ?1", params![group_id_hex])?;
+    for device in &after {
+        transaction.execute(
+            "INSERT INTO group_members (group_id, device_id) VALUES (?1, ?2)",
+            params![group_id_hex, device.device_id],
+        )?;
+    }
+
+    let mut deliveries = Vec::new();
+    // Everyone who was in the group, including removed devices, learns of the commit.
+    for device in before.iter().filter(|device| *device != caller) {
+        deliveries.push(enqueue(&transaction, &device.device_id, InboxKind::Commit, group_id_hex, caller, commit, false)?);
+    }
+    if let Some(welcome) = welcome {
+        for device in &added {
+            deliveries.push(enqueue(&transaction, &device.device_id, InboxKind::Welcome, group_id_hex, caller, welcome, false)?);
+        }
+    }
+    transaction.commit()?;
+    Ok((new_epoch, deliveries))
+}
+
+/// Check a proposal (such as "remove me"), remember it so the commit that
+/// covers it can be checked, and pass it to the group's other devices.
+pub fn proposal(
+    connection: &mut Connection,
+    crypto: &RustCrypto,
+    caller: &DeviceRef,
+    group_id_hex: &str,
+    proposal: &[u8],
+) -> AppResult<Vec<Delivery>> {
+    let group_id = parse_group_id(group_id_hex)?;
+    let message = MlsMessageIn::tls_deserialize_exact(proposal)
+        .map_err(|_| AppError::bad_request("bad_message", "Malformed proposal."))?
+        .try_into_protocol_message()
+        .map_err(|_| AppError::bad_request("bad_message", "Expected a proposal."))?;
+    if message.group_id() != &group_id
+        || !matches!(message, ProtocolMessage::PublicMessage(_))
+        || message.content_type() != ContentType::Proposal
+    {
+        return Err(AppError::bad_request("bad_message", "Expected a signed, unencrypted proposal for this group."));
+    }
+
+    let transaction = connection.transaction()?;
+    let epoch = group_epoch(&transaction, group_id_hex)?;
+    if message.epoch().as_u64() != epoch {
+        return Err(AppError::stale_epoch(epoch));
+    }
+    let storage = MlsStorage::new(&transaction);
+    let mut group = PublicGroup::load(&storage, &group_id)?
+        .ok_or_else(|| AppError::internal("group state is missing"))?;
+    let processed = group
+        .process_message(crypto, message)
+        .map_err(|error| AppError::bad_request("bad_proposal", format!("The proposal isn't valid: {error}")))?;
+    let sender = BasicCredential::try_from(processed.credential().clone())
+        .ok()
+        .and_then(|credential| parse_credential_identity(credential.identity()));
+    if sender != Some((caller.user_id.clone(), caller.device_id.clone())) {
+        return Err(AppError::forbidden("not_sender", "You can only send your own proposals."));
+    }
+    let ProcessedMessageContent::ProposalMessage(queued) = processed.into_content() else {
+        return Err(AppError::bad_request("bad_message", "Expected a proposal."));
+    };
+    group
+        .add_proposal(&storage, *queued)
+        .map_err(|error| AppError::internal(format!("storing a proposal failed: {error}")))?;
+    let recipients: Vec<String> = transaction
+        .prepare("SELECT device_id FROM group_members WHERE group_id = ?1 AND device_id != ?2")?
+        .query_map(params![group_id_hex, caller.device_id], |row| row.get(0))?
+        .collect::<Result<_, _>>()?;
+    let mut deliveries = Vec::new();
+    for device_id in recipients {
+        deliveries.push(enqueue(&transaction, &device_id, InboxKind::Commit, group_id_hex, caller, proposal, false)?);
+    }
+    transaction.commit()?;
+    Ok(deliveries)
+}
+
+/// The group's current epoch, for members.
+pub fn status(connection: &Connection, caller: &DeviceRef, group_id_hex: &str) -> AppResult<u64> {
+    let epoch = group_epoch(connection, group_id_hex)?;
+    if !is_member(connection, group_id_hex, &caller.device_id)? {
+        return Err(AppError::forbidden("not_member", "You're not in this group."));
+    }
+    Ok(epoch)
+}
+
+/// Queue an encrypted application message for the group's other devices.
+pub fn application_message(
+    connection: &mut Connection,
+    caller: &DeviceRef,
+    group_id_hex: &str,
+    message_bytes: &[u8],
+    ring: bool,
+) -> AppResult<Vec<Delivery>> {
+    let group_id = parse_group_id(group_id_hex)?;
+    let message = MlsMessageIn::tls_deserialize_exact(message_bytes)
+        .map_err(|_| AppError::bad_request("bad_message", "Malformed message."))?
+        .try_into_protocol_message()
+        .map_err(|_| AppError::bad_request("bad_message", "Expected an encrypted message."))?;
+    if message.group_id() != &group_id {
+        return Err(AppError::bad_request("bad_message", "The message is for another group."));
+    }
+    if !matches!(message, ProtocolMessage::PrivateMessage(_)) {
+        return Err(AppError::bad_request("bad_message", "Messages must be encrypted."));
+    }
+
+    let transaction = connection.transaction()?;
+    let epoch = group_epoch(&transaction, group_id_hex)?;
+    if message.epoch().as_u64() != epoch {
+        return Err(AppError::stale_epoch(epoch));
+    }
+    if !is_member(&transaction, group_id_hex, &caller.device_id)? {
+        return Err(AppError::forbidden("not_member", "You're not in this group."));
+    }
+    let recipients: Vec<String> = transaction
+        .prepare("SELECT device_id FROM group_members WHERE group_id = ?1 AND device_id != ?2")?
+        .query_map(params![group_id_hex, caller.device_id], |row| row.get(0))?
+        .collect::<Result<_, _>>()?;
+    let mut deliveries = Vec::new();
+    for device_id in recipients {
+        deliveries.push(enqueue(&transaction, &device_id, InboxKind::Message, group_id_hex, caller, message_bytes, ring)?);
+    }
+    transaction.commit()?;
+    Ok(deliveries)
+}

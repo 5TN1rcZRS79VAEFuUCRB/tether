@@ -1,0 +1,383 @@
+mod common;
+
+use common::{fake_livekit, notices, server, sync_all, texts};
+use tether_core::{ConversationKind, ConversationState, Error, Event, MessageBody};
+
+#[tokio::test(flavor = "multi_thread")]
+async fn direct_messages_reach_offline_devices() {
+    let server = server("").await;
+    let alice = server.register("alice", "laptop").await;
+    let bob = server.register("bob", "phone").await;
+
+    let dm = alice.start_dm("bob").await.unwrap();
+    alice.send_text(&dm, "hi bob").await.unwrap();
+    alice.send_text(&dm, "are you there?").await.unwrap();
+    assert_eq!(alice.start_dm("@Bob").await.unwrap(), dm, "a second DM reuses the first");
+
+    // Bob was offline the whole time.
+    bob.sync().await.unwrap();
+    let conversations = bob.conversations().unwrap();
+    assert_eq!(conversations.len(), 1);
+    let conversation = &conversations[0];
+    assert_eq!(conversation.id, dm);
+    assert_eq!(conversation.kind, ConversationKind::Dm);
+    assert_eq!(conversation.title, "alice");
+    assert_eq!(conversation.state, ConversationState::Request, "alice isn't bob's contact yet");
+    assert_eq!(conversation.unread, 2);
+    assert_eq!(texts(&bob, &dm), ["alice: hi bob", "alice: are you there?"]);
+
+    bob.accept_request(&dm).unwrap();
+    assert_eq!(bob.conversation(&dm).unwrap().state, ConversationState::Active);
+    assert!(bob.person(&alice.account().user_id).unwrap().contact);
+    bob.mark_read(&dm).unwrap();
+    assert_eq!(bob.conversation(&dm).unwrap().unread, 0);
+
+    let reply = bob.send_text(&dm, "hey!").await.unwrap();
+    alice.sync().await.unwrap();
+    assert_eq!(texts(&alice, &dm), ["alice: hi bob", "alice: are you there?", "bob: hey!"]);
+    assert_eq!(alice.conversation(&dm).unwrap().title, "bob");
+
+    bob.edit_message(&dm, &reply.id, "hey alice!").await.unwrap();
+    alice.sync().await.unwrap();
+    let edited = alice.messages(&dm, None, 10).unwrap().pop().unwrap();
+    assert!(edited.edited);
+    assert_eq!(edited.body, MessageBody::Text { text: "hey alice!".into(), reply_to: None });
+
+    bob.delete_message(&dm, &reply.id).await.unwrap();
+    alice.sync().await.unwrap();
+    assert_eq!(alice.messages(&dm, None, 10).unwrap().pop().unwrap().body, MessageBody::Deleted);
+
+    // Alice can't edit Bob's message.
+    let first = alice.messages(&dm, None, 10).unwrap()[0].id.clone();
+    bob.edit_message(&dm, &first, "forged").await.unwrap();
+    alice.sync().await.unwrap();
+    assert_eq!(texts(&alice, &dm)[0], "alice: hi bob");
+
+    assert_eq!(
+        alice.safety_number(&bob.account().user_id).unwrap(),
+        bob.safety_number(&alice.account().user_id).unwrap()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn linked_devices_join_every_conversation() {
+    let server = server("").await;
+    let alice_laptop = server.register("alice", "laptop").await;
+    let bob = server.register("bob", "phone").await;
+    let dm = alice_laptop.start_dm("bob").await.unwrap();
+    alice_laptop.send_text(&dm, "before the phone").await.unwrap();
+
+    let alice_phone = server.link(&alice_laptop, "phone").await;
+    assert_eq!(alice_phone.account().user_id, alice_laptop.account().user_id);
+    assert_ne!(alice_phone.account().device_id, alice_laptop.account().device_id);
+
+    // The laptop learns about the phone and adds it to the DM.
+    sync_all(&[&alice_laptop, &bob, &alice_phone]).await;
+    let on_phone = alice_phone.conversation(&dm).unwrap();
+    assert_eq!(on_phone.kind, ConversationKind::Dm);
+    assert_eq!(on_phone.state, ConversationState::Active);
+    assert_eq!(on_phone.title, "bob");
+
+    bob.send_text(&dm, "hello both").await.unwrap();
+    alice_phone.send_text(&dm, "from my phone").await.unwrap();
+    sync_all(&[&alice_laptop, &bob, &alice_phone]).await;
+    assert_eq!(texts(&bob, &dm), ["alice: before the phone", "bob: hello both", "alice: from my phone"]);
+    assert_eq!(texts(&alice_laptop, &dm), ["alice: before the phone", "bob: hello both", "alice: from my phone"]);
+    // History from before the phone joined isn't shared (forward secrecy).
+    assert_eq!(texts(&alice_phone, &dm), ["bob: hello both", "alice: from my phone"]);
+    let from_phone = alice_laptop.messages(&dm, None, 10).unwrap().pop().unwrap();
+    assert!(from_phone.outgoing, "the laptop shows the phone's message as its own");
+
+    // New conversations include every device of everyone.
+    let carol = server.register("carol", "desktop").await;
+    let group = carol.create_group("Book club", &["alice".into(), "bob".into()]).await.unwrap();
+    carol.send_text(&group, "first meeting friday").await.unwrap();
+    sync_all(&[&alice_laptop, &bob, &alice_phone]).await;
+    for client in [&alice_laptop, &alice_phone, &bob] {
+        assert_eq!(texts(client, &group), ["carol: first meeting friday"]);
+        assert_eq!(client.conversation(&group).unwrap().title, "Book club");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn groups_add_remove_and_leave() {
+    let server = server("").await;
+    let alice = server.register("alice", "laptop").await;
+    let bob = server.register("bob", "laptop").await;
+    let carol = server.register("carol", "phone").await;
+    let dave = server.register("dave", "phone").await;
+    let everyone = [&alice, &bob, &carol, &dave];
+
+    let group = alice.create_group("Friends", &["bob".into(), "carol".into()]).await.unwrap();
+    sync_all(&everyone).await;
+    for client in [&bob, &carol] {
+        let conversation = client.conversation(&group).unwrap();
+        assert_eq!(conversation.kind, ConversationKind::Group);
+        assert_eq!(conversation.title, "Friends");
+        assert_eq!(conversation.members.len(), 2);
+    }
+    assert!(dave.conversations().unwrap().is_empty());
+
+    bob.send_text(&group, "hi all").await.unwrap();
+    sync_all(&everyone).await;
+    assert_eq!(texts(&alice, &group), ["bob: hi all"]);
+    assert_eq!(texts(&carol, &group), ["bob: hi all"]);
+
+    alice.add_members(&group, &["dave".into()]).await.unwrap();
+    sync_all(&everyone).await;
+    assert_eq!(dave.conversation(&group).unwrap().title, "Friends");
+    assert!(notices(&bob, &group).contains(&"dave joined.".to_string()));
+
+    alice.rename_group(&group, "Old friends").await.unwrap();
+    sync_all(&everyone).await;
+    assert_eq!(carol.conversation(&group).unwrap().title, "Old friends");
+
+    alice.remove_member(&group, &carol.account().user_id).await.unwrap();
+    sync_all(&everyone).await;
+    assert_eq!(carol.conversation(&group).unwrap().state, ConversationState::Left);
+    alice.send_text(&group, "carol can't read this").await.unwrap();
+    sync_all(&everyone).await;
+    assert_eq!(texts(&bob, &group).last().unwrap(), "alice: carol can't read this");
+    assert!(!texts(&carol, &group).iter().any(|text| text.contains("carol can't read this")));
+    assert!(carol.send_text(&group, "let me in").await.is_err());
+
+    // Bob leaves; someone else's device commits it.
+    bob.leave(&group).await.unwrap();
+    sync_all(&everyone).await;
+    assert_eq!(bob.conversation(&group).unwrap().state, ConversationState::Left);
+    let members: Vec<String> =
+        alice.conversation(&group).unwrap().members.into_iter().map(|person| person.username).collect();
+    assert_eq!(members, ["dave"]);
+    assert!(notices(&dave, &group).contains(&"bob left.".to_string()));
+
+    // Carol can be added back.
+    alice.add_members(&group, &["carol".into()]).await.unwrap();
+    alice.send_text(&group, "welcome back").await.unwrap();
+    sync_all(&everyone).await;
+    assert_ne!(carol.conversation(&group).unwrap().state, ConversationState::Left);
+    assert_eq!(texts(&carol, &group).last().unwrap(), "alice: welcome back");
+
+    // A DM can't grow into a group.
+    let dm = alice.start_dm("dave").await.unwrap();
+    assert!(matches!(alice.add_members(&dm, &["bob".into()]).await, Err(Error::Invalid(_))));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn racing_changes_both_land() {
+    let server = server("").await;
+    let alice = server.register("alice", "laptop").await;
+    let bob = server.register("bob", "laptop").await;
+    let carol = server.register("carol", "phone").await;
+    let dave = server.register("dave", "phone").await;
+    let everyone = [&alice, &bob, &carol, &dave];
+
+    let group = alice.create_group("Race", &["bob".into()]).await.unwrap();
+    bob.sync().await.unwrap();
+
+    // Both change the group at the same moment; the server takes one first,
+    // and the other catches up and tries again.
+    let (carol_name, dave_name) = (["carol".to_string()], ["dave".to_string()]);
+    let (left, right) = tokio::join!(alice.add_members(&group, &carol_name), bob.add_members(&group, &dave_name));
+    left.unwrap();
+    right.unwrap();
+    // Messages sent at the same moment too.
+    let (left, right) = tokio::join!(alice.send_text(&group, "from alice"), bob.send_text(&group, "from bob"));
+    left.unwrap();
+    right.unwrap();
+    sync_all(&everyone).await;
+
+    for client in everyone {
+        assert_eq!(client.conversation(&group).unwrap().members.len(), 3, "{}", client.account().username);
+    }
+    dave.send_text(&group, "dave here").await.unwrap();
+    sync_all(&everyone).await;
+    for client in [&alice, &bob, &carol] {
+        assert!(texts(client, &group).contains(&"dave: dave here".to_string()));
+    }
+    let alice_texts = texts(&alice, &group);
+    assert!(alice_texts.contains(&"bob: from bob".to_string()));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sign_up_rules() {
+    let server = server("[signup]\nper_ip_per_day = 2\n").await;
+    assert!(matches!(
+        tether_core::Client::register(server.client_config("bad"), "9lives", "x", "cli").await,
+        Err(Error::Invalid(_))
+    ));
+    server.register("first", "a").await;
+    let taken = tether_core::Client::register(server.client_config("dup"), "first", "b", "cli").await;
+    assert!(matches!(taken, Err(Error::Server { status: 409, .. })), "{taken:?}");
+    server.register("second", "a").await;
+    let limited = tether_core::Client::register(server.client_config("third"), "third", "a", "cli").await;
+    assert!(matches!(limited, Err(Error::Server { status: 429, .. })), "{limited:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_server_never_sees_plaintext() {
+    let server = server("").await;
+    let alice = server.register("alice", "laptop").await;
+    let bob = server.register("bob", "phone").await;
+    let dm = alice.start_dm("bob").await.unwrap();
+    let group = alice.create_group("Secret Society Of Llamas", &["bob".into()]).await.unwrap();
+
+    alice.send_text(&dm, "purple-elephant-42").await.unwrap();
+    let file = b"top-secret-attachment-contents ".repeat(100);
+    let sent = alice.send_attachment(&group, &file, "text/plain", "plans.txt", Some("llama-caption")).await.unwrap();
+    bob.sync().await.unwrap();
+    let MessageBody::Attachment(attachment) = &sent.body else { panic!("not an attachment") };
+    let received = bob.messages(&group, None, 10).unwrap().pop().unwrap();
+    assert_eq!(received.body, sent.body);
+    assert_eq!(bob.download_attachment(attachment).await.unwrap(), file);
+
+    let mut tampered = attachment.clone();
+    tampered.sha256[0] ^= 1;
+    assert!(bob.download_attachment(&tampered).await.is_err());
+
+    // Leave messages waiting so they're in the server's database.
+    alice.send_text(&dm, "purple-elephant-42 again").await.unwrap();
+    for entry in walk(&server.data_dir()) {
+        let bytes = std::fs::read(&entry).unwrap();
+        for secret in ["purple-elephant", "top-secret-attachment", "llama-caption", "Secret Society", "plans.txt"] {
+            assert!(
+                !bytes.windows(secret.len()).any(|window| window == secret.as_bytes()),
+                "{secret:?} is readable in {}",
+                entry.display()
+            );
+        }
+    }
+    // The device databases are encrypted too.
+    for entry in walk(&server.dir.path().join("clients")) {
+        let bytes = std::fs::read(&entry).unwrap();
+        assert!(
+            !bytes.windows(15).any(|window| window == b"purple-elephant"),
+            "plaintext in {}",
+            entry.display()
+        );
+    }
+}
+
+fn walk(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut files = Vec::new();
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            files.extend(walk(&path));
+        } else {
+            files.push(path);
+        }
+    }
+    files
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn calls_ring_and_share_a_key() {
+    let livekit = fake_livekit().await;
+    let server = server(&format!(
+        "[livekit]\nws_url = \"wss://calls.example\"\napi_url = \"{livekit}\"\napi_key = \"key\"\napi_secret = \"{}\"\n",
+        "s".repeat(32)
+    ))
+    .await;
+    let alice = server.register("alice", "laptop").await;
+    let bob = server.register("bob", "phone").await;
+    let eve = server.register("eve", "laptop").await;
+    let dm = alice.start_dm("bob").await.unwrap();
+    bob.sync().await.unwrap();
+    bob.accept_request(&dm).unwrap();
+
+    let mut events = bob.events();
+    let call = alice.start_call(&dm, true).await.unwrap();
+    assert_eq!(call.url, "wss://calls.example");
+    assert_eq!(call.room, format!("tether-{dm}-{}", call.call_id));
+    bob.sync().await.unwrap();
+    let mut rang = false;
+    while let Ok(event) = events.try_recv() {
+        if let Event::Ring { call_id, video, from_user_id, .. } = event {
+            assert_eq!(call_id, call.call_id);
+            assert!(video);
+            assert_eq!(from_user_id, alice.account().user_id);
+            rang = true;
+        }
+    }
+    assert!(rang, "bob's device rang");
+
+    let joined = bob.join_call(&dm, &call.call_id).await.unwrap();
+    assert_eq!(joined.key, call.key, "both sides derive the same media key");
+    assert_eq!(joined.key_index, call.key_index);
+    assert_ne!(joined.identity, call.identity);
+    assert_ne!(bob.call_key(&dm, &"ab".repeat(16)).unwrap().0, call.key, "each call has its own key");
+
+    // Someone outside the conversation gets no token.
+    let refused = eve.join_call(&dm, &call.call_id).await;
+    assert!(refused.is_err(), "{refused:?}");
+
+    // When the conversation changes, the key does too.
+    let bob_phone_two = server.link(&bob, "tablet").await;
+    sync_all(&[&bob, &alice, &bob_phone_two]).await;
+    let (new_key, new_index) = alice.call_key(&dm, &call.call_id).unwrap();
+    assert_ne!(new_key, call.key);
+    assert_ne!(new_index, call.key_index);
+    assert_eq!(bob_phone_two.call_key(&dm, &call.call_id).unwrap(), (new_key, new_index));
+
+    let mut events = alice.events();
+    bob.end_call(&dm, &call.call_id, true).await.unwrap();
+    alice.sync().await.unwrap();
+    assert!(std::iter::from_fn(|| events.try_recv().ok())
+        .any(|event| matches!(event, Event::CallEnded { ref call_id, .. } if *call_id == call.call_id)));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn blocking_stops_new_conversations() {
+    let server = server("").await;
+    let alice = server.register("alice", "laptop").await;
+    let mallory = server.register("mallory", "laptop").await;
+    let found = alice.find_user("mallory").await.unwrap();
+    alice.block(&found.user_id).await.unwrap();
+    let attempt = mallory.start_dm("alice").await;
+    alice.sync().await.unwrap();
+    assert!(alice.conversations().unwrap().is_empty(), "{attempt:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn reopening_keeps_everything() {
+    let server = server("").await;
+    let config = server.client_config("alice-laptop");
+    let alice = tether_core::Client::register(config.clone(), "alice", "laptop", "cli").await.unwrap();
+    let bob = server.register("bob", "phone").await;
+    let dm = alice.start_dm("bob").await.unwrap();
+    alice.send_text(&dm, "one").await.unwrap();
+    drop(alice);
+
+    let alice = tether_core::Client::open(config.clone()).await.unwrap();
+    alice.send_text(&dm, "two").await.unwrap();
+    bob.sync().await.unwrap();
+    assert_eq!(texts(&bob, &dm), ["alice: one", "alice: two"]);
+    assert_eq!(texts(&alice, &dm), ["alice: one", "alice: two"]);
+
+    let mut wrong = config;
+    wrong.db_key = [9; 32];
+    assert!(matches!(tether_core::Client::open(wrong).await, Err(Error::Storage(_))));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn live_stream_delivers_without_polling() {
+    let server = server("").await;
+    let alice = server.register("alice", "laptop").await;
+    let bob = server.register("bob", "phone").await;
+    let stream = bob.spawn_stream();
+    let mut events = bob.events();
+    let dm = alice.start_dm("bob").await.unwrap();
+    alice.send_text(&dm, "live!").await.unwrap();
+    let got = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            if let Ok(Event::Message(message)) = events.recv().await
+                && message.body == (MessageBody::Text { text: "live!".into(), reply_to: None }) {
+                    return message;
+                }
+        }
+    })
+    .await
+    .expect("the message arrived over the stream");
+    assert_eq!(got.sender_username, "alice");
+    stream.abort();
+}

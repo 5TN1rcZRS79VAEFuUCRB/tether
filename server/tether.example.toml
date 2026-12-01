@@ -1,0 +1,30 @@
+# Copy to tether.toml and adjust.
+
+# Keep it on loopback; reach it through a tunnel or reverse proxy.
+listen = "127.0.0.1:8095"
+data_dir = "/data"
+
+# Take the client's address from Cloudflare's CF-Connecting-IP header.
+# Only when the server is reachable through Cloudflare alone.
+trust_cloudflare_ip = false
+
+[signup]
+# `tether-server admin signups invite-only` switches this at runtime.
+invite_only = false
+# Accounts one address may create per day.
+per_ip_per_day = 5
+
+[quota]
+# Encrypted attachments per account.
+storage_bytes = 2147483648
+# Attachments are deleted after this many days.
+blob_days = 30
+# Undelivered items kept per device.
+inbox_items = 50000
+
+# Calls. Leave this out to turn calls off.
+# [livekit]
+# ws_url = "wss://livekit.example.com"
+# api_url = "http://127.0.0.1:7880"
+# api_key = "tether"
+# api_secret = "at least 32 random characters"

@@ -1,0 +1,355 @@
+//! A Tether client for the terminal: for testing servers and debugging.
+//!
+//! Each `--data` folder is one device. Its database key is kept in a file
+//! next to it, so this is for testing, not for keeping real secrets.
+
+use std::{
+    io::Write,
+    path::{Path, PathBuf},
+};
+
+use anyhow::{Context, Result, bail};
+use clap::{Parser, Subcommand};
+use rand::RngCore;
+use tether_core::{CallJoin, Client, ClientConfig, Conversation, Event, Message, MessageBody};
+
+#[derive(Parser)]
+#[command(version, about)]
+struct Cli {
+    /// The folder for this device's data.
+    #[arg(long, env = "TETHER_DATA", default_value = "tether-device")]
+    data: PathBuf,
+    /// The server, used when setting up this device.
+    #[arg(long, env = "TETHER_SERVER", default_value = "https://t.3500000.xyz")]
+    server: String,
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Create an account with this device as its first.
+    Register {
+        username: String,
+        #[arg(long, default_value = "terminal")]
+        device: String,
+    },
+    /// Add this device to an account you have on another device.
+    Link {
+        #[arg(long, default_value = "terminal")]
+        device: String,
+    },
+    /// Approve a new device, given the code it shows.
+    Approve { code: String },
+    /// Show this device's account.
+    Whoami,
+    /// List conversations.
+    List,
+    /// Show a conversation's messages.
+    Read {
+        conversation: String,
+        #[arg(long, default_value_t = 50)]
+        limit: u32,
+    },
+    /// Start (or open) a conversation with one person.
+    Dm { username: String },
+    /// Start a group.
+    Group { name: String, usernames: Vec<String> },
+    /// Add people to a group.
+    Add { conversation: String, usernames: Vec<String> },
+    /// Remove someone from a group.
+    Remove { conversation: String, username: String },
+    /// Rename a group.
+    Rename { conversation: String, name: String },
+    /// Leave a conversation.
+    Leave { conversation: String },
+    /// Accept a message request.
+    Accept { conversation: String },
+    /// Send a text.
+    Send { conversation: String, text: Vec<String> },
+    /// Send a file.
+    SendFile {
+        conversation: String,
+        path: PathBuf,
+        #[arg(long)]
+        caption: Option<String>,
+    },
+    /// Save a file someone sent.
+    GetFile {
+        conversation: String,
+        message_id: String,
+        output: PathBuf,
+    },
+    /// Fetch everything waiting on the server.
+    Sync,
+    /// Stay connected and print what happens.
+    Listen,
+    /// Show the safety number to compare with someone.
+    Safety { username: String },
+    /// Mark someone's safety number as compared.
+    Verify { username: String },
+    Block { username: String },
+    Unblock { username: String },
+    /// Start a call and print what's needed to join its room.
+    Call {
+        conversation: String,
+        #[arg(long)]
+        video: bool,
+    },
+    /// Join a call someone started.
+    Join { conversation: String, call_id: String },
+}
+
+fn config(cli: &Cli) -> Result<ClientConfig> {
+    std::fs::create_dir_all(&cli.data).with_context(|| format!("creating {}", cli.data.display()))?;
+    Ok(ClientConfig {
+        server_url: read_server(&cli.data).unwrap_or_else(|| cli.server.clone()),
+        data_dir: cli.data.clone(),
+        db_key: db_key(&cli.data)?,
+    })
+}
+
+fn read_server(data: &Path) -> Option<String> {
+    std::fs::read_to_string(data.join("server")).ok().map(|server| server.trim().to_owned())
+}
+
+fn db_key(data: &Path) -> Result<[u8; 32]> {
+    let path = data.join("db.key");
+    if let Ok(text) = std::fs::read_to_string(&path) {
+        let bytes = hex::decode(text.trim()).context("db.key is damaged")?;
+        return bytes.try_into().map_err(|_| anyhow::anyhow!("db.key is damaged"));
+    }
+    let mut key = [0u8; 32];
+    rand::rngs::OsRng.fill_bytes(&mut key);
+    let mut file = std::fs::OpenOptions::new();
+    file.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut file, 0o600);
+    file.open(&path)?.write_all(hex::encode(key).as_bytes())?;
+    Ok(key)
+}
+
+/// Find a conversation by id, id prefix, or title.
+fn resolve(client: &Client, wanted: &str) -> Result<String> {
+    let conversations = client.conversations()?;
+    let lower = wanted.to_lowercase();
+    let matches: Vec<&Conversation> = conversations
+        .iter()
+        .filter(|conversation| {
+            conversation.id == wanted || conversation.id.starts_with(&lower) || conversation.title.to_lowercase() == lower
+        })
+        .collect();
+    match matches.as_slice() {
+        [one] => Ok(one.id.clone()),
+        [] => bail!("No conversation matches {wanted:?}. `list` shows them."),
+        _ => bail!("{wanted:?} matches more than one conversation; use more of the id."),
+    }
+}
+
+fn print_message(message: &Message) {
+    let when = message.received_at / 1000;
+    let body = match &message.body {
+        MessageBody::Text { text, .. } => text.clone(),
+        MessageBody::Attachment(attachment) => {
+            format!("[file {} ({} bytes, {}) id {}]", attachment.name, attachment.size, attachment.mime, message.id)
+        }
+        MessageBody::Call { call_id, video } => format!("[{} call {call_id}]", if *video { "video" } else { "voice" }),
+        MessageBody::Notice { text } => format!("* {text}"),
+        MessageBody::Deleted => "[deleted]".into(),
+    };
+    let edited = if message.edited { " (edited)" } else { "" };
+    let sender = if message.sender_username.is_empty() { "" } else { &message.sender_username };
+    println!("{when} {sender}: {body}{edited}");
+}
+
+fn print_call(call: &CallJoin) {
+    println!("call_id    {}", call.call_id);
+    println!("url        {}", call.url);
+    println!("room       {}", call.room);
+    println!("identity   {}", call.identity);
+    println!("token      {}", call.token);
+    println!("key        {}", hex::encode(&call.key));
+    println!("key_index  {}", call.key_index);
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    tracing_subscriber::fmt()
+        .with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "warn".into()))
+        .with_writer(std::io::stderr)
+        .init();
+    let cli = Cli::parse();
+    let config = config(&cli)?;
+
+    match &cli.command {
+        Command::Register { username, device } => {
+            let client = Client::register(config, username, device, "cli").await?;
+            std::fs::write(cli.data.join("server"), &cli.server)?;
+            println!("Registered @{} on {}.", client.account().username, client.account().server_url);
+            return Ok(());
+        }
+        Command::Link { device } => {
+            let pending = Client::begin_link(config, device, "cli").await?;
+            println!("On your other device, run:\n  tether-cli approve {}", pending.code());
+            let client = pending.wait().await?;
+            std::fs::write(cli.data.join("server"), &cli.server)?;
+            println!("Linked to @{}.", client.account().username);
+            return Ok(());
+        }
+        _ => {}
+    }
+
+    if !Client::exists(&config) {
+        bail!("No account in {}. Use `register` or `link` first.", cli.data.display());
+    }
+    let client = Client::open(config).await?;
+    let me = client.account().clone();
+    match cli.command {
+        Command::Register { .. } | Command::Link { .. } => unreachable!(),
+        Command::Approve { code } => {
+            client.approve_link(&code).await?;
+            println!("Approved. The new device finishes on its own.");
+        }
+        Command::Whoami => {
+            println!("@{}  user {}  device {}  server {}", me.username, me.user_id, me.device_id, me.server_url);
+        }
+        Command::List => {
+            client.sync().await?;
+            for conversation in client.conversations()? {
+                let state = match conversation.state {
+                    tether_core::ConversationState::Active => "",
+                    tether_core::ConversationState::Request => " [request]",
+                    tether_core::ConversationState::Left => " [left]",
+                };
+                let unread = if conversation.unread > 0 { format!(" ({} new)", conversation.unread) } else { String::new() };
+                println!(
+                    "{}  {}{state}{unread}  {}",
+                    &conversation.id[..8],
+                    conversation.title,
+                    conversation.last_message.unwrap_or_default()
+                );
+                if let Some(warning) = conversation.warning {
+                    println!("          ! {warning}");
+                }
+            }
+        }
+        Command::Read { conversation, limit } => {
+            client.sync().await?;
+            let id = resolve(&client, &conversation)?;
+            for message in client.messages(&id, None, limit)? {
+                print_message(&message);
+            }
+            client.mark_read(&id)?;
+        }
+        Command::Dm { username } => {
+            let id = client.start_dm(&username).await?;
+            println!("{id}");
+        }
+        Command::Group { name, usernames } => {
+            let id = client.create_group(&name, &usernames).await?;
+            println!("{id}");
+        }
+        Command::Add { conversation, usernames } => {
+            let id = resolve(&client, &conversation)?;
+            client.add_members(&id, &usernames).await?;
+        }
+        Command::Remove { conversation, username } => {
+            let id = resolve(&client, &conversation)?;
+            let person = client.find_user(&username).await?;
+            client.remove_member(&id, &person.user_id).await?;
+        }
+        Command::Rename { conversation, name } => {
+            let id = resolve(&client, &conversation)?;
+            client.rename_group(&id, &name).await?;
+        }
+        Command::Leave { conversation } => {
+            let id = resolve(&client, &conversation)?;
+            client.leave(&id).await?;
+        }
+        Command::Accept { conversation } => {
+            let id = resolve(&client, &conversation)?;
+            client.accept_request(&id)?;
+        }
+        Command::Send { conversation, text } => {
+            let id = resolve(&client, &conversation)?;
+            client.send_text(&id, &text.join(" ")).await?;
+        }
+        Command::SendFile { conversation, path, caption } => {
+            let id = resolve(&client, &conversation)?;
+            let bytes = std::fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
+            let name = path.file_name().and_then(|name| name.to_str()).unwrap_or("file");
+            client
+                .send_attachment(&id, &bytes, "application/octet-stream", name, caption.as_deref())
+                .await?;
+        }
+        Command::GetFile { conversation, message_id, output } => {
+            let id = resolve(&client, &conversation)?;
+            let message = client
+                .messages(&id, None, 10_000)?
+                .into_iter()
+                .find(|message| message.id == message_id)
+                .context("no message with that id")?;
+            let MessageBody::Attachment(attachment) = message.body else {
+                bail!("that message isn't a file");
+            };
+            std::fs::write(&output, client.download_attachment(&attachment).await?)?;
+            println!("Saved {}.", output.display());
+        }
+        Command::Sync => client.sync().await?,
+        Command::Listen => {
+            let mut events = client.events();
+            let stream = client.spawn_stream();
+            eprintln!("Listening as @{}. Ctrl+C to stop.", me.username);
+            loop {
+                tokio::select! {
+                    _ = tokio::signal::ctrl_c() => break,
+                    event = events.recv() => match event {
+                        Ok(Event::Message(message)) => {
+                            print!("[{}] ", client.conversation(&message.conversation_id).map(|c| c.title).unwrap_or_default());
+                            print_message(&message);
+                        }
+                        Ok(Event::Ring { conversation_id, call_id, video, .. }) => {
+                            println!("Incoming {} call in {conversation_id}: join with `join {} {call_id}`",
+                                if video { "video" } else { "voice" }, &conversation_id[..8]);
+                        }
+                        Ok(Event::CallEnded { call_id, .. }) => println!("Call {call_id} ended."),
+                        Ok(Event::ConversationsChanged) => {}
+                        Ok(other) => println!("{other:?}"),
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                        Err(_) => break,
+                    },
+                }
+            }
+            stream.abort();
+        }
+        Command::Safety { username } => {
+            let person = client.find_user(&username).await?;
+            println!("{}", client.safety_number(&person.user_id)?);
+            if person.key_changed {
+                println!("Their key changed since you first saw it.");
+            }
+        }
+        Command::Verify { username } => {
+            let person = client.find_user(&username).await?;
+            client.set_verified(&person.user_id, true)?;
+            println!("Marked @{} as verified.", person.username);
+        }
+        Command::Block { username } => {
+            let person = client.find_user(&username).await?;
+            client.block(&person.user_id).await?;
+        }
+        Command::Unblock { username } => {
+            let person = client.find_user(&username).await?;
+            client.unblock(&person.user_id).await?;
+        }
+        Command::Call { conversation, video } => {
+            let id = resolve(&client, &conversation)?;
+            print_call(&client.start_call(&id, video).await?);
+        }
+        Command::Join { conversation, call_id } => {
+            let id = resolve(&client, &conversation)?;
+            print_call(&client.join_call(&id, &call_id).await?);
+        }
+    }
+    Ok(())
+}

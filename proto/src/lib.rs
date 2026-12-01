@@ -1,0 +1,400 @@
+//! Types shared by the Tether server and clients.
+//!
+//! The HTTP API speaks JSON. Binary values (keys, MLS messages, signatures) are
+//! sent as unpadded URL-safe base64 strings.
+
+use serde::{Deserialize, Serialize};
+
+pub mod b64;
+pub mod cert;
+
+/// Version of the HTTP API, sent in the path (`/v1/...`).
+pub const API_VERSION: u32 = 1;
+
+/// Largest attachment the server accepts, in bytes.
+pub const MAX_BLOB_SIZE: usize = 100 * 1024 * 1024;
+
+/// Usernames are 3 to 32 characters: lowercase letters, digits, `_` and `.`,
+/// starting with a letter.
+pub fn valid_username(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    (3..=32).contains(&bytes.len())
+        && bytes[0].is_ascii_lowercase()
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'_' || *b == b'.')
+}
+
+/// The MLS credential identity of a device: `<user_id>:<device_id>`.
+pub fn credential_identity(user_id: &str, device_id: &str) -> String {
+    format!("{user_id}:{device_id}")
+}
+
+/// Split an MLS credential identity into user id and device id.
+pub fn parse_credential_identity(identity: &[u8]) -> Option<(String, String)> {
+    let text = std::str::from_utf8(identity).ok()?;
+    let (user, device) = text.split_once(':')?;
+    (!user.is_empty() && !device.is_empty()).then(|| (user.to_owned(), device.to_owned()))
+}
+
+/// An error answer from the server.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ErrorBody {
+    /// A stable machine-readable code, such as `username_taken`.
+    pub code: String,
+    /// Words for people.
+    pub message: String,
+    /// For `stale_epoch`: the group's current epoch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current_epoch: Option<u64>,
+}
+
+/// A device that is being registered.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NewDevice {
+    /// The device's name, shown in the account's device list.
+    pub name: String,
+    /// `linux`, `windows`, `android`, `ios` or `cli`.
+    pub platform: String,
+    /// The device's Ed25519 public key. It signs MLS messages and logs in.
+    #[serde(with = "b64")]
+    pub signature_key: Vec<u8>,
+}
+
+/// `POST /v1/register`: create an account with its first device.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RegisterRequest {
+    pub username: String,
+    /// The account's Ed25519 identity public key.
+    #[serde(with = "b64")]
+    pub identity_key: Vec<u8>,
+    pub device: NewDevice,
+    /// The device id the client chose (a random UUID), so it can sign the
+    /// certificate before asking.
+    pub device_id: String,
+    /// The user id the client chose (a random UUID).
+    pub user_id: String,
+    /// [`cert::DeviceCertificate`] signed by the identity key.
+    #[serde(with = "b64")]
+    pub certificate: Vec<u8>,
+    /// Needed only while the server is invite-only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub invite_code: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SessionResponse {
+    pub user_id: String,
+    pub device_id: String,
+    /// Sent as `Authorization: Bearer <token>`.
+    pub session_token: String,
+}
+
+/// `POST /v1/auth/challenge`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChallengeRequest {
+    pub device_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChallengeResponse {
+    #[serde(with = "b64")]
+    pub challenge: Vec<u8>,
+}
+
+/// `POST /v1/auth/login`: the device signs `login_message(challenge)`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LoginRequest {
+    pub device_id: String,
+    #[serde(with = "b64")]
+    pub challenge: Vec<u8>,
+    #[serde(with = "b64")]
+    pub signature: Vec<u8>,
+}
+
+/// The bytes a device signs to log in.
+pub fn login_message(challenge: &[u8]) -> Vec<u8> {
+    let mut message = b"tether login v1\0".to_vec();
+    message.extend_from_slice(challenge);
+    message
+}
+
+/// A device as other people see it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeviceInfo {
+    pub device_id: String,
+    pub name: String,
+    pub platform: String,
+    #[serde(with = "b64")]
+    pub signature_key: Vec<u8>,
+    /// [`cert::DeviceCertificate`] signed by the account's identity key.
+    #[serde(with = "b64")]
+    pub certificate: Vec<u8>,
+}
+
+/// `GET /v1/users/by-name/{username}` and `GET /v1/users/{user_id}`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UserInfo {
+    pub user_id: String,
+    pub username: String,
+    #[serde(with = "b64")]
+    pub identity_key: Vec<u8>,
+    pub devices: Vec<DeviceInfo>,
+}
+
+/// `POST /v1/keypackages`: upload fresh key packages for this device.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UploadKeyPackages {
+    #[serde(with = "b64::vec")]
+    pub key_packages: Vec<Vec<u8>>,
+    /// Handed out when the one-time key packages run out. Replaces the old one.
+    #[serde(default, with = "b64::option", skip_serializing_if = "Option::is_none")]
+    pub last_resort: Option<Vec<u8>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct KeyPackageCount {
+    /// One-time key packages left on the server for this device.
+    pub count: u32,
+    pub has_last_resort: bool,
+}
+
+/// `POST /v1/keypackages/claim`: one key package for each device of each user.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ClaimKeyPackages {
+    pub user_ids: Vec<String>,
+    /// Only these devices of those users (all devices when empty).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub device_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ClaimedKeyPackage {
+    pub user_id: String,
+    pub device_id: String,
+    #[serde(with = "b64")]
+    pub key_package: Vec<u8>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ClaimedKeyPackages {
+    pub key_packages: Vec<ClaimedKeyPackage>,
+}
+
+/// `POST /v1/groups`: start tracking a new group with only its creator in it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreateGroup {
+    /// The group's MLS GroupInfo, with the ratchet tree extension.
+    #[serde(with = "b64")]
+    pub group_info: Vec<u8>,
+}
+
+/// `POST /v1/groups/{group_id}/commit`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SendCommit {
+    /// The commit as an MLS message (a signed, unencrypted handshake message).
+    #[serde(with = "b64")]
+    pub commit: Vec<u8>,
+    /// The Welcome for newly added devices, if the commit adds any.
+    #[serde(default, with = "b64::option", skip_serializing_if = "Option::is_none")]
+    pub welcome: Option<Vec<u8>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CommitAccepted {
+    /// The group's epoch after the commit.
+    pub epoch: u64,
+}
+
+/// `GET /v1/groups/{group_id}`: where the group is now.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GroupStatus {
+    pub epoch: u64,
+}
+
+/// `POST /v1/groups/{group_id}/proposals`: a signed, unencrypted proposal,
+/// such as a member asking to leave. Another member commits it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SendProposal {
+    #[serde(with = "b64")]
+    pub proposal: Vec<u8>,
+}
+
+/// `POST /v1/groups/{group_id}/messages`: an encrypted application message.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SendMessage {
+    #[serde(with = "b64")]
+    pub message: Vec<u8>,
+    /// Ring the other members' devices: this message starts a call.
+    #[serde(default)]
+    pub ring: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MessageAccepted {
+    /// Server time in milliseconds since the Unix epoch.
+    pub server_time: i64,
+}
+
+/// What kind of thing waits in a device's inbox.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InboxKind {
+    /// An MLS Welcome: this device was added to a group.
+    Welcome,
+    /// An MLS commit for a group this device is in.
+    Commit,
+    /// An encrypted MLS application message.
+    Message,
+    /// The account got a new device; the payload is the device id. The
+    /// account's other devices add it to their groups.
+    DeviceAdded,
+    /// A device of a contact went away; the payload is `<user_id>:<device_id>`.
+    DeviceRemoved,
+}
+
+/// One item in a device's inbox.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InboxItem {
+    /// Increases with every item for this device.
+    pub seq: u64,
+    pub kind: InboxKind,
+    /// Hex MLS group id (empty for account events).
+    pub group_id: String,
+    /// The user who sent it, as the server saw it.
+    pub sender_user_id: String,
+    pub sender_device_id: String,
+    #[serde(with = "b64")]
+    pub payload: Vec<u8>,
+    /// Server time in milliseconds since the Unix epoch.
+    pub server_time: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InboxPage {
+    pub items: Vec<InboxItem>,
+    /// More items are waiting after these.
+    pub more: bool,
+}
+
+/// `POST /v1/inbox/ack`: drop every item up to and including `seq`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AckInbox {
+    pub seq: u64,
+}
+
+/// Sent by the server over the WebSocket at `/v1/stream`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum StreamEvent {
+    /// New inbox items are waiting; fetch them with `GET /v1/inbox`.
+    Inbox { seq: u64 },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BlobUploaded {
+    pub blob_id: String,
+}
+
+/// `POST /v1/push`: where to wake this device.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RegisterPush {
+    /// `fcm`, `apns` or `none`.
+    pub service: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token: Option<String>,
+    /// iOS only: the PushKit token for incoming calls.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voip_token: Option<String>,
+}
+
+/// `POST /v1/calls/token`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CallTokenRequest {
+    /// Hex MLS group id of the conversation.
+    pub group_id: String,
+    /// Random id of the call, chosen by whoever starts it.
+    pub call_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CallToken {
+    /// The LiveKit WebSocket URL.
+    pub url: String,
+    pub token: String,
+    /// The LiveKit room this call uses.
+    pub room: String,
+    /// This device's identity in the room.
+    pub identity: String,
+}
+
+/// `POST /v1/link`: a new device asks to join an account.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LinkRequest {
+    /// The new device's ephemeral X25519 public key.
+    #[serde(with = "b64")]
+    pub ephemeral_key: Vec<u8>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LinkCreated {
+    pub link_id: String,
+}
+
+/// `GET /v1/link/{link_id}` (from the existing device).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LinkInfo {
+    #[serde(with = "b64")]
+    pub ephemeral_key: Vec<u8>,
+}
+
+/// `POST /v1/link/{link_id}/approve`: the existing device's sealed answer.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LinkApproval {
+    /// The account secrets, sealed to the new device's ephemeral key.
+    #[serde(with = "b64")]
+    pub sealed: Vec<u8>,
+}
+
+/// `POST /v1/link/{link_id}/complete`: the new device registers itself.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LinkComplete {
+    pub user_id: String,
+    pub device_id: String,
+    pub device: NewDevice,
+    #[serde(with = "b64")]
+    pub certificate: Vec<u8>,
+}
+
+/// `POST /v1/block` and `POST /v1/unblock`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BlockRequest {
+    pub user_id: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn usernames() {
+        assert!(valid_username("alice"));
+        assert!(valid_username("a.b_c9"));
+        assert!(!valid_username("ab"));
+        assert!(!valid_username("9lives"));
+        assert!(!valid_username("Gavin"));
+        assert!(!valid_username("bad-name"));
+        assert!(!valid_username(&"a".repeat(33)));
+    }
+
+    #[test]
+    fn credential_identities() {
+        let identity = credential_identity("u1", "d1");
+        assert_eq!(
+            parse_credential_identity(identity.as_bytes()),
+            Some(("u1".to_owned(), "d1".to_owned()))
+        );
+        assert_eq!(parse_credential_identity(b"nocolon"), None);
+        assert_eq!(parse_credential_identity(b":d"), None);
+    }
+}

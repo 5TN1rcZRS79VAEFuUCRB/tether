@@ -1,0 +1,83 @@
+//! The Tether server.
+
+pub mod admin;
+pub mod api;
+pub mod config;
+pub mod db;
+pub mod ds;
+pub mod error;
+pub mod limits;
+pub mod livekit;
+pub mod notify;
+pub mod push;
+
+use std::{net::SocketAddr, sync::Arc, time::Duration};
+
+use rusqlite::params;
+use tokio::net::TcpListener;
+
+use crate::{api::AppState, config::Config, db::Db, limits::RateLimiter};
+
+/// Build the server's state from its settings, opening the database.
+pub fn state(config: Config) -> anyhow::Result<AppState> {
+    std::fs::create_dir_all(&config.data_dir)?;
+    let db = Db::open(&config.data_dir.join("tether.db"))?;
+    let signups = RateLimiter::new(config.signup.per_ip_per_day, Duration::from_secs(24 * 3600));
+    Ok(AppState {
+        db,
+        signups,
+        links: RateLimiter::new(20, Duration::from_secs(3600)),
+        config: Arc::new(config),
+        notifier: Default::default(),
+        pusher: Default::default(),
+        crypto: Default::default(),
+        http: reqwest::Client::builder().timeout(Duration::from_secs(10)).build()?,
+    })
+}
+
+/// Serve until the process is stopped.
+pub async fn serve(state: AppState, listener: TcpListener) -> anyhow::Result<()> {
+    tokio::spawn(cleanup(state.clone()));
+    let app = api::router(state).into_make_service_with_connect_info::<SocketAddr>();
+    axum::serve(listener, app).await?;
+    Ok(())
+}
+
+/// Every hour: drop expired attachments, link codes and login challenges.
+async fn cleanup(state: AppState) {
+    let mut tick = tokio::time::interval(Duration::from_secs(3600));
+    loop {
+        tick.tick().await;
+        let cutoff = db::now_ms() - i64::from(state.config.quota.blob_days) * 24 * 3600 * 1000;
+        let expired = state
+            .db
+            .call(move |connection| {
+                let transaction = connection.transaction()?;
+                let expired: Vec<(String, String, i64)> = transaction
+                    .prepare("SELECT blob_id, owner_user_id, size FROM blobs WHERE created_at < ?1")?
+                    .query_map(params![cutoff], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+                    .collect::<Result<_, _>>()?;
+                for (blob_id, owner, size) in &expired {
+                    transaction.execute("DELETE FROM blobs WHERE blob_id = ?1", params![blob_id])?;
+                    transaction.execute(
+                        "UPDATE users SET storage_used = MAX(storage_used - ?2, 0) WHERE user_id = ?1",
+                        params![owner, size],
+                    )?;
+                }
+                let now = db::now_ms();
+                transaction.execute("DELETE FROM links WHERE expires_at < ?1", params![now])?;
+                transaction.execute("DELETE FROM challenges WHERE expires_at < ?1", params![now])?;
+                transaction.commit()?;
+                Ok(expired)
+            })
+            .await;
+        match expired {
+            Ok(expired) => {
+                for (blob_id, _, _) in expired {
+                    let _ = tokio::fs::remove_file(state.blob_dir().join(blob_id)).await;
+                }
+            }
+            Err(error) => tracing::warn!("cleanup failed: {}", error.body.message),
+        }
+    }
+}

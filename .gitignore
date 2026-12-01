@@ -1,0 +1,7 @@
+/target
+tether-device/
+*.db
+*.db-wal
+*.db-shm
+db.key
+/server/tether.toml

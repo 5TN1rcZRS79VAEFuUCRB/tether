@@ -1,0 +1,162 @@
+//! What the apps show: conversations, messages and people.
+
+use serde::{Deserialize, Serialize};
+
+use crate::payload::Attachment;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Account {
+    pub user_id: String,
+    pub username: String,
+    pub device_id: String,
+    pub server_url: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConversationKind {
+    Dm,
+    Group,
+    /// Joined, but the conversation's details haven't arrived yet.
+    Pending,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConversationState {
+    Active,
+    /// Someone who isn't a contact started it; it waits to be accepted.
+    Request,
+    /// This device left or was removed.
+    Left,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Person {
+    pub user_id: String,
+    pub username: String,
+    pub verified: bool,
+    /// Their identity key changed since it was first seen.
+    pub key_changed: bool,
+    pub contact: bool,
+    pub blocked: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Conversation {
+    /// Hex MLS group id.
+    pub id: String,
+    pub kind: ConversationKind,
+    /// The group's name, or the other person's username for a DM.
+    pub title: String,
+    pub state: ConversationState,
+    /// Everyone in it except you.
+    pub members: Vec<Person>,
+    pub unread: u32,
+    pub last_activity: i64,
+    pub last_message: Option<String>,
+    /// Shown above the conversation when something looks wrong.
+    pub warning: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum MessageBody {
+    Text {
+        text: String,
+        #[serde(default)]
+        reply_to: Option<String>,
+    },
+    Attachment(Attachment),
+    Call {
+        call_id: String,
+        video: bool,
+    },
+    /// Something happened in the conversation, such as someone joining.
+    Notice {
+        text: String,
+    },
+    Deleted,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MessageStatus {
+    Sending,
+    Sent,
+    Failed,
+    Received,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Message {
+    pub id: String,
+    pub conversation_id: String,
+    pub sender_user_id: String,
+    pub sender_username: String,
+    pub outgoing: bool,
+    /// The sender's clock.
+    pub sent_at: i64,
+    /// When this device got it (or sent it).
+    pub received_at: i64,
+    pub body: MessageBody,
+    pub status: MessageStatus,
+    pub edited: bool,
+}
+
+impl MessageBody {
+    /// A one-line preview for conversation lists and notifications.
+    pub fn preview(&self) -> String {
+        match self {
+            Self::Text { text, .. } => text.lines().next().unwrap_or_default().chars().take(120).collect(),
+            Self::Attachment(attachment) => format!("📎 {}", attachment.name),
+            Self::Call { video: true, .. } => "📹 Video call".into(),
+            Self::Call { video: false, .. } => "📞 Call".into(),
+            Self::Notice { text } => text.clone(),
+            Self::Deleted => "Message deleted".into(),
+        }
+    }
+}
+
+/// Everything needed to join a call's LiveKit room with end-to-end encryption.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CallJoin {
+    pub conversation_id: String,
+    pub call_id: String,
+    pub url: String,
+    pub token: String,
+    pub room: String,
+    /// This device's participant identity in the room.
+    pub identity: String,
+    /// The shared frame-encryption key for the current MLS epoch.
+    pub key: Vec<u8>,
+    /// Which key slot it goes in (the epoch mod 16).
+    pub key_index: u8,
+}
+
+/// Things that happened, for the apps to update their screens.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Event {
+    ConversationsChanged,
+    Message(Message),
+    MessageChanged {
+        conversation_id: String,
+        message_id: String,
+    },
+    /// Someone started a call here; ring.
+    Ring {
+        conversation_id: String,
+        call_id: String,
+        from_user_id: String,
+        video: bool,
+    },
+    CallEnded {
+        conversation_id: String,
+        call_id: String,
+    },
+    /// The conversation's keys changed; calls in it must switch keys.
+    EpochChanged {
+        conversation_id: String,
+        epoch: u64,
+    },
+}
