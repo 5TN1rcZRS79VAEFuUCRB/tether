@@ -59,37 +59,76 @@ fn camera_sources() -> anyhow::Result<Vec<(String, gst::Element)>> {
     }
     let monitor = gst::DeviceMonitor::new();
     monitor.add_filter(Some("Video/Source"), None);
+    // PipeWire's camera entries hide the direct ones by default; those can
+    // fail ("target not found") where opening the device directly works.
+    monitor.set_show_all_devices(true);
     monitor.start().context("couldn't look for cameras")?;
-    let mut devices: Vec<gst::Device> = monitor.devices().into_iter().collect();
+    let devices: Vec<gst::Device> = monitor.devices().into_iter().collect();
     monitor.stop();
-    for device in &devices {
-        tracing::info!(
-            camera = %device.display_name(),
-            api = camera_api(device),
-            rank = camera_rank(device),
-            "found a camera"
-        );
-    }
-    // The same camera often shows up more than once (directly and through
-    // PipeWire), alongside infrared ones for face login: try the likeliest
-    // first and move on when one won't open.
-    devices.sort_by_key(camera_rank);
-    if devices.is_empty() {
-        anyhow::bail!("No camera found.");
-    }
-    Ok(devices
+    let mut cameras: Vec<(u32, String, gst::Element)> = devices
         .into_iter()
         .filter_map(|device| {
-            let name = format!("{} ({})", device.display_name(), camera_api(&device));
-            match device.create_element(None) {
-                Ok(element) => Some((name, element)),
+            let element = match device.create_element(None) {
+                Ok(element) => element,
                 Err(error) => {
-                    tracing::warn!(camera = name, "couldn't open: {error}");
-                    None
+                    tracing::warn!(camera = %device.display_name(), "couldn't open: {error}");
+                    return None;
                 }
-            }
+            };
+            let kind = element.factory().map(|factory| factory.name().to_string()).unwrap_or_default();
+            let rank = camera_rank(&device, &kind);
+            let name = format!("{} ({kind})", device.display_name());
+            tracing::info!(camera = name, rank, "found a camera");
+            Some((rank, name, element))
         })
-        .collect())
+        .collect();
+    // The same camera often shows up more than once (directly and through
+    // PipeWire), alongside infrared ones for face login: try the likeliest
+    // first and move on when one won't start.
+    cameras.sort_by_key(|(rank, _, _)| *rank);
+    if cameras.is_empty() {
+        anyhow::bail!("No camera found.");
+    }
+    Ok(cameras.into_iter().map(|(_, name, element)| (name, element)).collect())
+}
+
+/// Lower is better: ordinary cameras before infrared-only ones, and opened
+/// directly (Video4Linux, Media Foundation) before through PipeWire.
+fn camera_rank(device: &gst::Device, element: &str) -> u32 {
+    let infrared = device.caps().is_some_and(|caps| {
+        !caps.is_empty()
+            && caps.iter().all(|structure| {
+                structure.name() == "video/x-raw"
+                    && structure.get::<&str>("format").is_ok_and(|format| format.starts_with("GRAY"))
+            })
+    });
+    let way = match element {
+        "pipewiresrc" => 1,
+        _ => 0,
+    };
+    u32::from(infrared) * 10 + way
+}
+
+/// Screens have square pixels, whatever the source says: wlroots' portal
+/// on a scaled screen reports 1/2147483647, which makes scaling overflow.
+/// Only the format passed on is changed; asking the source for square
+/// pixels instead makes it fail.
+fn square_pixels(pipeline: &gst::Pipeline) {
+    for source in pipeline.iterate_sources().into_iter().flatten() {
+        let Some(pad) = source.static_pad("src") else { continue };
+        pad.add_probe(gst::PadProbeType::EVENT_DOWNSTREAM, |_, info| {
+            if let Some(gst::PadProbeData::Event(event)) = &mut info.data
+                && let gst::EventView::Caps(caps) = event.view()
+            {
+                let mut caps = caps.caps_owned();
+                for structure in caps.make_mut().iter_mut() {
+                    structure.set("pixel-aspect-ratio", gst::Fraction::new(1, 1));
+                }
+                *event = gst::event::Caps::new(&caps);
+            }
+            gst::PadProbeReturn::Ok
+        });
+    }
 }
 
 /// What went wrong, from the pipeline's bus: GStreamer's message and its
@@ -102,29 +141,6 @@ fn bus_error(pipeline: &gst::Pipeline) -> Option<String> {
         Some(debug) => format!("{} ({debug})", error.error()),
         None => error.error().to_string(),
     })
-}
-
-/// Which system a camera comes through: "v4l2", "pipewire", ...
-fn camera_api(device: &gst::Device) -> String {
-    device.properties().and_then(|properties| properties.get::<String>("device.api").ok()).unwrap_or_default()
-}
-
-/// Lower is better: ordinary cameras before infrared-only ones, and
-/// Video4Linux before PipeWire before anything else.
-fn camera_rank(device: &gst::Device) -> u32 {
-    let infrared = device.caps().is_some_and(|caps| {
-        !caps.is_empty()
-            && caps.iter().all(|structure| {
-                structure.name() == "video/x-raw"
-                    && structure.get::<&str>("format").is_ok_and(|format| format.starts_with("GRAY"))
-            })
-    });
-    let api = match camera_api(device).as_str() {
-        "v4l2" => 0,
-        "pipewire" => 1,
-        _ => 2,
-    };
-    u32::from(infrared) * 10 + api
 }
 
 impl Capture {
@@ -194,6 +210,7 @@ impl Capture {
              video/x-raw,format=I420,width=[16,{SCREEN_WIDTH}],height=[16,{SCREEN_HEIGHT}],pixel-aspect-ratio=1/1 ! \
              appsink name=sink sync=false max-buffers=1 drop=true"
         ))?;
+        square_pixels(&pipeline);
         // A preview of your own screen is only a reminder; keep it cheap.
         Self::run(pipeline, outputs, 6, "screen")
     }
@@ -248,6 +265,12 @@ impl Capture {
         let bus = pipeline.bus().ok_or_else(|| anyhow!("no bus"))?;
         let (result, state, _) = pipeline.state(gst::ClockTime::from_seconds(5));
         if let Some(error) = bus_error(&pipeline) {
+            // What the source offered, to see why it didn't fit.
+            for element in pipeline.iterate_elements().into_iter().flatten() {
+                if let Some(caps) = element.static_pad("sink").and_then(|pad| pad.current_caps()) {
+                    tracing::warn!(element = %element.name(), %caps, "{what}: format in");
+                }
+            }
             let _ = pipeline.set_state(gst::State::Null);
             return Err(anyhow!("The {what} couldn't start: {error}"));
         }
