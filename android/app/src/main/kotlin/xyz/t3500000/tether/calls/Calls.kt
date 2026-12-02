@@ -3,6 +3,7 @@ package xyz.t3500000.tether.calls
 import android.Manifest
 import android.app.Application
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.Ringtone
 import android.media.RingtoneManager
@@ -16,11 +17,18 @@ import androidx.core.content.ContextCompat
 import com.twilio.audioswitch.AudioDevice
 import io.livekit.android.LiveKit
 import io.livekit.android.RoomOptions
+import io.livekit.android.audio.AudioBufferCallback
 import io.livekit.android.audio.AudioSwitchHandler
+import io.livekit.android.audio.ScreenAudioCapturer
 import io.livekit.android.e2ee.E2EEOptions
 import io.livekit.android.e2ee.E2EEState
 import io.livekit.android.events.RoomEvent
 import io.livekit.android.events.collect
+import io.livekit.android.room.Room
+import io.livekit.android.room.track.LocalAudioTrack
+import io.livekit.android.room.track.Track
+import io.livekit.android.room.track.screencapture.ScreenCaptureParams
+import java.nio.ByteBuffer
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -34,6 +42,26 @@ import xyz.t3500000.tether.core.Event
 
 private const val RING_SECONDS = 45L
 private const val NO_ANSWER_SECONDS = 60L
+/** The notification Android shows while the screen is shared. */
+private const val SCREEN_NOTIFICATION = 2
+
+/**
+ * Mixes the phone's app sound into what the microphone hears; while the
+ * microphone is muted, only the app sound goes out.
+ */
+private class ScreenSound(private val screen: ScreenAudioCapturer, private val voice: () -> Boolean) : AudioBufferCallback {
+    override fun onBuffer(
+        buffer: ByteBuffer,
+        audioFormat: Int,
+        channelCount: Int,
+        sampleRate: Int,
+        bytesRead: Int,
+        captureTimeNs: Long,
+    ): Long {
+        if (!voice()) for (i in 0 until bytesRead) buffer.put(i, 0)
+        return screen.onBuffer(buffer, audioFormat, channelCount, sampleRate, bytesRead, captureTimeNs)
+    }
+}
 
 /** Someone is calling this phone. */
 data class Ringing(val conversationId: String, val callId: String, val caller: String, val video: Boolean)
@@ -259,6 +287,12 @@ class Calls(private val app: Application, private val tether: Tether, private va
             return
         }
         call.microphone.value = on
+        if (call.screenSound != null) {
+            // The microphone track carries the screen's sound too, so it
+            // stays on; ScreenSound leaves the voice out while muted.
+            call.refresh()
+            return
+        }
         scope.launch {
             room.localParticipant.setMicrophoneEnabled(on)
             call.keys?.encryptWithCurrentKey(room)
@@ -277,6 +311,73 @@ class Calls(private val app: Application, private val tether: Tether, private va
             call.refresh()
             CallService.show(app)
         }
+    }
+
+    /** Share this phone's screen, and its apps' sound; [permission] is Android's go-ahead. */
+    fun startScreenShare(permission: Intent) {
+        val call = activeState.value ?: return
+        val room = call.room ?: return
+        if (call.sharing.value) return
+        scope.launch {
+            val params = ScreenCaptureParams(
+                permission,
+                SCREEN_NOTIFICATION,
+                CallService.sharingNotification(app, call.title),
+            ) { scope.launch { stopScreenShare() } }
+            val started = runCatching { room.localParticipant.setScreenShareEnabled(true, params) }
+                .onFailure { Log.w("Tether", "couldn't share the screen", it) }
+                .getOrDefault(false)
+            if (!started) {
+                toast("Couldn't share your screen.")
+                return@launch
+            }
+            call.sharing.value = true
+            startScreenSound(call, room)
+            call.keys?.encryptWithCurrentKey(room)
+            call.refresh()
+        }
+    }
+
+    private suspend fun startScreenSound(call: Call, room: Room) {
+        if (!granted(Manifest.permission.RECORD_AUDIO)) {
+            toast("Allow the microphone in Settings to share your screen's sound too.")
+            return
+        }
+        val screen = room.localParticipant.getTrackPublication(Track.Source.SCREEN_SHARE)?.track ?: return
+        val capturer = runCatching { ScreenAudioCapturer.createFromScreenShareTrack(screen) }
+            .onFailure { Log.w("Tether", "couldn't capture the screen's sound", it) }
+            .getOrNull() ?: return
+        // The sound goes out mixed into the microphone track, so that has to
+        // be on even if muted (muting then only leaves the voice out).
+        room.localParticipant.setMicrophoneEnabled(true)
+        val microphone = room.localParticipant.getTrackPublication(Track.Source.MICROPHONE)?.track as? LocalAudioTrack
+        if (microphone == null) {
+            capturer.releaseAudioResources()
+            return
+        }
+        microphone.setAudioBufferCallback(ScreenSound(capturer) { call.microphone.value })
+        call.screenSound = capturer
+    }
+
+    fun stopScreenShare() {
+        val call = activeState.value ?: return
+        if (!call.sharing.value) return
+        call.sharing.value = false
+        val room = call.room ?: return
+        scope.launch {
+            stopScreenSound(call, room)
+            runCatching { room.localParticipant.setScreenShareEnabled(false) }
+            if (!call.microphone.value) room.localParticipant.setMicrophoneEnabled(false)
+            call.refresh()
+        }
+    }
+
+    private fun stopScreenSound(call: Call, room: Room?) {
+        val capturer = call.screenSound ?: return
+        call.screenSound = null
+        (room?.localParticipant?.getTrackPublication(Track.Source.MICROPHONE)?.track as? LocalAudioTrack)
+            ?.setAudioBufferCallback(null)
+        capturer.releaseAudioResources()
     }
 
     fun setSpeaker(on: Boolean) {
@@ -302,6 +403,7 @@ class Calls(private val app: Application, private val tether: Tether, private va
         activeState.value = null
         CallService.stop(app)
         val room = call.room
+        stopScreenSound(call, room)
         val alone = room == null || room.remoteParticipants.isEmpty()
         room?.disconnect()
         room?.release()

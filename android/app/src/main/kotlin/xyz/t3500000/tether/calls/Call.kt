@@ -1,5 +1,6 @@
 package xyz.t3500000.tether.calls
 
+import io.livekit.android.audio.ScreenAudioCapturer
 import io.livekit.android.room.Room
 import io.livekit.android.room.participant.Participant
 import io.livekit.android.room.track.Track
@@ -39,6 +40,10 @@ class Call(
     val microphone = MutableStateFlow(true)
     val camera = MutableStateFlow(false)
     val speaker = MutableStateFlow(video)
+    /** This phone's screen is going out to the call. */
+    val sharing = MutableStateFlow(false)
+    /** The sound of the phone's apps, while sharing. */
+    var screenSound: ScreenAudioCapturer? = null
     /** Identities whose media won't decrypt. */
     val undecryptable = mutableSetOf<String>()
 

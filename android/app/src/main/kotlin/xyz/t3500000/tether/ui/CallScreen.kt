@@ -1,6 +1,10 @@
 package xyz.t3500000.tether.ui
 
+import android.app.Activity
+import android.media.projection.MediaProjectionManager
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -20,14 +24,16 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ScreenShare
+import androidx.compose.material.icons.automirrored.filled.StopScreenShare
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.CallEnd
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicOff
+import androidx.compose.material.icons.filled.PhoneInTalk
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.VideocamOff
-import androidx.compose.material.icons.automirrored.filled.VolumeUp
-import androidx.compose.material.icons.filled.PhoneInTalk
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.FilledTonalIconToggleButton
 import androidx.compose.material3.Icon
@@ -46,6 +52,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
@@ -109,6 +116,13 @@ fun CallScreen(call: Call, calls: Calls) {
     val microphone by call.microphone.collectAsStateWithLifecycle()
     val camera by call.camera.collectAsStateWithLifecycle()
     val speaker by call.speaker.collectAsStateWithLifecycle()
+    val sharing by call.sharing.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    // Android asks the person first (and lets them pick one app or the whole screen).
+    val askToShare = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val permission = result.data
+        if (result.resultCode == Activity.RESULT_OK && permission != null) calls.startScreenShare(permission)
+    }
     var controls by rememberSaveable { mutableStateOf(true) }
     val room = call.room
     val screen = tiles.firstOrNull { it.screen && !it.local }
@@ -168,6 +182,18 @@ fun CallScreen(call: Call, calls: Calls) {
                     }
                     Toggle(camera, if (camera) "Turn Camera Off" else "Turn Camera On", if (camera) Icons.Default.Videocam else Icons.Default.VideocamOff) {
                         calls.setCamera(!camera)
+                    }
+                    Toggle(
+                        sharing,
+                        if (sharing) "Stop Sharing Your Screen" else "Share Your Screen",
+                        if (sharing) Icons.AutoMirrored.Filled.StopScreenShare else Icons.AutoMirrored.Filled.ScreenShare,
+                    ) {
+                        if (sharing) {
+                            calls.stopScreenShare()
+                        } else {
+                            val projection = context.getSystemService(MediaProjectionManager::class.java)
+                            askToShare.launch(projection.createScreenCaptureIntent())
+                        }
                     }
                     Toggle(speaker, if (speaker) "Use Earpiece" else "Use Speaker", if (speaker) Icons.AutoMirrored.Filled.VolumeUp else Icons.Default.PhoneInTalk) {
                         calls.setSpeaker(!speaker)

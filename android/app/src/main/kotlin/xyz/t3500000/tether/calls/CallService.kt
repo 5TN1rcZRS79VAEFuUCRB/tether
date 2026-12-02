@@ -32,6 +32,10 @@ class CallService : Service() {
             calls.hangUp()
             return START_NOT_STICKY
         }
+        if (intent?.action == ACTION_STOP_SHARING) {
+            calls.stopScreenShare()
+            return START_NOT_STICKY
+        }
         val call = calls.active.value
         if (call == null) {
             stopSelf()
@@ -80,6 +84,27 @@ class CallService : Service() {
         private const val CHANNEL = "call"
         private const val NOTIFICATION = 1
         private const val ACTION_HANG_UP = "xyz.t3500000.tether.HANG_UP"
+        private const val ACTION_STOP_SHARING = "xyz.t3500000.tether.STOP_SHARING"
+
+        /** Shown while the screen is shared (Android insists on one). */
+        fun sharingNotification(context: Context, title: String): Notification {
+            val open = PendingIntent.getActivity(
+                context, 0, Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+                PendingIntent.FLAG_IMMUTABLE,
+            )
+            val stop = PendingIntent.getService(
+                context, 2, Intent(context, CallService::class.java).setAction(ACTION_STOP_SHARING),
+                PendingIntent.FLAG_IMMUTABLE,
+            )
+            return NotificationCompat.Builder(context, CHANNEL)
+                .setSmallIcon(R.drawable.ic_launcher_foreground)
+                .setContentTitle("Sharing your screen")
+                .setContentText("With $title")
+                .setOngoing(true)
+                .setContentIntent(open)
+                .addAction(0, "Stop Sharing", stop)
+                .build()
+        }
 
         /** Start, or show the call as it is now (e.g. once the camera is on). */
         fun show(context: Context) {
