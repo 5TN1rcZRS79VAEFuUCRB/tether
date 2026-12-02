@@ -470,9 +470,14 @@ impl Engine {
     /// Capture the computer's sound and publish it.
     async fn share_sound(&self) -> anyhow::Result<Sound> {
         let screen::Sound { _keep: capture, mut chunks } = screen::sound().await?;
-        // Music and films, not a voice: no echo cancelling, noise removal or levelling.
-        let options =
-            AudioSourceOptions { echo_cancellation: false, noise_suppression: false, auto_gain_control: false };
+        // These options don't touch this sound: a native source's audio goes
+        // straight to the sender, unprocessed. But WebRTC keeps one set of
+        // processing switches for the whole call, and publishing a source
+        // applies its options to them: turning echo cancelling off here
+        // turned it off for the microphone, so the other side heard
+        // themselves through the speakers whenever the screen was shared.
+        // Match the microphone's.
+        let options = AudioSourceOptions { echo_cancellation: true, noise_suppression: true, auto_gain_control: true };
         let source = NativeAudioSource::new(options, SOUND_RATE, 2, 100);
         let feed = tokio::spawn({
             let source = source.clone();
