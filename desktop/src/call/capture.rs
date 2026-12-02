@@ -59,11 +59,60 @@ fn camera_source() -> anyhow::Result<gst::Element> {
     let monitor = gst::DeviceMonitor::new();
     monitor.add_filter(Some("Video/Source"), None);
     monitor.start().context("couldn't look for cameras")?;
-    let devices = monitor.devices();
+    let mut devices: Vec<gst::Device> = monitor.devices().into_iter().collect();
     monitor.stop();
-    let device = devices.into_iter().next().ok_or_else(|| anyhow!("No camera found."))?;
-    tracing::info!(camera = %device.display_name(), "starting the camera");
-    device.create_element(None).context("couldn't open the camera")
+    for device in &devices {
+        tracing::info!(
+            camera = %device.display_name(),
+            api = camera_api(device),
+            rank = camera_rank(device),
+            "found a camera"
+        );
+    }
+    // The same camera often shows up more than once (directly and through
+    // PipeWire), alongside infrared ones for face login: try the likeliest
+    // first and move on when one won't open.
+    devices.sort_by_key(camera_rank);
+    let mut failure = None;
+    for device in devices {
+        match device.create_element(None) {
+            Ok(element) => {
+                tracing::info!(camera = %device.display_name(), api = camera_api(&device), "starting the camera");
+                return Ok(element);
+            }
+            Err(error) => {
+                tracing::warn!(camera = %device.display_name(), api = camera_api(&device), "couldn't open: {error}");
+                failure = Some(error);
+            }
+        }
+    }
+    Err(match failure {
+        Some(error) => anyhow!("Couldn't open the camera: {error}"),
+        None => anyhow!("No camera found."),
+    })
+}
+
+/// Which system a camera comes through: "v4l2", "pipewire", ...
+fn camera_api(device: &gst::Device) -> String {
+    device.properties().and_then(|properties| properties.get::<String>("device.api").ok()).unwrap_or_default()
+}
+
+/// Lower is better: ordinary cameras before infrared-only ones, and
+/// Video4Linux before PipeWire before anything else.
+fn camera_rank(device: &gst::Device) -> u32 {
+    let infrared = device.caps().is_some_and(|caps| {
+        !caps.is_empty()
+            && caps.iter().all(|structure| {
+                structure.name() == "video/x-raw"
+                    && structure.get::<&str>("format").is_ok_and(|format| format.starts_with("GRAY"))
+            })
+    });
+    let api = match camera_api(device).as_str() {
+        "v4l2" => 0,
+        "pipewire" => 1,
+        _ => 2,
+    };
+    u32::from(infrared) * 10 + api
 }
 
 impl Capture {

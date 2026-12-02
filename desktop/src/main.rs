@@ -32,16 +32,34 @@ fn set_windows_app_id() {
     unsafe { windows_sys::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID(id.as_ptr()) };
 }
 
+/// Log to the terminal and to a file, `tether.log` in the user's data
+/// folder (the previous run's is kept as `tether.old.log`), so problems can
+/// be looked into when the app was started from a launcher.
+fn start_logging(profile: Option<&str>) {
+    use tracing_subscriber::prelude::*;
+    let filter = || tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "warn,tether=info".into());
+    let folder = glib::user_data_dir().join("tether");
+    let name = profile.map(|profile| format!("tether-{profile}")).unwrap_or_else(|| "tether".into());
+    let path = folder.join(format!("{name}.log"));
+    let file = std::fs::create_dir_all(&folder)
+        .and_then(|()| {
+            let _ = std::fs::rename(&path, folder.join(format!("{name}.old.log")));
+            std::fs::File::create(&path)
+        })
+        .ok();
+    let to_file = file.map(|file| {
+        tracing_subscriber::fmt::layer().with_ansi(false).with_writer(std::sync::Mutex::new(file)).with_filter(filter())
+    });
+    tracing_subscriber::registry().with(tracing_subscriber::fmt::layer().with_filter(filter())).with(to_file).init();
+}
+
 fn main() -> glib::ExitCode {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "warn,tether=info".into()),
-        )
-        .init();
+    let profile = std::env::var("TETHER_PROFILE").ok().filter(|profile| !profile.is_empty());
+    start_logging(profile.as_deref());
+    tracing::info!(version = env!("CARGO_PKG_VERSION"), "starting");
     #[cfg(windows)]
     set_windows_app_id();
     // TETHER_PROFILE runs a separate account (for testing several on one machine).
-    let profile = std::env::var("TETHER_PROFILE").ok().filter(|profile| !profile.is_empty());
     let flags = if profile.is_some() { gio::ApplicationFlags::NON_UNIQUE } else { gio::ApplicationFlags::empty() };
     let application = adw::Application::builder().application_id(APP_ID).flags(flags).build();
     application.connect_startup(|_| {
