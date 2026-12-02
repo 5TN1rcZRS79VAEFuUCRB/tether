@@ -93,6 +93,13 @@ pub struct Ui {
     list: gtk::ListBox,
     list_stack: gtk::Stack,
     content: adw::NavigationPage,
+    /// What the content side shows: a conversation, the call, or nothing.
+    content_slot: adw::Bin,
+    /// "Back to Call", while a call runs out of sight.
+    call_banner: adw::Banner,
+    /// The running call's page, and the conversation's title.
+    call: RefCell<Option<(gtk::Widget, String)>>,
+    showing_call: Cell<bool>,
     empty: adw::StatusPage,
     toasts: adw::ToastOverlay,
     clock_banner: adw::Banner,
@@ -161,7 +168,13 @@ impl Ui {
         let empty_toolbar = adw::ToolbarView::new();
         empty_toolbar.add_top_bar(&adw::HeaderBar::builder().show_title(false).build());
         empty_toolbar.set_content(Some(&empty));
-        let content = adw::NavigationPage::builder().title("Tether").child(&empty_toolbar).build();
+        let content_slot = adw::Bin::builder().child(&empty_toolbar).vexpand(true).build();
+        let call_banner = adw::Banner::builder().button_label("Back to Call").build();
+        call_banner.add_css_class("call-banner");
+        let content_box = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        content_box.append(&call_banner);
+        content_box.append(&content_slot);
+        let content = adw::NavigationPage::builder().title("Tether").child(&content_box).build();
 
         let split = adw::NavigationSplitView::builder()
             .sidebar(&sidebar)
@@ -185,6 +198,10 @@ impl Ui {
             list,
             list_stack,
             content,
+            content_slot,
+            call_banner,
+            call: RefCell::default(),
+            showing_call: Cell::new(false),
             empty,
             toasts,
             clock_banner,
@@ -196,6 +213,11 @@ impl Ui {
             calls: Calls::new(),
         });
         ui.empty.set_child(None::<&gtk::Widget>);
+        ui.call_banner.connect_button_clicked(clone!(
+            #[weak]
+            ui,
+            move |_| ui.show_call()
+        ));
         ui.list.connect_row_selected(clone!(
             #[weak]
             ui,
@@ -294,11 +316,13 @@ impl Ui {
                 if let Some(view) = self.current.borrow().as_ref().filter(|_| open) {
                     view.reload();
                 }
-                if open && self.window.is_active() {
+                // On screen only when the call isn't covering it.
+                let seen = open && self.window.is_active() && !self.showing_call.get();
+                if seen {
                     self.read(&message.conversation_id);
                 }
                 let notice = matches!(message.body, MessageBody::Notice { .. });
-                if !message.outgoing && !notice && !(open && self.window.is_active()) {
+                if !message.outgoing && !notice && !seen {
                     self.notify(&message);
                 }
                 self.queue_refresh();
@@ -504,8 +528,7 @@ impl Ui {
             Ok(view) => view,
             Err(error) => return self.toast(&error.to_string()),
         };
-        self.content.set_child(Some(view.root()));
-        self.content.set_title(&view.title());
+        self.show_page(view.root(), &view.title());
         *self.current.borrow_mut() = Some(view.clone());
         self.split.set_show_content(true);
         self.read(id);
@@ -524,9 +547,73 @@ impl Ui {
             .description("Pick a conversation. Everything here is encrypted end to end.")
             .build();
         toolbar.set_content(Some(&empty));
-        self.content.set_child(Some(&toolbar));
+        self.show_page(&toolbar, "Tether");
         self.split.set_show_content(false);
         self.queue_refresh();
+    }
+
+    /// Put a conversation (or the empty page) on the content side.
+    fn show_page(&self, page: &impl IsA<gtk::Widget>, title: &str) {
+        self.content_slot.set_child(Some(page));
+        self.content.set_title(title);
+        self.showing_call.set(false);
+        self.update_call_banner();
+    }
+
+    /// A call started (with its page and the conversation's title) or ended.
+    pub fn set_call(&self, call: Option<(gtk::Widget, String)>) {
+        let started = call.is_some();
+        *self.call.borrow_mut() = call;
+        if started {
+            self.show_call();
+        } else if self.showing_call.get() {
+            self.show_chat();
+        } else {
+            self.update_call_banner();
+        }
+    }
+
+    /// Show the running call.
+    pub fn show_call(&self) {
+        let Some((page, title)) = self.call.borrow().clone() else { return };
+        self.content_slot.set_child(Some(&page));
+        self.content.set_title(&format!("Call · {title}"));
+        self.showing_call.set(true);
+        self.split.set_show_content(true);
+        self.update_call_banner();
+    }
+
+    /// Back to the conversation (or the empty page), the call going on.
+    pub fn show_chat(&self) {
+        let current = self.current.borrow().clone();
+        match current {
+            Some(view) => {
+                self.show_page(view.root(), &view.title());
+                view.focus_composer();
+            }
+            None => {
+                let toolbar = adw::ToolbarView::new();
+                toolbar.add_top_bar(&adw::HeaderBar::builder().show_title(false).build());
+                let empty = adw::StatusPage::builder()
+                    .icon_name("security-high-symbolic")
+                    .title("Tether")
+                    .description("Pick a conversation. Everything here is encrypted end to end.")
+                    .build();
+                toolbar.set_content(Some(&empty));
+                self.show_page(&toolbar, "Tether");
+            }
+        }
+    }
+
+    fn update_call_banner(&self) {
+        let call = self.call.borrow();
+        match call.as_ref() {
+            Some((_, title)) if !self.showing_call.get() => {
+                self.call_banner.set_title(&format!("In a call with {title}"));
+                self.call_banner.set_revealed(true);
+            }
+            _ => self.call_banner.set_revealed(false),
+        }
     }
 
     fn add_actions(self: &Rc<Self>) {

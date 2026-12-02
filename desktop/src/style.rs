@@ -44,6 +44,10 @@ button.reaction.mine {
 .recording-dot {
     color: var(--error-color);
 }
+.call-banner > revealer > widget {
+    background-color: var(--success-bg-color);
+    color: var(--success-fg-color);
+}
 .typing {
     font-size: 0.85em;
 }

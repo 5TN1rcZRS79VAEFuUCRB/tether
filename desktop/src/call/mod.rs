@@ -91,7 +91,7 @@ impl Calls {
     fn open(self: &Rc<Self>, conversation_id: &str, call_id: Option<String>, video: bool) {
         let Some(ui) = self.ui() else { return };
         if let Some(active) = self.active.borrow().as_ref() {
-            active.window.window.present();
+            ui.show_call();
             if active.conversation_id != conversation_id {
                 ui.toast("Leave the current call first.");
             }
@@ -101,7 +101,7 @@ impl Calls {
             Ok(conversation) => conversation,
             Err(error) => return ui.toast(&error.to_string()),
         };
-        let window = CallWindow::new(&ui.window, &conversation.title, &ui.client.account().username);
+        let window = CallWindow::new(&conversation.title, &ui.client.account().username);
         let active = Rc::new(Active {
             conversation_id: conversation_id.to_owned(),
             dm: conversation.kind == ConversationKind::Dm,
@@ -114,15 +114,10 @@ impl Calls {
             over: Cell::new(false),
         });
         active.window.set_status(Some(if call_id.is_some() { "Joining…" } else { "Calling…" }));
-        active.window.window.connect_close_request(clone!(
-            #[weak(rename_to = calls)]
-            self,
-            #[upgrade_or]
-            glib::Propagation::Proceed,
-            move |_| {
-                calls.hang_up(None);
-                glib::Propagation::Proceed
-            }
+        active.window.chat.connect_clicked(clone!(
+            #[weak]
+            ui,
+            move |_| ui.show_chat()
         ));
         active.window.hang_up.connect_clicked(clone!(
             #[weak(rename_to = calls)]
@@ -153,7 +148,7 @@ impl Calls {
             active,
             move |button| calls.screen_toggled(&active, button.is_active())
         ));
-        active.window.window.present();
+        ui.set_call(Some((active.window.root.clone().upcast(), conversation.title.clone())));
         *self.active.borrow_mut() = Some(active.clone());
 
         let calls = self.clone();
@@ -255,7 +250,7 @@ impl Calls {
         glib::spawn_future_local(async move {
             let choice = if on {
                 // Windows asks here; Linux's picker comes from the system.
-                match screen::pick(&active.window.window).await {
+                match screen::pick(&active.window.root).await {
                     Some(choice) => Some(choice),
                     None => {
                         active.window.screen.set_active(false);
@@ -370,7 +365,9 @@ impl Calls {
     pub fn hang_up(self: &Rc<Self>, _reason: Option<&str>) {
         let Some(active) = self.active.borrow_mut().take() else { return };
         active.over.set(true);
-        active.window.window.close();
+        if let Some(ui) = self.ui() {
+            ui.set_call(None);
+        }
         let engine = active.engine.borrow_mut().take();
         let calls = self.clone();
         glib::spawn_future_local(async move {

@@ -27,8 +27,11 @@ struct Tile {
     slot: RefCell<Option<FrameSlot>>,
 }
 
+/// The call, shown in the main window's content side.
 pub struct CallWindow {
-    pub window: adw::Window,
+    pub root: adw::ToolbarView,
+    /// Back to the conversations, leaving the call running.
+    pub chat: gtk::Button,
     title: adw::WindowTitle,
     grid: gtk::Grid,
     /// Tile keys in display order; you come last.
@@ -44,10 +47,13 @@ pub struct CallWindow {
 }
 
 impl CallWindow {
-    pub fn new(parent: &impl IsA<gtk::Window>, conversation_title: &str, my_name: &str) -> Rc<Self> {
+    pub fn new(conversation_title: &str, my_name: &str) -> Rc<Self> {
         let title = adw::WindowTitle::new(conversation_title, "Connecting…");
         let header = adw::HeaderBar::new();
         header.set_title_widget(Some(&title));
+        let chat_content = adw::ButtonContent::builder().icon_name("mail-unread-symbolic").label("Chat").build();
+        let chat = gtk::Button::builder().child(&chat_content).tooltip_text("Show the Chat; the Call Goes On").build();
+        header.pack_end(&chat);
 
         let grid = gtk::Grid::builder()
             .row_homogeneous(true)
@@ -102,19 +108,11 @@ impl CallWindow {
         toolbar.add_top_bar(&header);
         toolbar.set_content(Some(&content));
         toolbar.add_bottom_bar(&controls);
-        let window = adw::Window::builder()
-            .title(format!("Call · {conversation_title}"))
-            .default_width(900)
-            .default_height(620)
-            .content(&toolbar)
-            .transient_for(parent)
-            .build();
-        // Part of the app, so it carries the app's id and keeps it running.
-        window.set_application(parent.as_ref().application().as_ref());
-        window.add_css_class("call-window");
+        toolbar.add_css_class("call-window");
 
         let view = Rc::new(Self {
-            window,
+            root: toolbar,
+            chat,
             title,
             grid,
             order: RefCell::default(),
