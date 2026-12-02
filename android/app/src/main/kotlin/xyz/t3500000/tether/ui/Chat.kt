@@ -1,25 +1,32 @@
 package xyz.t3500000.tether.ui
 
 import android.Manifest
+import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
+import android.net.Uri
+import android.provider.OpenableColumns
+import android.view.ContextThemeWrapper
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.core.content.ContextCompat
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -28,6 +35,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.AddReaction
+import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
@@ -36,7 +45,6 @@ import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
@@ -46,6 +54,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.TopAppBar
@@ -68,11 +77,18 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.core.content.ContextCompat
+import androidx.emoji2.emojipicker.EmojiPickerView
 import java.text.DateFormat
 import java.util.Date
 import kotlinx.coroutines.Dispatchers
@@ -103,6 +119,19 @@ fun Chat(tether: Tether, client: TetherClient, conversationId: String, onBack: (
     var recordedMs by remember { mutableStateOf(0L) }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+    // A picture or file from the gallery or the phone's files, sent encrypted.
+    val pickFile = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            try {
+                val (name, bytes) = withContext(Dispatchers.IO) { readPicked(context, uri) }
+                val mime = context.contentResolver.getType(uri) ?: "application/octet-stream"
+                client.sendAttachment(conversationId, bytes, mime, name, null)
+            } catch (failure: Exception) {
+                error = failure.message ?: "Couldn't send the file."
+            }
+        }
+    }
     fun startRecording() {
         recorder = try {
             VoiceRecorder(context)
@@ -122,6 +151,8 @@ fun Chat(tether: Tether, client: TetherClient, conversationId: String, onBack: (
     }
     DisposableEffect(conversationId) { onDispose { recorder?.cancel() } }
     val list = rememberLazyListState()
+    /** The message just jumped to from a reply, outlined for a moment. */
+    var highlighted by remember { mutableStateOf<String?>(null) }
 
     DisposableEffect(conversationId) {
         tether.visibleConversation.value = conversationId
@@ -226,6 +257,7 @@ fun Chat(tether: Tether, client: TetherClient, conversationId: String, onBack: (
                             }
                         }
                     },
+                    onAttach = { pickFile.launch("*/*") },
                     onSend = {
                         val text = draft.trim()
                         if (text.isNotEmpty()) {
@@ -262,6 +294,20 @@ fun Chat(tether: Tether, client: TetherClient, conversationId: String, onBack: (
                 MessageItem(
                     client, message, group, onJoin,
                     canAnswer = current?.state == ConversationState.ACTIVE,
+                    highlighted = highlighted == message.id,
+                    onShowQuote = { id ->
+                        val index = messages.indexOfFirst { it.id == id }
+                        if (index < 0) {
+                            error = "That message is too far back to show."
+                        } else {
+                            scope.launch {
+                                list.animateScrollToItem(index)
+                                highlighted = id
+                                delay(1500)
+                                if (highlighted == id) highlighted = null
+                            }
+                        }
+                    },
                     onReact = { emoji ->
                         scope.launch {
                             runCatching { client.react(conversationId, message.id, emoji) }
@@ -286,6 +332,8 @@ private fun MessageItem(
     group: Boolean,
     onJoin: (String, Boolean) -> Unit,
     canAnswer: Boolean,
+    highlighted: Boolean,
+    onShowQuote: (String) -> Unit,
     onReact: (String?) -> Unit,
     onReply: () -> Unit,
 ) {
@@ -305,12 +353,32 @@ private fun MessageItem(
         (body is MessageBody.Text || body is MessageBody.Attachment)
     val mine = message.reactions.firstOrNull { it.mine }?.emoji
     var menu by remember { mutableStateOf(false) }
+    var picker by remember { mutableStateOf(false) }
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    // Saving decrypts the attachment into a file the person chooses.
+    val save = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument((body as? MessageBody.Attachment)?.attachment?.mime ?: "application/octet-stream"),
+    ) { uri ->
+        val attachment = (body as? MessageBody.Attachment)?.attachment
+        if (uri == null || attachment == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val saved = runCatching {
+                val bytes = client.downloadAttachment(attachment)
+                withContext(Dispatchers.IO) {
+                    context.contentResolver.openOutputStream(uri)?.use { it.write(bytes) } ?: error("no file")
+                }
+            }
+            Toast.makeText(context, if (saved.isSuccess) "Saved." else "Couldn't save it.", Toast.LENGTH_SHORT).show()
+        }
+    }
     val clipboard = LocalClipboardManager.current
     Column(Modifier.fillMaxWidth(), horizontalAlignment = if (outgoing) Alignment.End else Alignment.Start) {
       Box {
         Surface(
             color = if (outgoing) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
             shape = RoundedCornerShape(18.dp),
+            border = if (highlighted) BorderStroke(2.dp, MaterialTheme.colorScheme.primary) else null,
             modifier = Modifier.widthIn(max = 300.dp).combinedClickable(onClick = {}, onLongClick = { menu = true }),
         ) {
             Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
@@ -319,9 +387,10 @@ private fun MessageItem(
                 }
                 message.reply?.let { quote ->
                     Surface(
+                        onClick = { onShowQuote(quote.messageId) },
                         color = MaterialTheme.colorScheme.surface.copy(alpha = 0.5f),
                         shape = RoundedCornerShape(8.dp),
-                        modifier = Modifier.padding(bottom = 4.dp),
+                        modifier = Modifier.padding(bottom = 4.dp).semantics { contentDescription = "Show the message" },
                     ) {
                         Column(Modifier.padding(horizontal = 8.dp, vertical = 4.dp)) {
                             if (quote.senderUsername.isNotEmpty()) {
@@ -334,7 +403,11 @@ private fun MessageItem(
                 when (body) {
                     is MessageBody.Text -> Text(body.text, style = MaterialTheme.typography.bodyLarge)
                     is MessageBody.Attachment ->
-                        if (body.attachment.voice) VoiceMessage(client, body.attachment) else AttachmentView(client, body.attachment)
+                        if (body.attachment.voice) {
+                            VoiceMessage(client, body.attachment)
+                        } else {
+                            AttachmentView(client, body.attachment, onSave = { save.launch(body.attachment.name) })
+                        }
                     is MessageBody.Call -> {
                         Text(
                             when {
@@ -369,6 +442,24 @@ private fun MessageItem(
                 )
             }
         }
+        if (picker) {
+            Dialog({ picker = false }) {
+                Surface(shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth().height(420.dp)) {
+                    AndroidView(
+                        factory = { context ->
+                            // Its colours come from the theme: follow the phone's light or dark mode.
+                            EmojiPickerView(ContextThemeWrapper(context, android.R.style.Theme_DeviceDefault_DayNight)).apply {
+                                setOnEmojiPickedListener { picked ->
+                                    picker = false
+                                    onReact(if (mine == picked.emoji) null else picked.emoji)
+                                }
+                            }
+                        },
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+            }
+        }
         DropdownMenu(menu, { menu = false }) {
             if (answerable) {
                 Row(Modifier.padding(horizontal = 4.dp)) {
@@ -378,11 +469,15 @@ private fun MessageItem(
                             Modifier.width(48.dp),
                         ) { Text(emoji, style = MaterialTheme.typography.titleLarge) }
                     }
+                    IconButton({ menu = false; picker = true }) { Icon(Icons.Default.AddReaction, "More Reactions") }
                 }
                 DropdownMenuItem({ Text("Reply") }, { menu = false; onReply() })
             }
             if (body is MessageBody.Text) {
                 DropdownMenuItem({ Text("Copy Text") }, { menu = false; clipboard.setText(AnnotatedString(body.text)) })
+            }
+            if (body is MessageBody.Attachment && !body.attachment.voice) {
+                DropdownMenuItem({ Text("Save") }, { menu = false; save.launch(body.attachment.name) })
             }
         }
       }
@@ -406,7 +501,7 @@ private fun MessageItem(
 }
 
 @Composable
-private fun AttachmentView(client: TetherClient, attachment: Attachment) {
+private fun AttachmentView(client: TetherClient, attachment: Attachment, onSave: () -> Unit) {
     if (attachment.mime.startsWith("image/") && attachment.size < 20_000_000u) {
         val image by produceState<ImageBitmap?>(null, attachment.blobId) {
             value = runCatching {
@@ -423,10 +518,35 @@ private fun AttachmentView(client: TetherClient, attachment: Attachment) {
             )
         } ?: Text("🖼 ${attachment.name}")
     } else {
-        Text("📎 ${attachment.name} (${size(attachment.size)})")
+        // Tap a file to save it.
+        Text(
+            "📎 ${attachment.name} (${size(attachment.size)})",
+            Modifier.clickable(onClickLabel = "Save", onClick = onSave),
+            textDecoration = TextDecoration.Underline,
+        )
     }
     attachment.caption?.let { Text(it, Modifier.padding(top = 4.dp)) }
 }
+
+/** The picked file's name and contents; refuses ones too big to send. */
+private fun readPicked(context: Context, uri: Uri): Pair<String, ByteArray> {
+    val resolver = context.contentResolver
+    var name = "file"
+    var length = -1L
+    resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { cursor ->
+        if (cursor.moveToFirst()) {
+            cursor.getString(0)?.let { name = it }
+            if (!cursor.isNull(1)) length = cursor.getLong(1)
+        }
+    }
+    if (length > MAX_FILE_BYTES) throw IllegalArgumentException("That file is too big to send (100 MB at most).")
+    val bytes = resolver.openInputStream(uri)?.use { it.readBytes() } ?: throw IllegalStateException("Couldn't read that file.")
+    if (bytes.size > MAX_FILE_BYTES) throw IllegalArgumentException("That file is too big to send (100 MB at most).")
+    return name to bytes
+}
+
+/** What the server takes (the proto crate's MAX_BLOB_SIZE), less room for encryption. */
+private const val MAX_FILE_BYTES = 100L * 1024 * 1024 - 1024
 
 private fun size(bytes: ULong): String = when {
     bytes >= 1_000_000u -> "%.1f MB".format(bytes.toDouble() / 1_000_000)
@@ -447,6 +567,7 @@ private fun Composer(
     onRecord: () -> Unit,
     onCancelRecording: () -> Unit,
     onSendRecording: () -> Unit,
+    onAttach: () -> Unit,
     onSend: () -> Unit,
 ) {
     val focus = remember { FocusRequester() }
@@ -490,6 +611,7 @@ private fun Composer(
             return@Column
         }
         Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onAttach, enabled = enabled) { Icon(Icons.Default.AttachFile, "Send a File") }
             TextField(
                 value = draft,
                 onValueChange = onDraft,

@@ -25,6 +25,15 @@ const CSS: &str = r#"
 .notice {
     font-size: 0.85em;
 }
+.bubble.found {
+    outline: 2px solid var(--accent-color);
+    outline-offset: 2px;
+}
+button.quote-button {
+    padding: 0;
+    min-height: 0;
+    font-weight: normal;
+}
 .bubble .quote {
     border-left: 3px solid currentColor;
     padding: 2px 0 2px 8px;

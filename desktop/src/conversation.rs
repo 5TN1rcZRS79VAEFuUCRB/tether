@@ -2,6 +2,7 @@
 
 use std::{
     cell::{Cell, RefCell},
+    collections::HashMap,
     rc::{Rc, Weak},
 };
 
@@ -48,6 +49,8 @@ pub struct ConversationView {
     record_label: gtk::Label,
     recorder: RefCell<Option<voice::Recorder>>,
     playing: RefCell<Option<Rc<Playing>>>,
+    /// The bubble of each message on screen, to jump to from a reply.
+    bubbles: RefCell<HashMap<String, gtk::Box>>,
 }
 
 /// The voice message being played.
@@ -204,6 +207,7 @@ impl ConversationView {
             record_label,
             recorder: RefCell::default(),
             playing: RefCell::default(),
+            bubbles: RefCell::default(),
         });
         view.mic.connect_clicked(clone!(
             #[weak]
@@ -578,6 +582,7 @@ impl ConversationView {
         while let Some(child) = self.messages.first_child() {
             self.messages.remove(&child);
         }
+        self.bubbles.borrow_mut().clear();
         let mut previous_sender: Option<String> = None;
         for message in &messages {
             let show_sender =
@@ -631,7 +636,18 @@ impl ConversationView {
                     .max_width_chars(50)
                     .build(),
             );
-            bubble.append(&quoted);
+            // A button, so it can be reached and pressed from the keyboard too.
+            let jump = gtk::Button::builder().child(&quoted).tooltip_text("Show the Message").build();
+            jump.add_css_class("flat");
+            jump.add_css_class("quote-button");
+            jump.update_property(&[gtk::accessible::Property::Label(&format!("Reply to: {}", quote.preview))]);
+            let original = quote.message_id.clone();
+            jump.connect_clicked(clone!(
+                #[weak(rename_to = view)]
+                self,
+                move |_| view.show_message(&original)
+            ));
+            bubble.append(&jump);
         }
         let text_label = |text: &str| {
             gtk::Label::builder()
@@ -701,6 +717,7 @@ impl ConversationView {
             row.set_margin_end(48);
         }
         row.append(&bubble);
+        self.bubbles.borrow_mut().insert(message.id.clone(), bubble.clone());
         if !message.reactions.is_empty() {
             let pills = gtk::Box::new(gtk::Orientation::Horizontal, 4);
             pills.set_halign(if message.outgoing { gtk::Align::End } else { gtk::Align::Start });
@@ -812,6 +829,30 @@ impl ConversationView {
         column.upcast()
     }
 
+    /// Scroll to a message and flash it, as when following a reply.
+    fn show_message(self: &Rc<Self>, id: &str) {
+        let Some(bubble) = self.bubbles.borrow().get(id).cloned() else {
+            if let Some(ui) = self.ui.upgrade() {
+                ui.toast("That message is too far back to show.");
+            }
+            return;
+        };
+        let Some(point) = bubble.compute_point(&self.messages, &gtk::graphene::Point::zero()) else { return };
+        let adjustment = self.scroller.vadjustment();
+        self.stick_to_bottom.set(false);
+        // A little below the top, so what led up to it shows too.
+        adjustment.set_value((f64::from(point.y()) - adjustment.page_size() / 4.0).max(0.0));
+        bubble.add_css_class("found");
+        glib::timeout_add_local_once(
+            std::time::Duration::from_millis(1500),
+            clone!(
+                #[weak]
+                bubble,
+                move || bubble.remove_css_class("found")
+            ),
+        );
+    }
+
     fn add_message_menu(self: &Rc<Self>, bubble: &gtk::Box, message: &Message) {
         let actions = gio::SimpleActionGroup::new();
         let menu = gio::Menu::new();
@@ -842,6 +883,39 @@ impl ConversationView {
             let section = gio::MenuItem::new_section(None, &row);
             section.set_attribute_value("display-hint", Some(&"horizontal-buttons".to_variant()));
             menu.append_item(&section);
+
+            // Any emoji, from GTK's picker.
+            let more = gio::SimpleAction::new("react-more", None);
+            let (id, mine) = (
+                message.id.clone(),
+                message.reactions.iter().find(|reaction| reaction.mine).map(|reaction| reaction.emoji.clone()),
+            );
+            more.connect_activate(clone!(
+                #[weak(rename_to = view)]
+                self,
+                #[weak]
+                bubble,
+                move |_, _| {
+                    let chooser = gtk::EmojiChooser::new();
+                    chooser.set_parent(&bubble);
+                    let (id, mine) = (id.clone(), mine.clone());
+                    chooser.connect_emoji_picked(clone!(
+                        #[weak]
+                        view,
+                        move |_, emoji| {
+                            view.react(&id, (mine.as_deref() != Some(emoji)).then(|| emoji.to_owned()));
+                        }
+                    ));
+                    chooser.connect_closed(|chooser| {
+                        // Unparent once it's done closing, not from inside its own signal.
+                        let chooser = chooser.clone();
+                        glib::idle_add_local_once(move || chooser.unparent());
+                    });
+                    chooser.popup();
+                }
+            ));
+            actions.add_action(&more);
+            menu.append(Some("More Reactions…"), Some("msg.react-more"));
 
             let reply = gio::SimpleAction::new("reply", None);
             let message = message.clone();
