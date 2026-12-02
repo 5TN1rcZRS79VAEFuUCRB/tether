@@ -340,6 +340,9 @@ impl Calls {
             Update::VideoStopped { identity, screen } => {
                 window.video_stopped(&Self::key_for(active, &identity), screen)
             }
+            Update::VideoPaused { identity, screen, paused } => {
+                window.video_paused(&Self::key_for(active, &identity), screen, paused)
+            }
             Update::CaptureEnded { screen } => {
                 // The button's handler tidies up the rest.
                 if screen {

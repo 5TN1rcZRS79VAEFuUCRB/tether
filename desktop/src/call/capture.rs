@@ -157,7 +157,15 @@ impl Capture {
                  appsink name=sink sync=false max-buffers=1 drop=true"
             ))?;
             pipeline.add(&source)?;
-            source.link(&pipeline.by_name("decode").ok_or_else(|| anyhow!("no decodebin"))?)?;
+            let decode = pipeline.by_name("decode").ok_or_else(|| anyhow!("no decodebin"))?;
+            // Left to itself a camera picks its largest picture (5 megapixels
+            // on some laptops), too much to decode 30 times a second only to
+            // shrink it: ask for one no bigger than what's sent, compressed
+            // first, any as a last resort.
+            let size = format!("width=[1,{CAMERA_WIDTH}],height=[1,{CAMERA_HEIGHT}],framerate=[15/1,60/1]");
+            let preferred: gst::Caps =
+                format!("image/jpeg,{size}; video/x-raw,{size}; image/jpeg; video/x-raw").parse()?;
+            source.link_filtered(&decode, &preferred)?;
             match Self::check_camera(&pipeline) {
                 Ok(()) => {
                     tracing::info!(camera = name, "starting the camera");

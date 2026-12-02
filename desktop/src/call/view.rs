@@ -25,6 +25,8 @@ struct Tile {
     muted: gtk::Image,
     warning: gtk::Label,
     slot: RefCell<Option<FrameSlot>>,
+    /// Their camera is off for now (muted, not gone): show the avatar.
+    paused: Cell<bool>,
 }
 
 /// The call, shown in the main window's content side.
@@ -235,9 +237,10 @@ impl CallWindow {
                 if key == ME { order.len() } else { order.iter().position(|k| k == ME).unwrap_or(order.len()) };
             order.insert(position, key.to_owned());
         }
-        self.tiles
-            .borrow_mut()
-            .insert(key.to_owned(), Tile { child: overlay, stack, picture, muted, warning, slot: RefCell::default() });
+        self.tiles.borrow_mut().insert(
+            key.to_owned(),
+            Tile { child: overlay, stack, picture, muted, warning, slot: RefCell::default(), paused: Cell::new(false) },
+        );
         self.relayout();
     }
 
@@ -316,8 +319,24 @@ impl CallWindow {
         let tiles = self.tiles.borrow();
         let Some(tile) = tiles.get(&tile_key) else { return };
         let Some(frame) = tile.slot.borrow().as_ref().and_then(FrameSlot::take) else { return };
+        if tile.paused.get() {
+            return;
+        }
         tile.picture.set_paintable(Some(&texture(frame)));
         tile.stack.set_visible_child_name("video");
+    }
+
+    /// Their camera went off (or came back) without the video going away:
+    /// show the avatar instead of the last frame, until frames come again.
+    pub fn video_paused(&self, key: &str, screen: bool, paused: bool) {
+        let tile_key = if screen { format!("{key}#screen") } else { key.to_owned() };
+        let tiles = self.tiles.borrow();
+        let Some(tile) = tiles.get(&tile_key) else { return };
+        tile.paused.set(paused);
+        if paused {
+            tile.picture.set_paintable(None::<&gdk::Paintable>);
+            tile.stack.set_visible_child_name("avatar");
+        }
     }
 
     pub fn video_stopped(&self, key: &str, screen: bool) {

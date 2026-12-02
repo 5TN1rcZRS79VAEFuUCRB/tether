@@ -140,7 +140,21 @@ fun CallScreen(call: Call, calls: Calls) {
                         }
                     }
                 } else if (room != null) {
-                    Grid(room, tiles)
+                    val me = tiles.firstOrNull { it.local }
+                    val others = tiles.filter { !it.local }
+                    if (me != null && others.size == 1) {
+                        // Just the two of you: them on the whole screen, shown
+                        // whole, and you in a small window in the corner.
+                        TileView(room, others[0], Modifier.fillMaxSize().padding(8.dp), fit = true)
+                        TileView(
+                            room,
+                            me,
+                            Modifier.align(Alignment.TopEnd).padding(20.dp).width(108.dp).height(160.dp),
+                            small = true,
+                        )
+                    } else {
+                        Grid(room, tiles)
+                    }
                 }
             }
             if (controls) {
@@ -189,14 +203,14 @@ private fun BoxScope.Grid(room: Room, tiles: List<Tile>) {
 }
 
 @Composable
-private fun TileView(room: Room, tile: Tile, modifier: Modifier) {
+private fun TileView(room: Room, tile: Tile, modifier: Modifier, fit: Boolean = tile.screen, small: Boolean = false) {
     Surface(modifier.semantics { contentDescription = tile.name }, color = TileBackground, shape = RoundedCornerShape(12.dp)) {
         Box(Modifier.fillMaxSize().clip(RoundedCornerShape(12.dp))) {
             val video = tile.video
             if (video != null && !tile.undecryptable) {
-                VideoView(room, video, mirror = tile.local && !tile.screen, fit = tile.screen, Modifier.fillMaxSize())
+                VideoView(room, video, mirror = tile.local && !tile.screen, fit = fit, Modifier.fillMaxSize())
             } else {
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Avatar(tile.name, 64.dp) }
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Avatar(tile.name, if (small) 40.dp else 64.dp) }
             }
             Row(
                 Modifier.align(Alignment.BottomStart).padding(8.dp)

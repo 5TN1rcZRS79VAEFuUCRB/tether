@@ -132,6 +132,12 @@ pub enum Update {
         identity: String,
         screen: bool,
     },
+    /// Their camera was turned off (muted), or back on.
+    VideoPaused {
+        identity: String,
+        screen: bool,
+        paused: bool,
+    },
     /// A capture stopped by itself (the camera went away, or the screen
     /// share was ended from outside the app).
     CaptureEnded {
@@ -268,6 +274,9 @@ impl Engine {
                             let screen = publication.source() == TrackSource::Screenshare;
                             let slot = FrameSlot::default();
                             send(Update::VideoStarted { identity: identity.clone(), screen, slot: slot.clone() }).await;
+                            if publication.is_muted() {
+                                send(Update::VideoPaused { identity: identity.clone(), screen, paused: true }).await;
+                            }
                             let handle = tokio::spawn(receive_video(video, identity, screen, slot, sender.clone()));
                             self.tasks.lock().unwrap().push(handle);
                         }
@@ -288,6 +297,17 @@ impl Engine {
                 }
                 RoomEvent::TrackUnmuted { participant, publication } if publication.kind() == TrackKind::Audio => {
                     send(Update::Muted { identity: participant.identity().to_string(), muted: false }).await;
+                }
+                // Phones turn the camera off by muting its video, not ending it.
+                RoomEvent::TrackMuted { participant, publication } if publication.kind() == TrackKind::Video => {
+                    let screen = publication.source() == TrackSource::Screenshare;
+                    let identity = participant.identity().to_string();
+                    send(Update::VideoPaused { identity, screen, paused: true }).await;
+                }
+                RoomEvent::TrackUnmuted { participant, publication } if publication.kind() == TrackKind::Video => {
+                    let screen = publication.source() == TrackSource::Screenshare;
+                    let identity = participant.identity().to_string();
+                    send(Update::VideoPaused { identity, screen, paused: false }).await;
                 }
                 RoomEvent::ActiveSpeakersChanged { speakers } => {
                     let identities = speakers.iter().map(|speaker| speaker.identity().to_string()).collect();
