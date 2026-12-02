@@ -45,16 +45,17 @@ pub struct Capture {
     stopping: Arc<AtomicBool>,
 }
 
-/// The camera to use: the system's first one, or a moving test pattern for
-/// test rigs without one.
-fn camera_source() -> anyhow::Result<gst::Element> {
+/// The cameras to try, likeliest first, or a moving test pattern for test
+/// rigs.
+fn camera_sources() -> anyhow::Result<Vec<(String, gst::Element)>> {
     // Test rigs never reach a real camera, whichever switch they set.
     if std::env::var_os("TETHER_TEST_VIDEO").is_some() || std::env::var_os("TETHER_TEST_AUDIO").is_some() {
-        return gst::ElementFactory::make("videotestsrc")
+        let pattern = gst::ElementFactory::make("videotestsrc")
             .property("is-live", true)
             .property_from_str("pattern", "ball")
             .build()
-            .context("no videotestsrc");
+            .context("no videotestsrc")?;
+        return Ok(vec![("test pattern".into(), pattern)]);
     }
     let monitor = gst::DeviceMonitor::new();
     monitor.add_filter(Some("Video/Source"), None);
@@ -73,22 +74,33 @@ fn camera_source() -> anyhow::Result<gst::Element> {
     // PipeWire), alongside infrared ones for face login: try the likeliest
     // first and move on when one won't open.
     devices.sort_by_key(camera_rank);
-    let mut failure = None;
-    for device in devices {
-        match device.create_element(None) {
-            Ok(element) => {
-                tracing::info!(camera = %device.display_name(), api = camera_api(&device), "starting the camera");
-                return Ok(element);
-            }
-            Err(error) => {
-                tracing::warn!(camera = %device.display_name(), api = camera_api(&device), "couldn't open: {error}");
-                failure = Some(error);
-            }
-        }
+    if devices.is_empty() {
+        anyhow::bail!("No camera found.");
     }
-    Err(match failure {
-        Some(error) => anyhow!("Couldn't open the camera: {error}"),
-        None => anyhow!("No camera found."),
+    Ok(devices
+        .into_iter()
+        .filter_map(|device| {
+            let name = format!("{} ({})", device.display_name(), camera_api(&device));
+            match device.create_element(None) {
+                Ok(element) => Some((name, element)),
+                Err(error) => {
+                    tracing::warn!(camera = name, "couldn't open: {error}");
+                    None
+                }
+            }
+        })
+        .collect())
+}
+
+/// What went wrong, from the pipeline's bus: GStreamer's message and its
+/// details, which name the actual cause (busy, unsupported format, ...).
+fn bus_error(pipeline: &gst::Pipeline) -> Option<String> {
+    let bus = pipeline.bus()?;
+    let message = bus.pop_filtered(&[gst::MessageType::Error])?;
+    let gst::MessageView::Error(error) = message.view() else { return None };
+    Some(match error.debug() {
+        Some(debug) => format!("{} ({debug})", error.error()),
+        None => error.error().to_string(),
     })
 }
 
@@ -120,15 +132,42 @@ impl Capture {
         gst::init()?;
         // decodebin only links up reliably at the top level, so the camera
         // joins the parsed pipeline rather than the other way round.
-        let pipeline = parse(&format!(
-            "decodebin name=decode ! videoconvert ! videoscale add-borders=true ! \
-             video/x-raw,format=I420,width={CAMERA_WIDTH},height={CAMERA_HEIGHT},pixel-aspect-ratio=1/1 ! \
-             appsink name=sink sync=false max-buffers=1 drop=true"
-        ))?;
-        let source = camera_source()?;
-        pipeline.add(&source)?;
-        source.link(&pipeline.by_name("decode").ok_or_else(|| anyhow!("no decodebin"))?)?;
-        Self::run(pipeline, outputs, 2, "camera")
+        // Each camera in turn, until one gets as far as delivering a picture.
+        let mut failures = Vec::new();
+        for (name, source) in camera_sources()? {
+            let pipeline = parse(&format!(
+                "decodebin name=decode ! videoconvert ! videoscale add-borders=true ! \
+                 video/x-raw,format=I420,width={CAMERA_WIDTH},height={CAMERA_HEIGHT},pixel-aspect-ratio=1/1 ! \
+                 appsink name=sink sync=false max-buffers=1 drop=true"
+            ))?;
+            pipeline.add(&source)?;
+            source.link(&pipeline.by_name("decode").ok_or_else(|| anyhow!("no decodebin"))?)?;
+            match Self::check_camera(&pipeline) {
+                Ok(()) => {
+                    tracing::info!(camera = name, "starting the camera");
+                    return Self::run(pipeline, outputs, 2, "camera");
+                }
+                Err(error) => {
+                    tracing::warn!(camera = name, "camera won't start: {error}");
+                    failures.push(error);
+                }
+            }
+        }
+        Err(anyhow!("Couldn't start the camera: {}", failures.join("; ")))
+    }
+
+    /// Start a camera's pipeline briefly, frames going nowhere, to see that it
+    /// works; it's left stopped either way.
+    fn check_camera(pipeline: &gst::Pipeline) -> Result<(), String> {
+        let started = pipeline.set_state(gst::State::Paused);
+        let (result, _, _) = pipeline.state(gst::ClockTime::from_seconds(5));
+        let error = bus_error(pipeline);
+        let _ = pipeline.set_state(gst::State::Null);
+        match (error, started.and(result)) {
+            (Some(error), _) => Err(error),
+            (None, Err(_)) => Err("it wouldn't open".into()),
+            (None, Ok(_)) => Ok(()),
+        }
     }
 
     /// A screen (or window) from the ScreenCast portal: `fd` is the portal's
@@ -200,15 +239,17 @@ impl Capture {
                 .build(),
         );
 
-        pipeline.set_state(gst::State::Playing).with_context(|| format!("couldn't start the {what}"))?;
+        if pipeline.set_state(gst::State::Playing).is_err() {
+            let error = bus_error(&pipeline);
+            let _ = pipeline.set_state(gst::State::Null);
+            return Err(anyhow!("The {what} couldn't start: {}", error.as_deref().unwrap_or("it wouldn't open")));
+        }
         // Fail now, not silently later, when the device is busy or missing.
         let bus = pipeline.bus().ok_or_else(|| anyhow!("no bus"))?;
         let (result, state, _) = pipeline.state(gst::ClockTime::from_seconds(5));
-        if let Some(message) = bus.pop_filtered(&[gst::MessageType::Error]) {
+        if let Some(error) = bus_error(&pipeline) {
             let _ = pipeline.set_state(gst::State::Null);
-            if let gst::MessageView::Error(error) = message.view() {
-                return Err(anyhow!("The {what} couldn't start: {}", error.error()));
-            }
+            return Err(anyhow!("The {what} couldn't start: {error}"));
         }
         if result.is_err() || state != gst::State::Playing {
             let _ = pipeline.set_state(gst::State::Null);

@@ -235,8 +235,12 @@ impl Ui {
             #[weak]
             ui,
             move |_, row| {
-                // Clicking the open conversation again on a narrow window shows it.
+                // Clicking the open conversation again shows it: back from the
+                // call to its chat, or from the list on a narrow window.
                 if ui.current_id().as_deref() == Some(row.widget_name().as_str()) {
+                    if ui.showing_call.get() {
+                        ui.show_chat();
+                    }
                     ui.split.set_show_content(true);
                 }
             }
