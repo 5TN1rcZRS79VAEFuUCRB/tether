@@ -966,6 +966,8 @@ impl Ui {
             }
         ));
         remove.connect_clicked(move |_| apply(None));
+        // Not the name: a selectable label that starts focused shows up selected.
+        dialog.set_focus(Some(&choose));
         dialog.present(Some(&self.window));
     }
 }
