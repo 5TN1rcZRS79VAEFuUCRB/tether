@@ -196,6 +196,11 @@ impl CallWindow {
         avatar.set_valign(gtk::Align::Center);
         avatar.set_halign(gtk::Align::Center);
         let picture = gtk::Picture::builder().content_fit(gtk::ContentFit::Contain).can_shrink(true).build();
+        if key == ME {
+            // You see yourself as in a mirror; everyone else gets the camera's
+            // true picture, as they'd see you in person.
+            picture.add_css_class("mirrored");
+        }
         let stack = gtk::Stack::new();
         stack.add_named(&avatar, Some("avatar"));
         stack.add_named(&picture, Some("video"));

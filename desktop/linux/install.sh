@@ -26,6 +26,34 @@ mkdir -p "$prefix/share/applications"
 sed "s|@BINDIR@|$prefix/bin|" "$root/desktop/data/xyz._3500000.Tether.desktop.in" \
     > "$prefix/share/applications/xyz._3500000.Tether.desktop"
 
+# wlroots desktops (Mango, Sway, river and others) share screens through
+# xdg-desktop-portal-wlr, which has no picker of its own: make Tether's its
+# picker. The config it replaces is kept as <config>.before-tether.
+picker_note=
+if [ "$prefix" = "$HOME/.local" ] && { [ -x /usr/lib/xdg-desktop-portal-wlr ] || [ -x /usr/libexec/xdg-desktop-portal-wlr ]; }; then
+    folder=${XDG_CONFIG_HOME:-$HOME/.config}/xdg-desktop-portal-wlr
+    config=$folder/config
+    # A config named after the desktop wins over the plain one.
+    for desktop in $(echo "${XDG_CURRENT_DESKTOP:-}" | tr ':' ' '); do
+        if [ -f "$folder/$desktop" ]; then config=$folder/$desktop; break; fi
+    done
+    picker="$prefix/bin/tether --share-picker"
+    if ! grep -qsxF "chooser_cmd=$picker" "$config"; then
+        mkdir -p "$folder"
+        if [ -f "$config" ]; then cp "$config" "$config.before-tether"; else : > "$config"; fi
+        awk -v picker="$picker" '
+            function ours() { print "chooser_type=dmenu"; print "chooser_cmd=" picker; done = 1 }
+            /^\[/ { if (inside && !done) ours(); inside = ($0 == "[screencast]") }
+            inside && /^[ \t]*chooser_(type|cmd)[ \t]*=/ { next }
+            { print }
+            END { if (!done) { if (!inside) print "[screencast]"; ours() } }
+        ' "$config" > "$config.new"
+        mv "$config.new" "$config"
+        picker_note="  $config (Tether picks what to share; takes effect when the portal next starts:
+    systemctl --user restart xdg-desktop-portal-wlr)"
+    fi
+fi
+
 command -v update-desktop-database >/dev/null && update-desktop-database -q "$prefix/share/applications" || true
 command -v gtk-update-icon-cache >/dev/null && gtk-update-icon-cache -qtf "$prefix/share/icons/hicolor" 2>/dev/null || true
 
@@ -34,3 +62,4 @@ echo "  $prefix/bin/tether"
 echo "  $prefix/bin/tether-sound"
 echo "  $prefix/share/icons/hicolor/scalable/apps/xyz._3500000.Tether.svg"
 echo "  $prefix/share/applications/xyz._3500000.Tether.desktop"
+if [ -n "$picker_note" ]; then echo "Changed:"; echo "$picker_note"; fi

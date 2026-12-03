@@ -3,13 +3,17 @@
 // No console window behind the app in Windows release builds.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod autostart;
 mod call;
 mod conversation;
 mod dialogs;
 mod keystore;
 mod onboarding;
 mod rt;
+#[cfg(target_os = "linux")]
+mod share_picker;
 mod style;
+mod tray;
 mod ui;
 mod voice;
 
@@ -54,6 +58,14 @@ fn start_logging(profile: Option<&str>) {
 }
 
 fn main() -> glib::ExitCode {
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    // The screen-share picker the wlroots portal runs (see share_picker.rs).
+    #[cfg(target_os = "linux")]
+    if arguments.iter().any(|argument| argument == share_picker::ARGUMENT) {
+        return share_picker::run();
+    }
+    // Started at login: stay in the tray until opened.
+    let background = std::cell::Cell::new(arguments.iter().any(|argument| argument == autostart::BACKGROUND));
     let profile = std::env::var("TETHER_PROFILE").ok().filter(|profile| !profile.is_empty());
     start_logging(profile.as_deref());
     tracing::info!(version = env!("CARGO_PKG_VERSION"), "starting");
@@ -74,6 +86,6 @@ fn main() -> glib::ExitCode {
         }
         style::load();
     });
-    application.connect_activate(move |application| ui::activate(application, profile.clone()));
+    application.connect_activate(move |application| ui::activate(application, profile.clone(), background.take()));
     application.run_with_args::<&str>(&[])
 }

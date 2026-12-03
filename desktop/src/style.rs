@@ -1,51 +1,59 @@
 use gtk::gdk;
 
 const CSS: &str = r#"
-.bubble {
-    padding: 6px 12px;
-    border-radius: 16px;
-    background-color: var(--card-bg-color);
+.message {
+    padding: 2px 16px;
 }
-.bubble:focus-visible {
+.message:hover {
+    background-color: alpha(currentColor, 0.04);
+}
+.message:focus-visible {
     outline: 2px solid var(--accent-color);
-    outline-offset: 1px;
+    outline-offset: -2px;
 }
-.bubble.outgoing {
-    background-color: var(--accent-bg-color);
-    color: var(--accent-fg-color);
+.message.found {
+    background-color: alpha(var(--accent-bg-color), 0.25);
 }
-.bubble .meta {
-    font-size: 0.75em;
-    opacity: 0.7;
+.message-heading {
+    padding: 0 16px 2px 16px;
 }
-.bubble .sender {
-    font-size: 0.85em;
+.message-heading .sender {
     font-weight: bold;
+}
+.message-heading .sender.mine {
+    color: var(--accent-color);
+}
+.meta {
+    font-size: 0.8em;
+    opacity: 0.65;
+}
+.meta.error {
+    color: var(--error-color);
+    opacity: 1;
 }
 .notice {
     font-size: 0.85em;
-}
-.bubble.found {
-    outline: 2px solid var(--accent-color);
-    outline-offset: 2px;
 }
 button.quote-button {
     padding: 0;
     min-height: 0;
     font-weight: normal;
 }
-.bubble .quote {
-    border-left: 3px solid currentColor;
-    padding: 2px 0 2px 8px;
-    margin: 2px 0 4px 0;
+.message .quote {
+    border-left: 3px solid alpha(currentColor, 0.4);
+    padding: 1px 0 1px 8px;
+    margin: 2px 0 2px 0;
     opacity: 0.8;
     font-size: 0.9em;
 }
+.message .quote .sender {
+    font-weight: bold;
+}
 button.reaction {
     padding: 0 8px;
-    min-height: 24px;
-    border-radius: 999px;
-    background-color: var(--card-bg-color);
+    min-height: 22px;
+    border-radius: 8px;
+    background-color: alpha(currentColor, 0.08);
 }
 button.reaction.mine {
     background-color: alpha(var(--accent-bg-color), 0.35);
@@ -84,6 +92,13 @@ button.reaction.mine {
 }
 .composer-frame textview {
     background: none;
+}
+.share-preview {
+    border-radius: 8px;
+    background-color: alpha(currentColor, 0.08);
+}
+.mirrored {
+    transform: scaleX(-1);
 }
 .call-tile {
     border-radius: 12px;

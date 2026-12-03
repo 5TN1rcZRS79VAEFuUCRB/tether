@@ -83,14 +83,11 @@ impl ConversationView {
 
         let messages = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
-            .spacing(4)
-            .margin_top(12)
+            .margin_top(4)
             .margin_bottom(12)
-            .margin_start(12)
-            .margin_end(12)
             .valign(gtk::Align::End)
             .build();
-        let clamp = adw::Clamp::builder().maximum_size(860).tightening_threshold(600).child(&messages).build();
+        let clamp = adw::Clamp::builder().maximum_size(1000).tightening_threshold(600).child(&messages).build();
         let scroller = gtk::ScrolledWindow::builder()
             .child(&clamp)
             .hscrollbar_policy(gtk::PolicyType::Never)
@@ -583,43 +580,67 @@ impl ConversationView {
             self.messages.remove(&child);
         }
         self.bubbles.borrow_mut().clear();
-        let mut previous_sender: Option<String> = None;
-        for message in &messages {
-            let show_sender =
-                group && !message.outgoing && previous_sender.as_deref() != Some(message.sender_user_id.as_str());
-            self.messages.append(&self.message_widget(&ui, message, show_sender, group));
-            previous_sender = match message.body {
-                MessageBody::Notice { .. } => None,
-                _ => Some(message.sender_user_id.clone()),
-            };
+        // "Seen" goes under your newest message only.
+        let newest_mine = messages.iter().rposition(|message| message.outgoing);
+        let mut previous: Option<&Message> = None;
+        for (index, message) in messages.iter().enumerate() {
+            // Messages from the same person close together share one heading.
+            let continues = previous.is_some_and(|previous| {
+                previous.sender_user_id == message.sender_user_id
+                    && !matches!(previous.body, MessageBody::Notice { .. })
+                    && message.sent_at - previous.sent_at < RUN_GAP_MS
+                    && same_day(previous.sent_at, message.sent_at)
+            });
+            let seen = newest_mine == Some(index);
+            self.messages.append(&self.message_widget(&ui, message, !continues, seen, group));
+            previous = Some(message);
         }
     }
 
-    fn message_widget(self: &Rc<Self>, ui: &Rc<Ui>, message: &Message, show_sender: bool, group: bool) -> gtk::Widget {
+    /// One message, in a flat list: a heading with the sender and time
+    /// when a new run of messages starts, then the message itself.
+    fn message_widget(
+        self: &Rc<Self>,
+        ui: &Rc<Ui>,
+        message: &Message,
+        heading: bool,
+        seen: bool,
+        group: bool,
+    ) -> gtk::Widget {
         if let MessageBody::Notice { text } = &message.body {
             let label = gtk::Label::builder()
                 .label(text)
                 .wrap(true)
                 .justify(gtk::Justification::Center)
-                .margin_top(6)
-                .margin_bottom(6)
+                .margin_top(10)
+                .margin_bottom(4)
                 .build();
             label.add_css_class("dim-label");
             label.add_css_class("notice");
             return label.upcast();
         }
-        let bubble = gtk::Box::new(gtk::Orientation::Vertical, 2);
-        bubble.add_css_class("bubble");
-        // Fit the content; an expanding child would otherwise stretch the bubble's measured height.
-        bubble.set_hexpand(false);
-        if message.outgoing {
-            bubble.add_css_class("outgoing");
-        }
-        if show_sender {
-            let sender = gtk::Label::builder().label(&message.sender_username).xalign(0.0).build();
+        let row = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        if heading {
+            row.set_margin_top(12);
+            let line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+            line.add_css_class("message-heading");
+            let name = if message.sender_username.is_empty() { "You" } else { &message.sender_username };
+            let sender = gtk::Label::builder().label(name).xalign(0.0).build();
             sender.add_css_class("sender");
-            bubble.append(&sender);
+            if message.outgoing {
+                sender.add_css_class("mine");
+            }
+            line.append(&sender);
+            let time = gtk::Label::builder().label(format_time(message.sent_at)).valign(gtk::Align::Baseline).build();
+            time.add_css_class("meta");
+            line.append(&time);
+            row.append(&line);
         }
+
+        // The message itself: the part that's highlighted, focused and right-clicked.
+        let bubble = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        bubble.add_css_class("message");
+        bubble.set_tooltip_text(Some(&format_time(message.sent_at)));
         if let Some(quote) = &message.reply {
             let quoted = gtk::Box::new(gtk::Orientation::Vertical, 0);
             quoted.add_css_class("quote");
@@ -633,11 +654,15 @@ impl ConversationView {
                     .label(&quote.preview)
                     .xalign(0.0)
                     .ellipsize(gtk::pango::EllipsizeMode::End)
-                    .max_width_chars(50)
+                    .max_width_chars(60)
                     .build(),
             );
             // A button, so it can be reached and pressed from the keyboard too.
-            let jump = gtk::Button::builder().child(&quoted).tooltip_text("Show the Message").build();
+            let jump = gtk::Button::builder()
+                .child(&quoted)
+                .tooltip_text("Show the Message")
+                .halign(gtk::Align::Start)
+                .build();
             jump.add_css_class("flat");
             jump.add_css_class("quote-button");
             jump.update_property(&[gtk::accessible::Property::Label(&format!("Reply to: {}", quote.preview))]);
@@ -655,11 +680,19 @@ impl ConversationView {
                 .wrap(true)
                 .wrap_mode(gtk::pango::WrapMode::WordChar)
                 .xalign(0.0)
-                .max_width_chars(60)
+                .hexpand(true)
                 .build()
         };
+        let mut selectable = None;
         match &message.body {
-            MessageBody::Text { text, .. } => bubble.append(&text_label(text)),
+            MessageBody::Text { text, .. } => {
+                // Drag to select part of it; the message menu copies that, or all of it.
+                let label = text_label(text);
+                label.set_selectable(true);
+                label.add_css_class("message-text");
+                bubble.append(&label);
+                selectable = Some(label);
+            }
             MessageBody::Attachment(attachment) if attachment.voice => {
                 bubble.append(&self.voice_widget(ui, attachment))
             }
@@ -671,7 +704,9 @@ impl ConversationView {
             }
             MessageBody::Call { call_id, video, ended: false } => {
                 let line = gtk::Box::new(gtk::Orientation::Horizontal, 10);
-                line.append(&text_label(if *video { "📹 Video call" } else { "📞 Call" }));
+                let label = text_label(if *video { "📹 Video call" } else { "📞 Call" });
+                label.set_hexpand(false);
+                line.append(&label);
                 let join = gtk::Button::builder().label("Join").valign(gtk::Align::Center).build();
                 join.add_css_class("pill");
                 join.add_css_class("small");
@@ -691,36 +726,32 @@ impl ConversationView {
             }
             MessageBody::Notice { .. } => unreachable!(),
         }
-        let mut meta = format_time(message.sent_at);
+        // Only what's worth saying: edited, not sent yet, or seen.
+        let mut notes = Vec::new();
         if message.edited {
-            meta.push_str(" · edited");
+            notes.push("edited".to_owned());
         }
         match message.status {
-            MessageStatus::Sending => meta.push_str(" · sending…"),
-            MessageStatus::Failed => meta.push_str(" · not sent"),
-            MessageStatus::Sent if message.seen_by > 0 && group => {
-                meta.push_str(&format!(" · seen by {}", message.seen_by));
+            MessageStatus::Sending => notes.push("sending…".to_owned()),
+            MessageStatus::Failed => notes.push("not sent".to_owned()),
+            MessageStatus::Sent if seen && message.seen_by > 0 && group => {
+                notes.push(format!("seen by {}", message.seen_by));
             }
-            MessageStatus::Sent if message.seen_by > 0 => meta.push_str(" · seen"),
+            MessageStatus::Sent if seen && message.seen_by > 0 => notes.push("seen".to_owned()),
             MessageStatus::Sent | MessageStatus::Received => {}
         }
-        let meta = gtk::Label::builder().label(&meta).xalign(if message.outgoing { 1.0 } else { 0.0 }).build();
-        meta.add_css_class("meta");
-        bubble.append(&meta);
-        self.add_message_menu(&bubble, message);
-
-        let row = gtk::Box::new(gtk::Orientation::Vertical, 2);
-        row.set_halign(if message.outgoing { gtk::Align::End } else { gtk::Align::Start });
-        if message.outgoing {
-            row.set_margin_start(48);
-        } else {
-            row.set_margin_end(48);
+        if !notes.is_empty() {
+            let meta = gtk::Label::builder().label(notes.join(" · ")).xalign(0.0).build();
+            meta.add_css_class("meta");
+            if message.status == MessageStatus::Failed {
+                meta.add_css_class("error");
+            }
+            bubble.append(&meta);
         }
-        row.append(&bubble);
-        self.bubbles.borrow_mut().insert(message.id.clone(), bubble.clone());
         if !message.reactions.is_empty() {
             let pills = gtk::Box::new(gtk::Orientation::Horizontal, 4);
-            pills.set_halign(if message.outgoing { gtk::Align::End } else { gtk::Align::Start });
+            pills.set_halign(gtk::Align::Start);
+            pills.set_margin_top(2);
             for reaction in &message.reactions {
                 let label = if reaction.count > 1 {
                     format!("{} {}", reaction.emoji, reaction.count)
@@ -743,8 +774,11 @@ impl ConversationView {
                 ));
                 pills.append(&pill);
             }
-            row.append(&pills);
+            bubble.append(&pills);
         }
+        self.add_message_menu(&bubble, message, selectable);
+        row.append(&bubble);
+        self.bubbles.borrow_mut().insert(message.id.clone(), bubble);
         row.upcast()
     }
 
@@ -853,7 +887,7 @@ impl ConversationView {
         );
     }
 
-    fn add_message_menu(self: &Rc<Self>, bubble: &gtk::Box, message: &Message) {
+    fn add_message_menu(self: &Rc<Self>, bubble: &gtk::Box, message: &Message, selectable: Option<gtk::Label>) {
         let actions = gio::SimpleActionGroup::new();
         let menu = gio::Menu::new();
         let active = self.composer.is_sensitive();
@@ -929,11 +963,11 @@ impl ConversationView {
         }
         if let MessageBody::Text { text, .. } = &message.body {
             let copy = gio::SimpleAction::new("copy", None);
-            let text = text.clone();
+            let (whole, label) = (text.clone(), selectable.clone());
             copy.connect_activate(clone!(
                 #[weak]
                 bubble,
-                move |_, _| bubble.clipboard().set_text(&text)
+                move |_, _| bubble.clipboard().set_text(&selected_or(label.as_ref(), &whole))
             ));
             actions.add_action(&copy);
             menu.append(Some("Copy Text"), Some("msg.copy"));
@@ -985,13 +1019,20 @@ impl ConversationView {
             });
             popover.popup();
         });
-        let click = gtk::GestureClick::builder().button(gdk::BUTTON_SECONDARY).build();
+        // Ahead of the text's own copy menu, which this one includes.
+        let click = gtk::GestureClick::builder()
+            .button(gdk::BUTTON_SECONDARY)
+            .propagation_phase(gtk::PropagationPhase::Capture)
+            .build();
         click.connect_pressed(clone!(
             #[weak]
             bubble,
             #[strong]
             popup,
-            move |_, _, x, y| popup(&bubble, x as i32, y as i32)
+            move |gesture, _, x, y| {
+                gesture.set_state(gtk::EventSequenceState::Claimed);
+                popup(&bubble, x as i32, y as i32)
+            }
         ));
         bubble.add_controller(click);
         // Touchscreens: press and hold.
@@ -1272,6 +1313,25 @@ fn text_of(message: &Message) -> String {
         MessageBody::Text { text, .. } => text.clone(),
         _ => String::new(),
     }
+}
+
+/// Messages further apart than this start a new run, with its own heading.
+const RUN_GAP_MS: i64 = 5 * 60 * 1000;
+
+fn same_day(a: i64, b: i64) -> bool {
+    let day = |milliseconds: i64| {
+        glib::DateTime::from_unix_local(milliseconds / 1000).ok().map(|time| (time.year(), time.day_of_year()))
+    };
+    day(a) == day(b)
+}
+
+/// The part of `label` that's selected, or all of `whole` when nothing is.
+fn selected_or(label: Option<&gtk::Label>, whole: &str) -> String {
+    let Some((start, end)) = label.and_then(|label| label.selection_bounds()) else { return whole.to_owned() };
+    let (start, end) = (start.min(end) as usize, start.max(end) as usize);
+    let text = label.map(|label| label.text().to_string()).unwrap_or_default();
+    let part: String = text.chars().skip(start).take(end - start).collect();
+    if part.is_empty() { whole.to_owned() } else { part }
 }
 
 fn format_time(milliseconds: i64) -> String {

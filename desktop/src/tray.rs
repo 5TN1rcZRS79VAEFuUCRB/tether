@@ -1,0 +1,409 @@
+//! Tether's icon in the system tray, so it can keep running with its window
+//! closed: click it to open Tether again, or use its menu to quit.
+//!
+//! Linux: a StatusNotifierItem over D-Bus (the tray of KDE, most Wayland
+//! bars, and GNOME with the AppIndicator extension). Windows: an icon in the
+//! notification area.
+
+/// What the tray asks the app to do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Request {
+    Show,
+    Quit,
+}
+
+#[cfg(target_os = "linux")]
+pub use linux::Tray;
+#[cfg(windows)]
+pub use windows::Tray;
+
+#[cfg(not(any(target_os = "linux", windows)))]
+pub struct Tray;
+
+/// Show the icon. Linux talks D-Bus from the background runtime; Windows'
+/// icon belongs to the GTK thread, whose main loop delivers its messages.
+pub async fn start(requests: async_channel::Sender<Request>) -> anyhow::Result<Tray> {
+    #[cfg(target_os = "linux")]
+    return crate::rt::run(Tray::start(requests)).await;
+    #[cfg(windows)]
+    return Tray::start(requests).await;
+    #[cfg(not(any(target_os = "linux", windows)))]
+    {
+        let _ = requests;
+        anyhow::bail!("no tray on this system")
+    }
+}
+
+#[cfg(target_os = "linux")]
+mod linux {
+    use std::collections::HashMap;
+
+    use zbus::{OwnedObjectPath, OwnedVariant as OwnedValue, Variant as Value, connection};
+
+    use super::Request;
+    use crate::APP_ID;
+
+    const WATCHER: &str = "org.kde.StatusNotifierWatcher";
+    const MENU_PATH: &str = "/MenuBar";
+
+    /// The menu's entries, by dbusmenu id (0 is the menu itself).
+    const OPEN: i32 = 1;
+    const QUIT: i32 = 3;
+
+    /// Keeps the icon on its D-Bus connection for as long as it's held.
+    pub struct Tray {
+        _connection: zbus::Connection,
+    }
+
+    impl Tray {
+        /// Put the icon in the tray. Fails when there's no session bus; a
+        /// tray that shows up later (or restarts) gets the icon then.
+        pub async fn start(requests: async_channel::Sender<Request>) -> anyhow::Result<Self> {
+            let name = format!("org.kde.StatusNotifierItem-{}-1", std::process::id());
+            let connection = connection::Builder::session()
+                .name(name.as_str())
+                .serve_at("/StatusNotifierItem", Item { requests: requests.clone() })
+                .serve_at(MENU_PATH, Menu { requests })
+                .build()
+                .await?;
+            register(&connection, &name).await;
+            // Register again whenever the tray itself (re)starts.
+            let (watching, name) = (connection.clone(), name.clone());
+            tokio::spawn(async move {
+                use futures_util::StreamExt;
+                let Ok(bus) = zbus::fdo::DBusProxy::new(&watching).await else { return };
+                let Ok(mut changes) = bus.receive_name_owner_changed().await else { return };
+                while let Some(change) = changes.next().await {
+                    let Ok(args) = change.args() else { continue };
+                    if args.name().as_str() == WATCHER && args.new_owner().is_some() {
+                        register(&watching, &name).await;
+                    }
+                }
+            });
+            Ok(Self { _connection: connection })
+        }
+    }
+
+    async fn register(connection: &zbus::Connection, name: &str) {
+        let result = connection
+            .call_method(Some(WATCHER), "/StatusNotifierWatcher", Some(WATCHER), "RegisterStatusNotifierItem", &(name,))
+            .await;
+        if let Err(error) = result {
+            tracing::info!("no tray to show the icon in (yet): {error}");
+        }
+    }
+
+    struct Item {
+        requests: async_channel::Sender<Request>,
+    }
+
+    /// Icon name, icon pictures (width, height, ARGB), title, description.
+    type ToolTip = (String, Vec<(i32, i32, Vec<u8>)>, String, String);
+
+    #[zbus::interface(name = "org.kde.StatusNotifierItem")]
+    impl Item {
+        #[zbus(property)]
+        fn category(&self) -> &str {
+            "Communications"
+        }
+        #[zbus(property)]
+        fn id(&self) -> &str {
+            "tether"
+        }
+        #[zbus(property)]
+        fn title(&self) -> &str {
+            "Tether"
+        }
+        #[zbus(property)]
+        fn status(&self) -> &str {
+            "Active"
+        }
+        #[zbus(property)]
+        fn icon_name(&self) -> &str {
+            APP_ID
+        }
+        #[zbus(property)]
+        fn tool_tip(&self) -> ToolTip {
+            (APP_ID.to_owned(), Vec::new(), "Tether".to_owned(), String::new())
+        }
+        /// Clicking opens Tether; the menu comes from right-clicking.
+        #[zbus(property)]
+        fn item_is_menu(&self) -> bool {
+            false
+        }
+        #[zbus(property)]
+        fn menu(&self) -> OwnedObjectPath {
+            OwnedObjectPath::try_from(MENU_PATH).expect("a valid path")
+        }
+
+        async fn activate(&self, _x: i32, _y: i32) {
+            let _ = self.requests.send(Request::Show).await;
+        }
+        async fn secondary_activate(&self, _x: i32, _y: i32) {
+            let _ = self.requests.send(Request::Show).await;
+        }
+        /// Trays that don't read the menu themselves ask for it like this.
+        async fn context_menu(&self, _x: i32, _y: i32) {
+            let _ = self.requests.send(Request::Show).await;
+        }
+        fn scroll(&self, _delta: i32, _orientation: &str) {}
+    }
+
+    /// The right-click menu, in the dbusmenu format trays read.
+    struct Menu {
+        requests: async_channel::Sender<Request>,
+    }
+
+    type Layout = (i32, HashMap<String, OwnedValue>, Vec<OwnedValue>);
+
+    fn value(value: Value<'_>) -> OwnedValue {
+        OwnedValue::try_from(value).expect("no file descriptors in menu values")
+    }
+
+    fn properties(id: i32) -> HashMap<String, OwnedValue> {
+        let mut properties = HashMap::new();
+        match id {
+            OPEN => {
+                properties.insert("label".to_owned(), value(Value::from("Open Tether")));
+            }
+            2 => {
+                properties.insert("type".to_owned(), value(Value::from("separator")));
+            }
+            QUIT => {
+                properties.insert("label".to_owned(), value(Value::from("Quit Tether")));
+            }
+            _ => {
+                properties.insert("children-display".to_owned(), value(Value::from("submenu")));
+            }
+        }
+        properties
+    }
+
+    fn layout() -> Layout {
+        let children = [OPEN, 2, QUIT]
+            .into_iter()
+            .map(|id| {
+                let properties: HashMap<String, Value<'_>> =
+                    properties(id).into_iter().map(|(key, value)| (key, Value::from(value))).collect();
+                value(Value::from((id, properties, Vec::<Value<'_>>::new())))
+            })
+            .collect();
+        (0, properties(0), children)
+    }
+
+    #[zbus::interface(name = "com.canonical.dbusmenu")]
+    impl Menu {
+        #[zbus(property)]
+        fn version(&self) -> u32 {
+            3
+        }
+        #[zbus(property)]
+        fn text_direction(&self) -> &str {
+            "ltr"
+        }
+        #[zbus(property)]
+        fn status(&self) -> &str {
+            "normal"
+        }
+        #[zbus(property)]
+        fn icon_theme_path(&self) -> Vec<String> {
+            Vec::new()
+        }
+
+        fn get_layout(&self, parent: i32, _depth: i32, _names: Vec<String>) -> (u32, Layout) {
+            if parent == 0 { (1, layout()) } else { (1, (parent, properties(parent), Vec::new())) }
+        }
+        fn get_group_properties(&self, ids: Vec<i32>, _names: Vec<String>) -> Vec<(i32, HashMap<String, OwnedValue>)> {
+            let ids = if ids.is_empty() { vec![0, OPEN, 2, QUIT] } else { ids };
+            ids.into_iter().map(|id| (id, properties(id))).collect()
+        }
+        fn get_property(&self, id: i32, name: String) -> zbus::fdo::Result<OwnedValue> {
+            properties(id).remove(&name).ok_or_else(|| zbus::fdo::Error::InvalidArgs(name))
+        }
+        async fn event(&self, id: i32, event: String, _data: OwnedValue, _timestamp: u32) {
+            self.clicked(id, &event).await;
+        }
+        async fn event_group(&self, events: Vec<(i32, String, OwnedValue, u32)>) -> Vec<i32> {
+            for (id, event, _, _) in events {
+                self.clicked(id, &event).await;
+            }
+            Vec::new()
+        }
+        fn about_to_show(&self, _id: i32) -> bool {
+            false
+        }
+        fn about_to_show_group(&self, _ids: Vec<i32>) -> (Vec<i32>, Vec<i32>) {
+            (Vec::new(), Vec::new())
+        }
+    }
+
+    impl Menu {
+        async fn clicked(&self, id: i32, event: &str) {
+            if event != "clicked" {
+                return;
+            }
+            let request = match id {
+                OPEN => Request::Show,
+                QUIT => Request::Quit,
+                _ => return,
+            };
+            let _ = self.requests.send(request).await;
+        }
+    }
+}
+
+#[cfg(windows)]
+mod windows {
+    use std::{cell::RefCell, mem::size_of};
+
+    use windows_sys::Win32::{
+        Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM},
+        System::LibraryLoader::GetModuleHandleW,
+        UI::{
+            Shell::{NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW, Shell_NotifyIconW},
+            WindowsAndMessaging::{
+                AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
+                GetCursorPos, HWND_MESSAGE, LoadIconW, MF_SEPARATOR, MF_STRING, RegisterClassW, RegisterWindowMessageW,
+                SetForegroundWindow, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, WM_APP, WM_LBUTTONUP,
+                WM_RBUTTONUP, WNDCLASSW,
+            },
+        },
+    };
+
+    use super::Request;
+
+    const CALLBACK: u32 = WM_APP + 1;
+    const OPEN: usize = 1;
+    const QUIT: usize = 2;
+
+    thread_local! {
+        static REQUESTS: RefCell<Option<async_channel::Sender<Request>>> = const { RefCell::new(None) };
+        static TASKBAR_CREATED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    }
+
+    fn wide(text: &str) -> Vec<u16> {
+        text.encode_utf16().chain(Some(0)).collect()
+    }
+
+    /// The icon, owned by a hidden window on the GTK thread (GTK's main
+    /// loop delivers its messages).
+    pub struct Tray {
+        window: HWND,
+    }
+
+    impl Tray {
+        pub async fn start(requests: async_channel::Sender<Request>) -> anyhow::Result<Self> {
+            REQUESTS.with(|slot| *slot.borrow_mut() = Some(requests));
+            unsafe {
+                let instance = GetModuleHandleW(std::ptr::null());
+                let class = wide("TetherTray");
+                let mut description: WNDCLASSW = std::mem::zeroed();
+                description.lpfnWndProc = Some(window_proc);
+                description.hInstance = instance;
+                description.lpszClassName = class.as_ptr();
+                RegisterClassW(&description);
+                let window = CreateWindowExW(
+                    0,
+                    class.as_ptr(),
+                    class.as_ptr(),
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    HWND_MESSAGE,
+                    std::ptr::null_mut(),
+                    instance,
+                    std::ptr::null(),
+                );
+                if window.is_null() {
+                    anyhow::bail!("couldn't make the tray's window");
+                }
+                // Explorer restarting forgets every icon; it says so with this.
+                TASKBAR_CREATED.with(|id| id.set(RegisterWindowMessageW(wide("TaskbarCreated").as_ptr())));
+                if !add_icon(window) {
+                    DestroyWindow(window);
+                    anyhow::bail!("couldn't add the tray icon");
+                }
+                Ok(Self { window })
+            }
+        }
+    }
+
+    impl Drop for Tray {
+        fn drop(&mut self) {
+            unsafe {
+                let mut data = icon_data(self.window);
+                Shell_NotifyIconW(NIM_DELETE, &mut data);
+                DestroyWindow(self.window);
+            }
+        }
+    }
+
+    unsafe fn icon_data(window: HWND) -> NOTIFYICONDATAW {
+        let mut data: NOTIFYICONDATAW = unsafe { std::mem::zeroed() };
+        data.cbSize = size_of::<NOTIFYICONDATAW>() as u32;
+        data.hWnd = window;
+        data.uID = 1;
+        data
+    }
+
+    fn add_icon(window: HWND) -> bool {
+        unsafe {
+            let mut data = icon_data(window);
+            data.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
+            data.uCallbackMessage = CALLBACK;
+            // The exe's own icon (resource 1, from build.rs).
+            data.hIcon = LoadIconW(GetModuleHandleW(std::ptr::null()), 1 as _);
+            for (slot, unit) in data.szTip.iter_mut().zip(wide("Tether")) {
+                *slot = unit;
+            }
+            Shell_NotifyIconW(NIM_ADD, &mut data) != 0
+        }
+    }
+
+    fn request(request: Request) {
+        REQUESTS.with(|slot| {
+            if let Some(requests) = slot.borrow().as_ref() {
+                let _ = requests.try_send(request);
+            }
+        });
+    }
+
+    unsafe extern "system" fn window_proc(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+        if message == CALLBACK {
+            match lparam as u32 {
+                WM_LBUTTONUP => request(Request::Show),
+                WM_RBUTTONUP => unsafe { show_menu(window) },
+                _ => {}
+            }
+            return 0;
+        }
+        if message != 0 && message == TASKBAR_CREATED.with(|id| id.get()) {
+            add_icon(window);
+            return 0;
+        }
+        unsafe { DefWindowProcW(window, message, wparam, lparam) }
+    }
+
+    unsafe fn show_menu(window: HWND) {
+        unsafe {
+            let menu = CreatePopupMenu();
+            AppendMenuW(menu, MF_STRING, OPEN, wide("Open Tether").as_ptr());
+            AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
+            AppendMenuW(menu, MF_STRING, QUIT, wide("Quit Tether").as_ptr());
+            let mut point = POINT { x: 0, y: 0 };
+            GetCursorPos(&mut point);
+            // Without this the menu doesn't close when clicking elsewhere.
+            SetForegroundWindow(window);
+            let chosen =
+                TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, point.x, point.y, 0, window, std::ptr::null());
+            DestroyMenu(menu);
+            match chosen as usize {
+                OPEN => request(Request::Show),
+                QUIT => request(Request::Quit),
+                _ => {}
+            }
+        }
+    }
+}

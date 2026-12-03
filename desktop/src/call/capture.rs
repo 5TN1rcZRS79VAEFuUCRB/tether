@@ -131,6 +131,41 @@ fn square_pixels(pipeline: &gst::Pipeline) {
     }
 }
 
+/// When a shared window changes size the portal switches the stream to the
+/// new size, and GStreamer's PipeWire source never delivers another frame
+/// after that. Starting the pipeline over (on the same portal stream)
+/// picks up the new size cleanly. Only the Linux screen source is named
+/// "screen".
+fn restart_on_resize(pipeline: &gst::Pipeline) {
+    let Some(pad) = pipeline.by_name("screen").and_then(|source| source.static_pad("src")) else { return };
+    let size = Mutex::new(None::<(i32, i32)>);
+    let pipeline = pipeline.downgrade();
+    pad.add_probe(gst::PadProbeType::EVENT_DOWNSTREAM, move |_, info| {
+        if let Some(gst::PadProbeData::Event(event)) = &info.data
+            && let gst::EventView::Caps(caps) = event.view()
+            && let Some(structure) = caps.caps().structure(0)
+            && let (Ok(width), Ok(height)) = (structure.get::<i32>("width"), structure.get::<i32>("height"))
+        {
+            let mut size = size.lock().unwrap();
+            match *size {
+                Some(old) if old != (width, height) => {
+                    // The restart negotiates afresh and reports the size again.
+                    *size = None;
+                    if let Some(pipeline) = pipeline.upgrade() {
+                        tracing::info!(width, height, "the shared window changed size; restarting the capture");
+                        std::thread::spawn(move || {
+                            let _ = pipeline.set_state(gst::State::Null);
+                            let _ = pipeline.set_state(gst::State::Playing);
+                        });
+                    }
+                }
+                _ => *size = Some((width, height)),
+            }
+        }
+        gst::PadProbeReturn::Ok
+    });
+}
+
 /// What went wrong, from the pipeline's bus: GStreamer's message and its
 /// details, which name the actual cause (busy, unsupported format, ...).
 fn bus_error(pipeline: &gst::Pipeline) -> Option<String> {
@@ -200,8 +235,8 @@ impl Capture {
     pub fn screen(fd: RawFd, node: u32, outputs: Outputs) -> anyhow::Result<Self> {
         Self::screen_from(
             &format!(
-                "pipewiresrc fd={fd} path={node} do-timestamp=true keepalive-time=1000 resend-last=true \
-                 always-copy=true"
+                "pipewiresrc name=screen fd={fd} path={node} do-timestamp=true keepalive-time=1000 \
+                 resend-last=true always-copy=true"
             ),
             outputs,
         )
@@ -219,6 +254,7 @@ impl Capture {
              appsink name=sink sync=false max-buffers=1 drop=true"
         ))?;
         square_pixels(&pipeline);
+        restart_on_resize(&pipeline);
         // A preview of your own screen is only a reminder; keep it cheap.
         Self::run(pipeline, outputs, 6, "screen")
     }
@@ -282,7 +318,10 @@ impl Capture {
             let _ = pipeline.set_state(gst::State::Null);
             return Err(anyhow!("The {what} couldn't start: {error}"));
         }
-        if result.is_err() || state != gst::State::Playing {
+        // A window that isn't changing gives no frames at all, not even a
+        // first one, so a screen still waiting for its first is fine.
+        let waiting = what == "screen" && result == Ok(gst::StateChangeSuccess::Async);
+        if result.is_err() || (state != gst::State::Playing && !waiting) {
             let _ = pipeline.set_state(gst::State::Null);
             tracing::warn!(?result, ?state, "{what} pipeline");
             return Err(anyhow!("The {what} didn't start."));

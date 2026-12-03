@@ -13,9 +13,13 @@ use gtk::{
 };
 use tether_core::{Client, ClientConfig, Conversation, ConversationState, Event, Message, MessageBody};
 
-use crate::{DEFAULT_SERVER, call::Calls, conversation::ConversationView, dialogs, keystore, onboarding, rt};
+use crate::{
+    DEFAULT_SERVER, autostart, call::Calls, conversation::ConversationView, dialogs, keystore, onboarding, rt, tray,
+};
 
-pub fn activate(application: &adw::Application, profile: Option<String>) {
+/// Open the window, or with `background` (started at login) get ready
+/// without showing it, unless there's no account yet to sign in to.
+pub fn activate(application: &adw::Application, profile: Option<String>, background: bool) {
     if let Some(window) = application.active_window() {
         window.present();
         return;
@@ -28,7 +32,9 @@ pub fn activate(application: &adw::Application, profile: Option<String>) {
         .build();
     let spinner = adw::Spinner::builder().width_request(32).height_request(32).build();
     window.set_content(Some(&spinner));
-    window.present();
+    if !background {
+        window.present();
+    }
 
     glib::spawn_future_local(clone!(
         #[weak]
@@ -55,6 +61,7 @@ pub fn activate(application: &adw::Application, profile: Option<String>) {
                     Err(error) => show_error(&window, "Couldn't open Tether", &error.to_string()),
                 }
             } else {
+                window.present();
                 onboarding::show(
                     &window,
                     config,
@@ -74,6 +81,7 @@ pub fn activate(application: &adw::Application, profile: Option<String>) {
 }
 
 fn show_error(window: &adw::ApplicationWindow, title: &str, detail: &str) {
+    window.present();
     let page = adw::StatusPage::builder()
         .icon_name("dialog-error-symbolic")
         .title(title)
@@ -111,6 +119,8 @@ pub struct Ui {
     /// Decrypted attachments, by blob id.
     pub files: RefCell<HashMap<String, glib::Bytes>>,
     pub calls: Rc<Calls>,
+    /// The tray icon, while there's a tray to show it in.
+    tray: RefCell<Option<tray::Tray>>,
 }
 
 impl Ui {
@@ -141,6 +151,10 @@ impl Ui {
         main_menu.append(Some("Link Another Device…"), Some("app.link-device"));
         main_menu.append(Some("Your Account"), Some("app.account"));
         main_menu.append(Some("About Tether"), Some("app.about"));
+        let running = gio::Menu::new();
+        running.append(Some("Start When You Log In"), Some("app.autostart"));
+        running.append(Some("Quit"), Some("app.quit"));
+        main_menu.append_section(None, &running);
         let menu_button = gtk::MenuButton::builder()
             .icon_name("open-menu-symbolic")
             .tooltip_text("Main Menu")
@@ -211,6 +225,7 @@ impl Ui {
             refresh_queued: Cell::new(false),
             files: RefCell::default(),
             calls: Calls::new(),
+            tray: RefCell::default(),
         });
         ui.empty.set_child(None::<&gtk::Widget>);
         ui.call_banner.connect_button_clicked(clone!(
@@ -269,6 +284,7 @@ impl Ui {
         ));
         ui.calls.attach(&ui);
         ui.add_actions();
+        ui.run_in_background();
         ui.listen(client);
         ui.refresh_list();
         ui.watch_clock();
@@ -277,6 +293,65 @@ impl Ui {
         let keep = RefCell::new(Some(ui.clone()));
         window.connect_destroy(move |_| drop(keep.borrow_mut().take()));
         ui
+    }
+
+    /// Closing the window leaves Tether running, so messages and calls still
+    /// arrive; the tray icon (or opening Tether again) brings it back, and
+    /// Quit ends it.
+    fn run_in_background(self: &Rc<Self>) {
+        // On Linux, opening Tether again finds the running one, tray or not.
+        // On Windows only the tray can bring it back.
+        self.window.set_hide_on_close(cfg!(target_os = "linux"));
+        let (requests, received) = async_channel::unbounded();
+        glib::spawn_future_local(clone!(
+            #[weak(rename_to = ui)]
+            self,
+            async move {
+                match tray::start(requests).await {
+                    Ok(tray) => {
+                        ui.window.set_hide_on_close(true);
+                        *ui.tray.borrow_mut() = Some(tray);
+                    }
+                    Err(error) => tracing::info!("no tray icon: {error:#}"),
+                }
+            }
+        ));
+        let ui = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            while let Ok(request) = received.recv().await {
+                let Some(ui) = ui.upgrade() else { break };
+                match request {
+                    tray::Request::Show => ui.window.present(),
+                    tray::Request::Quit => ui.application.quit(),
+                }
+            }
+        });
+        self.window.connect_close_request(clone!(
+            #[weak(rename_to = ui)]
+            self,
+            #[upgrade_or]
+            glib::Propagation::Proceed,
+            move |window| {
+                if window.hides_on_close() {
+                    ui.say_still_running();
+                }
+                glib::Propagation::Proceed
+            }
+        ));
+    }
+
+    /// The first time the window closes, say where Tether went.
+    fn say_still_running(&self) {
+        let marker = glib::user_data_dir().join("tether").join("told-about-background");
+        if marker.exists() {
+            return;
+        }
+        let _ = std::fs::write(&marker, b"");
+        let notification = gio::Notification::new("Tether is still running");
+        notification.set_body(Some(
+            "Messages and calls still reach you. To quit, choose Quit in the menu or on the tray icon.",
+        ));
+        self.application.send_notification(Some("background"), &notification);
     }
 
     fn listen(self: &Rc<Self>, client: Client) {
@@ -651,6 +726,22 @@ impl Ui {
         );
         action("account", Box::new(|ui| ui.show_account()));
         action("about", Box::new(|ui| dialogs::about(&ui.window)));
+        action("quit", Box::new(|ui| ui.application.quit()));
+        app.set_accels_for_action("app.quit", &["<Primary>q"]);
+
+        let autostart = gio::SimpleAction::new_stateful("autostart", None, &autostart::enabled().to_variant());
+        autostart.connect_activate(clone!(
+            #[weak(rename_to = ui)]
+            self,
+            move |action, _| {
+                let on = !action.state().and_then(|state| state.get::<bool>()).unwrap_or(false);
+                match autostart::set(on) {
+                    Ok(()) => action.set_state(&on.to_variant()),
+                    Err(error) => ui.toast(&format!("Couldn't change that: {error:#}")),
+                }
+            }
+        ));
+        app.add_action(&autostart);
 
         // Notification buttons for incoming calls; the target is "conversation call".
         for (name, answer) in [("answer-call", true), ("decline-call", false)] {
