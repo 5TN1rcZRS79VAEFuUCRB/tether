@@ -333,8 +333,8 @@ mod windows {
     impl Drop for Tray {
         fn drop(&mut self) {
             unsafe {
-                let mut data = icon_data(self.window);
-                Shell_NotifyIconW(NIM_DELETE, &mut data);
+                let data = icon_data(self.window);
+                Shell_NotifyIconW(NIM_DELETE, &data);
                 DestroyWindow(self.window);
             }
         }
@@ -358,7 +358,7 @@ mod windows {
             for (slot, unit) in data.szTip.iter_mut().zip(wide("Tether")) {
                 *slot = unit;
             }
-            Shell_NotifyIconW(NIM_ADD, &mut data) != 0
+            Shell_NotifyIconW(NIM_ADD, &data) != 0
         }
     }
 
