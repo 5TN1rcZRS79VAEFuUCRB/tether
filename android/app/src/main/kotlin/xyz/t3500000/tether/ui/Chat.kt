@@ -13,12 +13,15 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -29,9 +32,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
@@ -42,6 +48,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Videocam
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -72,6 +79,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
@@ -90,6 +98,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.core.content.ContextCompat
 import androidx.emoji2.emojipicker.EmojiPickerView
 import java.text.DateFormat
+import java.util.Calendar
 import java.util.Date
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -287,12 +296,22 @@ fun Chat(tether: Tether, client: TetherClient, conversationId: String, onBack: (
             Modifier.fillMaxSize().padding(padding),
             state = list,
             reverseLayout = true,
-            contentPadding = androidx.compose.foundation.layout.PaddingValues(12.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 4.dp, vertical = 12.dp),
         ) {
-            items(messages, key = { it.id }) { message ->
+            // Newest first: the one before a message is the next one in the list.
+            val newestMine = messages.indexOfFirst { it.outgoing }
+            itemsIndexed(messages, key = { _, message -> message.id }) { index, message ->
+                val previous = messages.getOrNull(index + 1)
+                val continues = previous != null &&
+                    previous.senderUserId == message.senderUserId &&
+                    previous.body !is MessageBody.Notice &&
+                    message.sentAt - previous.sentAt < RUN_GAP_MS &&
+                    sameDay(previous.sentAt, message.sentAt)
                 MessageItem(
-                    client, message, group, onJoin,
+                    client, message, group,
+                    heading = !continues,
+                    showSeen = index == newestMine,
+                    onJoin = onJoin,
                     canAnswer = current?.state == ConversationState.ACTIVE,
                     highlighted = highlighted == message.id,
                     onShowQuote = { id ->
@@ -330,6 +349,10 @@ private fun MessageItem(
     client: TetherClient,
     message: Message,
     group: Boolean,
+    /** The first of a run of messages from one person: show their name and the time. */
+    heading: Boolean,
+    /** Your newest message: say whether it's been seen. */
+    showSeen: Boolean,
     onJoin: (String, Boolean) -> Unit,
     canAnswer: Boolean,
     highlighted: Boolean,
@@ -341,7 +364,7 @@ private fun MessageItem(
     if (body is MessageBody.Notice) {
         Text(
             body.text,
-            Modifier.fillMaxWidth().padding(vertical = 4.dp),
+            Modifier.fillMaxWidth().padding(vertical = 8.dp),
             textAlign = TextAlign.Center,
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -354,6 +377,7 @@ private fun MessageItem(
     val mine = message.reactions.firstOrNull { it.mine }?.emoji
     var menu by remember { mutableStateOf(false) }
     var picker by remember { mutableStateOf(false) }
+    var selecting by remember { mutableStateOf(false) }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     // Saving decrypts the attachment into a file the person chooses.
@@ -373,73 +397,134 @@ private fun MessageItem(
         }
     }
     val clipboard = LocalClipboardManager.current
-    Column(Modifier.fillMaxWidth(), horizontalAlignment = if (outgoing) Alignment.End else Alignment.Start) {
-      Box {
-        Surface(
-            color = if (outgoing) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
-            shape = RoundedCornerShape(18.dp),
-            border = if (highlighted) BorderStroke(2.dp, MaterialTheme.colorScheme.primary) else null,
-            modifier = Modifier.widthIn(max = 300.dp).combinedClickable(onClick = {}, onLongClick = { menu = true }),
-        ) {
-            Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
-                if (group && !outgoing) {
-                    Text(message.senderUsername, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
-                }
-                message.reply?.let { quote ->
-                    Surface(
-                        onClick = { onShowQuote(quote.messageId) },
-                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.5f),
-                        shape = RoundedCornerShape(8.dp),
-                        modifier = Modifier.padding(bottom = 4.dp).semantics { contentDescription = "Show the message" },
-                    ) {
-                        Column(Modifier.padding(horizontal = 8.dp, vertical = 4.dp)) {
-                            if (quote.senderUsername.isNotEmpty()) {
-                                Text(quote.senderUsername, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
-                            }
-                            Text(quote.preview, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                        }
-                    }
-                }
-                when (body) {
-                    is MessageBody.Text -> Text(body.text, style = MaterialTheme.typography.bodyLarge)
-                    is MessageBody.Attachment ->
-                        if (body.attachment.voice) {
-                            VoiceMessage(client, body.attachment)
-                        } else {
-                            AttachmentView(client, body.attachment, onSave = { save.launch(body.attachment.name) })
-                        }
-                    is MessageBody.Call -> {
-                        Text(
-                            when {
-                                body.ended -> if (body.video) "📹 Video call ended" else "📞 Call ended"
-                                body.video -> "📹 Video call"
-                                else -> "📞 Call"
-                            },
-                        )
-                        if (!body.ended) {
-                            Button({ onJoin(body.callId, body.video) }, Modifier.padding(top = 4.dp)) { Text("Join") }
-                        }
-                    }
-                    is MessageBody.Deleted -> Text(
-                        "Message deleted",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    is MessageBody.Notice -> Unit
-                }
-                val time = DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(message.sentAt))
-                val status = when {
-                    message.status == MessageStatus.SENDING -> " · Sending"
-                    message.status == MessageStatus.FAILED -> " · Not sent"
-                    message.seenBy > 0u && group -> " · Seen by ${message.seenBy}"
-                    message.seenBy > 0u -> " · Seen"
-                    else -> ""
-                }
-                Text(
-                    (if (message.edited) "Edited · " else "") + time + status,
-                    Modifier.align(Alignment.End),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+    val dim = MaterialTheme.colorScheme.onSurfaceVariant
+    Box(Modifier.fillMaxWidth().padding(top = if (heading) 12.dp else 0.dp)) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .background(
+                    if (highlighted) MaterialTheme.colorScheme.primary.copy(alpha = 0.18f) else Color.Transparent,
+                    RoundedCornerShape(8.dp),
                 )
+                .combinedClickable(onClick = {}, onLongClick = { menu = true })
+                .padding(horizontal = 12.dp, vertical = 2.dp),
+        ) {
+            if (heading) {
+                Row(verticalAlignment = Alignment.Bottom) {
+                    Text(
+                        message.senderUsername.ifEmpty { if (outgoing) "You" else "Someone" },
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = if (outgoing) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                    )
+                    Text(
+                        DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(message.sentAt)),
+                        Modifier.padding(start = 8.dp, bottom = 1.dp),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = dim,
+                    )
+                }
+            }
+            message.reply?.let { quote ->
+                Row(
+                    Modifier
+                        .padding(vertical = 2.dp)
+                        .clickable { onShowQuote(quote.messageId) }
+                        .semantics { contentDescription = "Show the message" }
+                        .height(IntrinsicSize.Min),
+                ) {
+                    Box(Modifier.width(3.dp).fillMaxHeight().background(dim.copy(alpha = 0.5f)))
+                    Column(Modifier.padding(start = 8.dp)) {
+                        if (quote.senderUsername.isNotEmpty()) {
+                            Text(quote.senderUsername, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = dim)
+                        }
+                        Text(quote.preview, style = MaterialTheme.typography.bodySmall, color = dim, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            }
+            when (body) {
+                is MessageBody.Text -> Text(body.text, style = MaterialTheme.typography.bodyLarge)
+                is MessageBody.Attachment ->
+                    if (body.attachment.voice) {
+                        VoiceMessage(client, body.attachment)
+                    } else {
+                        AttachmentView(client, body.attachment, onSave = { save.launch(body.attachment.name) })
+                    }
+                is MessageBody.Call -> {
+                    Text(
+                        when {
+                            body.ended -> if (body.video) "📹 Video call ended" else "📞 Call ended"
+                            body.video -> "📹 Video call"
+                            else -> "📞 Call"
+                        },
+                    )
+                    if (!body.ended) {
+                        Button({ onJoin(body.callId, body.video) }, Modifier.padding(top = 4.dp)) { Text("Join") }
+                    }
+                }
+                is MessageBody.Deleted -> Text("Message deleted", color = dim)
+                is MessageBody.Notice -> Unit
+            }
+            // Only when there's something to say.
+            val notes = listOfNotNull(
+                "Edited".takeIf { message.edited },
+                when {
+                    message.status == MessageStatus.SENDING -> "Sending…"
+                    message.status == MessageStatus.FAILED -> "Not sent"
+                    showSeen && message.seenBy > 0u && group -> "Seen by ${message.seenBy}"
+                    showSeen && message.seenBy > 0u -> "Seen"
+                    else -> null
+                },
+            )
+            if (notes.isNotEmpty()) {
+                Text(
+                    notes.joinToString(" · "),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (message.status == MessageStatus.FAILED) MaterialTheme.colorScheme.error else dim,
+                )
+            }
+            if (message.reactions.isNotEmpty()) {
+                Row(Modifier.padding(vertical = 2.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    message.reactions.forEach { reaction ->
+                        Surface(
+                            onClick = { if (canAnswer) onReact(if (reaction.mine) null else reaction.emoji) },
+                            shape = RoundedCornerShape(8.dp),
+                            color = if (reaction.mine) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceVariant,
+                        ) {
+                            Text(
+                                if (reaction.count > 1u) "${reaction.emoji} ${reaction.count}" else reaction.emoji,
+                                Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        DropdownMenu(menu, { menu = false }) {
+            Text(
+                DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(message.sentAt)),
+                Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                style = MaterialTheme.typography.labelMedium,
+                color = dim,
+            )
+            if (answerable) {
+                Row(Modifier.padding(horizontal = 4.dp)) {
+                    QUICK_REACTIONS.forEach { emoji ->
+                        TextButton(
+                            { menu = false; onReact(if (mine == emoji) null else emoji) },
+                            Modifier.width(48.dp),
+                        ) { Text(emoji, style = MaterialTheme.typography.titleLarge) }
+                    }
+                    IconButton({ menu = false; picker = true }) { Icon(Icons.Default.AddReaction, "More Reactions") }
+                }
+                DropdownMenuItem({ Text("Reply") }, { menu = false; onReply() })
+            }
+            if (body is MessageBody.Text) {
+                DropdownMenuItem({ Text("Copy Text") }, { menu = false; clipboard.setText(AnnotatedString(body.text)) })
+                DropdownMenuItem({ Text("Select Text") }, { menu = false; selecting = true })
+            }
+            if (body is MessageBody.Attachment && !body.attachment.voice) {
+                DropdownMenuItem({ Text("Save") }, { menu = false; save.launch(body.attachment.name) })
             }
         }
         if (picker) {
@@ -460,44 +545,32 @@ private fun MessageItem(
                 }
             }
         }
-        DropdownMenu(menu, { menu = false }) {
-            if (answerable) {
-                Row(Modifier.padding(horizontal = 4.dp)) {
-                    QUICK_REACTIONS.forEach { emoji ->
-                        TextButton(
-                            { menu = false; onReact(if (mine == emoji) null else emoji) },
-                            Modifier.width(48.dp),
-                        ) { Text(emoji, style = MaterialTheme.typography.titleLarge) }
+        if (selecting && body is MessageBody.Text) {
+            // Press and hold a word here to start selecting; drag the handles for more.
+            AlertDialog(
+                onDismissRequest = { selecting = false },
+                title = { Text("Select Text") },
+                text = {
+                    SelectionContainer(Modifier.verticalScroll(rememberScrollState())) {
+                        Text(body.text, style = MaterialTheme.typography.bodyLarge)
                     }
-                    IconButton({ menu = false; picker = true }) { Icon(Icons.Default.AddReaction, "More Reactions") }
-                }
-                DropdownMenuItem({ Text("Reply") }, { menu = false; onReply() })
-            }
-            if (body is MessageBody.Text) {
-                DropdownMenuItem({ Text("Copy Text") }, { menu = false; clipboard.setText(AnnotatedString(body.text)) })
-            }
-            if (body is MessageBody.Attachment && !body.attachment.voice) {
-                DropdownMenuItem({ Text("Save") }, { menu = false; save.launch(body.attachment.name) })
-            }
-        }
-      }
-        if (message.reactions.isNotEmpty()) {
-            Row(Modifier.padding(top = 2.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                message.reactions.forEach { reaction ->
-                    Surface(
-                        onClick = { if (canAnswer) onReact(if (reaction.mine) null else reaction.emoji) },
-                        shape = RoundedCornerShape(50),
-                        color = if (reaction.mine) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceVariant,
-                    ) {
-                        Text(
-                            if (reaction.count > 1u) "${reaction.emoji} ${reaction.count}" else reaction.emoji,
-                            Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-                        )
-                    }
-                }
-            }
+                },
+                dismissButton = {
+                    TextButton({ selecting = false; clipboard.setText(AnnotatedString(body.text)) }) { Text("Copy All") }
+                },
+                confirmButton = { TextButton({ selecting = false }) { Text("Done") } },
+            )
         }
     }
+}
+
+/** A run of messages from one person continues while they're this close together. */
+private const val RUN_GAP_MS = 5 * 60 * 1000L
+
+private fun sameDay(a: Long, b: Long): Boolean {
+    fun day(milliseconds: Long) = Calendar.getInstance().apply { timeInMillis = milliseconds }
+        .let { it.get(Calendar.YEAR) * 1000 + it.get(Calendar.DAY_OF_YEAR) }
+    return day(a) == day(b)
 }
 
 @Composable

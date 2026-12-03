@@ -1,12 +1,16 @@
 package xyz.t3500000.tether.ui
 
 import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.pm.ActivityInfo
 import android.media.projection.MediaProjectionManager
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -29,12 +33,15 @@ import androidx.compose.material.icons.automirrored.filled.StopScreenShare
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.CallEnd
+import androidx.compose.material.icons.filled.Fullscreen
+import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicOff
 import androidx.compose.material.icons.filled.PhoneInTalk
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.VideocamOff
 import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.FilledTonalIconToggleButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButtonDefaults
@@ -43,7 +50,9 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -51,19 +60,30 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.livekit.android.renderer.TextureViewRenderer
 import io.livekit.android.room.Room
 import io.livekit.android.room.track.VideoTrack
 import kotlin.math.ceil
 import kotlin.math.sqrt
+import kotlinx.coroutines.delay
 import livekit.org.webrtc.RendererCommon
 import livekit.org.webrtc.VideoSink
 import xyz.t3500000.tether.calls.Call
@@ -126,6 +146,30 @@ fun CallScreen(call: Call, calls: Calls) {
     var controls by rememberSaveable { mutableStateOf(true) }
     val room = call.room
     val screen = tiles.firstOrNull { it.screen && !it.local }
+    // Watching a shared screen on the whole phone, turned to suit it.
+    var fullScreen by rememberSaveable { mutableStateOf(false) }
+    val screenShape = videoShape(screen?.video)
+    LaunchedEffect(screen == null) { if (screen == null) fullScreen = false }
+    FullScreenMode(fullScreen, landscape = (screenShape ?: 1.6f) >= 1f)
+    BackHandler(fullScreen) { fullScreen = false }
+    // In full screen the buttons get out of the way after a moment.
+    LaunchedEffect(fullScreen, controls) {
+        if (fullScreen && controls) {
+            delay(3000)
+            controls = false
+        }
+    }
+
+    if (fullScreen && room != null && screen != null) {
+        SharedScreen(
+            room, screen, Modifier.fillMaxSize().background(Color.Black),
+            fullScreen = true,
+            showButtons = controls,
+            onTap = { controls = !controls },
+            onFullScreen = { fullScreen = false },
+        )
+        return
+    }
 
     Box(Modifier.fillMaxSize().background(CallBackground)) {
         Column(Modifier.fillMaxSize().safeDrawingPadding()) {
@@ -139,9 +183,13 @@ fun CallScreen(call: Call, calls: Calls) {
                 if (room != null && screen != null) {
                     // Someone's sharing their screen: it gets the room.
                     Column(Modifier.fillMaxSize()) {
-                        Box(Modifier.weight(1f).fillMaxWidth().clickable { controls = !controls }) {
-                            TileView(room, screen, Modifier.fillMaxSize())
-                        }
+                        SharedScreen(
+                            room, screen, Modifier.weight(1f).fillMaxWidth().padding(horizontal = 8.dp),
+                            fullScreen = false,
+                            showButtons = controls,
+                            onTap = { controls = !controls },
+                            onFullScreen = { fullScreen = true; controls = true },
+                        )
                         if (controls) {
                             LazyRow(
                                 Modifier.fillMaxWidth().height(120.dp).padding(8.dp),
@@ -260,12 +308,116 @@ private fun TileView(room: Room, tile: Tile, modifier: Modifier, fit: Boolean = 
     }
 }
 
+/**
+ * Someone's shared screen: pinch (or double-tap) to zoom in on part of it,
+ * drag to look around, tap to show or hide the buttons.
+ */
 @Composable
-private fun VideoView(room: Room, track: VideoTrack, mirror: Boolean, fit: Boolean, modifier: Modifier) {
-    var renderer by remember { mutableStateOf<TextureViewRenderer?>(null) }
-    // Shared screens are shown whole, so the view takes the video's shape.
-    var aspect by remember { mutableStateOf<Float?>(null) }
-    if (fit) {
+private fun SharedScreen(
+    room: Room,
+    tile: Tile,
+    modifier: Modifier,
+    fullScreen: Boolean,
+    showButtons: Boolean,
+    onTap: () -> Unit,
+    onFullScreen: () -> Unit,
+) {
+    val shape = if (fullScreen) RectangleShape else RoundedCornerShape(12.dp)
+    Box(modifier.clip(shape).background(if (fullScreen) Color.Black else TileBackground).semantics { contentDescription = tile.name }) {
+        val video = tile.video
+        Zoomable(tile.key, onTap, Modifier.fillMaxSize()) {
+            if (video != null && !tile.undecryptable) {
+                VideoView(room, video, mirror = false, fit = true, Modifier.fillMaxSize())
+            } else {
+                Avatar(tile.name, 64.dp)
+            }
+        }
+        if (showButtons) {
+            Text(
+                tile.name,
+                Modifier.align(Alignment.BottomStart).padding(8.dp)
+                    .background(Color.Black.copy(alpha = 0.5f), RoundedCornerShape(6.dp))
+                    .padding(horizontal = 8.dp, vertical = 2.dp),
+                color = Color.White,
+                style = MaterialTheme.typography.labelMedium,
+            )
+            FilledTonalIconButton(
+                onFullScreen,
+                Modifier.align(Alignment.TopEnd).safeDrawingPadding().padding(8.dp),
+                colors = IconButtonDefaults.filledTonalIconButtonColors(
+                    containerColor = Color.Black.copy(alpha = 0.55f),
+                    contentColor = Color.White,
+                ),
+            ) {
+                Icon(
+                    if (fullScreen) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
+                    if (fullScreen) "Exit Full Screen" else "Full Screen",
+                )
+            }
+        }
+        if (tile.undecryptable) {
+            Text(
+                "Can't decrypt",
+                Modifier.align(Alignment.TopCenter).padding(8.dp)
+                    .background(Color(0xFFD93F3F), RoundedCornerShape(6.dp)).padding(horizontal = 6.dp, vertical = 2.dp),
+                color = Color.White,
+                style = MaterialTheme.typography.labelMedium,
+            )
+        }
+    }
+}
+
+/** Zooming and panning what's inside, kept within its edges; `key` starts it over. */
+@Composable
+private fun Zoomable(key: Any, onTap: () -> Unit, modifier: Modifier, content: @Composable () -> Unit) {
+    var scale by remember(key) { mutableFloatStateOf(1f) }
+    var offset by remember(key) { mutableStateOf(Offset.Zero) }
+    var size by remember { mutableStateOf(IntSize.Zero) }
+    fun within(offset: Offset, scale: Float): Offset {
+        val x = size.width * (scale - 1) / 2
+        val y = size.height * (scale - 1) / 2
+        return Offset(offset.x.coerceIn(-x, x), offset.y.coerceIn(-y, y))
+    }
+    // Zoom to `next`, keeping the point under `at` (from the middle) where it is.
+    fun zoom(next: Float, at: Offset, pan: Offset = Offset.Zero) {
+        val clamped = next.coerceIn(1f, 8f)
+        offset = within(at + pan - (at - offset) * (clamped / scale), clamped)
+        scale = clamped
+    }
+    Box(
+        modifier
+            .clipToBounds()
+            .onSizeChanged { size = it }
+            .pointerInput(key) {
+                detectTapGestures(
+                    onTap = { onTap() },
+                    onDoubleTap = { point ->
+                        val middle = Offset(size.width / 2f, size.height / 2f)
+                        if (scale > 1f) zoom(1f, point - middle) else zoom(2.5f, point - middle)
+                    },
+                )
+            }
+            .pointerInput(key) {
+                detectTransformGestures { centroid, pan, gestureZoom, _ ->
+                    val middle = Offset(size.width / 2f, size.height / 2f)
+                    zoom(scale * gestureZoom, centroid - middle, pan)
+                }
+            }
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+                translationX = offset.x
+                translationY = offset.y
+            },
+        contentAlignment = Alignment.Center,
+    ) { content() }
+}
+
+/** The video's width over its height, once a frame has arrived. */
+@Composable
+private fun videoShape(track: VideoTrack?): Float? {
+    var aspect by remember(track) { mutableStateOf<Float?>(null) }
+    if (track != null) {
         DisposableEffect(track) {
             val sink = VideoSink { frame ->
                 val shape = frame.rotatedWidth.toFloat() / frame.rotatedHeight.coerceAtLeast(1)
@@ -275,7 +427,44 @@ private fun VideoView(room: Room, track: VideoTrack, mirror: Boolean, fit: Boole
             onDispose { track.removeRenderer(sink) }
         }
     }
-    val shape = aspect
+    return aspect
+}
+
+/** Hide the phone's bars and turn the screen to suit what's shown, while `on`. */
+@Composable
+private fun FullScreenMode(on: Boolean, landscape: Boolean) {
+    val activity = LocalContext.current.findActivity() ?: return
+    DisposableEffect(on, landscape) {
+        val bars = WindowCompat.getInsetsController(activity.window, activity.window.decorView)
+        if (on) {
+            activity.requestedOrientation = if (landscape) {
+                ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            } else {
+                ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+            }
+            bars.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            bars.hide(WindowInsetsCompat.Type.systemBars())
+        }
+        onDispose {
+            if (on) {
+                activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                bars.show(WindowInsetsCompat.Type.systemBars())
+            }
+        }
+    }
+}
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
+}
+
+@Composable
+private fun VideoView(room: Room, track: VideoTrack, mirror: Boolean, fit: Boolean, modifier: Modifier) {
+    var renderer by remember { mutableStateOf<TextureViewRenderer?>(null) }
+    // Shared screens are shown whole, so the view takes the video's shape.
+    val shape = if (fit) videoShape(track) else null
     Box(modifier, contentAlignment = Alignment.Center) {
     AndroidView(
         factory = { context -> TextureViewRenderer(context).also { room.initVideoRenderer(it); renderer = it } },
