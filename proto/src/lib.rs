@@ -417,6 +417,14 @@ pub struct LinkComplete {
     pub certificate: Vec<u8>,
 }
 
+/// `PUT /v1/account/picture`: which of the caller's uploads is their
+/// (encrypted) profile picture, so the server keeps it instead of letting it
+/// expire like attachments. `None` when they've removed theirs.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SetPicture {
+    pub blob_id: Option<String>,
+}
+
 /// `POST /v1/block` and `POST /v1/unblock`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BlockRequest {

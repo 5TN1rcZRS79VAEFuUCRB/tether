@@ -9,6 +9,7 @@ mod client;
 mod error;
 mod groups;
 pub mod payload;
+mod profile;
 mod provider;
 pub mod seal;
 mod signals;

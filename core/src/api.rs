@@ -164,6 +164,13 @@ impl Api {
         Ok(())
     }
 
+    /// PUT that answers with no body.
+    pub async fn put_empty<B: Serialize>(&self, path: &str, body: &B) -> Result<()> {
+        let body = serde_json::to_vec(body).map_err(|error| Error::Invalid(error.to_string()))?;
+        Self::check(self.request(Method::PUT, path, Some(body), true).await?).await?;
+        Ok(())
+    }
+
     /// GET that may answer 202 "pending" (link polling): `None` while pending.
     pub async fn get_pending<T: DeserializeOwned>(&self, path: &str) -> Result<Option<T>> {
         let response = self.request(Method::GET, path, None, false).await?;

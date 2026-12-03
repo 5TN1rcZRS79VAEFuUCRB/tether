@@ -105,6 +105,19 @@ CREATE TABLE read_marks (
 -- How far this account last said it had read.
 ALTER TABLE conversations ADD COLUMN read_sent INTEGER NOT NULL DEFAULT 0;
 "#,
+    r#"
+-- Profile pictures: the newest each person has announced (this account's own
+-- included), and the decrypted picture once it's been downloaded.
+CREATE TABLE pictures (
+    user_id TEXT PRIMARY KEY,
+    changed_at INTEGER NOT NULL,
+    blob_id TEXT,
+    key BLOB,
+    sha256 BLOB,
+    mime TEXT,
+    image BLOB
+);
+"#,
 ];
 
 /// Open (or create) the database at `path`, unlocked with `key`.

@@ -388,6 +388,10 @@ pub enum Event {
     Seen {
         conversation_id: String,
     },
+    /// Someone's profile picture changed or arrived; ask `picture`.
+    PictureChanged {
+        user_id: String,
+    },
 }
 
 impl From<core::Event> for Event {
@@ -407,6 +411,7 @@ impl From<core::Event> for Event {
             core::Event::EpochChanged { conversation_id, epoch } => Self::EpochChanged { conversation_id, epoch },
             core::Event::Typing { conversation_id } => Self::Typing { conversation_id },
             core::Event::Seen { conversation_id } => Self::Seen { conversation_id },
+            core::Event::PictureChanged { user_id } => Self::PictureChanged { user_id },
         }
     }
 }

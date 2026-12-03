@@ -64,10 +64,17 @@ private class ScreenSound(private val screen: ScreenAudioCapturer, private val v
 }
 
 /** Someone is calling this phone. */
-data class Ringing(val conversationId: String, val callId: String, val caller: String, val video: Boolean)
+data class Ringing(
+    val conversationId: String,
+    val callId: String,
+    val caller: String,
+    val video: Boolean,
+    /** Whose picture to show. */
+    val callerUserId: String = "",
+)
 
 /** Ringing, answering and being in calls. One call at a time. */
-class Calls(private val app: Application, private val tether: Tether, private val scope: CoroutineScope) {
+class Calls(private val app: Application, val tether: Tether, private val scope: CoroutineScope) {
     private val ringingState = MutableStateFlow<Ringing?>(null)
     private val activeState = MutableStateFlow<Call?>(null)
     val ringing: StateFlow<Ringing?> = ringingState
@@ -429,7 +436,7 @@ class Calls(private val app: Application, private val tether: Tether, private va
             return
         }
         stopRinging()
-        val ringing = Ringing(conversationId, callId, heading, video)
+        val ringing = Ringing(conversationId, callId, heading, video, fromUserId)
         ringingState.value = ringing
         // In the background (or with the screen off) the notification rings
         // and opens the ringing screen; in the app, the app does.

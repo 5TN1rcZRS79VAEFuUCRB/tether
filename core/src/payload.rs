@@ -16,6 +16,30 @@ pub struct Envelope {
     /// The sender's clock, milliseconds since the Unix epoch.
     pub sent_at: i64,
     pub body: Body,
+    /// The sender's profile, carried on what they send so everyone in the
+    /// conversation, and anyone who joins it later, learns it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<Profile>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Profile {
+    /// When they last changed it: a newer profile replaces an older one.
+    pub changed_at: i64,
+    /// `None`: they have no picture (or removed it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picture: Option<Picture>,
+}
+
+/// A profile picture: encrypted on the server like an attachment.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Picture {
+    pub blob_id: String,
+    #[serde(with = "serde_bytes_compat")]
+    pub key: Vec<u8>,
+    #[serde(with = "serde_bytes_compat")]
+    pub sha256: Vec<u8>,
+    pub mime: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -55,6 +79,9 @@ pub enum Body {
         call_id: String,
         action: CallAction,
     },
+    /// The sender changed their profile (it's in `Envelope::profile`). Sent
+    /// quietly; nothing is shown in the conversation.
+    Profile,
     /// Anything this version doesn't understand.
     #[serde(other)]
     Unknown,
@@ -154,7 +181,13 @@ mod serde_bytes_compat {
 
 impl Envelope {
     pub fn new(body: Body) -> Self {
-        Self { v: VERSION, id: uuid::Uuid::new_v4().simple().to_string(), sent_at: crate::now_ms(), body }
+        Self {
+            v: VERSION,
+            id: uuid::Uuid::new_v4().simple().to_string(),
+            sent_at: crate::now_ms(),
+            body,
+            profile: None,
+        }
     }
 
     pub fn encode(&self) -> Vec<u8> {
@@ -204,6 +237,32 @@ mod tests {
         for envelope in envelopes {
             assert_eq!(Envelope::decode(&envelope.encode()).unwrap(), envelope);
         }
+        let mut with_profile = Envelope::new(Body::Profile);
+        with_profile.profile = Some(Profile {
+            changed_at: 5,
+            picture: Some(Picture {
+                blob_id: "p".into(),
+                key: vec![3; 32],
+                sha256: vec![4; 32],
+                mime: "image/png".into(),
+            }),
+        });
+        assert_eq!(Envelope::decode(&with_profile.encode()).unwrap(), with_profile);
+    }
+
+    #[test]
+    fn old_apps_skip_profiles() {
+        // What an app from before profiles reads: the same fields, minus the profile.
+        #[derive(Deserialize)]
+        struct Old {
+            id: String,
+            body: Body,
+        }
+        let mut envelope = Envelope::new(Body::Text { text: "hi".into(), reply_to: None });
+        envelope.profile = Some(Profile { changed_at: 1, picture: None });
+        let old: Old = ciborium::from_reader(envelope.encode().as_slice()).unwrap();
+        assert_eq!(old.id, envelope.id);
+        assert_eq!(old.body, envelope.body);
     }
 
     #[test]

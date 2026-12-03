@@ -207,4 +207,8 @@ pub enum Event {
     Seen {
         conversation_id: String,
     },
+    /// Someone's profile picture changed (or arrived); ask `Client::picture`.
+    PictureChanged {
+        user_id: String,
+    },
 }

@@ -13,7 +13,7 @@ use gtk::{
 };
 use tether_core::{Attachment, Conversation, ConversationKind, ConversationState, Message, MessageBody, MessageStatus};
 
-use crate::{dialogs, rt, ui::Ui, voice};
+use crate::{dialogs, pictures, rt, ui::Ui, voice};
 
 /// Images up to this size are shown inline.
 const INLINE_IMAGE_LIMIT: u64 = 20 * 1024 * 1024;
@@ -622,9 +622,28 @@ impl ConversationView {
         let row = gtk::Box::new(gtk::Orientation::Vertical, 0);
         if heading {
             row.set_margin_top(12);
+        }
+
+        // The message itself: the part that's highlighted, focused and right-clicked.
+        // The first of a run from one person starts with their picture, name and time.
+        let bubble = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+        bubble.add_css_class("message");
+        bubble.set_tooltip_text(Some(&format_time(message.sent_at)));
+        let name = if message.sender_username.is_empty() { "You" } else { &message.sender_username };
+        if heading {
+            let avatar = pictures::avatar(AVATAR, name, ui.picture(&message.sender_user_id).as_ref());
+            avatar.set_valign(gtk::Align::Start);
+            avatar.set_margin_top(2);
+            bubble.append(&avatar);
+        } else {
+            bubble.append(&gtk::Box::builder().width_request(AVATAR).build());
+        }
+        let content = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        content.set_hexpand(true);
+        bubble.append(&content);
+        if heading {
             let line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
             line.add_css_class("message-heading");
-            let name = if message.sender_username.is_empty() { "You" } else { &message.sender_username };
             let sender = gtk::Label::builder().label(name).xalign(0.0).build();
             sender.add_css_class("sender");
             if message.outgoing {
@@ -634,13 +653,8 @@ impl ConversationView {
             let time = gtk::Label::builder().label(format_time(message.sent_at)).valign(gtk::Align::Baseline).build();
             time.add_css_class("meta");
             line.append(&time);
-            row.append(&line);
+            content.append(&line);
         }
-
-        // The message itself: the part that's highlighted, focused and right-clicked.
-        let bubble = gtk::Box::new(gtk::Orientation::Vertical, 2);
-        bubble.add_css_class("message");
-        bubble.set_tooltip_text(Some(&format_time(message.sent_at)));
         if let Some(quote) = &message.reply {
             let quoted = gtk::Box::new(gtk::Orientation::Vertical, 0);
             quoted.add_css_class("quote");
@@ -672,7 +686,7 @@ impl ConversationView {
                 self,
                 move |_| view.show_message(&original)
             ));
-            bubble.append(&jump);
+            content.append(&jump);
         }
         let text_label = |text: &str| {
             gtk::Label::builder()
@@ -690,17 +704,17 @@ impl ConversationView {
                 let label = text_label(text);
                 label.set_selectable(true);
                 label.add_css_class("message-text");
-                bubble.append(&label);
+                content.append(&label);
                 selectable = Some(label);
             }
             MessageBody::Attachment(attachment) if attachment.voice => {
-                bubble.append(&self.voice_widget(ui, attachment))
+                content.append(&self.voice_widget(ui, attachment))
             }
-            MessageBody::Attachment(attachment) => bubble.append(&self.attachment_widget(ui, attachment)),
+            MessageBody::Attachment(attachment) => content.append(&self.attachment_widget(ui, attachment)),
             MessageBody::Call { video, ended: true, .. } => {
                 let label = text_label(if *video { "📹 Video call ended" } else { "📞 Call ended" });
                 label.add_css_class("dim-label");
-                bubble.append(&label);
+                content.append(&label);
             }
             MessageBody::Call { call_id, video, ended: false } => {
                 let line = gtk::Box::new(gtk::Orientation::Horizontal, 10);
@@ -717,12 +731,12 @@ impl ConversationView {
                     move |_| ui.calls.join(&conversation_id, &call_id)
                 ));
                 line.append(&join);
-                bubble.append(&line);
+                content.append(&line);
             }
             MessageBody::Deleted => {
                 let label = text_label("Message deleted");
                 label.add_css_class("dim-label");
-                bubble.append(&label);
+                content.append(&label);
             }
             MessageBody::Notice { .. } => unreachable!(),
         }
@@ -746,7 +760,7 @@ impl ConversationView {
             if message.status == MessageStatus::Failed {
                 meta.add_css_class("error");
             }
-            bubble.append(&meta);
+            content.append(&meta);
         }
         if !message.reactions.is_empty() {
             let pills = gtk::Box::new(gtk::Orientation::Horizontal, 4);
@@ -774,7 +788,7 @@ impl ConversationView {
                 ));
                 pills.append(&pill);
             }
-            bubble.append(&pills);
+            content.append(&pills);
         }
         self.add_message_menu(&bubble, message, selectable);
         row.append(&bubble);
@@ -1318,6 +1332,9 @@ fn text_of(message: &Message) -> String {
 /// Messages further apart than this start a new run, with its own heading.
 const RUN_GAP_MS: i64 = 5 * 60 * 1000;
 
+/// The size of the pictures beside messages.
+const AVATAR: i32 = 36;
+
 fn same_day(a: i64, b: i64) -> bool {
     let day = |milliseconds: i64| {
         glib::DateTime::from_unix_local(milliseconds / 1000).ok().map(|time| (time.year(), time.day_of_year()))
@@ -1339,8 +1356,12 @@ fn format_time(milliseconds: i64) -> String {
         return String::new();
     };
     let today = glib::DateTime::now_local().ok().map(|now| (now.year(), now.day_of_year()));
-    let format = if today == Some((time.year(), time.day_of_year())) { "%H:%M" } else { "%b %e, %H:%M" };
-    time.format(format).map(|text| text.to_string()).unwrap_or_default()
+    let clock = crate::clock::time(&time);
+    if today == Some((time.year(), time.day_of_year())) {
+        clock
+    } else {
+        format!("{}, {clock}", time.format("%b %-e").map(|day| day.to_string()).unwrap_or_default())
+    }
 }
 
 /// The decrypted bytes of an attachment, from the cache or the server.

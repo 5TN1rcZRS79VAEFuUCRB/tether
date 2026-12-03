@@ -331,6 +331,8 @@ impl Client {
             "UPDATE conversations SET state = 'active' WHERE group_id = ?1 AND state = 'request'",
             params![conversation_id],
         )?;
+        // They get this account's picture at the next sync (or with its first message).
+        self.follow_ups().profiles.insert(conversation_id.to_owned());
         self.emit(Event::ConversationsChanged);
         Ok(())
     }
@@ -606,7 +608,14 @@ impl Client {
         ring: bool,
         quiet: bool,
     ) -> Result<i64> {
-        let plaintext = envelope.encode();
+        // Everything but read receipts carries this account's profile.
+        let plaintext = if envelope.profile.is_none() && !matches!(envelope.body, Body::Read { .. }) {
+            let mut envelope = envelope.clone();
+            envelope.profile = self.own_profile();
+            envelope.encode()
+        } else {
+            envelope.encode()
+        };
         for _ in 0..ATTEMPTS {
             let message = {
                 let connection = self.db();

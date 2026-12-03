@@ -49,7 +49,7 @@ pub struct CallWindow {
 }
 
 impl CallWindow {
-    pub fn new(conversation_title: &str, my_name: &str) -> Rc<Self> {
+    pub fn new(conversation_title: &str, my_name: &str, my_picture: Option<&gdk::Texture>) -> Rc<Self> {
         let title = adw::WindowTitle::new(conversation_title, "Connecting…");
         let header = adw::HeaderBar::new();
         header.set_title_widget(Some(&title));
@@ -127,7 +127,7 @@ impl CallWindow {
             started: Cell::new(None),
             encrypted: Cell::new(true),
         });
-        view.add_person(ME, &format!("{my_name} (you)"));
+        view.add_person(ME, &format!("{my_name} (you)"), my_picture);
         view.microphone.connect_toggled(|button| {
             let on = button.is_active();
             button.set_icon_name(if on { "audio-input-microphone-symbolic" } else { "microphone-disabled-symbolic" });
@@ -188,11 +188,12 @@ impl CallWindow {
         self.tiles.borrow().keys().filter(|key| !key.is_empty() && !key.ends_with("#screen")).count()
     }
 
-    pub fn add_person(&self, key: &str, name: &str) {
+    /// A tile for someone; their picture (if any) shows while their camera's off.
+    pub fn add_person(&self, key: &str, name: &str, picture: Option<&gdk::Texture>) {
         if self.tiles.borrow().contains_key(key) {
             return;
         }
-        let avatar = adw::Avatar::new(96, Some(name.trim_end_matches(" (you)")), true);
+        let avatar = crate::pictures::avatar(96, name.trim_end_matches(" (you)"), picture);
         avatar.set_valign(gtk::Align::Center);
         avatar.set_halign(gtk::Align::Center);
         let picture = gtk::Picture::builder().content_fit(gtk::ContentFit::Contain).can_shrink(true).build();
@@ -308,7 +309,7 @@ impl CallWindow {
         let tile_key = if screen { format!("{key}#screen") } else { key.to_owned() };
         if screen {
             let label = if key == ME { "Your screen".to_owned() } else { format!("{name}'s screen") };
-            self.add_person(&tile_key, &label);
+            self.add_person(&tile_key, &label, None);
         }
         if let Some(tile) = self.tiles.borrow().get(&tile_key) {
             *tile.slot.borrow_mut() = Some(slot);

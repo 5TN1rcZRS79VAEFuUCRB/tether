@@ -15,7 +15,7 @@ const CSS: &str = r#"
     background-color: alpha(var(--accent-bg-color), 0.25);
 }
 .message-heading {
-    padding: 0 16px 2px 16px;
+    padding-bottom: 2px;
 }
 .message-heading .sender {
     font-weight: bold;

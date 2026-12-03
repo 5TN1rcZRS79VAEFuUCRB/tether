@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -208,7 +209,8 @@ fun Chat(tether: Tether, client: TetherClient, conversationId: String, onBack: (
                 },
                 title = {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Avatar(current?.title ?: "", 36.dp)
+                        val peer = current?.members?.firstOrNull()?.userId?.takeIf { current.kind != ConversationKind.GROUP }
+                        Avatar(current?.title ?: "", 36.dp, rememberPicture(tether, peer))
                         Text(current?.title ?: "", Modifier.padding(start = 12.dp), maxLines = 1)
                     }
                 },
@@ -311,6 +313,7 @@ fun Chat(tether: Tether, client: TetherClient, conversationId: String, onBack: (
                     client, message, group,
                     heading = !continues,
                     showSeen = index == newestMine,
+                    picture = rememberPicture(tether, message.senderUserId.takeIf { !continues }),
                     onJoin = onJoin,
                     canAnswer = current?.state == ConversationState.ACTIVE,
                     highlighted = highlighted == message.id,
@@ -353,6 +356,8 @@ private fun MessageItem(
     heading: Boolean,
     /** Your newest message: say whether it's been seen. */
     showSeen: Boolean,
+    /** The sender's picture, shown beside the first of a run. */
+    picture: ImageBitmap?,
     onJoin: (String, Boolean) -> Unit,
     canAnswer: Boolean,
     highlighted: Boolean,
@@ -398,8 +403,9 @@ private fun MessageItem(
     }
     val clipboard = LocalClipboardManager.current
     val dim = MaterialTheme.colorScheme.onSurfaceVariant
+    val name = message.senderUsername.ifEmpty { if (outgoing) "You" else "Someone" }
     Box(Modifier.fillMaxWidth().padding(top = if (heading) 12.dp else 0.dp)) {
-        Column(
+        Row(
             Modifier
                 .fillMaxWidth()
                 .background(
@@ -408,11 +414,14 @@ private fun MessageItem(
                 )
                 .combinedClickable(onClick = {}, onLongClick = { menu = true })
                 .padding(horizontal = 12.dp, vertical = 2.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
+            if (heading) Avatar(name, 36.dp, picture) else Spacer(Modifier.width(36.dp))
+            Column(Modifier.weight(1f)) {
             if (heading) {
                 Row(verticalAlignment = Alignment.Bottom) {
                     Text(
-                        message.senderUsername.ifEmpty { if (outgoing) "You" else "Someone" },
+                        name,
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Bold,
                         color = if (outgoing) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
@@ -498,6 +507,7 @@ private fun MessageItem(
                         }
                     }
                 }
+            }
             }
         }
         DropdownMenu(menu, { menu = false }) {

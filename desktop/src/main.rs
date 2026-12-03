@@ -5,10 +5,12 @@
 
 mod autostart;
 mod call;
+mod clock;
 mod conversation;
 mod dialogs;
 mod keystore;
 mod onboarding;
+mod pictures;
 mod rt;
 #[cfg(target_os = "linux")]
 mod share_picker;

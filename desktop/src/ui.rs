@@ -8,13 +8,16 @@ use std::{
 
 use adw::prelude::*;
 use gtk::{
-    gio,
+    gdk, gio,
     glib::{self, clone},
 };
-use tether_core::{Client, ClientConfig, Conversation, ConversationState, Event, Message, MessageBody};
+use tether_core::{
+    Client, ClientConfig, Conversation, ConversationKind, ConversationState, Event, Message, MessageBody,
+};
 
 use crate::{
-    DEFAULT_SERVER, autostart, call::Calls, conversation::ConversationView, dialogs, keystore, onboarding, rt, tray,
+    DEFAULT_SERVER, autostart, call::Calls, conversation::ConversationView, dialogs, keystore, onboarding, pictures,
+    rt, tray,
 };
 
 /// Open the window, or with `background` (started at login) get ready
@@ -119,6 +122,8 @@ pub struct Ui {
     /// Decrypted attachments, by blob id.
     pub files: RefCell<HashMap<String, glib::Bytes>>,
     pub calls: Rc<Calls>,
+    /// Profile pictures, by user id.
+    pub pictures: pictures::Pictures,
     /// The tray icon, while there's a tray to show it in.
     tray: RefCell<Option<tray::Tray>>,
 }
@@ -226,6 +231,7 @@ impl Ui {
             files: RefCell::default(),
             calls: Calls::new(),
             tray: RefCell::default(),
+            pictures: pictures::Pictures::default(),
         });
         ui.empty.set_child(None::<&gtk::Widget>);
         ui.call_banner.connect_button_clicked(clone!(
@@ -435,6 +441,13 @@ impl Ui {
                     view.reload();
                 }
             }
+            Event::PictureChanged { user_id } => {
+                self.pictures.forget(&user_id);
+                if let Some(view) = self.current.borrow().as_ref() {
+                    view.reload();
+                }
+                self.queue_refresh();
+            }
         }
     }
 
@@ -593,7 +606,12 @@ impl Ui {
         let current = self.current_id();
         self.list.remove_all();
         for conversation in &conversations {
-            let row = conversation_row(conversation);
+            // A DM shows the other person's picture.
+            let picture = match conversation.kind {
+                ConversationKind::Group => None,
+                _ => conversation.members.first().and_then(|person| self.picture(&person.user_id)),
+            };
+            let row = conversation_row(conversation, picture.as_ref());
             self.list.append(&row);
             if current.as_deref() == Some(conversation.id.as_str()) {
                 self.list.select_row(Some(&row));
@@ -822,19 +840,138 @@ impl Ui {
         }
     }
 
-    fn show_account(&self) {
+    /// Someone's profile picture (yours too), once this device has it.
+    pub fn picture(&self, user_id: &str) -> Option<gdk::Texture> {
+        self.pictures.get(&self.client, user_id)
+    }
+
+    /// Your name and picture (which you can change here), and this device.
+    fn show_account(self: &Rc<Self>) {
         let account = self.client.account();
-        let dialog = adw::AlertDialog::new(
-            Some(&format!("@{}", account.username)),
-            Some(&format!("This device: {}\nServer: {}", account.device_id, account.server_url)),
-        );
-        dialog.add_response("close", "Close");
+        let me = account.user_id.clone();
+        let avatar = pictures::avatar(128, &account.username, self.picture(&me).as_ref());
+        avatar.set_halign(gtk::Align::Center);
+        let name = gtk::Label::new(Some(&format!("@{}", account.username)));
+        name.add_css_class("title-2");
+        name.set_selectable(true);
+        let choose = gtk::Button::with_label("Choose Picture…");
+        choose.add_css_class("pill");
+        choose.add_css_class("suggested-action");
+        let remove = gtk::Button::with_label("Remove Picture");
+        remove.add_css_class("pill");
+        remove.set_visible(avatar.custom_image().is_some());
+        let buttons = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        buttons.set_halign(gtk::Align::Center);
+        buttons.append(&choose);
+        buttons.append(&remove);
+        let note =
+            gtk::Label::new(Some("Only the people you talk to can see your picture: it's end-to-end encrypted."));
+        note.set_wrap(true);
+        note.set_justify(gtk::Justification::Center);
+        note.add_css_class("dim-label");
+        note.add_css_class("caption");
+        let details =
+            gtk::Label::new(Some(&format!("This device: {}\nServer: {}", account.device_id, account.server_url)));
+        details.set_selectable(true);
+        details.set_wrap(true);
+        details.set_justify(gtk::Justification::Center);
+        details.add_css_class("dim-label");
+        details.add_css_class("caption");
+        let column = gtk::Box::new(gtk::Orientation::Vertical, 14);
+        column.set_margin_top(12);
+        column.set_margin_bottom(24);
+        column.set_margin_start(24);
+        column.set_margin_end(24);
+        column.append(&avatar);
+        column.append(&name);
+        column.append(&buttons);
+        column.append(&note);
+        column.append(&details);
+        let toolbar = adw::ToolbarView::new();
+        toolbar.add_top_bar(&adw::HeaderBar::new());
+        toolbar.set_content(Some(&column));
+        let dialog = adw::Dialog::builder().title("Your Account").content_width(380).child(&toolbar).build();
+
+        // Set (Some) or remove (None) the picture, then show the result.
+        let apply = Rc::new(clone!(
+            #[weak(rename_to = ui)]
+            self,
+            #[weak]
+            avatar,
+            #[weak]
+            remove,
+            #[weak]
+            choose,
+            move |image: Option<glib::Bytes>| {
+                let me = me.clone();
+                glib::spawn_future_local(async move {
+                    choose.set_sensitive(false);
+                    remove.set_sensitive(false);
+                    let client = ui.client.clone();
+                    let bytes = image.map(|image| image.to_vec());
+                    let result = rt::run(async move { client.set_picture(bytes.as_deref(), "image/png").await }).await;
+                    choose.set_sensitive(true);
+                    remove.set_sensitive(true);
+                    match result {
+                        Ok(()) => {
+                            ui.pictures.forget(&me);
+                            let picture = ui.picture(&me);
+                            avatar.set_custom_image(picture.as_ref());
+                            remove.set_visible(picture.is_some());
+                            if let Some(view) = ui.current.borrow().as_ref() {
+                                view.reload();
+                            }
+                            ui.queue_refresh();
+                        }
+                        Err(error) => ui.toast(&format!("Couldn't change your picture: {error}")),
+                    }
+                });
+            }
+        ));
+        choose.connect_clicked(clone!(
+            #[weak(rename_to = ui)]
+            self,
+            #[strong]
+            apply,
+            move |_| {
+                let apply = apply.clone();
+                glib::spawn_future_local(clone!(
+                    #[weak]
+                    ui,
+                    async move {
+                        let images = gtk::FileFilter::new();
+                        images.set_name(Some("Pictures"));
+                        images.add_mime_type("image/png");
+                        images.add_mime_type("image/jpeg");
+                        images.add_mime_type("image/webp");
+                        images.add_mime_type("image/gif");
+                        let filters = gio::ListStore::new::<gtk::FileFilter>();
+                        filters.append(&images);
+                        let dialog = gtk::FileDialog::builder()
+                            .title("Choose a Picture")
+                            .filters(&filters)
+                            .default_filter(&images)
+                            .build();
+                        let Ok(file) = dialog.open_future(Some(&ui.window)).await else { return };
+                        let texture = match file.load_bytes_future().await {
+                            Ok((bytes, _)) => gdk::Texture::from_bytes(&bytes),
+                            Err(error) => return ui.toast(&format!("Couldn't open that: {error}")),
+                        };
+                        match texture {
+                            Ok(texture) => apply(Some(pictures::square_png(&texture))),
+                            Err(_) => ui.toast("That isn't a picture Tether can read."),
+                        }
+                    }
+                ));
+            }
+        ));
+        remove.connect_clicked(move |_| apply(None));
         dialog.present(Some(&self.window));
     }
 }
 
-fn conversation_row(conversation: &Conversation) -> gtk::ListBoxRow {
-    let avatar = adw::Avatar::new(40, Some(&conversation.title), true);
+fn conversation_row(conversation: &Conversation, picture: Option<&gdk::Texture>) -> gtk::ListBoxRow {
+    let avatar = pictures::avatar(40, &conversation.title, picture);
     let title =
         gtk::Label::builder().label(&conversation.title).xalign(0.0).ellipsize(gtk::pango::EllipsizeMode::End).build();
     if conversation.unread > 0 {

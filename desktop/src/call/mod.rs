@@ -101,7 +101,8 @@ impl Calls {
             Ok(conversation) => conversation,
             Err(error) => return ui.toast(&error.to_string()),
         };
-        let window = CallWindow::new(&conversation.title, &ui.client.account().username);
+        let me = ui.client.account();
+        let window = CallWindow::new(&conversation.title, &me.username, ui.picture(&me.user_id).as_ref());
         let active = Rc::new(Active {
             conversation_id: conversation_id.to_owned(),
             dm: conversation.kind == ConversationKind::Dm,
@@ -309,7 +310,10 @@ impl Calls {
         match update {
             Update::Joined { identity, name } => {
                 active.names.borrow_mut().insert(identity.clone(), name.clone());
-                window.add_person(&identity, &name);
+                // Identities are "<user>:<device>".
+                let user = identity.split_once(':').map_or(identity.as_str(), |(user, _)| user);
+                let picture = self.ui().and_then(|ui| ui.picture(user));
+                window.add_person(&identity, &name, picture.as_ref());
                 active.someone_came.set(true);
                 window.set_status(None);
             }

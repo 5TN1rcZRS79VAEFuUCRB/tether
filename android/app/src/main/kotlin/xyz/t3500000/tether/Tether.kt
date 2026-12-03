@@ -60,6 +60,7 @@ class Tether(private val app: Application) {
     val events: SharedFlow<Event> = eventFlow
     val calls = Calls(app, this, scope)
     val notifications = Notifications(app)
+    val pictures = Pictures { clientState.value }
 
     /** The conversation on screen, which needs no notifications. */
     val visibleConversation = MutableStateFlow<String?>(null)
@@ -101,6 +102,7 @@ class Tether(private val app: Application) {
         })
         scope.launch { eventFlow.collect(calls::onEvent) }
         scope.launch { eventFlow.collect(::notify) }
+        scope.launch { eventFlow.collect { if (it is Event.PictureChanged) pictures.changed(it.userId) } }
     }
 
     private fun notify(event: Event) {

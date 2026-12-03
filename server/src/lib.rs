@@ -61,7 +61,10 @@ async fn cleanup(state: AppState) {
             .call(move |connection| {
                 let transaction = connection.transaction()?;
                 let expired: Vec<(String, String, i64)> = transaction
-                    .prepare("SELECT blob_id, owner_user_id, size FROM blobs WHERE created_at < ?1")?
+                    .prepare(
+                        "SELECT blob_id, owner_user_id, size FROM blobs WHERE created_at < ?1 \
+                         AND blob_id NOT IN (SELECT picture_blob_id FROM users WHERE picture_blob_id IS NOT NULL)",
+                    )?
                     .query_map(params![cutoff], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
                     .collect::<Result<_, _>>()?;
                 for (blob_id, owner, size) in &expired {

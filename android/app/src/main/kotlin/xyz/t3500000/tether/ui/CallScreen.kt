@@ -49,6 +49,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -57,6 +58,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -86,12 +88,16 @@ import kotlin.math.sqrt
 import kotlinx.coroutines.delay
 import livekit.org.webrtc.RendererCommon
 import livekit.org.webrtc.VideoSink
+import xyz.t3500000.tether.Tether
 import xyz.t3500000.tether.calls.Call
 import xyz.t3500000.tether.calls.Calls
 import xyz.t3500000.tether.calls.Ringing
 import xyz.t3500000.tether.calls.Tile
 
 private val CallBackground = Color(0xFF101114)
+
+/** For the tiles' pictures. */
+private val LocalTether = staticCompositionLocalOf<Tether?> { null }
 private val TileBackground = Color(0xFF24262C)
 
 @Composable
@@ -102,7 +108,7 @@ fun IncomingCall(ringing: Ringing, calls: Calls, onAnswer: () -> Unit) {
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
-            Avatar(ringing.caller, 112.dp)
+            Avatar(ringing.caller, 112.dp, rememberPicture(calls.tether, ringing.callerUserId.ifEmpty { null }))
             Text(ringing.caller, Modifier.padding(top = 24.dp), color = Color.White, style = MaterialTheme.typography.headlineMedium, textAlign = TextAlign.Center)
             Text(
                 if (ringing.video) "Incoming video call" else "Incoming call",
@@ -131,6 +137,11 @@ private fun RoundButton(label: String, icon: androidx.compose.ui.graphics.vector
 
 @Composable
 fun CallScreen(call: Call, calls: Calls) {
+    CompositionLocalProvider(LocalTether provides calls.tether) { CallContent(call, calls) }
+}
+
+@Composable
+private fun CallContent(call: Call, calls: Calls) {
     val tiles by call.tiles.collectAsStateWithLifecycle()
     val status by call.status.collectAsStateWithLifecycle()
     val microphone by call.microphone.collectAsStateWithLifecycle()
@@ -278,13 +289,17 @@ private fun BoxScope.Grid(room: Room, tiles: List<Tile>) {
 
 @Composable
 private fun TileView(room: Room, tile: Tile, modifier: Modifier, fit: Boolean = tile.screen, small: Boolean = false) {
+    // Identities are "<user>:<device>".
+    val picture = LocalTether.current?.let { rememberPicture(it, tile.key.substringBefore(':')) }
     Surface(modifier.semantics { contentDescription = tile.name }, color = TileBackground, shape = RoundedCornerShape(12.dp)) {
         Box(Modifier.fillMaxSize().clip(RoundedCornerShape(12.dp))) {
             val video = tile.video
             if (video != null && !tile.undecryptable) {
                 VideoView(room, video, mirror = tile.local && !tile.screen, fit = fit, Modifier.fillMaxSize())
             } else {
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Avatar(tile.name, if (small) 40.dp else 64.dp) }
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Avatar(tile.name, if (small) 40.dp else 64.dp, picture)
+                }
             }
             Row(
                 Modifier.align(Alignment.BottomStart).padding(8.dp)

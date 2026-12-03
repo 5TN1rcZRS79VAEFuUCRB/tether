@@ -1,0 +1,176 @@
+//! Profile pictures.
+//!
+//! A picture is encrypted on the device and uploaded like an attachment; the
+//! server keeps that upload (it can't read it) until the picture changes. The
+//! key travels on what you send (`Envelope::profile`), inside each
+//! conversation's encryption, so the people you talk to, and anyone who joins
+//! a conversation later, can fetch it. Each device keeps its own copy.
+
+use rusqlite::{Connection, OptionalExtension, params};
+use tether_proto::{BlobUploaded, SetPicture};
+
+use crate::{
+    Client,
+    error::{Error, Result},
+    payload::{Body, Envelope, Picture, Profile},
+    seal,
+    views::Event,
+};
+
+/// The apps send small squares; this is plenty.
+pub const MAX_PICTURE_BYTES: usize = 1024 * 1024;
+
+impl Client {
+    /// Set your profile picture: a small square image (PNG or JPEG, `mime`)
+    /// the app made from the one chosen. `None` removes it. Everyone you talk
+    /// to gets it, without their phones being woken for it.
+    pub async fn set_picture(&self, image: Option<&[u8]>, mime: &str) -> Result<()> {
+        let picture = match image {
+            Some(bytes) => {
+                if bytes.is_empty() || bytes.len() > MAX_PICTURE_BYTES {
+                    return Err(Error::Invalid("That picture is too big.".into()));
+                }
+                let (ciphertext, key, sha256) = seal::encrypt_attachment(bytes)?;
+                let uploaded: BlobUploaded = self.api().upload("/v1/blobs", ciphertext).await?.json().await?;
+                Some(Picture { blob_id: uploaded.blob_id, key, sha256, mime: mime.to_owned() })
+            }
+            None => None,
+        };
+        let blob_id = picture.as_ref().map(|picture| picture.blob_id.clone());
+        self.api().put_empty("/v1/account/picture", &SetPicture { blob_id }).await?;
+        let me = self.account().user_id.clone();
+        let profile = Profile { changed_at: crate::now_ms(), picture };
+        {
+            let connection = self.db();
+            record_profile(&connection, &me, &profile)?;
+            if let Some(bytes) = image {
+                store_image(&connection, &me, profile.changed_at, bytes)?;
+            }
+        }
+        self.emit(Event::PictureChanged { user_id: me });
+
+        let _op = self.inner.op.lock().await;
+        let conversations: Vec<String> = {
+            let connection = self.db();
+            let mut statement = connection.prepare("SELECT group_id FROM conversations WHERE state = 'active'")?;
+            statement.query_map([], |row| row.get(0))?.collect::<rusqlite::Result<_>>()?
+        };
+        for id in conversations {
+            if let Err(error) = self.send_profile(&id).await {
+                tracing::warn!(conversation = %id, "couldn't send the new profile there: {error}");
+            }
+        }
+        Ok(())
+    }
+
+    /// Someone's profile picture (yours too), once this device has it.
+    pub fn picture(&self, user_id: &str) -> Result<Option<Vec<u8>>> {
+        Ok(self
+            .db()
+            .query_row(
+                "SELECT image FROM pictures WHERE user_id = ?1 AND blob_id IS NOT NULL",
+                params![user_id],
+                |row| row.get::<_, Option<Vec<u8>>>(0),
+            )
+            .optional()?
+            .flatten())
+    }
+
+    /// This account's profile, to put on what it sends; `None` until it has one.
+    pub(crate) fn own_profile(&self) -> Option<Profile> {
+        profile_of(&self.db(), &self.account().user_id).ok().flatten()
+    }
+
+    /// Send this account's profile to one conversation, quietly. Caller
+    /// holds the op lock.
+    pub(crate) async fn send_profile(&self, conversation_id: &str) -> Result<()> {
+        if self.own_profile().is_none() {
+            return Ok(());
+        }
+        self.send_envelope_with(conversation_id, &Envelope::new(Body::Profile), false, true).await.map(drop)
+    }
+
+    /// Download and decrypt the picture someone announced.
+    pub(crate) async fn fetch_picture(&self, user_id: &str) -> Result<()> {
+        let Some(Profile { changed_at, picture: Some(picture) }) = profile_of(&self.db(), user_id)? else {
+            return Ok(());
+        };
+        let ciphertext = self.api().download(&format!("/v1/blobs/{}", picture.blob_id)).await?;
+        let image = seal::decrypt_attachment(&ciphertext, &picture.key, &picture.sha256)?;
+        if image.len() > MAX_PICTURE_BYTES {
+            return Err(Error::Invalid("the picture is too big".into()));
+        }
+        store_image(&self.db(), user_id, changed_at, &image)?;
+        self.emit(Event::PictureChanged { user_id: user_id.to_owned() });
+        Ok(())
+    }
+}
+
+/// What changed when a profile arrived.
+pub(crate) enum Recorded {
+    /// Not newer than the one known.
+    Same,
+    /// A new picture, to download.
+    Download,
+    /// They removed their picture.
+    Removed,
+}
+
+/// Note someone's profile, if it's newer than the one known.
+pub(crate) fn record_profile(connection: &Connection, user_id: &str, profile: &Profile) -> Result<Recorded> {
+    let known: Option<i64> = connection
+        .query_row("SELECT changed_at FROM pictures WHERE user_id = ?1", params![user_id], |row| row.get(0))
+        .optional()?;
+    if known.is_some_and(|known| known >= profile.changed_at) {
+        return Ok(Recorded::Same);
+    }
+    let picture = profile.picture.as_ref();
+    connection.execute(
+        "INSERT INTO pictures (user_id, changed_at, blob_id, key, sha256, mime, image)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL)
+         ON CONFLICT (user_id) DO UPDATE SET
+             changed_at = ?2, blob_id = ?3, key = ?4, sha256 = ?5, mime = ?6, image = NULL",
+        params![
+            user_id,
+            profile.changed_at,
+            picture.map(|picture| &picture.blob_id),
+            picture.map(|picture| &picture.key),
+            picture.map(|picture| &picture.sha256),
+            picture.map(|picture| &picture.mime),
+        ],
+    )?;
+    Ok(if picture.is_some() { Recorded::Download } else { Recorded::Removed })
+}
+
+fn profile_of(connection: &Connection, user_id: &str) -> Result<Option<Profile>> {
+    Ok(connection
+        .query_row(
+            "SELECT changed_at, blob_id, key, sha256, mime FROM pictures WHERE user_id = ?1",
+            params![user_id],
+            |row| {
+                let blob_id: Option<String> = row.get(1)?;
+                Ok(Profile {
+                    changed_at: row.get(0)?,
+                    picture: match blob_id {
+                        Some(blob_id) => Some(Picture {
+                            blob_id,
+                            key: row.get(2)?,
+                            sha256: row.get(3)?,
+                            mime: row.get::<_, Option<String>>(4)?.unwrap_or_default(),
+                        }),
+                        None => None,
+                    },
+                })
+            },
+        )
+        .optional()?)
+}
+
+/// Keep a downloaded picture, unless a newer one was announced meanwhile.
+fn store_image(connection: &Connection, user_id: &str, changed_at: i64, image: &[u8]) -> Result<()> {
+    connection.execute(
+        "UPDATE pictures SET image = ?3 WHERE user_id = ?1 AND changed_at = ?2",
+        params![user_id, changed_at, image],
+    )?;
+    Ok(())
+}

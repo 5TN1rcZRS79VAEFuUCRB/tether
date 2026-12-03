@@ -375,6 +375,16 @@ impl TetherClient {
         Ok(call!(self, |client| client.send_voice(&conversation_id, &bytes, &mime, duration_ms))?.into())
     }
 
+    /// Set your profile picture (a small square PNG or JPEG), or remove it with `None`.
+    pub async fn set_picture(&self, image: Option<Vec<u8>>, mime: String) -> Result<(), TetherError> {
+        call!(self, |client| client.set_picture(image.as_deref(), &mime))
+    }
+
+    /// Someone's profile picture, once this device has it.
+    pub fn picture(&self, user_id: String) -> Result<Option<Vec<u8>>, TetherError> {
+        Ok(self.client.picture(&user_id)?)
+    }
+
     pub async fn download_attachment(&self, attachment: Attachment) -> Result<Vec<u8>, TetherError> {
         let attachment: tether_core::Attachment = attachment.into();
         call!(self, |client| client.download_attachment(&attachment))

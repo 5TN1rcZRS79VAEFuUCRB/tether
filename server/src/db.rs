@@ -133,6 +133,11 @@ CREATE TABLE settings (
     r#"
 ALTER TABLE devices ADD COLUMN announced INTEGER NOT NULL DEFAULT 1;
 "#,
+    // The upload holding each person's (encrypted) profile picture, kept until
+    // they change it.
+    r#"
+ALTER TABLE users ADD COLUMN picture_blob_id TEXT;
+"#,
 ];
 
 /// Milliseconds since the Unix epoch.

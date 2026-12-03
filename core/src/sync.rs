@@ -35,6 +35,10 @@ pub(crate) struct FollowUps {
     pub membership: Vec<(String, String, bool)>,
     /// `(conversation, user, device)`: devices the server says are gone.
     pub gone_devices: Vec<(String, String, String)>,
+    /// People whose new profile picture should be downloaded.
+    pub pictures: BTreeSet<String>,
+    /// Conversations that should get this account's profile (new people in them).
+    pub profiles: BTreeSet<String>,
 }
 
 pub(crate) fn apply_edit(
@@ -308,6 +312,9 @@ impl Client {
             params![id, state, now],
         )?;
         let mut follow_ups = self.follow_ups();
+        if trusted && item.sender_user_id != *me {
+            follow_ups.profiles.insert(id.clone());
+        }
         follow_ups.verify.insert(id);
         follow_ups.key_packages = true;
         events.push(Event::ConversationsChanged);
@@ -357,6 +364,7 @@ impl Client {
                 let mut follow_ups = self.follow_ups();
                 for user in after.difference(&before) {
                     follow_ups.membership.push((item.group_id.clone(), user.clone(), true));
+                    follow_ups.profiles.insert(item.group_id.clone());
                 }
                 for user in before.difference(&after) {
                     follow_ups.membership.push((item.group_id.clone(), user.clone(), false));
@@ -407,6 +415,17 @@ impl Client {
             seen_by: 0,
             reply: None,
         };
+        if let Some(profile) = &envelope.profile
+            && !blocked
+        {
+            match crate::profile::record_profile(connection, sender, profile)? {
+                crate::profile::Recorded::Download => {
+                    self.follow_ups().pictures.insert(sender.to_owned());
+                }
+                crate::profile::Recorded::Removed => events.push(Event::PictureChanged { user_id: sender.to_owned() }),
+                crate::profile::Recorded::Same => {}
+            }
+        }
         let changed = |events: &mut Vec<Event>, target: &str| {
             events.push(Event::MessageChanged {
                 conversation_id: conversation_id.to_owned(),
@@ -558,7 +577,7 @@ impl Client {
                     }
                 }
             },
-            Body::Unknown => {}
+            Body::Profile | Body::Unknown => {}
         }
         Ok(())
     }
@@ -614,6 +633,30 @@ impl Client {
             drop(connection);
             for event in events {
                 self.emit(event);
+            }
+        }
+        for user in &work.pictures {
+            match self.fetch_picture(user).await {
+                Ok(()) => {}
+                Err(error @ Error::Network(_)) => {
+                    self.follow_ups().pictures.insert(user.clone());
+                    keep(error);
+                }
+                // Gone or damaged: wait for them to announce another.
+                Err(error) => tracing::warn!(user = %user, "couldn't get a profile picture: {error}"),
+            }
+        }
+        for id in &work.profiles {
+            let active = self
+                .db()
+                .query_row("SELECT state = 'active' FROM conversations WHERE group_id = ?1", params![id], |row| {
+                    row.get::<_, bool>(0)
+                })
+                .optional()?
+                .unwrap_or(false);
+            if active && let Err(error) = self.send_profile(id).await {
+                self.follow_ups().profiles.insert(id.clone());
+                keep(error);
             }
         }
         if work.key_packages

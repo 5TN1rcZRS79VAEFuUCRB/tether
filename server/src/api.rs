@@ -16,7 +16,7 @@ use axum::{
     },
     http::{HeaderMap, StatusCode, header, request::Parts},
     response::{IntoResponse, Response},
-    routing::{get, post},
+    routing::{get, post, put},
 };
 use ed25519_dalek::{Signature, Verifier, VerifyingKey};
 use openmls::prelude::{tls_codec::Deserialize as _, *};
@@ -29,7 +29,7 @@ use tether_proto::{
     ChallengeResponse, ClaimKeyPackages, ClaimedKeyPackage, ClaimedKeyPackages, CommitAccepted, CreateGroup,
     DeviceInfo, GroupStatus, InboxItem, InboxKind, InboxPage, KeyPackageCount, LinkApproval, LinkComplete, LinkCreated,
     LinkInfo, LinkRequest, LoginRequest, MessageAccepted, NewDevice, RegisterPush, RegisterRequest, SendCommit,
-    SendMessage, SendProposal, SendSignal, SessionResponse, StreamEvent, UploadKeyPackages, UserInfo,
+    SendMessage, SendProposal, SendSignal, SessionResponse, SetPicture, StreamEvent, UploadKeyPackages, UserInfo,
     cert::DeviceCertificate,
 };
 
@@ -101,6 +101,7 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/stream", get(stream))
         .route("/v1/blobs", post(upload_blob).layer(DefaultBodyLimit::max(proto::MAX_BLOB_SIZE)))
         .route("/v1/blobs/{blob_id}", get(download_blob))
+        .route("/v1/account/picture", put(set_picture))
         .route("/v1/push", post(register_push))
         .route("/v1/calls/token", post(call_token))
         .route("/v1/link", post(start_link))
@@ -841,6 +842,35 @@ async fn upload_blob(State(state): State<AppState>, Auth(caller): Auth, body: By
     tokio::fs::create_dir_all(&directory).await.map_err(AppError::internal)?;
     tokio::fs::write(directory.join(&blob_id), &body).await.map_err(AppError::internal)?;
     Ok(Json(BlobUploaded { blob_id }))
+}
+
+/// Keep one of the caller's uploads as their profile picture (or none).
+async fn set_picture(
+    State(state): State<AppState>,
+    Auth(caller): Auth,
+    Json(request): Json<SetPicture>,
+) -> AppResult<StatusCode> {
+    state
+        .db
+        .call(move |connection| {
+            if let Some(blob_id) = &request.blob_id {
+                let theirs: bool = connection.query_row(
+                    "SELECT count(*) > 0 FROM blobs WHERE blob_id = ?1 AND owner_user_id = ?2",
+                    params![blob_id, caller.user_id],
+                    |row| row.get(0),
+                )?;
+                if !theirs {
+                    return Err(AppError::not_found("unknown_blob", "No such upload."));
+                }
+            }
+            connection.execute(
+                "UPDATE users SET picture_blob_id = ?2 WHERE user_id = ?1",
+                params![caller.user_id, request.blob_id],
+            )?;
+            Ok(())
+        })
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn download_blob(State(state): State<AppState>, _auth: Auth, Path(blob_id): Path<String>) -> AppResult<Response> {

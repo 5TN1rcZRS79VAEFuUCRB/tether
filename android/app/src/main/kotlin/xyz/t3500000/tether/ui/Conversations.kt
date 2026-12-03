@@ -1,5 +1,15 @@
 package xyz.t3500000.tether.ui
 
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
+import android.net.Uri
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -17,6 +27,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -24,6 +35,7 @@ import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
@@ -40,17 +52,23 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import java.io.ByteArrayOutputStream
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import xyz.t3500000.tether.Tether
 import xyz.t3500000.tether.core.Conversation
+import xyz.t3500000.tether.core.ConversationKind
 import xyz.t3500000.tether.core.ConversationState
 import xyz.t3500000.tether.core.Release
 import xyz.t3500000.tether.core.TetherClient
@@ -106,7 +124,12 @@ fun Conversations(tether: Tether, client: TetherClient, onOpen: (String) -> Unit
             } else {
                 LazyColumn(Modifier.fillMaxWidth().weight(1f)) {
                     items(conversations, key = { it.id }) { conversation ->
-                        ConversationRow(conversation) { onOpen(conversation.id) }
+                        // A DM shows the other person's picture.
+                        val picture = rememberPicture(
+                            tether,
+                            conversation.members.firstOrNull()?.userId?.takeIf { conversation.kind != ConversationKind.GROUP },
+                        )
+                        ConversationRow(conversation, picture) { onOpen(conversation.id) }
                     }
                 }
             }
@@ -115,12 +138,7 @@ fun Conversations(tether: Tether, client: TetherClient, onOpen: (String) -> Unit
     when (dialog) {
         "new" -> NewChat(client, onDone = { id -> dialog = null; id?.let(onOpen) })
         "link" -> LinkDevice(client, onDone = { dialog = null })
-        "account" -> AlertDialog(
-            onDismissRequest = { dialog = null },
-            confirmButton = { TextButton({ dialog = null }) { Text("Close") } },
-            title = { Text(client.account().username) },
-            text = { Text("Signed in on ${tether.serverUrl.removePrefix("https://")}.") },
-        )
+        "account" -> AccountDialog(tether, client, onDone = { dialog = null })
     }
 }
 
@@ -144,12 +162,12 @@ private fun UpdateBanner(release: Release, onDone: () -> Unit) {
 }
 
 @Composable
-private fun ConversationRow(conversation: Conversation, onClick: () -> Unit) {
+private fun ConversationRow(conversation: Conversation, picture: ImageBitmap?, onClick: () -> Unit) {
     Row(
         Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Avatar(conversation.title, 48.dp)
+        Avatar(conversation.title, 48.dp, picture)
         Column(Modifier.weight(1f).padding(start = 16.dp)) {
             Text(
                 conversation.title,
@@ -188,9 +206,109 @@ private fun ConversationRow(conversation: Conversation, onClick: () -> Unit) {
     }
 }
 
-/** A coloured circle with an initial; the colour comes from the name. */
+/** Your name and picture (which you can change here). */
 @Composable
-fun Avatar(name: String, size: Dp) {
+private fun AccountDialog(tether: Tether, client: TetherClient, onDone: () -> Unit) {
+    val me = remember(client) { client.account() }
+    val picture = rememberPicture(tether, me.userId)
+    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    fun apply(image: Pair<ByteArray, String>?) {
+        busy = true
+        error = null
+        scope.launch {
+            runCatching { client.setPicture(image?.first, image?.second ?: "") }
+                .onFailure { error = it.message ?: "Couldn't change your picture." }
+            busy = false
+        }
+    }
+    val pick = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val image = withContext(Dispatchers.Default) { runCatching { squarePicture(context, uri) }.getOrNull() }
+            if (image == null) error = "Couldn't read that picture." else apply(image)
+        }
+    }
+    AlertDialog(
+        onDismissRequest = { if (!busy) onDone() },
+        confirmButton = { TextButton(onDone, enabled = !busy) { Text("Close") } },
+        text = {
+            Column(
+                Modifier.fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Avatar(me.username, 112.dp, picture)
+                Text("@${me.username}", style = MaterialTheme.typography.titleLarge)
+                Button(
+                    { pick.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+                    enabled = !busy,
+                ) { Text("Choose Picture") }
+                if (picture != null) {
+                    OutlinedButton({ apply(null) }, enabled = !busy) { Text("Remove Picture") }
+                }
+                Text(
+                    "Only the people you talk to can see your picture: it's end-to-end encrypted.",
+                    style = MaterialTheme.typography.bodySmall,
+                    textAlign = TextAlign.Center,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(
+                    "Signed in on ${tether.serverUrl.removePrefix("https://")}.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                error?.let { Text(it, color = MaterialTheme.colorScheme.error, textAlign = TextAlign.Center) }
+            }
+        },
+    )
+}
+
+/** The middle square of a picture, upright and at most 256 pixels across: JPEG, or PNG if it's see-through. */
+private fun squarePicture(context: Context, uri: Uri): Pair<ByteArray, String> {
+    val decoded = if (Build.VERSION.SDK_INT >= 28) {
+        ImageDecoder.decodeBitmap(ImageDecoder.createSource(context.contentResolver, uri)) { decoder, info, _ ->
+            decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+            val side = minOf(info.size.width, info.size.height)
+            if (side > 1024) decoder.setTargetSampleSize(side / 1024)
+        }
+    } else {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        context.contentResolver.openInputStream(uri).use { BitmapFactory.decodeStream(it, null, bounds) }
+        val options = BitmapFactory.Options().apply {
+            inSampleSize = (minOf(bounds.outWidth, bounds.outHeight) / 1024).coerceAtLeast(1)
+        }
+        context.contentResolver.openInputStream(uri).use { BitmapFactory.decodeStream(it, null, options) }
+            ?: error("not a picture")
+    }
+    val side = minOf(decoded.width, decoded.height)
+    val square = Bitmap.createBitmap(decoded, (decoded.width - side) / 2, (decoded.height - side) / 2, side, side)
+    val target = minOf(side, 256)
+    val scaled = Bitmap.createScaledBitmap(square, target, target, true)
+    val png = scaled.hasAlpha()
+    val bytes = ByteArrayOutputStream().use { out ->
+        scaled.compress(if (png) Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG, 90, out)
+        out.toByteArray()
+    }
+    return bytes to (if (png) "image/png" else "image/jpeg")
+}
+
+/** Someone's profile picture, once this phone has it; redrawn when it changes. */
+@Composable
+fun rememberPicture(tether: Tether, userId: String?): ImageBitmap? {
+    val version by tether.pictures.version.collectAsStateWithLifecycle()
+    return remember(userId, version) { userId?.let(tether.pictures::get) }
+}
+
+/** Their picture, or a coloured circle with an initial (the colour comes from the name). */
+@Composable
+fun Avatar(name: String, size: Dp, picture: ImageBitmap? = null) {
+    if (picture != null) {
+        Image(picture, null, Modifier.size(size).clip(CircleShape), contentScale = ContentScale.Crop)
+        return
+    }
     val palette = listOf(0xFF2B6CB0, 0xFF9B2C2C, 0xFF2F855A, 0xFFB7791F, 0xFF6B46C1, 0xFFB83280, 0xFF2C7A7B)
     val color = Color(palette[Math.floorMod(name.hashCode(), palette.size)])
     Box(Modifier.size(size).clip(CircleShape).background(color), contentAlignment = Alignment.Center) {
