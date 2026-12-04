@@ -129,6 +129,17 @@ enum Command {
         message_id: String,
         output: PathBuf,
     },
+    /// Set your profile picture (a small square PNG or JPEG), or remove it with --remove.
+    Picture {
+        path: Option<PathBuf>,
+        #[arg(long, conflicts_with = "path")]
+        remove: bool,
+    },
+    /// Save someone's profile picture (yours too), if this device has it.
+    GetPicture {
+        username: String,
+        output: PathBuf,
+    },
     /// Fetch everything waiting on the server.
     Sync,
     /// Stay connected and print what happens.
@@ -406,6 +417,29 @@ async fn main() -> Result<()> {
             let bytes = std::fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
             let name = path.file_name().and_then(|name| name.to_str()).unwrap_or("file");
             client.send_attachment(&id, &bytes, mime_for(name), name, caption.as_deref()).await?;
+        }
+        Command::Picture { path, remove } => match (path, remove) {
+            (Some(path), false) => {
+                let bytes = std::fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
+                let name = path.file_name().and_then(|name| name.to_str()).unwrap_or("picture");
+                client.set_picture(Some(&bytes), mime_for(name)).await?;
+                println!("picture set");
+            }
+            (None, true) => {
+                client.set_picture(None, "").await?;
+                println!("picture removed");
+            }
+            _ => anyhow::bail!("give a picture, or --remove"),
+        },
+        Command::GetPicture { username, output } => {
+            let person = client.find_user(&username).await?;
+            match client.picture(&person.user_id)? {
+                Some(bytes) => {
+                    std::fs::write(&output, &bytes).with_context(|| format!("writing {}", output.display()))?;
+                    println!("saved {} bytes", bytes.len());
+                }
+                None => println!("no picture for @{username}"),
+            }
         }
         Command::GetFile { conversation, message_id, output } => {
             let id = resolve(&client, &conversation)?;
