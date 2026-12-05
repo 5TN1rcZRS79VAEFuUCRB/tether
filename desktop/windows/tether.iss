@@ -3,8 +3,9 @@
 ;
 ;   iscc /DVersion=0.2.8 /DBundle=..\..\dist\Tether desktop\windows\tether.iss
 ;
-; It installs for the current user only (no administrator prompt) and never
-; touches Tether's data, so upgrading or uninstalling keeps your account.
+; It installs for the current user only (no administrator prompt), in a
+; folder they can choose the first time (any drive), and never touches
+; Tether's data, so upgrading or uninstalling keeps your account.
 
 #ifndef Version
   #define Version "0.0.0"
@@ -26,7 +27,9 @@ VersionInfoVersion={#Version}
 DefaultDirName={localappdata}\Programs\Tether
 PrivilegesRequired=lowest
 DisableProgramGroupPage=yes
-DisableDirPage=yes
+; The folder page shows on the first install only; updates reuse the folder.
+DisableDirPage=auto
+UsePreviousAppDir=yes
 DisableReadyPage=yes
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
@@ -65,3 +68,71 @@ Name: "{autodesktop}\Tether"; Filename: "{app}\bin\tether.exe"; AppUserModelID: 
 
 [Run]
 Filename: "{app}\bin\tether.exe"; Description: "Open Tether"; Flags: nowait postinstall skipifsilent
+
+[Code]
+// Each update deletes the folders bin, lib, libexec, share and etc in the
+// install folder (see [InstallDelete]), so Tether gets a folder of its own:
+// a new or empty one, or the one it's already in. Never, say, D:\ itself.
+function FolderIsEmpty(Dir: String): Boolean;
+var
+  Found: TFindRec;
+begin
+  Result := True;
+  if FindFirst(AddBackslash(Dir) + '*', Found) then
+  begin
+    try
+      repeat
+        if (Found.Name <> '.') and (Found.Name <> '..') then
+          Result := False;
+      until (not Result) or (not FindNext(Found));
+    finally
+      FindClose(Found);
+    end;
+  end;
+end;
+
+// Without administrator rights, only some folders can be written to (not
+// Program Files, for one). Try it rather than fail halfway through.
+function CanWriteTo(Dir: String): Boolean;
+var
+  Made: Boolean;
+  Probe: String;
+begin
+  Made := False;
+  if not DirExists(Dir) then
+  begin
+    if not ForceDirectories(Dir) then
+    begin
+      Result := False;
+      exit;
+    end;
+    Made := True;
+  end;
+  Probe := AddBackslash(Dir) + 'tether-setup-check.tmp';
+  Result := SaveStringToFile(Probe, 'check', False);
+  DeleteFile(Probe);
+  if Made then
+    RemoveDir(Dir);
+end;
+
+function NextButtonClick(CurPageID: Integer): Boolean;
+var
+  Dir: String;
+begin
+  Result := True;
+  if CurPageID <> wpSelectDir then
+    exit;
+  Dir := RemoveBackslashUnlessRoot(WizardDirValue);
+  if DirExists(Dir) and not FileExists(AddBackslash(Dir) + 'bin\tether.exe') and not FolderIsEmpty(Dir) then
+  begin
+    MsgBox('That folder already has other things in it. Choose a new or empty folder for Tether, for example ' +
+      AddBackslash(Dir) + 'Tether.', mbError, MB_OK);
+    Result := False;
+  end
+  else if not CanWriteTo(Dir) then
+  begin
+    MsgBox('Tether can''t install there without administrator rights. Choose a folder you can write to, ' +
+      'for example D:\Tether, or one in your user folder.', mbError, MB_OK);
+    Result := False;
+  end;
+end;
