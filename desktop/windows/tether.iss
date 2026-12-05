@@ -1,7 +1,7 @@
 ; The Windows installer, built with Inno Setup 6 from the folder bundle.ps1
 ; makes:
 ;
-;   iscc /DVersion=0.2.4 /DBundle=..\..\dist\Tether desktop\windows\tether.iss
+;   iscc /DVersion=0.2.5 /DBundle=..\..\dist\Tether desktop\windows\tether.iss
 ;
 ; It installs for the current user only (no administrator prompt) and never
 ; touches Tether's data, so upgrading or uninstalling keeps your account.
