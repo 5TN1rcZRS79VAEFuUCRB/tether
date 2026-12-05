@@ -30,6 +30,8 @@ DisableProgramGroupPage=yes
 ; The folder page shows on the first install only; updates reuse the folder.
 DisableDirPage=auto
 UsePreviousAppDir=yes
+; NextButtonClick below decides which existing folders are fine.
+DirExistsWarning=no
 DisableReadyPage=yes
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
