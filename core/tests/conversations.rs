@@ -83,8 +83,8 @@ async fn linked_devices_join_every_conversation() {
     sync_all(&[&alice_laptop, &bob, &alice_phone]).await;
     assert_eq!(texts(&bob, &dm), ["alice: before the phone", "bob: hello both", "alice: from my phone"]);
     assert_eq!(texts(&alice_laptop, &dm), ["alice: before the phone", "bob: hello both", "alice: from my phone"]);
-    // History from before the phone joined isn't shared (forward secrecy).
-    assert_eq!(texts(&alice_phone, &dm), ["bob: hello both", "alice: from my phone"]);
+    // The laptop handed its history over when linking.
+    assert_eq!(texts(&alice_phone, &dm), ["alice: before the phone", "bob: hello both", "alice: from my phone"]);
     let from_phone = alice_laptop.messages(&dm, None, 10).unwrap().pop().unwrap();
     assert!(from_phone.outgoing, "the laptop shows the phone's message as its own");
 

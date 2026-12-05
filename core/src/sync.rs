@@ -20,6 +20,18 @@ use crate::{
 /// Calls older than this when they arrive don't ring.
 const RING_WINDOW_MS: i64 = 60_000;
 
+/// How often the live connection is pinged, and how long it may stay
+/// silent before it counts as dead (much less in tests that ask).
+fn stream_timing() -> (Duration, Duration) {
+    if std::env::var_os("TETHER_TEST_FAST_STREAM").is_some() {
+        (Duration::from_millis(500), Duration::from_secs(2))
+    } else {
+        (Duration::from_secs(25), Duration::from_secs(60))
+    }
+}
+/// How often the inbox is checked even without a notice.
+const STREAM_CHECK_EVERY: Duration = Duration::from_secs(300);
+
 /// Work found while reading the inbox that needs the network, done after.
 #[derive(Default)]
 pub(crate) struct FollowUps {
@@ -780,9 +792,10 @@ impl Client {
                     continue;
                 }
                 let info: proto::UserInfo = self.api().get(&format!("/v1/users/{user}")).await?;
-                let good = info.devices.iter().any(|known| {
-                    known.device_id == *device
-                        && known.signature_key == *key
+                // As with everyone else's: one removed since (say, after
+                // recovering the account) is fine; a listed one must match.
+                let good = info.devices.iter().find(|known| known.device_id == *device).is_none_or(|known| {
+                    known.signature_key == *key
                         && proto::cert::DeviceCertificate::verify(&known.certificate, &own_key).is_ok_and(|cert| {
                             cert.user_id == *user && cert.device_id == *device && cert.signature_key == *key
                         })
@@ -848,24 +861,54 @@ impl Client {
             Err(error) => return Err(Error::Network(error.to_string())),
         };
         let (mut sink, mut stream) = socket.split();
-        while let Some(frame) = stream.next().await {
-            match frame.map_err(|error| Error::Network(error.to_string()))? {
-                tungstenite::Message::Text(text) => match serde_json::from_str(&text) {
-                    Ok(StreamEvent::Inbox { .. }) => {
-                        if let Err(error) = self.sync().await {
-                            tracing::warn!("sync failed: {error}");
+        // A connection can die without either end hearing about it (the
+        // computer slept, the network changed, the server restarted behind
+        // its proxy): nothing more arrives, and nothing says so. The server
+        // pings every 25 seconds, and so do we; a minute of silence means
+        // it's gone, so connect again.
+        let (ping_every, silence_limit) = stream_timing();
+        let mut ping = tokio::time::interval(ping_every);
+        // Now and then check the inbox anyway, in case a notice went missing.
+        let mut check = tokio::time::interval(STREAM_CHECK_EVERY);
+        check.tick().await;
+        let mut heard = tokio::time::Instant::now();
+        loop {
+            tokio::select! {
+                frame = stream.next() => {
+                    let Some(frame) = frame else { break };
+                    heard = tokio::time::Instant::now();
+                    match frame.map_err(|error| Error::Network(error.to_string()))? {
+                        tungstenite::Message::Text(text) => match serde_json::from_str(&text) {
+                            Ok(StreamEvent::Inbox { .. }) => {
+                                if let Err(error) = self.sync().await {
+                                    tracing::warn!("sync failed: {error}");
+                                }
+                            }
+                            Ok(StreamEvent::Signal { group_id, sender_user_id, sender_device_id, payload }) => {
+                                self.receive_signal(&group_id, &sender_user_id, &sender_device_id, &payload);
+                            }
+                            Err(_) => {}
+                        },
+                        tungstenite::Message::Ping(data) => {
+                            let _ = sink.send(tungstenite::Message::Pong(data)).await;
                         }
+                        tungstenite::Message::Close(_) => break,
+                        _ => {}
                     }
-                    Ok(StreamEvent::Signal { group_id, sender_user_id, sender_device_id, payload }) => {
-                        self.receive_signal(&group_id, &sender_user_id, &sender_device_id, &payload);
-                    }
-                    Err(_) => {}
-                },
-                tungstenite::Message::Ping(data) => {
-                    let _ = sink.send(tungstenite::Message::Pong(data)).await;
                 }
-                tungstenite::Message::Close(_) => break,
-                _ => {}
+                _ = ping.tick() => {
+                    if heard.elapsed() >= silence_limit {
+                        return Err(Error::Network("the server went quiet".into()));
+                    }
+                    sink.send(tungstenite::Message::Ping(Vec::new().into()))
+                        .await
+                        .map_err(|error| Error::Network(error.to_string()))?;
+                }
+                _ = check.tick() => {
+                    if let Err(error) = self.sync().await {
+                        tracing::warn!("sync failed: {error}");
+                    }
+                }
             }
         }
         Ok(())

@@ -355,14 +355,10 @@ impl Client {
             .collect::<std::result::Result<_, _>>()?;
         let connection = self.db();
         let provider = Provider::new(self.crypto(), &connection);
-        for id in candidates {
-            let Ok(group) = load_group(&provider, &id) else { continue };
-            let users: BTreeSet<String> = group_devices(&group).into_iter().map(|(user, _)| user).collect();
-            if users.contains(user_id) {
-                return Ok(Some(id));
-            }
-        }
-        Ok(None)
+        // Including ones from another device's history that this one hasn't
+        // joined yet: starting a second conversation with the same person
+        // would split it in two.
+        Ok(candidates.into_iter().find(|id| member_ids(&provider, &connection, id).iter().any(|user| user == user_id)))
     }
 
     fn conversation_kind(&self, conversation_id: &str) -> Result<ConversationKind> {
@@ -624,7 +620,11 @@ impl Client {
             let message = {
                 let connection = self.db();
                 let provider = Provider::new(self.crypto(), &connection);
-                let mut group = load_group(&provider, conversation_id)?;
+                let mut group = load_group(&provider, conversation_id).map_err(|error| match error {
+                    // A conversation from another device's history, not joined here yet.
+                    Error::NotFound(_) => not_joined(),
+                    other => other,
+                })?;
                 if !group.is_active() {
                     return Err(Error::Invalid("You're no longer in this conversation.".into()));
                 }
@@ -649,6 +649,18 @@ impl Client {
 
     /// Store an outgoing message, send it, and record how it went.
     async fn send_body(&self, conversation_id: &str, body: Body, shown: MessageBody, ring: bool) -> Result<Message> {
+        {
+            let connection = self.db();
+            let provider = Provider::new(self.crypto(), &connection);
+            if matches!(load_group(&provider, conversation_id), Err(Error::NotFound(_)))
+                && connection
+                    .query_row("SELECT 1 FROM conversations WHERE group_id = ?1", params![conversation_id], |_| Ok(()))
+                    .optional()?
+                    .is_some()
+            {
+                return Err(not_joined());
+            }
+        }
         let envelope = Envelope::new(body);
         let mut message = Message {
             id: envelope.id.clone(),
@@ -964,9 +976,7 @@ impl Client {
             .optional()?
             .ok_or_else(|| Error::NotFound("That conversation".into()))?;
         let provider = Provider::new(self.crypto(), &connection);
-        let users: BTreeSet<String> = load_group(&provider, conversation_id)
-            .map(|group| group_devices(&group).into_iter().map(|(user, _)| user).collect())
-            .unwrap_or_default();
+        let users = member_ids(&provider, &connection, conversation_id);
         let members: Vec<Person> = users
             .iter()
             .filter(|user| **user != self.account().user_id)
@@ -1105,4 +1115,29 @@ impl Client {
         }
         Ok(())
     }
+}
+
+/// Everyone in a conversation (user ids, this account's included): from its
+/// group, or before this device has joined it, from another device's history.
+pub(crate) fn member_ids(provider: &Provider, connection: &Connection, conversation_id: &str) -> Vec<String> {
+    if let Ok(group) = load_group(provider, conversation_id) {
+        let users: BTreeSet<String> = group_devices(&group).into_iter().map(|(user, _)| user).collect();
+        return users.into_iter().collect();
+    }
+    connection
+        .query_row("SELECT members_hint FROM conversations WHERE group_id = ?1", params![conversation_id], |row| {
+            row.get::<_, Option<String>>(0)
+        })
+        .ok()
+        .flatten()
+        .and_then(|hint| serde_json::from_str(&hint).ok())
+        .unwrap_or_default()
+}
+
+/// Sending in a conversation from another device's history that this one
+/// hasn't been added to yet.
+fn not_joined() -> Error {
+    Error::Invalid(
+        "This device isn't in this conversation yet. Your other device adds it as soon as it's online.".into(),
+    )
 }

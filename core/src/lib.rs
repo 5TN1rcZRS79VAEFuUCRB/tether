@@ -8,6 +8,7 @@ mod api;
 mod client;
 mod error;
 mod groups;
+mod history;
 pub mod payload;
 mod profile;
 mod provider;

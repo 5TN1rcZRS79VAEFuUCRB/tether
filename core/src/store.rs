@@ -118,6 +118,11 @@ CREATE TABLE pictures (
     image BLOB
 );
 "#,
+    r#"
+-- Who's in a conversation, from another device's history: shown until this
+-- device has joined the conversation itself. A JSON list of user ids.
+ALTER TABLE conversations ADD COLUMN members_hint TEXT;
+"#,
 ];
 
 /// Open (or create) the database at `path`, unlocked with `key`.

@@ -80,6 +80,9 @@ struct LinkSecrets {
     user_id: String,
     username: String,
     identity_secret: Vec<u8>,
+    /// The approving device's history, for the new one to start with.
+    #[serde(default)]
+    history: Option<crate::history::HistoryRef>,
 }
 
 /// A new device waiting for an existing one to approve it.
@@ -135,7 +138,16 @@ impl PendingLink {
                 },
             )
             .await?;
-        Client::finish_setup(self.config, self.api, identity, device_key, session, &secrets.username).await
+        let client =
+            Client::finish_setup(self.config, self.api, identity, device_key, session, &secrets.username).await?;
+        // The conversations so far. The account works without them, so a
+        // failure here only costs the old messages.
+        if let Some(history) = &secrets.history
+            && let Err(error) = client.import_history(history).await
+        {
+            tracing::warn!("couldn't bring over the other device's history: {error}");
+        }
+        Ok(client)
     }
 }
 
@@ -397,10 +409,19 @@ impl Client {
             .ok()
             .and_then(|key| key.try_into().ok())
             .ok_or_else(|| Error::Invalid("That link code is damaged.".into()))?;
+        // The history so far goes along; linking still works without it.
+        let history = match self.upload_history().await {
+            Ok(history) => Some(history),
+            Err(error) => {
+                tracing::warn!("couldn't pack up the history for the new device: {error}");
+                None
+            }
+        };
         let secrets = serde_json::to_vec(&LinkSecrets {
             user_id: self.inner.account.user_id.clone(),
             username: self.inner.account.username.clone(),
             identity_secret: self.inner.identity.to_bytes().to_vec(),
+            history,
         })
         .map_err(|error| Error::Invalid(error.to_string()))?;
         // The key comes from the code itself, so the server can't swap in its own.

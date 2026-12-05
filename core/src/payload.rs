@@ -152,7 +152,7 @@ impl Attachment {
 }
 
 /// Write byte vectors as CBOR byte strings rather than arrays of numbers.
-mod serde_bytes_compat {
+pub(crate) mod serde_bytes_compat {
     use serde::{Deserializer, Serializer};
 
     pub fn serialize<S: Serializer>(bytes: &[u8], serializer: S) -> Result<S::Ok, S::Error> {
