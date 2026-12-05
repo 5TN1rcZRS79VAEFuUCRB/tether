@@ -123,6 +123,15 @@ CREATE TABLE pictures (
 -- device has joined the conversation itself. A JSON list of user ids.
 ALTER TABLE conversations ADD COLUMN members_hint TEXT;
 "#,
+    r#"
+-- A second direct conversation with the same person, shown in this one.
+ALTER TABLE conversations ADD COLUMN merged_into TEXT;
+-- Calls shown in another conversation than the group they belong to.
+CREATE TABLE call_groups (
+    call_id TEXT PRIMARY KEY,
+    group_id TEXT NOT NULL
+);
+"#,
 ];
 
 /// Open (or create) the database at `path`, unlocked with `key`.

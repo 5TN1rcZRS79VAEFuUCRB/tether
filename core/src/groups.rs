@@ -350,7 +350,10 @@ impl Client {
     fn dm_with(&self, user_id: &str) -> Result<Option<String>> {
         let candidates: Vec<String> = self
             .db()
-            .prepare("SELECT group_id FROM conversations WHERE kind = 'dm' AND state != 'left' ORDER BY created_at")?
+            .prepare(
+                "SELECT group_id FROM conversations
+                 WHERE kind = 'dm' AND state != 'left' AND merged_into IS NULL ORDER BY created_at",
+            )?
             .query_map([], |row| row.get(0))?
             .collect::<std::result::Result<_, _>>()?;
         let connection = self.db();
@@ -892,13 +895,9 @@ impl Client {
 
     /// Join a call someone started.
     pub async fn join_call(&self, conversation_id: &str, call_id: &str) -> Result<CallJoin> {
-        let token: CallToken = self
-            .api()
-            .post(
-                "/v1/calls/token",
-                &CallTokenRequest { group_id: conversation_id.to_owned(), call_id: call_id.to_owned() },
-            )
-            .await?;
+        let group_id = crate::merge::call_group(&self.db(), conversation_id, call_id)?;
+        let token: CallToken =
+            self.api().post("/v1/calls/token", &CallTokenRequest { group_id, call_id: call_id.to_owned() }).await?;
         let (key, key_index) = self.call_key(conversation_id, call_id)?;
         Ok(CallJoin {
             conversation_id: conversation_id.to_owned(),
@@ -915,10 +914,11 @@ impl Client {
     /// The call's media key for the conversation's current epoch. Ask again
     /// after an [`Event::EpochChanged`].
     pub fn call_key(&self, conversation_id: &str, call_id: &str) -> Result<(Vec<u8>, u8)> {
-        let call_id = hex::decode(call_id).map_err(|_| Error::Invalid("bad call id".into()))?;
         let connection = self.db();
+        let group_id = crate::merge::call_group(&connection, conversation_id, call_id)?;
+        let call_id = hex::decode(call_id).map_err(|_| Error::Invalid("bad call id".into()))?;
         let provider = Provider::new(self.crypto(), &connection);
-        let group = load_group(&provider, conversation_id)?;
+        let group = load_group(&provider, &group_id)?;
         let key = group.export_secret(provider.crypto(), "tether call", &call_id, 32).map_err(Error::crypto)?;
         Ok((key, (group.epoch().as_u64() % 16) as u8))
     }
@@ -927,7 +927,8 @@ impl Client {
     pub async fn end_call(&self, conversation_id: &str, call_id: &str, declined: bool) -> Result<()> {
         let action = if declined { CallAction::Decline } else { CallAction::End };
         let _op = self.inner.op.lock().await;
-        self.send_envelope(conversation_id, &Envelope::new(Body::Call { call_id: call_id.to_owned(), action }), false)
+        let group_id = crate::merge::call_group(&self.db(), conversation_id, call_id)?;
+        self.send_envelope(&group_id, &Envelope::new(Body::Call { call_id: call_id.to_owned(), action }), false)
             .await?;
         let dm = self.conversation(conversation_id).is_ok_and(|conversation| conversation.kind == ConversationKind::Dm);
         if !declined || dm {
@@ -942,7 +943,7 @@ impl Client {
     pub fn conversations(&self) -> Result<Vec<Conversation>> {
         let ids: Vec<String> = self
             .db()
-            .prepare("SELECT group_id FROM conversations ORDER BY last_activity DESC")?
+            .prepare("SELECT group_id FROM conversations WHERE merged_into IS NULL ORDER BY last_activity DESC")?
             .query_map([], |row| row.get(0))?
             .collect::<std::result::Result<_, _>>()?;
         let mut conversations = Vec::new();

@@ -9,6 +9,7 @@ mod client;
 mod error;
 mod groups;
 mod history;
+mod merge;
 pub mod payload;
 mod profile;
 mod provider;

@@ -145,7 +145,7 @@ pub(crate) fn export(connection: &Connection, members: &dyn Fn(&str) -> Vec<Stri
         conversations: rows(
             connection,
             "SELECT group_id, kind, name, state, created_at, last_activity, unread, warning, read_sent
-             FROM conversations",
+             FROM conversations WHERE merged_into IS NULL",
             |row| {
                 Ok(ConversationRow {
                     group_id: row.get(0)?,

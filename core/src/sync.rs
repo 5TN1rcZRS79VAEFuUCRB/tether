@@ -168,6 +168,10 @@ pub(crate) fn add_notice(
     text: String,
     events: &mut Vec<Event>,
 ) -> Result<()> {
+    // Who joins or leaves a merged conversation doesn't matter to the one shown.
+    if crate::merge::is_merged(connection, conversation_id)? {
+        return Ok(());
+    }
     let now = crate::now_ms();
     let message = Message {
         id: uuid::Uuid::new_v4().simple().to_string(),
@@ -209,7 +213,23 @@ impl Client {
     pub async fn sync(&self) -> Result<()> {
         let _op = self.inner.op.lock().await;
         self.sync_inbox_locked().await?;
-        self.run_follow_ups().await
+        let result = self.run_follow_ups().await;
+        self.merge_duplicates();
+        result
+    }
+
+    /// Show a second direct conversation with the same person as one.
+    fn merge_duplicates(&self) {
+        let merged = {
+            let connection = self.db();
+            let provider = Provider::new(self.crypto(), &connection);
+            crate::merge::merge_duplicate_dms(&provider, &connection, &self.account().user_id)
+        };
+        match merged {
+            Ok(true) => self.emit(Event::ConversationsChanged),
+            Ok(false) => {}
+            Err(error) => tracing::warn!("couldn't merge conversations: {error}"),
+        }
     }
 
     /// Apply waiting inbox items. Caller holds the op lock.
@@ -349,7 +369,14 @@ impl Client {
         match processed.into_content() {
             ProcessedMessageContent::ApplicationMessage(application) => {
                 let envelope = Envelope::decode(&application.into_bytes())?;
-                self.apply_envelope(connection, &item.group_id, &sender_user, item.server_time, envelope, events)
+                // A merged conversation's messages show in the one it was merged into.
+                let shown = crate::merge::shown_in(connection, &item.group_id)?;
+                if shown != item.group_id
+                    && let Body::Call { call_id, .. } = &envelope.body
+                {
+                    crate::merge::remember_call(connection, call_id, &item.group_id)?;
+                }
+                self.apply_envelope(connection, &shown, &sender_user, item.server_time, envelope, events)
             }
             ProcessedMessageContent::ProposalMessage(proposal) => {
                 group.store_pending_proposal(provider.storage(), *proposal).map_err(Error::crypto)?;
@@ -384,7 +411,7 @@ impl Client {
                 follow_ups.verify.insert(item.group_id.clone());
                 drop(follow_ups);
                 events.push(Event::EpochChanged {
-                    conversation_id: item.group_id.clone(),
+                    conversation_id: crate::merge::shown_in(connection, &item.group_id)?,
                     epoch: group.epoch().as_u64(),
                 });
                 events.push(Event::ConversationsChanged);

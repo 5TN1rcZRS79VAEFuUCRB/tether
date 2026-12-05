@@ -156,6 +156,9 @@ impl Client {
             return;
         }
         let SignalKind::Typing { typing } = signal.kind else { return };
+        // Shown where a merged conversation's messages show.
+        let Ok(conversation_id) = crate::merge::shown_in(&self.db(), conversation_id) else { return };
+        let conversation_id = conversation_id.as_str();
         let key = (conversation_id.to_owned(), sender_user.to_owned());
         {
             let mut state = self.typing_state();
