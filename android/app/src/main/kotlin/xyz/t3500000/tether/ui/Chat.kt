@@ -9,6 +9,7 @@ import android.provider.OpenableColumns
 import android.view.ContextThemeWrapper
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -48,6 +49,7 @@ import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.outlined.EmojiEmotions
 import androidx.compose.material3.AlertDialog
@@ -212,8 +214,7 @@ fun Chat(tether: Tether, client: TetherClient, conversationId: String, onBack: (
                 },
                 title = {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        val peer = current?.members?.firstOrNull()?.userId?.takeIf { current.kind != ConversationKind.GROUP }
-                        Avatar(current?.title ?: "", 36.dp, rememberPicture(tether, peer))
+                        Avatar(current?.title ?: "", 36.dp, rememberPicture(tether, current?.let(::pictureId)))
                         Text(current?.title ?: "", Modifier.padding(start = 12.dp), maxLines = 1)
                     }
                 },
@@ -221,6 +222,7 @@ fun Chat(tether: Tether, client: TetherClient, conversationId: String, onBack: (
                     if (current?.state == ConversationState.ACTIVE) {
                         IconButton({ onCall(false) }) { Icon(Icons.Default.Call, "Call") }
                         IconButton({ onCall(true) }) { Icon(Icons.Default.Videocam, "Video Call") }
+                        if (group) GroupMenu(tether, client, conversationId) { error = it }
                     }
                 },
             )
@@ -342,6 +344,38 @@ fun Chat(tether: Tether, client: TetherClient, conversationId: String, onBack: (
                     onReply = { replyingTo = message },
                 )
             }
+        }
+    }
+}
+
+/** A group's own menu: its picture. */
+@Composable
+private fun GroupMenu(tether: Tether, client: TetherClient, conversationId: String, onError: (String) -> Unit) {
+    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    var open by remember { mutableStateOf(false) }
+    val picture = rememberPicture(tether, conversationId)
+    fun apply(image: Pair<ByteArray, String>?) {
+        scope.launch {
+            runCatching { client.setGroupPicture(conversationId, image?.first, image?.second ?: "") }
+                .onFailure { onError("Couldn't change the group's picture: ${it.message}") }
+        }
+    }
+    val pick = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val image = withContext(Dispatchers.Default) { runCatching { squarePicture(context, uri) }.getOrNull() }
+            if (image == null) onError("Couldn't read that picture.") else apply(image)
+        }
+    }
+    IconButton({ open = true }) { Icon(Icons.Default.MoreVert, "Group Menu") }
+    DropdownMenu(open, { open = false }) {
+        DropdownMenuItem({ Text("Change Picture") }, {
+            open = false
+            pick.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+        })
+        if (picture != null) {
+            DropdownMenuItem({ Text("Remove Picture") }, { open = false; apply(null) })
         }
     }
 }

@@ -422,7 +422,7 @@ impl Client {
                 crate::profile::Recorded::Download => {
                     self.follow_ups().pictures.insert(sender.to_owned());
                 }
-                crate::profile::Recorded::Removed => events.push(Event::PictureChanged { user_id: sender.to_owned() }),
+                crate::profile::Recorded::Removed => events.push(Event::PictureChanged { id: sender.to_owned() }),
                 crate::profile::Recorded::Same => {}
             }
         }
@@ -478,7 +478,7 @@ impl Client {
                     changed(events, target);
                 }
             }
-            Body::Meta { kind, name } => {
+            Body::Meta { kind, name, picture } => {
                 let current: String = connection
                     .query_row("SELECT kind FROM conversations WHERE group_id = ?1", params![conversation_id], |row| {
                         row.get(0)
@@ -516,6 +516,26 @@ impl Client {
                             format!("{who} renamed the group to “{name}”."),
                             events,
                         )?;
+                    }
+                    if kind == "group"
+                        && let Some(picture) = picture
+                    {
+                        let notice = match crate::profile::record_profile(connection, conversation_id, picture)? {
+                            crate::profile::Recorded::Download => {
+                                self.follow_ups().pictures.insert(conversation_id.to_owned());
+                                "changed the group picture"
+                            }
+                            crate::profile::Recorded::Removed => {
+                                events.push(Event::PictureChanged { id: conversation_id.to_owned() });
+                                "removed the group picture"
+                            }
+                            crate::profile::Recorded::Same => "",
+                        };
+                        // Only when it changes in a group you're already in.
+                        if !notice.is_empty() && current == "group" && !outgoing {
+                            let who = username_or(connection, sender, "Someone");
+                            add_notice(connection, conversation_id, format!("{who} {notice}."), events)?;
+                        }
                     }
                     events.push(Event::ConversationsChanged);
                 }

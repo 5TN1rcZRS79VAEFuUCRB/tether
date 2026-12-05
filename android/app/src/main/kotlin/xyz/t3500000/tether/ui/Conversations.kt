@@ -124,11 +124,7 @@ fun Conversations(tether: Tether, client: TetherClient, onOpen: (String) -> Unit
             } else {
                 LazyColumn(Modifier.fillMaxWidth().weight(1f)) {
                     items(conversations, key = { it.id }) { conversation ->
-                        // A DM shows the other person's picture.
-                        val picture = rememberPicture(
-                            tether,
-                            conversation.members.firstOrNull()?.userId?.takeIf { conversation.kind != ConversationKind.GROUP },
-                        )
+                        val picture = rememberPicture(tether, pictureId(conversation))
                         ConversationRow(conversation, picture) { onOpen(conversation.id) }
                     }
                 }
@@ -266,8 +262,12 @@ private fun AccountDialog(tether: Tether, client: TetherClient, onDone: () -> Un
     )
 }
 
+/** Whose picture a conversation shows: the group's own, or the other person's in a DM. */
+fun pictureId(conversation: Conversation): String? =
+    if (conversation.kind == ConversationKind.GROUP) conversation.id else conversation.members.firstOrNull()?.userId
+
 /** The middle square of a picture, upright and at most 256 pixels across: JPEG, or PNG if it's see-through. */
-private fun squarePicture(context: Context, uri: Uri): Pair<ByteArray, String> {
+fun squarePicture(context: Context, uri: Uri): Pair<ByteArray, String> {
     val decoded = if (Build.VERSION.SDK_INT >= 28) {
         ImageDecoder.decodeBitmap(ImageDecoder.createSource(context.contentResolver, uri)) { decoder, info, _ ->
             decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
@@ -295,7 +295,7 @@ private fun squarePicture(context: Context, uri: Uri): Pair<ByteArray, String> {
     return bytes to (if (png) "image/png" else "image/jpeg")
 }
 
-/** Someone's profile picture, once this phone has it; redrawn when it changes. */
+/** Someone's profile picture (or a group's, by its id), once this phone has it; redrawn when it changes. */
 @Composable
 fun rememberPicture(tether: Tether, userId: String?): ImageBitmap? {
     val version by tether.pictures.version.collectAsStateWithLifecycle()

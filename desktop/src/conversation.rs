@@ -579,7 +579,8 @@ impl ConversationView {
         self.left.set_revealed(conversation.state == ConversationState::Left);
         // Replying waits for Accept; leaving ends it.
         self.composer.set_sensitive(conversation.state == ConversationState::Active);
-        self.menu.set_menu_model(Some(&menu_for(&conversation)));
+        let has_picture = self.ui.upgrade().and_then(|ui| ui.picture(&self.id)).is_some();
+        self.menu.set_menu_model(Some(&menu_for(&conversation, has_picture)));
         self.call.set_sensitive(conversation.state == ConversationState::Active);
         self.video_call.set_sensitive(conversation.state == ConversationState::Active);
     }
@@ -1149,6 +1150,19 @@ impl ConversationView {
         }
     }
 
+    /// Set (or with `None`, remove) this group's picture.
+    async fn set_group_picture(&self, ui: &Rc<Ui>, image: Option<Vec<u8>>) {
+        let (client, id) = (ui.client.clone(), self.id.clone());
+        match rt::run(async move { client.set_group_picture(&id, image.as_deref(), "image/png").await }).await {
+            Ok(()) => {
+                ui.pictures.forget(&self.id);
+                self.refresh_header();
+                ui.queue_refresh();
+            }
+            Err(error) => ui.toast(&format!("Couldn't change the group's picture: {error}")),
+        }
+    }
+
     fn add_actions(self: &Rc<Self>, conversation: &Conversation) {
         let actions = gio::SimpleActionGroup::new();
         let add = |name: &str, run: fn(Rc<ConversationView>, Rc<Ui>)| {
@@ -1200,6 +1214,18 @@ impl ConversationView {
                     ui.toast(&error.to_string());
                 }
             });
+        });
+        add("picture", |view, ui| {
+            glib::spawn_future_local(async move {
+                match crate::pictures::choose(&ui.window).await {
+                    Some(Ok(image)) => view.set_group_picture(&ui, Some(image.to_vec())).await,
+                    Some(Err(problem)) => ui.toast(&problem),
+                    None => {}
+                }
+            });
+        });
+        add("remove-picture", |view, ui| {
+            glib::spawn_future_local(async move { view.set_group_picture(&ui, None).await });
         });
         add("leave", |view, ui| {
             glib::spawn_future_local(async move {
@@ -1284,7 +1310,7 @@ impl ConversationView {
     }
 }
 
-fn menu_for(conversation: &Conversation) -> gio::Menu {
+fn menu_for(conversation: &Conversation, has_picture: bool) -> gio::Menu {
     let menu = gio::Menu::new();
     let left = conversation.state == ConversationState::Left;
     match conversation.kind {
@@ -1293,6 +1319,10 @@ fn menu_for(conversation: &Conversation) -> gio::Menu {
             if !left {
                 menu.append(Some("Add People…"), Some("conv.add-people"));
                 menu.append(Some("Rename…"), Some("conv.rename"));
+                menu.append(Some("Change Picture…"), Some("conv.picture"));
+                if has_picture {
+                    menu.append(Some("Remove Picture"), Some("conv.remove-picture"));
+                }
                 menu.append(Some("Leave Group…"), Some("conv.leave"));
             }
         }

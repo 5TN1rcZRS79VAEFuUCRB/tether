@@ -138,6 +138,10 @@ ALTER TABLE devices ADD COLUMN announced INTEGER NOT NULL DEFAULT 1;
     r#"
 ALTER TABLE users ADD COLUMN picture_blob_id TEXT;
 "#,
+    // The upload holding each group's (encrypted) picture.
+    r#"
+ALTER TABLE groups ADD COLUMN picture_blob_id TEXT;
+"#,
 ];
 
 /// Milliseconds since the Unix epoch.

@@ -441,10 +441,12 @@ impl Ui {
                     view.reload();
                 }
             }
-            Event::PictureChanged { user_id } => {
-                self.pictures.forget(&user_id);
+            Event::PictureChanged { id } => {
+                self.pictures.forget(&id);
                 if let Some(view) = self.current.borrow().as_ref() {
                     view.reload();
+                    // A group's menu offers Remove Picture only while it has one.
+                    view.refresh_header();
                 }
                 self.queue_refresh();
             }
@@ -608,7 +610,7 @@ impl Ui {
         for conversation in &conversations {
             // A DM shows the other person's picture.
             let picture = match conversation.kind {
-                ConversationKind::Group => None,
+                ConversationKind::Group => self.picture(&conversation.id),
                 _ => conversation.members.first().and_then(|person| self.picture(&person.user_id)),
             };
             let row = conversation_row(conversation, picture.as_ref());
@@ -939,27 +941,10 @@ impl Ui {
                     #[weak]
                     ui,
                     async move {
-                        let images = gtk::FileFilter::new();
-                        images.set_name(Some("Pictures"));
-                        images.add_mime_type("image/png");
-                        images.add_mime_type("image/jpeg");
-                        images.add_mime_type("image/webp");
-                        images.add_mime_type("image/gif");
-                        let filters = gio::ListStore::new::<gtk::FileFilter>();
-                        filters.append(&images);
-                        let dialog = gtk::FileDialog::builder()
-                            .title("Choose a Picture")
-                            .filters(&filters)
-                            .default_filter(&images)
-                            .build();
-                        let Ok(file) = dialog.open_future(Some(&ui.window)).await else { return };
-                        let texture = match file.load_bytes_future().await {
-                            Ok((bytes, _)) => gdk::Texture::from_bytes(&bytes),
-                            Err(error) => return ui.toast(&format!("Couldn't open that: {error}")),
-                        };
-                        match texture {
-                            Ok(texture) => apply(Some(pictures::square_png(&texture))),
-                            Err(_) => ui.toast("That isn't a picture Tether can read."),
+                        match pictures::choose(&ui.window).await {
+                            Some(Ok(image)) => apply(Some(image)),
+                            Some(Err(problem)) => ui.toast(&problem),
+                            None => {}
                         }
                     }
                 ));

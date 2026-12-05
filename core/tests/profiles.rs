@@ -28,7 +28,7 @@ async fn profile_pictures_reach_everyone() {
     assert_eq!(bob.picture(&alice_id).unwrap().as_deref(), Some(picture.as_slice()));
     let mut told = false;
     while let Ok(event) = bob_events.try_recv() {
-        told |= matches!(event, Event::PictureChanged { ref user_id } if *user_id == alice_id);
+        told |= matches!(event, Event::PictureChanged { ref id } if *id == alice_id);
     }
     assert!(told, "bob's app hears the picture changed");
 
@@ -59,6 +59,77 @@ async fn profile_pictures_reach_everyone() {
     sync_all(&[&bob, &carol]).await;
     assert_eq!(bob.picture(&alice_id).unwrap(), None);
     assert_eq!(carol.picture(&alice_id).unwrap(), None);
+}
+
+/// A group's picture reaches its members, including ones who join later, and
+/// any member can change or remove it.
+#[tokio::test(flavor = "multi_thread")]
+async fn group_pictures_reach_members() {
+    let server = server("").await;
+    let alice = server.register("alice", "laptop").await;
+    let bob = server.register("bob", "phone").await;
+    let carol = server.register("carol", "phone").await;
+    let dave = server.register("dave", "phone").await;
+
+    let group = alice.create_group("pals", &["bob".into(), "carol".into()]).await.unwrap();
+    sync_all(&[&alice, &bob, &carol]).await;
+    bob.accept_request(&group).unwrap();
+    carol.accept_request(&group).unwrap();
+    assert_eq!(bob.picture(&group).unwrap(), None);
+
+    // Alice sets it; everyone in the group gets it, with a notice.
+    let picture = b"a group picture, encrypted for the group".to_vec();
+    let mut bob_events = bob.events();
+    alice.set_group_picture(&group, Some(&picture), "image/png").await.unwrap();
+    assert_eq!(alice.picture(&group).unwrap().as_deref(), Some(picture.as_slice()));
+    sync_all(&[&bob, &carol]).await;
+    assert_eq!(bob.picture(&group).unwrap().as_deref(), Some(picture.as_slice()));
+    assert_eq!(carol.picture(&group).unwrap().as_deref(), Some(picture.as_slice()));
+    let mut told = false;
+    while let Ok(event) = bob_events.try_recv() {
+        told |= matches!(event, Event::PictureChanged { ref id } if *id == group);
+    }
+    assert!(told, "bob's app hears the group's picture changed");
+    let notices: Vec<String> = bob
+        .messages(&group, None, 50)
+        .unwrap()
+        .into_iter()
+        .filter_map(|message| match message.body {
+            tether_core::MessageBody::Notice { text } => Some(text),
+            _ => None,
+        })
+        .collect();
+    assert!(notices.iter().any(|text| text == "alice changed the group picture."), "{notices:?}");
+
+    // The server holds only ciphertext.
+    for path in walk(&server.data_dir()) {
+        let bytes = std::fs::read(&path).unwrap();
+        assert!(!bytes.windows(picture.len()).any(|window| window == picture.as_slice()), "{path:?} has the picture");
+    }
+
+    // Someone added later gets it with the group's details.
+    bob.add_members(&group, &["dave".into()]).await.unwrap();
+    sync_all(&[&alice, &bob, &carol, &dave]).await;
+    dave.accept_request(&group).ok();
+    sync_all(&[&dave]).await;
+    assert_eq!(dave.picture(&group).unwrap().as_deref(), Some(picture.as_slice()));
+
+    // Another member changes it, then removes it.
+    let second = b"carol's choice".to_vec();
+    carol.set_group_picture(&group, Some(&second), "image/jpeg").await.unwrap();
+    sync_all(&[&alice, &bob, &dave]).await;
+    for client in [&alice, &bob, &dave] {
+        assert_eq!(client.picture(&group).unwrap().as_deref(), Some(second.as_slice()));
+    }
+    carol.set_group_picture(&group, None, "").await.unwrap();
+    sync_all(&[&alice, &bob, &dave]).await;
+    for client in [&alice, &bob, &carol, &dave] {
+        assert_eq!(client.picture(&group).unwrap(), None);
+    }
+
+    // DMs have no group picture.
+    let dm = alice.start_dm("bob").await.unwrap();
+    assert!(alice.set_group_picture(&dm, Some(&picture), "image/png").await.is_err());
 }
 
 fn walk(dir: &std::path::Path) -> Vec<std::path::PathBuf> {

@@ -102,7 +102,7 @@ class Tether(private val app: Application) {
         })
         scope.launch { eventFlow.collect(calls::onEvent) }
         scope.launch { eventFlow.collect(::notify) }
-        scope.launch { eventFlow.collect { if (it is Event.PictureChanged) pictures.changed(it.userId) } }
+        scope.launch { eventFlow.collect { if (it is Event.PictureChanged) pictures.changed(it.id) } }
     }
 
     private fun notify(event: Event) {

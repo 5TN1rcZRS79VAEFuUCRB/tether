@@ -74,6 +74,11 @@ pub enum Body {
         kind: ConversationKind,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         name: Option<String>,
+        /// A group's picture (encrypted like an attachment), with when it was
+        /// last changed so an older Meta can't undo a newer change. `None`
+        /// until someone sets one; older apps ignore it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        picture: Option<Profile>,
     },
     Call {
         call_id: String,
@@ -209,7 +214,7 @@ mod tests {
     fn round_trips() {
         let envelopes = [
             Envelope::new(Body::Text { text: "hi".into(), reply_to: None }),
-            Envelope::new(Body::Meta { kind: ConversationKind::Group, name: Some("Friends".into()) }),
+            Envelope::new(Body::Meta { kind: ConversationKind::Group, name: Some("Friends".into()), picture: None }),
             Envelope::new(Body::Call { call_id: "ab".repeat(16), action: CallAction::Start { video: true } }),
             Envelope::new(Body::Attachment(Attachment {
                 blob_id: "b".into(),

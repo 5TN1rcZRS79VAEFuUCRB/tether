@@ -592,7 +592,11 @@ impl Client {
             |row| Ok((row.get(0)?, row.get(1)?)),
         )?;
         let kind = if kind == "dm" { payload::ConversationKind::Dm } else { payload::ConversationKind::Group };
-        self.send_envelope(conversation_id, &Envelope::new(Body::Meta { kind, name }), false).await.map(drop)
+        let picture = match kind {
+            payload::ConversationKind::Group => crate::profile::profile_of(&self.db(), conversation_id)?,
+            payload::ConversationKind::Dm => None,
+        };
+        self.send_envelope(conversation_id, &Envelope::new(Body::Meta { kind, name, picture }), false).await.map(drop)
     }
 
     /// Encrypt and send. Caller holds the op lock. Returns the server's time.

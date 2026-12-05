@@ -1,10 +1,14 @@
-//! Profile pictures.
+//! Profile pictures, and groups' pictures.
 //!
 //! A picture is encrypted on the device and uploaded like an attachment; the
 //! server keeps that upload (it can't read it) until the picture changes. The
 //! key travels on what you send (`Envelope::profile`), inside each
 //! conversation's encryption, so the people you talk to, and anyone who joins
 //! a conversation later, can fetch it. Each device keeps its own copy.
+//!
+//! A group's picture works the same way, kept under the conversation's id:
+//! its key travels in the group's `Meta` (sent whenever it changes and
+//! whenever members are added), and any member can change it.
 
 use rusqlite::{Connection, OptionalExtension, params};
 use tether_proto::{BlobUploaded, SetPicture};
@@ -25,17 +29,7 @@ impl Client {
     /// the app made from the one chosen. `None` removes it. Everyone you talk
     /// to gets it, without their phones being woken for it.
     pub async fn set_picture(&self, image: Option<&[u8]>, mime: &str) -> Result<()> {
-        let picture = match image {
-            Some(bytes) => {
-                if bytes.is_empty() || bytes.len() > MAX_PICTURE_BYTES {
-                    return Err(Error::Invalid("That picture is too big.".into()));
-                }
-                let (ciphertext, key, sha256) = seal::encrypt_attachment(bytes)?;
-                let uploaded: BlobUploaded = self.api().upload("/v1/blobs", ciphertext).await?.json().await?;
-                Some(Picture { blob_id: uploaded.blob_id, key, sha256, mime: mime.to_owned() })
-            }
-            None => None,
-        };
+        let picture = self.upload_picture(image, mime).await?;
         let blob_id = picture.as_ref().map(|picture| picture.blob_id.clone());
         self.api().put_empty("/v1/account/picture", &SetPicture { blob_id }).await?;
         let me = self.account().user_id.clone();
@@ -47,7 +41,7 @@ impl Client {
                 store_image(&connection, &me, profile.changed_at, bytes)?;
             }
         }
-        self.emit(Event::PictureChanged { user_id: me });
+        self.emit(Event::PictureChanged { id: me });
 
         let _op = self.inner.op.lock().await;
         let conversations: Vec<String> = {
@@ -63,7 +57,48 @@ impl Client {
         Ok(())
     }
 
-    /// Someone's profile picture (yours too), once this device has it.
+    /// Set a group's picture (as `set_picture`), or remove it with `None`.
+    /// Everyone in the group gets it.
+    pub async fn set_group_picture(&self, conversation_id: &str, image: Option<&[u8]>, mime: &str) -> Result<()> {
+        let (kind, state): (String, String) = self.db().query_row(
+            "SELECT kind, state FROM conversations WHERE group_id = ?1",
+            params![conversation_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        if kind != "group" || state != "active" {
+            return Err(Error::Invalid("Only groups you're in have pictures.".into()));
+        }
+        let picture = self.upload_picture(image, mime).await?;
+        let blob_id = picture.as_ref().map(|picture| picture.blob_id.clone());
+        self.api().put_empty(&format!("/v1/groups/{conversation_id}/picture"), &SetPicture { blob_id }).await?;
+        let profile = Profile { changed_at: crate::now_ms(), picture };
+        {
+            let connection = self.db();
+            record_profile(&connection, conversation_id, &profile)?;
+            if let Some(bytes) = image {
+                store_image(&connection, conversation_id, profile.changed_at, bytes)?;
+            }
+        }
+        self.emit(Event::PictureChanged { id: conversation_id.to_owned() });
+        let _op = self.inner.op.lock().await;
+        self.send_meta(conversation_id).await?;
+        self.emit(Event::ConversationsChanged);
+        Ok(())
+    }
+
+    /// Encrypt and upload a picture; `None` stays `None`.
+    async fn upload_picture(&self, image: Option<&[u8]>, mime: &str) -> Result<Option<Picture>> {
+        let Some(bytes) = image else { return Ok(None) };
+        if bytes.is_empty() || bytes.len() > MAX_PICTURE_BYTES {
+            return Err(Error::Invalid("That picture is too big.".into()));
+        }
+        let (ciphertext, key, sha256) = seal::encrypt_attachment(bytes)?;
+        let uploaded: BlobUploaded = self.api().upload("/v1/blobs", ciphertext).await?.json().await?;
+        Ok(Some(Picture { blob_id: uploaded.blob_id, key, sha256, mime: mime.to_owned() }))
+    }
+
+    /// Someone's profile picture (yours too), or a group's (by its
+    /// conversation id), once this device has it.
     pub fn picture(&self, user_id: &str) -> Result<Option<Vec<u8>>> {
         Ok(self
             .db()
@@ -90,7 +125,7 @@ impl Client {
         self.send_envelope_with(conversation_id, &Envelope::new(Body::Profile), false, true).await.map(drop)
     }
 
-    /// Download and decrypt the picture someone announced.
+    /// Download and decrypt the picture someone (or a group) announced.
     pub(crate) async fn fetch_picture(&self, user_id: &str) -> Result<()> {
         let Some(Profile { changed_at, picture: Some(picture) }) = profile_of(&self.db(), user_id)? else {
             return Ok(());
@@ -101,7 +136,7 @@ impl Client {
             return Err(Error::Invalid("the picture is too big".into()));
         }
         store_image(&self.db(), user_id, changed_at, &image)?;
-        self.emit(Event::PictureChanged { user_id: user_id.to_owned() });
+        self.emit(Event::PictureChanged { id: user_id.to_owned() });
         Ok(())
     }
 }
@@ -142,7 +177,7 @@ pub(crate) fn record_profile(connection: &Connection, user_id: &str, profile: &P
     Ok(if picture.is_some() { Recorded::Download } else { Recorded::Removed })
 }
 
-fn profile_of(connection: &Connection, user_id: &str) -> Result<Option<Profile>> {
+pub(crate) fn profile_of(connection: &Connection, user_id: &str) -> Result<Option<Profile>> {
     Ok(connection
         .query_row(
             "SELECT changed_at, blob_id, key, sha256, mime FROM pictures WHERE user_id = ?1",

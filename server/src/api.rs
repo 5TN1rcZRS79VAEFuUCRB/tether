@@ -96,6 +96,7 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/groups/{group_id}/proposals", post(send_proposal))
         .route("/v1/groups/{group_id}/messages", post(send_message))
         .route("/v1/groups/{group_id}/signal", post(send_signal))
+        .route("/v1/groups/{group_id}/picture", put(set_group_picture))
         .route("/v1/inbox", get(inbox))
         .route("/v1/inbox/ack", post(ack_inbox))
         .route("/v1/stream", get(stream))
@@ -844,6 +845,17 @@ async fn upload_blob(State(state): State<AppState>, Auth(caller): Auth, body: By
     Ok(Json(BlobUploaded { blob_id }))
 }
 
+/// Whether `blob_id` (if any) is one of this user's uploads.
+fn check_own_blob(connection: &Connection, blob_id: Option<&str>, user_id: &str) -> AppResult<()> {
+    let Some(blob_id) = blob_id else { return Ok(()) };
+    let theirs: bool = connection.query_row(
+        "SELECT count(*) > 0 FROM blobs WHERE blob_id = ?1 AND owner_user_id = ?2",
+        params![blob_id, user_id],
+        |row| row.get(0),
+    )?;
+    if theirs { Ok(()) } else { Err(AppError::not_found("unknown_blob", "No such upload.")) }
+}
+
 /// Keep one of the caller's uploads as their profile picture (or none).
 async fn set_picture(
     State(state): State<AppState>,
@@ -853,19 +865,36 @@ async fn set_picture(
     state
         .db
         .call(move |connection| {
-            if let Some(blob_id) = &request.blob_id {
-                let theirs: bool = connection.query_row(
-                    "SELECT count(*) > 0 FROM blobs WHERE blob_id = ?1 AND owner_user_id = ?2",
-                    params![blob_id, caller.user_id],
-                    |row| row.get(0),
-                )?;
-                if !theirs {
-                    return Err(AppError::not_found("unknown_blob", "No such upload."));
-                }
-            }
+            check_own_blob(connection, request.blob_id.as_deref(), &caller.user_id)?;
             connection.execute(
                 "UPDATE users SET picture_blob_id = ?2 WHERE user_id = ?1",
                 params![caller.user_id, request.blob_id],
+            )?;
+            Ok(())
+        })
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Keep one of the caller's uploads as a group's picture (or none). Any
+/// member may change it; the picture itself is encrypted for the group.
+async fn set_group_picture(
+    State(state): State<AppState>,
+    Auth(caller): Auth,
+    Path(group_id): Path<String>,
+    Json(request): Json<SetPicture>,
+) -> AppResult<StatusCode> {
+    ds::parse_group_id(&group_id)?;
+    state
+        .db
+        .call(move |connection| {
+            if !ds::is_member(connection, &group_id, &caller.device_id)? {
+                return Err(AppError::forbidden("not_member", "You're not in this conversation."));
+            }
+            check_own_blob(connection, request.blob_id.as_deref(), &caller.user_id)?;
+            connection.execute(
+                "UPDATE groups SET picture_blob_id = ?2 WHERE group_id = ?1",
+                params![group_id, request.blob_id],
             )?;
             Ok(())
         })

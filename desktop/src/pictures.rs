@@ -41,6 +41,28 @@ pub fn avatar(size: i32, name: &str, picture: Option<&gdk::Texture>) -> adw::Ava
     avatar
 }
 
+/// Ask for a picture file and make the small square that's shared from it.
+/// `None` if nothing was chosen; `Err` says why it can't be used.
+pub async fn choose(window: &impl IsA<gtk::Window>) -> Option<Result<glib::Bytes, String>> {
+    let images = gtk::FileFilter::new();
+    images.set_name(Some("Pictures"));
+    for mime in ["image/png", "image/jpeg", "image/webp", "image/gif"] {
+        images.add_mime_type(mime);
+    }
+    let filters = gtk::gio::ListStore::new::<gtk::FileFilter>();
+    filters.append(&images);
+    let dialog = gtk::FileDialog::builder().title("Choose a Picture").filters(&filters).default_filter(&images).build();
+    let file = dialog.open_future(Some(window)).await.ok()?;
+    let bytes = match file.load_bytes_future().await {
+        Ok((bytes, _)) => bytes,
+        Err(error) => return Some(Err(format!("Couldn't open that: {error}"))),
+    };
+    Some(match gdk::Texture::from_bytes(&bytes) {
+        Ok(texture) => Ok(square_png(&texture)),
+        Err(_) => Err("That isn't a picture Tether can read.".into()),
+    })
+}
+
 /// The middle square of an image, shrunk to at most `SIZE` across, as PNG.
 pub fn square_png(texture: &gdk::Texture) -> glib::Bytes {
     let (width, height) = (texture.width().max(1) as usize, texture.height().max(1) as usize);
