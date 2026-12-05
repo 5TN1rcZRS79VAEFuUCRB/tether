@@ -37,6 +37,8 @@ class Call(
 
     val tiles = MutableStateFlow<List<Tile>>(emptyList())
     val status = MutableStateFlow<String?>("Connecting…")
+    /** Tucked away behind the chat ("Back to Chat"), still going. */
+    val hidden = MutableStateFlow(false)
     val microphone = MutableStateFlow(true)
     val camera = MutableStateFlow(false)
     val speaker = MutableStateFlow(video)

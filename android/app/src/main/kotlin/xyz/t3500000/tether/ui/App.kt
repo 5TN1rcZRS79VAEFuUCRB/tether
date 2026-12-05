@@ -7,7 +7,19 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import android.content.Intent
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Call
+import androidx.compose.material3.Icon
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.style.TextOverflow
+import xyz.t3500000.tether.calls.Call
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -66,26 +78,82 @@ fun App(tether: Tether) {
         tether.answerRequest.value = null
         askForCall(request.video) { tether.calls.join(request.conversationId, request.callId, request.video) }
     }
+    // Calls cover everything, and leave the chat as it was underneath.
+    // "Back to Chat" tucks the call into a bar above the app, and the bar
+    // brings it back.
+    val current = call
+    val incoming = ringing
+    val callHidden = current?.hidden?.collectAsStateWithLifecycle()?.value ?: false
+    val bar = current != null && callHidden && incoming == null
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         val signedIn = client
-        when {
-            starting -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
-            problem != null -> Message("Tether couldn't open your account on this phone.", problem!!)
-            signedIn == null -> Onboarding(tether)
-            else -> Signedin(
-                tether,
-                signedIn,
-                onCall = { conversation, video -> askForCall(video) { tether.calls.start(conversation, video) } },
-                onJoin = { conversation, call, video -> askForCall(video) { tether.calls.join(conversation, call, video) } },
-            )
+        Column(Modifier.fillMaxSize()) {
+            if (bar && current != null) CallBar(current, onReturn = { current.hidden.value = false })
+            // The bar already keeps clear of the status bar.
+            Box(Modifier.weight(1f).then(if (bar) Modifier.consumeWindowInsets(WindowInsets.statusBars) else Modifier)) {
+                when {
+                    starting -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+                    problem != null -> Message("Tether couldn't open your account on this phone.", problem!!)
+                    signedIn == null -> Onboarding(tether)
+                    else -> Signedin(
+                        tether,
+                        signedIn,
+                        onCall = { conversation, video ->
+                            // One call at a time: show the one going on.
+                            val active = tether.calls.active.value
+                            if (active != null) {
+                                active.hidden.value = false
+                            } else {
+                                askForCall(video) { tether.calls.start(conversation, video) }
+                            }
+                        },
+                        onJoin = { conversation, call, video ->
+                            // Already on a call: show it.
+                            val active = tether.calls.active.value
+                            if (active != null) {
+                                active.hidden.value = false
+                            } else {
+                                askForCall(video) { tether.calls.join(conversation, call, video) }
+                            }
+                        },
+                    )
+                }
+            }
         }
-        // Calls cover everything, and leave the chat as it was underneath.
-        val current = call
-        val incoming = ringing
-        if (current != null) {
-            CallScreen(current, tether.calls)
+        if (current != null && !callHidden) {
+            CallScreen(current, tether.calls, onHide = {
+                tether.openRequest.value = current.conversationId
+                current.hidden.value = true
+            })
         } else if (incoming != null) {
             IncomingCall(incoming, tether.calls) { askForCall(incoming.video) { tether.calls.answer() } }
+        }
+    }
+}
+
+/** The bar over the app while a call goes on behind it. */
+@Composable
+private fun CallBar(call: Call, onReturn: () -> Unit) {
+    Surface(
+        Modifier.fillMaxWidth().clickable(onClickLabel = "Return to Call", onClick = onReturn),
+        color = Color(0xFF2E7D32),
+        contentColor = Color.White,
+        shadowElevation = 4.dp,
+    ) {
+        Row(
+            Modifier.windowInsetsPadding(WindowInsets.statusBars).padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Icon(Icons.Default.Call, null)
+            Text(
+                "On a call with ${call.title}",
+                Modifier.weight(1f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                style = MaterialTheme.typography.titleSmall,
+            )
+            Text("Return to Call", style = MaterialTheme.typography.labelLarge)
         }
     }
 }

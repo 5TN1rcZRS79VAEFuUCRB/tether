@@ -28,6 +28,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ScreenShare
 import androidx.compose.material.icons.automirrored.filled.StopScreenShare
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
@@ -41,6 +42,7 @@ import androidx.compose.material.icons.filled.PhoneInTalk
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.VideocamOff
 import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.FilledTonalIconToggleButton
 import androidx.compose.material3.Icon
@@ -70,6 +72,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
@@ -136,12 +139,23 @@ private fun RoundButton(label: String, icon: androidx.compose.ui.graphics.vector
 }
 
 @Composable
-fun CallScreen(call: Call, calls: Calls) {
-    CompositionLocalProvider(LocalTether provides calls.tether) { CallContent(call, calls) }
+fun CallScreen(call: Call, calls: Calls, onHide: () -> Unit) {
+    CompositionLocalProvider(LocalTether provides calls.tether) { CallContent(call, calls, onHide) }
+}
+
+/** Keep the screen on while this is shown: someone's video or screen
+ * being watched doesn't count as using the phone. */
+@Composable
+private fun KeepScreenOn(on: Boolean) {
+    val view = LocalView.current
+    DisposableEffect(view, on) {
+        view.keepScreenOn = on
+        onDispose { view.keepScreenOn = false }
+    }
 }
 
 @Composable
-private fun CallContent(call: Call, calls: Calls) {
+private fun CallContent(call: Call, calls: Calls, onHide: () -> Unit) {
     val tiles by call.tiles.collectAsStateWithLifecycle()
     val status by call.status.collectAsStateWithLifecycle()
     val microphone by call.microphone.collectAsStateWithLifecycle()
@@ -163,6 +177,9 @@ private fun CallContent(call: Call, calls: Calls) {
     LaunchedEffect(screen == null) { if (screen == null) fullScreen = false }
     FullScreenMode(fullScreen, landscape = (screenShape ?: 1.6f) >= 1f)
     BackHandler(fullScreen) { fullScreen = false }
+    // Back goes to the chat; the call carries on.
+    BackHandler(!fullScreen) { onHide() }
+    KeepScreenOn(tiles.any { !it.local && it.video != null })
     // In full screen the buttons get out of the way after a moment.
     LaunchedEffect(fullScreen, controls) {
         if (fullScreen && controls) {
@@ -185,9 +202,17 @@ private fun CallContent(call: Call, calls: Calls) {
     Box(Modifier.fillMaxSize().background(CallBackground)) {
         Column(Modifier.fillMaxSize().safeDrawingPadding()) {
             if (controls) {
-                Column(Modifier.fillMaxWidth().padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(call.title, color = Color.White, style = MaterialTheme.typography.titleLarge)
-                    status?.let { Text(it, color = Color.White.copy(alpha = 0.7f)) }
+                Box(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp)) {
+                    IconButton(onHide, Modifier.align(Alignment.CenterStart)) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back to Chat", tint = Color.White)
+                    }
+                    Column(
+                        Modifier.align(Alignment.Center).padding(horizontal = 56.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Text(call.title, color = Color.White, style = MaterialTheme.typography.titleLarge, maxLines = 1)
+                        status?.let { Text(it, color = Color.White.copy(alpha = 0.7f)) }
+                    }
                 }
             }
             Box(Modifier.weight(1f).fillMaxWidth()) {

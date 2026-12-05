@@ -146,6 +146,7 @@ class Notifications(private val context: Context) {
         const val ACTION_OPEN = "xyz.t3500000.tether.OPEN"
         const val ACTION_RINGING = "xyz.t3500000.tether.RINGING"
         const val ACTION_ANSWER = "xyz.t3500000.tether.ANSWER"
+        const val ACTION_SHOW_CALL = "xyz.t3500000.tether.SHOW_CALL"
         const val EXTRA_CONVERSATION = "conversation"
         const val EXTRA_CALL = "call"
         const val EXTRA_VIDEO = "video"

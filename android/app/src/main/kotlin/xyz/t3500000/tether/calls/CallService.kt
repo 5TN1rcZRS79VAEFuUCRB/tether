@@ -16,6 +16,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import xyz.t3500000.tether.MainActivity
+import xyz.t3500000.tether.Notifications
 import xyz.t3500000.tether.R
 import xyz.t3500000.tether.TetherApp
 
@@ -46,7 +47,11 @@ class CallService : Service() {
             NotificationChannel(CHANNEL, "Ongoing calls", NotificationManager.IMPORTANCE_LOW),
         )
         val open = PendingIntent.getActivity(
-            this, 0, Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            this,
+            0,
+            Intent(this, MainActivity::class.java)
+                .setAction(Notifications.ACTION_SHOW_CALL)
+                .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
             PendingIntent.FLAG_IMMUTABLE,
         )
         val hangUp = PendingIntent.getService(
@@ -89,7 +94,11 @@ class CallService : Service() {
         /** Shown while the screen is shared (Android insists on one). */
         fun sharingNotification(context: Context, title: String): Notification {
             val open = PendingIntent.getActivity(
-                context, 0, Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+                context,
+                0,
+                Intent(context, MainActivity::class.java)
+                    .setAction(Notifications.ACTION_SHOW_CALL)
+                    .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
                 PendingIntent.FLAG_IMMUTABLE,
             )
             val stop = PendingIntent.getService(

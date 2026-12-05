@@ -8,7 +8,11 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import xyz.t3500000.tether.ui.App
 import xyz.t3500000.tether.ui.TetherTheme
@@ -16,14 +20,17 @@ import xyz.t3500000.tether.ui.TetherTheme
 class MainActivity : ComponentActivity() {
     private val tether get() = (application as TetherApp).tether
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContent { TetherTheme { App(tether) } }
         if (savedInstanceState == null) handle(intent)
-        // A ringing or ongoing call shows over the lock screen and wakes it.
+        // A ringing or ongoing call shows over the lock screen and wakes it;
+        // not one tucked behind the chat, which would show the chat there.
         lifecycleScope.launch {
-            combine(tether.calls.ringing, tether.calls.active) { ringing, active -> ringing != null || active != null }
+            val callShown = tether.calls.active.flatMapLatest { call -> call?.hidden?.map { !it } ?: flowOf(false) }
+            combine(tether.calls.ringing, callShown) { ringing, shown -> ringing != null || shown }
                 .collect(::showWhenLocked)
         }
     }
@@ -37,6 +44,7 @@ class MainActivity : ComponentActivity() {
         val conversation = intent?.getStringExtra(Notifications.EXTRA_CONVERSATION)
         when (intent?.action) {
             Notifications.ACTION_OPEN -> conversation?.let { tether.openRequest.value = it }
+            Notifications.ACTION_SHOW_CALL -> tether.calls.active.value?.hidden?.value = false
             Notifications.ACTION_ANSWER -> {
                 val call = intent.getStringExtra(Notifications.EXTRA_CALL) ?: return
                 conversation ?: return
