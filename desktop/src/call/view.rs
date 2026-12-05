@@ -2,7 +2,7 @@
 
 use std::{
     cell::{Cell, RefCell},
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     rc::Rc,
     time::Instant,
 };
@@ -13,7 +13,13 @@ use gtk::{
     glib::{self, clone},
 };
 
-use super::engine::{Frame, FrameSlot};
+use super::{
+    engine::{Frame, FrameSlot},
+    volume,
+};
+
+/// Called with a tile's identity, whether it's a shared screen, and the new volume.
+type VolumeChanged = Rc<RefCell<Option<Box<dyn Fn(&str, bool, f64)>>>>;
 
 /// The tile key for the local person.
 pub const ME: &str = "";
@@ -27,6 +33,8 @@ struct Tile {
     slot: RefCell<Option<FrameSlot>>,
     /// Their camera is off for now (muted, not gone): show the avatar.
     paused: Cell<bool>,
+    /// How loud they (or their screen's sound) play; not on your own tiles.
+    volume: Option<gtk::MenuButton>,
 }
 
 /// The call, shown in the main window's content side.
@@ -46,6 +54,9 @@ pub struct CallWindow {
     tiles: RefCell<HashMap<String, Tile>>,
     started: Cell<Option<Instant>>,
     encrypted: Cell<bool>,
+    volume_changed: VolumeChanged,
+    /// Identities whose shared screen has its own sound.
+    screen_sound: RefCell<HashSet<String>>,
 }
 
 impl CallWindow {
@@ -126,6 +137,8 @@ impl CallWindow {
             tiles: RefCell::default(),
             started: Cell::new(None),
             encrypted: Cell::new(true),
+            volume_changed: VolumeChanged::default(),
+            screen_sound: RefCell::default(),
         });
         view.add_person(ME, &format!("{my_name} (you)"), my_picture);
         view.microphone.connect_toggled(|button| {
@@ -231,6 +244,13 @@ impl CallWindow {
         overlay.set_child(Some(&stack));
         overlay.add_overlay(&name_box);
         overlay.add_overlay(&warning);
+        let (identity, screen) = key.strip_suffix("#screen").map_or((key, false), |identity| (identity, true));
+        let volume = (identity != ME).then(|| {
+            let button = self.volume_button(identity, screen);
+            button.set_visible(!screen || self.screen_sound.borrow().contains(identity));
+            overlay.add_overlay(&button);
+            button
+        });
         overlay.add_css_class("call-tile");
         overlay.set_overflow(gtk::Overflow::Hidden);
         overlay.set_size_request(240, 160);
@@ -245,9 +265,78 @@ impl CallWindow {
         }
         self.tiles.borrow_mut().insert(
             key.to_owned(),
-            Tile { child: overlay, stack, picture, muted, warning, slot: RefCell::default(), paused: Cell::new(false) },
+            Tile {
+                child: overlay,
+                stack,
+                picture,
+                muted,
+                warning,
+                slot: RefCell::default(),
+                paused: Cell::new(false),
+                volume,
+            },
         );
         self.relayout();
+    }
+
+    /// Call `changed` when someone's volume is changed on their tile.
+    pub fn connect_volume(&self, changed: impl Fn(&str, bool, f64) + 'static) {
+        *self.volume_changed.borrow_mut() = Some(Box::new(changed));
+    }
+
+    /// The button on someone's tile for how loud their voice plays, or on
+    /// their screen's tile for its sound.
+    fn volume_button(&self, identity: &str, screen: bool) -> gtk::MenuButton {
+        let title = if screen { "Stream Volume" } else { "Volume" };
+        let level = volume::get(identity, screen);
+        let scale = gtk::Scale::with_range(gtk::Orientation::Horizontal, 0.0, volume::LOUDEST * 100.0, 5.0);
+        scale.set_value(level * 100.0);
+        scale.set_draw_value(true);
+        scale.set_value_pos(gtk::PositionType::Right);
+        scale.set_format_value_func(|_, value| format!("{value:.0}%"));
+        scale.add_mark(volume::NORMAL * 100.0, gtk::PositionType::Bottom, None);
+        scale.set_size_request(220, -1);
+        scale.update_property(&[gtk::accessible::Property::Label(title)]);
+        let reset = gtk::Button::with_label("Reset");
+        reset.add_css_class("flat");
+        let heading = gtk::Label::builder().label(title).halign(gtk::Align::Start).hexpand(true).build();
+        heading.add_css_class("heading");
+        let top = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        top.append(&heading);
+        top.append(&reset);
+        let content = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        content.append(&top);
+        content.append(&scale);
+        let popover = gtk::Popover::builder().child(&content).build();
+        let button = gtk::MenuButton::builder()
+            .icon_name(volume_icon(level))
+            .tooltip_text(title)
+            .popover(&popover)
+            .halign(gtk::Align::Start)
+            .valign(gtk::Align::Start)
+            .margin_start(6)
+            .margin_top(6)
+            .build();
+        button.add_css_class("call-volume");
+        reset.connect_clicked(clone!(
+            #[weak]
+            scale,
+            move |_| scale.set_value(volume::NORMAL * 100.0)
+        ));
+        let changed = self.volume_changed.clone();
+        let identity = identity.to_owned();
+        scale.connect_value_changed(clone!(
+            #[weak]
+            button,
+            move |scale| {
+                let level = scale.value() / 100.0;
+                button.set_icon_name(volume_icon(level));
+                if let Some(changed) = changed.borrow().as_ref() {
+                    changed(&identity, screen, level);
+                }
+            }
+        ));
+        button
     }
 
     /// Lay the tiles out in a near-square grid that fills the window.
@@ -274,8 +363,24 @@ impl CallWindow {
     }
 
     pub fn remove_person(&self, key: &str) {
+        self.screen_sound.borrow_mut().remove(key);
         self.remove_tile(key);
         self.remove_tile(&format!("{key}#screen"));
+    }
+
+    /// Someone's shared screen has its own sound (or no longer has): its
+    /// tile's volume button shows only then.
+    pub fn set_screen_sound(&self, identity: &str, present: bool) {
+        if present {
+            self.screen_sound.borrow_mut().insert(identity.to_owned());
+        } else {
+            self.screen_sound.borrow_mut().remove(identity);
+        }
+        if let Some(button) =
+            self.tiles.borrow().get(&format!("{identity}#screen")).and_then(|tile| tile.volume.as_ref())
+        {
+            button.set_visible(present);
+        }
     }
 
     pub fn set_muted(&self, key: &str, muted: bool) {
@@ -355,6 +460,15 @@ impl CallWindow {
             tile.picture.set_paintable(None::<&gdk::Paintable>);
             tile.stack.set_visible_child_name("avatar");
         }
+    }
+}
+
+fn volume_icon(level: f64) -> &'static str {
+    match level {
+        level if level <= 0.0 => "audio-volume-muted-symbolic",
+        level if level < 0.5 => "audio-volume-low-symbolic",
+        level if level <= volume::NORMAL => "audio-volume-medium-symbolic",
+        _ => "audio-volume-high-symbolic",
     }
 }
 

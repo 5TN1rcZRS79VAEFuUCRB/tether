@@ -17,6 +17,8 @@ data class Tile(
     val muted: Boolean,
     /** Their media arrives but won't decrypt: a wrong or missing key. */
     val undecryptable: Boolean,
+    /** A shared screen with its own sound (a phone mixes it into its voice). */
+    val sound: Boolean = false,
 )
 
 /** A call this phone is in. */
@@ -69,8 +71,10 @@ class Call(
                 muted = microphone == null || microphone.muted,
                 undecryptable = broken,
             )
+            val screenSound = participant.getTrackPublication(Track.Source.SCREEN_SHARE_AUDIO)?.track != null
             (screen?.track as? VideoTrack)?.let { track ->
-                tiles += Tile("$identity/screen", if (local) "Your screen" else "$name's screen", local, true, track, false, broken)
+                val label = if (local) "Your screen" else "$name's screen"
+                tiles += Tile("$identity/screen", label, local, true, track, false, broken, sound = screenSound)
             }
         }
         room.remoteParticipants.values.forEach { add(it, local = false) }

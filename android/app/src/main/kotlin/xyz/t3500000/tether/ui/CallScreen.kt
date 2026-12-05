@@ -31,6 +31,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ScreenShare
 import androidx.compose.material.icons.automirrored.filled.StopScreenShare
+import androidx.compose.material.icons.automirrored.filled.VolumeDown
+import androidx.compose.material.icons.automirrored.filled.VolumeMute
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.CallEnd
@@ -41,6 +44,7 @@ import androidx.compose.material.icons.filled.MicOff
 import androidx.compose.material.icons.filled.PhoneInTalk
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.VideocamOff
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.FilledTonalIconButton
@@ -48,8 +52,10 @@ import androidx.compose.material3.FilledTonalIconToggleButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -87,6 +93,7 @@ import io.livekit.android.renderer.TextureViewRenderer
 import io.livekit.android.room.Room
 import io.livekit.android.room.track.VideoTrack
 import kotlin.math.ceil
+import kotlin.math.roundToInt
 import kotlin.math.sqrt
 import kotlinx.coroutines.delay
 import livekit.org.webrtc.RendererCommon
@@ -96,6 +103,7 @@ import xyz.t3500000.tether.calls.Call
 import xyz.t3500000.tether.calls.Calls
 import xyz.t3500000.tether.calls.Ringing
 import xyz.t3500000.tether.calls.Tile
+import xyz.t3500000.tether.calls.Volumes
 
 private val CallBackground = Color(0xFF101114)
 
@@ -335,6 +343,7 @@ private fun TileView(room: Room, tile: Tile, modifier: Modifier, fit: Boolean = 
                 if (tile.muted && !tile.screen) Icon(Icons.Default.MicOff, "Muted", Modifier.size(14.dp), tint = Color.White)
                 Text(tile.name, Modifier.padding(start = 4.dp), color = Color.White, style = MaterialTheme.typography.labelMedium)
             }
+            if (!small) VolumeButton(room, tile, Modifier.align(Alignment.TopStart).padding(4.dp))
             if (tile.undecryptable) {
                 Text(
                     "Can't decrypt",
@@ -345,6 +354,66 @@ private fun TileView(room: Room, tile: Tile, modifier: Modifier, fit: Boolean = 
                 )
             }
         }
+    }
+}
+
+/**
+ * How loud someone's voice plays, on their tile; on their shared screen's
+ * tile, how loud its sound plays (only when it has its own).
+ */
+@Composable
+private fun VolumeButton(room: Room, tile: Tile, modifier: Modifier) {
+    if (tile.local || (tile.screen && !tile.sound)) return
+    val identity = tile.key.removeSuffix("/screen")
+    val levels by Volumes.levels.collectAsStateWithLifecycle()
+    val level = Volumes.get(levels, identity, tile.screen)
+    var open by rememberSaveable { mutableStateOf(false) }
+    val title = if (tile.screen) "Stream Volume" else "Volume"
+    FilledTonalIconButton(
+        { open = true },
+        modifier.size(36.dp),
+        colors = IconButtonDefaults.filledTonalIconButtonColors(
+            containerColor = Color.Black.copy(alpha = 0.55f),
+            contentColor = Color.White,
+        ),
+    ) {
+        Icon(
+            when {
+                level <= 0f -> Icons.AutoMirrored.Filled.VolumeOff
+                level < 0.5f -> Icons.AutoMirrored.Filled.VolumeMute
+                level <= Volumes.NORMAL -> Icons.AutoMirrored.Filled.VolumeDown
+                else -> Icons.AutoMirrored.Filled.VolumeUp
+            },
+            "$title for ${tile.name}",
+            Modifier.size(20.dp),
+        )
+    }
+    if (open) {
+        AlertDialog(
+            onDismissRequest = { open = false },
+            title = { Text(title) },
+            text = {
+                Column {
+                    Text(tile.name, style = MaterialTheme.typography.bodyMedium)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Slider(
+                            value = level,
+                            onValueChange = { Volumes.set(room, identity, tile.screen, (it * 20).roundToInt() / 20f) },
+                            valueRange = 0f..Volumes.LOUDEST,
+                            modifier = Modifier.weight(1f).semantics { contentDescription = title },
+                        )
+                        Text(
+                            "${(level * 100).roundToInt()}%",
+                            Modifier.width(56.dp),
+                            textAlign = TextAlign.End,
+                            style = MaterialTheme.typography.labelLarge,
+                        )
+                    }
+                }
+            },
+            confirmButton = { TextButton({ open = false }) { Text("Done") } },
+            dismissButton = { TextButton({ Volumes.set(room, identity, tile.screen, Volumes.NORMAL) }) { Text("Reset") } },
+        )
     }
 }
 
@@ -381,6 +450,7 @@ private fun SharedScreen(
                 color = Color.White,
                 style = MaterialTheme.typography.labelMedium,
             )
+            VolumeButton(room, tile, Modifier.align(Alignment.TopStart).safeDrawingPadding().padding(8.dp))
             FilledTonalIconButton(
                 onFullScreen,
                 Modifier.align(Alignment.TopEnd).safeDrawingPadding().padding(8.dp),

@@ -217,7 +217,10 @@ class Calls(private val app: Application, val tether: Tether, private val scope:
                 }
             }
             is RoomEvent.TrackPublished -> call.keys?.encryptWithCurrentKey(event.room)
-            is RoomEvent.TrackSubscribed -> Log.i("Tether", "subscribed to ${event.publication.source} from ${event.participant.identity?.value}")
+            is RoomEvent.TrackSubscribed -> {
+                Log.i("Tether", "subscribed to ${event.publication.source} from ${event.participant.identity?.value}")
+                Volumes.apply(event.room)
+            }
             is RoomEvent.TrackE2EEStateEvent -> {
                 val identity = event.participant.identity?.value ?: return
                 Log.i("Tether", "call encryption $identity ${event.publication.source}: ${event.state}")

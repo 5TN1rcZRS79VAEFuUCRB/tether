@@ -128,6 +128,18 @@ button.reaction.mine {
     background-color: var(--error-bg-color);
     color: var(--error-fg-color);
 }
+.call-volume > button {
+    min-width: 32px;
+    min-height: 32px;
+    padding: 0;
+    border-radius: 9999px;
+    background-color: rgba(0, 0, 0, 0.55);
+    color: white;
+}
+.call-volume > button:hover,
+.call-volume > button:checked {
+    background-color: rgba(0, 0, 0, 0.75);
+}
 .call-control {
     min-width: 52px;
     min-height: 52px;

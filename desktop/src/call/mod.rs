@@ -8,6 +8,7 @@ pub mod engine;
 mod ring;
 mod screen;
 mod view;
+mod volume;
 
 use std::{
     cell::{Cell, RefCell},
@@ -119,6 +120,15 @@ impl Calls {
             #[weak]
             ui,
             move |_| ui.show_chat()
+        ));
+        active.window.connect_volume(clone!(
+            #[weak]
+            active,
+            move |identity, screen, level| {
+                if let Some(engine) = active.engine.borrow().as_ref() {
+                    engine.set_volume(identity, screen, level);
+                }
+            }
         ));
         active.window.hang_up.connect_clicked(clone!(
             #[weak(rename_to = calls)]
@@ -344,6 +354,7 @@ impl Calls {
             Update::VideoStopped { identity, screen } => {
                 window.video_stopped(&Self::key_for(active, &identity), screen)
             }
+            Update::ScreenSound { identity, present } => window.set_screen_sound(&identity, present),
             Update::VideoPaused { identity, screen, paused } => {
                 window.video_paused(&Self::key_for(active, &identity), screen, paused)
             }

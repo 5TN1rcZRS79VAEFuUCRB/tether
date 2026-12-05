@@ -28,6 +28,8 @@ use livekit::{
 };
 use tether_core::CallJoin;
 
+use super::volume;
+
 use livekit::options::{AudioEncoding, VideoEncoding};
 
 use super::{
@@ -132,6 +134,12 @@ pub enum Update {
         identity: String,
         screen: bool,
     },
+    /// Their shared screen's sound started or ended (a phone mixes it into
+    /// its voice instead).
+    ScreenSound {
+        identity: String,
+        present: bool,
+    },
     /// Their camera was turned off (muted), or back on.
     VideoPaused {
         identity: String,
@@ -162,6 +170,9 @@ pub struct Engine {
     screen: tokio::sync::Mutex<Option<ScreenShare>>,
     updates: async_channel::Sender<Update>,
     tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
+    /// Everyone's sound coming in: their identity, whether it's a shared
+    /// screen's, and the track (for its volume).
+    sounds: Mutex<Vec<(String, bool, RemoteAudioTrack)>>,
 }
 
 /// Test rigs without sound hardware send a tone and log what they hear.
@@ -232,6 +243,7 @@ impl Engine {
             screen: tokio::sync::Mutex::default(),
             updates: sender.clone(),
             tasks: Mutex::default(),
+            sounds: Mutex::default(),
         });
         // People already in the room.
         for participant in engine.room.remote_participants().values() {
@@ -280,12 +292,26 @@ impl Engine {
                             let handle = tokio::spawn(receive_video(video, identity, screen, slot, sender.clone()));
                             self.tasks.lock().unwrap().push(handle);
                         }
-                        RemoteTrack::Audio(audio) if test_audio() => {
-                            let source = format!("{:?}", publication.source());
-                            let handle = tokio::spawn(measure_audio(audio, identity, source));
-                            self.tasks.lock().unwrap().push(handle);
+                        RemoteTrack::Audio(audio) => {
+                            let screen = publication.source() == TrackSource::ScreenshareAudio;
+                            audio.rtc_track().set_volume(volume::get(&identity, screen));
+                            self.sounds.lock().unwrap().push((identity.clone(), screen, audio.clone()));
+                            if screen {
+                                send(Update::ScreenSound { identity: identity.clone(), present: true }).await;
+                            }
+                            if test_audio() {
+                                let source = format!("{:?}", publication.source());
+                                let handle = tokio::spawn(measure_audio(audio, identity, source));
+                                self.tasks.lock().unwrap().push(handle);
+                            }
                         }
-                        RemoteTrack::Audio(_) => {}
+                    }
+                }
+                RoomEvent::TrackUnsubscribed { track: RemoteTrack::Audio(audio), publication, participant } => {
+                    self.sounds.lock().unwrap().retain(|(_, _, track)| track.sid() != audio.sid());
+                    if publication.source() == TrackSource::ScreenshareAudio {
+                        send(Update::ScreenSound { identity: participant.identity().to_string(), present: false })
+                            .await;
                     }
                 }
                 RoomEvent::TrackUnsubscribed { track: RemoteTrack::Video(_), publication, participant } => {
@@ -515,6 +541,18 @@ impl Engine {
         };
         self.encrypt_with_current_key();
         Ok(Sound { _capture: capture, feed, publication })
+    }
+
+    /// How loud someone's voice (or their shared screen's sound) plays,
+    /// from 0 to [`volume::LOUDEST`]; all their devices follow it.
+    pub fn set_volume(&self, identity: &str, screen: bool, level: f64) {
+        volume::set(identity, screen, level);
+        let level = volume::get(identity, screen);
+        for (other, other_screen, track) in self.sounds.lock().unwrap().iter() {
+            if *other_screen == screen && volume::person(other) == volume::person(identity) {
+                track.rtc_track().set_volume(level);
+            }
+        }
     }
 
     pub fn has_microphone(&self) -> bool {
