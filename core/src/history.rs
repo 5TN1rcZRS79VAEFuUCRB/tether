@@ -274,14 +274,25 @@ pub(crate) fn import(connection: &mut Connection, bytes: &[u8]) -> Result<()> {
             ],
         )?;
     }
+    // A conversation this device folded into another (see merge.rs): what
+    // was in it shows in the one it was folded into.
+    let shown = |group_id: &str| crate::merge::shown_in(&transaction, group_id);
     for message in &history.messages {
+        let group_id = shown(&message.group_id)?;
+        if group_id != message.group_id
+            && let Ok(body) = serde_json::from_str::<serde_json::Value>(&message.body)
+            && body["type"] == "call"
+            && let Some(call_id) = body["call_id"].as_str()
+        {
+            crate::merge::remember_call(&transaction, call_id, &message.group_id)?;
+        }
         transaction.execute(
             "INSERT OR IGNORE INTO messages
                  (id, group_id, sender_user_id, sender_device_id, sent_at, received_at, body, status, edited_at, deleted)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
             params![
                 message.id,
-                message.group_id,
+                group_id,
                 message.sender_user_id,
                 message.sender_device_id,
                 message.sent_at,
@@ -296,14 +307,14 @@ pub(crate) fn import(connection: &mut Connection, bytes: &[u8]) -> Result<()> {
     for reaction in &history.reactions {
         transaction.execute(
             "INSERT OR IGNORE INTO reactions (group_id, message_id, user_id, emoji, at) VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![reaction.group_id, reaction.message_id, reaction.user_id, reaction.emoji, reaction.at],
+            params![shown(&reaction.group_id)?, reaction.message_id, reaction.user_id, reaction.emoji, reaction.at],
         )?;
     }
     for mark in &history.read_marks {
         transaction.execute(
             "INSERT INTO read_marks (group_id, user_id, until) VALUES (?1, ?2, ?3)
              ON CONFLICT (group_id, user_id) DO UPDATE SET until = MAX(until, excluded.until)",
-            params![mark.group_id, mark.user_id, mark.until],
+            params![shown(&mark.group_id)?, mark.user_id, mark.until],
         )?;
     }
     for picture in &history.pictures {
@@ -333,14 +344,17 @@ impl Client {
     /// Pack up this device's history, encrypt it with a fresh key and upload
     /// it: the server holds only ciphertext.
     pub(crate) async fn upload_history(&self) -> Result<HistoryRef> {
-        let plaintext = {
-            let connection = self.db();
-            let provider = crate::provider::Provider::new(self.crypto(), &connection);
-            export(&connection, &|conversation_id| crate::groups::member_ids(&provider, &connection, conversation_id))?
-        };
+        let plaintext = self.export_history()?;
         let (ciphertext, key, sha256) = seal::encrypt_attachment(&plaintext)?;
         let uploaded: tether_proto::BlobUploaded = self.api().upload("/v1/blobs", ciphertext).await?.json().await?;
         Ok(HistoryRef { blob_id: uploaded.blob_id, key, sha256 })
+    }
+
+    /// This device's history, packed up.
+    pub(crate) fn export_history(&self) -> Result<Vec<u8>> {
+        let connection = self.db();
+        let provider = crate::provider::Provider::new(self.crypto(), &connection);
+        export(&connection, &|conversation_id| crate::groups::member_ids(&provider, &connection, conversation_id))
     }
 
     /// Download, decrypt and unpack a history another device uploaded.

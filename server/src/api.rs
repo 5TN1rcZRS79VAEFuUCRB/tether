@@ -25,12 +25,12 @@ use rand::RngCore;
 use rusqlite::{Connection, OptionalExtension, params};
 use sha2::{Digest, Sha256};
 use tether_proto::{
-    self as proto, AckInbox, BlobUploaded, BlockRequest, CallToken, CallTokenRequest, ChallengeRequest,
+    self as proto, AckInbox, BackupStatus, BlobUploaded, BlockRequest, CallToken, CallTokenRequest, ChallengeRequest,
     ChallengeResponse, ClaimKeyPackages, ClaimedKeyPackage, ClaimedKeyPackages, CommitAccepted, CreateGroup,
     DeviceInfo, GroupStatus, InboxItem, InboxKind, InboxPage, KeyPackageCount, LinkApproval, LinkComplete, LinkCreated,
-    LinkInfo, LinkRequest, LoginRequest, MessageAccepted, NewDevice, RegisterPush, RegisterRequest, SendCommit,
-    SendMessage, SendProposal, SendSignal, SessionResponse, SetPicture, StreamEvent, UploadKeyPackages, UserInfo,
-    cert::DeviceCertificate,
+    LinkInfo, LinkRequest, LoginRequest, MessageAccepted, NewDevice, RecoverInfo, RecoverRequest, RecoverStart,
+    RegisterPush, RegisterRequest, SendCommit, SendMessage, SendProposal, SendSignal, SessionResponse, SetBackup,
+    SetPicture, SetRecovery, StreamEvent, UploadKeyPackages, UserInfo, cert::DeviceCertificate,
 };
 
 use crate::{
@@ -57,6 +57,8 @@ pub struct AppState {
     pub pusher: Pusher,
     pub signups: RateLimiter,
     pub links: RateLimiter,
+    /// Attempts at the recovery endpoints, per address.
+    pub recoveries: RateLimiter,
     pub crypto: Arc<RustCrypto>,
     pub http: reqwest::Client,
     pub releases: crate::releases::Releases,
@@ -103,6 +105,11 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/blobs", post(upload_blob).layer(DefaultBodyLimit::max(proto::MAX_BLOB_SIZE)))
         .route("/v1/blobs/{blob_id}", get(download_blob))
         .route("/v1/account/picture", put(set_picture))
+        .route("/v1/account/recovery", put(set_recovery).delete(clear_recovery))
+        .route("/v1/account/backup", get(backup_status).put(set_backup))
+        .route("/v1/recover/start", post(recover_start))
+        .route("/v1/recover/backup", post(recover_backup))
+        .route("/v1/recover", post(recover))
         .route("/v1/push", post(register_push))
         .route("/v1/calls/token", post(call_token))
         .route("/v1/link", post(start_link))
@@ -477,7 +484,9 @@ async fn upload_key_packages(
                     params![caller.device_id, last_resort],
                 )?;
             }
-            // A newly linked device is ready to be added: tell the account's other devices.
+            // A newly linked device is ready to be added: tell the account's
+            // other devices. A recovered one: tell the people in its
+            // conversations, who add it back.
             let mut deliveries = Vec::new();
             let announce = transaction.execute(
                 "UPDATE devices SET announced = 1 WHERE device_id = ?1 AND announced = 0",
@@ -499,6 +508,31 @@ async fn upload_key_packages(
                         false,
                     )?);
                 }
+                let rejoins: Vec<String> = transaction
+                    .prepare("SELECT group_id FROM rejoins WHERE device_id = ?1")?
+                    .query_map(params![caller.device_id], |row| row.get(0))?
+                    .collect::<Result<_, _>>()?;
+                for group_id in rejoins {
+                    let members: Vec<String> = transaction
+                        .prepare(
+                            "SELECT m.device_id FROM group_members m JOIN devices d ON d.device_id = m.device_id
+                             WHERE m.group_id = ?1 AND d.user_id != ?2 AND d.removed = 0",
+                        )?
+                        .query_map(params![group_id, caller.user_id], |row| row.get(0))?
+                        .collect::<Result<_, _>>()?;
+                    for member in members {
+                        deliveries.push(ds::enqueue(
+                            &transaction,
+                            &member,
+                            InboxKind::DeviceAdded,
+                            &group_id,
+                            &caller,
+                            caller.device_id.as_bytes(),
+                            false,
+                        )?);
+                    }
+                }
+                transaction.execute("DELETE FROM rejoins WHERE device_id = ?1", params![caller.device_id])?;
             }
             transaction.commit()?;
             Ok(deliveries)
@@ -874,6 +908,286 @@ async fn set_picture(
         })
         .await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// Forget an upload: its row and the owner's storage. Returns whether there
+/// was one; the caller deletes the file once the transaction is done.
+fn forget_blob(connection: &Connection, blob_id: &str) -> AppResult<bool> {
+    let Some((owner, size)) = connection
+        .query_row("SELECT owner_user_id, size FROM blobs WHERE blob_id = ?1", params![blob_id], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+        })
+        .optional()?
+    else {
+        return Ok(false);
+    };
+    connection.execute("DELETE FROM blobs WHERE blob_id = ?1", params![blob_id])?;
+    connection.execute(
+        "UPDATE users SET storage_used = MAX(storage_used - ?2, 0) WHERE user_id = ?1",
+        params![owner, size],
+    )?;
+    Ok(true)
+}
+
+async fn delete_blob_file(state: &AppState, blob_id: Option<String>) {
+    if let Some(blob_id) = blob_id {
+        let _ = tokio::fs::remove_file(state.blob_dir().join(blob_id)).await;
+    }
+}
+
+/// Turn on recovery, or change the recovery key.
+async fn set_recovery(
+    State(state): State<AppState>,
+    Auth(caller): Auth,
+    Json(request): Json<SetRecovery>,
+) -> AppResult<StatusCode> {
+    if request.auth_hash.len() != 32 || request.wrapped_identity.is_empty() || request.wrapped_identity.len() > 256 {
+        return Err(AppError::bad_request("bad_recovery", "That recovery setup is malformed."));
+    }
+    state
+        .db
+        .call(move |connection| {
+            connection.execute(
+                "UPDATE users SET recovery_auth_hash = ?2, recovery_wrapped = ?3 WHERE user_id = ?1",
+                params![caller.user_id, request.auth_hash, request.wrapped_identity],
+            )?;
+            Ok(())
+        })
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Turn recovery off. The backup stays: the account's devices still share
+/// history through it.
+async fn clear_recovery(State(state): State<AppState>, Auth(caller): Auth) -> AppResult<StatusCode> {
+    state
+        .db
+        .call(move |connection| {
+            connection.execute(
+                "UPDATE users SET recovery_auth_hash = NULL, recovery_wrapped = NULL WHERE user_id = ?1",
+                params![caller.user_id],
+            )?;
+            Ok(())
+        })
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn backup_status(State(state): State<AppState>, Auth(caller): Auth) -> AppResult<Json<BackupStatus>> {
+    let status = state
+        .db
+        .call(move |connection| {
+            Ok(connection.query_row(
+                "SELECT recovery_auth_hash IS NOT NULL, backup_at, backup_blob_id FROM users WHERE user_id = ?1",
+                params![caller.user_id],
+                |row| Ok(BackupStatus { enabled: row.get(0)?, backup_at: row.get(1)?, blob_id: row.get(2)? }),
+            )?)
+        })
+        .await?;
+    Ok(Json(status))
+}
+
+/// Keep one of the caller's uploads as the account's backup, replacing (and
+/// deleting) the previous one.
+async fn set_backup(
+    State(state): State<AppState>,
+    Auth(caller): Auth,
+    Json(request): Json<SetBackup>,
+) -> AppResult<StatusCode> {
+    let old = state
+        .db
+        .call(move |connection| {
+            let transaction = connection.transaction()?;
+            let old: Option<String> = transaction.query_row(
+                "SELECT backup_blob_id FROM users WHERE user_id = ?1",
+                params![caller.user_id],
+                |row| row.get(0),
+            )?;
+            check_own_blob(&transaction, Some(&request.blob_id), &caller.user_id)?;
+            transaction.execute(
+                "UPDATE users SET backup_blob_id = ?2, backup_at = ?3 WHERE user_id = ?1",
+                params![caller.user_id, request.blob_id, now_ms()],
+            )?;
+            let old = old.filter(|old| *old != request.blob_id);
+            if let Some(old) = &old {
+                forget_blob(&transaction, old)?;
+            }
+            transaction.commit()?;
+            Ok(old)
+        })
+        .await?;
+    delete_blob_file(&state, old).await;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// The account a recovery key opens.
+struct Recovering {
+    user_id: String,
+    wrapped_identity: Vec<u8>,
+    backup: Option<String>,
+    identity_key: Vec<u8>,
+}
+
+/// The account `username` if `auth` comes from its recovery key. One
+/// answer for every way of getting it wrong.
+fn recovering(connection: &Connection, username: &str, auth: &[u8]) -> AppResult<Recovering> {
+    let wrong = || AppError::forbidden("recovery_failed", "That username and recovery key don't match.");
+    let row = connection
+        .query_row(
+            "SELECT user_id, recovery_auth_hash, recovery_wrapped, backup_blob_id, identity_key FROM users
+             WHERE username = ?1 AND banned = 0",
+            params![username.trim().to_lowercase()],
+            |row| {
+                let account = Recovering {
+                    user_id: row.get(0)?,
+                    wrapped_identity: row.get::<_, Option<Vec<u8>>>(2)?.unwrap_or_default(),
+                    backup: row.get(3)?,
+                    identity_key: row.get(4)?,
+                };
+                Ok((row.get::<_, Option<Vec<u8>>>(1)?, account))
+            },
+        )
+        .optional()?;
+    // No such account, or no recovery key set up.
+    let Some((Some(expected), account)) = row.filter(|(_, account)| !account.wrapped_identity.is_empty()) else {
+        return Err(wrong());
+    };
+    let given = Sha256::digest(auth);
+    // Compare without stopping at the first difference.
+    if given.len() != expected.len() || given.iter().zip(&expected).fold(0u8, |acc, (a, b)| acc | (a ^ b)) != 0 {
+        return Err(wrong());
+    }
+    Ok(account)
+}
+
+async fn recover_start(
+    State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Json(request): Json<RecoverStart>,
+) -> AppResult<Json<RecoverInfo>> {
+    if !state.recoveries.allow(client_address(&state, &headers, peer)) {
+        return Err(AppError::too_many("Too many recovery attempts. Try again in an hour."));
+    }
+    let info = state
+        .db
+        .call(move |connection| {
+            let account = recovering(connection, &request.username, &request.auth)?;
+            Ok(RecoverInfo {
+                user_id: account.user_id,
+                wrapped_identity: account.wrapped_identity,
+                has_backup: account.backup.is_some(),
+            })
+        })
+        .await?;
+    Ok(Json(info))
+}
+
+/// The backup itself (encrypted), for the recovery key's holder.
+async fn recover_backup(
+    State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Json(request): Json<RecoverStart>,
+) -> AppResult<Response> {
+    if !state.recoveries.allow(client_address(&state, &headers, peer)) {
+        return Err(AppError::too_many("Too many recovery attempts. Try again in an hour."));
+    }
+    let backup = state
+        .db
+        .call(move |connection| Ok(recovering(connection, &request.username, &request.auth)?.backup))
+        .await?
+        .ok_or_else(|| AppError::not_found("no_backup", "There's no backup for this account."))?;
+    let bytes = tokio::fs::read(state.blob_dir().join(&backup))
+        .await
+        .map_err(|_| AppError::not_found("no_backup", "The backup is missing."))?;
+    Ok(([(header::CONTENT_TYPE, "application/octet-stream")], Body::from(bytes)).into_response())
+}
+
+/// Add a device with the recovered identity key. Every other device of the
+/// account is signed out and removed (they're lost, or worse); the people in
+/// its conversations add the new one back once it has key packages.
+async fn recover(
+    State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Json(request): Json<RecoverRequest>,
+) -> AppResult<Json<SessionResponse>> {
+    if !state.recoveries.allow(client_address(&state, &headers, peer)) {
+        return Err(AppError::too_many("Too many recovery attempts. Try again in an hour."));
+    }
+    check_uuid(&request.device_id)?;
+    check_new_device(&request.device)?;
+    let (session, deliveries) = state
+        .db
+        .call(move |connection| {
+            let transaction = connection.transaction()?;
+            let Recovering { user_id, identity_key, .. } = recovering(&transaction, &request.username, &request.auth)?;
+            check_certificate(
+                &request.certificate,
+                &identity_key,
+                &user_id,
+                &request.device_id,
+                &request.device.signature_key,
+            )?;
+            let old: Vec<String> = transaction
+                .prepare("SELECT device_id FROM devices WHERE user_id = ?1 AND removed = 0")?
+                .query_map(params![user_id], |row| row.get(0))?
+                .collect::<Result<_, _>>()?;
+            let mut groups = std::collections::BTreeSet::new();
+            let mut deliveries = Vec::new();
+            for device in &old {
+                let theirs: Vec<String> = transaction
+                    .prepare("SELECT group_id FROM group_members WHERE device_id = ?1")?
+                    .query_map(params![device], |row| row.get(0))?
+                    .collect::<Result<_, _>>()?;
+                // The people in each conversation take the old device out of it.
+                let gone = DeviceRef { user_id: user_id.clone(), device_id: device.clone() };
+                let payload = proto::credential_identity(&user_id, device);
+                for group_id in &theirs {
+                    transaction.execute(
+                        "DELETE FROM group_members WHERE group_id = ?1 AND device_id = ?2",
+                        params![group_id, device],
+                    )?;
+                    let others: Vec<String> = transaction
+                        .prepare("SELECT device_id FROM group_members WHERE group_id = ?1")?
+                        .query_map(params![group_id], |row| row.get(0))?
+                        .collect::<Result<_, _>>()?;
+                    for other in others {
+                        deliveries.push(ds::enqueue(
+                            &transaction,
+                            &other,
+                            InboxKind::DeviceRemoved,
+                            group_id,
+                            &gone,
+                            payload.as_bytes(),
+                            false,
+                        )?);
+                    }
+                }
+                groups.extend(theirs);
+                // Signed out for good; nobody can add them anywhere again.
+                transaction.execute("UPDATE devices SET removed = 1 WHERE device_id = ?1", params![device])?;
+                transaction.execute("DELETE FROM sessions WHERE device_id = ?1", params![device])?;
+                transaction.execute("DELETE FROM key_packages WHERE device_id = ?1", params![device])?;
+                transaction.execute("DELETE FROM inbox WHERE device_id = ?1", params![device])?;
+            }
+            insert_device(&transaction, &user_id, &request.device_id, &request.device, &request.certificate)?;
+            transaction.execute("UPDATE devices SET announced = 0 WHERE device_id = ?1", params![request.device_id])?;
+            for group in &groups {
+                transaction.execute(
+                    "INSERT OR IGNORE INTO rejoins (device_id, group_id) VALUES (?1, ?2)",
+                    params![request.device_id, group],
+                )?;
+            }
+            let device = DeviceRef { user_id, device_id: request.device_id.clone() };
+            let session = new_session(&transaction, &device)?;
+            transaction.commit()?;
+            Ok((session, deliveries))
+        })
+        .await?;
+    state.deliver(deliveries).await;
+    Ok(Json(session))
 }
 
 /// Keep one of the caller's uploads as a group's picture (or none). Any

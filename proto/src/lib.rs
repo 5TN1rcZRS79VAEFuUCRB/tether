@@ -417,6 +417,71 @@ pub struct LinkComplete {
     pub certificate: Vec<u8>,
 }
 
+/// `PUT /v1/account/recovery`: turn on recovery with a recovery key (or
+/// replace the key). The server can't open either part.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SetRecovery {
+    /// SHA-256 of the secret the recovery key derives for asking the server.
+    #[serde(with = "b64")]
+    pub auth_hash: Vec<u8>,
+    /// The account's identity secret, encrypted with a key the recovery key
+    /// derives.
+    #[serde(with = "b64")]
+    pub wrapped_identity: Vec<u8>,
+}
+
+/// `GET /v1/account/backup`: the account's newest history backup, made by
+/// one of its devices and encrypted with a key only its devices have. They
+/// fill in what they're missing from it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BackupStatus {
+    /// A recovery key is set up.
+    pub enabled: bool,
+    /// When the newest backup was stored (ms), if any.
+    pub backup_at: Option<i64>,
+    /// The upload holding it.
+    #[serde(default)]
+    pub blob_id: Option<String>,
+}
+
+/// `PUT /v1/account/backup`: one of the caller's uploads is now the
+/// account's backup (the previous one is deleted).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SetBackup {
+    pub blob_id: String,
+}
+
+/// `POST /v1/recover/start` and `/v1/recover/backup`: prove the recovery key.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RecoverStart {
+    pub username: String,
+    /// The secret the recovery key derives for asking the server.
+    #[serde(with = "b64")]
+    pub auth: Vec<u8>,
+}
+
+/// The answer to `POST /v1/recover/start`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RecoverInfo {
+    pub user_id: String,
+    #[serde(with = "b64")]
+    pub wrapped_identity: Vec<u8>,
+    pub has_backup: bool,
+}
+
+/// `POST /v1/recover`: add a device with the recovered identity key. Every
+/// other device of the account is signed out and removed.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RecoverRequest {
+    pub username: String,
+    #[serde(with = "b64")]
+    pub auth: Vec<u8>,
+    pub device_id: String,
+    pub device: NewDevice,
+    #[serde(with = "b64")]
+    pub certificate: Vec<u8>,
+}
+
 /// `PUT /v1/account/picture`: which of the caller's uploads is their
 /// (encrypted) profile picture, so the server keeps it instead of letting it
 /// expire like attachments. `None` when they've removed theirs.

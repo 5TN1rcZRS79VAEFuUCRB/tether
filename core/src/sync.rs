@@ -211,10 +211,15 @@ impl Client {
     /// Fetch and apply everything waiting on the server, then do what it
     /// calls for (such as adding a new device to conversations).
     pub async fn sync(&self) -> Result<()> {
-        let _op = self.inner.op.lock().await;
-        self.sync_inbox_locked().await?;
-        let result = self.run_follow_ups().await;
-        self.merge_duplicates();
+        let result = {
+            let _op = self.inner.op.lock().await;
+            self.sync_inbox_locked().await?;
+            let result = self.run_follow_ups().await;
+            self.merge_duplicates();
+            result
+        };
+        // Outside the lock: sending goes on meanwhile.
+        self.share_history(false).await;
         result
     }
 

@@ -132,6 +132,12 @@ CREATE TABLE call_groups (
     group_id TEXT NOT NULL
 );
 "#,
+    r#"
+-- The account's history backup this device last took in or uploaded, and
+-- when it last uploaded its own (ms).
+ALTER TABLE account ADD COLUMN backup_seen TEXT;
+ALTER TABLE account ADD COLUMN backup_uploaded_at INTEGER NOT NULL DEFAULT 0;
+"#,
 ];
 
 /// Open (or create) the database at `path`, unlocked with `key`.

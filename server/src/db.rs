@@ -142,6 +142,21 @@ ALTER TABLE users ADD COLUMN picture_blob_id TEXT;
     r#"
 ALTER TABLE groups ADD COLUMN picture_blob_id TEXT;
 "#,
+    // Recovery: the recovery key's check value and the identity secret it
+    // unlocks (both opaque to the server), and the newest encrypted backup.
+    // `rejoins` lists the conversations a recovered device should be added
+    // back to, by the people in them, once it can be.
+    r#"
+ALTER TABLE users ADD COLUMN recovery_auth_hash BLOB;
+ALTER TABLE users ADD COLUMN recovery_wrapped BLOB;
+ALTER TABLE users ADD COLUMN backup_blob_id TEXT;
+ALTER TABLE users ADD COLUMN backup_at INTEGER;
+CREATE TABLE rejoins (
+    device_id TEXT NOT NULL REFERENCES devices(device_id) ON DELETE CASCADE,
+    group_id TEXT NOT NULL,
+    PRIMARY KEY (device_id, group_id)
+);
+"#,
 ];
 
 /// Milliseconds since the Unix epoch.

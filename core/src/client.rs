@@ -72,6 +72,9 @@ pub(crate) struct Inner {
     pub events: broadcast::Sender<Event>,
     pub follow_ups: Mutex<crate::sync::FollowUps>,
     pub typing: Mutex<crate::signals::Typing>,
+    /// When this device last looked for a newer history backup; held while
+    /// sharing history.
+    pub backup: tokio::sync::Mutex<Option<std::time::Instant>>,
 }
 
 /// What an existing device hands a new one when linking.
@@ -356,6 +359,7 @@ impl Client {
                 events,
                 follow_ups: Mutex::default(),
                 typing: Mutex::default(),
+                backup: tokio::sync::Mutex::default(),
             }),
         })
     }

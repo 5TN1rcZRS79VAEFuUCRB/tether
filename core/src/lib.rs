@@ -5,6 +5,7 @@
 //! keys. The desktop app uses it directly; the phone apps through UniFFI.
 
 mod api;
+mod backup;
 mod client;
 mod error;
 mod groups;

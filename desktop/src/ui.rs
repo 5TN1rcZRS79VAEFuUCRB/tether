@@ -419,8 +419,10 @@ impl Ui {
                 self.queue_refresh();
             }
             Event::ConversationsChanged => {
+                // Also when history from another device filled in messages.
                 if let Some(view) = self.current.borrow().as_ref() {
                     view.refresh_header();
+                    view.reload();
                 }
                 self.queue_refresh();
             }

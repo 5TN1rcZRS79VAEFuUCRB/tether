@@ -443,7 +443,8 @@ async fn deleted_accounts_leave_their_conversations() {
     sync_all(&[&alice, &bob, &carol]).await;
 
     let deleted = server.state.db.with(|connection| tether_server::admin::delete_account(connection, "bob")).unwrap();
-    assert_eq!(deleted.map(|blobs| blobs.len()), Some(1));
+    // Bob's attachment, and his history backup.
+    assert_eq!(deleted.map(|blobs| blobs.len()), Some(2));
 
     // Alice's and Carol's apps remove Bob's device from the group.
     sync_all(&[&alice, &carol]).await;

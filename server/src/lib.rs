@@ -30,6 +30,7 @@ pub fn state(config: Config) -> anyhow::Result<AppState> {
         db,
         signups,
         links: RateLimiter::new(20, Duration::from_secs(3600)),
+        recoveries: RateLimiter::new(20, Duration::from_secs(3600)),
         config: Arc::new(config),
         notifier: Default::default(),
         pusher,
@@ -64,7 +65,8 @@ async fn cleanup(state: AppState) {
                     .prepare(
                         "SELECT blob_id, owner_user_id, size FROM blobs WHERE created_at < ?1 \
                          AND blob_id NOT IN (SELECT picture_blob_id FROM users WHERE picture_blob_id IS NOT NULL) \
-                         AND blob_id NOT IN (SELECT picture_blob_id FROM groups WHERE picture_blob_id IS NOT NULL)",
+                         AND blob_id NOT IN (SELECT picture_blob_id FROM groups WHERE picture_blob_id IS NOT NULL) \
+                         AND blob_id NOT IN (SELECT backup_blob_id FROM users WHERE backup_blob_id IS NOT NULL)",
                     )?
                     .query_map(params![cutoff], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
                     .collect::<Result<_, _>>()?;
