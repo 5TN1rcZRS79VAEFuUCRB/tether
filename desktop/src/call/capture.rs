@@ -131,39 +131,205 @@ fn square_pixels(pipeline: &gst::Pipeline) {
     }
 }
 
-/// When a shared window changes size the portal switches the stream to the
-/// new size, and GStreamer's PipeWire source never delivers another frame
-/// after that. Starting the pipeline over (on the same portal stream)
-/// picks up the new size cleanly. Only the Linux screen source is named
-/// "screen".
-fn restart_on_resize(pipeline: &gst::Pipeline) {
-    let Some(pad) = pipeline.by_name("screen").and_then(|source| source.static_pad("src")) else { return };
-    let size = Mutex::new(None::<(i32, i32)>);
-    let pipeline = pipeline.downgrade();
-    pad.add_probe(gst::PadProbeType::EVENT_DOWNSTREAM, move |_, info| {
-        if let Some(gst::PadProbeData::Event(event)) = &info.data
-            && let gst::EventView::Caps(caps) = event.view()
-            && let Some(structure) = caps.caps().structure(0)
-            && let (Ok(width), Ok(height)) = (structure.get::<i32>("width"), structure.get::<i32>("height"))
-        {
-            let mut size = size.lock().unwrap();
-            match *size {
-                Some(old) if old != (width, height) => {
-                    // The restart negotiates afresh and reports the size again.
-                    *size = None;
-                    if let Some(pipeline) = pipeline.upgrade() {
-                        tracing::info!(width, height, "the shared window changed size; restarting the capture");
-                        std::thread::spawn(move || {
-                            let _ = pipeline.set_state(gst::State::Null);
-                            let _ = pipeline.set_state(gst::State::Playing);
-                        });
+/// Recover from size changes. When a shared window changes size, the
+/// portal switches the stream to the new size, and with
+/// xdg-desktop-portal-wlr before 0.9 no frame comes after that: it runs out
+/// of buffers. Starting the pipeline over (on the same portal stream) picks
+/// up the new size cleanly. Some windows wobble in size by a pixel or two
+/// many times a second (LibreWolf moves a hidden helper surface back and
+/// forth), so restart only when frames really stopped after a change, and
+/// at most once a second; a portal that copes gets no restarts at all.
+/// Only the Linux screen source is named "screen".
+fn watch_resizes(pipeline: &gst::Pipeline, trim: Option<gst::Element>) -> Option<Arc<Mutex<Watch>>> {
+    let pad = pipeline.by_name("screen")?.static_pad("src")?;
+    let watch = Arc::new(Mutex::new(Watch::default()));
+    pad.add_probe(gst::PadProbeType::EVENT_DOWNSTREAM | gst::PadProbeType::BUFFER, {
+        let watch = watch.clone();
+        move |_, info| {
+            let mut watch = watch.lock().unwrap();
+            match &info.data {
+                Some(gst::PadProbeData::Event(event)) => {
+                    if let gst::EventView::Caps(caps) = event.view()
+                        && let Ok(video) = gst_video::VideoInfo::from_caps(caps.caps())
+                    {
+                        let size = (video.width(), video.height());
+                        if watch.info.as_ref().is_some_and(|old| (old.width(), old.height()) != size) {
+                            watch.resized = Some(Instant::now());
+                            watch.since_resize = 0;
+                        }
+                        watch.info = Some(video);
+                        // A new size: the window's own area within it may have moved.
+                        watch.measured = 0;
+                        watch.area = None;
                     }
                 }
-                _ => *size = Some((width, height)),
+                Some(gst::PadProbeData::Buffer(buffer)) => {
+                    watch.last_frame = Some(Instant::now());
+                    if watch.resized.is_some() {
+                        watch.since_resize += 1;
+                        // Frames keep coming at the new size: no restart needed.
+                        if watch.since_resize >= 3 {
+                            watch.resized = None;
+                        }
+                    }
+                    if let Some(trim) = &trim {
+                        let measured = watch.measured;
+                        watch.measured += 1;
+                        if measured < TRIM_MEASURE_FRAMES || measured % TRIM_RECHECK_EVERY == 0 {
+                            watch.trim(trim, buffer);
+                        }
+                    }
+                }
+                _ => {}
+            }
+            gst::PadProbeReturn::Ok
+        }
+    });
+    Some(watch)
+}
+
+/// Frames measured for the window's area after the stream starts or
+/// changes size, and then one in this many: anything drawn where the trim
+/// cuts brings it back.
+const TRIM_MEASURE_FRAMES: u32 = 8;
+const TRIM_RECHECK_EVERY: u32 = 10;
+/// Frames stopped after a size change for this long: start over.
+const STALLED_AFTER: Duration = Duration::from_millis(400);
+/// Never start over more often than this.
+const RESTART_AT_MOST_EVERY: Duration = Duration::from_secs(1);
+
+#[derive(Default)]
+struct Watch {
+    info: Option<gst_video::VideoInfo>,
+    /// The size changed then and hasn't been followed by frames yet.
+    resized: Option<Instant>,
+    since_resize: u32,
+    last_frame: Option<Instant>,
+    last_restart: Option<Instant>,
+    /// Frames since the stream started or changed size.
+    measured: u32,
+    /// The drawn area so far: left, top, right, bottom (exclusive).
+    area: Option<(u32, u32, u32, u32)>,
+    /// What the trim cuts from each edge: left, top, right, bottom.
+    cut: Option<(u32, u32, u32, u32)>,
+}
+
+impl Watch {
+    /// Whether frames stopped after a size change and it's time to start over.
+    fn should_restart(&mut self) -> bool {
+        let Some(resized) = self.resized else { return false };
+        let stalled =
+            self.last_frame.is_none_or(|last| last.elapsed() >= STALLED_AFTER) && resized.elapsed() >= STALLED_AFTER;
+        if !stalled || self.last_restart.is_some_and(|last| last.elapsed() < RESTART_AT_MOST_EVERY) {
+            return false;
+        }
+        self.resized = None;
+        // The restart negotiates afresh and reports the size again.
+        self.info = None;
+        self.last_restart = Some(Instant::now());
+        true
+    }
+
+    /// Cut off the empty border some windows come with. wlroots desktops
+    /// capture a window as everything it has drawn, so a window with
+    /// surfaces outside its own area (LibreWolf keeps a hidden one 200
+    /// pixels up and to the left; programs drawing their own shadows) comes
+    /// padded with pixels that were never drawn, which arrive black.
+    fn trim(&mut self, trim: &gst::Element, buffer: &gst::BufferRef) {
+        let Some(info) = &self.info else { return };
+        // Where the colour bytes are, in the four-byte formats the portals give.
+        let color: [usize; 3] = match info.format() {
+            gst_video::VideoFormat::Bgrx
+            | gst_video::VideoFormat::Rgbx
+            | gst_video::VideoFormat::Bgra
+            | gst_video::VideoFormat::Rgba => [0, 1, 2],
+            gst_video::VideoFormat::Xrgb
+            | gst_video::VideoFormat::Xbgr
+            | gst_video::VideoFormat::Argb
+            | gst_video::VideoFormat::Abgr => [1, 2, 3],
+            _ => return,
+        };
+        let Ok(frame) = gst_video::VideoFrameRef::from_buffer_ref_readable(buffer, info) else { return };
+        let Ok(data) = frame.plane_data(0) else { return };
+        let (width, height) = (info.width(), info.height());
+        let Some(found) = drawn_area(data, frame.plane_stride()[0] as usize, width, height, color) else { return };
+        // A nearly blank frame says nothing.
+        if found.2 - found.0 < 64 || found.3 - found.1 < 64 {
+            return;
+        }
+        // Everything seen so far stays in.
+        let area = match self.area {
+            Some(old) => (old.0.min(found.0), old.1.min(found.1), old.2.max(found.2), old.3.max(found.3)),
+            None => found,
+        };
+        self.area = Some(area);
+        let cut = empty_edges(area, width, height);
+        if self.cut == Some(cut) {
+            return;
+        }
+        self.cut = Some(cut);
+        let (left, top, right, bottom) = cut;
+        if left + top + right + bottom > 0 {
+            tracing::info!(width, height, left, top, right, bottom, "cropping the shared window's empty edges");
+        }
+        trim.set_property("left", left as i32);
+        trim.set_property("top", top as i32);
+        trim.set_property("right", right as i32);
+        trim.set_property("bottom", bottom as i32);
+    }
+}
+
+/// How much to cut from each edge (left, top, right, bottom) of a window's
+/// picture whose drawn part is `area`. The empty bands come from the
+/// window's shadow margins, which it has on every side, and from helper
+/// surfaces it places above and to the left of itself, the same distance
+/// both ways (LibreWolf: 200 pixels). The compositor fills them with
+/// opaque black, exactly like a window's own black, so only cut what fits
+/// that shape: as much from the top as from the left, and from the right
+/// and bottom no more than from any other side. A black page or terminal
+/// then keeps its own black edges.
+fn empty_edges(area: (u32, u32, u32, u32), width: u32, height: u32) -> (u32, u32, u32, u32) {
+    let near = area.0.min(area.1);
+    let far = (width - area.2).min(height - area.3).min(near);
+    // Even sizes, for the encoder's half-size colour planes: rather show
+    // one empty pixel more than cut a drawn one.
+    let even = |size: u32, mut near: u32, mut far: u32| {
+        if (size - near - far) % 2 == 1 {
+            if far > 0 {
+                far -= 1;
+            } else {
+                near = near.saturating_sub(1);
             }
         }
-        gst::PadProbeReturn::Ok
-    });
+        (near, far)
+    };
+    let (left, right) = even(width, near, far);
+    let (top, bottom) = even(height, near, far);
+    (left, top, right, bottom)
+}
+
+/// The part of a frame that isn't black: left, top, right, bottom
+/// (exclusive). `color` says which bytes of a pixel are its colour.
+fn drawn_area(data: &[u8], stride: usize, width: u32, height: u32, color: [usize; 3]) -> Option<(u32, u32, u32, u32)> {
+    let (width, height) = (width as usize, height as usize);
+    let drawn = |row: usize, column: usize| {
+        let at = row * stride + column * 4;
+        data.get(at..at + 4).is_some_and(|pixel| color.iter().any(|&byte| pixel[byte] != 0))
+    };
+    let row_drawn = |row: usize| (0..width).any(|column| drawn(row, column));
+    let top = (0..height).find(|&row| row_drawn(row))?;
+    let bottom = (top..height).rev().find(|&row| row_drawn(row))? + 1;
+    let mut left = width;
+    let mut right = 0;
+    for row in top..bottom {
+        if let Some(first) = (0..left).find(|&column| drawn(row, column)) {
+            left = first;
+        }
+        if let Some(last) = (right..width).rev().find(|&column| drawn(row, column)) {
+            right = last + 1;
+        }
+    }
+    (left < right).then_some((left as u32, top as u32, right as u32, bottom as u32))
 }
 
 /// What went wrong, from the pipeline's bus: GStreamer's message and its
@@ -204,7 +370,7 @@ impl Capture {
             match Self::check_camera(&pipeline) {
                 Ok(()) => {
                     tracing::info!(camera = name, "starting the camera");
-                    return Self::run(pipeline, outputs, 2, "camera");
+                    return Self::run(pipeline, outputs, 2, "camera", None);
                 }
                 Err(error) => {
                     tracing::warn!(camera = name, "camera won't start: {error}");
@@ -231,35 +397,45 @@ impl Capture {
 
     /// A screen (or window) from the ScreenCast portal: `fd` is the portal's
     /// PipeWire connection and `node` the stream on it.
+    /// `window`: a single window rather than a whole screen.
     #[cfg(target_os = "linux")]
-    pub fn screen(fd: RawFd, node: u32, outputs: Outputs) -> anyhow::Result<Self> {
+    pub fn screen(fd: RawFd, node: u32, window: bool, outputs: Outputs) -> anyhow::Result<Self> {
         Self::screen_from(
             &format!(
                 "pipewiresrc name=screen fd={fd} path={node} do-timestamp=true keepalive-time=1000 \
                  resend-last=true always-copy=true"
             ),
+            window,
             outputs,
         )
     }
 
     /// A screen from any GStreamer source `description`.
-    pub fn screen_from(description: &str, outputs: Outputs) -> anyhow::Result<Self> {
+    pub fn screen_from(description: &str, window: bool, outputs: Outputs) -> anyhow::Result<Self> {
         gst::init()?;
         // Windows captures into GPU memory; bring it back for converting.
         let download = if cfg!(windows) { "d3d11download ! " } else { "" };
+        // A window may come with an empty border to cut off (Linux only).
+        let trim = if window && cfg!(target_os = "linux") { "videocrop name=trim ! " } else { "" };
         // Keep the screen's shape, at most 1080p, at most 30 frames a second.
         let pipeline = parse(&format!(
-            "{description} ! videorate max-rate=30 drop-only=true ! {download}videoconvert ! videoscale ! \
+            "{description} ! {trim}videorate max-rate=30 drop-only=true ! {download}videoconvert ! videoscale ! \
              video/x-raw,format=I420,width=[16,{SCREEN_WIDTH}],height=[16,{SCREEN_HEIGHT}],pixel-aspect-ratio=1/1 ! \
              appsink name=sink sync=false max-buffers=1 drop=true"
         ))?;
         square_pixels(&pipeline);
-        restart_on_resize(&pipeline);
+        let watch = watch_resizes(&pipeline, pipeline.by_name("trim"));
         // A preview of your own screen is only a reminder; keep it cheap.
-        Self::run(pipeline, outputs, 6, "screen")
+        Self::run(pipeline, outputs, 6, "screen", watch)
     }
 
-    fn run(pipeline: gst::Pipeline, outputs: Outputs, preview_every: u64, what: &str) -> anyhow::Result<Self> {
+    fn run(
+        pipeline: gst::Pipeline,
+        outputs: Outputs,
+        preview_every: u64,
+        what: &str,
+        watch: Option<Arc<Mutex<Watch>>>,
+    ) -> anyhow::Result<Self> {
         let Outputs { video, preview, on_preview, on_end } = outputs;
         let sink = pipeline
             .by_name("sink")
@@ -331,9 +507,18 @@ impl Capture {
         let stopping = Arc::new(AtomicBool::new(false));
         std::thread::spawn({
             let stopping = stopping.clone();
+            let pipeline = pipeline.downgrade();
             move || {
                 while !stopping.load(Ordering::Relaxed) {
                     std::thread::sleep(REPEAT_AFTER / 4);
+                    if let Some(watch) = &watch
+                        && watch.lock().unwrap().should_restart()
+                        && let Some(pipeline) = pipeline.upgrade()
+                    {
+                        tracing::info!("the shared window changed size and stopped; restarting the capture");
+                        let _ = pipeline.set_state(gst::State::Null);
+                        let _ = pipeline.set_state(gst::State::Playing);
+                    }
                     let mut latest = latest.lock().unwrap();
                     let Some((sample, at)) = latest.as_mut() else { continue };
                     if at.elapsed() < REPEAT_AFTER {
@@ -420,4 +605,42 @@ fn to_i420(frame: &gst_video::VideoFrameRef<&gst::BufferRef>) -> I420Buffer {
         }
     }
     i420
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{drawn_area, empty_edges};
+
+    #[test]
+    fn crops_only_what_a_window_adds() {
+        // LibreWolf: its helper surface 200 pixels up and left, and 20-pixel shadow margins.
+        assert_eq!(empty_edges((218, 218, 1062, 1178), 1082, 1198), (218, 218, 20, 20));
+        // A black page in it: its own black reaches the bottom margin but stays.
+        assert_eq!(empty_edges((220, 220, 912, 368), 932, 480), (220, 220, 20, 20));
+        // A black terminal with a few lines of text: only its few empty pixels go.
+        assert_eq!(empty_edges((4, 4, 300, 100), 800, 600), (4, 4, 4, 4));
+        // A film with black bars, filling the window's width: nothing goes.
+        assert_eq!(empty_edges((0, 100, 800, 500), 800, 600), (0, 0, 0, 0));
+        // Odd sizes become even by keeping a pixel more, never cutting one.
+        assert_eq!(empty_edges((218, 218, 1063, 1179), 1083, 1199), (218, 218, 19, 19));
+        assert_eq!(empty_edges((3, 3, 800, 600), 800, 600), (2, 2, 0, 0));
+    }
+
+    #[test]
+    fn finds_what_is_drawn() {
+        let (width, height, stride) = (8u32, 6u32, 8 * 4 + 4);
+        // Opaque black, with alpha last (BGRA) or first (ARGB).
+        for (alpha, color) in [(3, [0, 1, 2]), (0, [1, 2, 3])] {
+            let mut data = vec![0u8; stride * height as usize];
+            for row in data.chunks_mut(stride) {
+                for pixel in row[..width as usize * 4].chunks_mut(4) {
+                    pixel[alpha] = 255;
+                }
+            }
+            assert_eq!(drawn_area(&data, stride, width, height, color), None);
+            data[stride + 2 * 4 + color[0]] = 9;
+            data[4 * stride + 5 * 4 + color[2]] = 9;
+            assert_eq!(drawn_area(&data, stride, width, height, color), Some((2, 1, 6, 5)));
+        }
+    }
 }

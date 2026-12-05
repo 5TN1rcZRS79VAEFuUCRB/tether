@@ -90,7 +90,7 @@ pub async fn start(choice: Choice, outputs: Outputs) -> anyhow::Result<(Capture,
             format!("d3d11screencapturesrc capture-api=wgc window-handle={handle} show-cursor=true")
         }
     };
-    let capture = tokio::task::spawn_blocking(move || Capture::screen_from(&source, outputs)).await??;
+    let capture = tokio::task::spawn_blocking(move || Capture::screen_from(&source, false, outputs)).await??;
     Ok((capture, Session))
 }
 

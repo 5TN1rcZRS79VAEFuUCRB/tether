@@ -582,6 +582,8 @@ impl Ui {
     }
 
     pub fn toast(&self, text: &str) {
+        // In the log too: toasts are often the only sign something went wrong.
+        tracing::info!(text, "toast");
         self.toasts.add_toast(adw::Toast::new(text));
     }
 

@@ -443,7 +443,9 @@ impl Engine {
         let options = TrackPublishOptions {
             source: TrackSource::Screenshare,
             simulcast: false,
-            video_encoding: Some(VideoEncoding { max_bitrate: 3_000_000, max_framerate: 30.0 }),
+            // Text and moving pictures in 1080p at 30 frames a second need
+            // about this much; the connection's own limits still apply.
+            video_encoding: Some(VideoEncoding { max_bitrate: 5_000_000, max_framerate: 30.0 }),
             ..Default::default()
         };
         let video = match self.room.local_participant().publish_track(LocalTrack::Video(track), options).await {

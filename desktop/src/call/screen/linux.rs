@@ -34,6 +34,9 @@ impl Session {
 }
 
 pub async fn start(_choice: Choice, outputs: Outputs) -> anyhow::Result<(Capture, Session)> {
+    if let Err(error) = ready_picker().await {
+        tracing::info!("couldn't check the screen-share portal: {error}");
+    }
     let portal = Screencast::new().await.context("Screen sharing isn't available here")?;
     let session = portal.create_session(Default::default()).await?;
     let options = SelectSourcesOptions::default()
@@ -50,11 +53,12 @@ pub async fn start(_choice: Choice, outputs: Outputs) -> anyhow::Result<(Capture
         }
         Err(error) => return Err(error.into()),
     };
-    let node = streams.streams().first().ok_or_else(|| anyhow::anyhow!("Nothing was picked to share."))?;
-    let node = node.pipe_wire_node_id();
+    let stream = streams.streams().first().ok_or_else(|| anyhow::anyhow!("Nothing was picked to share."))?;
+    let node = stream.pipe_wire_node_id();
+    let window = stream.source_type() == Some(SourceType::WINDOW);
     let fd = portal.open_pipe_wire_remote(&session, Default::default()).await?;
     let raw = fd.as_raw_fd();
-    match tokio::task::spawn_blocking(move || Capture::screen(raw, node, outputs)).await? {
+    match tokio::task::spawn_blocking(move || Capture::screen(raw, node, window, outputs)).await? {
         Ok(capture) => Ok((capture, Session { _fd: fd, session, _portal: portal })),
         Err(error) => {
             let _ = session.close().await;
@@ -89,4 +93,81 @@ pub async fn sound() -> anyhow::Result<Sound> {
     });
     // Killed when dropped; its stdin closing also tells it to stop.
     Ok(Sound { _keep: Box::new(child), chunks })
+}
+
+/// The wlroots screen-share portal reads its settings only when it starts,
+/// so after Tether's installer names Tether's picker in them, a portal that
+/// was already running keeps offering its own (or none). Restart it then,
+/// once: the settings are newer than the portal. It's run by systemd on
+/// the desktops that use it.
+async fn ready_picker() -> anyhow::Result<()> {
+    let Some(config) = portal_config() else { return Ok(()) };
+    let Ok(text) = std::fs::read_to_string(&config) else { return Ok(()) };
+    let ours = text
+        .lines()
+        .any(|line| line.trim_start().starts_with("chooser_cmd") && line.contains(crate::share_picker::ARGUMENT));
+    if !ours {
+        return Ok(());
+    }
+    let written = std::fs::metadata(&config)?.modified()?;
+    const UNIT: &str = "xdg-desktop-portal-wlr.service";
+    let connection = zbus::Connection::session().await?;
+    let manager = zbus::Proxy::new(
+        &connection,
+        "org.freedesktop.systemd1",
+        "/org/freedesktop/systemd1",
+        "org.freedesktop.systemd1.Manager",
+    )
+    .await?;
+    // Read fresh every time: systemd only reports changes to those who ask.
+    let unit = async || -> zbus::Result<zbus::Proxy<'static>> {
+        let path: zbus::OwnedObjectPath = manager.call("GetUnit", &(UNIT,)).await?;
+        zbus::proxy::Builder::new(&connection)
+            .destination("org.freedesktop.systemd1")
+            .path(path)
+            .interface("org.freedesktop.systemd1.Unit")
+            .cache_properties(zbus::proxy::CacheProperties::No)
+            .build()
+            .await
+    };
+    let current = unit().await?;
+    if current.get_property::<String>("ActiveState").await? != "active" {
+        // Not running: it reads the settings when it next starts.
+        return Ok(());
+    }
+    let since: u64 = current.get_property("ActiveEnterTimestamp").await?;
+    if std::time::UNIX_EPOCH + std::time::Duration::from_micros(since) >= written {
+        return Ok(());
+    }
+    tracing::info!("restarting the screen-share portal so it uses Tether's picker");
+    let _job: zbus::OwnedObjectPath = manager.call("RestartUnit", &(UNIT, "replace")).await?;
+    // Ready once the new one is up (it's up when it has its D-Bus name).
+    for _ in 0..50 {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        let restarted = unit().await?;
+        if restarted.get_property::<String>("ActiveState").await? == "active"
+            && restarted.get_property::<u64>("ActiveEnterTimestamp").await? > since
+        {
+            break;
+        }
+    }
+    Ok(())
+}
+
+/// The settings file xdg-desktop-portal-wlr reads, as it picks it: one
+/// named after the desktop wins over the plain one.
+fn portal_config() -> Option<std::path::PathBuf> {
+    let base = std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|value| !value.is_empty())
+        .map(std::path::PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| std::path::Path::new(&home).join(".config")))?
+        .join("xdg-desktop-portal-wlr");
+    let desktops = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
+    for desktop in desktops.split(':').filter(|desktop| !desktop.is_empty()) {
+        let named = base.join(desktop);
+        if named.is_file() {
+            return Some(named);
+        }
+    }
+    Some(base.join("config"))
 }
