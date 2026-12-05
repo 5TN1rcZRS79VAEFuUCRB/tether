@@ -49,6 +49,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Videocam
+import androidx.compose.material.icons.outlined.EmojiEmotions
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
@@ -89,7 +90,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
@@ -343,8 +346,23 @@ fun Chat(tether: Tether, client: TetherClient, conversationId: String, onBack: (
     }
 }
 
-/** Offered first when reacting. */
-private val QUICK_REACTIONS = listOf("👍", "❤️", "😂", "😮", "😢", "🙏")
+/** Every emoji, searchable, with recently used ones first. */
+@Composable
+private fun EmojiPicker(onDismiss: () -> Unit, onPick: (String) -> Unit) {
+    Dialog(onDismiss) {
+        Surface(shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth().height(420.dp)) {
+            AndroidView(
+                factory = { context ->
+                    // Its colours come from the theme: follow the phone's light or dark mode.
+                    EmojiPickerView(ContextThemeWrapper(context, android.R.style.Theme_DeviceDefault_DayNight)).apply {
+                        setOnEmojiPickedListener { onPick(it.emoji) }
+                    }
+                },
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+    }
+}
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -518,15 +536,11 @@ private fun MessageItem(
                 color = dim,
             )
             if (answerable) {
-                Row(Modifier.padding(horizontal = 4.dp)) {
-                    QUICK_REACTIONS.forEach { emoji ->
-                        TextButton(
-                            { menu = false; onReact(if (mine == emoji) null else emoji) },
-                            Modifier.width(48.dp),
-                        ) { Text(emoji, style = MaterialTheme.typography.titleLarge) }
-                    }
-                    IconButton({ menu = false; picker = true }) { Icon(Icons.Default.AddReaction, "More Reactions") }
-                }
+                DropdownMenuItem(
+                    { Text("React") },
+                    { menu = false; picker = true },
+                    leadingIcon = { Icon(Icons.Default.AddReaction, null) },
+                )
                 DropdownMenuItem({ Text("Reply") }, { menu = false; onReply() })
             }
             if (body is MessageBody.Text) {
@@ -538,22 +552,8 @@ private fun MessageItem(
             }
         }
         if (picker) {
-            Dialog({ picker = false }) {
-                Surface(shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth().height(420.dp)) {
-                    AndroidView(
-                        factory = { context ->
-                            // Its colours come from the theme: follow the phone's light or dark mode.
-                            EmojiPickerView(ContextThemeWrapper(context, android.R.style.Theme_DeviceDefault_DayNight)).apply {
-                                setOnEmojiPickedListener { picked ->
-                                    picker = false
-                                    onReact(if (mine == picked.emoji) null else picked.emoji)
-                                }
-                            }
-                        },
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                }
-            }
+            // Choosing your current reaction again takes it back.
+            EmojiPicker({ picker = false }) { picker = false; onReact(if (mine == it) null else it) }
         }
         if (selecting && body is MessageBody.Text) {
             // Press and hold a word here to start selecting; drag the handles for more.
@@ -654,6 +654,10 @@ private fun Composer(
     onSend: () -> Unit,
 ) {
     val focus = remember { FocusRequester() }
+    // The text with its cursor, so an emoji goes in where the cursor is.
+    var field by remember { mutableStateOf(TextFieldValue(draft, TextRange(draft.length))) }
+    if (field.text != draft) field = TextFieldValue(draft, TextRange(draft.length))
+    var emojis by remember { mutableStateOf(false) }
     // Choosing Reply puts the cursor here.
     LaunchedEffect(replyingTo?.id) { if (replyingTo != null) runCatching { focus.requestFocus() } }
     Column(Modifier.fillMaxWidth().navigationBarsPadding().imePadding()) {
@@ -696,9 +700,15 @@ private fun Composer(
         Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onAttach, enabled = enabled) { Icon(Icons.Default.AttachFile, "Send a File") }
             TextField(
-                value = draft,
-                onValueChange = onDraft,
+                value = field,
+                onValueChange = {
+                    field = it
+                    if (it.text != draft) onDraft(it.text)
+                },
                 placeholder = { Text("Message") },
+                trailingIcon = {
+                    IconButton({ emojis = true }, enabled = enabled) { Icon(Icons.Outlined.EmojiEmotions, "Insert an Emoji") }
+                },
                 enabled = enabled,
                 maxLines = 6,
                 shape = RoundedCornerShape(24.dp),
@@ -709,6 +719,17 @@ private fun Composer(
                 ),
                 modifier = Modifier.weight(1f).focusRequester(focus),
             )
+            if (emojis) {
+                EmojiPicker({ emojis = false }) { emoji ->
+                    emojis = false
+                    val start = minOf(field.selection.start, field.selection.end)
+                    val end = maxOf(field.selection.start, field.selection.end)
+                    val text = field.text.replaceRange(start, end, emoji)
+                    field = TextFieldValue(text, TextRange(start + emoji.length))
+                    onDraft(text)
+                    runCatching { focus.requestFocus() }
+                }
+            }
             if (draft.isBlank()) {
                 FilledIconButton(onRecord, Modifier.padding(start = 8.dp), enabled = enabled) {
                     Icon(Icons.Default.Mic, "Record a Voice Message")

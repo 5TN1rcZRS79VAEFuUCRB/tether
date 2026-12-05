@@ -18,9 +18,6 @@ use crate::{dialogs, pictures, rt, ui::Ui, voice};
 /// Images up to this size are shown inline.
 const INLINE_IMAGE_LIMIT: u64 = 20 * 1024 * 1024;
 
-/// Offered first when reacting.
-const QUICK_REACTIONS: [&str; 6] = ["👍", "❤️", "😂", "😮", "😢", "🙏"];
-
 pub struct ConversationView {
     pub id: String,
     ui: Weak<Ui>,
@@ -106,6 +103,24 @@ impl ConversationView {
         frame.add_css_class("composer-frame");
         frame.set_hexpand(true);
         frame.append(&input);
+        let emoji = gtk::Button::builder()
+            .icon_name("face-smile-symbolic")
+            .tooltip_text("Insert an Emoji")
+            .valign(gtk::Align::End)
+            .build();
+        emoji.add_css_class("circular");
+        emoji.add_css_class("flat");
+        emoji.add_css_class("composer-emoji");
+        // GTK's own emoji chooser, which types into the message at the cursor.
+        emoji.connect_clicked(clone!(
+            #[weak]
+            input,
+            move |_| {
+                input.grab_focus();
+                input.emit_insert_emoji();
+            }
+        ));
+        frame.append(&emoji);
         let attach = gtk::Button::builder()
             .icon_name("mail-attachment-symbolic")
             .tooltip_text("Send a File")
@@ -907,38 +922,13 @@ impl ConversationView {
         let active = self.composer.is_sensitive();
         let answerable = matches!(message.body, MessageBody::Text { .. } | MessageBody::Attachment(_));
         if active && answerable && message.status != MessageStatus::Failed {
-            let react = gio::SimpleAction::new("react", Some(glib::VariantTy::STRING));
+            // Any emoji, from GTK's picker.
+            let react = gio::SimpleAction::new("react", None);
             let (id, mine) = (
                 message.id.clone(),
                 message.reactions.iter().find(|reaction| reaction.mine).map(|reaction| reaction.emoji.clone()),
             );
             react.connect_activate(clone!(
-                #[weak(rename_to = view)]
-                self,
-                move |_, emoji| {
-                    let Some(emoji) = emoji.and_then(|emoji| emoji.get::<String>()) else { return };
-                    // Choosing your current reaction again takes it back.
-                    view.react(&id, (mine.as_deref() != Some(emoji.as_str())).then_some(emoji));
-                }
-            ));
-            actions.add_action(&react);
-            let row = gio::Menu::new();
-            for emoji in QUICK_REACTIONS {
-                let item = gio::MenuItem::new(Some(emoji), None);
-                item.set_action_and_target_value(Some("msg.react"), Some(&emoji.to_variant()));
-                row.append_item(&item);
-            }
-            let section = gio::MenuItem::new_section(None, &row);
-            section.set_attribute_value("display-hint", Some(&"horizontal-buttons".to_variant()));
-            menu.append_item(&section);
-
-            // Any emoji, from GTK's picker.
-            let more = gio::SimpleAction::new("react-more", None);
-            let (id, mine) = (
-                message.id.clone(),
-                message.reactions.iter().find(|reaction| reaction.mine).map(|reaction| reaction.emoji.clone()),
-            );
-            more.connect_activate(clone!(
                 #[weak(rename_to = view)]
                 self,
                 #[weak]
@@ -951,6 +941,7 @@ impl ConversationView {
                         #[weak]
                         view,
                         move |_, emoji| {
+                            // Choosing your current reaction again takes it back.
                             view.react(&id, (mine.as_deref() != Some(emoji)).then(|| emoji.to_owned()));
                         }
                     ));
@@ -962,8 +953,8 @@ impl ConversationView {
                     chooser.popup();
                 }
             ));
-            actions.add_action(&more);
-            menu.append(Some("More Reactions…"), Some("msg.react-more"));
+            actions.add_action(&react);
+            menu.append(Some("React…"), Some("msg.react"));
 
             let reply = gio::SimpleAction::new("reply", None);
             let message = message.clone();

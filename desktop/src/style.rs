@@ -93,6 +93,12 @@ button.reaction.mine {
 .composer-frame textview {
     background: none;
 }
+.composer-frame .composer-emoji {
+    margin: -6px -8px -6px 4px;
+    min-width: 32px;
+    min-height: 32px;
+    padding: 0;
+}
 .share-preview {
     border-radius: 8px;
     background-color: alpha(currentColor, 0.08);
