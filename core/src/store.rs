@@ -138,6 +138,16 @@ CREATE TABLE call_groups (
 ALTER TABLE account ADD COLUMN backup_seen TEXT;
 ALTER TABLE account ADD COLUMN backup_uploaded_at INTEGER NOT NULL DEFAULT 0;
 "#,
+    r#"
+-- People whose devices the server said were removed from a conversation
+-- (they restored their account on a new device): their new device may be
+-- added back, and only theirs.
+CREATE TABLE rejoins (
+    group_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    PRIMARY KEY (group_id, user_id)
+);
+"#,
 ];
 
 /// Open (or create) the database at `path`, unlocked with `key`.

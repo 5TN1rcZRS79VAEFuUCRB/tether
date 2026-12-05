@@ -47,6 +47,9 @@ pub(crate) struct FollowUps {
     pub membership: Vec<(String, String, bool)>,
     /// `(conversation, user, device)`: devices the server says are gone.
     pub gone_devices: Vec<(String, String, String)>,
+    /// `(conversation, user)`: someone who restored their account, whose new
+    /// device should be added back.
+    pub rejoins: BTreeSet<(String, String)>,
     /// People whose new profile picture should be downloaded.
     pub pictures: BTreeSet<String>,
     /// Conversations that should get this account's profile (new people in them).
@@ -296,11 +299,35 @@ impl Client {
             InboxKind::DeviceAdded => {
                 if item.sender_user_id == self.account().user_id {
                     self.follow_ups().own_devices = true;
+                } else if connection
+                    .query_row(
+                        "SELECT 1 FROM rejoins WHERE group_id = ?1 AND user_id = ?2",
+                        params![item.group_id, item.sender_user_id],
+                        |_| Ok(()),
+                    )
+                    .optional()?
+                    .is_some()
+                {
+                    // Someone who restored their account is back: add their
+                    // new device, as only they can have (its certificate is
+                    // checked against their identity key).
+                    self.follow_ups().rejoins.insert((item.group_id.clone(), item.sender_user_id.clone()));
                 }
                 Ok(())
             }
             InboxKind::DeviceRemoved => {
                 if let Some((user, device)) = proto::parse_credential_identity(&item.payload) {
+                    // Someone else in the conversation: they may come back on
+                    // a restored account.
+                    let provider = Provider::new(self.crypto(), connection);
+                    if user != self.account().user_id
+                        && crate::groups::member_ids(&provider, connection, &item.group_id).contains(&user)
+                    {
+                        connection.execute(
+                            "INSERT OR IGNORE INTO rejoins (group_id, user_id) VALUES (?1, ?2)",
+                            params![item.group_id, user],
+                        )?;
+                    }
                     self.follow_ups().gone_devices.push((item.group_id.clone(), user, device));
                 }
                 Ok(())
@@ -672,6 +699,12 @@ impl Client {
                 keep(error);
             }
         }
+        for (id, user) in &work.rejoins {
+            if let Err(error) = self.add_back(id, user).await {
+                self.follow_ups().rejoins.insert((id.clone(), user.clone()));
+                keep(error);
+            }
+        }
         for id in &work.proposals {
             if let Err(error) = self.commit_proposals(id).await {
                 self.follow_ups().proposals.insert(id.clone());
@@ -763,6 +796,16 @@ impl Client {
             Ok(Some((commit, welcome)))
         })
         .await?;
+        Ok(())
+    }
+
+    /// Add back someone who restored their account on a new device.
+    async fn add_back(&self, conversation_id: &str, user_id: &str) -> Result<()> {
+        if self.add_devices(conversation_id, &[user_id.to_owned()]).await? {
+            self.send_meta(conversation_id).await?;
+        }
+        self.db()
+            .execute("DELETE FROM rejoins WHERE group_id = ?1 AND user_id = ?2", params![conversation_id, user_id])?;
         Ok(())
     }
 

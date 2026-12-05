@@ -1,4 +1,5 @@
-//! First run: create an account, or link this device to one.
+//! First run: create an account, link this device to one, or restore one
+//! with its recovery key.
 
 use std::rc::Rc;
 
@@ -71,8 +72,11 @@ pub fn show(window: &adw::ApplicationWindow, config: ClientConfig, done: impl Fn
     let buttons = gtk::Box::new(gtk::Orientation::Vertical, 12);
     let create = pill("Create Account", true);
     let link = pill("Link This Device", false);
+    let restore = gtk::Button::builder().label("Restore with Recovery Key").halign(gtk::Align::Center).build();
+    restore.add_css_class("flat");
     buttons.append(&create);
     buttons.append(&link);
+    buttons.append(&restore);
     welcome.set_child(Some(&buttons));
     let welcome_toolbar = adw::ToolbarView::new();
     welcome_toolbar.add_top_bar(&adw::HeaderBar::builder().show_title(false).build());
@@ -80,7 +84,13 @@ pub fn show(window: &adw::ApplicationWindow, config: ClientConfig, done: impl Fn
     navigation.add(&adw::NavigationPage::builder().title("Tether").child(&welcome_toolbar).build());
 
     let create_page = create_page(config.clone(), done.clone());
+    let restore_page = restore_page(config.clone(), done.clone());
     let link_page = link_page(config, done);
+    restore.connect_clicked(clone!(
+        #[weak]
+        navigation,
+        move |_| navigation.push(&restore_page)
+    ));
     create.connect_clicked(clone!(
         #[weak]
         navigation,
@@ -149,6 +159,77 @@ fn create_page(config: ClientConfig, done: Done) -> adw::NavigationPage {
         }
     ));
     page("Create Account", &content)
+}
+
+fn restore_page(config: ClientConfig, done: Done) -> adw::NavigationPage {
+    let username = entry_row("Username", "");
+    let key = adw::PasswordEntryRow::builder().title("Recovery key").build();
+    let device = entry_row("Device name", &glib::host_name());
+    let server = entry_row("Server", DEFAULT_SERVER);
+    let content = column();
+    let explain = gtk::Label::builder()
+        .label(
+            "Use this if you've lost every device with Tether on it. Your conversations come back, and the \
+             people in them add this device back as they come online. Any other device still signed in to \
+             your account is signed out.",
+        )
+        .wrap(true)
+        .build();
+    content.append(&explain);
+    let account = adw::PreferencesGroup::builder().title("Your account").build();
+    account.add(&username);
+    account.add(&key);
+    content.append(&account);
+    content.append(&group("This device", &[&device]));
+    content.append(&group("Server", &[&server]));
+    let error = error_label();
+    content.append(&error);
+    let button = pill("Restore Account", true);
+    content.append(&button);
+    button.connect_clicked(clone!(
+        #[weak]
+        username,
+        #[weak]
+        key,
+        #[weak]
+        device,
+        #[weak]
+        server,
+        #[weak]
+        error,
+        move |button| {
+            let mut config = config.clone();
+            config.server_url = server.text().trim().to_owned();
+            let (name, recovery_key, device_name) =
+                (username.text().to_string(), key.text().to_string(), device.text().to_string());
+            let done = done.clone();
+            button.set_sensitive(false);
+            button.set_label("Restoring…");
+            error.set_visible(false);
+            glib::spawn_future_local(clone!(
+                #[weak]
+                button,
+                #[weak]
+                error,
+                async move {
+                    let result = rt::run(async move {
+                        Client::recover(config, &name, &recovery_key, &device_name, platform()).await
+                    })
+                    .await;
+                    match result {
+                        Ok(client) => done(client),
+                        Err(problem) => {
+                            error.set_label(&problem.to_string());
+                            error.set_visible(true);
+                            button.set_sensitive(true);
+                            button.set_label("Restore Account");
+                        }
+                    }
+                }
+            ));
+        }
+    ));
+    page("Restore Account", &content)
 }
 
 fn link_page(config: ClientConfig, done: Done) -> adw::NavigationPage {

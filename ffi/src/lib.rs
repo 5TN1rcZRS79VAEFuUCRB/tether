@@ -89,6 +89,24 @@ pub async fn register(
     Ok(TetherClient::new(client))
 }
 
+/// Restore an account on this device with its recovery key. Every other
+/// device of the account is signed out and removed.
+#[uniffi::export]
+pub async fn recover(
+    config: ClientConfig,
+    username: String,
+    recovery_key: String,
+    device_name: String,
+    platform: String,
+) -> Result<Arc<TetherClient>, TetherError> {
+    let config = config.try_into()?;
+    let client = run(async move {
+        tether_core::Client::recover(config, &username, &recovery_key, &device_name, &platform).await
+    })
+    .await?;
+    Ok(TetherClient::new(client))
+}
+
 /// Open the account already on this device.
 #[uniffi::export]
 pub async fn open(config: ClientConfig) -> Result<Arc<TetherClient>, TetherError> {
@@ -376,6 +394,19 @@ impl TetherClient {
     }
 
     /// Set your profile picture (a small square PNG or JPEG), or remove it with `None`.
+    /// A new recovery key, to show once; any earlier one stops working.
+    pub async fn set_up_recovery(&self) -> Result<String, TetherError> {
+        call!(self, |client| client.set_up_recovery())
+    }
+
+    pub async fn turn_off_recovery(&self) -> Result<(), TetherError> {
+        call!(self, |client| client.turn_off_recovery())
+    }
+
+    pub async fn recovery_enabled(&self) -> Result<bool, TetherError> {
+        call!(self, |client| client.recovery_enabled())
+    }
+
     pub async fn set_picture(&self, image: Option<Vec<u8>>, mime: String) -> Result<(), TetherError> {
         call!(self, |client| client.set_picture(image.as_deref(), &mime))
     }

@@ -171,6 +171,12 @@ impl Api {
         Ok(())
     }
 
+    /// DELETE that answers with no body.
+    pub async fn delete(&self, path: &str) -> Result<()> {
+        Self::check(self.request(Method::DELETE, path, None, true).await?).await?;
+        Ok(())
+    }
+
     /// GET that may answer 202 "pending" (link polling): `None` while pending.
     pub async fn get_pending<T: DeserializeOwned>(&self, path: &str) -> Result<Option<T>> {
         let response = self.request(Method::GET, path, None, false).await?;

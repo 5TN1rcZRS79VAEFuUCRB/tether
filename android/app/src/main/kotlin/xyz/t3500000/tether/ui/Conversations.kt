@@ -1,11 +1,13 @@
 package xyz.t3500000.tether.ui
 
+import android.content.ClipData
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
 import android.net.Uri
 import android.os.Build
+import android.os.PersistableBundle
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -22,7 +24,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.MoreVert
@@ -38,6 +43,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -54,8 +60,13 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.ClipEntry
+import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -232,7 +243,7 @@ private fun AccountDialog(tether: Tether, client: TetherClient, onDone: () -> Un
         confirmButton = { TextButton(onDone, enabled = !busy) { Text("Close") } },
         text = {
             Column(
-                Modifier.fillMaxWidth(),
+                Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
@@ -251,6 +262,7 @@ private fun AccountDialog(tether: Tether, client: TetherClient, onDone: () -> Un
                     textAlign = TextAlign.Center,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                RecoverySection(client, enabled = !busy)
                 Text(
                     "Signed in on ${tether.serverUrl.removePrefix("https://")}.",
                     style = MaterialTheme.typography.bodySmall,
@@ -259,6 +271,127 @@ private fun AccountDialog(tether: Tether, client: TetherClient, onDone: () -> Un
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error, textAlign = TextAlign.Center) }
             }
         },
+    )
+}
+
+/** The recovery key: set one up, replace it, or turn it off. */
+@Composable
+private fun RecoverySection(client: TetherClient, enabled: Boolean) {
+    val scope = rememberCoroutineScope()
+    // null while checking.
+    var on by remember { mutableStateOf<Boolean?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var key by remember { mutableStateOf<String?>(null) }
+    var asking by remember { mutableStateOf<String?>(null) }
+    var unchecked by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(client) {
+        runCatching { client.recoveryEnabled() }
+            .onSuccess { on = it }
+            .onFailure { unchecked = "Couldn't check whether it's on: ${it.message}" }
+    }
+    fun makeKey() {
+        busy = true
+        error = null
+        scope.launch {
+            runCatching { client.setUpRecovery() }
+                .onSuccess { key = it; on = true }
+                .onFailure { error = "Couldn't set up a recovery key: ${it.message}" }
+            busy = false
+        }
+    }
+    fun turnOff() {
+        busy = true
+        error = null
+        scope.launch {
+            runCatching { client.turnOffRecovery() }
+                .onSuccess { on = false }
+                .onFailure { error = "Couldn't turn it off: ${it.message}" }
+            busy = false
+        }
+    }
+    Text("Recovery Key", Modifier.padding(top = 8.dp), style = MaterialTheme.typography.titleSmall)
+    Text(
+        when (on) {
+            null -> unchecked ?: "Checking…"
+            true -> "On. With your username and recovery key you can restore your account and conversations on a new device if you lose all of yours."
+            false -> "Off. If you lose every device with Tether on it, your account and conversations are gone. A recovery key lets you restore them on a new device."
+        },
+        style = MaterialTheme.typography.bodySmall,
+        textAlign = TextAlign.Center,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    val ready = on != null && enabled && !busy
+    if (on == true) {
+        OutlinedButton({ asking = "replace" }, enabled = ready) { Text("Make a New Recovery Key") }
+        TextButton({ asking = "off" }, enabled = ready) { Text("Turn Off") }
+    } else {
+        Button(::makeKey, enabled = ready) { Text("Set Up Recovery Key") }
+    }
+    error?.let { Text(it, color = MaterialTheme.colorScheme.error, textAlign = TextAlign.Center) }
+    when (asking) {
+        "replace" -> AlertDialog(
+            onDismissRequest = { asking = null },
+            title = { Text("Make a New Recovery Key?") },
+            text = { Text("Your current recovery key stops working.") },
+            confirmButton = { TextButton({ asking = null; makeKey() }) { Text("Make New Key") } },
+            dismissButton = { TextButton({ asking = null }) { Text("Cancel") } },
+        )
+        "off" -> AlertDialog(
+            onDismissRequest = { asking = null },
+            title = { Text("Turn Off the Recovery Key?") },
+            text = { Text("If you then lose every device with Tether on it, your account and conversations can't be restored.") },
+            confirmButton = { TextButton({ asking = null; turnOff() }) { Text("Turn Off") } },
+            dismissButton = { TextButton({ asking = null }) { Text("Cancel") } },
+        )
+    }
+    key?.let { shown -> RecoveryKeyDialog(shown) { key = null } }
+}
+
+/** A new recovery key, shown once, until it's been saved. */
+@Composable
+private fun RecoveryKeyDialog(key: String, onDone: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    val clipboard = LocalClipboard.current
+    var copied by remember { mutableStateOf(false) }
+    AlertDialog(
+        onDismissRequest = {},
+        title = { Text("Your Recovery Key") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(
+                    "Write it down, or keep it in a password manager: it's shown only this once. With it and your username, anyone can take over your account, so keep it private.",
+                )
+                Surface(
+                    Modifier.fillMaxWidth().semantics { contentDescription = "Recovery key" },
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    shape = MaterialTheme.shapes.medium,
+                ) {
+                    SelectionContainer {
+                        Text(
+                            // Two lines of four groups, rather than wherever it happens to wrap.
+                            key.split("-").chunked(4).joinToString("\n") { it.joinToString("-") },
+                            Modifier.fillMaxWidth().padding(16.dp),
+                            fontFamily = FontFamily.Monospace,
+                            style = MaterialTheme.typography.titleMedium,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
+                }
+                TextButton({
+                    scope.launch {
+                        val clip = ClipData.newPlainText("Tether recovery key", key)
+                        // Keeps it out of the clipboard preview on Android 13 and later.
+                        clip.description.extras = PersistableBundle().apply {
+                            putBoolean("android.content.extra.IS_SENSITIVE", true)
+                        }
+                        clipboard.setClipEntry(ClipEntry(clip))
+                        copied = true
+                    }
+                }) { Text(if (copied) "Copied" else "Copy") }
+            }
+        },
+        confirmButton = { TextButton(onDone) { Text("I've Saved It") } },
     )
 }
 

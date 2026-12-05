@@ -30,6 +30,7 @@ import xyz.t3500000.tether.core.TetherClient
 import xyz.t3500000.tether.core.accountExists
 import xyz.t3500000.tether.core.beginLink as beginLinking
 import xyz.t3500000.tether.core.open as openAccount
+import xyz.t3500000.tether.core.recover as recoverAccount
 import xyz.t3500000.tether.core.register as registerAccount
 
 class TetherApp : Application() {
@@ -163,6 +164,12 @@ class Tether(private val app: Application) {
     }
 
     suspend fun finishLinking(pending: PendingLink) = signedIn(pending.wait())
+
+    /** Restore an account with its recovery key; its other devices are signed out. */
+    suspend fun restore(username: String, recoveryKey: String) {
+        val config = withContext(Dispatchers.IO) { config() }
+        signedIn(recoverAccount(config, username.trim(), recoveryKey, deviceName, "android"))
+    }
 
     private fun signedIn(client: TetherClient) {
         client.listen(object : EventListener {

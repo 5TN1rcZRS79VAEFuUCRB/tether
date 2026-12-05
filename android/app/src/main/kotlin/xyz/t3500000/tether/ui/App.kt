@@ -56,6 +56,9 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -214,7 +217,7 @@ private fun Message(title: String, detail: String) {
     }
 }
 
-private enum class Step { Welcome, SignUp, Link }
+private enum class Step { Welcome, SignUp, Link, Restore }
 
 @Composable
 private fun Onboarding(tether: Tether) {
@@ -239,9 +242,13 @@ private fun Onboarding(tether: Tether) {
                     OutlinedButton({ step = Step.Link }, Modifier.fillMaxWidth().padding(top = 8.dp)) {
                         Text("I already have one")
                     }
+                    TextButton({ step = Step.Restore }, Modifier.padding(top = 8.dp)) {
+                        Text("Restore with recovery key")
+                    }
                 }
                 Step.SignUp -> SignUp(tether)
                 Step.Link -> Link(tether)
+                Step.Restore -> Restore(tether)
             }
         }
     }
@@ -281,6 +288,65 @@ private fun SignUp(tether: Tether) {
     )
     Button({ submit() }, Modifier.fillMaxWidth().padding(top = 8.dp), enabled = !busy && username.isNotBlank()) {
         Text(if (busy) "Creating…" else "Create account")
+    }
+}
+
+@Composable
+private fun Restore(tether: Tether) {
+    val scope = rememberCoroutineScope()
+    var username by rememberSaveable { mutableStateOf("") }
+    var key by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    val ready = !busy && username.isNotBlank() && key.isNotBlank()
+    val submit = {
+        if (ready) {
+            busy = true
+            error = null
+            scope.launch {
+                try {
+                    tether.restore(username, key)
+                } catch (failure: Exception) {
+                    error = failure.message
+                    busy = false
+                }
+            }
+        }
+    }
+    Text(
+        "Use this if you've lost every device with Tether on it. Your conversations come back, and the people in them add this phone back as they come online. Any other device still signed in to your account is signed out.",
+        textAlign = TextAlign.Center,
+        style = MaterialTheme.typography.bodyMedium,
+    )
+    OutlinedTextField(
+        value = username,
+        onValueChange = { username = it.lowercase().filter { char -> !char.isWhitespace() } },
+        label = { Text("Username") },
+        singleLine = true,
+        enabled = !busy,
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+        modifier = Modifier.fillMaxWidth().padding(top = 16.dp),
+    )
+    OutlinedTextField(
+        value = key,
+        onValueChange = { key = it.uppercase() },
+        label = { Text("Recovery key") },
+        supportingText = error?.let { { Text(it) } },
+        isError = error != null,
+        singleLine = true,
+        enabled = !busy,
+        visualTransformation = PasswordVisualTransformation(),
+        keyboardOptions = KeyboardOptions(
+            capitalization = KeyboardCapitalization.Characters,
+            autoCorrectEnabled = false,
+            keyboardType = KeyboardType.Password,
+            imeAction = ImeAction.Go,
+        ),
+        keyboardActions = KeyboardActions(onGo = { submit() }),
+        modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+    )
+    Button({ submit() }, Modifier.fillMaxWidth().padding(top = 8.dp), enabled = ready) {
+        Text(if (busy) "Restoring…" else "Restore account")
     }
 }
 

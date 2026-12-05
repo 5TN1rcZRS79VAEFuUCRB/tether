@@ -61,6 +61,40 @@ pub async fn confirm(parent: &impl IsA<gtk::Widget>, heading: &str, body: &str, 
     dialog.choose_future(Some(parent)).await == "ok"
 }
 
+/// Show a new recovery key, once, until it's been saved.
+pub async fn show_recovery_key(parent: &impl IsA<gtk::Widget>, key: &str) {
+    let dialog = adw::AlertDialog::new(
+        Some("Your Recovery Key"),
+        Some(
+            "Write it down, or keep it in a password manager: it's shown only this once. With it and your \
+             username, anyone can take over your account, so keep it private.",
+        ),
+    );
+    // Two lines of four groups, rather than wherever it happens to wrap.
+    let groups: Vec<&str> = key.split('-').collect();
+    let shown = groups.chunks(4).map(|line| line.join("-")).collect::<Vec<_>>().join("\n");
+    let label = gtk::Label::builder().label(&shown).selectable(true).justify(gtk::Justification::Center).build();
+    label.add_css_class("link-code");
+    label.add_css_class("title-4");
+    let copy = gtk::Button::builder().label("Copy").halign(gtk::Align::Center).build();
+    copy.add_css_class("pill");
+    let key = key.to_owned();
+    copy.connect_clicked(move |button| {
+        button.clipboard().set_text(&key);
+        button.set_label("Copied");
+    });
+    let content = gtk::Box::new(gtk::Orientation::Vertical, 12);
+    content.append(&label);
+    content.append(&copy);
+    dialog.set_extra_child(Some(&content));
+    dialog.add_responses(&[("done", "I've Saved It")]);
+    dialog.set_response_appearance("done", adw::ResponseAppearance::Suggested);
+    dialog.set_close_response("done");
+    // Not the key: a selectable label that starts focused shows up selected.
+    dialog.set_focus(Some(&copy));
+    dialog.choose_future(Some(parent)).await;
+}
+
 pub fn about(parent: &impl IsA<gtk::Widget>) {
     let dialog = adw::AboutDialog::builder()
         .application_name("Tether")

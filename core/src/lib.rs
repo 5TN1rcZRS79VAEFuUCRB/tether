@@ -14,6 +14,7 @@ mod merge;
 pub mod payload;
 mod profile;
 mod provider;
+mod recovery;
 pub mod seal;
 mod signals;
 mod store;

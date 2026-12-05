@@ -43,7 +43,7 @@ pub struct ClientConfig {
 }
 
 impl ClientConfig {
-    fn db_path(&self) -> PathBuf {
+    pub(crate) fn db_path(&self) -> PathBuf {
         self.data_dir.join("tether.db")
     }
 }
@@ -155,7 +155,7 @@ impl PendingLink {
 }
 
 /// The OpenMLS signer for a device key.
-fn signer_for(device_key: &SigningKey) -> SignatureKeyPair {
+pub(crate) fn signer_for(device_key: &SigningKey) -> SignatureKeyPair {
     SignatureKeyPair::from_raw(
         SignatureScheme::ED25519,
         device_key.to_bytes().to_vec(),
@@ -163,7 +163,7 @@ fn signer_for(device_key: &SigningKey) -> SignatureKeyPair {
     )
 }
 
-fn certificate(identity: &SigningKey, user_id: &str, device_id: &str, signature_key: &[u8]) -> Vec<u8> {
+pub(crate) fn certificate(identity: &SigningKey, user_id: &str, device_id: &str, signature_key: &[u8]) -> Vec<u8> {
     DeviceCertificate {
         user_id: user_id.to_owned(),
         device_id: device_id.to_owned(),
@@ -173,7 +173,7 @@ fn certificate(identity: &SigningKey, user_id: &str, device_id: &str, signature_
     .sign(identity)
 }
 
-fn check_platform(platform: &str) -> Result<()> {
+pub(crate) fn check_platform(platform: &str) -> Result<()> {
     if matches!(platform, "linux" | "windows" | "android" | "ios" | "cli") {
         Ok(())
     } else {
@@ -242,7 +242,7 @@ impl Client {
         })
     }
 
-    async fn finish_setup(
+    pub(crate) async fn finish_setup(
         config: ClientConfig,
         api: Api,
         identity: SigningKey,

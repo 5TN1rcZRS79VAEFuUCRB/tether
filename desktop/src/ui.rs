@@ -892,6 +892,8 @@ impl Ui {
         column.append(&name);
         column.append(&buttons);
         column.append(&note);
+        let recovery = self.recovery_section(&column);
+        column.append(&recovery);
         column.append(&details);
         let toolbar = adw::ToolbarView::new();
         toolbar.add_top_bar(&adw::HeaderBar::new());
@@ -958,6 +960,162 @@ impl Ui {
         // Not the name: a selectable label that starts focused shows up selected.
         dialog.set_focus(Some(&choose));
         dialog.present(Some(&self.window));
+    }
+
+    /// The account dialog's recovery key part: set one up, replace it, or
+    /// turn it off. `parent` is for its questions.
+    fn recovery_section(self: &Rc<Self>, parent: &gtk::Box) -> gtk::Box {
+        let heading = gtk::Label::builder().label("Recovery Key").halign(gtk::Align::Center).build();
+        heading.add_css_class("heading");
+        let status = gtk::Label::builder().label("Checking…").wrap(true).justify(gtk::Justification::Center).build();
+        status.add_css_class("dim-label");
+        status.add_css_class("caption");
+        let set_up = gtk::Button::builder().label("Set Up Recovery Key…").halign(gtk::Align::Center).build();
+        set_up.add_css_class("pill");
+        set_up.set_sensitive(false);
+        let turn_off = gtk::Button::builder().label("Turn Off").halign(gtk::Align::Center).visible(false).build();
+        turn_off.add_css_class("flat");
+        let section = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        section.set_margin_top(8);
+        section.append(&heading);
+        section.append(&status);
+        section.append(&set_up);
+        section.append(&turn_off);
+
+        let enabled = Rc::new(Cell::new(false));
+        let show = Rc::new(clone!(
+            #[weak]
+            status,
+            #[weak]
+            set_up,
+            #[weak]
+            turn_off,
+            #[strong]
+            enabled,
+            move |on: bool| {
+                enabled.set(on);
+                status.set_label(if on {
+                    "On. With your username and recovery key you can restore your account and conversations \
+                     on a new device if you lose all of yours."
+                } else {
+                    "Off. If you lose every device with Tether on it, your account and conversations are gone. \
+                     A recovery key lets you restore them on a new device."
+                });
+                set_up.set_label(if on { "Make a New Recovery Key…" } else { "Set Up Recovery Key…" });
+                if on {
+                    set_up.remove_css_class("suggested-action");
+                } else {
+                    set_up.add_css_class("suggested-action");
+                }
+                set_up.set_sensitive(true);
+                turn_off.set_visible(on);
+                turn_off.set_sensitive(true);
+            }
+        ));
+        glib::spawn_future_local(clone!(
+            #[weak(rename_to = ui)]
+            self,
+            #[weak]
+            status,
+            #[strong]
+            show,
+            async move {
+                let client = ui.client.clone();
+                match rt::run(async move { client.recovery_enabled().await }).await {
+                    Ok(on) => show(on),
+                    Err(error) => status.set_label(&format!("Couldn't check: {error}")),
+                }
+            }
+        ));
+        set_up.connect_clicked(clone!(
+            #[weak(rename_to = ui)]
+            self,
+            #[weak]
+            parent,
+            #[strong]
+            show,
+            #[strong]
+            enabled,
+            move |button| {
+                let show = show.clone();
+                let replacing = enabled.get();
+                glib::spawn_future_local(clone!(
+                    #[weak]
+                    ui,
+                    #[weak]
+                    parent,
+                    #[weak]
+                    button,
+                    async move {
+                        if replacing
+                            && !dialogs::confirm(
+                                &parent,
+                                "Make a New Recovery Key?",
+                                "Your current recovery key stops working.",
+                                "Make New Key",
+                            )
+                            .await
+                        {
+                            return;
+                        }
+                        button.set_sensitive(false);
+                        let client = ui.client.clone();
+                        match rt::run(async move { client.set_up_recovery().await }).await {
+                            Ok(key) => {
+                                show(true);
+                                dialogs::show_recovery_key(&parent, &key).await;
+                            }
+                            Err(error) => {
+                                button.set_sensitive(true);
+                                ui.toast(&format!("Couldn't set up a recovery key: {error}"));
+                            }
+                        }
+                    }
+                ));
+            }
+        ));
+        turn_off.connect_clicked(clone!(
+            #[weak(rename_to = ui)]
+            self,
+            #[weak]
+            parent,
+            #[strong]
+            show,
+            move |button| {
+                let show = show.clone();
+                glib::spawn_future_local(clone!(
+                    #[weak]
+                    ui,
+                    #[weak]
+                    parent,
+                    #[weak]
+                    button,
+                    async move {
+                        if !dialogs::confirm(
+                            &parent,
+                            "Turn Off the Recovery Key?",
+                            "If you then lose every device with Tether on it, your account and conversations \
+                             can't be restored.",
+                            "Turn Off",
+                        )
+                        .await
+                        {
+                            return;
+                        }
+                        button.set_sensitive(false);
+                        let client = ui.client.clone();
+                        match rt::run(async move { client.turn_off_recovery().await }).await {
+                            Ok(()) => show(false),
+                            Err(error) => {
+                                button.set_sensitive(true);
+                                ui.toast(&format!("Couldn't turn it off: {error}"));
+                            }
+                        }
+                    }
+                ));
+            }
+        ));
+        section
     }
 }
 
