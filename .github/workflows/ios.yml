@@ -1,0 +1,27 @@
+name: iOS
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# No signing here: Apple keys never go to GitHub.
+permissions:
+  contents: read
+
+jobs:
+  core:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios, aarch64-apple-ios-sim
+      - uses: Swatinem/rust-cache@v2
+      - run: xcodebuild -version && sw_vers
+      - run: sh ios/core.sh
+      - name: Check that the Swift bindings compile against the library
+        run: |
+          xcrun --sdk iphoneos swiftc -typecheck -target arm64-apple-ios17.0 \
+            -I ios/build/headers ios/build/bindings/*.swift
+      - run: ls -lhR ios/build | head -40

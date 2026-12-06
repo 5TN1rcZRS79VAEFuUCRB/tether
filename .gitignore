@@ -6,3 +6,4 @@ tether-device/
 db.key
 /server/tether.toml
 /dist
+/ios/build
