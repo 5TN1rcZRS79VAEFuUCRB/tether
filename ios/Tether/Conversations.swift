@@ -1,0 +1,238 @@
+import SwiftUI
+
+struct ConversationsView: View {
+    let client: TetherClient
+    @Environment(AppModel.self) private var model
+    @State private var conversations: [Conversation] = []
+    @State private var path: [String] = []
+    @State private var sheet: Sheet?
+
+    private enum Sheet: String, Identifiable {
+        case new, link, account
+        var id: String { rawValue }
+    }
+
+    var body: some View {
+        NavigationStack(path: $path) {
+            List(conversations, id: \.id) { conversation in
+                NavigationLink(value: conversation.id) { ConversationRow(conversation: conversation) }
+            }
+            .listStyle(.plain)
+            .overlay {
+                if conversations.isEmpty {
+                    ContentUnavailableView(
+                        "No Conversations",
+                        systemImage: "bubble.left.and.bubble.right",
+                        description: Text("Start one with the New Chat button.")
+                    )
+                }
+            }
+            .navigationTitle("Tether")
+            .navigationDestination(for: String.self) { ChatView(client: client, id: $0) }
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Menu {
+                        Button("Link a Device", systemImage: "laptopcomputer.and.iphone") { sheet = .link }
+                        Button("Account", systemImage: "person.crop.circle") { sheet = .account }
+                    } label: {
+                        Label("Menu", systemImage: "ellipsis.circle")
+                    }
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("New Chat", systemImage: "square.and.pencil") { sheet = .new }
+                }
+            }
+        }
+        .task { await reload() }
+        .onReceive(model.events) { _ in Task { await reload() } }
+        .sheet(item: $sheet) { sheet in
+            switch sheet {
+            case .new: NewChatView(client: client) { path = [$0] }
+            case .link: LinkDeviceView(client: client)
+            case .account: AccountView(client: client)
+            }
+        }
+    }
+
+    private func reload() async {
+        let client = client
+        if let loaded = try? await offMain({ try client.conversations() }) { conversations = loaded }
+    }
+}
+
+private struct ConversationRow: View {
+    let conversation: Conversation
+    @Environment(AppModel.self) private var model
+
+    private var subtitle: String {
+        switch conversation.state {
+        case .request: "Wants to message you"
+        case .left: "You left"
+        case .active: conversation.lastMessage ?? ""
+        }
+    }
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Avatar(name: conversation.title, size: 48, picture: model.picture(conversation.pictureId))
+            VStack(alignment: .leading) {
+                Text(conversation.title).font(.headline.weight(conversation.unread > 0 ? .bold : .medium))
+                if !subtitle.isEmpty { Text(subtitle).font(.subheadline).foregroundStyle(.secondary) }
+            }
+            .lineLimit(1)
+            Spacer()
+            if conversation.unread > 0 {
+                Text("\(conversation.unread)")
+                    .font(.caption.bold())
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(.tint, in: .capsule)
+                    .accessibilityLabel("\(conversation.unread) unread")
+            }
+        }
+    }
+}
+
+extension Conversation {
+    /// Whose picture it shows: the group's own, or the other person's.
+    var pictureId: String? { kind == .group ? id : members.first?.userId }
+}
+
+/// Their picture, or a coloured circle with an initial (the colour comes from the name).
+struct Avatar: View {
+    let name: String
+    let size: CGFloat
+    let picture: UIImage?
+
+    private static let palette: [Color] = [.blue, .red, .green, .orange, .purple, .pink, .teal]
+
+    var body: some View {
+        Group {
+            if let picture {
+                Image(uiImage: picture).resizable().scaledToFill()
+            } else {
+                let color = Self.palette[name.unicodeScalars.reduce(0) { ($0 * 31 + Int($1.value)) % 9973 } % Self.palette.count]
+                color.overlay {
+                    Text(name.first?.uppercased() ?? "?")
+                        .font(.system(size: size * 0.45, weight: .semibold))
+                        .foregroundStyle(.white)
+                }
+            }
+        }
+        .frame(width: size, height: size)
+        .clipShape(.circle)
+        .accessibilityHidden(true)
+    }
+}
+
+private struct NewChatView: View {
+    let client: TetherClient
+    let onStarted: (String) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var username = ""
+    @State private var busy = false
+    @State private var error: String?
+
+    var body: some View {
+        EntrySheet(title: "New Chat", action: "Start", ready: !username.isEmpty, busy: busy, submit: submit) {
+            Section {
+                TextField("Their Username", text: $username)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .submitLabel(.go)
+                    .onSubmit(submit)
+            } footer: {
+                ErrorText(error)
+            }
+        }
+    }
+
+    private func submit() {
+        let wanted = username.trimmingCharacters(in: .whitespaces).lowercased()
+        guard !busy, !wanted.isEmpty else { return }
+        busy = true
+        error = nil
+        Task {
+            do {
+                let id = try await client.startDm(username: wanted)
+                dismiss()
+                onStarted(id)
+            } catch {
+                self.error = error.text
+            }
+            busy = false
+        }
+    }
+}
+
+private struct LinkDeviceView: View {
+    let client: TetherClient
+    @Environment(\.dismiss) private var dismiss
+    @State private var code = ""
+    @State private var busy = false
+    @State private var error: String?
+
+    var body: some View {
+        EntrySheet(title: "Link a Device", action: "Link", ready: !code.isEmpty, busy: busy, submit: submit) {
+            Section {
+                TextField("Link Code", text: $code)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .submitLabel(.go)
+                    .onSubmit(submit)
+            } footer: {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("On the new device, choose to link it to your account, then paste its code here.")
+                    ErrorText(error)
+                }
+            }
+        }
+    }
+
+    private func submit() {
+        let code = code.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !busy, !code.isEmpty else { return }
+        busy = true
+        error = nil
+        Task {
+            do {
+                try await client.approveLink(code: code)
+                dismiss()
+            } catch {
+                self.error = error.text
+            }
+            busy = false
+        }
+    }
+}
+
+/// A small form with Cancel and one action.
+private struct EntrySheet<Content: View>: View {
+    let title: String
+    let action: String
+    let ready: Bool
+    let busy: Bool
+    let submit: () -> Void
+    @ViewBuilder let content: Content
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            Form { content }
+                .disabled(busy)
+                .navigationTitle(title)
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Cancel") { dismiss() }.disabled(busy)
+                    }
+                    ToolbarItem(placement: .confirmationAction) {
+                        if busy { ProgressView() } else { Button(action, action: submit).disabled(!ready) }
+                    }
+                }
+        }
+        .presentationDetents([.medium, .large])
+        .interactiveDismissDisabled(busy)
+    }
+}

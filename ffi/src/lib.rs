@@ -17,8 +17,10 @@ use tokio::runtime::Runtime;
 uniffi::setup_scaffolding!();
 
 mod types;
+mod voice;
 
 pub use types::*;
+pub use voice::*;
 
 fn runtime() -> &'static Runtime {
     static RUNTIME: OnceLock<Runtime> = OnceLock::new();
@@ -393,7 +395,6 @@ impl TetherClient {
         Ok(call!(self, |client| client.send_voice(&conversation_id, &bytes, &mime, duration_ms))?.into())
     }
 
-    /// Set your profile picture (a small square PNG or JPEG), or remove it with `None`.
     /// A new recovery key, to show once; any earlier one stops working.
     pub async fn set_up_recovery(&self) -> Result<String, TetherError> {
         call!(self, |client| client.set_up_recovery())
@@ -407,6 +408,7 @@ impl TetherClient {
         call!(self, |client| client.recovery_enabled())
     }
 
+    /// Set your profile picture (a small square PNG or JPEG), or remove it with `None`.
     pub async fn set_picture(&self, image: Option<Vec<u8>>, mime: String) -> Result<(), TetherError> {
         call!(self, |client| client.set_picture(image.as_deref(), &mime))
     }

@@ -7,3 +7,4 @@ db.key
 /server/tether.toml
 /dist
 /ios/build
+/ios/Tether.xcodeproj

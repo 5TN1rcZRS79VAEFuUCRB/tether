@@ -1,0 +1,77 @@
+import XCTest
+
+/// The whole app against a throwaway server, with tether-cli as the other
+/// person (see ios/test.sh, which plays Bob).
+final class ChatTests: XCTestCase {
+    private let app = XCUIApplication()
+
+    override func setUp() {
+        continueAfterFailure = false
+        app.launchEnvironment["TETHER_SERVER"] = "http://127.0.0.1:18095"
+    }
+
+    private func shot(_ name: String) {
+        let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+
+    private func wait(_ element: XCUIElement, _ seconds: TimeInterval = 30, line: UInt = #line) {
+        if !element.waitForExistence(timeout: seconds) {
+            shot("missing")
+            XCTFail("\(element) never appeared", line: line)
+        }
+    }
+
+    func testSignUpChatAndComeBack() {
+        app.launch()
+        wait(app.buttons["Create an Account"])
+        shot("1-welcome")
+        app.buttons["Create an Account"].tap()
+        let username = app.textFields["Username"]
+        wait(username)
+        username.tap()
+        username.typeText("alice")
+        app.buttons["Create Account"].tap()
+
+        wait(app.buttons["New Chat"])
+        shot("2-empty")
+        app.buttons["New Chat"].tap()
+        let them = app.textFields["Their Username"]
+        wait(them)
+        them.tap()
+        them.typeText("bob")
+        app.buttons["Start"].tap()
+
+        let message = app.descendants(matching: .any).matching(NSPredicate(format: "placeholderValue == 'Message'")).firstMatch
+        wait(message)
+        message.tap()
+        message.typeText("hello from the iPhone")
+        app.buttons["Send"].tap()
+        // Bob accepts, then sends a text, a reply, a reaction, a picture and a voice message.
+        wait(app.staticTexts["hi from bob"], 60)
+        wait(app.staticTexts["answering you"], 60)
+        wait(app.buttons["👍"], 60)
+        wait(app.images["a picture"], 60)
+        wait(app.buttons["Play"], 60)
+        shot("3-chat")
+        app.buttons["Play"].tap()
+        wait(app.buttons["Pause"], 10)
+
+        // The account is still there after a restart.
+        app.terminate()
+        app.launch()
+        wait(app.staticTexts["bob"])
+        shot("4-list")
+        app.buttons["Menu"].tap()
+        app.buttons["Account"].tap()
+        wait(app.buttons["Set Up Recovery Key"])
+        app.buttons["Set Up Recovery Key"].tap()
+        wait(app.buttons["I've Saved It"])
+        shot("5-recovery-key")
+        app.buttons["I've Saved It"].tap()
+        wait(app.buttons["Make a New Recovery Key"])
+        shot("6-account")
+    }
+}

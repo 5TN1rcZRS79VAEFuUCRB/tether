@@ -1,0 +1,141 @@
+import PhotosUI
+import SwiftUI
+import UniformTypeIdentifiers
+
+/// Something picked to send.
+struct Outgoing {
+    let data: Data
+    let mime: String
+    let name: String
+
+    struct Failure: LocalizedError {
+        let errorDescription: String?
+        static let tooBig = Failure(errorDescription: "That file is too big to send (100 MB at most).")
+        static let unreadable = Failure(errorDescription: "Couldn't read that file.")
+    }
+
+    /// What the server takes (the proto crate's MAX_BLOB_SIZE), less room for encryption.
+    private static let limit = 100 * 1024 * 1024 - 1024
+
+    private init(data: Data, mime: String, name: String) throws {
+        guard data.count <= Self.limit else { throw Failure.tooBig }
+        self.data = data
+        self.mime = mime
+        self.name = name
+    }
+
+    init(photo item: PhotosPickerItem) async throws {
+        guard let data = try await item.loadTransferable(type: Data.self) else { throw Failure.unreadable }
+        let type = item.supportedContentTypes.first ?? .data
+        if type.conforms(to: .image), !type.conforms(to: .gif) {
+            // iPhone photos are HEIC, which other devices often can't show,
+            // and say where they were taken. A fresh JPEG does neither.
+            guard let jpeg = UIImage(data: data)?.jpegData(compressionQuality: 0.9) else { throw Failure.unreadable }
+            try self.init(data: jpeg, mime: "image/jpeg", name: "Photo.jpg")
+        } else {
+            let name = type.conforms(to: .movie) ? "Video" : type.conforms(to: .gif) ? "Picture" : "File"
+            try self.init(
+                data: data,
+                mime: type.preferredMIMEType ?? "application/octet-stream",
+                name: "\(name).\(type.preferredFilenameExtension ?? "bin")"
+            )
+        }
+    }
+
+    init(file url: URL) throws {
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        if let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize, size > Self.limit { throw Failure.tooBig }
+        let type = UTType(filenameExtension: url.pathExtension)
+        try self.init(
+            data: Data(contentsOf: url),
+            mime: type?.preferredMIMEType ?? "application/octet-stream",
+            name: url.lastPathComponent
+        )
+    }
+}
+
+struct AttachmentView: View {
+    let client: TetherClient
+    let attachment: Attachment
+    let onSave: () -> Void
+    @State private var image: UIImage?
+
+    private static let cache = NSCache<NSString, UIImage>()
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            if let image {
+                Image(uiImage: image)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(maxWidth: min(280, image.size.width), maxHeight: 320, alignment: .leading)
+                    .clipShape(.rect(cornerRadius: 8))
+                    .accessibilityLabel(attachment.caption ?? attachment.name)
+            } else {
+                Button(action: onSave) {
+                    Label(
+                        "\(attachment.name) (\(Int64(attachment.size).formatted(.byteCount(style: .file))))",
+                        systemImage: attachment.mime.hasPrefix("image/") ? "photo" : "paperclip"
+                    )
+                }
+                .buttonStyle(.borderless)
+            }
+            if let caption = attachment.caption { Text(caption) }
+        }
+        .task(id: attachment.blobId) {
+            guard attachment.mime.hasPrefix("image/"), attachment.size < 20_000_000 else { return }
+            let id = attachment.blobId as NSString
+            if let known = Self.cache.object(forKey: id) {
+                image = known
+                return
+            }
+            guard let data = try? await client.downloadAttachment(attachment: attachment),
+                  let small = (try? await offMain({ thumbnail(data) })).flatMap({ $0 })
+            else { return }
+            Self.cache.setObject(small, forKey: id)
+            image = small
+        }
+    }
+}
+
+/// A picture no bigger than the chat needs, however huge the file says it is.
+private func thumbnail(_ data: Data) -> UIImage? {
+    guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+    let options: [CFString: Any] = [
+        kCGImageSourceCreateThumbnailFromImageAlways: true,
+        kCGImageSourceCreateThumbnailWithTransform: true,
+        kCGImageSourceThumbnailMaxPixelSize: 1200,
+    ]
+    return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary).map { UIImage(cgImage: $0, scale: 2, orientation: .up) }
+}
+
+/// A decrypted attachment on its way to wherever the person saves it;
+/// deleted once the share sheet closes.
+struct SharedFile: Identifiable {
+    let id = UUID()
+    let url: URL
+
+    init(_ data: Data, name: String) throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "share-\(id.uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        // The sender picks the name: keep it inside the folder.
+        let safe = name.replacing("/", with: "_")
+        url = folder.appending(path: safe.isEmpty || safe.hasPrefix(".") ? "file\(safe)" : safe)
+        try data.write(to: url, options: .completeFileProtection)
+    }
+
+    func delete() {
+        try? FileManager.default.removeItem(at: url.deletingLastPathComponent())
+    }
+}
+
+struct ShareSheet: UIViewControllerRepresentable {
+    let file: SharedFile
+
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: [file.url], applicationActivities: nil)
+    }
+
+    func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
+}

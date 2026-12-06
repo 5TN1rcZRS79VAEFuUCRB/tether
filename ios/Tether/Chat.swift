@@ -1,0 +1,572 @@
+import AVFoundation
+import PhotosUI
+import SwiftUI
+
+struct ChatView: View {
+    let client: TetherClient
+    let id: String
+    @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+    @State private var conversation: Conversation?
+    @State private var messages: [Message] = []
+    @State private var typing: [String] = []
+    @State private var error: String?
+    @State private var replyingTo: Message?
+    @State private var reactingTo: Message?
+    @State private var selecting: Message?
+    @State private var sharing: SharedFile?
+    @State private var lastShared: SharedFile?
+    /// The message just jumped to from a reply, lit up for a moment.
+    @State private var highlighted: String?
+    @State private var choosingPicture = false
+    @State private var groupPicture: PhotosPickerItem?
+
+    var body: some View {
+        ScrollViewReader { scroll in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    let newestMine = messages.last { $0.outgoing }?.id
+                    ForEach(Array(messages.enumerated()), id: \.element.id) { index, message in
+                        row(message, after: index > 0 ? messages[index - 1] : nil, newestMine: newestMine, scroll: scroll)
+                    }
+                }
+                .padding(.vertical, 12)
+            }
+            .defaultScrollAnchor(.bottom)
+            .scrollDismissesKeyboard(.interactively)
+            .onChange(of: messages.last?.id) { _, newest in
+                if let newest { withAnimation { scroll.scrollTo(newest, anchor: .bottom) } }
+            }
+        }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if let warning = conversation?.warning {
+                Text(warning).font(.footnote).padding(12).frame(maxWidth: .infinity).background(.red.opacity(0.2)).background(.bar)
+            }
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) { bottomBar.background(.bar) }
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .principal) {
+                HStack {
+                    Avatar(name: conversation?.title ?? "", size: 30, picture: model.picture(conversation?.pictureId))
+                    Text(conversation?.title ?? "").font(.headline).lineLimit(1)
+                }
+            }
+            if conversation?.kind == .group, conversation?.state == .active {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Menu("Group Menu", systemImage: "ellipsis.circle") {
+                        Button("Change Picture", systemImage: "photo") { choosingPicture = true }
+                        if model.picture(id) != nil {
+                            Button("Remove Picture", systemImage: "trash", role: .destructive) { setGroupPicture(nil) }
+                        }
+                    }
+                }
+            }
+        }
+        .task { await reload() }
+        .onReceive(model.events, perform: heard)
+        .onChange(of: model.active) { if model.active { Task { await reload() } } }
+        .photosPicker(isPresented: $choosingPicture, selection: $groupPicture, matching: .images)
+        .onChange(of: groupPicture) {
+            guard let picked = groupPicture else { return }
+            groupPicture = nil
+            Task {
+                if let data = try? await picked.loadTransferable(type: Data.self), let square = squarePicture(data) {
+                    setGroupPicture(square)
+                } else {
+                    error = "Couldn't read that picture."
+                }
+            }
+        }
+        .sheet(item: $reactingTo) { message in
+            let mine = message.reactions.first { $0.mine }?.emoji
+            // Choosing your current reaction again takes it back.
+            ReactionPicker(mine: mine) { react(message, $0 == mine ? nil : $0) }
+        }
+        .sheet(item: $selecting) { SelectTextView(text: $0.preview(full: true)) }
+        .sheet(item: $sharing, onDismiss: { lastShared?.delete() }) { ShareSheet(file: $0) }
+    }
+
+    @ViewBuilder
+    private var bottomBar: some View {
+        switch conversation?.state {
+        case .request:
+            if let conversation { RequestBar(client: client, conversation: conversation, onAccepted: reload) { dismiss() } }
+        case .left:
+            Text("You're no longer in this conversation.").foregroundStyle(.secondary).padding().frame(maxWidth: .infinity)
+        default:
+            Composer(client: client, id: id, typing: typing, replyingTo: $replyingTo, error: $error)
+                .disabled(conversation == nil)
+        }
+    }
+
+    @ViewBuilder
+    private func row(_ message: Message, after previous: Message?, newestMine: String?, scroll: ScrollViewProxy) -> some View {
+        let heading = !message.continues(previous)
+        MessageRow(
+            client: client,
+            message: message,
+            group: conversation?.kind == .group,
+            heading: heading,
+            showSeen: message.id == newestMine,
+            canAnswer: conversation?.state == .active,
+            highlighted: highlighted == message.id,
+            onQuote: { show($0, scroll) },
+            onReact: { react(message, $0) },
+            onAction: { act($0, on: message) }
+        )
+        .id(message.id)
+    }
+
+    private func act(_ action: MessageRow.Action, on message: Message) {
+        switch action {
+        case .react: reactingTo = message
+        case .reply: replyingTo = message
+        case .select: selecting = message
+        case .save:
+            guard case .attachment(let attachment) = message.body else { return }
+            Task {
+                do {
+                    let file = try SharedFile(try await client.downloadAttachment(attachment: attachment), name: attachment.name)
+                    lastShared = file
+                    sharing = file
+                } catch {
+                    self.error = error.text
+                }
+            }
+        }
+    }
+
+    private func show(_ quoted: String, _ scroll: ScrollViewProxy) {
+        guard messages.contains(where: { $0.id == quoted }) else {
+            error = "That message is too far back to show."
+            return
+        }
+        withAnimation {
+            scroll.scrollTo(quoted, anchor: .center)
+            highlighted = quoted
+        }
+        Task {
+            try? await Task.sleep(for: .seconds(1.5))
+            if highlighted == quoted { withAnimation { highlighted = nil } }
+        }
+    }
+
+    private func react(_ message: Message, _ emoji: String?) {
+        Task {
+            do { try await client.react(conversationId: id, messageId: message.id, emoji: emoji) } catch {
+                self.error = error.text
+            }
+        }
+    }
+
+    private func setGroupPicture(_ image: Data?) {
+        Task {
+            do {
+                try await client.setGroupPicture(conversationId: id, image: image, mime: image == nil ? "" : "image/jpeg")
+            } catch {
+                self.error = "Couldn't change the group's picture: \(error.text)"
+            }
+        }
+    }
+
+    private func heard(_ event: Event) {
+        switch event {
+        case .message(let message) where message.conversationId == id: Task { await reload() }
+        case .messageChanged(let conversation, _) where conversation == id: Task { await reload() }
+        case .seen(let conversation) where conversation == id: Task { await reload() }
+        case .typing(let conversation) where conversation == id: typing = client.typing(conversationId: id)
+        case .conversationsChanged: Task { await reload() }
+        default: break
+        }
+    }
+
+    private func reload() async {
+        let (client, id) = (client, id)
+        // Only what's on screen counts as read.
+        let reading = model.active
+        let loaded = try? await offMain {
+            let loaded = (try client.conversation(conversationId: id), try client.messages(conversationId: id, before: nil, limit: 300))
+            if reading { try client.markRead(conversationId: id) }
+            return loaded
+        }
+        if let loaded { (conversation, messages) = loaded }
+        if reading { try? await client.sendReadReceipt(conversationId: id) }
+    }
+}
+
+extension Message: Identifiable {
+    /// Part of a run of messages from one person, which shows their name once.
+    func continues(_ previous: Message?) -> Bool {
+        guard let previous, previous.senderUserId == senderUserId else { return false }
+        if case .notice = previous.body { return false }
+        return sentAt - previous.sentAt < 5 * 60 * 1000 && Calendar.current.isDate(previous.date, inSameDayAs: date)
+    }
+
+    var date: Date { Date(timeIntervalSince1970: Double(sentAt) / 1000) }
+
+    func preview(full: Bool) -> String {
+        if full, case .text(let text, _) = body { return text }
+        return preview
+    }
+}
+
+struct MessageRow: View {
+    enum Action { case react, reply, select, save }
+
+    let client: TetherClient
+    let message: Message
+    let group: Bool
+    let heading: Bool
+    /// Your newest message: say whether it's been seen.
+    let showSeen: Bool
+    let canAnswer: Bool
+    let highlighted: Bool
+    let onQuote: (String) -> Void
+    let onReact: (String?) -> Void
+    let onAction: (Action) -> Void
+    @Environment(AppModel.self) private var model
+
+    private var name: String {
+        message.senderUsername.isEmpty ? (message.outgoing ? "You" : "Someone") : message.senderUsername
+    }
+
+    var body: some View {
+        if case .notice(let text) = message.body {
+            Text(text)
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: .infinity)
+                .padding(8)
+        } else {
+            HStack(alignment: .top, spacing: 10) {
+                if heading {
+                    Avatar(name: name, size: 36, picture: model.picture(message.senderUserId))
+                } else {
+                    Color.clear.frame(width: 36, height: 1)
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    if heading {
+                        HStack(alignment: .firstTextBaseline) {
+                            Text(name).font(.subheadline.bold()).foregroundStyle(message.outgoing ? AnyShapeStyle(.tint) : AnyShapeStyle(.primary))
+                            Text(message.date, style: .time).font(.caption2).foregroundStyle(.secondary)
+                        }
+                    }
+                    if let quote = message.reply { QuoteView(quote: quote) { onQuote(quote.messageId) } }
+                    content
+                    if !notes.isEmpty {
+                        Text(notes).font(.caption2).foregroundStyle(message.status == .failed ? AnyShapeStyle(.red) : AnyShapeStyle(.secondary))
+                    }
+                    if !message.reactions.isEmpty { reactions }
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 2)
+            .background(highlighted ? AnyShapeStyle(.tint.opacity(0.2)) : AnyShapeStyle(.background))
+            .contentShape(.rect)
+            .contextMenu { menu }
+            .padding(.top, heading ? 12 : 0)
+        }
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        switch message.body {
+        case .text(let text, _):
+            Text(text)
+        case .attachment(let attachment):
+            if attachment.voice {
+                VoiceMessageView(client: client, attachment: attachment)
+            } else {
+                AttachmentView(client: client, attachment: attachment) { onAction(.save) }
+            }
+        case .call(_, let video, let ended):
+            Label((video ? "Video call" : "Call") + (ended ? " ended" : ""), systemImage: video ? "video.fill" : "phone.fill")
+        case .deleted:
+            Text("Message deleted").foregroundStyle(.secondary)
+        case .notice:
+            EmptyView()
+        }
+    }
+
+    /// Only when there's something to say.
+    private var notes: String {
+        var notes = message.edited ? ["Edited"] : []
+        switch message.status {
+        case .sending: notes.append("Sending…")
+        case .failed: notes.append("Not sent")
+        default: if showSeen, message.seenBy > 0 { notes.append(group ? "Seen by \(message.seenBy)" : "Seen") }
+        }
+        return notes.joined(separator: " · ")
+    }
+
+    private var reactions: some View {
+        HStack(spacing: 4) {
+            ForEach(message.reactions, id: \.emoji) { reaction in
+                Button(reaction.count > 1 ? "\(reaction.emoji) \(reaction.count)" : reaction.emoji) {
+                    onReact(reaction.mine ? nil : reaction.emoji)
+                }
+                .buttonStyle(.plain)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 2)
+                .background(reaction.mine ? AnyShapeStyle(.tint.opacity(0.3)) : AnyShapeStyle(.quaternary), in: .rect(cornerRadius: 8))
+                .disabled(!canAnswer)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var menu: some View {
+        Section(message.date.formatted(date: .abbreviated, time: .shortened)) {
+            switch message.body {
+            case .text(let text, _):
+                answers
+                Button("Copy Text", systemImage: "doc.on.doc") { UIPasteboard.general.string = text }
+                Button("Select Text", systemImage: "text.cursor") { onAction(.select) }
+            case .attachment(let attachment):
+                answers
+                if !attachment.voice { Button("Save or Share", systemImage: "square.and.arrow.up") { onAction(.save) } }
+            default:
+                EmptyView()
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var answers: some View {
+        if canAnswer, message.status != .failed {
+            Button("React", systemImage: "face.smiling") { onAction(.react) }
+            Button("Reply", systemImage: "arrowshape.turn.up.left") { onAction(.reply) }
+        }
+    }
+}
+
+private struct QuoteView: View {
+    let quote: Quote
+    let onTap: () -> Void
+
+    var body: some View {
+        Button(action: onTap) {
+            VStack(alignment: .leading) {
+                if !quote.senderUsername.isEmpty { Text(quote.senderUsername).font(.caption.bold()) }
+                Text(quote.preview).font(.caption).lineLimit(2).multilineTextAlignment(.leading)
+            }
+            .padding(.leading, 10)
+            .overlay(alignment: .leading) { Capsule().frame(width: 3).opacity(0.5) }
+            .foregroundStyle(.secondary)
+        }
+        .buttonStyle(.plain)
+        .accessibilityHint("Shows the message")
+    }
+}
+
+private struct SelectTextView: View {
+    let text: String
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            // A text view selects word by word; SwiftUI's Text only copies it all.
+            TextEditor(text: .constant(text))
+                .padding(.horizontal)
+                .navigationTitle("Select Text")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+        }
+    }
+}
+
+private struct RequestBar: View {
+    let client: TetherClient
+    let conversation: Conversation
+    let onAccepted: () async -> Void
+    let onBlocked: () -> Void
+    @State private var error: String?
+
+    var body: some View {
+        VStack(spacing: 12) {
+            Text(conversation.kind == .group
+                ? "You were added to \(conversation.title). Messages appear once you accept."
+                : "\(conversation.title) wants to message you.")
+            ErrorText(error)
+            HStack {
+                Button("Block", role: .destructive) {
+                    Task {
+                        do {
+                            for person in conversation.members { try await client.block(userId: person.userId) }
+                            onBlocked()
+                        } catch {
+                            self.error = error.text
+                        }
+                    }
+                }
+                .buttonStyle(.bordered)
+                Button("Accept") {
+                    do { try client.acceptRequest(conversationId: conversation.id) } catch { self.error = error.text }
+                    Task { await onAccepted() }
+                }
+                .buttonStyle(.borderedProminent)
+            }
+        }
+        .padding()
+        .frame(maxWidth: .infinity)
+    }
+}
+
+private struct Composer: View {
+    let client: TetherClient
+    let id: String
+    let typing: [String]
+    @Binding var replyingTo: Message?
+    @Binding var error: String?
+    @State private var draft = ""
+    @State private var recorder: VoiceRecorder?
+    @State private var choosingPhoto = false
+    @State private var choosingFile = false
+    @State private var photo: PhotosPickerItem?
+    @State private var sending = 0
+    @FocusState private var focused: Bool
+
+    private var isBlank: Bool { draft.allSatisfy(\.isWhitespace) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            if !typing.isEmpty {
+                Text(typing.count > 2 ? "Several people are typing…"
+                    : typing.joined(separator: " and ") + (typing.count == 1 ? " is typing…" : " are typing…"))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            if let message = replyingTo {
+                HStack {
+                    Text("Replying to \(message.outgoing ? "yourself" : message.senderUsername): \(message.preview)")
+                        .font(.caption)
+                        .lineLimit(1)
+                    Spacer()
+                    Button("Cancel Reply", systemImage: "xmark") { replyingTo = nil }.labelStyle(.iconOnly)
+                }
+            }
+            if sending > 0 { Text("Sending the file…").font(.caption).foregroundStyle(.secondary) }
+            if let error { ErrorText(error).font(.caption) }
+            if let recorder { recording(recorder) } else { entry }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .onChange(of: replyingTo?.id) { if replyingTo != nil { focused = true } }
+        .onChange(of: draft) {
+            let typing = !draft.isEmpty
+            if typing { error = nil }
+            Task { try? await client.setTyping(conversationId: id, typing: typing) }
+        }
+        .onDisappear { recorder?.cancel() }
+        .photosPicker(isPresented: $choosingPhoto, selection: $photo, matching: .any(of: [.images, .videos]))
+        .onChange(of: photo) {
+            guard let picked = photo else { return }
+            photo = nil
+            send { try await Outgoing(photo: picked) }
+        }
+        .fileImporter(isPresented: $choosingFile, allowedContentTypes: [.item]) { result in
+            send {
+                let url = try result.get()
+                return try await offMain { try Outgoing(file: url) }
+            }
+        }
+    }
+
+    private var entry: some View {
+        HStack(alignment: .bottom) {
+            Menu("Send a File", systemImage: "plus.circle.fill") {
+                Button("Photo or Video", systemImage: "photo") { choosingPhoto = true }
+                Button("File", systemImage: "folder") { choosingFile = true }
+            }
+            .labelStyle(.iconOnly)
+            .font(.title)
+            TextField("Message", text: $draft, axis: .vertical)
+                .lineLimit(1...6)
+                .focused($focused)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(.quaternary, in: .rect(cornerRadius: 20))
+            if isBlank {
+                Button("Record a Voice Message", systemImage: "mic.circle.fill", action: record).labelStyle(.iconOnly).font(.title)
+            } else {
+                Button("Send", systemImage: "arrow.up.circle.fill", action: sendText).labelStyle(.iconOnly).font(.title)
+            }
+        }
+    }
+
+    private func recording(_ recorder: VoiceRecorder) -> some View {
+        HStack {
+            Button("Throw Away the Recording", systemImage: "trash", role: .destructive) {
+                recorder.cancel()
+                self.recorder = nil
+            }
+            .labelStyle(.iconOnly)
+            .font(.title2)
+            Image(systemName: "circle.fill").foregroundStyle(.red).accessibilityHidden(true)
+            TimelineView(.periodic(from: recorder.startedAt, by: 0.5)) { context in
+                Text("Recording \(clock(max(0, context.date.timeIntervalSince(recorder.startedAt))))").monospacedDigit()
+            }
+            Spacer()
+            Button("Send", systemImage: "arrow.up.circle.fill") { sendRecording(recorder) }.labelStyle(.iconOnly).font(.title)
+        }
+    }
+
+    private func sendText() {
+        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        let reply = replyingTo?.id
+        draft = ""
+        replyingTo = nil
+        Task {
+            do { _ = try await client.sendReply(conversationId: id, text: text, replyTo: reply) } catch {
+                self.error = error.text
+                if draft.isEmpty { draft = text }
+            }
+        }
+    }
+
+    private func send(_ load: @escaping () async throws -> Outgoing) {
+        sending += 1
+        error = nil
+        Task {
+            do {
+                let file = try await load()
+                _ = try await client.sendAttachment(
+                    conversationId: id, bytes: file.data, mime: file.mime, name: file.name, caption: nil
+                )
+            } catch {
+                self.error = error.text
+            }
+            sending -= 1
+        }
+    }
+
+    private func record() {
+        error = nil
+        Task {
+            guard await AVAudioApplication.requestRecordPermission() else {
+                error = "Tether needs the microphone to record. You can allow it in Settings."
+                return
+            }
+            do { recorder = try VoiceRecorder() } catch { self.error = "Couldn't record: \(error.text)" }
+        }
+    }
+
+    private func sendRecording(_ recorder: VoiceRecorder) {
+        self.recorder = nil
+        Task {
+            do {
+                guard let (sound, length) = try recorder.finish() else {
+                    error = "Too short to send."
+                    return
+                }
+                _ = try await client.sendVoice(conversationId: id, bytes: sound, mime: "audio/ogg", durationMs: length)
+            } catch {
+                self.error = error.text
+            }
+        }
+    }
+}

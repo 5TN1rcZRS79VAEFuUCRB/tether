@@ -10,18 +10,41 @@ permissions:
   contents: read
 
 jobs:
-  core:
+  app:
     runs-on: macos-latest
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-apple-ios, aarch64-apple-ios-sim
       - uses: Swatinem/rust-cache@v2
-      - run: xcodebuild -version && sw_vers
-      - run: sh ios/core.sh
-      - name: Check that the Swift bindings compile against the library
-        run: |
-          xcrun --sdk iphoneos swiftc -typecheck -target arm64-apple-ios17.0 \
-            -I ios/build/headers ios/build/bindings/*.swift
-      - run: ls -lhR ios/build | head -40
+        with:
+          cache-on-failure: true
+      # Most changes to the app leave the core alone.
+      - uses: actions/cache@v4
+        id: core
+        with:
+          path: |
+            ios/build/TetherCore.xcframework
+            ios/build/bindings
+          key: ios-core-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'core/**', 'ffi/**', 'proto/**', 'ios/core.sh') }}
+      - if: steps.core.outputs.cache-hit != 'true'
+        run: sh ios/core.sh
+      - run: brew install xcodegen
+      - run: xcodegen --spec ios/project.yml
+      - name: Build for iPhones, unsigned
+        run: >
+          xcodebuild build -project ios/Tether.xcodeproj -scheme Tether -configuration Release
+          -destination generic/platform=iOS -derivedDataPath ios/build/derived CODE_SIGNING_ALLOWED=NO -quiet
+      - name: Test in a simulator
+        run: bash ios/test.sh
+      - name: Collect the screenshots
+        if: always()
+        run: xcrun xcresulttool export attachments --path ios/build/tests.xcresult --output-path ios/build/screenshots || true
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with:
+          name: ios-screenshots
+          path: ios/build/screenshots
+          if-no-files-found: ignore
