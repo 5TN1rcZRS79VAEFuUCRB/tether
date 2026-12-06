@@ -9,7 +9,6 @@ settings:
     SWIFT_VERSION: "5.0"
     MARKETING_VERSION: "0.2.9"
     CURRENT_PROJECT_VERSION: "1"
-    TARGETED_DEVICE_FAMILY: "1"
     # The core is built for Apple silicon simulators only.
     "EXCLUDED_ARCHS[sdk=iphonesimulator*]": x86_64
 packages:
@@ -31,6 +30,8 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: xyz.t3500000.tether
+        # iPhone only. Set here, since XcodeGen gives each target its own default.
+        TARGETED_DEVICE_FAMILY: "1"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
         OTHER_LDFLAGS: ["$(inherited)", "-framework", "Security", "-framework", "SystemConfiguration"]
