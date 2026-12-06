@@ -157,6 +157,19 @@ CREATE TABLE rejoins (
     PRIMARY KEY (device_id, group_id)
 );
 "#,
+    // Reports about people. Names are copied: either account may be deleted
+    // before anyone looks.
+    r#"
+CREATE TABLE reports (
+    id INTEGER PRIMARY KEY,
+    reporter_user_id TEXT NOT NULL,
+    reporter TEXT NOT NULL,
+    reported TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    messages TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+);
+"#,
 ];
 
 /// Milliseconds since the Unix epoch.

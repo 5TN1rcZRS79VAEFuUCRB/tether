@@ -57,6 +57,10 @@ final class Notifications: NSObject, UNUserNotificationCenterDelegate {
         remove { $0 == conversation }
     }
 
+    func clearAll() {
+        center.removeAllDeliveredNotifications()
+    }
+
     /// The "New message" ones, once the real ones are in.
     func clearPushed() {
         remove { $0 == nil }

@@ -18,6 +18,7 @@ struct ChatView: View {
     @State private var lastShared: SharedFile?
     /// The message just jumped to from a reply, lit up for a moment.
     @State private var highlighted: String?
+    @State private var reporting: ReportView.Subject?
     @State private var choosingPicture = false
     @State private var groupPicture: PhotosPickerItem?
 
@@ -69,6 +70,21 @@ struct ChatView: View {
                 }
             }
         }
+        .toolbar {
+            if let person, conversation?.state != .request {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Menu("More", systemImage: "ellipsis.circle") {
+                        Button(person.blocked ? "Unblock" : "Block", systemImage: "hand.raised") { setBlocked(person) }
+                        Button("Report…", systemImage: "exclamationmark.bubble") { reporting = .init(person: person) }
+                    }
+                }
+            }
+        }
+        .sheet(item: $reporting) { subject in
+            ReportView(client: client, subject: subject) {
+                if conversation?.kind == .dm { onClose() }
+            }
+        }
         .task { await reload() }
         .onAppear {
             model.visible = id
@@ -98,11 +114,31 @@ struct ChatView: View {
         .sheet(item: $sharing, onDismiss: { lastShared?.delete() }) { ShareSheet(file: $0) }
     }
 
+    /// The other person, in a DM.
+    private var person: Person? { conversation?.kind == .dm ? conversation?.members.first : nil }
+
+    private func setBlocked(_ person: Person) {
+        Task {
+            do {
+                if person.blocked {
+                    try await client.unblock(userId: person.userId)
+                } else {
+                    try await client.block(userId: person.userId)
+                }
+            } catch {
+                self.error = error.text
+            }
+            await reload()
+        }
+    }
+
     @ViewBuilder
     private var bottomBar: some View {
         switch conversation?.state {
         case .request:
-            if let conversation { RequestBar(client: client, conversation: conversation, onAccepted: reload) { onClose() } }
+            if let conversation { RequestBar(client: client, conversation: conversation, onAccepted: reload, onBlocked: onClose) {
+                reporting = conversation.members.first.map { .init(person: $0) }
+            } }
         case .left:
             Text("You're no longer in this conversation.").foregroundStyle(.secondary).padding().frame(maxWidth: .infinity)
         default:
@@ -138,6 +174,10 @@ struct ChatView: View {
                 model.calls.start(conversation, callId: callId, video: video)
             }
         case .select: selecting = message
+        case .report:
+            if let person = try? client.person(userId: message.senderUserId) {
+                reporting = .init(person: person, message: message)
+            }
         case .save:
             guard case .attachment(let attachment) = message.body else { return }
             Task {
@@ -227,7 +267,7 @@ extension Message: Identifiable {
 }
 
 struct MessageRow: View {
-    enum Action { case react, reply, select, save, join }
+    enum Action { case react, reply, select, save, join, report }
 
     let client: TetherClient
     let message: Message
@@ -347,6 +387,7 @@ struct MessageRow: View {
             default:
                 EmptyView()
             }
+            if !message.outgoing { Button("Report…", systemImage: "exclamationmark.bubble") { onAction(.report) } }
         }
     }
 
@@ -399,6 +440,7 @@ private struct RequestBar: View {
     let conversation: Conversation
     let onAccepted: () async -> Void
     let onBlocked: () -> Void
+    let onReport: () -> Void
     @State private var error: String?
 
     var body: some View {
@@ -408,6 +450,7 @@ private struct RequestBar: View {
                 : "\(conversation.title) wants to message you.")
             ErrorText(error)
             HStack {
+                Button("Report…", action: onReport).buttonStyle(.bordered)
                 Button("Block", role: .destructive) {
                     Task {
                         do {

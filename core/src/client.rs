@@ -589,6 +589,19 @@ impl Client {
         Ok(())
     }
 
+    /// Tell whoever runs the server about someone. Only `messages` are
+    /// shown to them; the rest stays end-to-end encrypted.
+    pub async fn report(&self, user_id: &str, reason: &str, messages: Vec<String>) -> Result<()> {
+        let report = proto::ReportRequest { user_id: user_id.to_owned(), reason: reason.to_owned(), messages };
+        self.api().post_empty("/v1/report", &report).await
+    }
+
+    /// Delete this account from the server, for good; `username` is it typed
+    /// out, to be sure. The app then deletes what's on this device.
+    pub async fn delete_account(&self, username: &str) -> Result<()> {
+        self.api().post_empty("/v1/account/delete", &proto::DeleteAccount { username: username.to_owned() }).await
+    }
+
     /// Tell the server where to wake this device (phones).
     pub async fn register_push(&self, service: &str, token: Option<String>, voip_token: Option<String>) -> Result<()> {
         self.api().post_empty("/v1/push", &proto::RegisterPush { service: service.to_owned(), token, voip_token }).await

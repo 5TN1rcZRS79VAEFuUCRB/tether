@@ -122,6 +122,19 @@ final class AppModel {
         ))
     }
 
+    /// Delete the account from the server, then everything on this device.
+    func deleteAccount(username: String) async throws {
+        guard let client else { return }
+        try await client.deleteAccount(username: username)
+        calls.hangUp()
+        client.disconnect()
+        self.client = nil
+        pictures = [:]
+        DatabaseKey.delete()
+        try? FileManager.default.removeItem(at: Self.folder)
+        notifications.clearAll()
+    }
+
     private func signedIn(_ client: TetherClient) {
         client.listen(listener: Listener { [weak self] event in
             // In order, unlike a Task for each.
@@ -158,10 +171,12 @@ final class AppModel {
         return !active || (fresh && visible != message.conversationId)
     }
 
+    private static var folder: URL { .applicationSupportDirectory.appending(path: "account") }
+
     private func config() throws -> ClientConfig {
         // The database key never leaves this iPhone, so a backup of the
         // database couldn't be opened anywhere else.
-        var folder = URL.applicationSupportDirectory.appending(path: "account")
+        var folder = Self.folder
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         var values = URLResourceValues()
         values.isExcludedFromBackup = true

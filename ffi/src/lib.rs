@@ -288,6 +288,18 @@ impl TetherClient {
         call!(self, |client| client.unblock(&user_id))
     }
 
+    /// Tell whoever runs the server about someone. Only `messages` are shown
+    /// to them; the rest stays end-to-end encrypted.
+    pub async fn report(&self, user_id: String, reason: String, messages: Vec<String>) -> Result<(), TetherError> {
+        call!(self, |client| client.report(&user_id, &reason, messages))
+    }
+
+    /// Delete this account from the server, for good; `username` is it typed
+    /// out, to be sure. Then delete what's on this device.
+    pub async fn delete_account(&self, username: String) -> Result<(), TetherError> {
+        call!(self, |client| client.delete_account(&username))
+    }
+
     /// Approve a device that showed a link code.
     pub async fn approve_link(&self, code: String) -> Result<(), TetherError> {
         call!(self, |client| client.approve_link(&code))

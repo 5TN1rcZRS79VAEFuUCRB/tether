@@ -27,10 +27,11 @@ use sha2::{Digest, Sha256};
 use tether_proto::{
     self as proto, AckInbox, BackupStatus, BlobUploaded, BlockRequest, CallToken, CallTokenRequest, ChallengeRequest,
     ChallengeResponse, ClaimKeyPackages, ClaimedKeyPackage, ClaimedKeyPackages, CommitAccepted, CreateGroup,
-    DeviceInfo, GroupStatus, InboxItem, InboxKind, InboxPage, KeyPackageCount, LinkApproval, LinkComplete, LinkCreated,
-    LinkInfo, LinkRequest, LoginRequest, MessageAccepted, NewDevice, RecoverInfo, RecoverRequest, RecoverStart,
-    RegisterPush, RegisterRequest, SendCommit, SendMessage, SendProposal, SendSignal, SessionResponse, SetBackup,
-    SetPicture, SetRecovery, StreamEvent, UploadKeyPackages, UserInfo, cert::DeviceCertificate,
+    DeleteAccount, DeviceInfo, GroupStatus, InboxItem, InboxKind, InboxPage, KeyPackageCount, LinkApproval,
+    LinkComplete, LinkCreated, LinkInfo, LinkRequest, LoginRequest, MessageAccepted, NewDevice, RecoverInfo,
+    RecoverRequest, RecoverStart, RegisterPush, RegisterRequest, ReportRequest, SendCommit, SendMessage, SendProposal,
+    SendSignal, SessionResponse, SetBackup, SetPicture, SetRecovery, StreamEvent, UploadKeyPackages, UserInfo,
+    cert::DeviceCertificate,
 };
 
 use crate::{
@@ -119,6 +120,8 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/link/{link_id}/complete", post(complete_link))
         .route("/v1/block", post(block))
         .route("/v1/unblock", post(unblock))
+        .route("/v1/report", post(report))
+        .route("/v1/account/delete", post(delete_account))
         .with_state(state)
 }
 
@@ -1412,6 +1415,84 @@ async fn complete_link(
         })
         .await?;
     Ok(Json(session))
+}
+
+/// Delete the caller's own account, for good.
+async fn delete_account(
+    State(state): State<AppState>,
+    Auth(caller): Auth,
+    Json(request): Json<DeleteAccount>,
+) -> AppResult<StatusCode> {
+    let deleted = state
+        .db
+        .call(move |connection| {
+            let username: String = connection.query_row(
+                "SELECT username FROM users WHERE user_id = ?1",
+                params![caller.user_id],
+                |row| row.get(0),
+            )?;
+            if request.username != username {
+                return Err(AppError::bad_request("wrong_username", "That isn't your username."));
+            }
+            crate::admin::delete_account(connection, &username)
+        })
+        .await?;
+    if let Some(deleted) = deleted {
+        for blob in deleted.blobs {
+            delete_blob_file(&state, Some(blob)).await;
+        }
+        state.deliver(deleted.deliveries).await;
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Reports one account may send in a day.
+const REPORTS_PER_DAY: i64 = 20;
+
+async fn report(
+    State(state): State<AppState>,
+    Auth(caller): Auth,
+    Json(request): Json<ReportRequest>,
+) -> AppResult<StatusCode> {
+    let size = request.reason.len() + request.messages.iter().map(String::len).sum::<usize>();
+    if size > proto::MAX_REPORT_SIZE || request.messages.len() > 100 {
+        return Err(AppError::bad_request("too_long", "That report is too long."));
+    }
+    state
+        .db
+        .call(move |connection| {
+            let name = |user_id: &str| {
+                connection
+                    .query_row("SELECT username FROM users WHERE user_id = ?1", params![user_id], |row| {
+                        row.get::<_, String>(0)
+                    })
+                    .optional()
+            };
+            let reported =
+                name(&request.user_id)?.ok_or_else(|| AppError::not_found("unknown_user", "No such user."))?;
+            let reporter = name(&caller.user_id)?.unwrap_or_default();
+            let today: i64 = connection.query_row(
+                "SELECT COUNT(*) FROM reports WHERE reporter_user_id = ?1 AND created_at > ?2",
+                params![caller.user_id, now_ms() - 24 * 60 * 60 * 1000],
+                |row| row.get(0),
+            )?;
+            if today >= REPORTS_PER_DAY {
+                return Err(AppError::bad_request(
+                    "too_many",
+                    "You've sent a lot of reports today. Try again tomorrow.",
+                ));
+            }
+            let messages = serde_json::to_string(&request.messages).map_err(AppError::internal)?;
+            connection.execute(
+                "INSERT INTO reports (reporter_user_id, reporter, reported, reason, messages, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![caller.user_id, reporter, reported, request.reason, messages, now_ms()],
+            )?;
+            tracing::info!("someone sent a report; see `admin reports`");
+            Ok(())
+        })
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn block(

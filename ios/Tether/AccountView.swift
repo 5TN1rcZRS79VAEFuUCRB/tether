@@ -37,6 +37,9 @@ struct AccountView: View {
                 .disabled(busy)
                 RecoverySection(client: client, key: $newKey)
                 Section {
+                    NavigationLink("Delete Account") { DeleteAccountView(client: client) }.foregroundStyle(.red)
+                }
+                Section {
                     LabeledContent("Server", value: account.serverUrl.replacing("https://", with: ""))
                 }
             }

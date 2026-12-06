@@ -76,5 +76,15 @@ final class ChatTests: XCTestCase {
         app.buttons["I've Saved It"].tap()
         wait(app.buttons["Make a New Recovery Key"])
         shot("6-account")
+
+        // Deleting the account starts over.
+        app.buttons["Delete Account"].tap()
+        let confirm = app.textFields["Your Username"]
+        wait(confirm)
+        confirm.tap()
+        confirm.typeText("alice")
+        shot("7-delete")
+        app.buttons["Delete Account"].tap()
+        wait(app.buttons["Create an Account"])
     }
 }

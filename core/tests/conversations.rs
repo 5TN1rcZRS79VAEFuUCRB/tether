@@ -444,7 +444,7 @@ async fn deleted_accounts_leave_their_conversations() {
 
     let deleted = server.state.db.with(|connection| tether_server::admin::delete_account(connection, "bob")).unwrap();
     // Bob's attachment, and his history backup.
-    assert_eq!(deleted.map(|blobs| blobs.len()), Some(2));
+    assert_eq!(deleted.map(|deleted| deleted.blobs.len()), Some(2));
 
     // Alice's and Carol's apps remove Bob's device from the group.
     sync_all(&[&alice, &carol]).await;
@@ -458,6 +458,40 @@ async fn deleted_accounts_leave_their_conversations() {
     carol.sync().await.unwrap();
     assert_eq!(texts(&carol, &group).last().unwrap(), "alice: just us now");
     assert!(bob.sync().await.is_err(), "bob's sessions are gone");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn people_delete_their_own_account_and_report_others() {
+    let server = server("").await;
+    let alice = server.register("alice", "laptop").await;
+    let bob = server.register("bob", "phone").await;
+    let chat = bob.start_dm("alice").await.unwrap();
+    bob.send_text(&chat, "something nasty").await.unwrap();
+    alice.sync().await.unwrap();
+
+    let them = alice.conversation(&chat).unwrap().members[0].user_id.clone();
+    alice.report(&them, "Harassment", vec!["something nasty".into()]).await.unwrap();
+    assert!(alice.report("nobody", "Spam", vec![]).await.is_err());
+    assert!(alice.report(&them, &"x".repeat(40_000), vec![]).await.is_err());
+    let reports = || {
+        server.state.db.with(|connection| {
+            let mut reports =
+                connection.prepare("SELECT reporter || ' ' || reported || ' ' || messages FROM reports")?;
+            Ok(reports.query_map([], |row| row.get::<_, String>(0))?.collect::<Result<Vec<_>, _>>()?)
+        })
+    };
+    assert_eq!(reports().unwrap(), [r#"alice bob ["something nasty"]"#]);
+
+    assert!(bob.delete_account("alice").await.is_err(), "only your own");
+    alice.sync().await.unwrap();
+    bob.delete_account("bob").await.unwrap();
+    assert!(bob.sync().await.is_err(), "bob's account is gone");
+    alice.sync().await.unwrap();
+    assert!(alice.find_user("bob").await.is_err());
+    // Deleting an account doesn't make reports about it go away.
+    assert_eq!(reports().unwrap().len(), 1);
+    alice.delete_account("alice").await.unwrap();
+    assert!(reports().unwrap().is_empty(), "what she sent went with her account");
 }
 
 #[tokio::test]

@@ -9,7 +9,7 @@ use tether_proto::InboxKind;
 
 use crate::{
     db::{Db, now_ms, set_setting, setting},
-    ds::{self, DeviceRef},
+    ds::{self, Delivery, DeviceRef},
     error::{AppError, AppResult},
 };
 
@@ -21,6 +21,10 @@ pub enum Action {
     Unban { username: String },
     /// Delete an account and everything the server keeps for it.
     Delete { username: String },
+    /// Show the reports people sent about others, oldest first.
+    Reports,
+    /// Remove a report that's been dealt with.
+    Resolve { id: i64 },
     /// Make a one-time invite code (used while sign-ups are invite-only).
     Invite,
     /// Turn invite-only sign-ups on or off: `open` or `invite-only`.
@@ -29,11 +33,19 @@ pub enum Action {
     Stats,
 }
 
+/// What's left to do after an account's rows are gone.
+pub struct Deleted {
+    /// Files to delete from disk.
+    pub blobs: Vec<String>,
+    /// For the people it had conversations with.
+    pub deliveries: Vec<Delivery>,
+}
+
 /// Delete an account: its devices leave every conversation (the other
 /// members' apps finish the removal), and its files and queued items go.
-/// Returns the attachment ids to delete from disk, or `None` if there's no
-/// such user.
-pub fn delete_account(connection: &mut Connection, username: &str) -> AppResult<Option<Vec<String>>> {
+/// `None` if there's no such user.
+pub fn delete_account(connection: &mut Connection, username: &str) -> AppResult<Option<Deleted>> {
+    let mut deliveries = Vec::new();
     let transaction = connection.transaction()?;
     let Some(user_id) = transaction
         .query_row("SELECT user_id FROM users WHERE username = ?1", params![username], |row| row.get::<_, String>(0))
@@ -62,7 +74,7 @@ pub fn delete_account(connection: &mut Connection, username: &str) -> AppResult<
                 .query_map(params![group_id], |row| row.get(0))?
                 .collect::<Result<_, _>>()?;
             for other in others {
-                ds::enqueue(
+                deliveries.push(ds::enqueue(
                     &transaction,
                     &other,
                     InboxKind::DeviceRemoved,
@@ -70,7 +82,7 @@ pub fn delete_account(connection: &mut Connection, username: &str) -> AppResult<
                     &gone,
                     payload.as_bytes(),
                     false,
-                )?;
+                )?);
             }
         }
         transaction.execute("DELETE FROM inbox WHERE device_id = ?1", params![device_id])?;
@@ -83,8 +95,11 @@ pub fn delete_account(connection: &mut Connection, username: &str) -> AppResult<
     transaction.execute("DELETE FROM blocks WHERE user_id = ?1 OR blocked_user_id = ?1", params![user_id])?;
     // Devices, sessions and key packages go with the user.
     transaction.execute("DELETE FROM users WHERE user_id = ?1", params![user_id])?;
+    transaction.execute("DELETE FROM reports WHERE reporter_user_id = ?1", params![user_id])?;
     transaction.commit()?;
-    Ok(Some(blobs))
+    // Its own devices were in those conversations too.
+    deliveries.retain(|delivery| !devices.contains(&delivery.device_id));
+    Ok(Some(Deleted { blobs, deliveries }))
 }
 
 pub fn run(db: &Db, blob_dir: &Path, action: Action) -> anyhow::Result<()> {
@@ -106,14 +121,33 @@ pub fn run(db: &Db, blob_dir: &Path, action: Action) -> anyhow::Result<()> {
                 println!("{}", if changed > 0 { "unbanned" } else { "no such user" });
             }
             Action::Delete { username } => match delete_account(connection, &username)? {
-                Some(blobs) => {
-                    for blob in blobs {
+                Some(deleted) => {
+                    for blob in deleted.blobs {
                         let _ = std::fs::remove_file(blob_dir.join(blob));
                     }
                     println!("deleted");
                 }
                 None => println!("no such user"),
             },
+            Action::Reports => {
+                let mut reports = connection.prepare(
+                    "SELECT id, reporter, reported, reason, messages, created_at / 1000 FROM reports ORDER BY id",
+                )?;
+                let mut rows = reports.query([])?;
+                while let Some(row) = rows.next()? {
+                    let (id, reporter, reported): (i64, String, String) = (row.get(0)?, row.get(1)?, row.get(2)?);
+                    let (reason, messages, at): (String, String, i64) = (row.get(3)?, row.get(4)?, row.get(5)?);
+                    // Escaped, so a report can't play tricks on the terminal.
+                    println!("#{id} at {at}: {reporter} reported {reported}: {reason:?}");
+                    for message in serde_json::from_str::<Vec<String>>(&messages).unwrap_or_default() {
+                        println!("    {message:?}");
+                    }
+                }
+            }
+            Action::Resolve { id } => {
+                let changed = connection.execute("DELETE FROM reports WHERE id = ?1", params![id])?;
+                println!("{}", if changed > 0 { "resolved" } else { "no such report" });
+            }
             Action::Invite => {
                 let mut bytes = [0u8; 9];
                 rand::thread_rng().fill_bytes(&mut bytes);

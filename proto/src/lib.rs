@@ -501,6 +501,26 @@ pub struct BlockRequest {
     pub user_id: String,
 }
 
+/// `POST /v1/account/delete`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DeleteAccount {
+    /// The account's own username, typed by the person.
+    pub username: String,
+}
+
+/// `POST /v1/report`: tell whoever runs the server about someone.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReportRequest {
+    pub user_id: String,
+    pub reason: String,
+    /// Messages the person chose to show. The server can't read any others.
+    #[serde(default)]
+    pub messages: Vec<String>,
+}
+
+/// The most text a report may hold, in bytes.
+pub const MAX_REPORT_SIZE: usize = 32 * 1024;
+
 #[cfg(test)]
 mod tests {
     use super::*;

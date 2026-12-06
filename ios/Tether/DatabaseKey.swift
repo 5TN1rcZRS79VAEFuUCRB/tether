@@ -19,6 +19,11 @@ enum DatabaseKey {
         kSecAttrAccount: "database-key",
     ]
 
+    /// Without it, whatever is left of the database can't be read.
+    static func delete() {
+        SecItemDelete(item as CFDictionary)
+    }
+
     static func get() throws -> Data {
         var found: CFTypeRef?
         let status = SecItemCopyMatching(item.merging([kSecReturnData: true]) { $1 } as CFDictionary, &found)
