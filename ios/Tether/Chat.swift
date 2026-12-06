@@ -5,8 +5,8 @@ import SwiftUI
 struct ChatView: View {
     let client: TetherClient
     let id: String
+    let onClose: () -> Void
     @Environment(AppModel.self) private var model
-    @Environment(\.dismiss) private var dismiss
     @State private var conversation: Conversation?
     @State private var messages: [Message] = []
     @State private var typing: [String] = []
@@ -102,7 +102,7 @@ struct ChatView: View {
     private var bottomBar: some View {
         switch conversation?.state {
         case .request:
-            if let conversation { RequestBar(client: client, conversation: conversation, onAccepted: reload) { dismiss() } }
+            if let conversation { RequestBar(client: client, conversation: conversation, onAccepted: reload) { onClose() } }
         case .left:
             Text("You're no longer in this conversation.").foregroundStyle(.secondary).padding().frame(maxWidth: .infinity)
         default:

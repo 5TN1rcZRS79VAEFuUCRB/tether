@@ -8,6 +8,7 @@ struct CallView: View {
     @State private var fullScreen = false
 
     private var calls: Calls { model.calls }
+    private var iPad: Bool { UIDevice.current.userInterfaceIdiom == .pad }
 
     var body: some View {
         let screen = call.tiles.first { $0.screen && !$0.local }
@@ -131,9 +132,11 @@ struct CallView: View {
             button(call.microphone ? "Mute" : "Unmute", call.microphone ? "mic.fill" : "mic.slash.fill", on: call.microphone, calls.toggleMicrophone)
             button(call.camera ? "Turn Camera Off" : "Turn Camera On", call.camera ? "video.fill" : "video.slash.fill", on: call.camera, calls.toggleCamera)
             if call.camera { button("Switch Camera", "arrow.triangle.2.circlepath.camera.fill", on: false, calls.switchCamera) }
-            button(call.speaker ? "Use Earpiece" : "Use Speaker", call.speaker ? "speaker.wave.3.fill" : "speaker.fill", on: call.speaker, calls.toggleSpeaker)
+            // An iPad has no earpiece.
+            if !iPad { button(call.speaker ? "Use Earpiece" : "Use Speaker", call.speaker ? "speaker.wave.3.fill" : "speaker.fill", on: call.speaker, calls.toggleSpeaker) }
             button("Hang Up", "phone.down.fill", on: true, color: .red, calls.hangUp)
         }
+        .frame(maxWidth: 480)
         .padding(.vertical, 12)
     }
 
@@ -153,6 +156,8 @@ struct CallView: View {
     private func setFullScreen(_ on: Bool) {
         fullScreen = on
         controls = true
+        // An iPad shows it well either way up.
+        if iPad { return }
         let size = call.tiles.first { $0.screen && !$0.local }?.video?.dimensions
         let wide = size.map { $0.width >= $0.height } ?? true
         let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene

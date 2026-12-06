@@ -1,7 +1,9 @@
 #!/bin/bash
 # Run the app's tests in a simulator against a throwaway local server, with
 # tether-cli as Bob, the other person. Needs ios/core.sh first.
+#   ios/test.sh [iPhone|iPad]
 set -euo pipefail
+kind=${1:-iPhone}
 cd "$(dirname "$0")/.."
 work=$(mktemp -d)
 pids=()
@@ -34,11 +36,11 @@ bob() {
 bob > "$work/bob.log" 2>&1 &
 pids+=($!)
 
-device=$(xcrun simctl list devices available -j | python3 -c '
-import json, sys
-phones = [d for r, ds in sorted(json.load(sys.stdin)["devices"].items()) if "iOS" in r for d in ds if d["name"].startswith("iPhone")]
-print(phones[-1]["udid"])')
-rm -rf ios/build/tests.xcresult
+device=$(xcrun simctl list devices available -j | KIND=$kind python3 -c '
+import json, os, sys
+found = [d for r, ds in sorted(json.load(sys.stdin)["devices"].items()) if "iOS" in r for d in ds if d["name"].startswith(os.environ["KIND"])]
+print(found[-1]["udid"])')
+rm -rf "ios/build/$kind.xcresult"
 xcodebuild test -project ios/Tether.xcodeproj -scheme Tether -destination "id=$device" \
-    -derivedDataPath ios/build/derived -resultBundlePath ios/build/tests.xcresult \
+    -derivedDataPath ios/build/derived -resultBundlePath "ios/build/$kind.xcresult" \
     -parallel-testing-enabled NO CODE_SIGN_IDENTITY=- -quiet

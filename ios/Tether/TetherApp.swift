@@ -68,7 +68,7 @@ struct RootView: View {
             ConversationsView(client: client)
         } else if let problem = model.problem {
             ContentUnavailableView(
-                "Tether couldn't open your account on this iPhone.",
+                "Tether couldn't open your account on this \(UIDevice.current.model).",
                 systemImage: "exclamationmark.triangle",
                 description: Text(problem)
             )

@@ -52,11 +52,16 @@ jobs:
         with:
           name: ios-unsigned
           path: ios/build/Tether-unsigned.tgz
-      - name: Test in a simulator
-        run: bash ios/test.sh
+      - name: Test on an iPhone simulator
+        run: bash ios/test.sh iPhone
+      - name: Test on an iPad simulator
+        run: bash ios/test.sh iPad
       - name: Collect the screenshots
         if: always()
-        run: xcrun xcresulttool export attachments --path ios/build/tests.xcresult --output-path ios/build/screenshots || true
+        run: >
+          mkdir -p ios/build/screenshots; for kind in iPhone iPad; do
+          xcrun xcresulttool export attachments --path ios/build/$kind.xcresult --output-path ios/build/screenshots/$kind || true;
+          done
       - uses: actions/upload-artifact@v5
         if: always()
         with:

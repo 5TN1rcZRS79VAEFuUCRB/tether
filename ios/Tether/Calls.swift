@@ -54,7 +54,7 @@ final class Call {
         self.video = video
         self.callId = callId
         joined = callId != nil
-        speaker = video
+        speaker = video || UIDevice.current.userInterfaceIdiom == .pad
         status = callId == nil ? "Calling…" : "Joining…"
     }
 

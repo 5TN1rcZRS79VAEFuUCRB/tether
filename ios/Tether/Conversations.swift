@@ -4,7 +4,9 @@ struct ConversationsView: View {
     let client: TetherClient
     @Environment(AppModel.self) private var model
     @State private var conversations: [Conversation] = []
-    @State private var path: [String] = []
+    /// The conversation that's open: beside the list on an iPad, over it on an iPhone.
+    @State private var open: String?
+    @State private var columns = NavigationSplitViewVisibility.all
     @State private var sheet: Sheet?
 
     private enum Sheet: String, Identifiable {
@@ -13,8 +15,8 @@ struct ConversationsView: View {
     }
 
     var body: some View {
-        NavigationStack(path: $path) {
-            List(conversations, id: \.id) { conversation in
+        NavigationSplitView(columnVisibility: $columns) {
+            List(conversations, id: \.id, selection: $open) { conversation in
                 NavigationLink(value: conversation.id) { ConversationRow(conversation: conversation) }
             }
             .listStyle(.plain)
@@ -28,7 +30,6 @@ struct ConversationsView: View {
                 }
             }
             .navigationTitle("Tether")
-            .navigationDestination(for: String.self) { ChatView(client: client, id: $0) }
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     Menu {
@@ -42,20 +43,27 @@ struct ConversationsView: View {
                     Button("New Chat", systemImage: "square.and.pencil") { sheet = .new }
                 }
             }
+        } detail: {
+            if let open {
+                NavigationStack { ChatView(client: client, id: open) { self.open = nil } }.id(open)
+            } else {
+                ContentUnavailableView("Choose a Conversation", systemImage: "bubble.left.and.bubble.right")
+            }
         }
+        .navigationSplitViewStyle(.balanced)
         .task { await reload() }
         .onReceive(model.events) { _ in Task { await reload() } }
         .onChange(of: model.openRequest, initial: true) {
             guard let wanted = model.openRequest else { return }
             model.openRequest = nil
             if !model.showingKey { sheet = nil }
-            path = [wanted]
+            open = wanted
         }
         // A sheet would cover the call.
         .onChange(of: model.calls.active?.uuid) { if !model.showingKey { sheet = nil } }
         .sheet(item: $sheet) { sheet in
             switch sheet {
-            case .new: NewChatView(client: client) { path = [$0] }
+            case .new: NewChatView(client: client) { open = $0 }
             case .link: LinkDeviceView(client: client)
             case .account: AccountView(client: client)
             }

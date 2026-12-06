@@ -23,6 +23,7 @@ struct OnboardingView: View {
             }
             .controlSize(.large)
             .padding(24)
+            .frame(maxWidth: 480)
         }
     }
 }
@@ -95,7 +96,7 @@ private struct RestoreView: View {
             } footer: {
                 Text("""
                 Use this if you've lost every device with Tether on it. Your conversations come back, and the people \
-                in them add this iPhone back as they come online. Any other device still signed in to your account is \
+                in them add this \(UIDevice.current.model) back as they come online. Any other device still signed in to your account is \
                 signed out.
                 """)
             }
@@ -143,7 +144,7 @@ private struct LinkView: View {
                 if let error { ErrorText(error) } else if code != nil { Text("Waiting for the other device…") }
             }
         }
-        .navigationTitle("Link This iPhone")
+        .navigationTitle("Link This \(UIDevice.current.model)")
         .navigationBarTitleDisplayMode(.inline)
         .task {
             do {
