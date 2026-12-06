@@ -1,0 +1,66 @@
+# Privacy policy
+
+This covers the Tether apps and the Tether server at t.3500000.xyz.
+Last changed: December 6, 2026.
+
+**In short:** your messages, files, pictures and calls are end-to-end
+encrypted, so the server can't read, see or hear them. Tether has no ads,
+no analytics and no tracking, and nothing about you is sold.
+
+## What the server keeps
+
+| What | How long |
+|---|---|
+| Your username, public keys and when you signed up | Until you delete your account |
+| Your devices: name, type, when each was last connected, and its push token | Until you delete your account |
+| Which accounts are in a conversation together (not its name or messages) | Until you leave it or delete your account |
+| Messages on their way, encrypted, with who sent them and when | Until each of your devices has fetched them |
+| Files you send, encrypted | 30 days |
+| Your profile picture and groups' pictures, encrypted | Until they're replaced or removed, or the account that uploaded them is deleted |
+| A backup of your conversation history, encrypted with a key only your devices and your recovery key can unlock | Until a newer one replaces it or you delete your account |
+| Whom you've blocked | Until you unblock them, or either account is deleted |
+| Reports you send about someone: both usernames, your reason and any message you include, all readable by whoever runs the server | Until the report has been dealt with or you delete your account |
+
+There's no phone number or email address to give, and Tether never looks at
+your contacts.
+
+**IP addresses:** the server counts sign-ups, device links and account
+recoveries per IP address for up to a day, in memory only. The call relay's
+logs include the IP addresses and account ids of people in calls, until newer
+entries replace them. That can take a month or more.
+
+**Backups:** the server's database is backed up every night, and each backup
+is kept for about two weeks. Deleted data is gone from them after that.
+
+## Who else is involved
+
+- **Cloudflare** passes traffic between the apps and the server, so it sees
+  your IP address. Messages, files and pictures are encrypted before they get
+  there.
+- **Apple and Google** deliver notifications. They see that your device got
+  one and when, but not who it's from or what it says.
+- **GitHub** hosts the downloads.
+
+Data is shown to anyone else only if the law requires it. Message contents
+can't be, because the server doesn't have the keys.
+
+## On your device
+
+Messages are stored in an encrypted database. Tether uses the camera,
+microphone, photos and notifications only for calls and for what you choose to
+send.
+
+## Deleting your account
+
+In the iPhone and iPad app: Menu > Account > Delete Account. From any other
+app, write to the address below. People you've talked to keep the messages you
+already sent them.
+
+## Children
+
+Tether isn't for children under 13.
+
+## Contact
+
+Questions, requests or problems with someone on Tether:
+[tetrahydramine@proton.me](mailto:tetrahydramine@proton.me)

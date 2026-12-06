@@ -40,6 +40,8 @@ struct AccountView: View {
                     NavigationLink("Delete Account") { DeleteAccountView(client: client) }.foregroundStyle(.red)
                 }
                 Section {
+                    Link("Privacy Policy", destination: URL(string: "https://github.com/5TN1rcZRS79VAEFuUCRB/tether/blob/main/PRIVACY.md")!)
+                    Link("Contact", destination: URL(string: "mailto:tetrahydramine@proton.me")!)
                     LabeledContent("Server", value: account.serverUrl.replacing("https://", with: ""))
                 }
             }
