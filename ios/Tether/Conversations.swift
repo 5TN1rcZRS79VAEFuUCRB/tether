@@ -17,7 +17,7 @@ struct ConversationsView: View {
     var body: some View {
         NavigationSplitView(columnVisibility: $columns) {
             List(conversations, id: \.id, selection: $open) { conversation in
-                NavigationLink(value: conversation.id) { ConversationRow(conversation: conversation) }
+                NavigationLink(value: conversation.id) { ConversationRow(conversation: conversation, isOpen: open == conversation.id) }
             }
             .listStyle(.plain)
             .overlay {
@@ -78,7 +78,11 @@ struct ConversationsView: View {
 
 private struct ConversationRow: View {
     let conversation: Conversation
+    /// Beside the list, on an iPad.
+    let isOpen: Bool
     @Environment(AppModel.self) private var model
+
+    private var unread: UInt32 { isOpen && model.active ? 0 : conversation.unread }
 
     private var subtitle: String {
         switch conversation.state {
@@ -92,19 +96,19 @@ private struct ConversationRow: View {
         HStack(spacing: 12) {
             Avatar(name: conversation.title, size: 48, picture: model.picture(conversation.pictureId))
             VStack(alignment: .leading) {
-                Text(conversation.title).font(.headline.weight(conversation.unread > 0 ? .bold : .medium))
+                Text(conversation.title).font(.headline.weight(unread > 0 ? .bold : .medium))
                 if !subtitle.isEmpty { Text(subtitle).font(.subheadline).foregroundStyle(.secondary) }
             }
             .lineLimit(1)
             Spacer()
-            if conversation.unread > 0 {
-                Text("\(conversation.unread)")
+            if unread > 0 {
+                Text("\(unread)")
                     .font(.caption.bold())
                     .foregroundStyle(.white)
                     .padding(.horizontal, 8)
                     .padding(.vertical, 3)
                     .background(.tint, in: .capsule)
-                    .accessibilityLabel("\(conversation.unread) unread")
+                    .accessibilityLabel("\(unread) unread")
             }
         }
     }
