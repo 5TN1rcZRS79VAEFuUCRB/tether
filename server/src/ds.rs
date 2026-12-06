@@ -10,7 +10,7 @@ use std::collections::BTreeSet;
 use openmls::prelude::{tls_codec::Deserialize as _, *};
 use openmls_rust_crypto::RustCrypto;
 use rusqlite::{Connection, OptionalExtension, params};
-use tether_proto::{InboxKind, parse_credential_identity};
+use tether_proto::{InboxKind, SendMessage, parse_credential_identity};
 
 use crate::{
     db::{MlsStorage, now_ms},
@@ -33,6 +33,10 @@ pub struct Delivery {
     pub ring: bool,
     /// Don't wake a sleeping device for it.
     pub quiet: bool,
+    /// Someone else's new message: something to announce.
+    pub announce: bool,
+    /// From another device of the same account.
+    pub own: bool,
 }
 
 pub fn parse_group_id(hex_id: &str) -> AppResult<GroupId> {
@@ -152,7 +156,14 @@ pub fn enqueue_at(
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
         params![device_id, kind, group_id, sender.user_id, sender.device_id, payload, server_time],
     )?;
-    Ok(Delivery { device_id: device_id.to_owned(), seq: connection.last_insert_rowid() as u64, ring, quiet: false })
+    Ok(Delivery {
+        device_id: device_id.to_owned(),
+        seq: connection.last_insert_rowid() as u64,
+        ring,
+        quiet: false,
+        announce: false,
+        own: false,
+    })
 }
 
 fn blocked_between(connection: &Connection, blocker: &str, blocked: &str) -> AppResult<bool> {
@@ -391,10 +402,9 @@ pub fn application_message(
     connection: &mut Connection,
     caller: &DeviceRef,
     group_id_hex: &str,
-    message_bytes: &[u8],
-    ring: bool,
-    quiet: bool,
+    request: &SendMessage,
 ) -> AppResult<(Vec<Delivery>, i64)> {
+    let (message_bytes, ring) = (request.message.as_slice(), request.ring);
     let group_id = parse_group_id(group_id_hex)?;
     let message = MlsMessageIn::tls_deserialize_exact(message_bytes)
         .map_err(|_| AppError::bad_request("bad_message", "Malformed message."))?
@@ -415,13 +425,16 @@ pub fn application_message(
     if !is_member(&transaction, group_id_hex, &caller.device_id)? {
         return Err(AppError::forbidden("not_member", "You're not in this group."));
     }
-    let recipients: Vec<String> = transaction
-        .prepare("SELECT device_id FROM group_members WHERE group_id = ?1 AND device_id != ?2")?
-        .query_map(params![group_id_hex, caller.device_id], |row| row.get(0))?
+    let recipients: Vec<(String, bool)> = transaction
+        .prepare(
+            "SELECT device_id, EXISTS (SELECT 1 FROM devices WHERE devices.device_id = group_members.device_id AND user_id = ?3)
+             FROM group_members WHERE group_id = ?1 AND device_id != ?2",
+        )?
+        .query_map(params![group_id_hex, caller.device_id, caller.user_id], |row| Ok((row.get(0)?, row.get(1)?)))?
         .collect::<Result<_, _>>()?;
     let server_time = now_ms();
     let mut deliveries = Vec::new();
-    for device_id in recipients {
+    for (device_id, own) in recipients {
         let mut delivery = enqueue_at(
             &transaction,
             &device_id,
@@ -432,7 +445,9 @@ pub fn application_message(
             ring,
             server_time,
         )?;
-        delivery.quiet = quiet && !ring;
+        delivery.quiet = request.quiet && !ring;
+        delivery.announce = !request.quiet && !request.background && !own;
+        delivery.own = own;
         deliveries.push(delivery);
     }
     transaction.commit()?;

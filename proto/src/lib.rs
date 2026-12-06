@@ -259,6 +259,11 @@ pub struct SendMessage {
     /// receipt). They get it the next time they check.
     #[serde(default)]
     pub quiet: bool,
+    /// Wake them, but there's nothing new to announce (a reaction, a call's
+    /// end). An iPhone's "New message" notification comes from the push
+    /// itself, so the server has to know not to send one.
+    #[serde(default)]
+    pub background: bool,
 }
 
 /// `POST /v1/groups/{group_id}/signal`: something short-lived, like "typing",

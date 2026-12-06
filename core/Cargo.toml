@@ -40,6 +40,8 @@ x25519-dalek = { version = "2", features = ["static_secrets"] }
 vendored-openssl = ["rusqlite/bundled-sqlcipher-vendored-openssl"]
 
 [dev-dependencies]
+axum = "0.8"
+p256 = { version = "0.13", features = ["pem"] }
 tempfile = "3"
 tether-server = { path = "../server" }
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }

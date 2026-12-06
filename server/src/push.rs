@@ -1,6 +1,6 @@
 //! Waking up phones that aren't connected: Firebase Cloud Messaging for
-//! Android (APNs for iOS comes with the iPhone app). Pushes never carry
-//! content or ids, only "check your inbox" or "a call is ringing"; the phone
+//! Android, APNs for iPhones. Pushes never carry content or ids, only
+//! "check your inbox", "new message" or "a call is ringing"; the phone
 //! fetches and decrypts the rest itself.
 
 use std::{
@@ -16,82 +16,230 @@ use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use crate::db::Db;
+use crate::{
+    config::{ApnsConfig, PushConfig},
+    db::Db,
+    ds::Delivery,
+};
 
-/// At most one "check your inbox" push per device this often; a busy group
+/// At most one push of each kind (but calls) per device this often; a busy group
 /// shouldn't buzz a phone for every message, and one sync fetches them all.
 const INBOX_EVERY: Duration = Duration::from_secs(5);
+
+/// What a push is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Wake {
+    /// A call.
+    Ring,
+    /// A new message to announce.
+    Announce,
+    /// Something to fetch, with nothing to announce.
+    Fetch,
+}
 
 #[derive(Clone, Default)]
 pub struct Pusher {
     fcm: Option<Arc<Fcm>>,
-    /// When each device last got an inbox push.
-    recent: Arc<Mutex<HashMap<String, Instant>>>,
+    apns: Option<Arc<Apns>>,
+    /// When each device last got each kind of push (never a ring).
+    recent: Arc<Mutex<HashMap<(String, Wake), Instant>>>,
+}
+
+/// Where a device's pushes go.
+struct Target {
+    service: String,
+    token: Option<String>,
+    voip_token: Option<String>,
 }
 
 impl Pusher {
-    /// Read the Firebase service account; without one, pushes are off.
-    pub fn new(fcm_credentials: Option<&Path>, http: reqwest::Client) -> anyhow::Result<Self> {
-        let fcm = match fcm_credentials {
-            Some(path) => Some(Arc::new(Fcm::load(path, http)?)),
-            None => None,
-        };
-        Ok(Self { fcm, recent: Arc::default() })
+    /// Read the keys; without one, that service's pushes are off.
+    pub fn new(config: &PushConfig, http: reqwest::Client) -> anyhow::Result<Self> {
+        let fcm = config.fcm_credentials.as_deref().map(|path| Fcm::load(path, http.clone())).transpose()?;
+        let apns = config.apns.as_ref().map(|config| Apns::load(config, http)).transpose()?;
+        Ok(Self { fcm: fcm.map(Arc::new), apns: apns.map(Arc::new), recent: Arc::default() })
     }
 
-    /// Wake `device_id` if it has a push service registered.
-    pub async fn wake(&self, db: &Db, device_id: &str, ring: bool) {
-        if !ring {
-            let mut recent = self.recent.lock().unwrap();
-            let now = Instant::now();
-            if recent.get(device_id).is_some_and(|last| now.duration_since(*last) < INBOX_EVERY) {
-                return;
-            }
-            recent.retain(|_, last| now.duration_since(*last) < INBOX_EVERY);
-            recent.insert(device_id.to_owned(), now);
-        }
-        let device = device_id.to_owned();
+    /// Wake the device if it has a push service registered.
+    pub async fn wake(&self, db: &Db, delivery: &Delivery) {
+        let device = delivery.device_id.clone();
         let target = db
             .call(move |connection| {
                 Ok(connection
                     .query_row(
-                        "SELECT push_service, push_token FROM devices
-                         WHERE device_id = ?1 AND push_service IS NOT NULL AND push_token IS NOT NULL",
+                        "SELECT push_service, push_token, voip_token FROM devices
+                         WHERE device_id = ?1 AND push_service IS NOT NULL",
                         params![device],
-                        |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+                        |row| Ok(Target { service: row.get(0)?, token: row.get(1)?, voip_token: row.get(2)? }),
                     )
                     .optional()?)
             })
             .await
             .ok()
             .flatten();
-        let Some((service, token)) = target else { return };
-        match (service.as_str(), &self.fcm) {
-            ("fcm", Some(fcm)) => {
-                let (fcm, db, device) = (fcm.clone(), db.clone(), device_id.to_owned());
-                // Never hold up the request that caused the push.
+        let Some(target) = target else { return };
+        let apple = target.service == "apns";
+        // An iPhone shows a call for every call push, so it gets none for
+        // calls started on its owner's other devices.
+        let wake = match delivery {
+            Delivery { ring: true, own, .. } if !(apple && *own) => Wake::Ring,
+            // Android fetches first and then decides what to show.
+            Delivery { announce: true, .. } if apple => Wake::Announce,
+            _ => Wake::Fetch,
+        };
+        if wake != Wake::Ring && !self.due(&delivery.device_id, wake) {
+            return;
+        }
+        // Never hold up the request that caused the push.
+        match (target.service.as_str(), &self.fcm, &self.apns) {
+            ("fcm", Some(fcm), _) => {
+                let Some(token) = target.token else { return };
+                let (fcm, db, device) = (fcm.clone(), db.clone(), delivery.device_id.clone());
                 tokio::spawn(async move {
-                    match fcm.send(&token, ring).await {
-                        Ok(Sent::Delivered) => {}
-                        Ok(Sent::Unregistered) => {
-                            tracing::info!(device, "push token is no longer valid; forgetting it");
-                            let _ = db
-                                .call(move |connection| {
-                                    connection.execute(
-                                        "UPDATE devices SET push_token = NULL WHERE device_id = ?1 AND push_token = ?2",
-                                        params![device, token],
-                                    )?;
-                                    Ok(())
-                                })
-                                .await;
-                        }
-                        Err(error) => tracing::warn!(device, "push failed: {error:#}"),
-                    }
+                    let sent = fcm.send(&token, wake == Wake::Ring).await;
+                    finish(sent, &db, device, token).await;
                 });
             }
-            ("none", _) => {}
-            (service, _) => tracing::debug!(device = device_id, service, ring, "push not sent: no sender configured"),
+            ("apns", _, Some(apns)) => {
+                let (token, voip) = match (wake, target.voip_token, target.token) {
+                    (Wake::Ring, Some(token), _) => (token, true),
+                    (_, _, Some(token)) => (token, false),
+                    _ => return,
+                };
+                let (apns, db, device) = (apns.clone(), db.clone(), delivery.device_id.clone());
+                tokio::spawn(async move {
+                    let sent = apns.send(&token, wake, voip).await;
+                    finish(sent, &db, device, token).await;
+                });
+            }
+            ("none", ..) => {}
+            (service, ..) => {
+                tracing::debug!(device = delivery.device_id, service, "push not sent: no sender configured")
+            }
         }
+    }
+
+    /// Whether the device may get another push of this kind yet.
+    fn due(&self, device_id: &str, wake: Wake) -> bool {
+        let mut recent = self.recent.lock().unwrap();
+        let now = Instant::now();
+        recent.retain(|_, last| now.duration_since(*last) < INBOX_EVERY);
+        // Apart, so a reaction never swallows the message right after it.
+        let key = (device_id.to_owned(), wake);
+        if recent.contains_key(&key) {
+            return false;
+        }
+        recent.insert(key, now);
+        true
+    }
+}
+
+/// Log a failure, and forget a token that no longer reaches the device.
+async fn finish(sent: anyhow::Result<Sent>, db: &Db, device: String, token: String) {
+    match sent {
+        Ok(Sent::Delivered) => {}
+        Ok(Sent::Unregistered) => {
+            tracing::info!(device, "push token is no longer valid; forgetting it");
+            let _ = db
+                .call(move |connection| {
+                    for column in ["push_token", "voip_token"] {
+                        connection.execute(
+                            &format!("UPDATE devices SET {column} = NULL WHERE device_id = ?1 AND {column} = ?2"),
+                            params![device, token],
+                        )?;
+                    }
+                    Ok(())
+                })
+                .await;
+        }
+        Err(error) => tracing::warn!(device, "push failed: {error:#}"),
+    }
+}
+
+/// Apple's push service.
+struct Apns {
+    url: String,
+    topic: String,
+    key_id: String,
+    team_id: String,
+    key: EncodingKey,
+    http: reqwest::Client,
+    /// The signed token and when to replace it. Apple wants each one used
+    /// for 20 to 60 minutes.
+    access: Mutex<Option<(String, Instant)>>,
+}
+
+#[derive(Serialize)]
+struct ApnsClaims<'a> {
+    iss: &'a str,
+    iat: u64,
+}
+
+impl Apns {
+    fn load(config: &ApnsConfig, http: reqwest::Client) -> anyhow::Result<Self> {
+        let pem = std::fs::read(&config.key).with_context(|| format!("reading {}", config.key.display()))?;
+        Ok(Self {
+            url: config.url.clone(),
+            topic: config.topic.clone(),
+            key_id: config.key_id.clone(),
+            team_id: config.team_id.clone(),
+            key: EncodingKey::from_ec_pem(&pem).context("reading the APNs key")?,
+            http,
+            access: Mutex::default(),
+        })
+    }
+
+    fn access_token(&self) -> anyhow::Result<String> {
+        let mut access = self.access.lock().unwrap();
+        if let Some((token, until)) = access.as_ref()
+            && Instant::now() < *until
+        {
+            return Ok(token.clone());
+        }
+        let claims = ApnsClaims { iss: &self.team_id, iat: SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() };
+        let header = Header { kid: Some(self.key_id.clone()), ..Header::new(Algorithm::ES256) };
+        let token = jsonwebtoken::encode(&header, &claims, &self.key)?;
+        *access = Some((token.clone(), Instant::now() + Duration::from_secs(40 * 60)));
+        Ok(token)
+    }
+
+    async fn send(&self, token: &str, wake: Wake, voip: bool) -> anyhow::Result<Sent> {
+        // The app replaces "New message" with the real one if iOS lets it
+        // run; after being swiped away, this is all that shows.
+        let alert = |text: &str| json!({ "aps": { "alert": text, "sound": "default", "content-available": 1 } });
+        let (kind, priority, lasts, body) = match wake {
+            Wake::Ring if voip => ("voip", "10", 30, json!({ "aps": {} })),
+            Wake::Ring => ("alert", "10", 30, alert("Incoming call")),
+            Wake::Announce => ("alert", "10", 86_400, alert("New message")),
+            Wake::Fetch => ("background", "5", 86_400, json!({ "aps": { "content-available": 1 } })),
+        };
+        let expires = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() + lasts;
+        let mut request = self
+            .http
+            .post(format!("{}/3/device/{token}", self.url))
+            .bearer_auth(self.access_token()?)
+            .header("apns-topic", if voip { format!("{}.voip", self.topic) } else { self.topic.clone() })
+            .header("apns-push-type", kind)
+            .header("apns-priority", priority)
+            .header("apns-expiration", expires)
+            .json(&body);
+        if wake == Wake::Announce {
+            // One "New message" at a time, however many there are.
+            request = request.header("apns-collapse-id", "inbox");
+        }
+        let response = request.send().await?;
+        let status = response.status();
+        if status.is_success() {
+            return Ok(Sent::Delivered);
+        }
+        let text = response.text().await.unwrap_or_default();
+        if status == reqwest::StatusCode::GONE || text.contains("BadDeviceToken") {
+            return Ok(Sent::Unregistered);
+        }
+        if status == reqwest::StatusCode::FORBIDDEN {
+            *self.access.lock().unwrap() = None;
+        }
+        anyhow::bail!("APNs said {status}: {}", text.chars().take(300).collect::<String>())
     }
 }
 

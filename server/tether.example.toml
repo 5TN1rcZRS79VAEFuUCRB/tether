@@ -34,6 +34,13 @@ inbox_items = 50000
 # [push]
 # fcm_credentials = "/etc/tether/fcm.json"
 
+# The same for iPhones, through Apple.
+# [push.apns]
+# key = "/etc/tether/apns.p8"
+# key_id = "ABCDE12345"
+# team_id = "ABCDE12345"
+# topic = "xyz.t3500000.tether"
+
 # Tell the apps about new versions. The server checks this repository's
 # latest GitHub release every hour; the apps only ask the server.
 # [updates]

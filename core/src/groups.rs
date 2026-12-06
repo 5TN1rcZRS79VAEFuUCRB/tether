@@ -619,6 +619,7 @@ impl Client {
         } else {
             envelope.encode()
         };
+        let background = !ring && !matches!(envelope.body, Body::Text { .. } | Body::Attachment { .. });
         for _ in 0..ATTEMPTS {
             let message = {
                 let connection = self.db();
@@ -639,7 +640,10 @@ impl Client {
             };
             let result: Result<MessageAccepted> = self
                 .api()
-                .post(&format!("/v1/groups/{conversation_id}/messages"), &SendMessage { message, ring, quiet })
+                .post(
+                    &format!("/v1/groups/{conversation_id}/messages"),
+                    &SendMessage { message, ring, quiet, background },
+                )
                 .await;
             match result {
                 Ok(accepted) => return Ok(accepted.server_time),

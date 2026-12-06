@@ -43,6 +43,25 @@ pub struct PushConfig {
     /// A Firebase service account key (JSON) for waking Android phones.
     /// Without it, Android only hears about messages while Tether is open.
     pub fcm_credentials: Option<PathBuf>,
+    /// For notifications and calls on iPhones.
+    pub apns: Option<ApnsConfig>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ApnsConfig {
+    /// The APNs key from Apple (AuthKey_….p8).
+    pub key: PathBuf,
+    pub key_id: String,
+    pub team_id: String,
+    /// The app's bundle id.
+    pub topic: String,
+    #[serde(default = "apns_url")]
+    pub url: String,
+}
+
+fn apns_url() -> String {
+    "https://api.push.apple.com".into()
 }
 
 #[derive(Debug, Clone, Deserialize)]

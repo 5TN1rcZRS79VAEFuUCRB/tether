@@ -25,7 +25,7 @@ pub fn state(config: Config) -> anyhow::Result<AppState> {
     let db = Db::open(&config.data_dir.join("tether.db"))?;
     let signups = RateLimiter::new(config.signup.per_ip_per_day, Duration::from_secs(24 * 3600));
     let http = reqwest::Client::builder().timeout(Duration::from_secs(10)).build()?;
-    let pusher = Pusher::new(config.push.fcm_credentials.as_deref(), http.clone())?;
+    let pusher = Pusher::new(&config.push, http.clone())?;
     Ok(AppState {
         db,
         signups,

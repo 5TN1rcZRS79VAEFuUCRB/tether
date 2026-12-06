@@ -74,7 +74,7 @@ impl AppState {
         for delivery in deliveries {
             let connected = self.notifier.notify(&delivery.device_id, delivery.seq);
             if (!connected && !delivery.quiet) || delivery.ring {
-                self.pusher.wake(&self.db, &delivery.device_id, delivery.ring).await;
+                self.pusher.wake(&self.db, &delivery).await;
             }
         }
     }
@@ -678,8 +678,7 @@ async fn send_message(
     let (deliveries, server_time) = state
         .db
         .call(move |connection| {
-            let (deliveries, server_time) =
-                ds::application_message(connection, &caller, &group_id, &request.message, request.ring, request.quiet)?;
+            let (deliveries, server_time) = ds::application_message(connection, &caller, &group_id, &request)?;
             // Don't let anyone fill a device's inbox without bound.
             for delivery in &deliveries {
                 let waiting: i64 = connection.query_row(
@@ -1233,6 +1232,13 @@ async fn register_push(
 ) -> AppResult<StatusCode> {
     if !matches!(request.service.as_str(), "fcm" | "apns" | "none") {
         return Err(AppError::bad_request("bad_service", "Push service must be fcm, apns or none."));
+    }
+    // Apple's tokens are hex, and go into the address pushes are sent to.
+    let hex = |token: &Option<String>| {
+        token.as_ref().is_none_or(|token| token.len() <= 200 && token.bytes().all(|byte| byte.is_ascii_hexdigit()))
+    };
+    if request.service == "apns" && !(hex(&request.token) && hex(&request.voip_token)) {
+        return Err(AppError::bad_request("bad_token", "That isn't an APNs token."));
     }
     state
         .db
