@@ -316,6 +316,10 @@ pub struct InboxItem {
     pub payload: Vec<u8>,
     /// Server time in milliseconds since the Unix epoch.
     pub server_time: i64,
+    /// It came while another of the account's devices was in use: no need
+    /// for a notification here too.
+    #[serde(default)]
+    pub silent: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -345,6 +349,14 @@ pub enum StreamEvent {
         #[serde(with = "b64")]
         payload: Vec<u8>,
     },
+}
+
+/// Sent by a device over the same WebSocket.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum DeviceEvent {
+    /// Whether someone is using Tether on this device right now.
+    InUse { in_use: bool },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

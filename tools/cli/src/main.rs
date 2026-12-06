@@ -463,7 +463,7 @@ async fn main() -> Result<()> {
                 tokio::select! {
                     _ = tokio::signal::ctrl_c() => break,
                     event = events.recv() => match event {
-                        Ok(Event::Message(message)) => {
+                        Ok(Event::Message { message, .. }) => {
                             print!("[{}] ", client.conversation(&message.conversation_id).map(|c| c.title).unwrap_or_default());
                             print_message(&message);
                         }
@@ -471,6 +471,7 @@ async fn main() -> Result<()> {
                             println!("Incoming {} call in {conversation_id}: join with `join {} {call_id}`",
                                 if video { "video" } else { "voice" }, &conversation_id[..8]);
                         }
+                        Ok(Event::CallHandled { call_id }) => println!("Call {call_id} answered or declined elsewhere."),
                         Ok(Event::CallEnded { call_id, .. }) => println!("Call {call_id} ended."),
                         Ok(Event::ConversationsChanged) => {}
                         Ok(Event::Typing { conversation_id }) => {

@@ -170,6 +170,10 @@ CREATE TABLE reports (
     created_at INTEGER NOT NULL
 );
 "#,
+    // Items that came while another of the account's devices was in use.
+    r#"
+ALTER TABLE inbox ADD COLUMN silent INTEGER NOT NULL DEFAULT 0;
+"#,
 ];
 
 /// Milliseconds since the Unix epoch.

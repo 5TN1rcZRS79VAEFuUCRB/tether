@@ -44,11 +44,12 @@ final class ChatTests: XCTestCase {
         them.typeText("bob")
         app.buttons["Start"].tap()
 
-        let message = app.descendants(matching: .any).matching(NSPredicate(format: "placeholderValue == 'Message'")).firstMatch
+        let message = app.textViews["message"]
         wait(message)
         message.tap()
         message.typeText("hello from the iPhone")
         app.buttons["Send"].tap()
+        XCTAssertEqual(message.value as? String ?? "", "", "sending empties the box")
         // Bob accepts, then sends a text, a reply, a reaction, a picture and a voice message.
         wait(app.staticTexts["hi from bob"], 60)
         wait(app.staticTexts["answering you"], 60)

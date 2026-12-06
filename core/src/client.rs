@@ -75,6 +75,8 @@ pub(crate) struct Inner {
     /// When this device last looked for a newer history backup; held while
     /// sharing history.
     pub backup: tokio::sync::Mutex<Option<std::time::Instant>>,
+    /// Someone is using Tether on this device right now.
+    pub in_use: tokio::sync::watch::Sender<bool>,
 }
 
 /// What an existing device hands a new one when linking.
@@ -360,6 +362,7 @@ impl Client {
                 follow_ups: Mutex::default(),
                 typing: Mutex::default(),
                 backup: tokio::sync::Mutex::default(),
+                in_use: tokio::sync::watch::Sender::new(false),
             }),
         })
     }
@@ -587,6 +590,12 @@ impl Client {
         self.db().execute("UPDATE users SET blocked = 0 WHERE user_id = ?1", params![user_id])?;
         self.emit(Event::ConversationsChanged);
         Ok(())
+    }
+
+    /// Say whether someone is using Tether on this device right now. While
+    /// they are, the account's other devices don't notify them of messages.
+    pub fn set_in_use(&self, in_use: bool) {
+        self.inner.in_use.send_if_modified(|current| std::mem::replace(current, in_use) != in_use);
     }
 
     /// Tell whoever runs the server about someone. Only `messages` are

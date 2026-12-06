@@ -33,6 +33,7 @@ pub fn state(config: Config) -> anyhow::Result<AppState> {
         recoveries: RateLimiter::new(20, Duration::from_secs(3600)),
         config: Arc::new(config),
         notifier: Default::default(),
+        in_use: Default::default(),
         pusher,
         crypto: Default::default(),
         http,

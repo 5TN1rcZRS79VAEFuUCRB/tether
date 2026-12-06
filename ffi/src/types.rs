@@ -357,6 +357,9 @@ pub enum Event {
     ConversationsChanged,
     Message {
         message: Message,
+        /// Another of your devices was in use when it came, so this one
+        /// needn't notify you.
+        silent: bool,
     },
     MessageChanged {
         conversation_id: String,
@@ -368,6 +371,10 @@ pub enum Event {
         call_id: String,
         from_user_id: String,
         video: bool,
+    },
+    /// You answered or declined on another device; stop ringing.
+    CallHandled {
+        call_id: String,
     },
     CallEnded {
         conversation_id: String,
@@ -399,7 +406,8 @@ impl From<core::Event> for Event {
     fn from(event: core::Event) -> Self {
         match event {
             core::Event::ConversationsChanged => Self::ConversationsChanged,
-            core::Event::Message(message) => Self::Message { message: message.into() },
+            core::Event::Message { message, silent } => Self::Message { message: message.into(), silent },
+            core::Event::CallHandled { call_id } => Self::CallHandled { call_id },
             core::Event::MessageChanged { conversation_id, message_id } => {
                 Self::MessageChanged { conversation_id, message_id }
             }

@@ -40,6 +40,10 @@ struct CallView: View {
             guard fullScreen, controls, (try? await Task.sleep(for: .seconds(3))) != nil else { return }
             withAnimation { controls = false }
         }
+        // Typing when the call came up, or on the way back from the chat.
+        .onAppear {
+            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        }
         // Watching someone doesn't count as using the iPhone.
         .onChange(of: call.tiles.contains { !$0.local && $0.video != nil }, initial: true) { _, watching in
             UIApplication.shared.isIdleTimerDisabled = watching
@@ -195,7 +199,8 @@ private struct TileView: View {
 
     var body: some View {
         ZStack {
-            Color(white: 0.15)
+            // The little one stands out from the one it sits on.
+            Color(white: small ? 0.28 : 0.15)
             if let video = tile.video, !tile.undecryptable {
                 SwiftUIVideoView(video, layoutMode: fit ? .fit : .fill, mirrorMode: tile.local && !tile.screen ? .auto : .off)
             } else {

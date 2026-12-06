@@ -24,6 +24,9 @@ no analytics and no tracking, and nothing about you is sold.
 There's no phone number or email address to give, and Tether never looks at
 your contacts.
 
+**While you're using Tether:** your device tells the server so, and your other
+devices stay quiet. That's kept in memory only, until you stop.
+
 **IP addresses:** the server counts sign-ups, device links and account
 recoveries per IP address for up to a day, in memory only. The call relay's
 logs include the IP addresses and account ids of people in calls, until newer

@@ -27,11 +27,11 @@ use sha2::{Digest, Sha256};
 use tether_proto::{
     self as proto, AckInbox, BackupStatus, BlobUploaded, BlockRequest, CallToken, CallTokenRequest, ChallengeRequest,
     ChallengeResponse, ClaimKeyPackages, ClaimedKeyPackage, ClaimedKeyPackages, CommitAccepted, CreateGroup,
-    DeleteAccount, DeviceInfo, GroupStatus, InboxItem, InboxKind, InboxPage, KeyPackageCount, LinkApproval,
-    LinkComplete, LinkCreated, LinkInfo, LinkRequest, LoginRequest, MessageAccepted, NewDevice, RecoverInfo,
-    RecoverRequest, RecoverStart, RegisterPush, RegisterRequest, ReportRequest, SendCommit, SendMessage, SendProposal,
-    SendSignal, SessionResponse, SetBackup, SetPicture, SetRecovery, StreamEvent, UploadKeyPackages, UserInfo,
-    cert::DeviceCertificate,
+    DeleteAccount, DeviceEvent, DeviceInfo, GroupStatus, InboxItem, InboxKind, InboxPage, KeyPackageCount,
+    LinkApproval, LinkComplete, LinkCreated, LinkInfo, LinkRequest, LoginRequest, MessageAccepted, NewDevice,
+    RecoverInfo, RecoverRequest, RecoverStart, RegisterPush, RegisterRequest, ReportRequest, SendCommit, SendMessage,
+    SendProposal, SendSignal, SessionResponse, SetBackup, SetPicture, SetRecovery, StreamEvent, UploadKeyPackages,
+    UserInfo, cert::DeviceCertificate,
 };
 
 use crate::{
@@ -41,7 +41,7 @@ use crate::{
     error::{AppError, AppResult},
     limits::RateLimiter,
     livekit,
-    notify::Notifier,
+    notify::{InUse, Notifier, Usage},
     push::Pusher,
 };
 
@@ -55,6 +55,7 @@ pub struct AppState {
     pub db: Db,
     pub config: Arc<Config>,
     pub notifier: Notifier,
+    pub in_use: InUse,
     pub pusher: Pusher,
     pub signups: RateLimiter,
     pub links: RateLimiter,
@@ -677,11 +678,12 @@ async fn send_message(
     Path(group_id): Path<String>,
     Json(request): Json<SendMessage>,
 ) -> AppResult<Json<MessageAccepted>> {
+    let in_use = state.in_use.devices();
     let inbox_limit = state.config.quota.inbox_items as i64;
     let (deliveries, server_time) = state
         .db
         .call(move |connection| {
-            let (deliveries, server_time) = ds::application_message(connection, &caller, &group_id, &request)?;
+            let (deliveries, server_time) = ds::application_message(connection, &caller, &group_id, &request, &in_use)?;
             // Don't let anyone fill a device's inbox without bound.
             for delivery in &deliveries {
                 let waiting: i64 = connection.query_row(
@@ -752,7 +754,7 @@ async fn inbox(
         .call(move |connection| {
             let mut items: Vec<InboxItem> = connection
                 .prepare(
-                    "SELECT seq, kind, group_id, sender_user_id, sender_device_id, payload, server_time
+                    "SELECT seq, kind, group_id, sender_user_id, sender_device_id, payload, server_time, silent
                      FROM inbox WHERE device_id = ?1 AND seq > ?2 ORDER BY seq LIMIT ?3",
                 )?
                 .query_map(params![caller.device_id, query.after as i64, INBOX_PAGE + 1], |row| {
@@ -764,6 +766,7 @@ async fn inbox(
                         sender_device_id: row.get(4)?,
                         payload: row.get(5)?,
                         server_time: row.get(6)?,
+                        silent: row.get(7)?,
                     })
                 })?
                 .collect::<Result<_, _>>()?;
@@ -795,10 +798,15 @@ async fn ack_inbox(
 
 async fn stream(State(state): State<AppState>, Auth(caller): Auth, upgrade: WebSocketUpgrade) -> Response {
     let subscription = state.notifier.subscribe(&caller.device_id);
-    upgrade.on_upgrade(move |socket| run_stream(socket, subscription))
+    let usage = state.in_use.connection(caller);
+    upgrade.on_upgrade(move |socket| run_stream(socket, subscription, usage))
 }
 
-async fn run_stream(mut socket: WebSocket, subscription: crate::notify::Subscription) {
+/// Every app answers pings, so this long without a word means it's gone.
+const STREAM_SILENCE: Duration = Duration::from_secs(60);
+
+async fn run_stream(mut socket: WebSocket, subscription: crate::notify::Subscription, usage: Usage) {
+    let mut heard = tokio::time::Instant::now();
     let crate::notify::Subscription { seq: mut receiver, mut signals } = subscription;
     let mut ping = tokio::time::interval(Duration::from_secs(25));
     // Tell the device to check its inbox once when it connects.
@@ -832,12 +840,21 @@ async fn run_stream(mut socket: WebSocket, subscription: crate::notify::Subscrip
                 }
             }
             _ = ping.tick() => {
+                if heard.elapsed() >= STREAM_SILENCE {
+                    break;
+                }
                 if socket.send(Message::Ping(Bytes::new())).await.is_err() {
                     break;
                 }
             }
             incoming = socket.recv() => {
+                heard = tokio::time::Instant::now();
                 match incoming {
+                    Some(Ok(Message::Text(text))) => {
+                        if let Ok(DeviceEvent::InUse { in_use }) = serde_json::from_str(&text) {
+                            usage.set(in_use);
+                        }
+                    }
                     Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break,
                     Some(Ok(_)) => {}
                 }

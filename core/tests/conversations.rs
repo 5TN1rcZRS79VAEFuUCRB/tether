@@ -1,7 +1,7 @@
 mod common;
 
 use common::{fake_livekit, notices, server, sync_all, texts};
-use tether_core::{ConversationKind, ConversationState, Error, Event, MessageBody};
+use tether_core::{Client, ConversationKind, ConversationState, Error, Event, MessageBody};
 
 #[tokio::test(flavor = "multi_thread")]
 async fn direct_messages_reach_offline_devices() {
@@ -386,7 +386,7 @@ async fn live_stream_delivers_without_polling() {
     alice.send_text(&dm, "live!").await.unwrap();
     let got = tokio::time::timeout(std::time::Duration::from_secs(10), async {
         loop {
-            if let Ok(Event::Message(message)) = events.recv().await
+            if let Ok(Event::Message { message, .. }) = events.recv().await
                 && message.body == (MessageBody::Text { text: "live!".into(), reply_to: None })
             {
                 return message;
@@ -492,6 +492,51 @@ async fn people_delete_their_own_account_and_report_others() {
     assert_eq!(reports().unwrap().len(), 1);
     alice.delete_account("alice").await.unwrap();
     assert!(reports().unwrap().is_empty(), "what she sent went with her account");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_device_in_use_keeps_the_others_quiet() {
+    let server = server("").await;
+    let laptop = server.register("alice", "laptop").await;
+    let bob = server.register("bob", "phone").await;
+    let chat = bob.start_dm("alice").await.unwrap();
+    laptop.sync().await.unwrap();
+    laptop.accept_request(&chat).unwrap();
+    let phone = server.link(&laptop, "phone").await;
+    sync_all(&[&laptop, &phone, &bob, &laptop, &phone]).await;
+
+    async fn silent(from: &Client, chat: &str, to: &Client) -> bool {
+        let mut events = to.events();
+        from.send_text(chat, "hi").await.unwrap();
+        to.sync().await.unwrap();
+        loop {
+            if let Event::Message { silent, .. } = events.try_recv().expect("the message came") {
+                return silent;
+            }
+        }
+    }
+    let used = async |count: usize| {
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while server.state.in_use.devices().len() != count {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the server heard")
+    };
+    assert!(!silent(&bob, &chat, &phone).await, "nothing in use");
+    laptop.set_in_use(true);
+    let stream = laptop.spawn_stream();
+    used(1).await;
+    assert!(silent(&bob, &chat, &phone).await, "the laptop is in use");
+    laptop.set_in_use(false);
+    used(0).await;
+    assert!(!silent(&bob, &chat, &phone).await, "not any more");
+    laptop.set_in_use(true);
+    used(1).await;
+    assert!(!silent(&laptop, &chat, &bob).await, "only for her own devices");
+    stream.abort();
+    used(0).await;
 }
 
 #[tokio::test]

@@ -91,6 +91,7 @@ class Tether(private val app: Application) {
         ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {
             override fun onStart(owner: LifecycleOwner) {
                 clientState.value?.let { client ->
+                    client.setInUse(true)
                     client.connect()
                     scope.launch { runCatching { client.sync() } }
                 }
@@ -98,7 +99,10 @@ class Tether(private val app: Application) {
 
             override fun onStop(owner: LifecycleOwner) {
                 // A call needs to hear about key changes and hang-ups.
-                if (calls.active.value == null) clientState.value?.disconnect()
+                if (calls.active.value == null) {
+                    clientState.value?.setInUse(false)
+                    clientState.value?.disconnect()
+                }
             }
         })
         scope.launch { eventFlow.collect(calls::onEvent) }
@@ -107,7 +111,7 @@ class Tether(private val app: Application) {
     }
 
     private fun notify(event: Event) {
-        if (event !is Event.Message || event.message.outgoing) return
+        if (event !is Event.Message || event.message.outgoing || event.silent) return
         val message = event.message
         if (foreground && visibleConversation.value == message.conversationId) return
         val conversation = runCatching { clientState.value?.conversation(message.conversationId) }.getOrNull() ?: return
@@ -143,7 +147,10 @@ class Tether(private val app: Application) {
 
     /** A call ended: drop the live connection too if Tether is in the background. */
     fun callFinished() {
-        if (!foreground) clientState.value?.disconnect()
+        if (!foreground) {
+            clientState.value?.setInUse(false)
+            clientState.value?.disconnect()
+        }
     }
 
     private fun config() = ClientConfig(serverUrl, File(app.filesDir, "account").path, DbKey.get(app))
@@ -178,7 +185,10 @@ class Tether(private val app: Application) {
             }
         })
         clientState.value = client
-        if (foreground) client.connect()
+        if (foreground) {
+            client.setInUse(true)
+            client.connect()
+        }
         registerPush()
     }
 }

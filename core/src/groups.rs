@@ -686,7 +686,7 @@ impl Client {
         };
         store_message(&self.db(), &message)?;
         decorate(&self.db(), &self.account().user_id, &mut message)?;
-        self.emit(Event::Message(message.clone()));
+        self.emit(Event::Message { message: message.clone(), silent: false });
         let _op = self.inner.op.lock().await;
         let result = self.send_envelope(conversation_id, &envelope, ring).await;
         message.status = if result.is_ok() { MessageStatus::Sent } else { MessageStatus::Failed };
@@ -900,8 +900,19 @@ impl Client {
     /// Join a call someone started.
     pub async fn join_call(&self, conversation_id: &str, call_id: &str) -> Result<CallJoin> {
         let group_id = crate::merge::call_group(&self.db(), conversation_id, call_id)?;
-        let token: CallToken =
-            self.api().post("/v1/calls/token", &CallTokenRequest { group_id, call_id: call_id.to_owned() }).await?;
+        let token: CallToken = self
+            .api()
+            .post("/v1/calls/token", &CallTokenRequest { group_id: group_id.clone(), call_id: call_id.to_owned() })
+            .await?;
+        // Not worth holding up the call for.
+        let (client, answered) = (self.clone(), Body::Answered { call_id: call_id.to_owned() });
+        let group = group_id.clone();
+        tokio::spawn(async move {
+            let _op = client.inner.op.lock().await;
+            if let Err(error) = client.send_envelope(&group, &Envelope::new(answered), false).await {
+                tracing::info!("couldn't tell your other devices about the call: {error}");
+            }
+        });
         let (key, key_index) = self.call_key(conversation_id, call_id)?;
         Ok(CallJoin {
             conversation_id: conversation_id.to_owned(),

@@ -5,7 +5,7 @@ use std::{collections::BTreeSet, time::Duration};
 use futures_util::{SinkExt, StreamExt};
 use openmls::prelude::{tls_codec::Deserialize as _, *};
 use rusqlite::{Connection, OptionalExtension, params};
-use tether_proto::{self as proto, AckInbox, InboxItem, InboxKind, InboxPage, StreamEvent};
+use tether_proto::{self as proto, AckInbox, DeviceEvent, InboxItem, InboxKind, InboxPage, StreamEvent};
 use tokio_tungstenite::tungstenite::{self, client::IntoClientRequest};
 
 use crate::{
@@ -197,7 +197,7 @@ pub(crate) fn add_notice(
         "UPDATE conversations SET unread = MAX(unread - 1, 0) WHERE group_id = ?1",
         params![conversation_id],
     )?;
-    events.push(Event::Message(message));
+    events.push(Event::Message { message, silent: false });
     Ok(())
 }
 
@@ -253,7 +253,10 @@ impl Client {
                     continue;
                 }
                 let events = self.apply_item(item);
-                for event in events {
+                for mut event in events {
+                    if let Event::Message { silent, .. } = &mut event {
+                        *silent = item.silent;
+                    }
                     self.emit(event);
                 }
             }
@@ -512,7 +515,7 @@ impl Client {
                 if store_message(connection, &message)? {
                     crate::groups::decorate(connection, &me, &mut message)?;
                     self.stopped_typing(conversation_id, sender, events);
-                    events.push(Event::Message(message));
+                    events.push(Event::Message { message, silent: false });
                 }
             }
             Body::Attachment(attachment) => {
@@ -522,7 +525,7 @@ impl Client {
                 let message = message(MessageBody::Attachment(attachment.clone()));
                 if store_message(connection, &message)? {
                     self.stopped_typing(conversation_id, sender, events);
-                    events.push(Event::Message(message));
+                    events.push(Event::Message { message, silent: false });
                 }
             }
             Body::Reaction { target, emoji, remove } => {
@@ -618,7 +621,7 @@ impl Client {
                     }
                     let message = message(MessageBody::Call { call_id: call_id.clone(), video: *video, ended: false });
                     if store_message(connection, &message)? {
-                        events.push(Event::Message(message));
+                        events.push(Event::Message { message, silent: false });
                     }
                     let state: Option<String> = connection
                         .query_row(
@@ -659,15 +662,22 @@ impl Client {
                     if dm {
                         mark_call_ended(connection, conversation_id, call_id, events)?;
                     }
-                    if outgoing || dm {
+                    if outgoing {
+                        events.push(Event::CallHandled { call_id: call_id.clone() });
+                    } else if dm {
                         events.push(Event::CallEnded {
                             conversation_id: conversation_id.to_owned(),
                             call_id: call_id.clone(),
-                            declined: dm && !outgoing,
+                            declined: true,
                         });
                     }
                 }
             },
+            Body::Answered { call_id } => {
+                if outgoing {
+                    events.push(Event::CallHandled { call_id: call_id.clone() });
+                }
+            }
             Body::Profile | Body::Unknown => {}
         }
         Ok(())
@@ -947,8 +957,20 @@ impl Client {
         let mut check = tokio::time::interval(STREAM_CHECK_EVERY);
         check.tick().await;
         let mut heard = tokio::time::Instant::now();
+        let mut in_use = self.inner.in_use.subscribe();
+        // A new connection starts as "not in use".
+        if *in_use.borrow() {
+            in_use.mark_changed();
+        }
         loop {
             tokio::select! {
+                Ok(()) = in_use.changed() => {
+                    let event = DeviceEvent::InUse { in_use: *in_use.borrow_and_update() };
+                    let text = serde_json::to_string(&event).map_err(|error| Error::Invalid(error.to_string()))?;
+                    sink.send(tungstenite::Message::Text(text.into()))
+                        .await
+                        .map_err(|error| Error::Network(error.to_string()))?;
+                }
                 frame = stream.next() => {
                     let Some(frame) = frame else { break };
                     heard = tokio::time::Instant::now();

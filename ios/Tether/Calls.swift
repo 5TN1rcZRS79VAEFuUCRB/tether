@@ -183,6 +183,7 @@ final class Calls: NSObject {
         VoicePlayer.stopCurrent()
         let call = Call(uuid: uuid, conversation: conversation, callId: callId, video: video)
         active = call
+        model.useChanged()
         configureAudio(call)
         client.connect()
         Task {
@@ -421,6 +422,8 @@ final class Calls: NSObject {
         switch event {
         case .ring(let conversationId, let callId, let from, let video):
             ring(conversationId, callId, from, video)
+        case .callHandled(let callId):
+            if ringing?.callId == callId { stopRinging(.answeredElsewhere) }
         case .callEnded(let conversationId, let callId, let declined):
             if let ringing, ringing.callId == callId {
                 stopRinging(.remoteEnded)

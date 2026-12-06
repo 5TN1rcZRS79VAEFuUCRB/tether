@@ -89,6 +89,7 @@ class Calls(private val app: Application, val tether: Tether, private val scope:
         if (event is Event.Ring || event is Event.CallEnded || event is Event.EpochChanged) Log.i("Tether", "call event: ${event::class.simpleName}")
         when (event) {
             is Event.Ring -> ring(event.conversationId, event.callId, event.fromUserId, event.video)
+            is Event.CallHandled -> if (ringingState.value?.callId == event.callId) stopRinging()
             is Event.CallEnded -> ended(event.conversationId, event.callId, event.declined)
             is Event.EpochChanged -> epochChanged(event.conversationId)
             else -> Unit

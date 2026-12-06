@@ -77,14 +77,21 @@ final class AppModel {
         Task { try? await client.registerPush(service: "apns", token: token, voipToken: voip) }
     }
 
+    /// While Tether is in use here, your other devices don't notify you.
+    func useChanged() {
+        client?.setInUse(inUse: active || calls.active != nil)
+    }
+
     /// A call ended: drop the live connection too if Tether isn't open.
     func callFinished() {
+        useChanged()
         if !calls.busy, UIApplication.shared.applicationState == .background { client?.disconnect() }
     }
 
     /// Live while Tether is open.
     func phaseChanged(_ phase: ScenePhase) {
         active = phase == .active
+        useChanged()
         switch phase {
         case .active:
             guard let client else {
@@ -141,6 +148,7 @@ final class AppModel {
             DispatchQueue.main.async { MainActor.assumeIsolated { self?.heard(event) } }
         })
         self.client = client
+        useChanged()
         if active || calls.busy { client.connect() }
         registerPush()
         notifications.ask()
@@ -152,7 +160,7 @@ final class AppModel {
             pictureVersion += 1
         }
         calls.heard(event)
-        if case .message(let message) = event, announces(message),
+        if case .message(let message, let silent) = event, !silent, announces(message),
            let conversation = try? client?.conversation(conversationId: message.conversationId) {
             notifications.message(message, in: conversation)
         }

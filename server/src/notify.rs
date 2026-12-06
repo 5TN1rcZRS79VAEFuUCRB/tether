@@ -2,11 +2,16 @@
 
 use std::{
     collections::HashMap,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 use tether_proto::StreamEvent;
 use tokio::sync::{broadcast, watch};
+
+use crate::ds::DeviceRef;
 
 /// Signals a device can fall behind by before older ones are dropped.
 const SIGNAL_BACKLOG: usize = 64;
@@ -59,5 +64,45 @@ impl Notifier {
         if let Some(channel) = channels.get(device_id) {
             let _ = channel.signals.send(event);
         }
+    }
+}
+
+/// Which devices someone is using right now. In memory only, and only as
+/// long as the device's connection.
+#[derive(Clone, Default)]
+pub struct InUse(Arc<Mutex<Vec<(u64, DeviceRef)>>>);
+
+/// One connection's part in it.
+pub struct Usage {
+    all: InUse,
+    id: u64,
+    device: DeviceRef,
+}
+
+impl InUse {
+    pub fn connection(&self, device: DeviceRef) -> Usage {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        Usage { all: self.clone(), id: NEXT.fetch_add(1, Ordering::Relaxed), device }
+    }
+
+    pub fn devices(&self) -> Vec<DeviceRef> {
+        let devices = self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        devices.iter().map(|(_, device)| device.clone()).collect()
+    }
+}
+
+impl Usage {
+    pub fn set(&self, in_use: bool) {
+        let mut devices = self.all.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        devices.retain(|(id, _)| *id != self.id);
+        if in_use {
+            devices.push((self.id, self.device.clone()));
+        }
+    }
+}
+
+impl Drop for Usage {
+    fn drop(&mut self) {
+        self.set(false);
     }
 }

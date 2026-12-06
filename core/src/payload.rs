@@ -84,6 +84,10 @@ pub enum Body {
         call_id: String,
         action: CallAction,
     },
+    /// The sender joined a call on this device, so their others stop ringing.
+    Answered {
+        call_id: String,
+    },
     /// The sender changed their profile (it's in `Envelope::profile`). Sent
     /// quietly; nothing is shown in the conversation.
     Profile,

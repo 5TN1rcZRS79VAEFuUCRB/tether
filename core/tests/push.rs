@@ -13,6 +13,7 @@ use axum::{
 use common::{fake_livekit, server};
 use p256::pkcs8::{EncodePrivateKey, LineEnding};
 use serde_json::{Value, json};
+use tether_core::Event;
 use tokio::{net::TcpListener, sync::mpsc, time::timeout};
 
 #[derive(Debug)]
@@ -95,6 +96,24 @@ async fn iphones_announce_messages_ring_for_calls_and_stay_quiet_otherwise() {
     let push = next(&mut pushes).await;
     assert_eq!((push.token.as_str(), push.kind.as_str(), push.topic.as_str()), ("bb", "voip", "app.voip"));
     assert_eq!(push.body, json!({ "aps": {} }));
+    // Answering on her laptop stops the phone.
+    hers.sync().await.unwrap();
+    let mut events = alice.events();
+    hers.join_call(&chat, &call.call_id).await.unwrap();
+    timeout(Duration::from_secs(5), async {
+        loop {
+            alice.sync().await.unwrap();
+            while let Ok(event) = events.try_recv() {
+                if matches!(event, Event::CallHandled { ref call_id } if *call_id == call.call_id) {
+                    return;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("the phone hears the call was answered");
+    bob.sync().await.unwrap();
     bob.end_call(&chat, &call.call_id, false).await.unwrap();
 
     // What she does on her laptop neither rings nor announces on her phone.

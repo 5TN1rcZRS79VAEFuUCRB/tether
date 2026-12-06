@@ -403,6 +403,7 @@ pub fn application_message(
     caller: &DeviceRef,
     group_id_hex: &str,
     request: &SendMessage,
+    in_use: &[DeviceRef],
 ) -> AppResult<(Vec<Delivery>, i64)> {
     let (message_bytes, ring) = (request.message.as_slice(), request.ring);
     let group_id = parse_group_id(group_id_hex)?;
@@ -425,16 +426,23 @@ pub fn application_message(
     if !is_member(&transaction, group_id_hex, &caller.device_id)? {
         return Err(AppError::forbidden("not_member", "You're not in this group."));
     }
-    let recipients: Vec<(String, bool)> = transaction
+    let recipients: Vec<(String, Option<String>)> = transaction
         .prepare(
-            "SELECT device_id, EXISTS (SELECT 1 FROM devices WHERE devices.device_id = group_members.device_id AND user_id = ?3)
-             FROM group_members WHERE group_id = ?1 AND device_id != ?2",
+            "SELECT m.device_id, d.user_id FROM group_members m LEFT JOIN devices d ON d.device_id = m.device_id
+             WHERE m.group_id = ?1 AND m.device_id != ?2",
         )?
-        .query_map(params![group_id_hex, caller.device_id, caller.user_id], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .query_map(params![group_id_hex, caller.device_id], |row| Ok((row.get(0)?, row.get(1)?)))?
         .collect::<Result<_, _>>()?;
     let server_time = now_ms();
     let mut deliveries = Vec::new();
-    for (device_id, own) in recipients {
+    for (device_id, user_id) in recipients {
+        let own = user_id.as_ref() == Some(&caller.user_id);
+        let used = |here: bool| {
+            in_use
+                .iter()
+                .any(|device| Some(&device.user_id) == user_id.as_ref() && (device.device_id == device_id) == here)
+        };
+        let silent = used(false) && !used(true);
         let mut delivery = enqueue_at(
             &transaction,
             &device_id,
@@ -446,7 +454,10 @@ pub fn application_message(
             server_time,
         )?;
         delivery.quiet = request.quiet && !ring;
-        delivery.announce = !request.quiet && !request.background && !own;
+        delivery.announce = !request.quiet && !request.background && !own && !silent;
+        if silent {
+            transaction.execute("UPDATE inbox SET silent = 1 WHERE seq = ?1", params![delivery.seq as i64])?;
+        }
         delivery.own = own;
         deliveries.push(delivery);
     }

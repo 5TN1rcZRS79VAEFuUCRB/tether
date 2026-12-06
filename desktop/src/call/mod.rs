@@ -544,6 +544,17 @@ impl Calls {
         }
     }
 
+    /// Answered or declined on another of your devices.
+    pub fn handled(&self, call_id: &str) {
+        if self.ringing.borrow().as_ref().is_some_and(|ringing| ringing.call_id == call_id) {
+            self.stop_ringing(false);
+        }
+    }
+
+    pub fn in_call(&self) -> bool {
+        self.active.borrow().is_some()
+    }
+
     /// The conversation's keys changed: the call switches to the new key.
     pub fn epoch_changed(&self, conversation_id: &str) {
         let Some(ui) = self.ui() else { return };

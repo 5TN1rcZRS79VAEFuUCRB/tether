@@ -227,7 +227,7 @@ struct ChatView: View {
 
     private func heard(_ event: Event) {
         switch event {
-        case .message(let message) where message.conversationId == id: Task { await reload() }
+        case .message(let message, _) where message.conversationId == id: Task { await reload() }
         case .messageChanged(let conversation, _) where conversation == id: Task { await reload() }
         case .seen(let conversation) where conversation == id: Task { await reload() }
         case .typing(let conversation) where conversation == id: typing = client.typing(conversationId: id)
@@ -481,15 +481,12 @@ private struct Composer: View {
     @Binding var replyingTo: Message?
     @Binding var error: String?
     @Environment(AppModel.self) private var model
-    @State private var draft = ""
+    @State private var draft = Draft()
     @State private var recorder: VoiceRecorder?
     @State private var choosingPhoto = false
     @State private var choosingFile = false
     @State private var photo: PhotosPickerItem?
     @State private var sending = 0
-    @FocusState private var focused: Bool
-
-    private var isBlank: Bool { draft.allSatisfy(\.isWhitespace) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -514,12 +511,7 @@ private struct Composer: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
-        .onChange(of: replyingTo?.id) { if replyingTo != nil { focused = true } }
-        .onChange(of: draft) {
-            let typing = !draft.isEmpty
-            if typing { error = nil }
-            Task { try? await client.setTyping(conversationId: id, typing: typing) }
-        }
+        .onChange(of: replyingTo?.id) { if replyingTo != nil { draft.focus() } }
         .onDisappear { recorder?.cancel() }
         .photosPicker(isPresented: $choosingPhoto, selection: $photo, matching: .any(of: [.images, .videos]))
         .onChange(of: photo) {
@@ -543,13 +535,19 @@ private struct Composer: View {
             }
             .labelStyle(.iconOnly)
             .font(.title)
-            TextField("Message", text: $draft, axis: .vertical)
-                .lineLimit(1...6)
-                .focused($focused)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
+            MessageField(draft: draft, onEdit: edited)
+                .overlay(alignment: .topLeading) {
+                    if draft.empty {
+                        Text("Message")
+                            .foregroundStyle(.tertiary)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
+                    }
+                }
                 .background(.quaternary, in: .rect(cornerRadius: 20))
-            if isBlank {
+            if draft.blank {
                 Button("Record a Voice Message", systemImage: "mic.circle.fill", action: record).labelStyle(.iconOnly).font(.title)
             } else {
                 Button("Send", systemImage: "arrow.up.circle.fill", action: sendText).labelStyle(.iconOnly).font(.title)
@@ -574,16 +572,21 @@ private struct Composer: View {
         }
     }
 
+    private func edited() {
+        let typing = !draft.empty
+        if typing { error = nil }
+        Task { try? await client.setTyping(conversationId: id, typing: typing) }
+    }
+
     private func sendText() {
-        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let text = draft.take().trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
         let reply = replyingTo?.id
-        draft = ""
         replyingTo = nil
         Task {
             do { _ = try await client.sendReply(conversationId: id, text: text, replyTo: reply) } catch {
                 self.error = error.text
-                if draft.isEmpty { draft = text }
+                if draft.empty { draft.put(text) }
             }
         }
     }

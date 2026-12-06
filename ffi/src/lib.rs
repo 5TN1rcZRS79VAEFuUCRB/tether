@@ -288,6 +288,12 @@ impl TetherClient {
         call!(self, |client| client.unblock(&user_id))
     }
 
+    /// Say whether someone is using Tether on this device right now. While
+    /// they are, the account's other devices don't notify them of messages.
+    pub fn set_in_use(&self, in_use: bool) {
+        self.client.set_in_use(in_use);
+    }
+
     /// Tell whoever runs the server about someone. Only `messages` are shown
     /// to them; the rest stays end-to-end encrypted.
     pub async fn report(&self, user_id: String, reason: String, messages: Vec<String>) -> Result<(), TetherError> {

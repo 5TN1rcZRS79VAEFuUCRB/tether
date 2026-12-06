@@ -4,6 +4,7 @@ use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
     rc::Rc,
+    time::{Duration, Instant},
 };
 
 use adw::prelude::*;
@@ -294,6 +295,7 @@ impl Ui {
         ui.listen(client);
         ui.refresh_list();
         ui.watch_clock();
+        ui.watch_use();
         ui.watch_updates();
         // Handlers only hold weak references; the window keeps the UI alive until it closes.
         let keep = RefCell::new(Some(ui.clone()));
@@ -396,7 +398,7 @@ impl Ui {
 
     fn handle(self: &Rc<Self>, event: Event) {
         match event {
-            Event::Message(message) => {
+            Event::Message { message, silent } => {
                 let open = self.current_id().as_deref() == Some(message.conversation_id.as_str());
                 if let Some(view) = self.current.borrow().as_ref().filter(|_| open) {
                     view.reload();
@@ -407,7 +409,7 @@ impl Ui {
                     self.read(&message.conversation_id);
                 }
                 let notice = matches!(message.body, MessageBody::Notice { .. });
-                if !message.outgoing && !notice && !seen {
+                if !message.outgoing && !notice && !seen && !silent {
                     self.notify(&message);
                 }
                 self.queue_refresh();
@@ -432,6 +434,7 @@ impl Ui {
             Event::CallEnded { conversation_id, call_id, declined } => {
                 self.calls.ended(&conversation_id, &call_id, declined)
             }
+            Event::CallHandled { call_id } => self.calls.handled(&call_id),
             Event::EpochChanged { conversation_id, .. } => self.calls.epoch_changed(&conversation_id),
             Event::Typing { conversation_id } => {
                 if let Some(view) = self.current.borrow().as_ref().filter(|view| view.id == conversation_id) {
@@ -492,6 +495,62 @@ impl Ui {
 
     /// Warn while the clock is wrong: soon after starting, then every
     /// half minute, judged by the server's newest answer.
+    /// Tell the server while someone is at this window (or in a call), so
+    /// their other devices don't notify them too.
+    fn watch_use(self: &Rc<Self>) {
+        const IDLE: Duration = Duration::from_secs(120);
+        let touched = Rc::new(Cell::new(Instant::now()));
+        let check = clone!(
+            #[weak(rename_to = ui)]
+            self,
+            #[strong]
+            touched,
+            move || {
+                let here = ui.window.is_active() && touched.get().elapsed() < IDLE;
+                ui.client.set_in_use(here || ui.calls.in_call());
+            }
+        );
+        let input = gtk::EventControllerLegacy::new();
+        input.set_propagation_phase(gtk::PropagationPhase::Capture);
+        input.connect_event(clone!(
+            #[strong]
+            touched,
+            #[strong]
+            check,
+            move |_, _| {
+                let idle = touched.replace(Instant::now()).elapsed() >= IDLE;
+                if idle {
+                    check();
+                }
+                glib::Propagation::Proceed
+            }
+        ));
+        self.window.add_controller(input);
+        self.window.connect_is_active_notify(clone!(
+            #[strong]
+            check,
+            move |_| {
+                touched.set(Instant::now());
+                check();
+            }
+        ));
+        check();
+        glib::timeout_add_seconds_local(
+            5,
+            clone!(
+                #[weak(rename_to = ui)]
+                self,
+                #[upgrade_or]
+                glib::ControlFlow::Break,
+                move || {
+                    let _ = ui;
+                    check();
+                    glib::ControlFlow::Continue
+                }
+            ),
+        );
+    }
+
     fn watch_clock(self: &Rc<Self>) {
         glib::timeout_add_seconds_local_once(
             5,

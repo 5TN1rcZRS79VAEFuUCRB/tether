@@ -58,7 +58,7 @@ async fn a_second_conversation_with_someone_shows_as_one() {
     assert_eq!(texts(&alice, keep).last().unwrap(), "bob: from an older app");
     assert!(
         std::iter::from_fn(|| events.try_recv().ok())
-            .any(|event| matches!(event, Event::Message(ref message) if message.conversation_id == *keep)),
+            .any(|event| matches!(event, Event::Message { ref message, .. } if message.conversation_id == *keep)),
         "the app hears about it in the kept conversation"
     );
 

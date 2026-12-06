@@ -176,7 +176,12 @@ pub struct CallJoin {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
     ConversationsChanged,
-    Message(Message),
+    Message {
+        message: Message,
+        /// Another of your devices was in use when it came, so this one
+        /// needn't notify you.
+        silent: bool,
+    },
     MessageChanged {
         conversation_id: String,
         message_id: String,
@@ -187,6 +192,10 @@ pub enum Event {
         call_id: String,
         from_user_id: String,
         video: bool,
+    },
+    /// You answered or declined on another device; stop ringing.
+    CallHandled {
+        call_id: String,
     },
     CallEnded {
         conversation_id: String,

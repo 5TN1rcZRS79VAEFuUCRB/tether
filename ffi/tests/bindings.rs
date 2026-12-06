@@ -50,7 +50,7 @@ async fn a_phone_signs_up_chats_and_hears_messages_live() {
     // Arrives over the live connection, without the phone asking.
     let message = tokio::time::timeout(Duration::from_secs(10), async {
         loop {
-            if let Some(Event::Message { message }) = events.recv().await {
+            if let Some(Event::Message { message, .. }) = events.recv().await {
                 break message;
             }
         }
