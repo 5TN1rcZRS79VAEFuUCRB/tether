@@ -24,6 +24,12 @@ struct Outgoing {
         self.name = name
     }
 
+    /// One just taken.
+    init(photo: UIImage) throws {
+        guard let jpeg = photo.jpegData(compressionQuality: 0.9) else { throw Failure.unreadable }
+        try self.init(data: jpeg, mime: "image/jpeg", name: "Photo.jpg")
+    }
+
     init(photo item: PhotosPickerItem) async throws {
         guard let data = try await item.loadTransferable(type: Data.self) else { throw Failure.unreadable }
         let type = item.supportedContentTypes.first ?? .data

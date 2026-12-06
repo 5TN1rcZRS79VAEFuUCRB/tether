@@ -483,6 +483,7 @@ private struct Composer: View {
     @Environment(AppModel.self) private var model
     @State private var draft = Draft()
     @State private var recorder: VoiceRecorder?
+    @State private var takingPhoto = false
     @State private var choosingPhoto = false
     @State private var choosingFile = false
     @State private var photo: PhotosPickerItem?
@@ -513,6 +514,11 @@ private struct Composer: View {
         .padding(.vertical, 8)
         .onChange(of: replyingTo?.id) { if replyingTo != nil { draft.focus() } }
         .onDisappear { recorder?.cancel() }
+        .fullScreenCover(isPresented: $takingPhoto) {
+            CameraView { photo in send { try await offMain { try Outgoing(photo: photo) } } }.ignoresSafeArea()
+        }
+        // It would cover the call.
+        .onChange(of: model.calls.active?.uuid) { takingPhoto = false }
         .photosPicker(isPresented: $choosingPhoto, selection: $photo, matching: .any(of: [.images, .videos]))
         .onChange(of: photo) {
             guard let picked = photo else { return }
@@ -530,6 +536,7 @@ private struct Composer: View {
     private var entry: some View {
         HStack(alignment: .bottom) {
             Menu("Send a File", systemImage: "plus.circle.fill") {
+                if CameraView.available { Button("Take Photo", systemImage: "camera") { takingPhoto = true } }
                 Button("Photo or Video", systemImage: "photo") { choosingPhoto = true }
                 Button("File", systemImage: "folder") { choosingFile = true }
             }

@@ -7,7 +7,7 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "0.2.9"
+    MARKETING_VERSION: "0.2.10"
     CURRENT_PROJECT_VERSION: "1"
     # The core is built for Apple silicon simulators only.
     "EXCLUDED_ARCHS[sdk=iphonesimulator*]": x86_64
@@ -53,7 +53,7 @@ targets:
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
         NSMicrophoneUsageDescription: Tether uses the microphone for calls and voice messages.
-        NSCameraUsageDescription: Tether uses the camera for video calls.
+        NSCameraUsageDescription: Tether uses the camera for video calls and photos you send.
         UIBackgroundModes: [audio, voip, remote-notification]
     entitlements:
       path: build/Tether.entitlements

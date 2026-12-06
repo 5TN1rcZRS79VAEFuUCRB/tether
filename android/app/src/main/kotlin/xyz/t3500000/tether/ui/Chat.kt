@@ -110,6 +110,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import xyz.t3500000.tether.Photos
 import xyz.t3500000.tether.Tether
 import xyz.t3500000.tether.core.Attachment
 import xyz.t3500000.tether.core.Conversation
@@ -135,8 +136,7 @@ fun Chat(tether: Tether, client: TetherClient, conversationId: String, onBack: (
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     // A picture or file from the gallery or the phone's files, sent encrypted.
-    val pickFile = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
+    fun sendPicked(uri: Uri) {
         scope.launch {
             try {
                 val (name, bytes) = withContext(Dispatchers.IO) { readPicked(context, uri) }
@@ -146,6 +146,33 @@ fun Chat(tether: Tether, client: TetherClient, conversationId: String, onBack: (
                 error = failure.message ?: "Couldn't send the file."
             }
         }
+    }
+    val pickFile = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri -> if (uri != null) sendPicked(uri) }
+    val pickMedia = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri -> if (uri != null) sendPicked(uri) }
+    val camera = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { taken ->
+        if (!taken) {
+            Photos.discard(context)
+            return@rememberLauncherForActivityResult
+        }
+        scope.launch {
+            try {
+                val photo = withContext(Dispatchers.IO) { Photos.take(context) }
+                client.sendAttachment(conversationId, photo, "image/jpeg", "Photo.jpg", null)
+            } catch (failure: Exception) {
+                error = failure.message ?: "Couldn't send the photo."
+            }
+        }
+    }
+    fun openCamera() {
+        try {
+            camera.launch(Photos.target(context))
+        } catch (failure: Exception) {
+            error = "Couldn't open the camera."
+        }
+    }
+    // Android wants this even for the camera app, since Tether uses the camera in calls.
+    val askCamera = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) openCamera() else error = "Tether needs the camera to take photos."
     }
     fun startRecording() {
         recorder = try {
@@ -273,7 +300,15 @@ fun Chat(tether: Tether, client: TetherClient, conversationId: String, onBack: (
                             }
                         }
                     },
-                    onAttach = { pickFile.launch("*/*") },
+                    onCamera = {
+                        if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+                            openCamera()
+                        } else {
+                            askCamera.launch(Manifest.permission.CAMERA)
+                        }
+                    },
+                    onMedia = { pickMedia.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) },
+                    onFile = { pickFile.launch("*/*") },
                     onSend = {
                         val text = draft.trim()
                         if (text.isNotEmpty()) {
@@ -684,7 +719,9 @@ private fun Composer(
     onRecord: () -> Unit,
     onCancelRecording: () -> Unit,
     onSendRecording: () -> Unit,
-    onAttach: () -> Unit,
+    onCamera: () -> Unit,
+    onMedia: () -> Unit,
+    onFile: () -> Unit,
     onSend: () -> Unit,
 ) {
     val focus = remember { FocusRequester() }
@@ -732,7 +769,15 @@ private fun Composer(
             return@Column
         }
         Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onAttach, enabled = enabled) { Icon(Icons.Default.AttachFile, "Send a File") }
+            Box {
+                var attaching by remember { mutableStateOf(false) }
+                IconButton({ attaching = true }, enabled = enabled) { Icon(Icons.Default.AttachFile, "Send a File") }
+                DropdownMenu(attaching, { attaching = false }) {
+                    DropdownMenuItem({ Text("Take Photo") }, { attaching = false; onCamera() })
+                    DropdownMenuItem({ Text("Photo or Video") }, { attaching = false; onMedia() })
+                    DropdownMenuItem({ Text("File") }, { attaching = false; onFile() })
+                }
+            }
             TextField(
                 value = field,
                 onValueChange = {
