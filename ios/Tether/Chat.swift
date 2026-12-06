@@ -12,6 +12,8 @@ struct ChatView: View {
     @State private var typing: [String] = []
     @State private var error: String?
     @State private var replyingTo: Message?
+    @State private var editing: Message?
+    @State private var deleting: Message?
     @State private var reactingTo: Message?
     @State private var selecting: Message?
     @State private var sharing: SharedFile?
@@ -35,7 +37,7 @@ struct ChatView: View {
             }
             .defaultScrollAnchor(.bottom)
             .scrollDismissesKeyboard(.interactively)
-            .modifier(FollowNewest(newest: messages.last?.id, scroll: scroll))
+            .modifier(FollowNewest(newest: messages.last, scroll: scroll))
         }
         .safeAreaInset(edge: .top, spacing: 0) {
             if let warning = conversation?.warning {
@@ -108,6 +110,16 @@ struct ChatView: View {
             // Choosing your current reaction again takes it back.
             ReactionPicker(mine: mine) { react(message, $0 == mine ? nil : $0) }
         }
+        .confirmationDialog(
+            "Delete for everyone?",
+            isPresented: Binding { deleting != nil } set: { if !$0 { deleting = nil } },
+            titleVisibility: .visible,
+            presenting: deleting
+        ) { message in
+            Button("Delete", role: .destructive) { delete(message) }
+        } message: { _ in
+            Text("It disappears for everyone in this conversation.")
+        }
         .sheet(item: $selecting) { SelectTextView(text: $0.preview(full: true)) }
         .sheet(item: $sharing, onDismiss: { lastShared?.delete() }) { ShareSheet(file: $0) }
     }
@@ -140,7 +152,7 @@ struct ChatView: View {
         case .left:
             Text("You're no longer in this conversation.").foregroundStyle(.secondary).padding().frame(maxWidth: .infinity)
         default:
-            Composer(client: client, id: id, typing: typing, replyingTo: $replyingTo, error: $error)
+            Composer(client: client, id: id, typing: typing, replyingTo: $replyingTo, editing: $editing, error: $error)
                 .disabled(conversation == nil)
         }
     }
@@ -166,7 +178,13 @@ struct ChatView: View {
     private func act(_ action: MessageRow.Action, on message: Message) {
         switch action {
         case .react: reactingTo = message
-        case .reply: replyingTo = message
+        case .reply:
+            editing = nil
+            replyingTo = message
+        case .edit:
+            replyingTo = nil
+            editing = message
+        case .delete: deleting = message
         case .join:
             if let conversation, case .call(let callId, let video, _) = message.body {
                 model.calls.start(conversation, callId: callId, video: video)
@@ -202,6 +220,16 @@ struct ChatView: View {
         Task {
             try? await Task.sleep(for: .seconds(1.5))
             if highlighted == quoted { withAnimation { highlighted = nil } }
+        }
+    }
+
+    private func delete(_ message: Message) {
+        if replyingTo?.id == message.id { replyingTo = nil }
+        if editing?.id == message.id { editing = nil }
+        Task {
+            do { try await client.deleteMessage(conversationId: id, messageId: message.id) } catch {
+                self.error = error.text
+            }
         }
     }
 
@@ -243,7 +271,10 @@ struct ChatView: View {
             if reading { try client.markRead(conversationId: id) }
             return loaded
         }
-        if let loaded { (conversation, messages) = loaded }
+        if let loaded {
+            // Messages and what's under them ease in, except when the chat opens.
+            withAnimation(messages.isEmpty ? nil : .snappy(duration: 0.25)) { (conversation, messages) = loaded }
+        }
         if reading { try? await client.sendReadReceipt(conversationId: id) }
     }
 }
@@ -251,21 +282,30 @@ struct ChatView: View {
 /// Keeps the newest message in view as messages come, pictures load and the
 /// keyboard opens, unless you've scrolled away from it.
 private struct FollowNewest: ViewModifier {
-    let newest: String?
+    let newest: Message?
     let scroll: ScrollViewProxy
     @State private var following = true
+    /// The chat opens at the newest message without gliding there.
+    @State private var opened = Date.now
+    /// Scrolling that's animated until then is from here, not the person.
+    @State private var glidingUntil = Date.distantPast
+
+    private var gliding: Bool { Date.now < glidingUntil }
 
     func body(content: Content) -> some View {
-        // Not animated: a picture loading halfway would leave it short, and
-        // so any scrolling that is animated isn't from here.
-        let moved = content.onChange(of: newest) {
+        let moved = content.onChange(of: newest?.id) { old, _ in
+            // Not while reading further up, unless you sent it.
+            guard following || newest?.outgoing == true else { return }
             following = true
-            toNewest()
+            toNewest(animated: old != nil)
         }
         if #available(iOS 18, *) {
             moved
                 .onScrollPhaseChange { old, new, context in
-                    if new == .idle {
+                    if gliding, new == .animating || old == .animating {
+                        // A picture loading halfway can leave it short.
+                        if new == .idle, following { toNewest(animated: false) }
+                    } else if new == .idle {
                         if old != .tracking {
                             following = context.geometry.contentSize.height - context.geometry.visibleRect.maxY < 60
                         }
@@ -276,15 +316,17 @@ private struct FollowNewest: ViewModifier {
                 .onScrollGeometryChange(for: [CGFloat].self) {
                     [$0.contentSize.height, $0.containerSize.height, $0.contentInsets.bottom]
                 } action: { _, _ in
-                    if following { toNewest() }
+                    if following { toNewest(animated: opened.timeIntervalSinceNow < -1) }
                 }
         } else {
             moved
         }
     }
 
-    private func toNewest() {
-        if let newest { scroll.scrollTo(newest, anchor: .bottom) }
+    private func toNewest(animated: Bool) {
+        guard let newest else { return }
+        if animated { glidingUntil = .now + 0.6 }
+        withAnimation(animated ? .snappy(duration: 0.25) : nil) { scroll.scrollTo(newest.id, anchor: .bottom) }
     }
 }
 
@@ -305,7 +347,7 @@ extension Message: Identifiable {
 }
 
 struct MessageRow: View {
-    enum Action { case react, reply, select, save, join, report }
+    enum Action { case react, reply, edit, delete, select, save, join, report }
 
     let client: TetherClient
     let message: Message
@@ -319,6 +361,8 @@ struct MessageRow: View {
     let onReact: (String?) -> Void
     let onAction: (Action) -> Void
     @Environment(AppModel.self) private var model
+    /// Sending usually takes a moment; only say so when it takes longer.
+    @State private var slow = false
 
     private var name: String {
         message.senderUsername.isEmpty ? (message.outgoing ? "You" : "Someone") : message.senderUsername
@@ -350,6 +394,7 @@ struct MessageRow: View {
                     content
                     if !notes.isEmpty {
                         Text(notes).font(.caption2).foregroundStyle(message.status == .failed ? AnyShapeStyle(.red) : AnyShapeStyle(.secondary))
+                            .transition(.opacity)
                     }
                     if !message.reactions.isEmpty { reactions }
                 }
@@ -360,6 +405,11 @@ struct MessageRow: View {
             .background(highlighted ? AnyShapeStyle(.tint.opacity(0.2)) : AnyShapeStyle(.background))
             .contentShape(.rect)
             .contextMenu { menu }
+            .task(id: message.status) {
+                slow = false
+                guard message.status == .sending, (try? await Task.sleep(for: .seconds(1.5))) != nil else { return }
+                withAnimation { slow = true }
+            }
             .padding(.top, heading ? 12 : 0)
         }
     }
@@ -389,7 +439,7 @@ struct MessageRow: View {
     private var notes: String {
         var notes = message.edited ? ["Edited"] : []
         switch message.status {
-        case .sending: notes.append("Sending…")
+        case .sending: if slow { notes.append("Sending…") }
         case .failed: notes.append("Not sent")
         default: if showSeen, message.seenBy > 0 { notes.append(group ? "Seen by \(message.seenBy)" : "Seen") }
         }
@@ -425,7 +475,21 @@ struct MessageRow: View {
             default:
                 EmptyView()
             }
+            if message.outgoing { changes }
             if !message.outgoing { Button("Report…", systemImage: "exclamationmark.bubble") { onAction(.report) } }
+        }
+    }
+
+    @ViewBuilder
+    private var changes: some View {
+        switch message.body {
+        case .text, .attachment:
+            if canAnswer, message.status != .failed {
+                if case .text = message.body { Button("Edit", systemImage: "pencil") { onAction(.edit) } }
+                Button("Delete", systemImage: "trash", role: .destructive) { onAction(.delete) }
+            }
+        default:
+            EmptyView()
         }
     }
 
@@ -517,9 +581,12 @@ private struct Composer: View {
     let id: String
     let typing: [String]
     @Binding var replyingTo: Message?
+    @Binding var editing: Message?
     @Binding var error: String?
     @Environment(AppModel.self) private var model
     @State private var draft = Draft()
+    /// What was being written before editing a message.
+    @State private var setAside = ""
     @State private var recorder: VoiceRecorder?
     @State private var takingPhoto = false
     @State private var choosingPhoto = false
@@ -544,6 +611,13 @@ private struct Composer: View {
                     Button("Cancel Reply", systemImage: "xmark") { replyingTo = nil }.labelStyle(.iconOnly)
                 }
             }
+            if editing != nil {
+                HStack {
+                    Text("Editing your message").font(.caption)
+                    Spacer()
+                    Button("Cancel Edit", systemImage: "xmark") { editing = nil }.labelStyle(.iconOnly)
+                }
+            }
             if sending > 0 { Text("Sending the file…").font(.caption).foregroundStyle(.secondary) }
             if let error { ErrorText(error).font(.caption) }
             if let recorder { recording(recorder) } else { entry }
@@ -551,6 +625,15 @@ private struct Composer: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
         .onChange(of: replyingTo?.id) { if replyingTo != nil { draft.focus() } }
+        .onChange(of: editing?.id) { old, new in
+            if old == nil { setAside = draft.text }
+            if let message = editing {
+                draft.put(message.preview(full: true))
+                draft.focus()
+            } else if new == nil {
+                draft.put(setAside)
+            }
+        }
         .onDisappear { recorder?.cancel() }
         .fullScreenCover(isPresented: $takingPhoto) {
             CameraView { photo in send { try await offMain { try Outgoing(photo: photo) } } }.ignoresSafeArea()
@@ -591,8 +674,15 @@ private struct Composer: View {
                             .accessibilityHidden(true)
                     }
                 }
+                .overlay(alignment: .trailing) {
+                    if CameraView.available, draft.empty, editing == nil {
+                        Button("Take Photo", systemImage: "camera") { takingPhoto = true }
+                            .labelStyle(.iconOnly)
+                            .padding(.horizontal, 12)
+                    }
+                }
                 .background(.quaternary, in: .rect(cornerRadius: 20))
-            if draft.blank {
+            if draft.blank, editing == nil {
                 Button("Record a Voice Message", systemImage: "mic.circle.fill", action: record).labelStyle(.iconOnly).font(.title)
             } else {
                 Button("Send", systemImage: "arrow.up.circle.fill", action: sendText).labelStyle(.iconOnly).font(.title)
@@ -618,13 +708,23 @@ private struct Composer: View {
     }
 
     private func edited() {
-        let typing = !draft.empty
-        if typing { error = nil }
+        if !draft.empty { error = nil }
+        let typing = !draft.empty && editing == nil
         Task { try? await client.setTyping(conversationId: id, typing: typing) }
     }
 
     private func sendText() {
         let text = draft.take().trimmingCharacters(in: .whitespacesAndNewlines)
+        if let message = editing {
+            editing = nil
+            guard !text.isEmpty, text != message.preview(full: true) else { return }
+            Task {
+                do { try await client.editMessage(conversationId: id, messageId: message.id, text: text) } catch {
+                    self.error = error.text
+                }
+            }
+            return
+        }
         guard !text.isEmpty else { return }
         let reply = replyingTo?.id
         replyingTo = nil

@@ -10,6 +10,8 @@ final class Draft {
     fileprivate(set) var empty = true
     @ObservationIgnored fileprivate lazy var view = GrowingTextView()
 
+    var text: String { view.text ?? "" }
+
     /// What's written, with any pending correction applied, leaving the box empty.
     func take() -> String {
         // Says the cursor moved, which makes the keyboard finish the word.

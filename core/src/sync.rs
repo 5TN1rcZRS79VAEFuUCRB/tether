@@ -26,7 +26,7 @@ fn stream_timing() -> (Duration, Duration) {
     if std::env::var_os("TETHER_TEST_FAST_STREAM").is_some() {
         (Duration::from_millis(500), Duration::from_secs(2))
     } else {
-        (Duration::from_secs(25), Duration::from_secs(60))
+        (Duration::from_secs(15), Duration::from_secs(35))
     }
 }
 /// How often the inbox is checked even without a notice.
@@ -153,9 +153,16 @@ pub(crate) fn apply_delete(
     deleter: &str,
 ) -> Result<bool> {
     let changed = connection.execute(
-        "UPDATE messages SET deleted = 1, body = '{\"type\":\"deleted\"}' WHERE group_id = ?1 AND id = ?2 AND sender_user_id = ?3",
+        "UPDATE messages SET deleted = 1, edited_at = NULL, body = '{\"type\":\"deleted\"}'
+         WHERE group_id = ?1 AND id = ?2 AND sender_user_id = ?3",
         params![conversation_id, message_id, deleter],
     )?;
+    if changed > 0 {
+        connection.execute(
+            "DELETE FROM reactions WHERE group_id = ?1 AND message_id = ?2",
+            params![conversation_id, message_id],
+        )?;
+    }
     Ok(changed > 0)
 }
 
@@ -244,7 +251,11 @@ impl Client {
     pub(crate) async fn sync_inbox_locked(&self) -> Result<()> {
         loop {
             let after = self.inbox_seq()?;
-            let page: InboxPage = self.api().get(&format!("/v1/inbox?after={after}")).await?;
+            // A connection that died unnoticed would otherwise hold this up for minutes.
+            let path = format!("/v1/inbox?after={after}");
+            let page: InboxPage = tokio::time::timeout(Duration::from_secs(30), self.api().get(&path))
+                .await
+                .map_err(|_| Error::Network("no answer".into()))??;
             let Some(last) = page.items.last().map(|item| item.seq) else {
                 return Ok(());
             };
@@ -924,19 +935,47 @@ impl Client {
     pub fn spawn_stream(&self) -> tokio::task::JoinHandle<()> {
         let client = self.clone();
         tokio::spawn(async move {
-            let mut backoff = Duration::from_secs(1);
-            loop {
-                match client.stream_once().await {
-                    Ok(()) => backoff = Duration::from_secs(1),
-                    Err(error) => tracing::info!("the live connection dropped: {error}"),
+            let news = tokio::sync::Notify::new();
+            let stream = async {
+                let mut backoff = Duration::from_secs(1);
+                loop {
+                    let started = tokio::time::Instant::now();
+                    if let Err(error) = client.stream_once(&news).await {
+                        tracing::info!("the live connection dropped: {error}");
+                    }
+                    // It worked for a while, so the server is probably fine.
+                    if started.elapsed() > Duration::from_secs(30) {
+                        backoff = Duration::from_secs(1);
+                    }
+                    tokio::time::sleep(backoff).await;
+                    backoff = (backoff * 2).min(Duration::from_secs(30));
                 }
-                tokio::time::sleep(backoff).await;
-                backoff = (backoff * 2).min(Duration::from_secs(30));
-            }
+            };
+            tokio::join!(stream, client.fetch_news(&news));
         })
     }
 
-    async fn stream_once(&self) -> Result<()> {
+    /// Fetch what's waiting whenever there's news, and keep trying while the
+    /// server can't be reached: the notice doesn't come twice.
+    async fn fetch_news(&self, news: &tokio::sync::Notify) {
+        loop {
+            news.notified().await;
+            let mut backoff = Duration::from_secs(1);
+            while let Err(error) = self.sync().await {
+                tracing::warn!("sync failed: {error}");
+                if !matches!(error, Error::Network(_) | Error::Server { status: 500.., .. }) {
+                    break;
+                }
+                tokio::select! {
+                    _ = tokio::time::sleep(backoff) => {}
+                    _ = news.notified() => {}
+                }
+                backoff = (backoff * 2).min(Duration::from_secs(30));
+            }
+        }
+    }
+
+    async fn stream_once(&self, news: &tokio::sync::Notify) -> Result<()> {
         let socket = match self.connect_stream().await? {
             Ok(socket) => socket,
             Err(tungstenite::Error::Http(response)) if response.status() == 401 => {
@@ -949,8 +988,8 @@ impl Client {
         // A connection can die without either end hearing about it (the
         // computer slept, the network changed, the server restarted behind
         // its proxy): nothing more arrives, and nothing says so. The server
-        // pings every 25 seconds, and so do we; a minute of silence means
-        // it's gone, so connect again.
+        // answers our pings; half a minute of silence means it's gone, so
+        // connect again.
         let (ping_every, silence_limit) = stream_timing();
         let mut ping = tokio::time::interval(ping_every);
         // Now and then check the inbox anyway, in case a notice went missing.
@@ -976,11 +1015,7 @@ impl Client {
                     heard = tokio::time::Instant::now();
                     match frame.map_err(|error| Error::Network(error.to_string()))? {
                         tungstenite::Message::Text(text) => match serde_json::from_str(&text) {
-                            Ok(StreamEvent::Inbox { .. }) => {
-                                if let Err(error) = self.sync().await {
-                                    tracing::warn!("sync failed: {error}");
-                                }
-                            }
+                            Ok(StreamEvent::Inbox { .. }) => news.notify_one(),
                             Ok(StreamEvent::Signal { group_id, sender_user_id, sender_device_id, payload }) => {
                                 self.receive_signal(&group_id, &sender_user_id, &sender_device_id, &payload);
                             }
@@ -1001,11 +1036,7 @@ impl Client {
                         .await
                         .map_err(|error| Error::Network(error.to_string()))?;
                 }
-                _ = check.tick() => {
-                    if let Err(error) = self.sync().await {
-                        tracing::warn!("sync failed: {error}");
-                    }
-                }
+                _ = check.tick() => news.notify_one(),
             }
         }
         Ok(())

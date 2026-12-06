@@ -43,9 +43,15 @@ async fn direct_messages_reach_offline_devices() {
     assert!(edited.edited);
     assert_eq!(edited.body, MessageBody::Text { text: "hey alice!".into(), reply_to: None });
 
+    alice.react(&dm, &reply.id, Some("👍")).await.unwrap();
+    bob.sync().await.unwrap();
     bob.delete_message(&dm, &reply.id).await.unwrap();
     alice.sync().await.unwrap();
-    assert_eq!(alice.messages(&dm, None, 10).unwrap().pop().unwrap().body, MessageBody::Deleted);
+    for client in [&alice, &bob] {
+        let deleted = client.messages(&dm, None, 10).unwrap().pop().unwrap();
+        assert_eq!(deleted.body, MessageBody::Deleted);
+        assert!(!deleted.edited && deleted.reactions.is_empty());
+    }
 
     // Alice can't edit Bob's message.
     let first = alice.messages(&dm, None, 10).unwrap()[0].id.clone();

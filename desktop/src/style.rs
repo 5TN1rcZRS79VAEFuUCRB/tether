@@ -14,6 +14,18 @@ const CSS: &str = r#"
 .message.found {
     background-color: alpha(var(--accent-bg-color), 0.25);
 }
+@keyframes arriving {
+    from { opacity: 0; transform: translateY(12px); }
+}
+@keyframes appearing {
+    from { opacity: 0; }
+}
+.arriving {
+    animation: arriving 200ms ease-out;
+}
+.meta.appearing {
+    animation: appearing 300ms ease-out;
+}
 .message-heading {
     padding-bottom: 2px;
 }

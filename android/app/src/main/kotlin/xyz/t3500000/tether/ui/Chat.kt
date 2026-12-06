@@ -11,6 +11,11 @@ import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
@@ -52,6 +57,7 @@ import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.outlined.EmojiEmotions
+import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
@@ -131,6 +137,10 @@ fun Chat(tether: Tether, client: TetherClient, conversationId: String, onBack: (
     var error by remember { mutableStateOf<String?>(null) }
     var typing by remember { mutableStateOf<List<String>>(emptyList()) }
     var replyingTo by remember(conversationId) { mutableStateOf<Message?>(null) }
+    /** The message being changed, with what was being written before in [setAside]. */
+    var editing by remember(conversationId) { mutableStateOf<Message?>(null) }
+    var setAside by remember(conversationId) { mutableStateOf("") }
+    var deleting by remember(conversationId) { mutableStateOf<Message?>(null) }
     var recorder by remember { mutableStateOf<VoiceRecorder?>(null) }
     var recordedMs by remember { mutableStateOf(0L) }
     val scope = rememberCoroutineScope()
@@ -229,7 +239,34 @@ fun Chat(tether: Tether, client: TetherClient, conversationId: String, onBack: (
             if (mine) reload()
         }
     }
-    LaunchedEffect(messages.firstOrNull()?.id) { if (messages.isNotEmpty()) list.animateScrollToItem(0) }
+    LaunchedEffect(messages.firstOrNull()?.id) {
+        val newest = messages.firstOrNull() ?: return@LaunchedEffect
+        // Not while reading further up, unless you sent it.
+        if (newest.outgoing || list.firstVisibleItemIndex <= 2) list.animateScrollToItem(0)
+    }
+    fun stopEditing() {
+        editing = null
+        draft = setAside
+        setAside = ""
+    }
+    deleting?.let { message ->
+        AlertDialog(
+            onDismissRequest = { deleting = null },
+            title = { Text("Delete for everyone?") },
+            text = { Text("It disappears for everyone in this conversation.") },
+            dismissButton = { TextButton({ deleting = null }) { Text("Cancel") } },
+            confirmButton = {
+                TextButton({
+                    deleting = null
+                    if (editing?.id == message.id) stopEditing()
+                    if (replyingTo?.id == message.id) replyingTo = null
+                    scope.launch {
+                        runCatching { client.deleteMessage(conversationId, message.id) }.onFailure { error = it.message }
+                    }
+                }) { Text("Delete", color = MaterialTheme.colorScheme.error) }
+            },
+        )
+    }
 
     val current = conversation
     val group = current?.kind == ConversationKind.GROUP
@@ -269,7 +306,7 @@ fun Chat(tether: Tether, client: TetherClient, conversationId: String, onBack: (
                     onDraft = {
                         draft = it
                         error = null
-                        val now = it.isNotEmpty()
+                        val now = it.isNotEmpty() && editing == null
                         scope.launch { runCatching { client.setTyping(conversationId, now) } }
                     },
                     error = error,
@@ -277,6 +314,8 @@ fun Chat(tether: Tether, client: TetherClient, conversationId: String, onBack: (
                     typing = typing,
                     replyingTo = replyingTo,
                     onCancelReply = { replyingTo = null },
+                    editing = editing,
+                    onCancelEdit = ::stopEditing,
                     recordingMs = recorder?.let { recordedMs },
                     onRecord = {
                         val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
@@ -311,7 +350,15 @@ fun Chat(tether: Tether, client: TetherClient, conversationId: String, onBack: (
                     onFile = { pickFile.launch("*/*") },
                     onSend = {
                         val text = draft.trim()
-                        if (text.isNotEmpty()) {
+                        val edited = editing
+                        if (edited != null) {
+                            stopEditing()
+                            if (text.isNotEmpty() && text != (edited.body as? MessageBody.Text)?.text) {
+                                scope.launch {
+                                    runCatching { client.editMessage(conversationId, edited.id, text) }.onFailure { error = it.message }
+                                }
+                            }
+                        } else if (text.isNotEmpty()) {
                             draft = ""
                             val reply = replyingTo?.id
                             replyingTo = null
@@ -351,6 +398,7 @@ fun Chat(tether: Tether, client: TetherClient, conversationId: String, onBack: (
                     sameDay(previous.sentAt, message.sentAt)
                 MessageItem(
                     client, message, group,
+                    modifier = Modifier.animateItem(),
                     heading = !continues,
                     showSeen = index == newestMine,
                     picture = rememberPicture(tether, message.senderUserId.takeIf { !continues }),
@@ -376,7 +424,17 @@ fun Chat(tether: Tether, client: TetherClient, conversationId: String, onBack: (
                                 .onFailure { error = it.message }
                         }
                     },
-                    onReply = { replyingTo = message },
+                    onReply = {
+                        if (editing != null) stopEditing()
+                        replyingTo = message
+                    },
+                    onEdit = {
+                        if (editing == null) setAside = draft
+                        replyingTo = null
+                        editing = message
+                        draft = (message.body as? MessageBody.Text)?.text ?: ""
+                    },
+                    onDelete = { deleting = message },
                 )
             }
         }
@@ -439,6 +497,7 @@ private fun MessageItem(
     client: TetherClient,
     message: Message,
     group: Boolean,
+    modifier: Modifier,
     /** The first of a run of messages from one person: show their name and the time. */
     heading: Boolean,
     /** Your newest message: say whether it's been seen. */
@@ -451,12 +510,14 @@ private fun MessageItem(
     onShowQuote: (String) -> Unit,
     onReact: (String?) -> Unit,
     onReply: () -> Unit,
+    onEdit: () -> Unit,
+    onDelete: () -> Unit,
 ) {
     val body = message.body
     if (body is MessageBody.Notice) {
         Text(
             body.text,
-            Modifier.fillMaxWidth().padding(vertical = 8.dp),
+            modifier.fillMaxWidth().padding(vertical = 8.dp),
             textAlign = TextAlign.Center,
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -491,7 +552,7 @@ private fun MessageItem(
     val clipboard = LocalClipboardManager.current
     val dim = MaterialTheme.colorScheme.onSurfaceVariant
     val name = message.senderUsername.ifEmpty { if (outgoing) "You" else "Someone" }
-    Box(Modifier.fillMaxWidth().padding(top = if (heading) 12.dp else 0.dp)) {
+    Box(modifier.fillMaxWidth().padding(top = if (heading) 12.dp else 0.dp)) {
         Row(
             Modifier
                 .fillMaxWidth()
@@ -561,20 +622,32 @@ private fun MessageItem(
                 is MessageBody.Deleted -> Text("Message deleted", color = dim)
                 is MessageBody.Notice -> Unit
             }
+            // Sending usually takes a moment; only say so when it takes longer.
+            var slow by remember { mutableStateOf(false) }
+            LaunchedEffect(message.status) {
+                slow = false
+                if (message.status == MessageStatus.SENDING) {
+                    delay(1500)
+                    slow = true
+                }
+            }
             // Only when there's something to say.
             val notes = listOfNotNull(
                 "Edited".takeIf { message.edited },
                 when {
-                    message.status == MessageStatus.SENDING -> "Sending…"
+                    message.status == MessageStatus.SENDING -> "Sending…".takeIf { slow }
                     message.status == MessageStatus.FAILED -> "Not sent"
                     showSeen && message.seenBy > 0u && group -> "Seen by ${message.seenBy}"
                     showSeen && message.seenBy > 0u -> "Seen"
                     else -> null
                 },
             )
-            if (notes.isNotEmpty()) {
+            // Still there to fade out once there's nothing to say.
+            var said by remember { mutableStateOf("") }
+            if (notes.isNotEmpty()) said = notes.joinToString(" · ")
+            AnimatedVisibility(notes.isNotEmpty(), enter = fadeIn() + expandVertically(), exit = fadeOut() + shrinkVertically()) {
                 Text(
-                    notes.joinToString(" · "),
+                    said,
                     style = MaterialTheme.typography.labelSmall,
                     color = if (message.status == MessageStatus.FAILED) MaterialTheme.colorScheme.error else dim,
                 )
@@ -618,6 +691,10 @@ private fun MessageItem(
             }
             if (body is MessageBody.Attachment && !body.attachment.voice) {
                 DropdownMenuItem({ Text("Save") }, { menu = false; save.launch(body.attachment.name) })
+            }
+            if (answerable && outgoing) {
+                if (body is MessageBody.Text) DropdownMenuItem({ Text("Edit") }, { menu = false; onEdit() })
+                DropdownMenuItem({ Text("Delete", color = MaterialTheme.colorScheme.error) }, { menu = false; onDelete() })
             }
         }
         if (picker) {
@@ -715,6 +792,8 @@ private fun Composer(
     typing: List<String>,
     replyingTo: Message?,
     onCancelReply: () -> Unit,
+    editing: Message?,
+    onCancelEdit: () -> Unit,
     recordingMs: Long?,
     onRecord: () -> Unit,
     onCancelRecording: () -> Unit,
@@ -729,8 +808,10 @@ private fun Composer(
     var field by remember { mutableStateOf(TextFieldValue(draft, TextRange(draft.length))) }
     if (field.text != draft) field = TextFieldValue(draft, TextRange(draft.length))
     var emojis by remember { mutableStateOf(false) }
-    // Choosing Reply puts the cursor here.
-    LaunchedEffect(replyingTo?.id) { if (replyingTo != null) runCatching { focus.requestFocus() } }
+    // Choosing Reply or Edit puts the cursor here.
+    LaunchedEffect(replyingTo?.id, editing?.id) {
+        if (replyingTo != null || editing != null) runCatching { focus.requestFocus() }
+    }
     Column(Modifier.fillMaxWidth().navigationBarsPadding().imePadding()) {
         if (typing.isNotEmpty()) {
             Text(
@@ -754,6 +835,12 @@ private fun Composer(
                     overflow = TextOverflow.Ellipsis,
                 )
                 IconButton(onCancelReply) { Icon(Icons.Default.Close, "Cancel Reply") }
+            }
+        }
+        if (editing != null) {
+            Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("Editing your message", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                IconButton(onCancelEdit) { Icon(Icons.Default.Close, "Cancel Edit") }
             }
         }
         error?.let {
@@ -786,7 +873,12 @@ private fun Composer(
                 },
                 placeholder = { Text("Message") },
                 trailingIcon = {
-                    IconButton({ emojis = true }, enabled = enabled) { Icon(Icons.Outlined.EmojiEmotions, "Insert an Emoji") }
+                    Row {
+                        IconButton({ emojis = true }, enabled = enabled) { Icon(Icons.Outlined.EmojiEmotions, "Insert an Emoji") }
+                        if (draft.isEmpty() && editing == null) {
+                            IconButton(onCamera, enabled = enabled) { Icon(Icons.Outlined.PhotoCamera, "Take Photo") }
+                        }
+                    }
                 },
                 enabled = enabled,
                 maxLines = 6,
@@ -809,7 +901,7 @@ private fun Composer(
                     runCatching { focus.requestFocus() }
                 }
             }
-            if (draft.isBlank()) {
+            if (draft.isBlank() && editing == null) {
                 FilledIconButton(onRecord, Modifier.padding(start = 8.dp), enabled = enabled) {
                     Icon(Icons.Default.Mic, "Record a Voice Message")
                 }

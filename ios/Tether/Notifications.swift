@@ -75,15 +75,25 @@ final class Notifications: NSObject, UNUserNotificationCenterDelegate {
         }
     }
 
+    // Not the async versions of these: they answer iOS from a background
+    // thread, and it closes the app for that.
     nonisolated func userNotificationCenter(
-        _ center: UNUserNotificationCenter, willPresent notification: UNNotification
-    ) async -> UNNotificationPresentationOptions {
+        _ center: UNUserNotificationCenter, willPresent notification: UNNotification,
+        withCompletionHandler completion: @escaping (UNNotificationPresentationOptions) -> Void
+    ) {
         // With Tether open, the push has nothing to add.
-        notification.request.content.userInfo["conversation"] == nil ? [] : [.banner, .list, .sound]
+        let pushed = notification.request.content.userInfo["conversation"] == nil
+        DispatchQueue.main.async { completion(pushed ? [] : [.banner, .list, .sound]) }
     }
 
-    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
-        guard let conversation = response.notification.request.content.userInfo["conversation"] as? String else { return }
-        await MainActor.run { model.openRequest = conversation }
+    nonisolated func userNotificationCenter(
+        _ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
+        withCompletionHandler completion: @escaping () -> Void
+    ) {
+        let conversation = response.notification.request.content.userInfo["conversation"] as? String
+        DispatchQueue.main.async {
+            MainActor.assumeIsolated { if let conversation { self.model.openRequest = conversation } }
+            completion()
+        }
     }
 }

@@ -20,8 +20,9 @@ use tokio::{
 /// A proxy in front of the server that can make every live connection
 /// (WebSocket) go silent, as one does when a laptop sleeps or changes
 /// network: still open, but nothing gets through either way. Ordinary
-/// requests and new connections pass.
-async fn proxy(target: String, frozen: Arc<AtomicBool>) -> String {
+/// requests and new connections pass, unless `cut`, which drops ordinary
+/// requests only.
+async fn proxy(target: String, frozen: Arc<AtomicBool>, cut: Arc<AtomicBool>) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     tokio::spawn(async move {
@@ -29,11 +30,17 @@ async fn proxy(target: String, frozen: Arc<AtomicBool>) -> String {
             let (mut client, _) = listener.accept().await.unwrap();
             let target = target.clone();
             let frozen = frozen.clone();
+            let cut = cut.clone();
             tokio::spawn(async move {
                 let mut upstream = TcpStream::connect(&target).await.unwrap();
                 let mut first = vec![0u8; 8192];
                 let n = client.read(&mut first).await.unwrap_or(0);
                 let live = String::from_utf8_lossy(&first[..n]).to_lowercase().contains("upgrade: websocket");
+                let cut = (!live).then_some(cut);
+                let dropped = move || cut.as_ref().is_some_and(|cut| cut.load(Ordering::SeqCst));
+                if dropped() {
+                    return;
+                }
                 // Only connections made before the freeze go silent.
                 let frozen = (live && !frozen.load(Ordering::SeqCst)).then_some(frozen);
                 upstream.write_all(&first[..n]).await.unwrap();
@@ -41,21 +48,29 @@ async fn proxy(target: String, frozen: Arc<AtomicBool>) -> String {
                 let (upstream_read, upstream_write) = upstream.into_split();
                 let pump = |mut from: tokio::net::tcp::OwnedReadHalf,
                             mut to: tokio::net::tcp::OwnedWriteHalf,
-                            frozen: Option<Arc<AtomicBool>>| async move {
-                    let mut buffer = vec![0u8; 16384];
-                    while let Ok(n) = from.read(&mut buffer).await {
-                        if n == 0 {
-                            break;
+                            frozen: Option<Arc<AtomicBool>>| {
+                    let dropped = dropped.clone();
+                    async move {
+                        let mut buffer = vec![0u8; 16384];
+                        while let Ok(n) = from.read(&mut buffer).await {
+                            if n == 0 {
+                                break;
+                            }
+                            if dropped() {
+                                return;
+                            }
+                            if frozen.as_ref().is_some_and(|frozen| frozen.load(Ordering::SeqCst)) {
+                                // Swallow everything, never close.
+                                continue;
+                            }
+                            if to.write_all(&buffer[..n]).await.is_err() {
+                                break;
+                            }
                         }
-                        if frozen.as_ref().is_some_and(|frozen| frozen.load(Ordering::SeqCst)) {
-                            // Swallow everything, never close.
-                            continue;
-                        }
-                        if to.write_all(&buffer[..n]).await.is_err() {
-                            break;
+                        if live {
+                            std::future::pending::<()>().await;
                         }
                     }
-                    std::future::pending::<()>().await;
                 };
                 tokio::spawn(pump(client_read, upstream_write, frozen.clone()));
                 pump(upstream_read, client_write, frozen).await;
@@ -83,7 +98,8 @@ async fn a_silently_dead_connection_is_replaced() {
     unsafe { std::env::set_var("TETHER_TEST_FAST_STREAM", "1") };
     let server = server("").await;
     let frozen = Arc::new(AtomicBool::new(false));
-    let via = proxy(server.url.trim_start_matches("http://").to_owned(), frozen.clone()).await;
+    let cut = Arc::new(AtomicBool::new(false));
+    let via = proxy(server.url.trim_start_matches("http://").to_owned(), frozen.clone(), cut.clone()).await;
     let mut config = server.client_config("alice-laptop");
     config.server_url = via;
     let alice = Client::register(config, "alice", "laptop", "cli").await.unwrap();
@@ -106,6 +122,14 @@ async fn a_silently_dead_connection_is_replaced() {
         }
     };
     assert!(wait_for("before").await, "the live connection works at first");
+
+    // The notice gets through, but fetching the message fails at first.
+    cut.store(true, Ordering::SeqCst);
+    bob.send_text(&dm, "fetched late").await.unwrap();
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert!(!texts(&alice, &dm).contains(&"fetched late".to_owned()));
+    cut.store(false, Ordering::SeqCst);
+    assert!(wait_for("fetched late").await, "it tried again by itself");
 
     // The connection goes silent without closing.
     frozen.store(true, Ordering::SeqCst);

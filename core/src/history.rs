@@ -287,9 +287,14 @@ pub(crate) fn import(connection: &mut Connection, bytes: &[u8]) -> Result<()> {
             crate::merge::remember_call(&transaction, call_id, &message.group_id)?;
         }
         transaction.execute(
-            "INSERT OR IGNORE INTO messages
+            "INSERT INTO messages
                  (id, group_id, sender_user_id, sender_device_id, sent_at, received_at, body, status, edited_at, deleted)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+             ON CONFLICT (group_id, id) DO UPDATE SET
+                 body = excluded.body, edited_at = excluded.edited_at, deleted = excluded.deleted
+             -- Only an edit or deletion this device missed.
+             WHERE excluded.sender_user_id = sender_user_id AND deleted = 0
+                 AND (excluded.deleted = 1 OR (edited_at IS NULL AND excluded.edited_at IS NOT NULL))",
             params![
                 message.id,
                 group_id,
@@ -310,6 +315,11 @@ pub(crate) fn import(connection: &mut Connection, bytes: &[u8]) -> Result<()> {
             params![shown(&reaction.group_id)?, reaction.message_id, reaction.user_id, reaction.emoji, reaction.at],
         )?;
     }
+    transaction.execute(
+        "DELETE FROM reactions WHERE EXISTS (SELECT 1 FROM messages
+         WHERE messages.group_id = reactions.group_id AND messages.id = reactions.message_id AND deleted = 1)",
+        [],
+    )?;
     for mark in &history.read_marks {
         transaction.execute(
             "INSERT INTO read_marks (group_id, user_id, until) VALUES (?1, ?2, ?3)

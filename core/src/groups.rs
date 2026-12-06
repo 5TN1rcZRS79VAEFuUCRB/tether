@@ -118,6 +118,18 @@ fn username(connection: &Connection, user_id: &str) -> String {
         .unwrap_or_else(|| "someone".into())
 }
 
+/// A message's text as it's sent.
+fn checked_text(text: &str) -> Result<&str> {
+    let text = text.trim_end();
+    if text.trim().is_empty() {
+        return Err(Error::Invalid("The message is empty.".into()));
+    }
+    if text.len() > 64 * 1024 {
+        return Err(Error::Invalid("The message is too long.".into()));
+    }
+    Ok(text)
+}
+
 /// Fill in what's stored beside a message: its reactions, how many have
 /// seen it, and what it replies to.
 pub(crate) fn decorate(connection: &Connection, me: &str, message: &mut Message) -> Result<()> {
@@ -712,13 +724,7 @@ impl Client {
 
     /// Send text, answering message `reply_to` when given.
     pub async fn send_reply(&self, conversation_id: &str, text: &str, reply_to: Option<&str>) -> Result<Message> {
-        let text = text.trim_end();
-        if text.trim().is_empty() {
-            return Err(Error::Invalid("The message is empty.".into()));
-        }
-        if text.len() > 64 * 1024 {
-            return Err(Error::Invalid("The message is too long.".into()));
-        }
+        let text = checked_text(text)?;
         let reply_to = reply_to.map(str::to_owned);
         let body = Body::Text { text: text.to_owned(), reply_to: reply_to.clone() };
         let shown = MessageBody::Text { text: text.to_owned(), reply_to };
@@ -854,6 +860,7 @@ impl Client {
 
     /// Change the text of a message you sent.
     pub async fn edit_message(&self, conversation_id: &str, message_id: &str, text: &str) -> Result<()> {
+        let text = checked_text(text)?;
         let _op = self.inner.op.lock().await;
         self.send_envelope(
             conversation_id,

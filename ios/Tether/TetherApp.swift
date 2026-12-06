@@ -29,7 +29,16 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
         model.registerPush()
     }
 
-    func application(_ application: UIApplication, didReceiveRemoteNotification info: [AnyHashable: Any]) async -> UIBackgroundFetchResult {
+    // Not the async version: it answers iOS from a background thread, and
+    // iOS can close the app for that.
+    func application(
+        _ application: UIApplication, didReceiveRemoteNotification info: [AnyHashable: Any],
+        fetchCompletionHandler completion: @escaping (UIBackgroundFetchResult) -> Void
+    ) {
+        Task { @MainActor in completion(await pushed(info)) }
+    }
+
+    private func pushed(_ info: [AnyHashable: Any]) async -> UIBackgroundFetchResult {
         let announced = (info["aps"] as? [String: Any])?["alert"] != nil
         model.notifications.sounded = announced
         let fetched = await model.wake(connect: false)

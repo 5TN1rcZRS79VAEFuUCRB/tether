@@ -4,6 +4,7 @@ use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
     rc::{Rc, Weak},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use adw::prelude::*;
@@ -34,6 +35,16 @@ pub struct ConversationView {
     composer: gtk::Box,
     input: gtk::TextView,
     stick_to_bottom: Cell<bool>,
+    /// The adjustment's height and page as last laid out.
+    laid_out: Cell<(f64, f64)>,
+    /// Gliding to the newest message, or the conversation just opened and
+    /// jumps there instead.
+    gliding: Cell<bool>,
+    opened_at: Instant,
+    /// The app is moving the scrollbar, not the person.
+    placing: Cell<bool>,
+    /// What's drawn, in order. Only what changed is drawn again.
+    rows: RefCell<Vec<Row>>,
     typing: gtk::Label,
     reply_bar: gtk::Revealer,
     reply_label: gtk::Label,
@@ -48,6 +59,23 @@ pub struct ConversationView {
     playing: RefCell<Option<Rc<Playing>>>,
     /// The bubble of each message on screen, to jump to from a reply.
     bubbles: RefCell<HashMap<String, gtk::Box>>,
+}
+
+/// A message on screen, and what it was drawn from.
+struct Row {
+    shown: Shown,
+    widget: gtk::Widget,
+}
+
+#[derive(PartialEq)]
+struct Shown {
+    message: Message,
+    /// When it was sent, as shown: yesterday's reads differently from today's.
+    time: String,
+    heading: bool,
+    /// What's under it: edited, not sent yet, seen.
+    notes: String,
+    picture: Option<gdk::Texture>,
 }
 
 /// The voice message being played.
@@ -208,6 +236,11 @@ impl ConversationView {
             composer,
             input,
             stick_to_bottom: Cell::new(true),
+            laid_out: Cell::new((0.0, 0.0)),
+            gliding: Cell::new(false),
+            opened_at: Instant::now(),
+            placing: Cell::new(false),
+            rows: RefCell::default(),
             typing,
             reply_bar,
             reply_label,
@@ -256,17 +289,20 @@ impl ConversationView {
             #[weak]
             view,
             move |adjustment| {
-                let bottom = adjustment.upper() - adjustment.page_size();
-                view.stick_to_bottom.set(adjustment.value() >= bottom - 24.0);
+                // Not when it moved because the messages or the window changed size.
+                let same = view.laid_out.get() == (adjustment.upper(), adjustment.page_size());
+                if same && !view.placing.get() {
+                    let bottom = adjustment.upper() - adjustment.page_size();
+                    view.stick_to_bottom.set(adjustment.value() >= bottom - 24.0);
+                }
             }
         ));
-        adjustment.connect_upper_notify(clone!(
+        adjustment.connect_changed(clone!(
             #[weak]
             view,
             move |adjustment| {
-                if view.stick_to_bottom.get() {
-                    adjustment.set_value(adjustment.upper() - adjustment.page_size());
-                }
+                view.laid_out.set((adjustment.upper(), adjustment.page_size()));
+                view.follow();
             }
         ));
 
@@ -354,7 +390,7 @@ impl ConversationView {
         self.show_recording(true);
         self.record_label.set_label("Recording 0:00");
         glib::timeout_add_local(
-            std::time::Duration::from_millis(250),
+            Duration::from_millis(250),
             clone!(
                 #[weak(rename_to = view)]
                 self,
@@ -481,7 +517,7 @@ impl ConversationView {
                         });
                         *view.playing.borrow_mut() = Some(playing.clone());
                         let weak = Rc::downgrade(&playing);
-                        glib::timeout_add_local(std::time::Duration::from_millis(250), move || {
+                        glib::timeout_add_local(Duration::from_millis(250), move || {
                             let Some(playing) = weak.upgrade() else { return glib::ControlFlow::Break };
                             let at = tether_core::format_duration(playing.player.position().as_millis() as u64);
                             playing.label.borrow().set_label(&format!("🎤 {at} / {}", playing.total));
@@ -585,6 +621,33 @@ impl ConversationView {
         self.video_call.set_sensitive(conversation.state == ConversationState::Active);
     }
 
+    /// Glide to the newest message, unless the person scrolled up. Moving
+    /// waits for the next frame: during layout it would be lost.
+    fn follow(self: &Rc<Self>) {
+        if !self.stick_to_bottom.get() || self.gliding.replace(true) {
+            return;
+        }
+        let view = Rc::downgrade(self);
+        self.scroller.add_tick_callback(move |scroller, _| {
+            let Some(view) = view.upgrade() else { return glib::ControlFlow::Break };
+            let adjustment = scroller.vadjustment();
+            let bottom = adjustment.upper() - adjustment.page_size();
+            let left = bottom - adjustment.value();
+            if !view.stick_to_bottom.get() || left.abs() < 0.5 {
+                view.gliding.set(false);
+                return glib::ControlFlow::Break;
+            }
+            let jump = left < 2.0
+                || left > adjustment.page_size()
+                || view.opened_at.elapsed() < Duration::from_secs(1)
+                || !scroller.settings().is_gtk_enable_animations();
+            view.placing.set(true);
+            adjustment.set_value(if jump { bottom } else { adjustment.value() + left * 0.25 });
+            view.placing.set(false);
+            glib::ControlFlow::Continue
+        });
+    }
+
     pub fn reload(self: &Rc<Self>) {
         let Some(ui) = self.ui.upgrade() else { return };
         let messages = match ui.client.messages(&self.id, None, 300) {
@@ -592,10 +655,12 @@ impl ConversationView {
             Err(error) => return ui.toast(&error.to_string()),
         };
         let group = self.conversation().is_some_and(|conversation| conversation.kind == ConversationKind::Group);
-        while let Some(child) = self.messages.first_child() {
-            self.messages.remove(&child);
-        }
-        self.bubbles.borrow_mut().clear();
+        let first = self.rows.borrow().is_empty();
+        let mut old: HashMap<String, Row> =
+            self.rows.take().into_iter().map(|row| (row.shown.message.id.clone(), row)).collect();
+        let mut rows = Vec::with_capacity(messages.len());
+        let mut above: Option<gtk::Widget> = None;
+        let mut slow = false;
         // "Seen" goes under your newest message only.
         let newest_mine = messages.iter().rposition(|message| message.outgoing);
         let mut previous: Option<&Message> = None;
@@ -607,9 +672,53 @@ impl ConversationView {
                     && message.sent_at - previous.sent_at < RUN_GAP_MS
                     && same_day(previous.sent_at, message.sent_at)
             });
-            let seen = newest_mine == Some(index);
-            self.messages.append(&self.message_widget(&ui, message, !continues, seen, group));
+            slow |= message.status == MessageStatus::Sending && !sending_slowly(message);
+            // Leaving out what changes without looking any different.
+            let status = match message.status {
+                MessageStatus::Sending if !sending_slowly(message) => MessageStatus::Sent,
+                status => status,
+            };
+            let shown = Shown {
+                message: Message { received_at: 0, seen_by: 0, status, ..message.clone() },
+                time: format_time(message.sent_at),
+                heading: !continues,
+                notes: notes(message, newest_mine == Some(index), group),
+                picture: if continues { None } else { ui.picture(&message.sender_user_id) },
+            };
+            let row = match old.remove(&message.id) {
+                Some(row) if row.shown == shown => row,
+                before => {
+                    let noted = before.as_ref().is_some_and(|row| row.shown.notes.is_empty());
+                    let widget = self.message_widget(&ui, &shown, noted);
+                    if let Some(before) = before {
+                        self.messages.remove(&before.widget);
+                    } else if !first {
+                        widget.add_css_class("arriving");
+                    }
+                    self.messages.append(&widget);
+                    Row { shown, widget }
+                }
+            };
+            if row.widget.prev_sibling() != above {
+                self.messages.reorder_child_after(&row.widget, above.as_ref());
+            }
+            above = Some(row.widget.clone());
+            rows.push(row);
             previous = Some(message);
+        }
+        for (id, row) in old {
+            self.messages.remove(&row.widget);
+            self.bubbles.borrow_mut().remove(&id);
+        }
+        *self.rows.borrow_mut() = rows;
+        // Look again in case it's still sending by then.
+        if slow {
+            let view = Rc::downgrade(self);
+            glib::timeout_add_local_once(SLOW_SEND + Duration::from_millis(100), move || {
+                if let Some(view) = view.upgrade() {
+                    view.reload();
+                }
+            });
         }
     }
 
@@ -618,11 +727,11 @@ impl ConversationView {
     fn message_widget(
         self: &Rc<Self>,
         ui: &Rc<Ui>,
-        message: &Message,
-        heading: bool,
-        seen: bool,
-        group: bool,
+        shown: &Shown,
+        // The line under it is new, so it fades in.
+        noted: bool,
     ) -> gtk::Widget {
+        let Shown { message, time, heading, notes, picture } = shown;
         if let MessageBody::Notice { text } = &message.body {
             let label = gtk::Label::builder()
                 .label(text)
@@ -636,7 +745,7 @@ impl ConversationView {
             return label.upcast();
         }
         let row = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        if heading {
+        if *heading {
             row.set_margin_top(12);
         }
 
@@ -644,10 +753,10 @@ impl ConversationView {
         // The first of a run from one person starts with their picture, name and time.
         let bubble = gtk::Box::new(gtk::Orientation::Horizontal, 12);
         bubble.add_css_class("message");
-        bubble.set_tooltip_text(Some(&format_time(message.sent_at)));
+        bubble.set_tooltip_text(Some(time));
         let name = if message.sender_username.is_empty() { "You" } else { &message.sender_username };
-        if heading {
-            let avatar = pictures::avatar(AVATAR, name, ui.picture(&message.sender_user_id).as_ref());
+        if *heading {
+            let avatar = pictures::avatar(AVATAR, name, picture.as_ref());
             avatar.set_valign(gtk::Align::Start);
             avatar.set_margin_top(2);
             bubble.append(&avatar);
@@ -657,7 +766,7 @@ impl ConversationView {
         let content = gtk::Box::new(gtk::Orientation::Vertical, 2);
         content.set_hexpand(true);
         bubble.append(&content);
-        if heading {
+        if *heading {
             let line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
             line.add_css_class("message-heading");
             let sender = gtk::Label::builder().label(name).xalign(0.0).build();
@@ -666,7 +775,7 @@ impl ConversationView {
                 sender.add_css_class("mine");
             }
             line.append(&sender);
-            let time = gtk::Label::builder().label(format_time(message.sent_at)).valign(gtk::Align::Baseline).build();
+            let time = gtk::Label::builder().label(time).valign(gtk::Align::Baseline).build();
             time.add_css_class("meta");
             line.append(&time);
             content.append(&line);
@@ -756,23 +865,12 @@ impl ConversationView {
             }
             MessageBody::Notice { .. } => unreachable!(),
         }
-        // Only what's worth saying: edited, not sent yet, or seen.
-        let mut notes = Vec::new();
-        if message.edited {
-            notes.push("edited".to_owned());
-        }
-        match message.status {
-            MessageStatus::Sending => notes.push("sending…".to_owned()),
-            MessageStatus::Failed => notes.push("not sent".to_owned()),
-            MessageStatus::Sent if seen && message.seen_by > 0 && group => {
-                notes.push(format!("seen by {}", message.seen_by));
-            }
-            MessageStatus::Sent if seen && message.seen_by > 0 => notes.push("seen".to_owned()),
-            MessageStatus::Sent | MessageStatus::Received => {}
-        }
         if !notes.is_empty() {
-            let meta = gtk::Label::builder().label(notes.join(" · ")).xalign(0.0).build();
+            let meta = gtk::Label::builder().label(notes).xalign(0.0).build();
             meta.add_css_class("meta");
+            if noted {
+                meta.add_css_class("appearing");
+            }
             if message.status == MessageStatus::Failed {
                 meta.add_css_class("error");
             }
@@ -908,7 +1006,7 @@ impl ConversationView {
         adjustment.set_value((f64::from(point.y()) - adjustment.page_size() / 4.0).max(0.0));
         bubble.add_css_class("found");
         glib::timeout_add_local_once(
-            std::time::Duration::from_millis(1500),
+            Duration::from_millis(1500),
             clone!(
                 #[weak]
                 bubble,
@@ -1114,6 +1212,7 @@ impl ConversationView {
         }
         buffer.set_text("");
         self.stick_to_bottom.set(true);
+        self.follow();
         let reply_to = self.replying_to.borrow().clone();
         self.set_reply(None);
         let (client, id) = (ui.client.clone(), self.id.clone());
@@ -1335,6 +1434,33 @@ fn menu_for(conversation: &Conversation, has_picture: bool) -> gio::Menu {
 }
 
 /// The attachment's type, guessed from its name when the sender didn't say.
+/// Sending usually takes a moment; only say so when it takes longer.
+const SLOW_SEND: Duration = Duration::from_millis(1500);
+
+fn sending_slowly(message: &Message) -> bool {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as i64;
+    message.status == MessageStatus::Sending && now - message.sent_at >= SLOW_SEND.as_millis() as i64
+}
+
+/// What goes under a message. Only what's worth saying: edited, not sent
+/// yet, or (with `newest`, your newest message) seen.
+fn notes(message: &Message, newest: bool, group: bool) -> String {
+    let mut notes = Vec::new();
+    if message.edited {
+        notes.push("edited".to_owned());
+    }
+    match message.status {
+        MessageStatus::Sending if sending_slowly(message) => notes.push("sending…".to_owned()),
+        MessageStatus::Failed => notes.push("not sent".to_owned()),
+        MessageStatus::Sent if newest && message.seen_by > 0 && group => {
+            notes.push(format!("seen by {}", message.seen_by));
+        }
+        MessageStatus::Sent if newest && message.seen_by > 0 => notes.push("seen".to_owned()),
+        _ => {}
+    }
+    notes.join(" · ")
+}
+
 fn mime_of(attachment: &Attachment) -> String {
     if !attachment.mime.is_empty() && attachment.mime != "application/octet-stream" {
         return attachment.mime.clone();
