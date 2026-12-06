@@ -35,9 +35,7 @@ struct ChatView: View {
             }
             .defaultScrollAnchor(.bottom)
             .scrollDismissesKeyboard(.interactively)
-            .onChange(of: messages.last?.id) { _, newest in
-                if let newest { withAnimation { scroll.scrollTo(newest, anchor: .bottom) } }
-            }
+            .modifier(FollowNewest(newest: messages.last?.id, scroll: scroll))
         }
         .safeAreaInset(edge: .top, spacing: 0) {
             if let warning = conversation?.warning {
@@ -247,6 +245,46 @@ struct ChatView: View {
         }
         if let loaded { (conversation, messages) = loaded }
         if reading { try? await client.sendReadReceipt(conversationId: id) }
+    }
+}
+
+/// Keeps the newest message in view as messages come, pictures load and the
+/// keyboard opens, unless you've scrolled away from it.
+private struct FollowNewest: ViewModifier {
+    let newest: String?
+    let scroll: ScrollViewProxy
+    @State private var following = true
+
+    func body(content: Content) -> some View {
+        // Not animated: a picture loading halfway would leave it short, and
+        // so any scrolling that is animated isn't from here.
+        let moved = content.onChange(of: newest) {
+            following = true
+            toNewest()
+        }
+        if #available(iOS 18, *) {
+            moved
+                .onScrollPhaseChange { old, new, context in
+                    if new == .idle {
+                        if old != .tracking {
+                            following = context.geometry.contentSize.height - context.geometry.visibleRect.maxY < 60
+                        }
+                    } else if new != .tracking {
+                        following = false
+                    }
+                }
+                .onScrollGeometryChange(for: [CGFloat].self) {
+                    [$0.contentSize.height, $0.containerSize.height, $0.contentInsets.bottom]
+                } action: { _, _ in
+                    if following { toNewest() }
+                }
+        } else {
+            moved
+        }
+    }
+
+    private func toNewest() {
+        if let newest { scroll.scrollTo(newest, anchor: .bottom) }
     }
 }
 

@@ -56,7 +56,11 @@ final class ChatTests: XCTestCase {
         wait(app.buttons["👍"], 60)
         wait(app.images["a picture"], 60)
         wait(app.buttons["Play"], 60)
+        // The newest message stays in view while the picture above it loads.
+        let inView = expectation(for: NSPredicate(format: "isHittable == true"), evaluatedWith: app.buttons["Play"])
+        let result = XCTWaiter().wait(for: [inView], timeout: 10)
         shot("3-chat")
+        XCTAssertEqual(result, .completed, "the newest message is in view")
         app.buttons["Play"].tap()
         wait(app.buttons["Pause"], 10)
 
