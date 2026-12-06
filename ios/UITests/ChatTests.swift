@@ -69,6 +69,9 @@ final class ChatTests: XCTestCase {
         wait(app.buttons["Set Up Recovery Key"])
         app.buttons["Set Up Recovery Key"].tap()
         wait(app.buttons["I've Saved It"])
+        // It stays until it's been saved.
+        sleep(3)
+        XCTAssert(app.buttons["I've Saved It"].isHittable)
         shot("5-recovery-key")
         app.buttons["I've Saved It"].tap()
         wait(app.buttons["Make a New Recovery Key"])

@@ -10,6 +10,7 @@ struct AccountView: View {
     @State private var picked: PhotosPickerItem?
     @State private var busy = false
     @State private var error: String?
+    @State private var newKey: NewKey?
 
     var body: some View {
         let account = client.account()
@@ -34,7 +35,7 @@ struct AccountView: View {
                     }
                 }
                 .disabled(busy)
-                RecoverySection(client: client)
+                RecoverySection(client: client, key: $newKey)
                 Section {
                     LabeledContent("Server", value: account.serverUrl.replacing("https://", with: ""))
                 }
@@ -45,6 +46,10 @@ struct AccountView: View {
                 ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
             }
         }
+        // Out here because the recovery section's buttons come and go, and
+        // would take the key along before it's been saved.
+        .sheet(item: $newKey) { RecoveryKeyView(key: $0.id) }
+        .onChange(of: newKey == nil) { model.showingKey = newKey != nil }
         .onChange(of: picked) {
             guard let picked else { return }
             self.picked = nil
@@ -87,20 +92,20 @@ func squarePicture(_ data: Data) -> Data? {
     }
 }
 
+private struct NewKey: Identifiable, Equatable {
+    let id: String
+}
+
 /// The recovery key: set one up, replace it, or turn it off.
 private struct RecoverySection: View {
     let client: TetherClient
+    @Binding var key: NewKey?
     /// Nil while checking.
     @State private var on: Bool?
     @State private var busy = false
     @State private var error: String?
     @State private var replacing = false
     @State private var turningOff = false
-    @State private var key: NewKey?
-
-    private struct NewKey: Identifiable {
-        let id: String
-    }
 
     private var status: String {
         switch on {
@@ -146,7 +151,6 @@ private struct RecoverySection: View {
                 self.error = "Couldn't check whether it's on: \(error.text)"
             }
         }
-        .sheet(item: $key) { RecoveryKeyView(key: $0.id) }
     }
 
     private func makeKey() {

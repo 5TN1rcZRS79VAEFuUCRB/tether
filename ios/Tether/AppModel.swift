@@ -19,6 +19,8 @@ final class AppModel {
     /// The conversation on screen, which needs no notifications.
     @ObservationIgnored var visible: String?
     @ObservationIgnored var pushToken: String?
+    /// A new recovery key is on screen. It's shown once, so nothing closes it.
+    @ObservationIgnored var showingKey = false
     /// A notification asked to open this conversation.
     var openRequest: String?
     /// Goes up when someone's picture changes, so what shows pictures redraws.

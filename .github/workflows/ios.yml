@@ -22,7 +22,7 @@ jobs:
         with:
           cache-on-failure: true
       # Most changes to the app leave the core alone.
-      - uses: actions/cache@v4
+      - uses: actions/cache/restore@v4
         id: core
         with:
           path: |
@@ -31,12 +31,27 @@ jobs:
           key: ios-core-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'core/**', 'ffi/**', 'proto/**', 'ios/core.sh') }}
       - if: steps.core.outputs.cache-hit != 'true'
         run: sh ios/core.sh
+      # Now, so a failing test doesn't cost the next run a rebuild.
+      - if: steps.core.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ios/build/TetherCore.xcframework
+            ios/build/bindings
+          key: ${{ steps.core.outputs.cache-primary-key }}
       - run: brew install xcodegen
       - run: xcodegen --spec ios/project.yml
       - name: Build for iPhones, unsigned
         run: >
           xcodebuild build -project ios/Tether.xcodeproj -scheme Tether -configuration Release
-          -destination generic/platform=iOS -derivedDataPath ios/build/derived CODE_SIGNING_ALLOWED=NO -quiet
+          -destination generic/platform=iOS -derivedDataPath ios/build/derived CODE_SIGNING_ALLOWED=NO
+          CURRENT_PROJECT_VERSION=${{ github.run_number }} -quiet
+      # Signed and sent to TestFlight from our own machine.
+      - run: tar -czf ios/build/Tether-unsigned.tgz -C ios/build/derived/Build/Products/Release-iphoneos Tether.app
+      - uses: actions/upload-artifact@v5
+        with:
+          name: ios-unsigned
+          path: ios/build/Tether-unsigned.tgz
       - name: Test in a simulator
         run: bash ios/test.sh
       - name: Collect the screenshots
