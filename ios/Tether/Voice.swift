@@ -23,7 +23,7 @@ final class VoiceRecorder {
     init() throws {
         VoicePlayer.stopCurrent()
         let session = AVAudioSession.sharedInstance()
-        try session.setCategory(.playAndRecord, options: [.defaultToSpeaker, .allowBluetoothHFP])
+        try session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .allowBluetoothHFP])
         try session.setActive(true)
         recorder = try AVAudioRecorder(url: file, settings: Self.settings)
         guard recorder.record() else {
@@ -62,6 +62,11 @@ final class VoicePlayer: NSObject, AVAudioPlayerDelegate {
     private(set) var playing = false
     private(set) var loading = false
     private(set) var failed = false
+
+    /// CallKit set the session up for a call.
+    private var inCall: Bool {
+        [.voiceChat, .videoChat].contains(AVAudioSession.sharedInstance().mode) && AVAudioSession.sharedInstance().category == .playAndRecord
+    }
 
     /// Seconds in, once it has been started.
     var position: TimeInterval? { player?.currentTime }
@@ -103,8 +108,10 @@ final class VoicePlayer: NSObject, AVAudioPlayerDelegate {
     private func play(_ player: AVAudioPlayer) {
         if Self.current !== self { Self.current?.stop() }
         Self.current = self
-        try? AVAudioSession.sharedInstance().setCategory(.playback)
-        try? AVAudioSession.sharedInstance().setActive(true)
+        if !inCall {
+            try? AVAudioSession.sharedInstance().setCategory(.playback)
+            try? AVAudioSession.sharedInstance().setActive(true)
+        }
         player.play()
     }
 
@@ -115,7 +122,7 @@ final class VoicePlayer: NSObject, AVAudioPlayerDelegate {
         playing = false
         if Self.current === self {
             Self.current = nil
-            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+            if !inCall { try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation) }
         }
     }
 

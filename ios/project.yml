@@ -12,6 +12,10 @@ settings:
     TARGETED_DEVICE_FAMILY: "1"
     # The core is built for Apple silicon simulators only.
     "EXCLUDED_ARCHS[sdk=iphonesimulator*]": x86_64
+packages:
+  LiveKit:
+    url: https://github.com/livekit/client-sdk-swift.git
+    exactVersion: 2.20.1
 targets:
   Tether:
     type: application
@@ -23,6 +27,7 @@ targets:
     dependencies:
       - framework: build/TetherCore.xcframework
         embed: false
+      - package: LiveKit
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: xyz.t3500000.tether
@@ -41,7 +46,13 @@ targets:
           - UIInterfaceOrientationPortrait
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
-        NSMicrophoneUsageDescription: Tether uses the microphone for voice messages.
+        NSMicrophoneUsageDescription: Tether uses the microphone for calls and voice messages.
+        NSCameraUsageDescription: Tether uses the camera for video calls.
+        UIBackgroundModes: [audio, voip, remote-notification]
+    entitlements:
+      path: build/Tether.entitlements
+      properties:
+        aps-environment: production
   TetherTests:
     type: bundle.unit-test
     platform: iOS

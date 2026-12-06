@@ -45,6 +45,14 @@ struct ConversationsView: View {
         }
         .task { await reload() }
         .onReceive(model.events) { _ in Task { await reload() } }
+        .onChange(of: model.openRequest, initial: true) {
+            guard let wanted = model.openRequest else { return }
+            model.openRequest = nil
+            sheet = nil
+            path = [wanted]
+        }
+        // A sheet would cover the call.
+        .onChange(of: model.calls.active?.uuid) { sheet = nil }
         .sheet(item: $sheet) { sheet in
             switch sheet {
             case .new: NewChatView(client: client) { path = [$0] }

@@ -1,0 +1,85 @@
+import UIKit
+import UserNotifications
+
+/// What shows outside the app. The server's push only says "New message";
+/// when iOS lets Tether run, it fetches the real one and shows that instead.
+@MainActor
+final class Notifications: NSObject, UNUserNotificationCenterDelegate {
+    private unowned let model: AppModel
+    private let center = UNUserNotificationCenter.current()
+    /// The push made a sound already.
+    var sounded = false
+
+    init(model: AppModel) {
+        self.model = model
+        super.init()
+        center.delegate = self
+    }
+
+    func ask() {
+        #if DEBUG
+        // The tests can't answer.
+        if ProcessInfo.processInfo.environment["TETHER_SERVER"] != nil { return }
+        #endif
+        Task {
+            _ = try? await center.requestAuthorization(options: [.alert, .sound])
+            UIApplication.shared.registerForRemoteNotifications()
+        }
+    }
+
+    func message(_ message: Message, in conversation: Conversation) {
+        show(
+            id: message.id,
+            title: message.senderUsername,
+            subtitle: conversation.kind == .group ? conversation.title : "",
+            body: message.preview,
+            conversation: conversation.id
+        )
+    }
+
+    func missedCall(_ text: String, _ conversation: String) {
+        show(id: UUID().uuidString, title: text, subtitle: "", body: "", conversation: conversation)
+    }
+
+    private func show(id: String, title: String, subtitle: String, body: String, conversation: String) {
+        let content = UNMutableNotificationContent()
+        content.title = title
+        content.subtitle = subtitle
+        content.body = body
+        content.threadIdentifier = conversation
+        content.userInfo = ["conversation": conversation]
+        content.sound = sounded ? nil : .default
+        center.add(UNNotificationRequest(identifier: id, content: content, trigger: nil))
+    }
+
+    /// Opened, so its notifications are old news.
+    func clear(_ conversation: String) {
+        remove { $0 == conversation }
+    }
+
+    /// The "New message" ones, once the real ones are in.
+    func clearPushed() {
+        remove { $0 == nil }
+    }
+
+    private func remove(_ matching: @escaping @Sendable (String?) -> Bool) {
+        Task {
+            let old = await center.deliveredNotifications()
+                .filter { matching($0.request.content.userInfo["conversation"] as? String) }
+                .map(\.request.identifier)
+            center.removeDeliveredNotifications(withIdentifiers: old)
+        }
+    }
+
+    nonisolated func userNotificationCenter(
+        _ center: UNUserNotificationCenter, willPresent notification: UNNotification
+    ) async -> UNNotificationPresentationOptions {
+        // With Tether open, the push has nothing to add.
+        notification.request.content.userInfo["conversation"] == nil ? [] : [.banner, .list, .sound]
+    }
+
+    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
+        guard let conversation = response.notification.request.content.userInfo["conversation"] as? String else { return }
+        await MainActor.run { model.openRequest = conversation }
+    }
+}

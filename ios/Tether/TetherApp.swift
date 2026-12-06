@@ -2,16 +2,42 @@ import SwiftUI
 
 @main
 struct TetherApp: App {
-    @State private var model = AppModel()
+    @UIApplicationDelegateAdaptor private var delegate: AppDelegate
     @Environment(\.scenePhase) private var phase
 
     var body: some Scene {
         WindowGroup {
             RootView()
-                .environment(model)
-                .task { await model.start() }
-                .onChange(of: phase, initial: true) { model.phaseChanged(phase) }
+                .environment(delegate.model)
+                .onChange(of: phase, initial: true) { delegate.model.phaseChanged(phase) }
         }
+    }
+}
+
+/// A push can start Tether with nothing on screen, so the account lives
+/// here rather than in a view.
+final class AppDelegate: NSObject, UIApplicationDelegate {
+    let model = AppModel()
+
+    func application(_ application: UIApplication, didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
+        Task { await model.start() }
+        return true
+    }
+
+    func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken token: Data) {
+        model.pushToken = token.hex
+        model.registerPush()
+    }
+
+    func application(_ application: UIApplication, didReceiveRemoteNotification info: [AnyHashable: Any]) async -> UIBackgroundFetchResult {
+        let announced = (info["aps"] as? [String: Any])?["alert"] != nil
+        model.notifications.sounded = announced
+        let fetched = await model.wake(connect: false)
+        // Let what arrived be shown before iOS puts Tether back to sleep.
+        try? await Task.sleep(for: .seconds(1))
+        model.notifications.sounded = false
+        if fetched { model.notifications.clearPushed() }
+        return fetched ? .newData : .failed
     }
 }
 
@@ -19,6 +45,25 @@ struct RootView: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
+        @Bindable var calls = model.calls
+        let call = model.calls.active
+        ZStack {
+            content.safeAreaInset(edge: .top, spacing: 0) {
+                if let call, call.hidden { CallBar(call: call) }
+            }
+            if let call, !call.hidden { CallView(call: call).transition(.move(edge: .bottom)) }
+        }
+        .animation(.default, value: call?.hidden)
+        .alert(
+            calls.notice ?? "",
+            isPresented: Binding { calls.notice != nil } set: { if !$0 { calls.notice = nil } }
+        ) {
+            Button("OK") {}
+        }
+    }
+
+    @ViewBuilder
+    private var content: some View {
         if let client = model.client {
             ConversationsView(client: client)
         } else if let problem = model.problem {
@@ -28,7 +73,7 @@ struct RootView: View {
                 description: Text(problem)
             )
         } else if model.starting {
-            ProgressView()
+            ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             OnboardingView()
         }

@@ -13,7 +13,14 @@ final class AppModel {
     private(set) var active = false
 
     @ObservationIgnored let events = PassthroughSubject<Event, Never>()
-    @ObservationIgnored private var started = false
+    @ObservationIgnored private(set) lazy var calls = Calls(model: self)
+    @ObservationIgnored private(set) lazy var notifications = Notifications(model: self)
+    @ObservationIgnored private var opening: Task<Void, Never>?
+    /// The conversation on screen, which needs no notifications.
+    @ObservationIgnored var visible: String?
+    @ObservationIgnored var pushToken: String?
+    /// A notification asked to open this conversation.
+    var openRequest: String?
     /// Goes up when someone's picture changes, so what shows pictures redraws.
     private var pictureVersion = 0
     @ObservationIgnored private var pictures: [String: UIImage?] = [:]
@@ -27,18 +34,50 @@ final class AppModel {
 
     private var deviceName: String { UIDevice.current.model }
 
+    /// Open the account on this iPhone, if there is one.
     func start() async {
-        if started { return }
-        started = true
-        do {
-            let config = try config()
-            if try accountExists(config: config) {
-                signedIn(try await open(config: config))
+        // iOS wants these in place as soon as a push starts Tether.
+        _ = (calls, notifications)
+        if client != nil { return }
+        if let opening { return await opening.value }
+        let task = Task {
+            do {
+                let config = try config()
+                if try accountExists(config: config) {
+                    signedIn(try await open(config: config))
+                }
+                problem = nil
+            } catch {
+                // Such as a call before the first unlock after a restart;
+                // opening the app tries again.
+                problem = error.text
             }
-        } catch {
-            problem = error.text
+            starting = false
         }
-        starting = false
+        opening = task
+        await task.value
+        opening = nil
+    }
+
+    /// A push arrived: fetch what's waiting.
+    @discardableResult
+    func wake(connect: Bool) async -> Bool {
+        await start()
+        guard let client else { return false }
+        if connect { client.connect() }
+        return (try? await client.sync()) != nil
+    }
+
+    /// Tell the server where to send pushes.
+    func registerPush() {
+        guard let client, pushToken != nil || calls.voipToken != nil else { return }
+        let (token, voip) = (pushToken, calls.voipToken)
+        Task { try? await client.registerPush(service: "apns", token: token, voipToken: voip) }
+    }
+
+    /// A call ended: drop the live connection too if Tether isn't open.
+    func callFinished() {
+        if !calls.busy, UIApplication.shared.applicationState == .background { client?.disconnect() }
     }
 
     /// Live while Tether is open.
@@ -46,11 +85,15 @@ final class AppModel {
         active = phase == .active
         switch phase {
         case .active:
-            guard let client else { return }
+            guard let client else {
+                if problem != nil { Task { await start() } }
+                return
+            }
             client.connect()
+            notifications.clearPushed()
             Task { try? await client.sync() }
         case .background:
-            client?.disconnect()
+            if !calls.busy { client?.disconnect() }
         default:
             break
         }
@@ -83,7 +126,9 @@ final class AppModel {
             DispatchQueue.main.async { MainActor.assumeIsolated { self?.heard(event) } }
         })
         self.client = client
-        if active { client.connect() }
+        if active || calls.busy { client.connect() }
+        registerPush()
+        notifications.ask()
     }
 
     private func heard(_ event: Event) {
@@ -91,7 +136,24 @@ final class AppModel {
             pictures[id] = nil
             pictureVersion += 1
         }
+        calls.heard(event)
+        if case .message(let message) = event, announces(message),
+           let conversation = try? client?.conversation(conversationId: message.conversationId) {
+            notifications.message(message, in: conversation)
+        }
         events.send(event)
+    }
+
+    private func announces(_ message: Message) -> Bool {
+        switch message.body {
+        case .text, .attachment: break
+        // Calls ring instead.
+        default: return false
+        }
+        if message.outgoing { return false }
+        // Opening Tether fetches what piled up; the list shows that already.
+        let fresh = message.receivedAt - message.sentAt < 60_000
+        return !active || (fresh && visible != message.conversationId)
     }
 
     private func config() throws -> ClientConfig {

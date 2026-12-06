@@ -1,0 +1,300 @@
+import LiveKit
+import SwiftUI
+
+struct CallView: View {
+    let call: Call
+    @Environment(AppModel.self) private var model
+    @State private var controls = true
+    @State private var fullScreen = false
+
+    private var calls: Calls { model.calls }
+
+    var body: some View {
+        let screen = call.tiles.first { $0.screen && !$0.local }
+        ZStack {
+            Color.black.ignoresSafeArea()
+            if let screen, fullScreen {
+                sharedScreen(screen).ignoresSafeArea()
+            } else {
+                VStack(spacing: 8) {
+                    if controls { header }
+                    if let screen {
+                        // Someone's sharing their screen: it gets the room.
+                        sharedScreen(screen)
+                        if controls { others(than: screen) }
+                    } else {
+                        people
+                    }
+                    if controls { buttons }
+                }
+                .padding(8)
+            }
+        }
+        .environment(\.colorScheme, .dark)
+        .statusBarHidden(fullScreen)
+        .persistentSystemOverlays(fullScreen ? .hidden : .automatic)
+        .onChange(of: screen == nil) { if screen == nil { setFullScreen(false) } }
+        // In full screen the buttons get out of the way after a moment.
+        .task(id: fullScreen && controls) {
+            guard fullScreen, controls, (try? await Task.sleep(for: .seconds(3))) != nil else { return }
+            withAnimation { controls = false }
+        }
+        // Watching someone doesn't count as using the iPhone.
+        .onChange(of: call.tiles.contains { !$0.local && $0.video != nil }, initial: true) { _, watching in
+            UIApplication.shared.isIdleTimerDisabled = watching
+        }
+        .onDisappear {
+            UIApplication.shared.isIdleTimerDisabled = false
+            if fullScreen { setFullScreen(false) }
+        }
+    }
+
+    private var header: some View {
+        ZStack {
+            VStack {
+                Text(call.title).font(.headline).lineLimit(1)
+                if let status = call.status { Text(status).font(.subheadline).foregroundStyle(.secondary) }
+            }
+            .padding(.horizontal, 56)
+            HStack {
+                Button("Back to Chat", systemImage: "chevron.down") { call.hidden = true }
+                    .labelStyle(.iconOnly)
+                    .font(.title2)
+                    .padding(8)
+                Spacer()
+            }
+        }
+        .foregroundStyle(.white)
+    }
+
+    private func sharedScreen(_ screen: Tile) -> some View {
+        Zoomable { withAnimation { controls.toggle() } } content: {
+            TileView(tile: screen, fit: true, label: controls)
+        }
+        .overlay(alignment: .topTrailing) {
+            if controls {
+                Button(
+                    fullScreen ? "Exit Full Screen" : "Full Screen",
+                    systemImage: fullScreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right"
+                ) { setFullScreen(!fullScreen) }
+                    .labelStyle(.iconOnly)
+                    .padding(10)
+                    .background(.black.opacity(0.55), in: .circle)
+                    .foregroundStyle(.white)
+                    .padding(fullScreen ? 24 : 8)
+            }
+        }
+        .overlay(alignment: .topLeading) {
+            if controls { VolumeButton(tile: screen).padding(fullScreen ? 24 : 8) }
+        }
+    }
+
+    private func others(than screen: Tile) -> some View {
+        ScrollView(.horizontal) {
+            HStack {
+                ForEach(call.tiles.filter { $0.id != screen.id }) { tile in
+                    TileView(tile: tile).overlay(alignment: .topLeading) { VolumeButton(tile: tile).padding(4) }.frame(width: 150)
+                }
+            }
+        }
+        .frame(height: 110)
+    }
+
+    @ViewBuilder
+    private var people: some View {
+        let others = call.tiles.filter { !$0.local }
+        let me = call.tiles.first { $0.local }
+        if let me, others.count == 1 {
+            // Just the two of you: them on the whole screen, you in the corner.
+            TileView(tile: others[0], fit: true)
+                .overlay(alignment: .topLeading) { VolumeButton(tile: others[0]).padding(8) }
+                .overlay(alignment: .topTrailing) {
+                    TileView(tile: me, small: true).frame(width: 100, height: 150).padding(12)
+                }
+        } else {
+            let columns = max(1, Int(Double(call.tiles.count).squareRoot().rounded(.up)))
+            Grid {
+                ForEach(Array(stride(from: 0, to: call.tiles.count, by: columns)), id: \.self) { start in
+                    GridRow {
+                        ForEach(call.tiles[start..<min(start + columns, call.tiles.count)]) { tile in
+                            TileView(tile: tile).overlay(alignment: .topLeading) { VolumeButton(tile: tile).padding(8) }
+                        }
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
+    private var buttons: some View {
+        HStack {
+            button(call.microphone ? "Mute" : "Unmute", call.microphone ? "mic.fill" : "mic.slash.fill", on: call.microphone, calls.toggleMicrophone)
+            button(call.camera ? "Turn Camera Off" : "Turn Camera On", call.camera ? "video.fill" : "video.slash.fill", on: call.camera, calls.toggleCamera)
+            if call.camera { button("Switch Camera", "arrow.triangle.2.circlepath.camera.fill", on: false, calls.switchCamera) }
+            button(call.speaker ? "Use Earpiece" : "Use Speaker", call.speaker ? "speaker.wave.3.fill" : "speaker.fill", on: call.speaker, calls.toggleSpeaker)
+            button("Hang Up", "phone.down.fill", on: true, color: .red, calls.hangUp)
+        }
+        .padding(.vertical, 12)
+    }
+
+    private func button(_ label: String, _ icon: String, on: Bool, color: Color? = nil, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: icon)
+                .font(.title2)
+                .frame(width: 58, height: 58)
+                .background(color ?? (on ? .white : .white.opacity(0.2)), in: .circle)
+                .foregroundStyle(color != nil || !on ? .white : .black)
+        }
+        .accessibilityLabel(label)
+        .frame(maxWidth: .infinity)
+    }
+
+    /// Turns the picture to suit a shared screen, even with rotation locked.
+    private func setFullScreen(_ on: Bool) {
+        fullScreen = on
+        controls = true
+        let size = call.tiles.first { $0.screen && !$0.local }?.video?.dimensions
+        let wide = size.map { $0.width >= $0.height } ?? true
+        let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene
+        scene?.requestGeometryUpdate(.iOS(interfaceOrientations: on && wide ? .landscape : .portrait)) { _ in }
+    }
+}
+
+/// The bar over the app while a call goes on behind it.
+struct CallBar: View {
+    let call: Call
+
+    var body: some View {
+        Button { call.hidden = false } label: {
+            HStack {
+                Image(systemName: "phone.fill")
+                Text("On a call with \(call.title)").lineLimit(1)
+                Spacer()
+                Text("Return").bold()
+            }
+            .font(.subheadline)
+            .padding(.horizontal)
+            .padding(.vertical, 10)
+            .background(Color(red: 0.1, green: 0.45, blue: 0.2))
+            .foregroundStyle(.white)
+        }
+    }
+}
+
+private struct TileView: View {
+    let tile: Tile
+    var fit = false
+    var small = false
+    var label = true
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        ZStack {
+            Color(white: 0.15)
+            if let video = tile.video, !tile.undecryptable {
+                SwiftUIVideoView(video, layoutMode: fit ? .fit : .fill, mirrorMode: tile.local && !tile.screen ? .auto : .off)
+            } else {
+                Avatar(name: tile.name, size: small ? 40 : 72, picture: model.picture(tile.userId))
+            }
+        }
+        .overlay(alignment: .bottomLeading) {
+            if label {
+                HStack(spacing: 4) {
+                    if tile.muted, !tile.screen { Image(systemName: "mic.slash.fill").accessibilityLabel("Muted") }
+                    Text(tile.name).lineLimit(1)
+                }
+                .font(.caption)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 3)
+                .background(.black.opacity(0.5), in: .rect(cornerRadius: 6))
+                .foregroundStyle(.white)
+                .padding(8)
+            }
+        }
+        .overlay(alignment: .top) {
+            if tile.undecryptable {
+                Text("Can't decrypt").font(.caption).padding(6).background(.red, in: .rect(cornerRadius: 6)).padding(8)
+            }
+        }
+        .clipShape(.rect(cornerRadius: 12))
+    }
+}
+
+/// How loud someone's voice, or their shared screen's sound, plays.
+private struct VolumeButton: View {
+    let tile: Tile
+    @Environment(AppModel.self) private var model
+    @State private var open = false
+
+    var body: some View {
+        if tile.sound {
+            let volume = model.calls.volume(tile)
+            let title = tile.screen ? "Stream Volume" : "Volume"
+            Button { open = true } label: {
+                Image(systemName: volume == 0 ? "speaker.slash.fill" : volume <= 1 ? "speaker.wave.1.fill" : "speaker.wave.3.fill")
+                    .font(.footnote)
+                    .frame(width: 34, height: 34)
+                    .background(.black.opacity(0.55), in: .circle)
+                    .foregroundStyle(.white)
+            }
+            .accessibilityLabel("\(title) for \(tile.name)")
+            .popover(isPresented: $open) {
+                VStack {
+                    Text("\(title): \(Int((volume * 100).rounded()))%").monospacedDigit()
+                    Slider(value: Binding { volume } set: { model.calls.setVolume(tile, $0) }, in: 0...2, step: 0.05)
+                    Button("Reset") { model.calls.setVolume(tile, 1) }
+                }
+                .padding()
+                .frame(width: 260)
+                .presentationCompactAdaptation(.popover)
+            }
+        }
+    }
+}
+
+/// Pinch or double-tap to zoom, drag to look around, tap for the buttons.
+private struct Zoomable<Content: View>: View {
+    let onTap: () -> Void
+    @ViewBuilder let content: Content
+    @State private var scale = 1.0
+    @State private var offset = CGSize.zero
+    @GestureState private var pinch = 1.0
+    @GestureState private var drag = CGSize.zero
+
+    var body: some View {
+        GeometryReader { area in
+            let zoom = min(max(scale * pinch, 1), 8)
+            content
+                .frame(width: area.size.width, height: area.size.height)
+                .scaleEffect(zoom)
+                .offset(within(area.size, zoom, drag))
+                .contentShape(.rect)
+                .gesture(
+                    MagnifyGesture().updating($pinch) { value, pinch, _ in pinch = value.magnification }
+                        .onEnded { value in
+                            scale = min(max(scale * value.magnification, 1), 8)
+                            offset = within(area.size, scale, .zero)
+                        }
+                        .simultaneously(with: DragGesture().updating($drag) { value, drag, _ in drag = value.translation }
+                            .onEnded { offset = within(area.size, scale, $0.translation) })
+                )
+                .onTapGesture(count: 2) {
+                    withAnimation {
+                        scale = scale > 1 ? 1 : 2.5
+                        offset = .zero
+                    }
+                }
+                .onTapGesture(perform: onTap)
+        }
+        .clipped()
+    }
+
+    /// Kept within the picture's edges.
+    private func within(_ size: CGSize, _ zoom: Double, _ drag: CGSize) -> CGSize {
+        let (x, y) = (size.width * (zoom - 1) / 2, size.height * (zoom - 1) / 2)
+        return CGSize(
+            width: min(max(offset.width + drag.width, -x), x),
+            height: min(max(offset.height + drag.height, -y), y)
+        )
+    }
+}

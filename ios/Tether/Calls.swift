@@ -1,0 +1,696 @@
+import AVFoundation
+import CallKit
+import LiveKit
+import PushKit
+import SwiftUI
+
+/// One square in the call: a person, or the screen they're sharing.
+struct Tile: Identifiable {
+    let id: String
+    /// "<user>:<device>".
+    let identity: String
+    let name: String
+    let local: Bool
+    let screen: Bool
+    let video: VideoTrack?
+    let muted: Bool
+    /// Their media arrives but won't decrypt: a wrong or missing key.
+    let undecryptable: Bool
+    /// Has sound of its own to turn up or down.
+    let sound: Bool
+
+    var userId: String { String(identity.prefix { $0 != ":" }) }
+}
+
+/// A call this iPhone is in.
+@MainActor @Observable
+final class Call {
+    let uuid: UUID
+    let conversationId: String
+    let title: String
+    let dm: Bool
+    let video: Bool
+    /// Joined someone else's call, rather than started one.
+    let joined: Bool
+    fileprivate(set) var tiles: [Tile] = []
+    fileprivate(set) var status: String?
+    /// Tucked away behind the chat, still going.
+    var hidden = false
+    fileprivate(set) var microphone = true
+    fileprivate(set) var camera = false
+    fileprivate(set) var speaker: Bool
+    @ObservationIgnored fileprivate var callId: String?
+    @ObservationIgnored fileprivate var room: Room?
+    @ObservationIgnored fileprivate var keys: BaseKeyProvider?
+    @ObservationIgnored fileprivate var someoneCame = false
+    @ObservationIgnored fileprivate var over = false
+    @ObservationIgnored fileprivate var undecryptable: Set<String> = []
+
+    fileprivate init(uuid: UUID, conversation: Conversation, callId: String?, video: Bool) {
+        self.uuid = uuid
+        conversationId = conversation.id
+        title = conversation.title
+        dm = conversation.kind == .dm
+        self.video = video
+        self.callId = callId
+        joined = callId != nil
+        speaker = video
+        status = callId == nil ? "Calling…" : "Joining…"
+    }
+
+    /// Rebuild the tiles from the room as it is now.
+    fileprivate func refresh() {
+        guard let room else { return }
+        var tiles: [Tile] = []
+        func add(_ participant: Participant, local: Bool) {
+            guard let identity = participant.identity?.stringValue else { return }
+            func publication(_ source: Track.Source) -> TrackPublication? {
+                participant.trackPublications.values.first { $0.source == source }
+            }
+            let given = participant.name ?? ""
+            let name = local ? "You" : given.isEmpty ? identity : given
+            let voice = publication(.microphone)
+            let camera = publication(.camera)
+            let broken = undecryptable.contains(identity)
+            tiles.append(Tile(
+                id: identity, identity: identity, name: name, local: local, screen: false,
+                video: camera?.isMuted == false ? camera?.track as? VideoTrack : nil,
+                muted: voice == nil || voice?.isMuted == true, undecryptable: broken, sound: !local
+            ))
+            if let screen = publication(.screenShareVideo)?.track as? VideoTrack {
+                tiles.append(Tile(
+                    id: identity + "/screen", identity: identity, name: local ? "Your screen" : "\(name)'s screen",
+                    local: local, screen: true, video: screen, muted: false, undecryptable: broken,
+                    sound: !local && publication(.screenShareAudio)?.track != nil
+                ))
+            }
+        }
+        room.remoteParticipants.values
+            .sorted { ($0.joinedAt ?? .distantPast) < ($1.joinedAt ?? .distantPast) }
+            .forEach { add($0, local: false) }
+        add(room.localParticipant, local: true)
+        self.tiles = tiles
+    }
+}
+
+/// Ringing, answering and being in calls, one at a time, through the
+/// iPhone's own call screen (CallKit).
+@MainActor @Observable
+final class Calls: NSObject {
+    /// A call ringing on this iPhone. iOS wants it shown the moment a call
+    /// push arrives, before Tether has fetched who's calling.
+    private struct Ringing {
+        let uuid: UUID
+        var conversationId: String?
+        var callId: String?
+        var caller = "Someone"
+        var video = false
+        /// Answered before the details were in.
+        var answered = false
+    }
+
+    private static let ringSeconds = 45.0
+    private static let noAnswerSeconds = 60.0
+
+    private(set) var active: Call?
+    /// Something to tell the person, such as "No answer."
+    var notice: String?
+    /// How loud people's voices and shared screens play, by account. Kept
+    /// only while the app runs: written down, it would say whom you talk to.
+    private var volumes: [String: Double] = [:]
+
+    @ObservationIgnored private unowned let model: AppModel
+    @ObservationIgnored private var ringing: Ringing?
+    @ObservationIgnored private var starting: [UUID: (Conversation, String?, Bool)] = [:]
+    @ObservationIgnored private let provider: CXProvider
+    @ObservationIgnored private let controller = CXCallController()
+    @ObservationIgnored private let registry = PKPushRegistry(queue: .main)
+    @ObservationIgnored private(set) var voipToken: String?
+
+    /// Keep the live connection: a call needs to hear about hang-ups and keys.
+    var busy: Bool { active != nil || ringing != nil }
+
+    init(model: AppModel) {
+        self.model = model
+        let configuration = CXProviderConfiguration()
+        configuration.supportsVideo = true
+        configuration.maximumCallGroups = 1
+        configuration.maximumCallsPerCallGroup = 1
+        configuration.supportedHandleTypes = [.generic]
+        // Whom you talk to stays out of the Phone app's list, which iCloud syncs.
+        configuration.includesCallsInRecents = false
+        provider = CXProvider(configuration: configuration)
+        super.init()
+        // CallKit says when the call has the microphone and speaker.
+        AudioManager.shared.audioSession.isAutomaticConfigurationEnabled = false
+        try? AudioManager.shared.setEngineAvailability(.none)
+        provider.setDelegate(self, queue: .main)
+        registry.delegate = self
+        registry.desiredPushTypes = [.voIP]
+    }
+
+    // MARK: Starting and joining
+
+    /// Start a call, or join `callId`.
+    func start(_ conversation: Conversation, callId: String? = nil, video: Bool) {
+        if let active {
+            // One call at a time: show the one going on.
+            active.hidden = false
+            return
+        }
+        if let ringing, ringing.callId != nil, ringing.callId == callId {
+            controller.request(CXTransaction(action: CXAnswerCallAction(call: ringing.uuid))) { _ in }
+            return
+        }
+        Task {
+            // Without the microphone you can still listen and watch.
+            _ = await AVAudioApplication.requestRecordPermission()
+            if video { _ = await AVCaptureDevice.requestAccess(for: .video) }
+            guard active == nil else { return }
+            let uuid = UUID()
+            starting[uuid] = (conversation, callId, video)
+            let action = CXStartCallAction(call: uuid, handle: CXHandle(type: .generic, value: conversation.title))
+            action.isVideo = video
+            do { try await controller.request(CXTransaction(action: action)) } catch {
+                starting[uuid] = nil
+                notice = "Couldn't start the call: \(error.localizedDescription)"
+            }
+        }
+    }
+
+    private func open(uuid: UUID, conversation: Conversation, callId: String?, video: Bool) {
+        guard let client = model.client else { return }
+        VoicePlayer.stopCurrent()
+        let call = Call(uuid: uuid, conversation: conversation, callId: callId, video: video)
+        active = call
+        configureAudio(call)
+        client.connect()
+        Task {
+            do {
+                let join = if let callId {
+                    try await client.joinCall(conversationId: conversation.id, callId: callId)
+                } else {
+                    try await client.startCall(conversationId: conversation.id, video: video)
+                }
+                call.callId = join.callId
+                if call.over {
+                    // Hung up before it got going.
+                    if call.dm || !call.joined {
+                        try? await client.endCall(conversationId: call.conversationId, callId: join.callId, declined: false)
+                    }
+                    return
+                }
+                try await connect(call, join)
+            } catch {
+                if !call.over {
+                    notice = error.text
+                    finish(call, reason: .failed)
+                }
+            }
+        }
+    }
+
+    private func connect(_ call: Call, _ join: CallJoin) async throws {
+        // Exactly like the other apps: 32 raw bytes in slot epoch mod 16,
+        // never ratcheted, and nothing unencrypted let through.
+        let keys = BaseKeyProvider(options: KeyProviderOptions(
+            sharedKey: true, ratchetWindowSize: 0, uncryptedMagicBytes: Data(), failureTolerance: 10,
+            keyRingSize: 16, discardFrameWhenCryptorNotReady: true
+        ))
+        keys.setKey(keyData: join.key, index: Int32(join.keyIndex))
+        let room = Room(delegate: self, roomOptions: RoomOptions(
+            adaptiveStream: false, dynacast: true,
+            encryptionOptions: EncryptionOptions(keyProvider: keys, encryptionType: .gcm),
+            reportRemoteTrackStatistics: true
+        ))
+        call.keys = keys
+        call.room = room
+        try await room.connect(url: join.url, token: join.token)
+        if call.over {
+            await room.disconnect()
+            return
+        }
+        // The keys may have changed while connecting.
+        epochChanged(call.conversationId)
+        if room.remoteParticipants.isEmpty {
+            call.status = call.joined ? "Waiting for others…" : "Ringing…"
+        } else {
+            someoneCame(call)
+        }
+        if call.microphone { await setMicrophone(call, on: true) }
+        if call.video { await setCamera(call, on: true) }
+        call.refresh()
+        Task { await watchDecryption(call, room) }
+        if !call.someoneCame {
+            Task {
+                try? await Task.sleep(for: .seconds(Self.noAnswerSeconds))
+                if !call.over, !call.someoneCame {
+                    notice = "No answer."
+                    finish(call, reason: .unanswered)
+                }
+            }
+        }
+    }
+
+    private func someoneCame(_ call: Call) {
+        call.status = nil
+        if call.someoneCame { return }
+        call.someoneCame = true
+        // Starts the clock on the iPhone's call screen.
+        if !call.joined { provider.reportOutgoingCall(with: call.uuid, connectedAt: nil) }
+    }
+
+    // MARK: During a call
+
+    func toggleMicrophone() {
+        guard let active else { return }
+        controller.request(CXTransaction(action: CXSetMutedCallAction(call: active.uuid, muted: active.microphone))) { _ in }
+    }
+
+    private func setMicrophone(_ call: Call, on: Bool) async {
+        if on, AVAudioApplication.shared.recordPermission != .granted {
+            call.microphone = false
+            notice = "Allow the microphone in Settings to talk."
+            return
+        }
+        call.microphone = on
+        do { try await call.room?.localParticipant.setMicrophone(enabled: on) } catch {
+            call.microphone = false
+            if !call.over { notice = "The microphone didn't start." }
+        }
+        call.refresh()
+    }
+
+    func toggleCamera() {
+        guard let active else { return }
+        Task {
+            if !active.camera { _ = await AVCaptureDevice.requestAccess(for: .video) }
+            await setCamera(active, on: !active.camera)
+        }
+    }
+
+    private func setCamera(_ call: Call, on: Bool) async {
+        do {
+            try await call.room?.localParticipant.setCamera(enabled: on)
+            call.camera = on
+        } catch {
+            call.camera = false
+            if !call.over { notice = "The camera didn't start." }
+        }
+        call.refresh()
+    }
+
+    func switchCamera() {
+        let camera = active?.room?.localParticipant.trackPublications.values.first { $0.source == .camera }
+        guard let capturer = (camera?.track as? LocalVideoTrack)?.capturer as? CameraCapturer else { return }
+        Task { _ = try? await capturer.switchCameraPosition() }
+    }
+
+    func toggleSpeaker() {
+        guard let active else { return }
+        active.speaker.toggle()
+        applySpeaker(active)
+    }
+
+    private func configureAudio(_ call: Call) {
+        try? AVAudioSession.sharedInstance().setCategory(
+            .playAndRecord, mode: call.video ? .videoChat : .voiceChat, options: [.allowBluetoothHFP, .allowBluetoothA2DP]
+        )
+    }
+
+    private func applySpeaker(_ call: Call) {
+        let session = AVAudioSession.sharedInstance()
+        // A headset wins over both the speaker and the earpiece.
+        let phone: [AVAudioSession.Port] = [.builtInSpeaker, .builtInReceiver]
+        guard session.currentRoute.outputs.allSatisfy({ phone.contains($0.portType) }) else { return }
+        try? session.overrideOutputAudioPort(call.speaker ? .speaker : .none)
+    }
+
+    func volume(_ tile: Tile) -> Double {
+        volumes[tile.userId + (tile.screen ? "/screen" : "")] ?? 1
+    }
+
+    func setVolume(_ tile: Tile, _ volume: Double) {
+        volumes[tile.userId + (tile.screen ? "/screen" : "")] = volume
+        applyVolumes()
+    }
+
+    private func applyVolumes() {
+        guard let room = active?.room else { return }
+        for participant in room.remoteParticipants.values {
+            let user = String((participant.identity?.stringValue ?? "").prefix { $0 != ":" })
+            for publication in participant.trackPublications.values {
+                guard let track = publication.track as? RemoteAudioTrack else { continue }
+                track.volume = volumes[user + (publication.source == .screenShareAudio ? "/screen" : "")] ?? 1
+            }
+        }
+    }
+
+    /// The encryption state can stay fine while a wrong key turns everything
+    /// into noise, so also watch what arrives: packets coming in with nothing
+    /// decoding from them means the media can't be decrypted.
+    private func watchDecryption(_ call: Call, _ room: Room) async {
+        func number<T: BinaryInteger>(_ value: T?) -> Int64 { value.map { Int64(clamping: $0) } ?? 0 }
+        var last: [String: (packets: Int64, decoded: Int64)] = [:]
+        var stalled: [String: Int] = [:]
+        while !call.over {
+            try? await Task.sleep(for: .seconds(3))
+            for participant in room.remoteParticipants.values {
+                guard let identity = participant.identity?.stringValue else { continue }
+                var (broken, working) = (false, false)
+                for publication in participant.trackPublications.values {
+                    guard let inbound = publication.track?.statistics?.inboundRtpStream.first else { continue }
+                    let packets = number(inbound.packetsReceived)
+                    let decoded = publication.kind == .video
+                        ? number(inbound.framesDecoded)
+                        : number(inbound.totalSamplesReceived) - number(inbound.concealedSamples)
+                    let id = publication.sid.stringValue
+                    let before = last.updateValue((packets, decoded), forKey: id) ?? (packets, decoded)
+                    guard packets > before.packets else { continue }
+                    if decoded > before.decoded {
+                        stalled[id] = 0
+                        working = true
+                    } else {
+                        stalled[id, default: 0] += 1
+                        if stalled[id]! >= 2 { broken = true }
+                    }
+                }
+                if broken { call.undecryptable.insert(identity) } else if working { call.undecryptable.remove(identity) }
+            }
+            call.refresh()
+        }
+    }
+
+    // MARK: Ending
+
+    func hangUp() {
+        guard let active else { return }
+        controller.request(CXTransaction(action: CXEndCallAction(call: active.uuid))) { error in
+            // CallKit lost track of it: end it anyway.
+            if error != nil { Task { @MainActor in self.finish(active, reason: .failed) } }
+        }
+    }
+
+    /// Leave; in a DM, or as the last one out, tell the others it's over.
+    /// With a `reason`, it wasn't the person hanging up, so CallKit hears it.
+    private func finish(_ call: Call, reason: CXCallEndedReason?, sendEnd: Bool = true) {
+        if call.over { return }
+        call.over = true
+        if active === call { active = nil }
+        if let reason { provider.reportCall(with: call.uuid, endedAt: nil, reason: reason) }
+        let room = call.room
+        let alone = room?.remoteParticipants.isEmpty ?? true
+        let client = model.client
+        // Going to the background mustn't cut this short.
+        let background = UIApplication.shared.beginBackgroundTask()
+        Task {
+            await room?.disconnect()
+            // Voice messages play normally again.
+            if active == nil { try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default) }
+            if sendEnd, let callId = call.callId, call.dm || alone {
+                try? await client?.endCall(conversationId: call.conversationId, callId: callId, declined: false)
+            }
+            model.callFinished()
+            UIApplication.shared.endBackgroundTask(background)
+        }
+    }
+
+    // MARK: What Tether hears
+
+    func heard(_ event: Event) {
+        switch event {
+        case .ring(let conversationId, let callId, let from, let video):
+            ring(conversationId, callId, from, video)
+        case .callEnded(let conversationId, let callId, let declined):
+            if let ringing, ringing.callId == callId {
+                stopRinging(.remoteEnded)
+                model.notifications.missedCall("Missed call from \(ringing.caller)", conversationId)
+            }
+            if let active, active.callId == callId, active.room?.remoteParticipants.isEmpty ?? true {
+                notice = declined ? "Declined." : "Call ended."
+                finish(active, reason: .remoteEnded, sendEnd: false)
+            }
+        case .epochChanged(let conversationId, _):
+            epochChanged(conversationId)
+        default:
+            break
+        }
+    }
+
+    /// The conversation's keys changed: the call switches to the new key.
+    private func epochChanged(_ conversationId: String) {
+        guard let active, active.conversationId == conversationId, let callId = active.callId, let keys = active.keys,
+              let key = try? model.client?.callKey(conversationId: conversationId, callId: callId)
+        else { return }
+        keys.setKey(keyData: key.key, index: Int32(key.keyIndex))
+    }
+
+    private func ring(_ conversationId: String, _ callId: String, _ from: String, _ video: Bool) {
+        guard let client = model.client, let conversation = try? client.conversation(conversationId: conversationId) else { return }
+        let person = (try? client.person(userId: from).username) ?? "Someone"
+        let caller = conversation.kind == .group ? "\(person) in \(conversation.title)" : person
+        if let active {
+            if active.callId != callId {
+                model.notifications.missedCall("\(caller) called while you were in a call", conversationId)
+            }
+            return
+        }
+        if ringing?.callId == callId { return }
+        if ringing?.callId != nil { stopRinging(.unanswered) }
+
+        // A push may have started the ringing already.
+        let pushed = ringing
+        let uuid = pushed?.uuid ?? UUID()
+        ringing = Ringing(uuid: uuid, conversationId: conversationId, callId: callId, caller: caller, video: video)
+        let update = Self.update(caller, video: video)
+        if let pushed {
+            provider.reportCall(with: uuid, updated: update)
+            if pushed.answered { answer() }
+        } else {
+            provider.reportNewIncomingCall(with: uuid, update: update) { error in
+                guard error != nil else { return }
+                // Silenced by a Focus, for one.
+                Task { @MainActor in
+                    guard self.ringing?.uuid == uuid else { return }
+                    self.ringing = nil
+                    self.model.notifications.missedCall("Missed call from \(caller)", conversationId)
+                }
+            }
+        }
+        Task {
+            try? await Task.sleep(for: .seconds(Self.ringSeconds))
+            guard ringing?.uuid == uuid else { return }
+            stopRinging(.unanswered)
+            model.notifications.missedCall("Missed call from \(caller)", conversationId)
+        }
+    }
+
+    private static func update(_ caller: String, video: Bool) -> CXCallUpdate {
+        let update = CXCallUpdate()
+        update.remoteHandle = CXHandle(type: .generic, value: caller)
+        update.localizedCallerName = caller
+        update.hasVideo = video
+        update.supportsHolding = false
+        update.supportsGrouping = false
+        update.supportsUngrouping = false
+        update.supportsDTMF = false
+        return update
+    }
+
+    private func stopRinging(_ reason: CXCallEndedReason) {
+        guard let ringing else { return }
+        self.ringing = nil
+        provider.reportCall(with: ringing.uuid, endedAt: nil, reason: reason)
+        model.callFinished()
+    }
+
+    private func answer() {
+        guard let ringing, let conversationId = ringing.conversationId, let callId = ringing.callId else {
+            self.ringing?.answered = true
+            return
+        }
+        self.ringing = nil
+        guard let conversation = try? model.client?.conversation(conversationId: conversationId) else {
+            provider.reportCall(with: ringing.uuid, endedAt: nil, reason: .failed)
+            return
+        }
+        open(uuid: ringing.uuid, conversation: conversation, callId: callId, video: ringing.video)
+    }
+}
+
+// MARK: - CallKit (on the main queue)
+
+extension Calls: CXProviderDelegate {
+    nonisolated func providerDidReset(_ provider: CXProvider) {
+        MainActor.assumeIsolated {
+            ringing = nil
+            if let active { finish(active, reason: nil) }
+        }
+    }
+
+    nonisolated func provider(_ provider: CXProvider, perform action: CXStartCallAction) {
+        MainActor.assumeIsolated {
+            guard let (conversation, callId, video) = starting.removeValue(forKey: action.callUUID) else {
+                action.fail()
+                return
+            }
+            open(uuid: action.callUUID, conversation: conversation, callId: callId, video: video)
+            action.fulfill()
+            provider.reportCall(with: action.callUUID, updated: Self.update(conversation.title, video: video))
+            provider.reportOutgoingCall(with: action.callUUID, startedConnectingAt: nil)
+            if callId != nil { provider.reportOutgoingCall(with: action.callUUID, connectedAt: nil) }
+        }
+    }
+
+    nonisolated func provider(_ provider: CXProvider, perform action: CXAnswerCallAction) {
+        MainActor.assumeIsolated {
+            guard ringing?.uuid == action.callUUID else {
+                action.fail()
+                return
+            }
+            answer()
+            action.fulfill()
+        }
+    }
+
+    nonisolated func provider(_ provider: CXProvider, perform action: CXEndCallAction) {
+        MainActor.assumeIsolated {
+            if let ringing, ringing.uuid == action.callUUID {
+                self.ringing = nil
+                if let conversationId = ringing.conversationId, let callId = ringing.callId, let client = model.client {
+                    let background = UIApplication.shared.beginBackgroundTask()
+                    Task {
+                        try? await client.endCall(conversationId: conversationId, callId: callId, declined: true)
+                        model.callFinished()
+                        UIApplication.shared.endBackgroundTask(background)
+                    }
+                }
+            } else if let active, active.uuid == action.callUUID {
+                finish(active, reason: nil)
+            }
+            action.fulfill()
+        }
+    }
+
+    nonisolated func provider(_ provider: CXProvider, perform action: CXSetMutedCallAction) {
+        MainActor.assumeIsolated {
+            if let active, active.uuid == action.callUUID { Task { await setMicrophone(active, on: !action.isMuted) } }
+            action.fulfill()
+        }
+    }
+
+    nonisolated func provider(_ provider: CXProvider, didActivate audioSession: AVAudioSession) {
+        MainActor.assumeIsolated {
+            try? AudioManager.shared.setEngineAvailability(.default)
+            if let active { applySpeaker(active) }
+        }
+    }
+
+    nonisolated func provider(_ provider: CXProvider, didDeactivate audioSession: AVAudioSession) {
+        try? AudioManager.shared.setEngineAvailability(.none)
+    }
+}
+
+// MARK: - Call pushes (on the main queue)
+
+extension Calls: PKPushRegistryDelegate {
+    nonisolated func pushRegistry(_ registry: PKPushRegistry, didUpdate credentials: PKPushCredentials, for type: PKPushType) {
+        MainActor.assumeIsolated {
+            voipToken = credentials.token.hex
+            model.registerPush()
+        }
+    }
+
+    nonisolated func pushRegistry(_ registry: PKPushRegistry, didInvalidatePushTokenFor type: PKPushType) {
+        MainActor.assumeIsolated {
+            voipToken = nil
+            model.registerPush()
+        }
+    }
+
+    /// iOS stops an app that doesn't report a call for each of these.
+    nonisolated func pushRegistry(
+        _ registry: PKPushRegistry, didReceiveIncomingPushWith payload: PKPushPayload, for type: PKPushType,
+        completion: @escaping () -> Void
+    ) {
+        MainActor.assumeIsolated {
+            // Already ringing (Tether was connected) or on a call: reporting
+            // it again changes nothing.
+            let known = ringing?.uuid ?? active?.uuid
+            let uuid = known ?? UUID()
+            if known == nil { ringing = Ringing(uuid: uuid) }
+            provider.reportNewIncomingCall(with: uuid, update: Self.update("Tether", video: false)) { _ in completion() }
+            Task {
+                await model.wake(connect: true)
+                // Its details arrive as an event, just behind the sync.
+                try? await Task.sleep(for: .seconds(1))
+                // Over already, or from someone who can't ring you.
+                if let ringing, ringing.uuid == uuid, ringing.callId == nil { stopRinging(.remoteEnded) }
+            }
+        }
+    }
+}
+
+// MARK: - The call's room
+
+extension Calls: RoomDelegate {
+    private nonisolated func changed(_ room: Room, _ change: @escaping @MainActor (Call) -> Void = { _ in }) {
+        Task { @MainActor in
+            guard let active, active.room === room, !active.over else { return }
+            change(active)
+            active.refresh()
+        }
+    }
+
+    nonisolated func room(_ room: Room, participantDidConnect participant: RemoteParticipant) {
+        changed(room) { self.someoneCame($0) }
+    }
+
+    nonisolated func room(_ room: Room, participantDidDisconnect participant: RemoteParticipant) {
+        changed(room) { call in
+            if let identity = participant.identity?.stringValue { call.undecryptable.remove(identity) }
+            guard room.remoteParticipants.isEmpty else { return }
+            if call.dm {
+                self.notice = "Call ended."
+                self.finish(call, reason: .remoteEnded)
+            } else {
+                call.status = "Waiting for others…"
+            }
+        }
+    }
+
+    nonisolated func room(_ room: Room, didDisconnectWithError error: LiveKitError?) {
+        changed(room) { call in
+            self.notice = "The call dropped."
+            self.finish(call, reason: .failed, sendEnd: false)
+        }
+    }
+
+    nonisolated func room(_ room: Room, participant: RemoteParticipant, didSubscribeTrack publication: RemoteTrackPublication) {
+        changed(room) { _ in self.applyVolumes() }
+    }
+
+    nonisolated func room(_ room: Room, participant: RemoteParticipant, didUnsubscribeTrack publication: RemoteTrackPublication) {
+        changed(room)
+    }
+
+    nonisolated func room(_ room: Room, participant: Participant, trackPublication: TrackPublication, didUpdateIsMuted isMuted: Bool) {
+        changed(room)
+    }
+
+    nonisolated func room(_ room: Room, trackPublication: TrackPublication, didUpdateE2EEState state: E2EEState) {
+        changed(room) { call in
+            let owner = room.remoteParticipants.values.first { $0.trackPublications[trackPublication.sid] != nil }
+            guard let identity = owner?.identity?.stringValue else { return }
+            switch state {
+            case .decryption_failed, .missing_key: call.undecryptable.insert(identity)
+            case .ok: call.undecryptable.remove(identity)
+            default: break
+            }
+        }
+    }
+}
+
+extension Data {
+    var hex: String { map { String(format: "%02x", $0) }.joined() }
+}

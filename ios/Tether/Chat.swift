@@ -52,6 +52,12 @@ struct ChatView: View {
                     Text(conversation?.title ?? "").font(.headline).lineLimit(1)
                 }
             }
+            if let conversation, conversation.state == .active {
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    Button("Call", systemImage: "phone") { model.calls.start(conversation, video: false) }
+                    Button("Video Call", systemImage: "video") { model.calls.start(conversation, video: true) }
+                }
+            }
             if conversation?.kind == .group, conversation?.state == .active {
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu("Group Menu", systemImage: "ellipsis.circle") {
@@ -64,6 +70,11 @@ struct ChatView: View {
             }
         }
         .task { await reload() }
+        .onAppear {
+            model.visible = id
+            model.notifications.clear(id)
+        }
+        .onDisappear { if model.visible == id { model.visible = nil } }
         .onReceive(model.events, perform: heard)
         .onChange(of: model.active) { if model.active { Task { await reload() } } }
         .photosPicker(isPresented: $choosingPicture, selection: $groupPicture, matching: .images)
@@ -122,6 +133,10 @@ struct ChatView: View {
         switch action {
         case .react: reactingTo = message
         case .reply: replyingTo = message
+        case .join:
+            if let conversation, case .call(let callId, let video, _) = message.body {
+                model.calls.start(conversation, callId: callId, video: video)
+            }
         case .select: selecting = message
         case .save:
             guard case .attachment(let attachment) = message.body else { return }
@@ -212,7 +227,7 @@ extension Message: Identifiable {
 }
 
 struct MessageRow: View {
-    enum Action { case react, reply, select, save }
+    enum Action { case react, reply, select, save, join }
 
     let client: TetherClient
     let message: Message
@@ -284,6 +299,7 @@ struct MessageRow: View {
             }
         case .call(_, let video, let ended):
             Label((video ? "Video call" : "Call") + (ended ? " ended" : ""), systemImage: video ? "video.fill" : "phone.fill")
+            if !ended, canAnswer { Button("Join") { onAction(.join) }.buttonStyle(.bordered) }
         case .deleted:
             Text("Message deleted").foregroundStyle(.secondary)
         case .notice:
@@ -421,6 +437,7 @@ private struct Composer: View {
     let typing: [String]
     @Binding var replyingTo: Message?
     @Binding var error: String?
+    @Environment(AppModel.self) private var model
     @State private var draft = ""
     @State private var recorder: VoiceRecorder?
     @State private var choosingPhoto = false
@@ -545,6 +562,10 @@ private struct Composer: View {
     }
 
     private func record() {
+        guard model.calls.active == nil else {
+            error = "You can record once your call is over."
+            return
+        }
         error = nil
         Task {
             guard await AVAudioApplication.requestRecordPermission() else {
