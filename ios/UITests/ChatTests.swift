@@ -110,7 +110,8 @@ final class ChatTests: XCTestCase {
         wait(app.buttons["Full Screen"])
         app.buttons["Full Screen"].tap()
         wait(exit)
-        app.swipeDown()
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25))
+            .press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.85)))
         wait(app.buttons["Full Screen"])
         app.buttons["Back to Chat"].tap()
         let bar = app.buttons["Return to Call"]

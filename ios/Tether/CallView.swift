@@ -6,6 +6,8 @@ struct CallView: View {
     @Environment(AppModel.self) private var model
     @State private var controls = true
     @State private var fullScreen = false
+    /// Where the button to leave full screen is, in the window.
+    @State private var exitButton = CGRect.null
 
     private var calls: Calls { model.calls }
     private var iPad: Bool { UIDevice.current.userInterfaceIdiom == .pad }
@@ -75,8 +77,14 @@ struct CallView: View {
     }
 
     private func sharedScreen(_ screen: Tile) -> some View {
-        Zoomable {
-            if fullScreen { withAnimation { controls.toggle() } }
+        Zoomable { place in
+            guard fullScreen else { return }
+            // The picture can get a tap meant for the button over it.
+            if exitButton.insetBy(dx: -12, dy: -12).contains(place) {
+                setFullScreen(false)
+            } else {
+                withAnimation { controls.toggle() }
+            }
         } onSwipeDown: {
             if fullScreen { setFullScreen(false) }
         } content: {
@@ -117,6 +125,7 @@ struct CallView: View {
                 }
                 .accessibilityLabel("Exit Full Screen")
                 .opacity(controls ? 1 : 0.5)
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { exitButton = $0 }
             }
             Spacer()
         }
@@ -295,7 +304,8 @@ private struct VolumeButton: View {
 /// Pinch or double-tap to zoom, drag to look around, tap for the buttons,
 /// swipe down (when not zoomed in) to leave.
 private struct Zoomable<Content: View>: View {
-    let onTap: () -> Void
+    /// With where, in the window.
+    let onTap: (CGPoint) -> Void
     let onSwipeDown: () -> Void
     @ViewBuilder let content: Content
     @State private var scale = 1.0
@@ -320,7 +330,7 @@ private struct Zoomable<Content: View>: View {
                         .simultaneously(with: DragGesture().updating($drag) { value, drag, _ in drag = value.translation }
                             .onEnded {
                                 let (across, down) = ($0.translation.width, $0.translation.height)
-                                if scale == 1, down > 100, down > abs(across) * 2 { return onSwipeDown() }
+                                if scale == 1, down > 80, down > abs(across) * 2 { return onSwipeDown() }
                                 offset = within(area.size, scale, $0.translation)
                             })
                 )
@@ -330,7 +340,7 @@ private struct Zoomable<Content: View>: View {
                         offset = .zero
                     }
                 }
-                .onTapGesture(perform: onTap)
+                .onTapGesture(coordinateSpace: .global, perform: onTap)
         }
         .clipped()
     }
