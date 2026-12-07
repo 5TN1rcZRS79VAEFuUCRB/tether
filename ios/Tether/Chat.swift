@@ -309,6 +309,8 @@ private struct FollowNewest: ViewModifier {
                     } else if new == .idle {
                         if old != .tracking {
                             following = context.geometry.contentSize.height - context.geometry.visibleRect.maxY < 60
+                            // A glide that took long can end a little short too.
+                            if following, old == .animating { toNewest(animated: false) }
                         }
                     } else if new != .tracking {
                         following = false
@@ -325,7 +327,11 @@ private struct FollowNewest: ViewModifier {
                     Task {
                         try? await Task.sleep(for: .milliseconds(20))
                         settling = false
-                        if following { toNewest(animated: opened.timeIntervalSinceNow < -1) }
+                        guard following else { return }
+                        toNewest(animated: opened.timeIntervalSinceNow < -1)
+                        // Heights that settled on the way can leave it short.
+                        try? await Task.sleep(for: .milliseconds(400))
+                        if following { toNewest(animated: false) }
                     }
                 }
         } else {
@@ -335,7 +341,7 @@ private struct FollowNewest: ViewModifier {
 
     private func toNewest(animated: Bool) {
         guard let newest else { return }
-        if animated { glidingUntil = .now + 0.6 }
+        if animated { glidingUntil = .now + 1 }
         withAnimation(animated ? .snappy(duration: 0.25) : nil) { scroll.scrollTo(newest.id, anchor: .bottom) }
     }
 }
