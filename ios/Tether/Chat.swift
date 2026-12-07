@@ -289,6 +289,7 @@ private struct FollowNewest: ViewModifier {
     @State private var opened = Date.now
     /// Scrolling that's animated until then is from here, not the person.
     @State private var glidingUntil = Date.distantPast
+    @State private var settling = false
 
     private var gliding: Bool { Date.now < glidingUntil }
 
@@ -316,7 +317,16 @@ private struct FollowNewest: ViewModifier {
                 .onScrollGeometryChange(for: [CGFloat].self) {
                     [$0.contentSize.height, $0.containerSize.height, $0.contentInsets.bottom]
                 } action: { _, _ in
-                    if following { toNewest(animated: opened.timeIntervalSinceNow < -1) }
+                    // Once the layout is done, not during it: scrolling can
+                    // change the heights again, and the app would freeze
+                    // going round and round.
+                    guard following, !settling else { return }
+                    settling = true
+                    Task {
+                        try? await Task.sleep(for: .milliseconds(20))
+                        settling = false
+                        if following { toNewest(animated: opened.timeIntervalSinceNow < -1) }
+                    }
                 }
         } else {
             moved

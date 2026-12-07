@@ -88,7 +88,9 @@ final class ChatTests: XCTestCase {
         wait(app.buttons["Pause"], 10)
 
         // Videos play in the app, with a way out.
-        app.buttons["Play Video"].tap()
+        // Its element is as wide as the chat; the picture is at its start.
+        let video = app.buttons["Play Video"]
+        video.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0.5)).withOffset(CGVector(dx: 98, dy: 0)).tap()
         wait(app.buttons["Done"])
         sleep(1)
         shot("3-video")
@@ -113,6 +115,14 @@ final class ChatTests: XCTestCase {
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25))
             .press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.85)))
         wait(app.buttons["Full Screen"])
+        // Turning the app round and back froze it now and then.
+        for _ in 1...4 {
+            app.buttons["Full Screen"].tap()
+            wait(exit)
+            sleep(1)
+            exit.tap()
+            wait(app.buttons["Full Screen"])
+        }
         app.buttons["Back to Chat"].tap()
         let bar = app.buttons["Return to Call"]
         wait(bar)
