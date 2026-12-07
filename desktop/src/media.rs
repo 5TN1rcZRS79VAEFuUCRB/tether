@@ -341,9 +341,12 @@ impl Video {
             #[weak]
             video,
             move |_| {
-                if video.large.borrow().is_none() {
-                    video.set_playing(false);
-                }
+                // Unless its message is only being drawn again.
+                glib::idle_add_local_once(move || {
+                    if !video.root.is_mapped() && video.large.borrow().is_none() {
+                        video.set_playing(false);
+                    }
+                });
             }
         ));
         video

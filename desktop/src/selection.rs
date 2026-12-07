@@ -75,6 +75,18 @@ pub fn index_at(label: &gtk::Label, x: f64, y: f64) -> usize {
     index + text[index..].chars().take(trailing.max(0) as usize).map(char::len_utf8).sum::<usize>()
 }
 
+/// The link under a point (in the label's coordinates).
+pub fn link_at(label: &gtk::Label, x: f64, y: f64) -> Option<String> {
+    let layout = label.layout();
+    let (left, top) = label.layout_offsets();
+    let scale = f64::from(pango::SCALE);
+    let (inside, index, _) =
+        layout.xy_to_index(((x - f64::from(left)) * scale) as i32, ((y - f64::from(top)) * scale) as i32);
+    let text = layout.text();
+    let link = tether_core::links(&text).into_iter().find(|link| inside && link.contains(&(index.max(0) as usize)))?;
+    Some(text[link].to_owned())
+}
+
 /// The word around `at`, or the single character there.
 pub fn word(text: &str, at: usize) -> (usize, usize) {
     let at = boundary(text, at);

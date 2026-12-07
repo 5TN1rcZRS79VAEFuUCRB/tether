@@ -142,6 +142,10 @@ impl ConversationView {
             .hscrollbar_policy(gtk::PolicyType::Never)
             .vexpand(true)
             .build();
+        // Messages at their natural height: pictures could shrink to nothing.
+        if let Some(viewport) = scroller.child().and_downcast::<gtk::Viewport>() {
+            viewport.set_vscroll_policy(gtk::ScrollablePolicy::Natural);
+        }
 
         let input = gtk::TextView::builder()
             .wrap_mode(gtk::WrapMode::WordChar)
@@ -811,6 +815,10 @@ impl ConversationView {
                 let touch = drag.device().is_some_and(|device| device.source() == gdk::InputSource::Touchscreen);
                 if touch || busy(&view, x, y) {
                     drag.set_state(gtk::EventSequenceState::Denied);
+                } else if view.text_at(x, y).is_some() {
+                    // A link would keep the press to itself, and couldn't be
+                    // dragged from; `click` below opens it instead.
+                    drag.set_state(gtk::EventSequenceState::Claimed);
                 }
             }
         ));
@@ -846,7 +854,7 @@ impl ConversationView {
             move |_, _| stop()
         });
         drag.connect_cancel(move |_, _| stop());
-        self.messages.add_controller(drag);
+        self.messages.add_controller(drag.clone());
 
         // Click: select nothing. Twice: a word. Three times: the message.
         let click = gtk::GestureClick::builder()
@@ -878,7 +886,24 @@ impl ConversationView {
                 view.show_selection();
             }
         ));
-        self.messages.add_controller(click);
+        click.connect_released(clone!(
+            #[weak(rename_to = view)]
+            self,
+            move |_, presses, x, y| {
+                if presses == 1
+                    && view.dragging.get().is_none()
+                    && view.selection.borrow().is_none()
+                    && let Some((label, x, y)) = view.text_at(x, y)
+                    && let Some(link) = selection::link_at(&label, x, y)
+                {
+                    let window = view.root.root().and_downcast::<gtk::Window>();
+                    gtk::UriLauncher::new(&link).launch(window.as_ref(), gio::Cancellable::NONE, |_| {});
+                }
+            }
+        ));
+        self.messages.add_controller(click.clone());
+        // Together: one taking the press doesn't take it from the other.
+        click.group_with(&drag);
 
         // Wherever the keyboard is in the conversation, usually the composer.
         let keys = gtk::EventControllerKey::builder().propagation_phase(gtk::PropagationPhase::Capture).build();
@@ -940,6 +965,17 @@ impl ConversationView {
         };
         *self.selection.borrow_mut() = Some(selection);
         self.show_selection();
+    }
+
+    /// The message text at a point in the list of messages, and where in it
+    /// the point is.
+    fn text_at(&self, x: f64, y: f64) -> Option<(gtk::Label, f64, f64)> {
+        let label = self.messages.pick(x, y, gtk::PickFlags::DEFAULT)?.downcast::<gtk::Label>().ok()?;
+        if !label.has_css_class("message-text") {
+            return None;
+        }
+        let point = self.messages.compute_point(&label, &gtk::graphene::Point::new(x as f32, y as f32))?;
+        Some((label, f64::from(point.x()), f64::from(point.y())))
     }
 
     /// The message and letter at a point in the list of messages.
