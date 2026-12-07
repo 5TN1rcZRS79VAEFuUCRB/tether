@@ -53,8 +53,11 @@ jobs:
           name: ios-unsigned
           path: ios/build/Tether-unsigned.tgz
       - name: Test on an iPhone simulator
+        id: iphone
         run: bash ios/test.sh iPhone
       - name: Test on an iPad simulator
+        # Also when the iPhone's failed: one run then tells about both.
+        if: ${{ !cancelled() && steps.iphone.outcome != 'skipped' }}
         run: bash ios/test.sh iPad
       - name: Collect the screenshots
         if: always()

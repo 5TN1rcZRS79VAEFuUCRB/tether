@@ -6,8 +6,6 @@ struct CallView: View {
     @Environment(AppModel.self) private var model
     @State private var controls = true
     @State private var fullScreen = false
-    /// Where the button to leave full screen is, in the window.
-    @State private var exitButton = CGRect.null
 
     private var calls: Calls { model.calls }
     private var iPad: Bool { UIDevice.current.userInterfaceIdiom == .pad }
@@ -17,9 +15,8 @@ struct CallView: View {
         ZStack {
             Color.black.ignoresSafeArea()
             if let screen, fullScreen {
-                // Outside the picture, so the edges of the screen stay clear of them.
-                sharedScreen(screen).ignoresSafeArea()
-                fullScreenButtons(screen)
+                // The picture fills the display; its buttons keep clear of the edges.
+                sharedScreen(screen).ignoresSafeArea().overlay { fullScreenButtons(screen) }
             } else {
                 VStack(spacing: 8) {
                     header
@@ -77,10 +74,10 @@ struct CallView: View {
     }
 
     private func sharedScreen(_ screen: Tile) -> some View {
-        Zoomable { place in
+        Zoomable { place, size in
             guard fullScreen else { return }
-            // The picture can get a tap meant for the button over it.
-            if exitButton.insetBy(dx: -12, dy: -12).contains(place) {
+            // The picture can get a tap meant for the button in its corner.
+            if place.x > size.width - 250, place.y < 100 {
                 setFullScreen(false)
             } else {
                 withAnimation { controls.toggle() }
@@ -125,7 +122,6 @@ struct CallView: View {
                 }
                 .accessibilityLabel("Exit Full Screen")
                 .opacity(controls ? 1 : 0.5)
-                .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { exitButton = $0 }
             }
             Spacer()
         }
@@ -304,8 +300,8 @@ private struct VolumeButton: View {
 /// Pinch or double-tap to zoom, drag to look around, tap for the buttons,
 /// swipe down (when not zoomed in) to leave.
 private struct Zoomable<Content: View>: View {
-    /// With where, in the window.
-    let onTap: (CGPoint) -> Void
+    /// With where, and the size of the area.
+    let onTap: (CGPoint, CGSize) -> Void
     let onSwipeDown: () -> Void
     @ViewBuilder let content: Content
     @State private var scale = 1.0
@@ -340,7 +336,7 @@ private struct Zoomable<Content: View>: View {
                         offset = .zero
                     }
                 }
-                .onTapGesture(coordinateSpace: .global, perform: onTap)
+                .onTapGesture { onTap($0, area.size) }
         }
         .clipped()
     }
