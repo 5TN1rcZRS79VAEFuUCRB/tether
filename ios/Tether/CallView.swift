@@ -15,18 +15,20 @@ struct CallView: View {
         ZStack {
             Color.black.ignoresSafeArea()
             if let screen, fullScreen {
+                // Outside the picture, so the edges of the screen stay clear of them.
                 sharedScreen(screen).ignoresSafeArea()
+                fullScreenButtons(screen)
             } else {
                 VStack(spacing: 8) {
-                    if controls { header }
+                    header
                     if let screen {
                         // Someone's sharing their screen: it gets the room.
                         sharedScreen(screen)
-                        if controls { others(than: screen) }
+                        others(than: screen)
                     } else {
                         people
                     }
-                    if controls { buttons }
+                    buttons
                 }
                 .padding(8)
             }
@@ -73,25 +75,52 @@ struct CallView: View {
     }
 
     private func sharedScreen(_ screen: Tile) -> some View {
-        Zoomable { withAnimation { controls.toggle() } } content: {
-            TileView(tile: screen, fit: true, label: controls)
+        Zoomable {
+            if fullScreen { withAnimation { controls.toggle() } }
+        } onSwipeDown: {
+            if fullScreen { setFullScreen(false) }
+        } content: {
+            // The video would keep the touches to itself.
+            TileView(tile: screen, fit: true, label: controls).allowsHitTesting(false)
         }
         .overlay(alignment: .topTrailing) {
-            if controls {
-                Button(
-                    fullScreen ? "Exit Full Screen" : "Full Screen",
-                    systemImage: fullScreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right"
-                ) { setFullScreen(!fullScreen) }
+            if !fullScreen {
+                Button("Full Screen", systemImage: "arrow.up.left.and.arrow.down.right") { setFullScreen(true) }
                     .labelStyle(.iconOnly)
                     .padding(10)
                     .background(.black.opacity(0.55), in: .circle)
                     .foregroundStyle(.white)
-                    .padding(fullScreen ? 24 : 8)
+                    .padding(8)
             }
         }
         .overlay(alignment: .topLeading) {
-            if controls { VolumeButton(tile: screen).padding(fullScreen ? 24 : 8) }
+            if !fullScreen { VolumeButton(tile: screen).padding(8) }
         }
+    }
+
+    /// The way out is always there; it only gets out of the way a little.
+    private func fullScreenButtons(_ screen: Tile) -> some View {
+        VStack {
+            HStack {
+                if controls { VolumeButton(tile: screen) }
+                Spacer()
+                Button { setFullScreen(false) } label: {
+                    HStack {
+                        Image(systemName: "arrow.down.right.and.arrow.up.left")
+                        if controls { Text("Exit Full Screen") }
+                    }
+                    .padding(.horizontal, 14)
+                    .frame(minWidth: 48, minHeight: 48)
+                    .background(.black.opacity(0.6), in: .capsule)
+                    .foregroundStyle(.white)
+                    .contentShape(.rect)
+                }
+                .accessibilityLabel("Exit Full Screen")
+                .opacity(controls ? 1 : 0.5)
+            }
+            Spacer()
+        }
+        .padding(16)
     }
 
     private func others(than screen: Tile) -> some View {
@@ -187,6 +216,7 @@ struct CallBar: View {
             .background(Color(red: 0.1, green: 0.45, blue: 0.2))
             .foregroundStyle(.white)
         }
+        .accessibilityLabel("Return to Call")
     }
 }
 
@@ -262,9 +292,11 @@ private struct VolumeButton: View {
     }
 }
 
-/// Pinch or double-tap to zoom, drag to look around, tap for the buttons.
+/// Pinch or double-tap to zoom, drag to look around, tap for the buttons,
+/// swipe down (when not zoomed in) to leave.
 private struct Zoomable<Content: View>: View {
     let onTap: () -> Void
+    let onSwipeDown: () -> Void
     @ViewBuilder let content: Content
     @State private var scale = 1.0
     @State private var offset = CGSize.zero
@@ -286,7 +318,11 @@ private struct Zoomable<Content: View>: View {
                             offset = within(area.size, scale, .zero)
                         }
                         .simultaneously(with: DragGesture().updating($drag) { value, drag, _ in drag = value.translation }
-                            .onEnded { offset = within(area.size, scale, $0.translation) })
+                            .onEnded {
+                                let (across, down) = ($0.translation.width, $0.translation.height)
+                                if scale == 1, down > 100, down > abs(across) * 2 { return onSwipeDown() }
+                                offset = within(area.size, scale, $0.translation)
+                            })
                 )
                 .onTapGesture(count: 2) {
                     withAnimation {

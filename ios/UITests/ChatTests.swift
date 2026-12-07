@@ -8,6 +8,7 @@ final class ChatTests: XCTestCase {
     override func setUp() {
         continueAfterFailure = false
         app.launchEnvironment["TETHER_SERVER"] = "http://127.0.0.1:18095"
+        app.launchEnvironment["TETHER_TEST_CALL"] = "1"
     }
 
     private func shot(_ name: String) {
@@ -85,6 +86,40 @@ final class ChatTests: XCTestCase {
         shot("3-deleted")
         app.buttons["Play"].tap()
         wait(app.buttons["Pause"], 10)
+
+        // Videos play in the app, with a way out.
+        app.buttons["Play Video"].tap()
+        wait(app.buttons["Done"])
+        sleep(1)
+        shot("3-video")
+        app.buttons["Done"].tap()
+        wait(message)
+
+        // On a call, with a screen being shared: there's always a way out of
+        // full screen, and the bar for the call leaves the chat's buttons be.
+        app.buttons["Call"].tap()
+        wait(app.buttons["Full Screen"])
+        shot("3-shared-screen")
+        app.buttons["Full Screen"].tap()
+        let exit = app.buttons["Exit Full Screen"]
+        wait(exit)
+        sleep(5)
+        shot("3-full-screen")
+        XCTAssert(exit.isHittable, "the way out stays")
+        exit.tap()
+        wait(app.buttons["Full Screen"])
+        app.buttons["Full Screen"].tap()
+        wait(exit)
+        app.swipeDown()
+        wait(app.buttons["Full Screen"])
+        app.buttons["Back to Chat"].tap()
+        let bar = app.buttons["Return to Call"]
+        wait(bar)
+        sleep(1)
+        shot("3-call-bar")
+        let header = app.navigationBars.buttons["Video Call"]
+        XCTAssert(header.isHittable, "the bar isn't over the chat's buttons")
+        XCTAssertGreaterThanOrEqual(header.frame.minY, bar.frame.maxY - 1)
 
         // The account is still there after a restart.
         app.terminate()

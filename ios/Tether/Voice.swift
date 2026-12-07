@@ -64,7 +64,7 @@ final class VoicePlayer: NSObject, AVAudioPlayerDelegate {
     private(set) var failed = false
 
     /// CallKit set the session up for a call.
-    private var inCall: Bool {
+    private static var inCall: Bool {
         [.voiceChat, .videoChat].contains(AVAudioSession.sharedInstance().mode) && AVAudioSession.sharedInstance().category == .playAndRecord
     }
 
@@ -108,11 +108,20 @@ final class VoicePlayer: NSObject, AVAudioPlayerDelegate {
     private func play(_ player: AVAudioPlayer) {
         if Self.current !== self { Self.current?.stop() }
         Self.current = self
-        if !inCall {
-            try? AVAudioSession.sharedInstance().setCategory(.playback)
-            try? AVAudioSession.sharedInstance().setActive(true)
-        }
+        Self.useSpeaker()
         player.play()
+    }
+
+    /// Get the sound ready for playing something, unless a call has it.
+    static func useSpeaker() {
+        if inCall { return }
+        try? AVAudioSession.sharedInstance().setCategory(.playback)
+        try? AVAudioSession.sharedInstance().setActive(true)
+    }
+
+    /// Let other apps' sound carry on.
+    static func doneWithSpeaker() {
+        if !inCall { try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation) }
     }
 
     func stop() {
@@ -122,7 +131,7 @@ final class VoicePlayer: NSObject, AVAudioPlayerDelegate {
         playing = false
         if Self.current === self {
             Self.current = nil
-            if !inCall { try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation) }
+            Self.doneWithSpeaker()
         }
     }
 
@@ -147,7 +156,10 @@ struct VoiceMessageView: View {
             .disabled(player.loading)
             TimelineView(.periodic(from: .now, by: player.playing ? 0.25 : 60)) { _ in
                 let total = attachment.durationMs.map { clock(Double($0) / 1000) } ?? ""
-                Text(player.failed ? "Couldn't play it" : player.position.map { "🎤 \(clock($0)) / \(total)" } ?? "🎤 \(total)")
+                // A recording, or any other sound file.
+                let icon = attachment.voice ? "🎤" : "🎵"
+                let place = player.position.map { clock($0) + (total.isEmpty ? "" : " / \(total)") } ?? total
+                Text(player.failed ? "Couldn't play it" : "\(icon) \(place)")
                     .monospacedDigit()
             }
         }

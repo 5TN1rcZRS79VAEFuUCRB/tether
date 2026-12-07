@@ -727,9 +727,11 @@ impl Client {
         let text = checked_text(text)?;
         let reply_to = reply_to.map(str::to_owned);
         let body = Body::Text { text: text.to_owned(), reply_to: reply_to.clone() };
-        let shown = MessageBody::Text { text: text.to_owned(), reply_to };
+        let shown = MessageBody::Text { text: text.to_owned(), reply_to, link: None };
         let _ = self.set_typing(conversation_id, false).await;
-        self.send_body(conversation_id, body, shown, false).await
+        let message = self.send_body(conversation_id, body, shown, false).await?;
+        self.preview_link(conversation_id, &message.id, text);
+        Ok(message)
     }
 
     /// React to a message with `emoji`, replacing your earlier reaction to
@@ -833,7 +835,7 @@ impl Client {
         self.send_attached(conversation_id, attachment).await
     }
 
-    async fn upload_attachment(&self, bytes: &[u8], mime: &str, name: &str) -> Result<Attachment> {
+    pub(crate) async fn upload_attachment(&self, bytes: &[u8], mime: &str, name: &str) -> Result<Attachment> {
         if bytes.len() + 12 + 16 > proto::MAX_BLOB_SIZE {
             return Err(Error::Invalid("Files can be at most 100 MB.".into()));
         }
@@ -869,6 +871,7 @@ impl Client {
         )
         .await?;
         crate::sync::apply_edit(&self.db(), conversation_id, message_id, &self.account().user_id, text)?;
+        self.preview_link(conversation_id, message_id, text);
         self.emit(Event::MessageChanged {
             conversation_id: conversation_id.to_owned(),
             message_id: message_id.to_owned(),

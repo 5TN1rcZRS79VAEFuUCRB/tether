@@ -41,6 +41,8 @@ impl Api {
     pub fn new(base: &str) -> Result<Self> {
         let http = reqwest::Client::builder()
             .user_agent(concat!("tether/", env!("CARGO_PKG_VERSION")))
+            // Only link previews need it; what comes from here is mostly encrypted.
+            .no_gzip()
             .connect_timeout(std::time::Duration::from_secs(10))
             .timeout(std::time::Duration::from_secs(120))
             .build()?;

@@ -10,6 +10,7 @@ mod client;
 mod error;
 mod groups;
 mod history;
+mod link;
 mod merge;
 pub mod payload;
 mod profile;
@@ -23,7 +24,8 @@ mod views;
 
 pub use client::{Client, ClientConfig, PendingLink};
 pub use error::{Error, Result};
-pub use payload::Attachment;
+pub use link::links;
+pub use payload::{Attachment, LinkPreview};
 pub use tether_proto::Release;
 pub use views::*;
 

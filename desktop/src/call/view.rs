@@ -472,7 +472,7 @@ fn volume_icon(level: f64) -> &'static str {
     }
 }
 
-fn texture(frame: Frame) -> gdk::MemoryTexture {
+pub fn texture(frame: Frame) -> gdk::MemoryTexture {
     let bytes = glib::Bytes::from_owned(frame.rgba);
     gdk::MemoryTexture::new(
         frame.width as i32,

@@ -1,5 +1,4 @@
-//! Voice messages: recording from the microphone and playing back, with
-//! GStreamer. Recordings are Ogg Opus and stay in memory; nothing is written
+//! Recording voice messages from the microphone, with GStreamer. Recordings are Ogg Opus and stay in memory; nothing is written
 //! to disk unencrypted.
 
 use std::{
@@ -8,7 +7,6 @@ use std::{
 };
 
 use gst::prelude::*;
-use gtk::glib;
 
 /// Recordings shorter than this are taken as a slip and dropped.
 pub const SHORTEST: Duration = Duration::from_millis(700);
@@ -88,77 +86,5 @@ impl Recorder {
 impl Drop for Recorder {
     fn drop(&mut self) {
         let _ = self.pipeline.set_state(gst::State::Null);
-    }
-}
-
-/// Plays one recording from memory.
-pub struct Player {
-    playbin: gst::Element,
-    _bus_watch: Option<gst::bus::BusWatchGuard>,
-}
-
-impl Player {
-    /// Ready to play `bytes`; `on_end` runs (on the main thread) when it
-    /// finishes or fails.
-    pub fn new(bytes: glib::Bytes, on_end: impl Fn() + 'static) -> anyhow::Result<Self> {
-        gst::init()?;
-        let playbin = gst::ElementFactory::make("playbin").property("uri", "appsrc://").build()?;
-        if std::env::var_os("TETHER_TEST_AUDIO").is_some() {
-            // Test rigs: keep time without touching real speakers.
-            let silent = gst::ElementFactory::make("fakesink").property("sync", true).build()?;
-            playbin.set_property("audio-sink", &silent);
-        }
-        // playbin asks for its source once it's playing: feed it everything.
-        playbin.connect("source-setup", false, move |values| {
-            let source = values[1].get::<gst::Element>().ok()?;
-            let source = source.downcast::<gst_app::AppSrc>().ok()?;
-            source.set_format(gst::Format::Bytes);
-            source.set_size(bytes.len() as i64);
-            let _ = source.push_buffer(gst::Buffer::from_slice(bytes.clone()));
-            let _ = source.end_of_stream();
-            None
-        });
-        let bus_watch = playbin.bus().and_then(|bus| {
-            bus.add_watch_local(move |_, message| {
-                match message.view() {
-                    gst::MessageView::Eos(_) => on_end(),
-                    gst::MessageView::Error(error) => {
-                        tracing::warn!("couldn't play a voice message: {}", error.error());
-                        on_end();
-                    }
-                    _ => {}
-                }
-                glib::ControlFlow::Continue
-            })
-            .ok()
-        });
-        Ok(Self { playbin, _bus_watch: bus_watch })
-    }
-
-    pub fn play(&self) {
-        let _ = self.playbin.set_state(gst::State::Playing);
-    }
-
-    pub fn pause(&self) {
-        let _ = self.playbin.set_state(gst::State::Paused);
-    }
-
-    /// Back to the start, stopped.
-    pub fn rewind(&self) {
-        let _ = self.playbin.set_state(gst::State::Paused);
-        let _ = self.playbin.seek_simple(gst::SeekFlags::FLUSH, gst::ClockTime::ZERO);
-    }
-
-    pub fn position(&self) -> Duration {
-        self.playbin
-            .query_position::<gst::ClockTime>()
-            .map(|position| Duration::from_nanos(position.nseconds()))
-            .unwrap_or_default()
-    }
-}
-
-impl Drop for Player {
-    fn drop(&mut self) {
-        let _ = self.playbin.set_state(gst::State::Null);
     }
 }

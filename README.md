@@ -79,7 +79,8 @@ tether-cli --data bob read alice
 
 It needs GTK 4.14+, libadwaita 1.6+, GStreamer, PipeWire, and clang to build
 WebRTC (on Arch: `pacman -S gtk4 libadwaita gstreamer gst-plugins-base
-gst-plugin-pipewire pipewire clang`).
+gst-plugins-good gst-libav gst-plugin-pipewire pipewire clang`). Cameras and
+sharing a single window need gst-plugins-good; playing videos needs gst-libav.
 
 ```sh
 cargo run -p tether-desktop --release

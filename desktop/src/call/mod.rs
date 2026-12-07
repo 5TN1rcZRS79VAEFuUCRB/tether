@@ -10,6 +10,8 @@ mod screen;
 mod view;
 mod volume;
 
+pub use view::texture;
+
 use std::{
     cell::{Cell, RefCell},
     collections::HashMap,

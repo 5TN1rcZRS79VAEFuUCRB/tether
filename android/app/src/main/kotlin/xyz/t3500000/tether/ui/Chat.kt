@@ -3,7 +3,6 @@ package xyz.t3500000.tether.ui
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
-import android.graphics.BitmapFactory
 import android.net.Uri
 import android.provider.OpenableColumns
 import android.view.ContextThemeWrapper
@@ -18,7 +17,6 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -80,7 +78,6 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -91,8 +88,6 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
@@ -600,7 +595,10 @@ private fun MessageItem(
                 }
             }
             when (body) {
-                is MessageBody.Text -> Text(body.text, style = MaterialTheme.typography.bodyLarge)
+                is MessageBody.Text -> {
+                    LinkedText(body.text)
+                    message.link?.let { LinkCard(client, it) }
+                }
                 is MessageBody.Attachment ->
                     if (body.attachment.voice) {
                         VoiceMessage(client, body.attachment)
@@ -731,21 +729,14 @@ private fun sameDay(a: Long, b: Long): Boolean {
 
 @Composable
 private fun AttachmentView(client: TetherClient, attachment: Attachment, onSave: () -> Unit) {
-    if (attachment.mime.startsWith("image/") && attachment.size < 20_000_000u) {
-        val image by produceState<ImageBitmap?>(null, attachment.blobId) {
-            value = runCatching {
-                val bytes = client.downloadAttachment(attachment)
-                withContext(Dispatchers.Default) { BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap() }
-            }.getOrNull()
-        }
-        image?.let {
-            Image(
-                it,
-                attachment.caption ?: attachment.name,
-                Modifier.widthIn(max = 276.dp).heightIn(max = 320.dp),
-                contentScale = ContentScale.Fit,
-            )
-        } ?: Text("🖼 ${attachment.name}")
+    val video = attachment.mime.startsWith("video/")
+    if (attachment.mime.startsWith("image/") && attachment.size < INLINE_LIMIT) {
+        Picture(client, attachment) { Text("🖼 ${attachment.name}") }
+    } else if (video && attachment.size < PLAY_LIMIT) {
+        VideoMessage(client, attachment)
+    } else if (attachment.mime.startsWith("audio/") && attachment.size < PLAY_LIMIT) {
+        Text(attachment.name, style = MaterialTheme.typography.bodySmall)
+        VoiceMessage(client, attachment)
     } else {
         // Tap a file to save it.
         Text(

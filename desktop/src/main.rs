@@ -9,9 +9,11 @@ mod clock;
 mod conversation;
 mod dialogs;
 mod keystore;
+mod media;
 mod onboarding;
 mod pictures;
 mod rt;
+mod selection;
 #[cfg(target_os = "linux")]
 mod share_picker;
 mod style;

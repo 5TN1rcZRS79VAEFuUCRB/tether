@@ -96,7 +96,7 @@ class VoiceRecorder(context: Context) {
 }
 
 /** Plays from memory, so decrypted voice messages never touch the disk. */
-private class BytesSource(private val bytes: ByteArray) : MediaDataSource() {
+internal class BytesSource(private val bytes: ByteArray) : MediaDataSource() {
     override fun readAt(position: Long, buffer: ByteArray, offset: Int, size: Int): Int {
         if (position >= bytes.size) return -1
         val count = minOf(size.toLong(), bytes.size - position).toInt()
@@ -109,7 +109,7 @@ private class BytesSource(private val bytes: ByteArray) : MediaDataSource() {
 }
 
 /** One voice message plays at a time. */
-private object Playback {
+internal object Playback {
     var current: MediaPlayer? = null
     var stopCurrent: (() -> Unit)? = null
 
@@ -139,7 +139,9 @@ fun VoiceMessage(client: TetherClient, attachment: Attachment) {
     var playing by remember { mutableStateOf(false) }
     var position by remember { mutableIntStateOf(0) }
     var loading by remember { mutableStateOf(false) }
-    val total = attachment.durationMs?.let { formatDuration(it.toLong()) } ?: ""
+    val total = attachment.durationMs?.let { " / " + formatDuration(it.toLong()) } ?: ""
+    // A recording, or any other sound file.
+    val icon = if (attachment.voice) "🎤" else "🎵"
 
     fun stop() {
         player?.let {
@@ -189,7 +191,7 @@ fun VoiceMessage(client: TetherClient, attachment: Attachment) {
             Icon(if (playing) Icons.Default.Pause else Icons.Default.PlayArrow, if (playing) "Pause" else "Play")
         }
         Text(
-            if (player != null) "🎤 ${formatDuration(position.toLong())} / $total" else "🎤 $total",
+            if (player != null) "$icon ${formatDuration(position.toLong())}$total" else "$icon ${total.removePrefix(" / ")}",
             Modifier.padding(start = 8.dp),
         )
     }

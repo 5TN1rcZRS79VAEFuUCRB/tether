@@ -253,6 +253,45 @@ pub struct Message {
     pub seen_by: u32,
     /// What this message replies to.
     pub reply: Option<Quote>,
+    /// What a link in it leads to.
+    pub link: Option<LinkPreview>,
+}
+
+/// What a link leads to, as the sender's device found it.
+#[derive(uniffi::Record)]
+pub struct LinkPreview {
+    pub url: String,
+    pub title: Option<String>,
+    pub description: Option<String>,
+    pub site: Option<String>,
+    /// A picture or a short video.
+    pub media: Option<Attachment>,
+}
+
+/// A stretch of a message's text: a link, or what's between them.
+#[derive(Debug, PartialEq, uniffi::Record)]
+pub struct TextPart {
+    pub text: String,
+    pub link: bool,
+}
+
+/// Split a message's text at its links.
+#[uniffi::export]
+pub fn text_parts(text: String) -> Vec<TextPart> {
+    let mut parts = Vec::new();
+    let mut done = 0;
+    let mut add = |range: std::ops::Range<usize>, link| {
+        if !range.is_empty() {
+            parts.push(TextPart { text: text[range].to_owned(), link });
+        }
+    };
+    for link in core::links(&text) {
+        add(done..link.start, false);
+        done = link.end;
+        add(link, true);
+    }
+    add(done..text.len(), false);
+    parts
 }
 
 #[derive(uniffi::Record)]
@@ -275,6 +314,16 @@ pub struct Quote {
 impl From<core::Message> for Message {
     fn from(message: core::Message) -> Self {
         let preview = message.body.preview();
+        let link = match &message.body {
+            core::MessageBody::Text { link: Some(link), .. } => Some(LinkPreview {
+                url: link.url.clone(),
+                title: link.title.clone(),
+                description: link.description.clone(),
+                site: link.site.clone(),
+                media: link.media.clone().map(Into::into),
+            }),
+            _ => None,
+        };
         Self {
             id: message.id,
             conversation_id: message.conversation_id,
@@ -284,7 +333,7 @@ impl From<core::Message> for Message {
             sent_at: message.sent_at,
             received_at: message.received_at,
             body: match message.body {
-                core::MessageBody::Text { text, reply_to } => MessageBody::Text { text, reply_to },
+                core::MessageBody::Text { text, reply_to, .. } => MessageBody::Text { text, reply_to },
                 core::MessageBody::Attachment(attachment) => MessageBody::Attachment { attachment: attachment.into() },
                 core::MessageBody::Call { call_id, video, ended } => MessageBody::Call { call_id, video, ended },
                 core::MessageBody::Notice { text } => MessageBody::Notice { text },
@@ -309,6 +358,7 @@ impl From<core::Message> for Message {
                 sender_username: quote.sender_username,
                 preview: quote.preview,
             }),
+            link,
         }
     }
 }
@@ -422,5 +472,20 @@ impl From<core::Event> for Event {
             core::Event::Seen { conversation_id } => Self::Seen { conversation_id },
             core::Event::PictureChanged { id } => Self::PictureChanged { id },
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn splits_text_at_links() {
+        let part = |text: &str, link| TextPart { text: text.into(), link };
+        assert_eq!(
+            text_parts("see https://a.example, ok".into()),
+            [part("see ", false), part("https://a.example", true), part(", ok", false)]
+        );
+        assert_eq!(text_parts("hi".into()), [part("hi", false)]);
     }
 }

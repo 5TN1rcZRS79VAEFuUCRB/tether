@@ -26,6 +26,29 @@ const CSS: &str = r#"
 .meta.appearing {
     animation: appearing 300ms ease-out;
 }
+.message.selected {
+    background-color: alpha(var(--accent-bg-color), 0.25);
+}
+.link-card {
+    border-left: 3px solid var(--accent-color);
+    border-radius: 6px;
+    background-color: alpha(currentColor, 0.06);
+    padding: 8px 12px;
+}
+.link-card .title {
+    font-weight: bold;
+}
+.video {
+    border-radius: 8px;
+    background-color: black;
+}
+button.video-start {
+    min-width: 48px;
+    min-height: 48px;
+}
+.video-window {
+    background-color: black;
+}
 .message-heading {
     padding-bottom: 2px;
 }

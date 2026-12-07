@@ -418,7 +418,9 @@ struct MessageRow: View {
     private var content: some View {
         switch message.body {
         case .text(let text, _):
-            Text(text)
+            let parts = textParts(text: text)
+            if parts.contains(where: \.link) { Text(linked(parts)) } else { Text(text) }
+            if let link = message.link { LinkCard(client: client, link: link) }
         case .attachment(let attachment):
             if attachment.voice {
                 VoiceMessageView(client: client, attachment: attachment)

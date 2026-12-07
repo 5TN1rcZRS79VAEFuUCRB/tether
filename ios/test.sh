@@ -31,6 +31,8 @@ bob() {
     "$cli" reply alice "$id" answering you
     "$cli" react alice "$id" 👍
     "$cli" send-file alice ios/Tether/Assets.xcassets/AppIcon.appiconset/icon.png --caption "a picture"
+    "$cli" send-file alice ios/Tests/clip.mp4
+    "$cli" send alice see https://example.com
     "$cli" voice alice ios/Tests/tone.ogg --ms 3000
 }
 bob > "$work/bob.log" 2>&1 &

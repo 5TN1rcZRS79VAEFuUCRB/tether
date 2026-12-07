@@ -158,6 +158,20 @@ final class Calls: NSObject {
             active.hidden = false
             return
         }
+        #if DEBUG
+        // UI tests: the call screen, with a shared screen but nothing behind it.
+        if ProcessInfo.processInfo.environment["TETHER_TEST_CALL"] != nil {
+            let call = Call(uuid: UUID(), conversation: conversation, callId: nil, video: false)
+            call.tiles = [("bob", false, false), ("bob", false, true), ("you", true, false)].map { name, local, screen in
+                Tile(
+                    id: "\(name)\(screen)", identity: name, name: name, local: local, screen: screen, video: nil,
+                    muted: false, undecryptable: false, sound: !local
+                )
+            }
+            active = call
+            return
+        }
+        #endif
         if let ringing, ringing.callId != nil, ringing.callId == callId {
             controller.request(CXTransaction(action: CXAnswerCallAction(call: ringing.uuid))) { _ in }
             return

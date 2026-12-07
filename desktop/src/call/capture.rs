@@ -87,6 +87,9 @@ fn camera_sources() -> anyhow::Result<Vec<(String, gst::Element)>> {
     // first and move on when one won't start.
     cameras.sort_by_key(|(rank, _, _)| *rank);
     if cameras.is_empty() {
+        if cfg!(target_os = "linux") && gst::ElementFactory::find("v4l2src").is_none() {
+            anyhow::bail!("Cameras need the GStreamer good plugins (gst-plugins-good). Install them and try again.");
+        }
         anyhow::bail!("No camera found.");
     }
     Ok(cameras.into_iter().map(|(_, name, element)| (name, element)).collect())
@@ -378,6 +381,9 @@ impl Capture {
                 }
             }
         }
+        if gst::ElementFactory::find("jpegdec").is_none() {
+            failures.push("the GStreamer good plugins (gst-plugins-good) aren't installed".into());
+        }
         Err(anyhow!("Couldn't start the camera: {}", failures.join("; ")))
     }
 
@@ -416,7 +422,9 @@ impl Capture {
         // Windows captures into GPU memory; bring it back for converting.
         let download = if cfg!(windows) { "d3d11download ! " } else { "" };
         // A window may come with an empty border to cut off (Linux only).
-        let trim = if window && cfg!(target_os = "linux") { "videocrop name=trim ! " } else { "" };
+        // Without the plugin for that, share it border and all.
+        let crop = window && cfg!(target_os = "linux") && gst::ElementFactory::find("videocrop").is_some();
+        let trim = if crop { "videocrop name=trim ! " } else { "" };
         // Keep the screen's shape, at most 1080p, at most 30 frames a second.
         let pipeline = parse(&format!(
             "{description} ! {trim}videorate max-rate=30 drop-only=true ! {download}videoconvert ! videoscale ! \

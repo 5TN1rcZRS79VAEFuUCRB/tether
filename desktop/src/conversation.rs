@@ -12,12 +12,24 @@ use gtk::{
     gdk, gio,
     glib::{self, clone},
 };
-use tether_core::{Attachment, Conversation, ConversationKind, ConversationState, Message, MessageBody, MessageStatus};
+use tether_core::{
+    Attachment, Conversation, ConversationKind, ConversationState, LinkPreview, Message, MessageBody, MessageStatus,
+};
 
-use crate::{dialogs, pictures, rt, ui::Ui, voice};
+use crate::{
+    dialogs,
+    media::{self, Video},
+    pictures, rt,
+    selection::{self, Piece, Selection, Spot},
+    ui::Ui,
+    voice,
+};
 
-/// Images up to this size are shown inline.
-const INLINE_IMAGE_LIMIT: u64 = 20 * 1024 * 1024;
+/// Pictures and videos up to this size are fetched without asking.
+const INLINE_LIMIT: u64 = 20 * 1024 * 1024;
+
+/// How many messages are drawn at first, and added each time you reach the top.
+const PAGE: u32 = 300;
 
 pub struct ConversationView {
     pub id: String,
@@ -59,12 +71,23 @@ pub struct ConversationView {
     playing: RefCell<Option<Rc<Playing>>>,
     /// The bubble of each message on screen, to jump to from a reply.
     bubbles: RefCell<HashMap<String, gtk::Box>>,
+    /// How many messages to draw, and whether there are older ones.
+    limit: Cell<u32>,
+    more: Cell<bool>,
+    selection: RefCell<Option<Selection>>,
+    /// Where the pointer is (in the scroller) while dragging a selection.
+    dragging: Cell<Option<(f64, f64)>>,
+    /// Each video on screen, by message: kept when its message is redrawn,
+    /// so it plays on.
+    videos: RefCell<HashMap<String, Rc<Video>>>,
 }
 
 /// A message on screen, and what it was drawn from.
 struct Row {
     shown: Shown,
     widget: gtk::Widget,
+    /// Its text, if it has any.
+    label: Option<gtk::Label>,
 }
 
 #[derive(PartialEq)]
@@ -81,12 +104,13 @@ struct Shown {
 /// The voice message being played.
 struct Playing {
     blob_id: String,
-    player: voice::Player,
+    player: media::Player,
     paused: Cell<bool>,
     /// The bubble's controls; replaced when the messages are redrawn.
     button: RefCell<gtk::Button>,
     label: RefCell<gtk::Label>,
     total: String,
+    icon: &'static str,
 }
 
 impl ConversationView {
@@ -253,7 +277,13 @@ impl ConversationView {
             recorder: RefCell::default(),
             playing: RefCell::default(),
             bubbles: RefCell::default(),
+            limit: Cell::new(PAGE),
+            more: Cell::new(false),
+            selection: RefCell::default(),
+            dragging: Cell::default(),
+            videos: RefCell::default(),
         });
+        view.add_selecting();
         view.mic.connect_clicked(clone!(
             #[weak]
             view,
@@ -294,6 +324,10 @@ impl ConversationView {
                 if same && !view.placing.get() {
                     let bottom = adjustment.upper() - adjustment.page_size();
                     view.stick_to_bottom.set(adjustment.value() >= bottom - 24.0);
+                    if view.more.get() && adjustment.value() < adjustment.page_size() {
+                        view.more.set(false);
+                        glib::idle_add_local_once(move || view.load_older());
+                    }
                 }
             }
         ));
@@ -448,7 +482,9 @@ impl ConversationView {
         let total = attachment.duration_ms.map(tether_core::format_duration).unwrap_or_default();
         let button = gtk::Button::builder().icon_name("media-playback-start-symbolic").tooltip_text("Play").build();
         button.add_css_class("circular");
-        let label = gtk::Label::builder().label(format!("🎤 {total}")).xalign(0.0).build();
+        // A recording, or any other sound file.
+        let icon = if attachment.voice { "🎤" } else { "🎵" };
+        let label = gtk::Label::builder().label(format!("{icon} {total}")).xalign(0.0).build();
         label.add_css_class("numeric");
         let line = gtk::Box::new(gtk::Orientation::Horizontal, 10);
         line.append(&button);
@@ -497,7 +533,7 @@ impl ConversationView {
                     async move {
                         let Some(bytes) = fetch(&ui, &attachment).await else { return };
                         let ended = Rc::downgrade(&view);
-                        let player = match voice::Player::new(bytes, move || {
+                        let player = match media::Player::new(bytes, move |_| {
                             if let Some(view) = ended.upgrade() {
                                 view.stop_playing();
                             }
@@ -514,13 +550,20 @@ impl ConversationView {
                             button: RefCell::new(button),
                             label: RefCell::new(label),
                             total,
+                            icon,
                         });
                         *view.playing.borrow_mut() = Some(playing.clone());
                         let weak = Rc::downgrade(&playing);
                         glib::timeout_add_local(Duration::from_millis(250), move || {
                             let Some(playing) = weak.upgrade() else { return glib::ControlFlow::Break };
                             let at = tether_core::format_duration(playing.player.position().as_millis() as u64);
-                            playing.label.borrow().set_label(&format!("🎤 {at} / {}", playing.total));
+                            let total = match playing.player.duration() {
+                                Some(total) if playing.total.is_empty() => {
+                                    tether_core::format_duration(total.as_millis() as u64)
+                                }
+                                _ => playing.total.clone(),
+                            };
+                            playing.label.borrow().set_label(&format!("{} {at} / {total}", playing.icon));
                             glib::ControlFlow::Continue
                         });
                     }
@@ -533,9 +576,10 @@ impl ConversationView {
     /// Stop the voice message that's playing, if any.
     fn stop_playing(&self) {
         if let Some(playing) = self.playing.borrow_mut().take() {
-            playing.player.rewind();
             playing.button.borrow().set_icon_name("media-playback-start-symbolic");
-            playing.label.borrow().set_label(&format!("🎤 {}", playing.total));
+            playing.label.borrow().set_label(&format!("{} {}", playing.icon, playing.total));
+            // It may be the player saying it's done: don't drop it from inside that.
+            glib::idle_add_local_once(move || drop(playing));
         }
     }
 
@@ -650,10 +694,11 @@ impl ConversationView {
 
     pub fn reload(self: &Rc<Self>) {
         let Some(ui) = self.ui.upgrade() else { return };
-        let messages = match ui.client.messages(&self.id, None, 300) {
+        let messages = match ui.client.messages(&self.id, None, self.limit.get()) {
             Ok(messages) => messages,
             Err(error) => return ui.toast(&error.to_string()),
         };
+        self.more.set(messages.len() as u32 >= self.limit.get());
         let group = self.conversation().is_some_and(|conversation| conversation.kind == ConversationKind::Group);
         let first = self.rows.borrow().is_empty();
         let mut old: HashMap<String, Row> =
@@ -689,14 +734,14 @@ impl ConversationView {
                 Some(row) if row.shown == shown => row,
                 before => {
                     let noted = before.as_ref().is_some_and(|row| row.shown.notes.is_empty());
-                    let widget = self.message_widget(&ui, &shown, noted);
+                    let (widget, label) = self.message_widget(&ui, &shown, noted);
                     if let Some(before) = before {
                         self.messages.remove(&before.widget);
                     } else if !first {
                         widget.add_css_class("arriving");
                     }
                     self.messages.append(&widget);
-                    Row { shown, widget }
+                    Row { shown, widget, label }
                 }
             };
             if row.widget.prev_sibling() != above {
@@ -709,8 +754,12 @@ impl ConversationView {
         for (id, row) in old {
             self.messages.remove(&row.widget);
             self.bubbles.borrow_mut().remove(&id);
+            self.videos.borrow_mut().remove(&id);
         }
         *self.rows.borrow_mut() = rows;
+        if self.selection.borrow().is_some() {
+            self.show_selection();
+        }
         // Look again in case it's still sending by then.
         if slow {
             let view = Rc::downgrade(self);
@@ -722,6 +771,298 @@ impl ConversationView {
         }
     }
 
+    /// Draw another page of older messages, without what's on screen moving.
+    fn load_older(self: &Rc<Self>) {
+        let height = || self.messages.measure(gtk::Orientation::Vertical, self.messages.width()).1;
+        let before = height();
+        self.limit.set(self.limit.get() + PAGE);
+        self.reload();
+        for row in self.rows.borrow().iter() {
+            row.widget.remove_css_class("arriving");
+        }
+        let added = f64::from(height() - before);
+        let adjustment = self.scroller.vadjustment();
+        self.placing.set(true);
+        adjustment.set_upper(adjustment.upper() + added);
+        adjustment.set_value(adjustment.value() + added);
+        self.placing.set(false);
+    }
+
+    /// Drag across messages to select them, like text in a document;
+    /// Ctrl+C copies, Ctrl+A (with nothing typed) selects everything.
+    fn add_selecting(self: &Rc<Self>) {
+        // Dragging from these does something else.
+        let busy = |view: &Self, x: f64, y: f64| {
+            let mut widget = view.messages.pick(x, y, gtk::PickFlags::DEFAULT);
+            while let Some(current) = widget {
+                if current.is::<gtk::Button>() || current.is::<gtk::Scale>() {
+                    return true;
+                }
+                widget = current.parent();
+            }
+            false
+        };
+        let drag = gtk::GestureDrag::builder().propagation_phase(gtk::PropagationPhase::Capture).build();
+        drag.connect_drag_begin(clone!(
+            #[weak(rename_to = view)]
+            self,
+            move |drag, x, y| {
+                // A finger scrolls.
+                let touch = drag.device().is_some_and(|device| device.source() == gdk::InputSource::Touchscreen);
+                if touch || busy(&view, x, y) {
+                    drag.set_state(gtk::EventSequenceState::Denied);
+                }
+            }
+        ));
+        drag.connect_drag_update(clone!(
+            #[weak(rename_to = view)]
+            self,
+            move |drag, across, down| {
+                let Some((x, y)) = drag.start_point() else { return };
+                if view.dragging.get().is_none() {
+                    if !view.messages.drag_check_threshold(0, 0, across as i32, down as i32) {
+                        return;
+                    }
+                    let Some(anchor) = view.spot_at(x, y) else { return };
+                    drag.set_state(gtk::EventSequenceState::Claimed);
+                    *view.selection.borrow_mut() = Some(Selection { head: anchor.clone(), anchor });
+                    view.dragging.set(Some((0.0, 0.0)));
+                    view.scroll_while_dragging();
+                }
+                let point = gtk::graphene::Point::new((x + across) as f32, (y + down) as f32);
+                if let Some(point) = view.messages.compute_point(&view.scroller, &point) {
+                    view.dragging.set(Some((f64::from(point.x()), f64::from(point.y()))));
+                }
+                view.select_to_pointer();
+            }
+        ));
+        let stop = clone!(
+            #[weak(rename_to = view)]
+            self,
+            move || view.dragging.set(None)
+        );
+        drag.connect_end({
+            let stop = stop.clone();
+            move |_, _| stop()
+        });
+        drag.connect_cancel(move |_, _| stop());
+        self.messages.add_controller(drag);
+
+        // Click: select nothing. Twice: a word. Three times: the message.
+        let click = gtk::GestureClick::builder()
+            .button(gdk::BUTTON_PRIMARY)
+            .propagation_phase(gtk::PropagationPhase::Capture)
+            .build();
+        click.connect_pressed(clone!(
+            #[weak(rename_to = view)]
+            self,
+            move |_, presses, x, y| {
+                let mut selection = None;
+                if presses > 1
+                    && !busy(&view, x, y)
+                    && let Some(spot) = view.spot_at(x, y)
+                {
+                    let rows = view.rows.borrow();
+                    let text = rows
+                        .iter()
+                        .find(|row| row.shown.message.id == spot.message)
+                        .and_then(|row| row.label.as_ref())
+                        .map(|label| label.text());
+                    if let Some(text) = text {
+                        let (start, end) = if presses == 2 { selection::word(&text, spot.at) } else { (0, text.len()) };
+                        let spot = |at| Spot { message: spot.message.clone(), at };
+                        selection = Some(Selection { anchor: spot(start), head: spot(end) });
+                    }
+                }
+                *view.selection.borrow_mut() = selection;
+                view.show_selection();
+            }
+        ));
+        self.messages.add_controller(click);
+
+        // Wherever the keyboard is in the conversation, usually the composer.
+        let keys = gtk::EventControllerKey::builder().propagation_phase(gtk::PropagationPhase::Capture).build();
+        keys.connect_key_pressed(clone!(
+            #[weak(rename_to = view)]
+            self,
+            #[upgrade_or]
+            glib::Propagation::Proceed,
+            move |_, key, _, state| {
+                let control = state.contains(gdk::ModifierType::CONTROL_MASK);
+                let buffer = view.input.buffer();
+                match key.to_lower() {
+                    gdk::Key::c if control && !buffer.has_selection() && view.selection.borrow().is_some() => {
+                        let text = view.selected_text();
+                        if text.is_empty() {
+                            return glib::Propagation::Proceed;
+                        }
+                        view.root.clipboard().set_text(&text);
+                    }
+                    gdk::Key::a if control && buffer.char_count() == 0 => view.select_all(),
+                    gdk::Key::Escape if view.selection.borrow().is_some() => {
+                        view.selection.take();
+                        view.show_selection();
+                    }
+                    _ => return glib::Propagation::Proceed,
+                }
+                glib::Propagation::Stop
+            }
+        ));
+        self.root.add_controller(keys);
+        // Selecting in the composer instead.
+        self.input.buffer().connect_has_selection_notify(clone!(
+            #[weak(rename_to = view)]
+            self,
+            move |buffer| {
+                if buffer.has_selection() && view.selection.take().is_some() {
+                    view.show_selection();
+                }
+            }
+        ));
+    }
+
+    /// Everything, back to the first message.
+    fn select_all(self: &Rc<Self>) {
+        if self.more.get() {
+            self.limit.set(u32::MAX / 2);
+            self.reload();
+            for row in self.rows.borrow().iter() {
+                row.widget.remove_css_class("arriving");
+            }
+        }
+        let selection = {
+            let rows = self.rows.borrow();
+            let (Some(first), Some(last)) = (rows.first(), rows.last()) else { return };
+            Selection {
+                anchor: Spot { message: first.shown.message.id.clone(), at: 0 },
+                head: Spot { message: last.shown.message.id.clone(), at: usize::MAX },
+            }
+        };
+        *self.selection.borrow_mut() = Some(selection);
+        self.show_selection();
+    }
+
+    /// The message and letter at a point in the list of messages.
+    fn spot_at(&self, x: f64, y: f64) -> Option<Spot> {
+        let rows = self.rows.borrow();
+        let bottom = |row: &Row| {
+            row.widget.compute_bounds(&self.messages).map_or(0.0, |bounds| f64::from(bounds.y() + bounds.height()))
+        };
+        let row = rows.get(rows.partition_point(|row| bottom(row) <= y)).or(rows.last())?;
+        let at = match &row.label {
+            Some(label) => {
+                let point = gtk::graphene::Point::new(x as f32, y as f32);
+                let point = self.messages.compute_point(label, &point)?;
+                selection::index_at(label, f64::from(point.x()), f64::from(point.y()))
+            }
+            None => 0,
+        };
+        Some(Spot { message: row.shown.message.id.clone(), at })
+    }
+
+    fn select_to_pointer(&self) {
+        let Some((x, y)) = self.dragging.get() else { return };
+        let point = gtk::graphene::Point::new(x as f32, y as f32);
+        let Some(point) = self.scroller.compute_point(&self.messages, &point) else { return };
+        let Some(head) = self.spot_at(f64::from(point.x()), f64::from(point.y())) else { return };
+        if let Some(selection) = self.selection.borrow_mut().as_mut() {
+            selection.head = head;
+        }
+        self.show_selection();
+    }
+
+    /// Dragging past the top or bottom scrolls, faster the further out.
+    fn scroll_while_dragging(self: &Rc<Self>) {
+        let view = Rc::downgrade(self);
+        self.scroller.add_tick_callback(move |scroller, _| {
+            let Some(view) = view.upgrade() else { return glib::ControlFlow::Break };
+            let Some((_, y)) = view.dragging.get() else { return glib::ControlFlow::Break };
+            let (edge, height) = (24.0, f64::from(scroller.height()));
+            let past = if y < edge { y - edge } else { (y - (height - edge)).max(0.0) };
+            if past != 0.0 {
+                let adjustment = scroller.vadjustment();
+                adjustment.set_value(adjustment.value() + (past * 0.3).clamp(-60.0, 60.0));
+                view.select_to_pointer();
+            }
+            glib::ControlFlow::Continue
+        });
+    }
+
+    /// Each selected message, with the selected part of its text (`None`:
+    /// a message without text, such as a picture).
+    fn selected(&self) -> Vec<(String, Option<(usize, usize)>)> {
+        let selection = self.selection.borrow();
+        let Some(Selection { anchor, head }) = selection.as_ref() else { return Vec::new() };
+        let rows = self.rows.borrow();
+        let find = |spot: &Spot| rows.iter().position(|row| row.shown.message.id == spot.message);
+        let (Some(from), Some(to)) = (find(anchor), find(head)) else { return Vec::new() };
+        let ((from, start), (to, end)) = if (from, anchor.at) <= (to, head.at) {
+            ((from, anchor.at), (to, head.at))
+        } else {
+            ((to, head.at), (from, anchor.at))
+        };
+        (from..=to)
+            .filter_map(|index| {
+                let row = &rows[index];
+                let part = row.label.as_ref().map(|label| {
+                    let text = label.text();
+                    let start = if index == from { selection::boundary(&text, start) } else { 0 };
+                    let end = if index == to { selection::boundary(&text, end) } else { text.len() };
+                    (start, end)
+                });
+                // Nothing of it: the drag only touched its edge.
+                let empty = part.is_some_and(|(start, end)| start >= end) || (part.is_none() && from == to);
+                (!empty).then(|| (row.shown.message.id.clone(), part))
+            })
+            .collect()
+    }
+
+    fn selected_text(&self) -> String {
+        let selected: HashMap<String, Option<(usize, usize)>> = self.selected().into_iter().collect();
+        let pieces: Vec<Piece> = self
+            .rows
+            .borrow()
+            .iter()
+            .filter_map(|row| {
+                let part = selected.get(&row.shown.message.id)?;
+                let message = &row.shown.message;
+                Some(Piece {
+                    name: message.sender_username.clone(),
+                    time: row.shown.time.clone(),
+                    heading: row.shown.heading,
+                    text: match (part, &row.label) {
+                        (Some((start, end)), Some(label)) => label.text()[*start..*end].to_owned(),
+                        _ => message.body.preview(),
+                    },
+                })
+            })
+            .collect();
+        selection::copied(&pieces)
+    }
+
+    /// Colour in what's selected.
+    fn show_selection(&self) {
+        let selected: HashMap<String, Option<(usize, usize)>> = self.selected().into_iter().collect();
+        for row in self.rows.borrow().iter() {
+            let part = selected.get(&row.shown.message.id);
+            match &row.label {
+                Some(label) if part.is_some() || label.attributes().is_some() => {
+                    selection::highlight(label, part.copied().flatten());
+                }
+                Some(_) => {}
+                None => {
+                    if let Some(bubble) = self.bubbles.borrow().get(&row.shown.message.id) {
+                        if part.is_some() {
+                            bubble.add_css_class("selected");
+                        } else {
+                            bubble.remove_css_class("selected");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     /// One message, in a flat list: a heading with the sender and time
     /// when a new run of messages starts, then the message itself.
     fn message_widget(
@@ -730,7 +1071,7 @@ impl ConversationView {
         shown: &Shown,
         // The line under it is new, so it fades in.
         noted: bool,
-    ) -> gtk::Widget {
+    ) -> (gtk::Widget, Option<gtk::Label>) {
         let Shown { message, time, heading, notes, picture } = shown;
         if let MessageBody::Notice { text } = &message.body {
             let label = gtk::Label::builder()
@@ -742,7 +1083,7 @@ impl ConversationView {
                 .build();
             label.add_css_class("dim-label");
             label.add_css_class("notice");
-            return label.upcast();
+            return (label.upcast(), None);
         }
         let row = gtk::Box::new(gtk::Orientation::Vertical, 0);
         if *heading {
@@ -822,20 +1163,27 @@ impl ConversationView {
                 .hexpand(true)
                 .build()
         };
-        let mut selectable = None;
+        let mut words = None;
         match &message.body {
-            MessageBody::Text { text, .. } => {
-                // Drag to select part of it; the message menu copies that, or all of it.
+            MessageBody::Text { text, link, .. } => {
                 let label = text_label(text);
-                label.set_selectable(true);
+                if let Some(markup) = with_links(text) {
+                    label.set_markup(&markup);
+                }
                 label.add_css_class("message-text");
+                label.set_cursor_from_name(Some("text"));
                 content.append(&label);
-                selectable = Some(label);
+                words = Some(label);
+                if let Some(link) = link {
+                    content.append(&self.link_card(ui, &message.id, link));
+                }
             }
             MessageBody::Attachment(attachment) if attachment.voice => {
                 content.append(&self.voice_widget(ui, attachment))
             }
-            MessageBody::Attachment(attachment) => content.append(&self.attachment_widget(ui, attachment)),
+            MessageBody::Attachment(attachment) => {
+                content.append(&self.attachment_widget(ui, &message.id, attachment));
+            }
             MessageBody::Call { video, ended: true, .. } => {
                 let label = text_label(if *video { "📹 Video call ended" } else { "📞 Call ended" });
                 label.add_css_class("dim-label");
@@ -904,10 +1252,10 @@ impl ConversationView {
             }
             content.append(&pills);
         }
-        self.add_message_menu(&bubble, message, selectable);
+        self.add_message_menu(&bubble, message);
         row.append(&bubble);
         self.bubbles.borrow_mut().insert(message.id.clone(), bubble);
-        row.upcast()
+        (row.upcast(), words)
     }
 
     /// Send (or with `None`, take back) this account's reaction.
@@ -921,43 +1269,149 @@ impl ConversationView {
         });
     }
 
-    fn attachment_widget(self: &Rc<Self>, ui: &Rc<Ui>, attachment: &Attachment) -> gtk::Widget {
-        let column = gtk::Box::new(gtk::Orientation::Vertical, 6);
-        let image = mime_of(attachment).starts_with("image/");
-        if image && attachment.size <= INLINE_IMAGE_LIMIT {
-            let picture = gtk::Picture::builder()
-                .content_fit(gtk::ContentFit::Contain)
-                .can_shrink(true)
-                .halign(gtk::Align::Start)
-                .width_request(160)
-                .height_request(120)
-                .build();
-            // At most 320 pixels either way.
-            let tall =
-                adw::Clamp::builder().orientation(gtk::Orientation::Vertical).maximum_size(320).child(&picture).build();
-            column.append(
-                &adw::Clamp::builder()
-                    .maximum_size(320)
-                    .tightening_threshold(320)
-                    .halign(gtk::Align::Start)
-                    .child(&tall)
-                    .build(),
-            );
+    /// A picture, fetched and shown at most 320 pixels either way.
+    fn picture_widget(&self, ui: &Rc<Ui>, attachment: &Attachment) -> gtk::Widget {
+        let picture = gtk::Picture::builder()
+            .content_fit(gtk::ContentFit::Contain)
+            .can_shrink(true)
+            .halign(gtk::Align::Start)
+            .width_request(160)
+            .height_request(120)
+            .build();
+        let tall =
+            adw::Clamp::builder().orientation(gtk::Orientation::Vertical).maximum_size(320).child(&picture).build();
+        let attachment = attachment.clone();
+        glib::spawn_future_local(clone!(
+            #[weak]
+            ui,
+            #[weak]
+            picture,
+            async move {
+                if let Some(bytes) = fetch(&ui, &attachment).await
+                    && let Ok(texture) = gdk::Texture::from_bytes(&bytes)
+                {
+                    picture.set_size_request(-1, -1);
+                    picture.set_paintable(Some(&texture));
+                }
+            }
+        ));
+        adw::Clamp::builder()
+            .maximum_size(320)
+            .tightening_threshold(320)
+            .halign(gtk::Align::Start)
+            .child(&tall)
+            .build()
+            .upcast()
+    }
+
+    /// A video that plays in the conversation. It's the same one when its
+    /// message is drawn again.
+    fn video_widget(&self, ui: &Rc<Ui>, message_id: &str, attachment: &Attachment) -> gtk::Widget {
+        if let Some(video) = self.videos.borrow().get(message_id) {
+            if let Some(parent) = video.root.parent().and_downcast::<gtk::Box>() {
+                parent.remove(&video.root);
+            }
+            return video.root.clone().upcast();
+        }
+        let (weak, wanted) = (Rc::downgrade(ui), attachment.clone());
+        let load = move |video: Rc<Video>| {
+            let Some(ui) = weak.upgrade() else { return };
+            let wanted = wanted.clone();
+            glib::spawn_future_local(async move {
+                match fetch(&ui, &wanted).await {
+                    Some(bytes) => video.play(bytes),
+                    None => video.reset(),
+                }
+            });
+        };
+        let weak = Rc::downgrade(ui);
+        let video = Video::new(load, move |error| {
+            if let Some(ui) = weak.upgrade() {
+                ui.toast(&format!("Couldn't play it: {error}"));
+            }
+        });
+        if attachment.size <= INLINE_LIMIT {
             let attachment = attachment.clone();
             glib::spawn_future_local(clone!(
                 #[weak]
                 ui,
                 #[weak]
-                picture,
+                video,
                 async move {
-                    if let Some(bytes) = fetch(&ui, &attachment).await
-                        && let Ok(texture) = gdk::Texture::from_bytes(&bytes)
-                    {
-                        picture.set_size_request(-1, -1);
-                        picture.set_paintable(Some(&texture));
+                    if let Some(bytes) = fetch(&ui, &attachment).await {
+                        video.show_first_frame(bytes);
                     }
                 }
             ));
+        }
+        let root = video.root.clone();
+        self.videos.borrow_mut().insert(message_id.to_owned(), video);
+        root.upcast()
+    }
+
+    /// What a link leads to: the sender's device looked, this one doesn't.
+    fn link_card(self: &Rc<Self>, ui: &Rc<Ui>, message_id: &str, link: &LinkPreview) -> gtk::Widget {
+        let card = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(4)
+            .halign(gtk::Align::Start)
+            .margin_top(4)
+            .margin_bottom(4)
+            .build();
+        let line = |text: &str, class: &str, lines: i32| {
+            let label = gtk::Label::builder()
+                .wrap(true)
+                .wrap_mode(gtk::pango::WrapMode::WordChar)
+                .ellipsize(gtk::pango::EllipsizeMode::End)
+                .lines(lines)
+                .max_width_chars(60)
+                .xalign(0.0)
+                .label(text)
+                .build();
+            label.add_css_class(class);
+            label
+        };
+        if let Some(title) = &link.title {
+            card.add_css_class("link-card");
+            // The address is the message's own; the rest is what the sender said it is.
+            let host = glib::Uri::parse(&link.url, glib::UriFlags::NONE).ok().and_then(|uri| uri.host());
+            let host = host.as_deref().map(|host| host.trim_start_matches("www.").to_owned()).unwrap_or_default();
+            let site = match &link.site {
+                Some(site) if !site.eq_ignore_ascii_case(&host) => format!("{site} · {host}"),
+                _ => host,
+            };
+            card.append(&line(&site, "meta", 1));
+            let heading = line("", "title", 2);
+            heading.set_markup(&format!(
+                "<a href=\"{}\">{}</a>",
+                glib::markup_escape_text(&link.url),
+                glib::markup_escape_text(title)
+            ));
+            card.append(&heading);
+            if let Some(description) = &link.description {
+                card.append(&line(description, "meta", 3));
+            }
+        }
+        if let Some(media) = link.media.as_ref().filter(|media| media.size <= INLINE_LIMIT) {
+            card.append(&if media.mime.starts_with("video/") {
+                self.video_widget(ui, message_id, media)
+            } else {
+                self.picture_widget(ui, media)
+            });
+        }
+        card.upcast()
+    }
+
+    fn attachment_widget(self: &Rc<Self>, ui: &Rc<Ui>, message_id: &str, attachment: &Attachment) -> gtk::Widget {
+        let column = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        let mime = mime_of(attachment);
+        let image = mime.starts_with("image/");
+        if image && attachment.size <= INLINE_LIMIT {
+            column.append(&self.picture_widget(ui, attachment));
+        } else if mime.starts_with("video/") {
+            column.append(&self.video_widget(ui, message_id, attachment));
+        } else if mime.starts_with("audio/") {
+            column.append(&self.voice_widget(ui, attachment));
         }
         let icon =
             gtk::Image::from_icon_name(if image { "image-x-generic-symbolic" } else { "text-x-generic-symbolic" });
@@ -1015,7 +1469,7 @@ impl ConversationView {
         );
     }
 
-    fn add_message_menu(self: &Rc<Self>, bubble: &gtk::Box, message: &Message, selectable: Option<gtk::Label>) {
+    fn add_message_menu(self: &Rc<Self>, bubble: &gtk::Box, message: &Message) {
         let actions = gio::SimpleActionGroup::new();
         let menu = gio::Menu::new();
         let active = self.composer.is_sensitive();
@@ -1067,11 +1521,16 @@ impl ConversationView {
         }
         if let MessageBody::Text { text, .. } = &message.body {
             let copy = gio::SimpleAction::new("copy", None);
-            let (whole, label) = (text.clone(), selectable.clone());
+            let (whole, id) = (text.clone(), message.id.clone());
             copy.connect_activate(clone!(
-                #[weak]
-                bubble,
-                move |_, _| bubble.clipboard().set_text(&selected_or(label.as_ref(), &whole))
+                #[weak(rename_to = view)]
+                self,
+                move |_, _| {
+                    // What's selected, if this message is part of it.
+                    let selected = view.selected().iter().any(|(row, _)| *row == id);
+                    let text = if selected { view.selected_text() } else { whole.clone() };
+                    view.root.clipboard().set_text(&text);
+                }
             ));
             actions.add_action(&copy);
             menu.append(Some("Copy Text"), Some("msg.copy"));
@@ -1489,13 +1948,22 @@ fn same_day(a: i64, b: i64) -> bool {
     day(a) == day(b)
 }
 
-/// The part of `label` that's selected, or all of `whole` when nothing is.
-fn selected_or(label: Option<&gtk::Label>, whole: &str) -> String {
-    let Some((start, end)) = label.and_then(|label| label.selection_bounds()) else { return whole.to_owned() };
-    let (start, end) = (start.min(end) as usize, start.max(end) as usize);
-    let text = label.map(|label| label.text().to_string()).unwrap_or_default();
-    let part: String = text.chars().skip(start).take(end - start).collect();
-    if part.is_empty() { whole.to_owned() } else { part }
+/// The text as markup with its links made clickable, if it has any.
+fn with_links(text: &str) -> Option<String> {
+    let links = tether_core::links(text);
+    if links.is_empty() {
+        return None;
+    }
+    let mut markup = String::new();
+    let mut done = 0;
+    for link in links {
+        let address = glib::markup_escape_text(&text[link.clone()]);
+        markup += &glib::markup_escape_text(&text[done..link.start]);
+        markup += &format!("<a href=\"{address}\" title=\"\">{address}</a>");
+        done = link.end;
+    }
+    markup += &glib::markup_escape_text(&text[done..]);
+    Some(markup)
 }
 
 fn format_time(milliseconds: i64) -> String {

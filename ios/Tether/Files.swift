@@ -61,10 +61,14 @@ struct Outgoing {
     }
 }
 
+/// Files up to this size are fetched without asking.
+let inlineLimit: UInt64 = 20_000_000
+
 struct AttachmentView: View {
     let client: TetherClient
     let attachment: Attachment
-    let onSave: () -> Void
+    /// Without it, only the picture is shown, not the file's name.
+    var onSave: (() -> Void)?
     @State private var image: UIImage?
 
     private static let cache = NSCache<NSString, UIImage>()
@@ -78,7 +82,12 @@ struct AttachmentView: View {
                     .frame(maxWidth: min(280, image.size.width), maxHeight: 320, alignment: .leading)
                     .clipShape(.rect(cornerRadius: 8))
                     .accessibilityLabel(attachment.caption ?? attachment.name)
-            } else {
+            } else if attachment.mime.hasPrefix("video/") {
+                VideoMessageView(client: client, attachment: attachment)
+            } else if attachment.mime.hasPrefix("audio/"), onSave != nil {
+                Text(attachment.name).font(.subheadline)
+                VoiceMessageView(client: client, attachment: attachment)
+            } else if let onSave {
                 Button(action: onSave) {
                     Label(
                         "\(attachment.name) (\(Int64(attachment.size).formatted(.byteCount(style: .file))))",
@@ -90,7 +99,7 @@ struct AttachmentView: View {
             if let caption = attachment.caption { Text(caption) }
         }
         .task(id: attachment.blobId) {
-            guard attachment.mime.hasPrefix("image/"), attachment.size < 20_000_000 else { return }
+            guard attachment.mime.hasPrefix("image/"), attachment.size < inlineLimit else { return }
             let id = attachment.blobId as NSString
             if let known = Self.cache.object(forKey: id) {
                 image = known

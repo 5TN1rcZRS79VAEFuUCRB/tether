@@ -57,9 +57,21 @@ fi
 command -v update-desktop-database >/dev/null && update-desktop-database -q "$prefix/share/applications" || true
 command -v gtk-update-icon-cache >/dev/null && gtk-update-icon-cache -qtf "$prefix/share/icons/hicolor" 2>/dev/null || true
 
+# Without these Tether runs, but not all of it works.
+missing=
+if command -v gst-inspect-1.0 >/dev/null; then
+    for part in "pipewiresrc gst-plugin-pipewire (screen sharing)" \
+        "v4l2src gst-plugins-good (the camera, sharing a single window, videos)" \
+        "avdec_h264 gst-libav (playing videos)"; do
+        gst-inspect-1.0 --exists "${part%% *}" || missing="$missing  ${part#* }
+"
+    done
+fi
+
 echo "Installed:"
 echo "  $prefix/bin/tether"
 echo "  $prefix/bin/tether-sound"
 echo "  $prefix/share/icons/hicolor/scalable/apps/xyz._3500000.Tether.svg"
 echo "  $prefix/share/applications/xyz._3500000.Tether.desktop"
 if [ -n "$picker_note" ]; then echo "Changed:"; echo "$picker_note"; fi
+if [ -n "$missing" ]; then echo "Missing; install these packages (Arch's names):"; printf %s "$missing"; fi

@@ -77,6 +77,8 @@ pub(crate) struct Inner {
     pub backup: tokio::sync::Mutex<Option<std::time::Instant>>,
     /// Someone is using Tether on this device right now.
     pub in_use: tokio::sync::watch::Sender<bool>,
+    /// Tests only: preview links to this computer.
+    pub local_links: std::sync::atomic::AtomicBool,
 }
 
 /// What an existing device hands a new one when linking.
@@ -360,6 +362,7 @@ impl Client {
                 op: tokio::sync::Mutex::new(()),
                 events,
                 follow_ups: Mutex::default(),
+                local_links: Default::default(),
                 typing: Mutex::default(),
                 backup: tokio::sync::Mutex::default(),
                 in_use: tokio::sync::watch::Sender::new(false),

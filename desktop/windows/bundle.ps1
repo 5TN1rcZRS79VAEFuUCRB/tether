@@ -22,12 +22,12 @@ $ErrorActionPreference = "Stop"
 try {
     # Only what's used: capture, conversion, the ringtone (playbin on a
     # WAV file), cameras, voice messages (Ogg Opus, or MP4 AAC from older
-    # phones), and test sources for test rigs.
+    # phones), videos, and test sources for test rigs.
     $plugins = @(
         "app", "audioconvert", "audioparsers", "audioresample", "audiotestsrc",
         "autodetect", "coreelements", "d3d11", "isomp4", "jpeg", "mediafoundation",
         "ogg", "opus", "playback", "typefindfunctions", "videoconvertscale",
-        "videorate", "videotestsrc", "volume", "wasapi2", "wavparse"
+        "videofilter", "videoparsersbad", "videorate", "vpx", "matroska", "videotestsrc", "volume", "wasapi2", "wavparse"
     )
 
     $installation = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -products * -latest -property installationPath

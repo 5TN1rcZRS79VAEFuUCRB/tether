@@ -91,6 +91,11 @@ pub enum Body {
     /// The sender changed their profile (it's in `Envelope::profile`). Sent
     /// quietly; nothing is shown in the conversation.
     Profile,
+    /// What a link in the sender's message `target` leads to.
+    Preview {
+        target: String,
+        preview: LinkPreview,
+    },
     /// Anything this version doesn't understand.
     #[serde(other)]
     Unknown,
@@ -112,6 +117,22 @@ pub enum CallAction {
     End,
     /// This person won't join.
     Decline,
+}
+
+/// What a link leads to, as the sender's device found it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LinkPreview {
+    /// The link, exactly as it is in the message.
+    pub url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub site: Option<String>,
+    /// A picture or a short video, encrypted on the server like any file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media: Option<Attachment>,
 }
 
 /// An encrypted file on the server, and what's needed to read it.

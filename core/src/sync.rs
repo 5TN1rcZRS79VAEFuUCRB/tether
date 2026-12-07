@@ -70,11 +70,14 @@ pub(crate) fn apply_edit(
             |row| row.get(0),
         )
         .optional()?;
-    let Some(Ok(MessageBody::Text { reply_to, .. })) = body.map(|body| serde_json::from_str::<MessageBody>(&body))
+    let Some(Ok(MessageBody::Text { reply_to, link, .. })) =
+        body.map(|body| serde_json::from_str::<MessageBody>(&body))
     else {
         return Ok(false);
     };
-    let body = serde_json::to_string(&MessageBody::Text { text: text.to_owned(), reply_to })
+    // The preview goes when its link does.
+    let link = link.filter(|link| crate::link::has_link(text, &link.url));
+    let body = serde_json::to_string(&MessageBody::Text { text: text.to_owned(), reply_to, link })
         .map_err(|error| Error::Invalid(error.to_string()))?;
     connection.execute(
         "UPDATE messages SET body = ?3, edited_at = ?4 WHERE group_id = ?1 AND id = ?2",
@@ -522,7 +525,8 @@ impl Client {
                 if blocked {
                     return Ok(());
                 }
-                let mut message = message(MessageBody::Text { text: text.clone(), reply_to: reply_to.clone() });
+                let mut message =
+                    message(MessageBody::Text { text: text.clone(), reply_to: reply_to.clone(), link: None });
                 if store_message(connection, &message)? {
                     crate::groups::decorate(connection, &me, &mut message)?;
                     self.stopped_typing(conversation_id, sender, events);
@@ -687,6 +691,11 @@ impl Client {
             Body::Answered { call_id } => {
                 if outgoing {
                     events.push(Event::CallHandled { call_id: call_id.clone() });
+                }
+            }
+            Body::Preview { target, preview } => {
+                if !blocked && crate::link::apply_preview(connection, conversation_id, target, sender, preview)? {
+                    changed(events, target);
                 }
             }
             Body::Profile | Body::Unknown => {}

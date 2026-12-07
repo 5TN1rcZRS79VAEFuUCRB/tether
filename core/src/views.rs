@@ -66,6 +66,9 @@ pub enum MessageBody {
         text: String,
         #[serde(default)]
         reply_to: Option<String>,
+        /// What a link in it leads to.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        link: Option<Box<crate::payload::LinkPreview>>,
     },
     Attachment(Attachment),
     Call {
