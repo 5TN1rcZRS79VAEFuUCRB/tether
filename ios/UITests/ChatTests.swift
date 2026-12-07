@@ -72,6 +72,7 @@ final class ChatTests: XCTestCase {
         shot("3-sent")
         XCTAssertLessThanOrEqual(mine.frame.maxY, message.frame.minY, "what you send is in view")
         mine.press(forDuration: 1)
+        shot("3-pressed")
         wait(app.buttons["Edit"])
         shot("3-menu")
         app.buttons["Edit"].tap()

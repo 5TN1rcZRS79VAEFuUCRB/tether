@@ -27,13 +27,18 @@ struct ChatView: View {
     var body: some View {
         ScrollViewReader { scroll in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 0) {
-                    let newestMine = messages.last { $0.outgoing }?.id
-                    ForEach(Array(messages.enumerated()), id: \.element.id) { index, message in
-                        row(message, after: index > 0 ? messages[index - 1] : nil, newestMine: newestMine, scroll: scroll)
+                VStack(spacing: 0) {
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        let newestMine = messages.last { $0.outgoing }?.id
+                        ForEach(Array(messages.enumerated()), id: \.element.id) { index, message in
+                            row(message, after: index > 0 ? messages[index - 1] : nil, newestMine: newestMine, scroll: scroll)
+                        }
                     }
+                    .padding(.top, 12)
+                    // What the chat scrolls to: the same place as its scroll
+                    // anchor, or the two would pull against each other.
+                    Color.clear.frame(height: 12).id(FollowNewest.end)
                 }
-                .padding(.vertical, 12)
             }
             .defaultScrollAnchor(.bottom)
             .scrollDismissesKeyboard(.interactively)
@@ -282,6 +287,7 @@ struct ChatView: View {
 /// Keeps the newest message in view as messages come, pictures load and the
 /// keyboard opens, unless you've scrolled away from it.
 private struct FollowNewest: ViewModifier {
+    static let end = "end of the chat"
     let newest: Message?
     let scroll: ScrollViewProxy
     @State private var following = true
@@ -340,9 +346,9 @@ private struct FollowNewest: ViewModifier {
     }
 
     private func toNewest(animated: Bool) {
-        guard let newest else { return }
+        guard newest != nil else { return }
         if animated { glidingUntil = .now + 1 }
-        withAnimation(animated ? .snappy(duration: 0.25) : nil) { scroll.scrollTo(newest.id, anchor: .bottom) }
+        withAnimation(animated ? .snappy(duration: 0.25) : nil) { scroll.scrollTo(Self.end, anchor: .bottom) }
     }
 }
 

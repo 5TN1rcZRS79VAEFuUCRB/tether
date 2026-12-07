@@ -42,6 +42,9 @@ device=$(xcrun simctl list devices available -j | KIND=$kind python3 -c '
 import json, os, sys
 found = [d for r, ds in sorted(json.load(sys.stdin)["devices"].items()) if "iOS" in r for d in ds if d["name"].startswith(os.environ["KIND"])]
 print(found[-1]["udid"])')
+# One at a time, and fully started: on a busy machine the app wouldn't open.
+xcrun simctl shutdown all || true
+xcrun simctl bootstatus "$device" -b > /dev/null
 rm -rf "ios/build/$kind.xcresult"
 
 # If the app freezes, keep what it was doing next to the screenshots.
