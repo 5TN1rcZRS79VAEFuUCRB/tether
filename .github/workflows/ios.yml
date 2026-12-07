@@ -4,6 +4,8 @@ on:
   push:
     branches: [main]
   pull_request:
+  # By hand, for when GitHub had no Mac free.
+  workflow_dispatch:
 
 # No signing here: Apple keys never go to GitHub.
 permissions:
