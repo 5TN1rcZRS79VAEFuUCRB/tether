@@ -28,19 +28,13 @@ struct ChatView: View {
         ScrollViewReader { scroll in
             ScrollView {
                 VStack(spacing: 0) {
-                    let newestMine = messages.last { $0.outgoing }?.id
-                    // The newest are laid out in full, so the end of the chat
-                    // is where it really is: a lazy list guesses the heights
-                    // of what it hasn't measured, and a message taller than
-                    // the screen left the chat short of its end.
-                    let split = max(0, messages.count - Self.measured)
                     LazyVStack(alignment: .leading, spacing: 0) {
-                        rows(0..<split, newestMine: newestMine, scroll: scroll)
+                        let newestMine = messages.last { $0.outgoing }?.id
+                        ForEach(Array(messages.enumerated()), id: \.element.id) { index, message in
+                            row(message, after: index > 0 ? messages[index - 1] : nil, newestMine: newestMine, scroll: scroll)
+                        }
                     }
                     .padding(.top, 12)
-                    VStack(alignment: .leading, spacing: 0) {
-                        rows(split..<messages.count, newestMine: newestMine, scroll: scroll)
-                    }
                     // What the chat scrolls to: the same place as its scroll
                     // anchor, or the two would pull against each other.
                     Color.clear.frame(height: 12).id(FollowNewest.end)
@@ -168,21 +162,6 @@ struct ChatView: View {
             Composer(client: client, id: id, typing: typing, replyingTo: $replyingTo, editing: $editing, error: $error)
                 .disabled(conversation == nil)
         }
-    }
-
-    /// How many of the newest messages are always laid out.
-    private static let measured = 40
-
-    private func rows(_ range: Range<Int>, newestMine: String?, scroll: ScrollViewProxy) -> some View {
-        let placed = range.map { Placed(message: messages[$0], previous: $0 > 0 ? messages[$0 - 1] : nil) }
-        return ForEach(placed) { row($0.message, after: $0.previous, newestMine: newestMine, scroll: scroll) }
-    }
-
-    /// A message, and the one before it (whose sender decides the heading).
-    private struct Placed: Identifiable {
-        let message: Message
-        let previous: Message?
-        var id: String { message.id }
     }
 
     @ViewBuilder

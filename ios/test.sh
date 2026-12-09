@@ -60,7 +60,9 @@ bob() {
     done
     if [ "$verdict" = "photos upright" ] && [ "$found" = 0 ]; then verdict="the sideways photo didn't come"; fi
     "$cli" send alice "$verdict"
-    # A message taller than the screen, last in the chat.
+    # A message taller than the screen, last in the chat, sent while the
+    # iPhone has left the app with the chat open.
+    sleep 25
     "$cli" send alice "A very long message. $(printf 'It goes on and on, line after line, more than a screen of it. %.0s' $(seq 40))the very end"
 }
 bob > "$work/bob.log" 2>&1 &

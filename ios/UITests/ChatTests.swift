@@ -118,17 +118,24 @@ final class ChatTests: XCTestCase {
     /// message's end, and scrolls back down there in one go.
     private func openAtTheBottomOfALongMessage() {
         let long = app.scrollViews.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'A very long message'")).firstMatch
+        let message = app.textViews["message"]
+        let atTheEnd = { long.frame.maxY <= message.frame.minY + 2 && long.frame.maxY >= message.frame.minY - 120 }
+        // It comes while you're away with the chat open, as on a phone.
+        XCUIDevice.shared.press(.home)
+        sleep(45)
+        app.activate()
         wait(long, 60)
+        sleep(3)
+        shot("6-came-back")
+        XCTAssert(atTheEnd(), "coming back shows its end: message ends at \(long.frame.maxY), the box starts at \(message.frame.minY)")
         app.terminate()
         app.launch()
         wait(app.staticTexts["bob"])
         app.staticTexts["bob"].firstMatch.tap()
-        let message = app.textViews["message"]
         wait(message)
         wait(long)
         sleep(3)
         shot("6-long-message")
-        let atTheEnd = { long.frame.maxY <= message.frame.minY + 2 && long.frame.maxY >= message.frame.minY - 120 }
         XCTAssert(atTheEnd(), "opens at the end: message ends at \(long.frame.maxY), the box starts at \(message.frame.minY)")
         // Up a little, then one swipe back down.
         let middle = app.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.4))
