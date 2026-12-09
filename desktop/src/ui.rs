@@ -514,7 +514,11 @@ impl Ui {
     /// leave it (a quick switch to another app), or in a call, so their other
     /// devices don't notify them too.
     fn watch_use(self: &Rc<Self>) {
-        const IDLE: Duration = Duration::from_secs(120);
+        // Reading without touching anything still counts; this is for a
+        // window left in front with nobody there (a locked screen takes it
+        // out of focus anyway). Two minutes was too short: reading along
+        // without typing let phones ring for messages seen right here.
+        const IDLE: Duration = Duration::from_secs(600);
         const AFTER: Duration = Duration::from_secs(60);
         let touched = Rc::new(Cell::new(Instant::now()));
         let check = clone!(

@@ -259,6 +259,11 @@ fun Chat(tether: Tether, client: TetherClient, conversationId: String, onBack: (
         // Not while reading further up, unless you sent it.
         if (newest.outgoing || list.firstVisibleItemIndex <= 2) list.animateScrollToItem(0)
     }
+    // The message being changed comes into view, so its box can take the cursor.
+    LaunchedEffect(editing?.id) {
+        val index = messages.indexOfFirst { it.id == editing?.id }
+        if (index >= 0) list.animateScrollToItem(index)
+    }
     fun stopEditing() {
         editing = null
     }

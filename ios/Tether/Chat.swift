@@ -43,6 +43,10 @@ struct ChatView: View {
             .defaultScrollAnchor(.bottom)
             .scrollDismissesKeyboard(.interactively)
             .modifier(FollowNewest(newest: messages.last, scroll: scroll))
+            // The message being changed comes into view, so its box can take the cursor.
+            .onChange(of: editing?.id) {
+                if let id = editing?.id { withAnimation { scroll.scrollTo(id, anchor: .center) } }
+            }
         }
         .safeAreaInset(edge: .top, spacing: 0) {
             if let warning = conversation?.warning {
