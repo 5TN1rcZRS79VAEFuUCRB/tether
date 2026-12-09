@@ -19,6 +19,8 @@ data class Tile(
     val undecryptable: Boolean,
     /** A shared screen with its own sound (a phone mixes it into its voice). */
     val sound: Boolean = false,
+    /** Like looking in a mirror: your own front camera. */
+    val mirrored: Boolean = false,
 )
 
 /** A call this phone is in. */
@@ -44,6 +46,8 @@ class Call(
     val microphone = MutableStateFlow(true)
     val camera = MutableStateFlow(false)
     val speaker = MutableStateFlow(video)
+    /** Filming with the front camera rather than the back one. */
+    val frontCamera = MutableStateFlow(true)
     /** This phone's screen is going out to the call. */
     val sharing = MutableStateFlow(false)
     /** The sound of the phone's apps, while sharing. */
@@ -70,6 +74,7 @@ class Call(
                 video = (camera?.track as? VideoTrack)?.takeIf { camera.muted.not() },
                 muted = microphone == null || microphone.muted,
                 undecryptable = broken,
+                mirrored = local && frontCamera.value,
             )
             val screenSound = participant.getTrackPublication(Track.Source.SCREEN_SHARE_AUDIO)?.track != null
             (screen?.track as? VideoTrack)?.let { track ->

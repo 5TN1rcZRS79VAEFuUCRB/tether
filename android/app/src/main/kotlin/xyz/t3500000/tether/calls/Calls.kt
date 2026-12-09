@@ -25,7 +25,9 @@ import io.livekit.android.e2ee.E2EEState
 import io.livekit.android.events.RoomEvent
 import io.livekit.android.events.collect
 import io.livekit.android.room.Room
+import io.livekit.android.room.track.CameraPosition
 import io.livekit.android.room.track.LocalAudioTrack
+import io.livekit.android.room.track.LocalVideoTrack
 import io.livekit.android.room.track.Track
 import io.livekit.android.room.track.screencapture.ScreenCaptureParams
 import java.nio.ByteBuffer
@@ -309,6 +311,16 @@ class Calls(private val app: Application, val tether: Tether, private val scope:
             call.keys?.encryptWithCurrentKey(room)
             call.refresh()
         }
+    }
+
+    /** Film with the other camera, front or back. */
+    fun switchCamera() {
+        val call = activeState.value ?: return
+        val track = call.room?.localParticipant?.getTrackPublication(Track.Source.CAMERA)?.track as? LocalVideoTrack ?: return
+        val front = !call.frontCamera.value
+        track.switchCamera(position = if (front) CameraPosition.FRONT else CameraPosition.BACK)
+        call.frontCamera.value = front
+        call.refresh()
     }
 
     fun setCamera(on: Boolean) {

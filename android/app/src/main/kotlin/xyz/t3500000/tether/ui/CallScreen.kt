@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.pm.ActivityInfo
+import android.content.pm.PackageManager
 import android.media.projection.MediaProjectionManager
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -37,6 +38,7 @@ import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.CallEnd
+import androidx.compose.material.icons.filled.Cameraswitch
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.Mic
@@ -46,10 +48,10 @@ import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.VideocamOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilledIconButton
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.FilledTonalIconToggleButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
@@ -171,6 +173,9 @@ private fun CallContent(call: Call, calls: Calls, onHide: () -> Unit) {
     val speaker by call.speaker.collectAsStateWithLifecycle()
     val sharing by call.sharing.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    val twoCameras = remember {
+        listOf(PackageManager.FEATURE_CAMERA, PackageManager.FEATURE_CAMERA_FRONT).all(context.packageManager::hasSystemFeature)
+    }
     // Android asks the person first (and lets them pick one app or the whole screen).
     val askToShare = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         val permission = result.data
@@ -220,6 +225,11 @@ private fun CallContent(call: Call, calls: Calls, onHide: () -> Unit) {
                     ) {
                         Text(call.title, color = Color.White, style = MaterialTheme.typography.titleLarge, maxLines = 1)
                         status?.let { Text(it, color = Color.White.copy(alpha = 0.7f)) }
+                    }
+                    if (camera && twoCameras) {
+                        IconButton({ calls.switchCamera() }, Modifier.align(Alignment.CenterEnd)) {
+                            Icon(Icons.Default.Cameraswitch, "Switch Camera", tint = Color.White)
+                        }
                     }
                 }
             }
@@ -328,7 +338,7 @@ private fun TileView(room: Room, tile: Tile, modifier: Modifier, fit: Boolean = 
         Box(Modifier.fillMaxSize().clip(RoundedCornerShape(12.dp))) {
             val video = tile.video
             if (video != null && !tile.undecryptable) {
-                VideoView(room, video, mirror = tile.local && !tile.screen, fit = fit, Modifier.fillMaxSize())
+                VideoView(room, video, mirror = tile.mirrored, fit = fit, Modifier.fillMaxSize())
             } else {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Avatar(tile.name, if (small) 40.dp else 64.dp, picture)
