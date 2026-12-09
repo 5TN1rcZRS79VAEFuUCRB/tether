@@ -90,12 +90,23 @@ final class ChatTests: XCTestCase {
         let photos = app.images.matching(NSPredicate(format: "label BEGINSWITH 'Photo'"))
         wait(photos.firstMatch, 20)
         sleep(2)
+        // The picker is another app's: what it shows, in case it changes.
+        let tree = XCTAttachment(string: app.debugDescription)
+        tree.name = "5-picker-tree"
+        tree.lifetime = .keepAlways
+        add(tree)
         shot("5-picker")
-        let shown = photos.allElementsBoundByIndex.filter(\.isHittable)
-        XCTAssertGreaterThanOrEqual(shown.count, 2, "photos to pick")
-        for photo in shown { photo.tap() }
+        let count = min(photos.count, 8)
+        XCTAssertGreaterThanOrEqual(count, 2, "photos to pick")
+        // Its photos don't count as hittable, so by where they are.
+        for index in 0..<count {
+            photos.element(boundBy: index).coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+            usleep(300_000)
+        }
         shot("5-picked")
-        app.buttons["Add"].tap()
+        let confirm = app.buttons.matching(NSPredicate(format: "label IN {'Add', 'Done'} OR identifier IN {'Add', 'Done'}")).firstMatch
+        wait(confirm, 10)
+        confirm.tap()
         let verdict = app.scrollViews.staticTexts
             .matching(NSPredicate(format: "label BEGINSWITH 'photos' OR label BEGINSWITH 'the sideways'")).firstMatch
         wait(verdict, 180)
