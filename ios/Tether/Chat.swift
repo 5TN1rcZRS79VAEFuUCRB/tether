@@ -300,8 +300,11 @@ struct ChatView: View {
             return loaded
         }
         if let loaded {
-            // Messages and what's under them ease in, except when the chat opens.
-            withAnimation(messages.isEmpty ? nil : .snappy(duration: 0.25)) { (conversation, messages) = loaded }
+            // What's under messages eases in. New messages don't: scrolling
+            // to them is the movement, and the two animated together made
+            // the chat drop and spring back when you sent one.
+            let arrived = loaded.1.last?.id != messages.last?.id || loaded.1.count != messages.count
+            withAnimation(arrived ? nil : .snappy(duration: 0.25)) { (conversation, messages) = loaded }
         }
         if reading { try? await client.sendReadReceipt(conversationId: id) }
     }
