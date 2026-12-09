@@ -147,6 +147,36 @@ final class ChatTests: XCTestCase {
         XCTAssert(atTheEnd(), "one swipe gets back to the end: message ends at \(long.frame.maxY), the box starts at \(message.frame.minY)")
     }
 
+    /// A voice message plays on while new messages push it off the screen.
+    private func voiceKeepsPlaying() {
+        let plays = app.buttons.matching(identifier: "Play")
+        let before = plays.count
+        let message = app.textViews["message"]
+        message.tap()
+        message.typeText("play it")
+        app.buttons["Send"].tap()
+        let arrived = expectation(for: NSPredicate(format: "count > %d", before), evaluatedWith: plays)
+        wait(for: [arrived], timeout: 60)
+        sleep(2)
+        plays.element(boundBy: plays.count - 1).tap()
+        wait(app.buttons["Pause"], 30)
+        message.tap()
+        message.typeText("it's playing")
+        app.buttons["Send"].tap()
+        wait(app.scrollViews.staticTexts["after the voice 25"], 90)
+        sleep(2)
+        shot("7-pushed-away")
+        // Back up to it: it's still going.
+        let from = app.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.3))
+        for _ in 1...8 where !app.buttons["Pause"].exists {
+            from.press(forDuration: 0.01, thenDragTo: from.withOffset(CGVector(dx: 0, dy: 300)), withVelocity: .slow, thenHoldForDuration: 0.2)
+            sleep(1)
+        }
+        shot("7-still-playing")
+        XCTAssert(app.buttons["Pause"].exists, "the voice message is still playing")
+        app.buttons["Pause"].firstMatch.tap()
+    }
+
     func testSignUpChatAndComeBack() {
         app.launch()
         wait(app.buttons["Create an Account"])
@@ -198,12 +228,16 @@ final class ChatTests: XCTestCase {
         wait(app.buttons["Edit"])
         shot("3-menu")
         app.buttons["Edit"].tap()
-        wait(app.staticTexts["Editing your message"])
-        XCTAssertEqual(message.value as? String, "my message")
-        message.typeText(" fixed")
-        app.buttons["Send"].tap()
+        // Changed where it is, not down in the message box.
+        let editor = app.descendants(matching: .any).matching(identifier: "edit message").firstMatch
+        wait(editor)
+        shot("3-editing")
+        XCTAssertEqual(editor.value as? String, "my message")
+        XCTAssertEqual(message.value as? String ?? "", "", "the message box stays as it was")
+        editor.typeText(" fixed")
+        app.buttons["Save"].tap()
         wait(app.scrollViews.staticTexts["my message fixed"])
-        XCTAssertEqual(message.value as? String ?? "", "")
+        XCTAssertFalse(editor.exists)
         app.scrollViews.staticTexts["my message fixed"].press(forDuration: 1)
         wait(app.buttons["Delete"])
         app.buttons["Delete"].tap()
@@ -266,6 +300,7 @@ final class ChatTests: XCTestCase {
         scrollThroughPictures()
         sendPhotos()
         openAtTheBottomOfALongMessage()
+        voiceKeepsPlaying()
         app.terminate()
         app.launch()
         wait(app.staticTexts["bob"])

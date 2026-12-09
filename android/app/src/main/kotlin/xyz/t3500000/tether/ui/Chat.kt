@@ -70,6 +70,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.TopAppBar
@@ -84,6 +85,14 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isAltPressed
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isShiftPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
@@ -132,9 +141,8 @@ fun Chat(tether: Tether, client: TetherClient, conversationId: String, onBack: (
     var error by remember { mutableStateOf<String?>(null) }
     var typing by remember { mutableStateOf<List<String>>(emptyList()) }
     var replyingTo by remember(conversationId) { mutableStateOf<Message?>(null) }
-    /** The message being changed, with what was being written before in [setAside]. */
+    /** The message being changed, where it is in the chat. */
     var editing by remember(conversationId) { mutableStateOf<Message?>(null) }
-    var setAside by remember(conversationId) { mutableStateOf("") }
     var deleting by remember(conversationId) { mutableStateOf<Message?>(null) }
     var recorder by remember { mutableStateOf<VoiceRecorder?>(null) }
     var recordedMs by remember { mutableStateOf(0L) }
@@ -200,7 +208,13 @@ fun Chat(tether: Tether, client: TetherClient, conversationId: String, onBack: (
             delay(250)
         }
     }
-    DisposableEffect(conversationId) { onDispose { recorder?.cancel() } }
+    DisposableEffect(conversationId) {
+        onDispose {
+            recorder?.cancel()
+            // A voice message plays while its chat is open.
+            Playback.stopVoice()
+        }
+    }
     val list = rememberLazyListState()
     /** The message just jumped to from a reply, outlined for a moment. */
     var highlighted by remember { mutableStateOf<String?>(null) }
@@ -247,8 +261,14 @@ fun Chat(tether: Tether, client: TetherClient, conversationId: String, onBack: (
     }
     fun stopEditing() {
         editing = null
-        draft = setAside
-        setAside = ""
+    }
+    fun saveEdit(message: Message, text: String) {
+        stopEditing()
+        val changed = text.trim()
+        if (changed.isEmpty() || changed == (message.body as? MessageBody.Text)?.text) return
+        scope.launch {
+            runCatching { client.editMessage(conversationId, message.id, changed) }.onFailure { error = it.message }
+        }
     }
     deleting?.let { message ->
         AlertDialog(
@@ -307,7 +327,7 @@ fun Chat(tether: Tether, client: TetherClient, conversationId: String, onBack: (
                     onDraft = {
                         draft = it
                         error = null
-                        val now = it.isNotEmpty() && editing == null
+                        val now = it.isNotEmpty()
                         scope.launch { runCatching { client.setTyping(conversationId, now) } }
                     },
                     error = error,
@@ -315,8 +335,9 @@ fun Chat(tether: Tether, client: TetherClient, conversationId: String, onBack: (
                     typing = typing,
                     replyingTo = replyingTo,
                     onCancelReply = { replyingTo = null },
-                    editing = editing,
-                    onCancelEdit = ::stopEditing,
+                    onEditLast = {
+                        messages.firstOrNull { editable(it) }?.let { editing = it; replyingTo = null }
+                    },
                     recordingMs = recorder?.let { recordedMs },
                     onRecord = {
                         val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
@@ -351,15 +372,7 @@ fun Chat(tether: Tether, client: TetherClient, conversationId: String, onBack: (
                     onFile = { pickFile.launch("*/*") },
                     onSend = {
                         val text = draft.trim()
-                        val edited = editing
-                        if (edited != null) {
-                            stopEditing()
-                            if (text.isNotEmpty() && text != (edited.body as? MessageBody.Text)?.text) {
-                                scope.launch {
-                                    runCatching { client.editMessage(conversationId, edited.id, text) }.onFailure { error = it.message }
-                                }
-                            }
-                        } else if (text.isNotEmpty()) {
+                        if (text.isNotEmpty()) {
                             draft = ""
                             val reply = replyingTo?.id
                             replyingTo = null
@@ -429,12 +442,13 @@ fun Chat(tether: Tether, client: TetherClient, conversationId: String, onBack: (
                         if (editing != null) stopEditing()
                         replyingTo = message
                     },
+                    editing = editing?.id == message.id,
                     onEdit = {
-                        if (editing == null) setAside = draft
                         replyingTo = null
                         editing = message
-                        draft = (message.body as? MessageBody.Text)?.text ?: ""
                     },
+                    onSaveEdit = { saveEdit(message, it) },
+                    onCancelEdit = ::stopEditing,
                     onDelete = { deleting = message },
                 )
             }
@@ -511,7 +525,11 @@ private fun MessageItem(
     onShowQuote: (String) -> Unit,
     onReact: (String?) -> Unit,
     onReply: () -> Unit,
+    /** Being changed, where it is: its text is a box. */
+    editing: Boolean,
     onEdit: () -> Unit,
+    onSaveEdit: (String) -> Unit,
+    onCancelEdit: () -> Unit,
     onDelete: () -> Unit,
 ) {
     val body = message.body
@@ -601,6 +619,7 @@ private fun MessageItem(
                 }
             }
             when (body) {
+                is MessageBody.Text if editing -> EditBox(body.text, onSaveEdit, onCancelEdit)
                 is MessageBody.Text -> {
                     LinkedText(body.text)
                     message.link?.let { LinkCard(client, it) }
@@ -697,7 +716,7 @@ private fun MessageItem(
                 DropdownMenuItem({ Text("Save") }, { menu = false; save.launch(body.attachment.name) })
             }
             if (answerable && outgoing) {
-                if (body is MessageBody.Text) DropdownMenuItem({ Text("Edit") }, { menu = false; onEdit() })
+                if (editable(message)) DropdownMenuItem({ Text("Edit") }, { menu = false; onEdit() })
                 DropdownMenuItem({ Text("Delete", color = MaterialTheme.colorScheme.error) }, { menu = false; onDelete() })
             }
         }
@@ -792,8 +811,8 @@ private fun Composer(
     typing: List<String>,
     replyingTo: Message?,
     onCancelReply: () -> Unit,
-    editing: Message?,
-    onCancelEdit: () -> Unit,
+    /** Up on a keyboard, in an empty box: change your last message. */
+    onEditLast: () -> Unit,
     recordingMs: Long?,
     onRecord: () -> Unit,
     onCancelRecording: () -> Unit,
@@ -808,9 +827,9 @@ private fun Composer(
     var field by remember { mutableStateOf(TextFieldValue(draft, TextRange(draft.length))) }
     if (field.text != draft) field = TextFieldValue(draft, TextRange(draft.length))
     var emojis by remember { mutableStateOf(false) }
-    // Choosing Reply or Edit puts the cursor here.
-    LaunchedEffect(replyingTo?.id, editing?.id) {
-        if (replyingTo != null || editing != null) runCatching { focus.requestFocus() }
+    // Choosing Reply puts the cursor here.
+    LaunchedEffect(replyingTo?.id) {
+        if (replyingTo != null) runCatching { focus.requestFocus() }
     }
     Column(Modifier.fillMaxWidth().navigationBarsPadding().imePadding()) {
         if (typing.isNotEmpty()) {
@@ -835,12 +854,6 @@ private fun Composer(
                     overflow = TextOverflow.Ellipsis,
                 )
                 IconButton(onCancelReply) { Icon(Icons.Default.Close, "Cancel Reply") }
-            }
-        }
-        if (editing != null) {
-            Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("Editing your message", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
-                IconButton(onCancelEdit) { Icon(Icons.Default.Close, "Cancel Edit") }
             }
         }
         error?.let {
@@ -875,7 +888,7 @@ private fun Composer(
                 trailingIcon = {
                     Row {
                         IconButton({ emojis = true }, enabled = enabled) { Icon(Icons.Outlined.EmojiEmotions, "Insert an Emoji") }
-                        if (draft.isEmpty() && editing == null) {
+                        if (draft.isEmpty()) {
                             IconButton(onCamera, enabled = enabled) { Icon(Icons.Outlined.PhotoCamera, "Take Photo") }
                         }
                     }
@@ -888,7 +901,16 @@ private fun Composer(
                     unfocusedIndicatorColor = androidx.compose.ui.graphics.Color.Transparent,
                     disabledIndicatorColor = androidx.compose.ui.graphics.Color.Transparent,
                 ),
-                modifier = Modifier.weight(1f).focusRequester(focus),
+                modifier = Modifier.weight(1f).focusRequester(focus).onPreviewKeyEvent { event ->
+                    val up = event.type == KeyEventType.KeyDown && event.key == Key.DirectionUp &&
+                        !event.isShiftPressed && !event.isCtrlPressed && !event.isAltPressed
+                    if (up && draft.isEmpty()) {
+                        onEditLast()
+                        true
+                    } else {
+                        false
+                    }
+                },
             )
             if (emojis) {
                 EmojiPicker({ emojis = false }) { emoji ->
@@ -901,7 +923,7 @@ private fun Composer(
                     runCatching { focus.requestFocus() }
                 }
             }
-            if (draft.isBlank() && editing == null) {
+            if (draft.isBlank()) {
                 FilledIconButton(onRecord, Modifier.padding(start = 8.dp), enabled = enabled) {
                     Icon(Icons.Default.Mic, "Record a Voice Message")
                 }
@@ -910,6 +932,41 @@ private fun Composer(
                     Icon(Icons.AutoMirrored.Filled.Send, "Send")
                 }
             }
+        }
+    }
+}
+
+/** Yours, text, and sent (or on its way). */
+private fun editable(message: Message): Boolean =
+    message.outgoing && message.body is MessageBody.Text && message.status != MessageStatus.FAILED
+
+/**
+ * Changing a message where it is. On a keyboard, Enter saves, Shift+Enter
+ * starts a new line and Escape puts it back.
+ */
+@Composable
+private fun EditBox(original: String, onSave: (String) -> Unit, onCancel: () -> Unit) {
+    var field by remember { mutableStateOf(TextFieldValue(original, TextRange(original.length))) }
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
+    Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+        OutlinedTextField(
+            value = field,
+            onValueChange = { field = it },
+            maxLines = 10,
+            shape = RoundedCornerShape(16.dp),
+            modifier = Modifier.fillMaxWidth().focusRequester(focus).semantics { contentDescription = "Edit Message" }.onPreviewKeyEvent { event ->
+                if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                when {
+                    event.key == Key.Enter && !event.isShiftPressed -> { onSave(field.text); true }
+                    event.key == Key.Escape -> { onCancel(); true }
+                    else -> false
+                }
+            },
+        )
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
+            TextButton(onCancel) { Text("Cancel") }
+            Button({ onSave(field.text) }, Modifier.padding(start = 8.dp)) { Text("Save") }
         }
     }
 }

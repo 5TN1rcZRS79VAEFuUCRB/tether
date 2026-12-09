@@ -43,6 +43,8 @@ final class Draft {
 struct MessageField: UIViewRepresentable {
     let draft: Draft
     let onEdit: () -> Void
+    /// Up arrow on a keyboard while the box is empty.
+    var onUp: () -> Void = {}
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -55,6 +57,7 @@ struct MessageField: UIViewRepresentable {
     func updateUIView(_ view: GrowingTextView, context: Context) {
         context.coordinator.draft = draft
         context.coordinator.onEdit = onEdit
+        view.onUp = onUp
         view.isEditable = context.environment.isEnabled
     }
 
@@ -76,6 +79,18 @@ struct MessageField: UIViewRepresentable {
 }
 
 final class GrowingTextView: UITextView {
+    var onUp: () -> Void = {}
+
+    override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        let plain: UIKeyModifierFlags = [.shift, .control, .alternate, .command]
+        if let key = presses.first?.key, key.keyCode == .keyboardUpArrow,
+           key.modifierFlags.intersection(plain).isEmpty, (text ?? "").isEmpty {
+            onUp()
+            return
+        }
+        super.pressesBegan(presses, with: event)
+    }
+
     init() {
         super.init(frame: .zero, textContainer: nil)
         font = .preferredFont(forTextStyle: .body)

@@ -79,6 +79,17 @@ pub struct ConversationView {
     /// Each video on screen, by message: kept when its message is redrawn,
     /// so it plays on.
     videos: RefCell<HashMap<String, Rc<Video>>>,
+    /// The message being edited, where it is in the chat.
+    editing: RefCell<Option<Editing>>,
+}
+
+/// A message's text, swapped for a box to change it in.
+struct Editing {
+    id: String,
+    original: String,
+    /// The box and what's under it; moved into the message when it's redrawn.
+    frame: gtk::Box,
+    editor: gtk::TextView,
 }
 
 /// Easing down to a message that just came.
@@ -125,8 +136,13 @@ struct Playing {
     /// The bubble's controls; replaced when the messages are redrawn.
     button: RefCell<gtk::Button>,
     label: RefCell<gtk::Label>,
+    slider: RefCell<gtk::Scale>,
     total: String,
     icon: &'static str,
+    /// Where to go once the player knows the length (it can't seek before).
+    pending: Cell<Option<Duration>>,
+    /// The slider was just moved: don't move it back to where the sound was.
+    moved_at: Cell<Option<std::time::Instant>>,
 }
 
 impl ConversationView {
@@ -302,6 +318,7 @@ impl ConversationView {
             selection: RefCell::default(),
             dragging: Cell::default(),
             videos: RefCell::default(),
+            editing: RefCell::default(),
         });
         view.add_selecting();
         view.mic.connect_clicked(clone!(
@@ -405,6 +422,23 @@ impl ConversationView {
                 if key == gdk::Key::Escape && view.replying_to.borrow().is_some() {
                     view.set_reply(None);
                     return glib::Propagation::Stop;
+                }
+                // Up in an empty box: change your last message.
+                let plain = !state.intersects(
+                    gdk::ModifierType::SHIFT_MASK | gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::ALT_MASK,
+                );
+                if matches!(key, gdk::Key::Up | gdk::Key::KP_Up) && plain && view.input.buffer().char_count() == 0 {
+                    let last = view
+                        .rows
+                        .borrow()
+                        .iter()
+                        .rev()
+                        .find(|row| editable(&row.shown.message))
+                        .map(|row| row.shown.message.id.clone());
+                    if let Some(id) = last {
+                        view.start_edit(&id);
+                        return glib::Propagation::Stop;
+                    }
                 }
                 glib::Propagation::Proceed
             }
@@ -526,27 +560,42 @@ impl ConversationView {
         });
     }
 
-    /// A voice message: play/pause, and where it's at.
+    /// A voice message: play/pause, where it's at, and a slider to move through it.
     fn voice_widget(self: &Rc<Self>, ui: &Rc<Ui>, attachment: &Attachment) -> gtk::Widget {
         let total = attachment.duration_ms.map(tether_core::format_duration).unwrap_or_default();
         let button = gtk::Button::builder().icon_name("media-playback-start-symbolic").tooltip_text("Play").build();
         button.add_css_class("circular");
+        button.set_valign(gtk::Align::Center);
         // A recording, or any other sound file.
         let icon = if attachment.voice { "🎤" } else { "🎵" };
         let label = gtk::Label::builder().label(format!("{icon} {total}")).xalign(0.0).build();
         label.add_css_class("numeric");
-        let line = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+        let length = attachment.duration_ms.filter(|ms| *ms > 0).unwrap_or(1000) as f64;
+        let slider = gtk::Scale::with_range(gtk::Orientation::Horizontal, 0.0, length, 100.0);
+        slider.set_draw_value(false);
+        slider.set_width_request(220);
+        slider.set_tooltip_text(Some("Move Through It"));
+        slider.update_property(&[gtk::accessible::Property::Label("Where it's at")]);
+        let column = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        column.append(&slider);
+        column.append(&label);
+        label.set_margin_start(10);
+        let line = gtk::Box::new(gtk::Orientation::Horizontal, 4);
         line.append(&button);
-        line.append(&label);
+        line.append(&column);
         // Redrawn while playing: take over the new controls.
         if let Some(playing) = self.playing.borrow().as_ref().filter(|playing| playing.blob_id == attachment.blob_id) {
             *playing.button.borrow_mut() = button.clone();
             *playing.label.borrow_mut() = label.clone();
+            *playing.slider.borrow_mut() = slider.clone();
+            if let Some(total) = playing.player.duration() {
+                slider.set_range(0.0, total.as_millis().max(1) as f64);
+            }
+            slider.set_value(playing.player.position().as_millis() as f64);
             if !playing.paused.get() {
                 button.set_icon_name("media-playback-pause-symbolic");
             }
         }
-        let attachment = attachment.clone();
         button.connect_clicked(clone!(
             #[weak(rename_to = view)]
             self,
@@ -554,6 +603,10 @@ impl ConversationView {
             ui,
             #[weak]
             label,
+            #[weak]
+            slider,
+            #[strong]
+            attachment,
             move |button| {
                 let current = view.playing.borrow().clone();
                 if let Some(playing) = current.filter(|playing| playing.blob_id == attachment.blob_id) {
@@ -566,60 +619,126 @@ impl ConversationView {
                     }
                     return;
                 }
-                view.stop_playing();
-                let (attachment, button, total) = (
-                    attachment.clone(),
-                    button.clone(),
-                    attachment.duration_ms.map(tether_core::format_duration).unwrap_or_default(),
-                );
-                glib::spawn_future_local(clone!(
-                    #[weak]
-                    view,
-                    #[weak]
-                    ui,
-                    #[weak]
-                    label,
-                    async move {
-                        let Some(bytes) = fetch(&ui, &attachment).await else { return };
-                        let ended = Rc::downgrade(&view);
-                        let player = match media::Player::new(bytes, move |_| {
-                            if let Some(view) = ended.upgrade() {
-                                view.stop_playing();
-                            }
-                        }) {
-                            Ok(player) => player,
-                            Err(error) => return ui.toast(&format!("Couldn't play it: {error}")),
-                        };
-                        player.play();
-                        button.set_icon_name("media-playback-pause-symbolic");
-                        let playing = Rc::new(Playing {
-                            blob_id: attachment.blob_id.clone(),
-                            player,
-                            paused: Cell::new(false),
-                            button: RefCell::new(button),
-                            label: RefCell::new(label),
-                            total,
-                            icon,
-                        });
-                        *view.playing.borrow_mut() = Some(playing.clone());
-                        let weak = Rc::downgrade(&playing);
-                        glib::timeout_add_local(Duration::from_millis(250), move || {
-                            let Some(playing) = weak.upgrade() else { return glib::ControlFlow::Break };
-                            let at = tether_core::format_duration(playing.player.position().as_millis() as u64);
-                            let total = match playing.player.duration() {
-                                Some(total) if playing.total.is_empty() => {
-                                    tether_core::format_duration(total.as_millis() as u64)
-                                }
-                                _ => playing.total.clone(),
-                            };
-                            playing.label.borrow().set_label(&format!("{} {at} / {total}", playing.icon));
-                            glib::ControlFlow::Continue
-                        });
+                // From where the slider is, unless that's the very end.
+                let from = Duration::from_millis(slider.value() as u64);
+                let from = (slider.value() < slider.adjustment().upper() - 500.0).then_some(from);
+                view.start_playing(&ui, &attachment, button, &label, &slider, icon, from);
+            }
+        ));
+        slider.connect_change_value(clone!(
+            #[weak(rename_to = view)]
+            self,
+            #[weak]
+            ui,
+            #[weak]
+            button,
+            #[weak]
+            label,
+            #[strong]
+            attachment,
+            #[upgrade_or]
+            glib::Propagation::Proceed,
+            move |slider, _, value| {
+                let to = Duration::from_millis(value.clamp(0.0, slider.adjustment().upper()) as u64);
+                let current = view.playing.borrow().clone();
+                match current.filter(|playing| playing.blob_id == attachment.blob_id) {
+                    Some(playing) => {
+                        playing.moved_at.set(Some(std::time::Instant::now()));
+                        if playing.player.duration().is_some() {
+                            playing.player.seek(to);
+                        } else {
+                            playing.pending.set(Some(to));
+                        }
                     }
-                ));
+                    // Moving it plays from there.
+                    None => view.start_playing(&ui, &attachment, &button, &label, slider, icon, Some(to)),
+                }
+                glib::Propagation::Proceed
             }
         ));
         line.upcast()
+    }
+
+    /// Fetch a voice message and play it, from `from` if given.
+    #[allow(clippy::too_many_arguments)]
+    fn start_playing(
+        self: &Rc<Self>,
+        ui: &Rc<Ui>,
+        attachment: &Attachment,
+        button: &gtk::Button,
+        label: &gtk::Label,
+        slider: &gtk::Scale,
+        icon: &'static str,
+        from: Option<Duration>,
+    ) {
+        self.stop_playing();
+        let (attachment, button, label, slider) = (attachment.clone(), button.clone(), label.clone(), slider.clone());
+        let total = attachment.duration_ms.map(tether_core::format_duration).unwrap_or_default();
+        glib::spawn_future_local(clone!(
+            #[weak(rename_to = view)]
+            self,
+            #[weak]
+            ui,
+            async move {
+                let Some(bytes) = fetch(&ui, &attachment).await else { return };
+                // Someone else started meanwhile.
+                if view.playing.borrow().is_some() {
+                    return;
+                }
+                let ended = Rc::downgrade(&view);
+                let player = match media::Player::new(bytes, move |_| {
+                    if let Some(view) = ended.upgrade() {
+                        view.stop_playing();
+                    }
+                }) {
+                    Ok(player) => player,
+                    Err(error) => return ui.toast(&format!("Couldn't play it: {error}")),
+                };
+                player.play();
+                button.set_icon_name("media-playback-pause-symbolic");
+                let playing = Rc::new(Playing {
+                    blob_id: attachment.blob_id.clone(),
+                    player,
+                    paused: Cell::new(false),
+                    button: RefCell::new(button),
+                    label: RefCell::new(label),
+                    slider: RefCell::new(slider),
+                    total,
+                    icon,
+                    pending: Cell::new(from),
+                    moved_at: Cell::new(from.map(|_| std::time::Instant::now())),
+                });
+                *view.playing.borrow_mut() = Some(playing.clone());
+                let weak = Rc::downgrade(&playing);
+                glib::timeout_add_local(Duration::from_millis(100), move || {
+                    let Some(playing) = weak.upgrade() else { return glib::ControlFlow::Break };
+                    let length = playing.player.duration();
+                    if let Some(length) = length {
+                        if let Some(to) = playing.pending.take() {
+                            playing.player.seek(to.min(length));
+                        }
+                        let slider = playing.slider.borrow();
+                        if (slider.adjustment().upper() - length.as_millis() as f64).abs() > 1.0 {
+                            slider.set_range(0.0, length.as_millis().max(1) as f64);
+                        }
+                    }
+                    let position = playing.player.position();
+                    let just_moved = playing.moved_at.get().is_some_and(|at| at.elapsed() < Duration::from_millis(600));
+                    if !just_moved && playing.pending.get().is_none() {
+                        playing.slider.borrow().set_value(position.as_millis() as f64);
+                    }
+                    let at = tether_core::format_duration(position.as_millis() as u64);
+                    let total = match length {
+                        Some(total) if playing.total.is_empty() => {
+                            tether_core::format_duration(total.as_millis() as u64)
+                        }
+                        _ => playing.total.clone(),
+                    };
+                    playing.label.borrow().set_label(&format!("{} {at} / {total}", playing.icon));
+                    glib::ControlFlow::Continue
+                });
+            }
+        ));
     }
 
     /// Stop the voice message that's playing, if any.
@@ -627,6 +746,7 @@ impl ConversationView {
         if let Some(playing) = self.playing.borrow_mut().take() {
             playing.button.borrow().set_icon_name("media-playback-start-symbolic");
             playing.label.borrow().set_label(&format!("{} {}", playing.icon, playing.total));
+            playing.slider.borrow().set_value(0.0);
             // It may be the player saying it's done: don't drop it from inside that.
             glib::idle_add_local_once(move || drop(playing));
         }
@@ -888,6 +1008,12 @@ impl ConversationView {
             self.gliding.set(Glide::Wanted);
         }
         *self.rows.borrow_mut() = rows;
+        let gone = self.editing.borrow().as_ref().is_some_and(|editing| {
+            !self.rows.borrow().iter().any(|row| row.shown.message.id == editing.id && editable(&row.shown.message))
+        });
+        if gone {
+            self.end_edit(false);
+        }
         if self.selection.borrow().is_some() {
             self.show_selection();
         }
@@ -918,7 +1044,7 @@ impl ConversationView {
         let busy = |view: &Self, x: f64, y: f64| {
             let mut widget = view.messages.pick(x, y, gtk::PickFlags::DEFAULT);
             while let Some(current) = widget {
-                if current.is::<gtk::Button>() || current.is::<gtk::Scale>() {
+                if current.is::<gtk::Button>() || current.is::<gtk::Scale>() || current.is::<gtk::TextView>() {
                     return true;
                 }
                 widget = current.parent();
@@ -1328,6 +1454,15 @@ impl ConversationView {
                 label.add_css_class("message-text");
                 label.set_cursor_from_name(Some("text"));
                 content.append(&label);
+                if let Some(editing) = self.editing.borrow().as_ref().filter(|editing| editing.id == message.id) {
+                    let focused = editing.editor.has_focus();
+                    editing.frame.unparent();
+                    content.append(&editing.frame);
+                    label.set_visible(false);
+                    if focused {
+                        editing.editor.grab_focus();
+                    }
+                }
                 words = Some(label);
                 if let Some(link) = link {
                     content.append(&self.link_card(ui, &message.id, link));
@@ -1710,16 +1845,13 @@ impl ConversationView {
             ));
             actions.add_action(&copy);
             menu.append(Some("Copy Text"), Some("msg.copy"));
-            if message.outgoing && message.status != MessageStatus::Failed {
+            if editable(message) {
                 let edit = gio::SimpleAction::new("edit", None);
-                let (id, current) = (message.id.clone(), text_of(message));
+                let id = message.id.clone();
                 edit.connect_activate(clone!(
                     #[weak(rename_to = view)]
                     self,
-                    move |_, _| {
-                        let (id, current) = (id.clone(), current.clone());
-                        glib::spawn_future_local(async move { view.edit(id, current).await });
-                    }
+                    move |_, _| view.start_edit(&id)
                 ));
                 actions.add_action(&edit);
                 menu.append(Some("Edit"), Some("msg.edit"));
@@ -1805,15 +1937,119 @@ impl ConversationView {
         bubble.add_controller(keys);
     }
 
-    async fn edit(self: Rc<Self>, message_id: String, current: String) {
-        let Some(ui) = self.ui.upgrade() else { return };
-        let Some(text) = dialogs::ask_text(&ui.window, "Edit Message", "", "Message", &current, "Save").await else {
+    /// Change a message of yours where it is: its text turns into a box.
+    /// Enter saves, Shift+Enter starts a new line, Escape puts it back.
+    fn start_edit(self: &Rc<Self>, id: &str) {
+        if self.editing.borrow().as_ref().is_some_and(|editing| editing.id == id) {
+            if let Some(editing) = self.editing.borrow().as_ref() {
+                editing.editor.grab_focus();
+            }
+            return;
+        }
+        self.end_edit(false);
+        let rows = self.rows.borrow();
+        let Some(row) = rows.iter().find(|row| row.shown.message.id == id && editable(&row.shown.message)) else {
             return;
         };
-        let (client, id) = (ui.client.clone(), self.id.clone());
-        if let Err(error) = rt::run(async move { client.edit_message(&id, &message_id, &text).await }).await {
-            ui.toast(&error.to_string());
+        let Some(label) = row.label.clone() else { return };
+        let original = text_of(&row.shown.message);
+        drop(rows);
+        let editor = gtk::TextView::builder()
+            .wrap_mode(gtk::WrapMode::WordChar)
+            .accepts_tab(false)
+            .hexpand(true)
+            .top_margin(2)
+            .bottom_margin(2)
+            .build();
+        editor.update_property(&[gtk::accessible::Property::Label("Edit Message")]);
+        editor.buffer().set_text(&original);
+        let field = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        field.add_css_class("composer-frame");
+        field.append(&editor);
+        let hint = gtk::Label::builder().label("Escape to cancel · Enter to save").xalign(0.0).build();
+        hint.add_css_class("meta");
+        let cancel = gtk::Button::builder().label("Cancel").build();
+        cancel.add_css_class("flat");
+        cancel.add_css_class("small");
+        let save = gtk::Button::builder().label("Save").build();
+        save.add_css_class("suggested-action");
+        save.add_css_class("small");
+        let line = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        hint.set_hexpand(true);
+        line.append(&hint);
+        line.append(&cancel);
+        line.append(&save);
+        let frame = gtk::Box::new(gtk::Orientation::Vertical, 4);
+        frame.add_css_class("editing");
+        frame.append(&field);
+        frame.append(&line);
+        if let Some(content) = label.parent().and_downcast::<gtk::Box>() {
+            content.insert_child_after(&frame, Some(&label));
         }
+        label.set_visible(false);
+        let keys = gtk::EventControllerKey::builder().propagation_phase(gtk::PropagationPhase::Capture).build();
+        keys.connect_key_pressed(clone!(
+            #[weak(rename_to = view)]
+            self,
+            #[upgrade_or]
+            glib::Propagation::Proceed,
+            move |_, key, _, state| {
+                let enter = matches!(key, gdk::Key::Return | gdk::Key::KP_Enter);
+                if enter && !state.contains(gdk::ModifierType::SHIFT_MASK) {
+                    view.end_edit(true);
+                    return glib::Propagation::Stop;
+                }
+                if key == gdk::Key::Escape {
+                    view.end_edit(false);
+                    return glib::Propagation::Stop;
+                }
+                glib::Propagation::Proceed
+            }
+        ));
+        editor.add_controller(keys);
+        cancel.connect_clicked(clone!(
+            #[weak(rename_to = view)]
+            self,
+            move |_| view.end_edit(false)
+        ));
+        save.connect_clicked(clone!(
+            #[weak(rename_to = view)]
+            self,
+            move |_| view.end_edit(true)
+        ));
+        *self.editing.borrow_mut() = Some(Editing { id: id.to_owned(), original, frame, editor: editor.clone() });
+        editor.grab_focus();
+        let buffer = editor.buffer();
+        buffer.place_cursor(&buffer.end_iter());
+    }
+
+    /// Stop editing, saving what's in the box if `save`.
+    fn end_edit(self: &Rc<Self>, save: bool) {
+        let Some(editing) = self.editing.borrow_mut().take() else { return };
+        let buffer = editing.editor.buffer();
+        let (start, end) = buffer.bounds();
+        let text = buffer.text(&start, &end, false).trim().to_owned();
+        let had_focus = editing.editor.has_focus();
+        if let Some(content) = editing.frame.parent().and_downcast::<gtk::Box>() {
+            // The text it stood in for.
+            if let Some(label) = editing.frame.prev_sibling() {
+                label.set_visible(true);
+            }
+            content.remove(&editing.frame);
+        }
+        if had_focus || save {
+            self.focus_composer();
+        }
+        if !save || text.is_empty() || text == editing.original {
+            return;
+        }
+        let Some(ui) = self.ui.upgrade() else { return };
+        let (client, id, message_id) = (ui.client.clone(), self.id.clone(), editing.id);
+        glib::spawn_future_local(async move {
+            if let Err(error) = rt::run(async move { client.edit_message(&id, &message_id, &text).await }).await {
+                ui.toast(&format!("Not saved: {error}"));
+            }
+        });
     }
 
     async fn delete(self: Rc<Self>, message_id: String) {
@@ -2081,6 +2317,11 @@ fn menu_for(conversation: &Conversation, has_picture: bool) -> gio::Menu {
 /// The attachment's type, guessed from its name when the sender didn't say.
 /// Sending usually takes a moment; only say so when it takes longer.
 const SLOW_SEND: Duration = Duration::from_millis(1500);
+
+/// Yours, text, and sent (or on its way).
+fn editable(message: &Message) -> bool {
+    message.outgoing && matches!(message.body, MessageBody::Text { .. }) && message.status != MessageStatus::Failed
+}
 
 fn sending_slowly(message: &Message) -> bool {
     let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as i64;

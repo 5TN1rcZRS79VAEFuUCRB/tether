@@ -125,6 +125,9 @@ button.reaction.mine {
     background-color: alpha(currentColor, 0.1);
     padding: 7px 12px;
 }
+.editing {
+    margin: 2px 0 4px 0;
+}
 .composer-frame textview {
     background: none;
 }

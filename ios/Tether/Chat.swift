@@ -97,7 +97,11 @@ struct ChatView: View {
             model.visible = id
             model.notifications.clear(id)
         }
-        .onDisappear { if model.visible == id { model.visible = nil } }
+        .onDisappear {
+            if model.visible == id { model.visible = nil }
+            // A voice message plays while its chat is open.
+            VoicePlayer.stopCurrent()
+        }
         .onReceive(model.events, perform: heard)
         .onChange(of: model.active) { if model.active { Task { await reload() } } }
         .photosPicker(isPresented: $choosingPicture, selection: $groupPicture, matching: .images)
@@ -159,7 +163,12 @@ struct ChatView: View {
         case .left:
             Text("You're no longer in this conversation.").foregroundStyle(.secondary).padding().frame(maxWidth: .infinity)
         default:
-            Composer(client: client, id: id, typing: typing, replyingTo: $replyingTo, editing: $editing, error: $error)
+            Composer(client: client, id: id, typing: typing, replyingTo: $replyingTo, error: $error) {
+                if let last = messages.last(where: \.editable) {
+                    replyingTo = nil
+                    editing = last
+                }
+            }
                 .disabled(conversation == nil)
         }
     }
@@ -177,7 +186,10 @@ struct ChatView: View {
             highlighted: highlighted == message.id,
             onQuote: { show($0, scroll) },
             onReact: { react(message, $0) },
-            onAction: { act($0, on: message) }
+            onAction: { act($0, on: message) },
+            editing: editing?.id == message.id,
+            onSaveEdit: { save(message, $0) },
+            onCancelEdit: { editing = nil }
         )
         .id(message.id)
     }
@@ -227,6 +239,17 @@ struct ChatView: View {
         Task {
             try? await Task.sleep(for: .seconds(1.5))
             if highlighted == quoted { withAnimation { highlighted = nil } }
+        }
+    }
+
+    private func save(_ message: Message, _ text: String) {
+        editing = nil
+        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, text != message.preview(full: true) else { return }
+        Task {
+            do { try await client.editMessage(conversationId: id, messageId: message.id, text: text) } catch {
+                self.error = error.text
+            }
         }
     }
 
@@ -367,6 +390,12 @@ extension Message: Identifiable {
 
     var date: Date { Date(timeIntervalSince1970: Double(sentAt) / 1000) }
 
+    /// Yours, text, and sent (or on its way).
+    var editable: Bool {
+        guard outgoing, status != .failed, case .text = body else { return false }
+        return true
+    }
+
     func preview(full: Bool) -> String {
         if full, case .text(let text, _) = body { return text }
         return preview
@@ -387,6 +416,10 @@ struct MessageRow: View {
     let onQuote: (String) -> Void
     let onReact: (String?) -> Void
     let onAction: (Action) -> Void
+    /// Being changed, where it is: its text is a box.
+    var editing = false
+    var onSaveEdit: (String) -> Void = { _ in }
+    var onCancelEdit: () -> Void = {}
     @Environment(AppModel.self) private var model
     /// Sending usually takes a moment; only say so when it takes longer.
     @State private var slow = false
@@ -444,6 +477,8 @@ struct MessageRow: View {
     @ViewBuilder
     private var content: some View {
         switch message.body {
+        case .text(let text, _) where editing:
+            EditBox(original: text, onSave: onSaveEdit, onCancel: onCancelEdit)
         case .text(let text, _):
             let parts = textParts(text: text)
             if parts.contains(where: \.link) { Text(linked(parts)) } else { Text(text) }
@@ -514,7 +549,7 @@ struct MessageRow: View {
         switch message.body {
         case .text, .attachment:
             if canAnswer, message.status != .failed {
-                if case .text = message.body { Button("Edit", systemImage: "pencil") { onAction(.edit) } }
+                if message.editable { Button("Edit", systemImage: "pencil") { onAction(.edit) } }
                 Button("Delete", systemImage: "trash", role: .destructive) { onAction(.delete) }
             }
         default:
@@ -610,12 +645,11 @@ private struct Composer: View {
     let id: String
     let typing: [String]
     @Binding var replyingTo: Message?
-    @Binding var editing: Message?
     @Binding var error: String?
+    /// Up on a keyboard, in an empty box: change your last message.
+    let onEditLast: () -> Void
     @Environment(AppModel.self) private var model
     @State private var draft = Draft()
-    /// What was being written before editing a message.
-    @State private var setAside = ""
     @State private var recorder: VoiceRecorder?
     @State private var takingPhoto = false
     @State private var choosingPhoto = false
@@ -640,13 +674,6 @@ private struct Composer: View {
                     Button("Cancel Reply", systemImage: "xmark") { replyingTo = nil }.labelStyle(.iconOnly)
                 }
             }
-            if editing != nil {
-                HStack {
-                    Text("Editing your message").font(.caption)
-                    Spacer()
-                    Button("Cancel Edit", systemImage: "xmark") { editing = nil }.labelStyle(.iconOnly)
-                }
-            }
             if sending > 0 { Text("Sending the file…").font(.caption).foregroundStyle(.secondary) }
             if let error { ErrorText(error).font(.caption) }
             if let recorder { recording(recorder) } else { entry }
@@ -654,15 +681,6 @@ private struct Composer: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
         .onChange(of: replyingTo?.id) { if replyingTo != nil { draft.focus() } }
-        .onChange(of: editing?.id) { old, new in
-            if old == nil { setAside = draft.text }
-            if let message = editing {
-                draft.put(message.preview(full: true))
-                draft.focus()
-            } else if new == nil {
-                draft.put(setAside)
-            }
-        }
         .onDisappear { recorder?.cancel() }
         .fullScreenCover(isPresented: $takingPhoto) {
             CameraView { photo in send([{ try await offMain { try Outgoing(photo: photo) } }]) }.ignoresSafeArea()
@@ -696,7 +714,7 @@ private struct Composer: View {
             }
             .labelStyle(.iconOnly)
             .font(.title)
-            MessageField(draft: draft, onEdit: edited)
+            MessageField(draft: draft, onEdit: edited, onUp: onEditLast)
                 .overlay(alignment: .topLeading) {
                     if draft.empty {
                         Text("Message")
@@ -708,14 +726,14 @@ private struct Composer: View {
                     }
                 }
                 .overlay(alignment: .trailing) {
-                    if CameraView.available, draft.empty, editing == nil {
+                    if CameraView.available, draft.empty {
                         Button("Take Photo", systemImage: "camera") { takingPhoto = true }
                             .labelStyle(.iconOnly)
                             .padding(.horizontal, 12)
                     }
                 }
                 .background(.quaternary, in: .rect(cornerRadius: 20))
-            if draft.blank, editing == nil {
+            if draft.blank {
                 Button("Record a Voice Message", systemImage: "mic.circle.fill", action: record).labelStyle(.iconOnly).font(.title)
             } else {
                 Button("Send", systemImage: "arrow.up.circle.fill", action: sendText).labelStyle(.iconOnly).font(.title)
@@ -742,22 +760,12 @@ private struct Composer: View {
 
     private func edited() {
         if !draft.empty { error = nil }
-        let typing = !draft.empty && editing == nil
+        let typing = !draft.empty
         Task { try? await client.setTyping(conversationId: id, typing: typing) }
     }
 
     private func sendText() {
         let text = draft.take().trimmingCharacters(in: .whitespacesAndNewlines)
-        if let message = editing {
-            editing = nil
-            guard !text.isEmpty, text != message.preview(full: true) else { return }
-            Task {
-                do { try await client.editMessage(conversationId: id, messageId: message.id, text: text) } catch {
-                    self.error = error.text
-                }
-            }
-            return
-        }
         guard !text.isEmpty else { return }
         let reply = replyingTo?.id
         replyingTo = nil
@@ -815,6 +823,47 @@ private struct Composer: View {
             } catch {
                 self.error = error.text
             }
+        }
+    }
+}
+
+/// Changing a message where it is. On a keyboard, Return saves,
+/// Shift+Return starts a new line and Escape puts it back.
+private struct EditBox: View {
+    let original: String
+    let onSave: (String) -> Void
+    let onCancel: () -> Void
+    @State private var text = ""
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        VStack(alignment: .trailing, spacing: 6) {
+            TextField("Edit Message", text: $text, axis: .vertical)
+                .lineLimit(1...10)
+                .focused($focused)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(.quaternary, in: .rect(cornerRadius: 16))
+                .accessibilityIdentifier("edit message")
+                .onKeyPress(.return, phases: .down) { press in
+                    if press.modifiers.contains(.shift) { return .ignored }
+                    onSave(text)
+                    return .handled
+                }
+                .onKeyPress(.escape) {
+                    onCancel()
+                    return .handled
+                }
+            HStack {
+                Button("Cancel", action: onCancel).buttonStyle(.bordered)
+                Button("Save") { onSave(text) }.buttonStyle(.borderedProminent)
+            }
+            .controlSize(.small)
+        }
+        .padding(.vertical, 4)
+        .onAppear {
+            text = original
+            focused = true
         }
     }
 }

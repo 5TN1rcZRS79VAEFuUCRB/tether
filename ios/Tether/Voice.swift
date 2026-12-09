@@ -54,48 +54,78 @@ final class VoiceRecorder {
 }
 
 /// Plays one voice message at a time, from memory: decrypted ones never
-/// touch the disk.
+/// touch the disk. Voice messages play here rather than in their row, so one
+/// keeps going when new messages push it off the screen or you scroll away;
+/// its row shows it again when it's back.
 @MainActor @Observable
 final class VoicePlayer: NSObject, AVAudioPlayerDelegate {
-    @ObservationIgnored private static weak var current: VoicePlayer?
+    static let shared = VoicePlayer()
     @ObservationIgnored private var player: AVAudioPlayer?
+    /// The voice message playing or paused, by its blob id.
+    private(set) var blobId: String?
     private(set) var playing = false
-    private(set) var loading = false
-    private(set) var failed = false
+    private(set) var loading: String?
+    private(set) var failed: String?
+    /// Moved by hand: what's shown follows even while paused.
+    private(set) var moved = 0
 
     /// CallKit set the session up for a call.
     private static var inCall: Bool {
         [.voiceChat, .videoChat].contains(AVAudioSession.sharedInstance().mode) && AVAudioSession.sharedInstance().category == .playAndRecord
     }
 
-    /// Seconds in, once it has been started.
+    /// Seconds in, for the one playing.
     var position: TimeInterval? { player?.currentTime }
+    var length: TimeInterval? { player.map(\.duration).flatMap { $0 > 0 ? $0 : nil } }
 
     static func stopCurrent() {
-        current?.stop()
+        shared.stop()
     }
 
     func toggle(_ client: TetherClient, _ attachment: Attachment) {
-        if let player {
+        if let player, blobId == attachment.blobId {
             if playing { player.pause() } else { play(player) }
             playing = player.isPlaying
             return
         }
-        if loading { return }
-        loading = true
-        failed = false
+        load(client, attachment, from: nil)
+    }
+
+    /// Go to a place in it; one that isn't playing starts from there.
+    func seek(_ client: TetherClient, _ attachment: Attachment, to seconds: TimeInterval) {
+        if let player, blobId == attachment.blobId {
+            player.currentTime = seconds
+            moved += 1
+            return
+        }
+        load(client, attachment, from: seconds)
+    }
+
+    private func load(_ client: TetherClient, _ attachment: Attachment, from: TimeInterval?) {
+        if loading == attachment.blobId { return }
+        stop()
+        let id = attachment.blobId
+        blobId = id
+        loading = id
+        failed = nil
         Task {
+            defer { if loading == id { loading = nil } }
             do {
                 let sound = try await client.downloadAttachment(attachment: attachment)
                 let player = try Self.player(for: sound, mime: attachment.mime)
+                // Another was started meanwhile.
+                guard blobId == id else { return }
                 player.delegate = self
+                if let from { player.currentTime = from }
                 self.player = player
                 play(player)
                 playing = player.isPlaying
             } catch {
-                failed = true
+                if blobId == id {
+                    failed = id
+                    blobId = nil
+                }
             }
-            loading = false
         }
     }
 
@@ -106,8 +136,6 @@ final class VoicePlayer: NSObject, AVAudioPlayerDelegate {
     }
 
     private func play(_ player: AVAudioPlayer) {
-        if Self.current !== self { Self.current?.stop() }
-        Self.current = self
         Self.useSpeaker()
         player.play()
     }
@@ -125,45 +153,59 @@ final class VoicePlayer: NSObject, AVAudioPlayerDelegate {
     }
 
     func stop() {
+        blobId = nil
         guard player != nil else { return }
         player?.stop()
         player = nil
         playing = false
-        if Self.current === self {
-            Self.current = nil
-            Self.doneWithSpeaker()
-        }
+        Self.doneWithSpeaker()
     }
 
     nonisolated func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
-        Task { @MainActor in self.stop() }
+        Task { @MainActor in if self.player === player { self.stop() } }
     }
 }
 
 struct VoiceMessageView: View {
     let client: TetherClient
     let attachment: Attachment
-    @State private var player = VoicePlayer()
+    /// Where the slider is while you drag it.
+    @State private var dragging: TimeInterval?
+    private var voice: VoicePlayer { .shared }
 
     var body: some View {
+        let mine = voice.blobId == attachment.blobId
+        let playing = mine && voice.playing
         HStack {
-            Button(player.playing ? "Pause" : "Play", systemImage: player.playing ? "pause.fill" : "play.fill") {
-                player.toggle(client, attachment)
+            Button(playing ? "Pause" : "Play", systemImage: playing ? "pause.fill" : "play.fill") {
+                voice.toggle(client, attachment)
             }
             .labelStyle(.iconOnly)
             .buttonStyle(.bordered)
             .buttonBorderShape(.circle)
-            .disabled(player.loading)
-            TimelineView(.periodic(from: .now, by: player.playing ? 0.25 : 60)) { _ in
-                let total = attachment.durationMs.map { clock(Double($0) / 1000) } ?? ""
+            .disabled(voice.loading == attachment.blobId)
+            TimelineView(.periodic(from: .now, by: playing ? 0.25 : 60)) { _ in
+                let _ = voice.moved
+                let length = (mine ? voice.length : nil) ?? attachment.durationMs.map { Double($0) / 1000 } ?? 1
+                let at = min(dragging ?? (mine ? voice.position ?? 0 : 0), length)
                 // A recording, or any other sound file.
                 let icon = attachment.voice ? "🎤" : "🎵"
-                let place = player.position.map { clock($0) + (total.isEmpty ? "" : " / \(total)") } ?? total
-                Text(player.failed ? "Couldn't play it" : "\(icon) \(place)")
-                    .monospacedDigit()
+                VStack(alignment: .leading, spacing: 0) {
+                    Slider(value: Binding(get: { at }, set: { dragging = $0 }), in: 0...max(length, 0.1)) { editing in
+                        guard !editing, let to = dragging else { return }
+                        voice.seek(client, attachment, to: to)
+                        dragging = nil
+                    }
+                    .accessibilityLabel("Where it's at")
+                    .frame(maxWidth: 240)
+                    Text(voice.failed == attachment.blobId
+                        ? "Couldn't play it"
+                        : "\(icon) " + (mine || dragging != nil ? "\(clock(at)) / \(clock(length))" : clock(length)))
+                        .monospacedDigit()
+                        .font(.footnote)
+                }
             }
         }
-        .onDisappear { player.stop() }
     }
 }
 
