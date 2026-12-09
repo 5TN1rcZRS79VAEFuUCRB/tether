@@ -13,6 +13,7 @@ mod media;
 mod microphone;
 mod onboarding;
 mod pictures;
+mod presence;
 mod rt;
 mod selection;
 #[cfg(target_os = "linux")]
