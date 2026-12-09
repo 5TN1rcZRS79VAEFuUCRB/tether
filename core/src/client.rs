@@ -601,7 +601,9 @@ impl Client {
     /// Say whether someone is using Tether on this device right now. While
     /// they are, the account's other devices don't notify them of messages.
     pub fn set_in_use(&self, in_use: bool) {
-        self.inner.in_use.send_if_modified(|current| std::mem::replace(current, in_use) != in_use);
+        if self.inner.in_use.send_if_modified(|current| std::mem::replace(current, in_use) != in_use) {
+            tracing::debug!(in_use, "in use here changed");
+        }
     }
 
     /// Tell whoever runs the server about someone. Only `messages` are

@@ -510,21 +510,22 @@ impl Ui {
 
     /// Warn while the clock is wrong: soon after starting, then every
     /// half minute, judged by the server's newest answer.
-    /// Tell the server while someone is at this computer (or in a call), so
-    /// their phone doesn't notify them too. Where the computer can't tell,
-    /// while they're at Tether's window.
+    /// Tell the server while someone is at this window, a minute after they
+    /// leave it (a quick switch to another app), or in a call, so their other
+    /// devices don't notify them too.
     fn watch_use(self: &Rc<Self>) {
         const IDLE: Duration = Duration::from_secs(120);
+        const AFTER: Duration = Duration::from_secs(60);
         let touched = Rc::new(Cell::new(Instant::now()));
-        let presence = crate::presence::Presence::watch(IDLE);
         let check = clone!(
             #[weak(rename_to = ui)]
             self,
             #[strong]
             touched,
             move || {
-                let at_window = ui.window.is_active() && touched.get().elapsed() < IDLE;
-                let here = presence.here().unwrap_or(at_window) || at_window;
+                // Leaving the window counts as touching it (see below).
+                let limit = if ui.window.is_active() { IDLE } else { AFTER };
+                let here = touched.get().elapsed() < limit;
                 ui.client.set_in_use(here || ui.calls.in_call());
             }
         );
