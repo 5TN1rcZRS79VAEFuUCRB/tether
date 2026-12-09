@@ -102,3 +102,82 @@ pub fn square_png(texture: &gdk::Texture) -> glib::Bytes {
     )
     .save_to_png_bytes()
 }
+
+/// What conversations show of pictures and videos, by blob id, so one that's
+/// drawn again is there at once.
+#[derive(Default)]
+pub struct Thumbnails(RefCell<HashMap<String, gdk::Texture>>);
+
+impl Thumbnails {
+    /// Memory for them; past it, they start over.
+    const LIMIT: usize = 300_000_000;
+
+    pub fn get(&self, blob_id: &str) -> Option<gdk::Texture> {
+        self.0.borrow().get(blob_id).cloned()
+    }
+
+    pub fn put(&self, blob_id: &str, texture: &gdk::Texture) {
+        let size = |texture: &gdk::Texture| texture.width() as usize * texture.height() as usize * 4;
+        let mut all = self.0.borrow_mut();
+        if all.values().map(size).sum::<usize>() + size(texture) > Self::LIMIT {
+            all.clear();
+        }
+        all.insert(blob_id.to_owned(), texture.clone());
+    }
+}
+
+/// Conversations show pictures far smaller than cameras take them; what's
+/// left is at least this long.
+const THUMBNAIL: usize = 960;
+
+/// A smaller copy of a large picture; a small one stays as it is.
+pub fn thumbnail(texture: gdk::Texture) -> gdk::Texture {
+    let (width, height) = (texture.width() as usize, texture.height() as usize);
+    // Not so far that a long, thin one has nothing left.
+    let by = (width.max(height) / THUMBNAIL).min(width.min(height));
+    if by < 2 {
+        return texture;
+    }
+    let mut downloader = gdk::TextureDownloader::new(&texture);
+    downloader.set_format(gdk::MemoryFormat::R8g8b8a8Premultiplied);
+    let (bytes, stride) = downloader.download_bytes();
+    let (small_width, small_height) = (width / by, height / by);
+    let pixels = shrink(&bytes, stride, small_width, small_height, by);
+    gdk::MemoryTexture::new(
+        small_width as i32,
+        small_height as i32,
+        gdk::MemoryFormat::R8g8b8a8Premultiplied,
+        &glib::Bytes::from_owned(pixels),
+        small_width * 4,
+    )
+    .upcast()
+}
+
+/// Each new pixel is the average of `by` × `by` old ones (four bytes each).
+fn shrink(bytes: &[u8], stride: usize, width: usize, height: usize, by: usize) -> Vec<u8> {
+    let mut small = Vec::with_capacity(width * height * 4);
+    let mut sums = vec![0u32; width * 4];
+    for row in 0..height {
+        sums.fill(0);
+        for line in 0..by {
+            let from = (row * by + line) * stride;
+            for (column, pixels) in bytes[from..from + width * by * 4].chunks_exact(by * 4).enumerate() {
+                for (at, byte) in pixels.iter().enumerate() {
+                    sums[column * 4 + at % 4] += u32::from(*byte);
+                }
+            }
+        }
+        small.extend(sums.iter().map(|sum| (sum / (by * by) as u32) as u8));
+    }
+    small
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn shrinks_by_averaging() {
+        // Two by two pixels into one, with padding after each line.
+        let bytes = [0, 10, 20, 255, 4, 10, 20, 255, 9, 9, 8, 10, 20, 255, 4, 10, 40, 255, 9, 9];
+        assert_eq!(super::shrink(&bytes, 10, 1, 1, 2), [4, 10, 25, 255]);
+    }
+}

@@ -4,7 +4,7 @@ use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
     rc::{Rc, Weak},
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use adw::prelude::*;
@@ -49,10 +49,9 @@ pub struct ConversationView {
     stick_to_bottom: Cell<bool>,
     /// The adjustment's height and page as last laid out.
     laid_out: Cell<(f64, f64)>,
-    /// Gliding to the newest message, or the conversation just opened and
-    /// jumps there instead.
-    gliding: Cell<bool>,
-    opened_at: Instant,
+    gliding: Cell<Glide>,
+    /// What stays put on screen while messages around it change size.
+    anchor: RefCell<Option<Anchor>>,
     /// The app is moving the scrollbar, not the person.
     placing: Cell<bool>,
     /// What's drawn, in order. Only what changed is drawn again.
@@ -80,6 +79,23 @@ pub struct ConversationView {
     /// Each video on screen, by message: kept when its message is redrawn,
     /// so it plays on.
     videos: RefCell<HashMap<String, Rc<Video>>>,
+}
+
+/// Easing down to a message that just came.
+#[derive(Clone, Copy, PartialEq)]
+enum Glide {
+    No,
+    /// Once the new message has its place.
+    Wanted,
+    Running,
+}
+
+/// A message, and how far below the top of the view it belongs.
+struct Anchor {
+    id: String,
+    y: f64,
+    /// Where the scrollbar was then.
+    value: f64,
 }
 
 /// A message on screen, and what it was drawn from.
@@ -265,8 +281,8 @@ impl ConversationView {
             input,
             stick_to_bottom: Cell::new(true),
             laid_out: Cell::new((0.0, 0.0)),
-            gliding: Cell::new(false),
-            opened_at: Instant::now(),
+            gliding: Cell::new(Glide::No),
+            anchor: RefCell::default(),
             placing: Cell::new(false),
             rows: RefCell::default(),
             typing,
@@ -325,7 +341,15 @@ impl ConversationView {
             move |adjustment| {
                 // Not when it moved because the messages or the window changed size.
                 let same = view.laid_out.get() == (adjustment.upper(), adjustment.page_size());
-                if same && !view.placing.get() {
+                let person = same && !view.placing.get();
+                if let Some(anchor) = view.anchor.borrow_mut().as_mut() {
+                    // Scrolling moves it along.
+                    if person {
+                        anchor.y -= adjustment.value() - anchor.value;
+                    }
+                    anchor.value = adjustment.value();
+                }
+                if person {
                     let bottom = adjustment.upper() - adjustment.page_size();
                     view.stick_to_bottom.set(adjustment.value() >= bottom - 24.0);
                     if view.more.get() && adjustment.value() < adjustment.page_size() {
@@ -338,11 +362,32 @@ impl ConversationView {
         adjustment.connect_changed(clone!(
             #[weak]
             view,
-            move |adjustment| {
-                view.laid_out.set((adjustment.upper(), adjustment.page_size()));
-                view.follow();
+            move |adjustment| view.laid_out.set((adjustment.upper(), adjustment.page_size()))
+        ));
+        // Right after each layout, before anything is drawn. Scrolling from
+        // here makes GTK lay out once more for the same frame, so the
+        // messages are never seen in the wrong place.
+        let watching: Rc<RefCell<Option<(gdk::FrameClock, glib::SignalHandlerId)>>> = Rc::default();
+        view.scroller.connect_realize(clone!(
+            #[weak]
+            view,
+            #[strong]
+            watching,
+            move |scroller| {
+                let Some(clock) = scroller.frame_clock() else { return };
+                let handler = clock.connect_layout(clone!(
+                    #[weak]
+                    view,
+                    move |_| view.keep_place()
+                ));
+                *watching.borrow_mut() = Some((clock, handler));
             }
         ));
+        view.scroller.connect_unrealize(move |_| {
+            if let Some((clock, handler)) = watching.take() {
+                clock.disconnect(handler);
+            }
+        });
 
         // Capture phase: the text view would otherwise take Enter as a newline first.
         let keys = gtk::EventControllerKey::builder().propagation_phase(gtk::PropagationPhase::Capture).build();
@@ -669,29 +714,82 @@ impl ConversationView {
         self.video_call.set_sensitive(conversation.state == ConversationState::Active);
     }
 
-    /// Glide to the newest message, unless the person scrolled up. Moving
-    /// waits for the next frame: during layout it would be lost.
-    fn follow(self: &Rc<Self>) {
-        if !self.stick_to_bottom.get() || self.gliding.replace(true) {
+    /// Stay at the newest message or, when the person scrolled up, keep what
+    /// they're looking at where it is.
+    fn keep_place(self: &Rc<Self>) {
+        if !self.scroller.is_mapped() {
             return;
         }
+        let adjustment = self.scroller.vadjustment();
+        let bottom = (adjustment.upper() - adjustment.page_size()).max(0.0);
+        if self.stick_to_bottom.get() {
+            self.anchor.take();
+            let left = bottom - adjustment.value();
+            if self.gliding.get() == Glide::Wanted {
+                let glide =
+                    left > 2.0 && left <= adjustment.page_size() && self.scroller.settings().is_gtk_enable_animations();
+                self.gliding.set(if glide { Glide::Running } else { Glide::No });
+                if glide {
+                    self.glide();
+                }
+            }
+            if self.gliding.get() == Glide::No && left.abs() >= 0.5 {
+                self.place(bottom);
+            }
+            return;
+        }
+        self.gliding.set(Glide::No);
+        let moved = self.anchor.borrow().as_ref().and_then(|anchor| {
+            let rows = self.rows.borrow();
+            let row = rows.iter().find(|row| row.shown.message.id == anchor.id)?;
+            Some(self.top_of(&row.widget)? - anchor.y)
+        });
+        if let Some(moved) = moved {
+            let value = (adjustment.value() + moved).clamp(0.0, bottom);
+            if (value - adjustment.value()).abs() >= 1.0 {
+                // Looked at again after the layout this causes.
+                return self.place(value);
+            }
+        }
+        // The first message that starts in view: one further up may grow.
+        let rows = self.rows.borrow();
+        let first = rows.partition_point(|row| self.top_of(&row.widget).is_some_and(|y| y < 0.0));
+        *self.anchor.borrow_mut() = rows.get(first).or(rows.last()).and_then(|row| {
+            let y = self.top_of(&row.widget)?;
+            Some(Anchor { id: row.shown.message.id.clone(), y, value: adjustment.value() })
+        });
+    }
+
+    /// How far below the top of the view a message starts.
+    fn top_of(&self, row: &gtk::Widget) -> Option<f64> {
+        row.compute_point(&self.scroller, &gtk::graphene::Point::zero()).map(|point| f64::from(point.y()))
+    }
+
+    /// Scroll there, without it counting as the person's doing.
+    fn place(&self, value: f64) {
+        self.placing.set(true);
+        self.scroller.vadjustment().set_value(value);
+        self.placing.set(false);
+    }
+
+    /// Ease down to the newest message, unless the person scrolls up.
+    fn glide(self: &Rc<Self>) {
         let view = Rc::downgrade(self);
         self.scroller.add_tick_callback(move |scroller, _| {
             let Some(view) = view.upgrade() else { return glib::ControlFlow::Break };
-            let adjustment = scroller.vadjustment();
-            let bottom = adjustment.upper() - adjustment.page_size();
-            let left = bottom - adjustment.value();
-            if !view.stick_to_bottom.get() || left.abs() < 0.5 {
-                view.gliding.set(false);
+            if view.gliding.get() != Glide::Running {
                 return glib::ControlFlow::Break;
             }
-            let jump = left < 2.0
-                || left > adjustment.page_size()
-                || view.opened_at.elapsed() < Duration::from_secs(1)
-                || !scroller.settings().is_gtk_enable_animations();
-            view.placing.set(true);
-            adjustment.set_value(if jump { bottom } else { adjustment.value() + left * 0.25 });
-            view.placing.set(false);
+            let adjustment = scroller.vadjustment();
+            let left = adjustment.upper() - adjustment.page_size() - adjustment.value();
+            if !view.stick_to_bottom.get() || left < 2.0 {
+                view.gliding.set(Glide::No);
+                if view.stick_to_bottom.get() {
+                    view.place(adjustment.value() + left);
+                }
+                return glib::ControlFlow::Break;
+            }
+            view.place(adjustment.value() + left * 0.25);
             glib::ControlFlow::Continue
         });
     }
@@ -705,6 +803,7 @@ impl ConversationView {
         self.more.set(messages.len() as u32 >= self.limit.get());
         let group = self.conversation().is_some_and(|conversation| conversation.kind == ConversationKind::Group);
         let first = self.rows.borrow().is_empty();
+        let last = self.rows.borrow().last().map(|row| row.shown.message.id.clone());
         let mut old: HashMap<String, Row> =
             self.rows.take().into_iter().map(|row| (row.shown.message.id.clone(), row)).collect();
         let mut rows = Vec::with_capacity(messages.len());
@@ -760,6 +859,9 @@ impl ConversationView {
             self.bubbles.borrow_mut().remove(&id);
             self.videos.borrow_mut().remove(&id);
         }
+        if !first && self.gliding.get() == Glide::No && rows.last().map(|row| &row.shown.message.id) != last.as_ref() {
+            self.gliding.set(Glide::Wanted);
+        }
         *self.rows.borrow_mut() = rows;
         if self.selection.borrow().is_some() {
             self.show_selection();
@@ -775,21 +877,13 @@ impl ConversationView {
         }
     }
 
-    /// Draw another page of older messages, without what's on screen moving.
+    /// Draw another page of older messages; what's on screen stays put.
     fn load_older(self: &Rc<Self>) {
-        let height = || self.messages.measure(gtk::Orientation::Vertical, self.messages.width()).1;
-        let before = height();
         self.limit.set(self.limit.get() + PAGE);
         self.reload();
         for row in self.rows.borrow().iter() {
             row.widget.remove_css_class("arriving");
         }
-        let added = f64::from(height() - before);
-        let adjustment = self.scroller.vadjustment();
-        self.placing.set(true);
-        adjustment.set_upper(adjustment.upper() + added);
-        adjustment.set_value(adjustment.value() + added);
-        self.placing.set(false);
     }
 
     /// Drag across messages to select them, like text in a document;
@@ -1316,21 +1410,34 @@ impl ConversationView {
             .build();
         let tall =
             adw::Clamp::builder().orientation(gtk::Orientation::Vertical).maximum_size(320).child(&picture).build();
-        let attachment = attachment.clone();
-        glib::spawn_future_local(clone!(
-            #[weak]
-            ui,
-            #[weak]
-            picture,
-            async move {
-                if let Some(bytes) = fetch(&ui, &attachment).await
-                    && let Ok(texture) = gdk::Texture::from_bytes(&bytes)
-                {
-                    picture.set_size_request(-1, -1);
-                    picture.set_paintable(Some(&texture));
-                }
+        if let Some(texture) = ui.thumbnails.get(&attachment.blob_id) {
+            picture.set_size_request(-1, -1);
+            picture.set_paintable(Some(&texture));
+        } else {
+            // Room for it until it's here, so nothing moves when it comes.
+            if let Some((width, height)) = ui.client.media_size(attachment) {
+                picture.set_size_request(-1, -1);
+                picture.set_paintable(Some(&gdk::Paintable::new_empty(width, height)));
             }
-        ));
+            let attachment = attachment.clone();
+            glib::spawn_future_local(clone!(
+                #[weak]
+                ui,
+                #[weak]
+                picture,
+                async move {
+                    let Some(bytes) = fetch(&ui, &attachment).await else { return };
+                    // Large ones take a while: not on the thread that draws.
+                    let decoded =
+                        gio::spawn_blocking(move || gdk::Texture::from_bytes(&bytes).map(pictures::thumbnail)).await;
+                    if let Ok(Ok(texture)) = decoded {
+                        remember(&ui, &attachment, &texture);
+                        picture.set_size_request(-1, -1);
+                        picture.set_paintable(Some(&texture));
+                    }
+                }
+            ));
+        }
         adw::Clamp::builder()
             .maximum_size(320)
             .tightening_threshold(320)
@@ -1366,7 +1473,12 @@ impl ConversationView {
                 ui.toast(&format!("Couldn't play it: {error}"));
             }
         });
-        if attachment.size <= INLINE_LIMIT {
+        if let Some((width, height)) = ui.client.media_size(attachment) {
+            video.reserve(width, height);
+        }
+        if let Some(texture) = ui.thumbnails.get(&attachment.blob_id) {
+            video.show(&texture);
+        } else if attachment.size <= INLINE_LIMIT {
             let attachment = attachment.clone();
             glib::spawn_future_local(clone!(
                 #[weak]
@@ -1374,9 +1486,13 @@ impl ConversationView {
                 #[weak]
                 video,
                 async move {
-                    if let Some(bytes) = fetch(&ui, &attachment).await {
-                        video.show_first_frame(bytes);
-                    }
+                    let Some(bytes) = fetch(&ui, &attachment).await else { return };
+                    let weak = Rc::downgrade(&ui);
+                    video.show_first_frame(bytes, move |texture| {
+                        if let Some(ui) = weak.upgrade() {
+                            remember(&ui, &attachment, texture);
+                        }
+                    });
                 }
             ));
         }
@@ -1707,7 +1823,9 @@ impl ConversationView {
         }
         buffer.set_text("");
         self.stick_to_bottom.set(true);
-        self.follow();
+        // Down to it, also from further up.
+        self.gliding.set(Glide::Wanted);
+        self.scroller.queue_allocate();
         let reply_to = self.replying_to.borrow().clone();
         self.set_reply(None);
         let (client, id) = (ui.client.clone(), self.id.clone());
@@ -2031,6 +2149,17 @@ async fn fetch(ui: &Rc<Ui>, attachment: &Attachment) -> Option<glib::Bytes> {
             ui.toast(&format!("Couldn't get {}: {error}", attachment.name));
             None
         }
+    }
+}
+
+/// Keep what's shown of a picture or video, and its size for next time.
+fn remember(ui: &Ui, attachment: &Attachment, texture: &gdk::Texture) {
+    ui.thumbnails.put(&attachment.blob_id, texture);
+    let size = (texture.width(), texture.height());
+    if ui.client.media_size(attachment) != Some(size)
+        && let Err(error) = ui.client.set_media_size(attachment, size.0, size.1)
+    {
+        tracing::warn!("couldn't remember a picture's size: {error}");
     }
 }
 

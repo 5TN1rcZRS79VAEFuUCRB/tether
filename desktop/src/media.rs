@@ -352,7 +352,13 @@ impl Video {
         video
     }
 
-    fn show(&self, texture: &gdk::Texture) {
+    /// Leave room for a video this big until there's something to show.
+    pub fn reserve(&self, width: i32, height: i32) {
+        self.picture.set_size_request(-1, -1);
+        self.picture.set_paintable(Some(&gdk::Paintable::new_empty(width, height)));
+    }
+
+    pub fn show(&self, texture: &gdk::Texture) {
         self.picture.set_size_request(-1, -1);
         self.picture.set_paintable(Some(texture));
         if let Some((_, picture)) = self.large.borrow().as_ref() {
@@ -360,8 +366,9 @@ impl Video {
         }
     }
 
-    /// Show the first frame, without keeping a player around for it.
-    pub fn show_first_frame(self: &Rc<Self>, bytes: glib::Bytes) {
+    /// Show the first frame, without keeping a player around for it;
+    /// `shown` gets it too.
+    pub fn show_first_frame(self: &Rc<Self>, bytes: glib::Bytes, shown: impl Fn(&gdk::Texture) + 'static) {
         let holder: Rc<RefCell<Option<Player>>> = Rc::default();
         // Dropped from an idle callback: not from inside its own.
         let finish = |holder: &Rc<RefCell<Option<Player>>>| {
@@ -379,6 +386,7 @@ impl Video {
                     if video.player.borrow().is_none() {
                         video.show(&texture);
                     }
+                    shown(&texture);
                     finish(&holder);
                 }
             ),

@@ -580,6 +580,9 @@ async fn devices_keep_files() {
     bob.accept_request(&dm).unwrap();
     bob.fetch_media(&dm).await.unwrap();
     assert_eq!((kept("bob-phone").len(), kept("alice-laptop").len()), (1, 1));
+    assert_eq!(bob.media_size(attachment), None);
+    bob.set_media_size(attachment, 640, 480).unwrap();
+    assert_eq!(bob.media_size(attachment), Some((640, 480)));
     let file = kept("bob-phone").pop().unwrap();
     assert!(!std::fs::read(&file).unwrap().windows(12).any(|part| part == b"very-private"), "kept encrypted");
 

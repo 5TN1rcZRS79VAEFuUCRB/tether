@@ -122,6 +122,8 @@ pub struct Ui {
     refresh_queued: Cell<bool>,
     /// Decrypted attachments, by blob id.
     pub files: RefCell<HashMap<String, glib::Bytes>>,
+    /// Pictures and videos' first frames as conversations show them.
+    pub thumbnails: pictures::Thumbnails,
     pub calls: Rc<Calls>,
     /// Profile pictures, by user id.
     pub pictures: pictures::Pictures,
@@ -231,6 +233,7 @@ impl Ui {
             current: RefCell::default(),
             refresh_queued: Cell::new(false),
             files: RefCell::default(),
+            thumbnails: Default::default(),
             calls: Calls::new(),
             tray: RefCell::default(),
             pictures: pictures::Pictures::default(),

@@ -160,6 +160,24 @@ impl Client {
         let _ = fs::remove_file(self.inner.kept.path(&attachment.sha256));
     }
 
+    /// How big a picture or video is, if this device has shown it before.
+    pub fn media_size(&self, attachment: &Attachment) -> Option<(i32, i32)> {
+        self.db()
+            .query_row("SELECT width, height FROM media_sizes WHERE blob_id = ?1", params![attachment.blob_id], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
+            .ok()
+    }
+
+    /// Remember how big it is, to leave room for it next time.
+    pub fn set_media_size(&self, attachment: &Attachment, width: i32, height: i32) -> Result<()> {
+        self.db().execute(
+            "INSERT OR REPLACE INTO media_sizes (blob_id, width, height) VALUES (?1, ?2, ?3)",
+            params![attachment.blob_id, width, height],
+        )?;
+        Ok(())
+    }
+
     /// Fetch a conversation's recent pictures, videos and voice messages,
     /// newest first, so they're here before someone scrolls to them.
     pub async fn fetch_media(&self, conversation_id: &str) -> Result<()> {

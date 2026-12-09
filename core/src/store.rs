@@ -148,6 +148,15 @@ CREATE TABLE rejoins (
     PRIMARY KEY (group_id, user_id)
 );
 "#,
+    r#"
+-- How big pictures and videos are, once seen, to leave room for them before
+-- they've loaded.
+CREATE TABLE media_sizes (
+    blob_id TEXT PRIMARY KEY,
+    width INTEGER NOT NULL,
+    height INTEGER NOT NULL
+);
+"#,
 ];
 
 /// Open (or create) the database at `path`, unlocked with `key`.
