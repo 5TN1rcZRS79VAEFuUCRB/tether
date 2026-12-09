@@ -7,12 +7,13 @@ struct VideoMessageView: View {
     let client: TetherClient
     let attachment: Attachment
     @Environment(AppModel.self) private var model
-    @State private var poster: UIImage?
+    @State private var loaded: UIImage?
     @State private var loading = false
     @State private var failed = false
     @State private var playing: SharedFile?
 
     private static let posters = NSCache<NSString, UIImage>()
+    private var poster: UIImage? { loaded ?? Self.posters.object(forKey: attachment.blobId as NSString) }
     /// Videos already fetched, still only in memory.
     private static let videos = {
         let cache = NSCache<NSString, NSData>()
@@ -69,7 +70,7 @@ struct VideoMessageView: View {
     private func loadPoster() async {
         let id = attachment.blobId as NSString
         if let known = Self.posters.object(forKey: id) {
-            poster = known
+            loaded = known
             return
         }
         guard attachment.size < inlineLimit, let data = try? await fetch(), let file = try? SharedFile(data, name: fileName) else { return }
@@ -80,7 +81,7 @@ struct VideoMessageView: View {
         guard let frame = try? await generator.image(at: .zero).image else { return }
         let image = UIImage(cgImage: frame, scale: 2, orientation: .up)
         Self.posters.setObject(image, forKey: id)
-        poster = image
+        loaded = image
     }
 
     private func play() {

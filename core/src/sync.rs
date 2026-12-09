@@ -563,7 +563,11 @@ impl Client {
                 }
             }
             Body::Delete { target } => {
+                let file = crate::attachments::file_of(connection, conversation_id, target)?;
                 if apply_delete(connection, conversation_id, target, sender)? {
+                    if let Some(file) = file {
+                        self.forget_file(&file);
+                    }
                     changed(events, target);
                 }
             }

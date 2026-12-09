@@ -144,7 +144,9 @@ fn square_pixels(pipeline: &gst::Pipeline) {
 /// at most once a second; a portal that copes gets no restarts at all.
 /// Only the Linux screen source is named "screen".
 fn watch_resizes(pipeline: &gst::Pipeline, trim: Option<gst::Element>) -> Option<Arc<Mutex<Watch>>> {
-    let pad = pipeline.by_name("screen")?.static_pad("src")?;
+    let source = pipeline.by_name("screen")?.static_pad("src")?;
+    // With a trim, what reaches it: by then it's in a format that can be measured.
+    let pad = trim.as_ref().and_then(|trim| trim.static_pad("sink")).unwrap_or(source);
     let watch = Arc::new(Mutex::new(Watch::default()));
     pad.add_probe(gst::PadProbeType::EVENT_DOWNSTREAM | gst::PadProbeType::BUFFER, {
         let watch = watch.clone();
@@ -196,6 +198,9 @@ fn watch_resizes(pipeline: &gst::Pipeline, trim: Option<gst::Element>) -> Option
 /// cuts brings it back.
 const TRIM_MEASURE_FRAMES: u32 = 8;
 const TRIM_RECHECK_EVERY: u32 = 10;
+/// What the trim can measure. Which format a window comes in depends on the
+/// graphics driver (NVIDIA's gives RGB); any other is converted to one of these.
+const TRIM_FORMATS: &str = "{BGRx,RGBx,xRGB,xBGR,BGRA,RGBA,ARGB,ABGR,RGB,BGR}";
 /// Frames stopped after a size change for this long: start over.
 const STALLED_AFTER: Duration = Duration::from_millis(400);
 /// Never start over more often than this.
@@ -240,22 +245,24 @@ impl Watch {
     /// padded with pixels that were never drawn, which arrive black.
     fn trim(&mut self, trim: &gst::Element, buffer: &gst::BufferRef) {
         let Some(info) = &self.info else { return };
-        // Where the colour bytes are, in the four-byte formats the portals give.
-        let color: [usize; 3] = match info.format() {
+        // Where a pixel's colour bytes are, in the formats of TRIM_FORMATS.
+        let (size, color): (usize, [usize; 3]) = match info.format() {
+            gst_video::VideoFormat::Rgb | gst_video::VideoFormat::Bgr => (3, [0, 1, 2]),
             gst_video::VideoFormat::Bgrx
             | gst_video::VideoFormat::Rgbx
             | gst_video::VideoFormat::Bgra
-            | gst_video::VideoFormat::Rgba => [0, 1, 2],
+            | gst_video::VideoFormat::Rgba => (4, [0, 1, 2]),
             gst_video::VideoFormat::Xrgb
             | gst_video::VideoFormat::Xbgr
             | gst_video::VideoFormat::Argb
-            | gst_video::VideoFormat::Abgr => [1, 2, 3],
+            | gst_video::VideoFormat::Abgr => (4, [1, 2, 3]),
             _ => return,
         };
         let Ok(frame) = gst_video::VideoFrameRef::from_buffer_ref_readable(buffer, info) else { return };
         let Ok(data) = frame.plane_data(0) else { return };
         let (width, height) = (info.width(), info.height());
-        let Some(found) = drawn_area(data, frame.plane_stride()[0] as usize, width, height, color) else { return };
+        let stride = frame.plane_stride()[0] as usize;
+        let Some(found) = drawn_area(data, stride, width, height, size, color) else { return };
         // A nearly blank frame says nothing.
         if found.2 - found.0 < 64 || found.3 - found.1 < 64 {
             return;
@@ -312,12 +319,19 @@ fn empty_edges(area: (u32, u32, u32, u32), width: u32, height: u32) -> (u32, u32
 }
 
 /// The part of a frame that isn't black: left, top, right, bottom
-/// (exclusive). `color` says which bytes of a pixel are its colour.
-fn drawn_area(data: &[u8], stride: usize, width: u32, height: u32, color: [usize; 3]) -> Option<(u32, u32, u32, u32)> {
+/// (exclusive). A pixel has `size` bytes; `color` says which are its colour.
+fn drawn_area(
+    data: &[u8],
+    stride: usize,
+    width: u32,
+    height: u32,
+    size: usize,
+    color: [usize; 3],
+) -> Option<(u32, u32, u32, u32)> {
     let (width, height) = (width as usize, height as usize);
     let drawn = |row: usize, column: usize| {
-        let at = row * stride + column * 4;
-        data.get(at..at + 4).is_some_and(|pixel| color.iter().any(|&byte| pixel[byte] != 0))
+        let at = row * stride + column * size;
+        data.get(at..at + size).is_some_and(|pixel| color.iter().any(|&byte| pixel[byte] != 0))
     };
     let row_drawn = |row: usize| (0..width).any(|column| drawn(row, column));
     let top = (0..height).find(|&row| row_drawn(row))?;
@@ -424,7 +438,11 @@ impl Capture {
         // A window may come with an empty border to cut off (Linux only).
         // Without the plugin for that, share it border and all.
         let crop = window && cfg!(target_os = "linux") && gst::ElementFactory::find("videocrop").is_some();
-        let trim = if crop { "videocrop name=trim ! " } else { "" };
+        let trim = if crop {
+            format!("videoconvert dither=none ! video/x-raw,format={TRIM_FORMATS} ! videocrop name=trim ! ")
+        } else {
+            String::new()
+        };
         // Keep the screen's shape, at most 1080p, at most 30 frames a second.
         let pipeline = parse(&format!(
             "{description} ! {trim}videorate max-rate=30 drop-only=true ! {download}videoconvert ! videoscale ! \
@@ -617,7 +635,39 @@ fn to_i420(frame: &gst_video::VideoFrameRef<&gst::BufferRef>) -> I420Buffer {
 
 #[cfg(test)]
 mod tests {
-    use super::{drawn_area, empty_edges};
+    use std::time::Duration;
+
+    use livekit::webrtc::{prelude::VideoResolution, video_source::native::NativeVideoSource};
+
+    use super::{Capture, FrameSlot, Outputs, drawn_area, empty_edges};
+
+    /// A window shared from `source`: the size it's sent in, once it settles.
+    fn shared_size(source: &str) -> (u32, u32) {
+        let _runtime = crate::rt::runtime().enter();
+        let preview = FrameSlot::default();
+        let video = NativeVideoSource::new(VideoResolution { width: 640, height: 480 }, true);
+        let outputs = Outputs { video, preview: preview.clone(), on_preview: Box::new(|| ()), on_end: Box::new(|| ()) };
+        let _capture = Capture::screen_from(source, true, outputs).unwrap();
+        std::thread::sleep(Duration::from_millis(1500));
+        let frame = preview.take().expect("a frame");
+        (frame.width, frame.height)
+    }
+
+    #[test]
+    fn crops_in_every_format() {
+        gst::init().unwrap();
+        if ["videocrop", "videobox"].iter().any(|name| gst::ElementFactory::find(name).is_none()) {
+            return;
+        }
+        // 8 bits in three and four bytes, 10 bits, 16 bits, and not RGB at all.
+        for format in ["RGB", "BGR", "BGRx", "xRGB", "RGB10A2_LE", "BGR10A2_LE", "ARGB64", "I420"] {
+            let source = format!(
+                "videotestsrc is-live=true pattern=white ! video/x-raw,format=BGRx,width=640,height=480 ! \
+                 videobox left=-200 top=-200 ! videoconvert ! video/x-raw,format={format} ! identity name=screen"
+            );
+            assert_eq!(shared_size(&source), (640, 480), "{format}");
+        }
+    }
 
     #[test]
     fn crops_only_what_a_window_adds() {
@@ -645,10 +695,10 @@ mod tests {
                     pixel[alpha] = 255;
                 }
             }
-            assert_eq!(drawn_area(&data, stride, width, height, color), None);
+            assert_eq!(drawn_area(&data, stride, width, height, 4, color), None);
             data[stride + 2 * 4 + color[0]] = 9;
             data[4 * stride + 5 * 4 + color[2]] = 9;
-            assert_eq!(drawn_area(&data, stride, width, height, color), Some((2, 1, 6, 5)));
+            assert_eq!(drawn_area(&data, stride, width, height, 4, color), Some((2, 1, 6, 5)));
         }
     }
 }

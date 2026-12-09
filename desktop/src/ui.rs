@@ -459,6 +459,17 @@ impl Ui {
         }
     }
 
+    /// The conversation opened: get its pictures and videos here before
+    /// someone scrolls to them.
+    pub fn fetch_media(&self, id: &str) {
+        let (client, id) = (self.client.clone(), id.to_owned());
+        rt::runtime().spawn(async move {
+            if let Err(error) = client.fetch_media(&id).await {
+                tracing::info!("couldn't fetch media ahead: {error}");
+            }
+        });
+    }
+
     /// The conversation is on screen: nothing in it is unread any more, and
     /// the others may hear so.
     pub fn read(&self, id: &str) {
@@ -695,6 +706,7 @@ impl Ui {
         *self.current.borrow_mut() = Some(view.clone());
         self.split.set_show_content(true);
         self.read(id);
+        self.fetch_media(id);
         view.focus_composer();
         self.queue_refresh();
     }

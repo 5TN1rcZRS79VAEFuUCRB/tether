@@ -234,6 +234,8 @@ fun Chat(tether: Tether, client: TetherClient, conversationId: String, onBack: (
             if (mine) reload()
         }
     }
+    // Pictures and videos further up are here before you scroll to them.
+    LaunchedEffect(conversationId) { runCatching { client.fetchMedia(conversationId) } }
     LaunchedEffect(messages.firstOrNull()?.id) {
         val newest = messages.firstOrNull() ?: return@LaunchedEffect
         // Not while reading further up, unless you sent it.

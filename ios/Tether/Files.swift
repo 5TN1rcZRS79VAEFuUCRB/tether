@@ -69,9 +69,11 @@ struct AttachmentView: View {
     let attachment: Attachment
     /// Without it, only the picture is shown, not the file's name.
     var onSave: (() -> Void)?
-    @State private var image: UIImage?
+    @State private var loaded: UIImage?
 
     private static let cache = NSCache<NSString, UIImage>()
+    /// At once when it was shown before, so scrolling back doesn't flicker.
+    private var image: UIImage? { loaded ?? Self.cache.object(forKey: attachment.blobId as NSString) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -102,14 +104,14 @@ struct AttachmentView: View {
             guard attachment.mime.hasPrefix("image/"), attachment.size < inlineLimit else { return }
             let id = attachment.blobId as NSString
             if let known = Self.cache.object(forKey: id) {
-                image = known
+                loaded = known
                 return
             }
             guard let data = try? await client.downloadAttachment(attachment: attachment),
                   let small = (try? await offMain({ thumbnail(data) })).flatMap({ $0 })
             else { return }
             Self.cache.setObject(small, forKey: id)
-            image = small
+            loaded = small
         }
     }
 }

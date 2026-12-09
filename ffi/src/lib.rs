@@ -452,6 +452,12 @@ impl TetherClient {
         call!(self, |client| client.download_attachment(&attachment))
     }
 
+    /// Fetch a conversation's recent pictures, videos and voice messages
+    /// before someone scrolls to them. Call it when the conversation opens.
+    pub async fn fetch_media(&self, conversation_id: String) -> Result<(), TetherError> {
+        call!(self, |client| client.fetch_media(&conversation_id))
+    }
+
     pub async fn edit_message(
         &self,
         conversation_id: String,

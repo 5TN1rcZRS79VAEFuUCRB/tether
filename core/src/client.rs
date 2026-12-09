@@ -1,7 +1,7 @@
 //! The client: one signed-in device.
 
 use std::{
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard},
 };
 
@@ -77,6 +77,8 @@ pub(crate) struct Inner {
     pub backup: tokio::sync::Mutex<Option<std::time::Instant>>,
     /// Someone is using Tether on this device right now.
     pub in_use: tokio::sync::watch::Sender<bool>,
+    /// This device's copies of files.
+    pub kept: crate::attachments::Kept,
     /// Tests only: preview links to this computer.
     pub local_links: std::sync::atomic::AtomicBool,
 }
@@ -268,7 +270,7 @@ impl Client {
                 inbox_seq: 0,
             },
         )?;
-        let client = Self::assemble(connection, api)?;
+        let client = Self::assemble(connection, api, &config.data_dir)?;
         // The account exists now. If the keys others need to reach this
         // device don't upload (no network, a wrong clock), the next sync
         // tries again; failing here would strand an account that can't be
@@ -310,7 +312,7 @@ impl Client {
         let server_url =
             store::load_account(&connection)?.ok_or_else(|| Error::NotFound("The account".into()))?.server_url;
         let api = Api::new(&server_url)?;
-        let client = Self::assemble(connection, api)?;
+        let client = Self::assemble(connection, api, &config.data_dir)?;
         {
             // Catch up on anything a previous run didn't finish.
             let mut follow_ups = client.follow_ups();
@@ -329,7 +331,7 @@ impl Client {
         config.db_path().exists()
     }
 
-    fn assemble(connection: Connection, api: Api) -> Result<Self> {
+    fn assemble(connection: Connection, api: Api, data_dir: &Path) -> Result<Self> {
         let row = store::load_account(&connection)?.ok_or_else(|| Error::NotFound("The account".into()))?;
         let identity_secret: [u8; 32] = row
             .identity_secret
@@ -363,6 +365,7 @@ impl Client {
                 events,
                 follow_ups: Mutex::default(),
                 local_links: Default::default(),
+                kept: crate::attachments::Kept::new(data_dir),
                 typing: Mutex::default(),
                 backup: tokio::sync::Mutex::default(),
                 in_use: tokio::sync::watch::Sender::new(false),

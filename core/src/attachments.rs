@@ -1,0 +1,211 @@
+//! Files in conversations. Each device keeps the ones it has sent or
+//! opened, so they show at once and outlast the server's copy. They're kept
+//! exactly as they are on the server, encrypted; the keys are only in the
+//! messages, in the encrypted database.
+
+use std::{
+    collections::HashMap,
+    fs,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+    time::SystemTime,
+};
+
+use rusqlite::{Connection, OptionalExtension, params};
+
+use crate::{
+    client::Client,
+    error::Result,
+    payload::Attachment,
+    seal,
+    views::{ConversationState, MessageBody},
+};
+
+/// What a device keeps at most; the files not used for longest go first.
+const KEEP: u64 = 1_000_000_000;
+
+/// Fetched ahead when a conversation opens: how far back, how big a file,
+/// and how much altogether.
+const AHEAD_MESSAGES: u32 = 300;
+const AHEAD_FILE: u64 = 20_000_000;
+const AHEAD_TOTAL: u64 = 100_000_000;
+
+pub(crate) struct Kept {
+    folder: PathBuf,
+    /// Files being fetched, so that two wanting the same one fetch it once.
+    fetching: Mutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>,
+}
+
+impl Kept {
+    pub fn new(data_dir: &Path) -> Self {
+        Self { folder: data_dir.join("attachments"), fetching: Mutex::default() }
+    }
+
+    /// Named by what's in it. The id would do too, but the sender picks that.
+    fn path(&self, sha256: &[u8]) -> PathBuf {
+        self.folder.join(hex::encode(sha256))
+    }
+}
+
+fn save(path: &Path, ciphertext: &[u8], keep: u64) -> std::io::Result<()> {
+    let Some(folder) = path.parent() else { return Ok(()) };
+    fs::create_dir_all(folder)?;
+    // Whole or not at all, even if the app stops halfway.
+    let unfinished = folder.join(format!("{}.new", uuid::Uuid::new_v4().simple()));
+    let saved = fs::write(&unfinished, ciphertext).and_then(|()| fs::rename(&unfinished, path));
+    if saved.is_err() {
+        let _ = fs::remove_file(&unfinished);
+    }
+    saved?;
+    make_room(folder, keep)
+}
+
+fn make_room(folder: &Path, keep: u64) -> std::io::Result<()> {
+    let mut files: Vec<(SystemTime, u64, PathBuf)> = fs::read_dir(folder)?
+        .filter_map(|entry| {
+            let entry = entry.ok()?;
+            let about = entry.metadata().ok()?;
+            Some((about.modified().ok()?, about.len(), entry.path()))
+        })
+        .collect();
+    let mut total: u64 = files.iter().map(|(_, size, _)| size).sum();
+    files.sort();
+    for (_, size, path) in files {
+        if total <= keep {
+            break;
+        }
+        if fs::remove_file(path).is_ok() {
+            total -= size;
+        }
+    }
+    Ok(())
+}
+
+/// The kept file, decrypted. One that was damaged goes, to be fetched again.
+fn open(path: &Path, attachment: &Attachment) -> Option<Vec<u8>> {
+    let ciphertext = fs::read(path).ok()?;
+    match seal::decrypt_attachment(&ciphertext, &attachment.key, &attachment.sha256) {
+        Ok(bytes) => {
+            // Used now, so it's among the last to go.
+            if let Ok(file) = fs::File::options().write(true).open(path) {
+                let _ = file.set_modified(SystemTime::now());
+            }
+            Some(bytes)
+        }
+        Err(_) => {
+            let _ = fs::remove_file(path);
+            None
+        }
+    }
+}
+
+fn files_in(body: &MessageBody) -> Option<&Attachment> {
+    match body {
+        MessageBody::Attachment(attachment) => Some(attachment),
+        MessageBody::Text { link: Some(link), .. } => link.media.as_ref(),
+        _ => None,
+    }
+}
+
+/// The file a message has, if any.
+pub(crate) fn file_of(connection: &Connection, conversation_id: &str, message_id: &str) -> Result<Option<Attachment>> {
+    let body: Option<String> = connection
+        .query_row(
+            "SELECT body FROM messages WHERE group_id = ?1 AND id = ?2",
+            params![conversation_id, message_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(body.and_then(|body| serde_json::from_str(&body).ok()).as_ref().and_then(files_in).cloned())
+}
+
+impl Client {
+    /// A file's contents: this device's copy, or else the server's.
+    pub async fn download_attachment(&self, attachment: &Attachment) -> Result<Vec<u8>> {
+        let path = self.inner.kept.path(&attachment.sha256);
+        let turn = self.inner.kept.fetching.lock().expect("fetching lock").entry(path.clone()).or_default().clone();
+        let result = {
+            let _turn = turn.lock().await;
+            self.fetch(&path, attachment).await
+        };
+        let mut fetching = self.inner.kept.fetching.lock().expect("fetching lock");
+        // The map's and this one: nobody else is waiting.
+        if Arc::strong_count(&turn) <= 2 {
+            fetching.remove(&path);
+        }
+        result
+    }
+
+    async fn fetch(&self, path: &Path, attachment: &Attachment) -> Result<Vec<u8>> {
+        let (kept, wanted) = (path.to_owned(), attachment.clone());
+        if let Ok(Some(bytes)) = tokio::task::spawn_blocking(move || open(&kept, &wanted)).await {
+            return Ok(bytes);
+        }
+        let ciphertext = self.api().download(&format!("/v1/blobs/{}", attachment.blob_id)).await?;
+        let bytes = seal::decrypt_attachment(&ciphertext, &attachment.key, &attachment.sha256)?;
+        self.keep_file(&attachment.sha256, ciphertext).await;
+        Ok(bytes)
+    }
+
+    /// Keep a file as it is on the server. Without it, it's fetched again.
+    pub(crate) async fn keep_file(&self, sha256: &[u8], ciphertext: Vec<u8>) {
+        let path = self.inner.kept.path(sha256);
+        if let Ok(Err(error)) = tokio::task::spawn_blocking(move || save(&path, &ciphertext, KEEP)).await {
+            tracing::warn!("couldn't keep a file: {error}");
+        }
+    }
+
+    /// Its message was deleted: this device's copy goes too.
+    pub(crate) fn forget_file(&self, attachment: &Attachment) {
+        let _ = fs::remove_file(self.inner.kept.path(&attachment.sha256));
+    }
+
+    /// Fetch a conversation's recent pictures, videos and voice messages,
+    /// newest first, so they're here before someone scrolls to them.
+    pub async fn fetch_media(&self, conversation_id: &str) -> Result<()> {
+        // Nothing from strangers until they're accepted.
+        if self.conversation(conversation_id)?.state != ConversationState::Active {
+            return Ok(());
+        }
+        let mut left = AHEAD_TOTAL;
+        for message in self.messages(conversation_id, None, AHEAD_MESSAGES)?.iter().rev() {
+            let Some(file) = files_in(&message.body) else { continue };
+            let shown = ["image/", "video/", "audio/"].iter().any(|kind| file.mime.starts_with(kind));
+            if !shown || file.size >= AHEAD_FILE || self.inner.kept.path(&file.sha256).exists() {
+                continue;
+            }
+            let Some(rest) = left.checked_sub(file.size) else { break };
+            left = rest;
+            match self.download_attachment(file).await {
+                Ok(_) => {}
+                // No connection: the rest would fail as well.
+                Err(error @ crate::Error::Network(_)) => return Err(error),
+                // Gone from the server, most likely.
+                Err(error) => tracing::debug!("couldn't fetch a file ahead: {error}"),
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+
+    #[test]
+    fn the_longest_unused_go_first() {
+        let folder = std::env::temp_dir().join(format!("tether-kept-{}", uuid::Uuid::new_v4()));
+        for (name, age) in [("a", 30), ("b", 10), ("c", 20)] {
+            save(&folder.join(name), &[0; 100], 1000).unwrap();
+            let file = fs::File::options().write(true).open(folder.join(name)).unwrap();
+            file.set_modified(SystemTime::now() - Duration::from_secs(age)).unwrap();
+        }
+        save(&folder.join("d"), &[0; 100], 250).unwrap();
+        let mut left: Vec<_> = fs::read_dir(&folder).unwrap().map(|entry| entry.unwrap().file_name()).collect();
+        left.sort();
+        assert_eq!(left, ["b", "d"]);
+        fs::remove_dir_all(folder).unwrap();
+    }
+}

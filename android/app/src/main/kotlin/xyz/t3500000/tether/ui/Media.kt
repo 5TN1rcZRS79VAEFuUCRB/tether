@@ -51,6 +51,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalUriHandler
@@ -95,22 +96,27 @@ private object Fetched {
             ?: client.downloadAttachment(attachment).also { files.put(attachment.blobId, it) }
 }
 
+/** Pictures and videos' first frames as the chat shows them, so scrolling back to one draws it at once. */
+private val shown = object : LruCache<String, ImageBitmap>((Runtime.getRuntime().maxMemory() / 6).toInt()) {
+    override fun sizeOf(key: String, value: ImageBitmap) = value.asAndroidBitmap().allocationByteCount
+}
+
 /** No bigger than the chat needs, however huge the file says it is. */
 private fun decode(bytes: ByteArray): Bitmap? {
     val size = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     BitmapFactory.decodeByteArray(bytes, 0, bytes.size, size)
     var sample = 1
-    while (maxOf(size.outWidth, size.outHeight) / sample > 2048) sample *= 2
+    while (maxOf(size.outWidth, size.outHeight) / sample > 1600) sample *= 2
     return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
 }
 
 @Composable
 fun Picture(client: TetherClient, attachment: Attachment, otherwise: @Composable () -> Unit = {}) {
-    val image by produceState<ImageBitmap?>(null, attachment.blobId) {
-        value = runCatching {
+    val image by produceState(shown.get(attachment.blobId), attachment.blobId) {
+        value = shown.get(attachment.blobId) ?: runCatching {
             val bytes = client.downloadAttachment(attachment)
             withContext(Dispatchers.Default) { decode(bytes)?.asImageBitmap() }
-        }.getOrNull()
+        }.getOrNull()?.also { shown.put(attachment.blobId, it) }
     }
     image?.let {
         Image(
@@ -129,9 +135,9 @@ fun VideoMessage(client: TetherClient, attachment: Attachment) {
     var loading by remember { mutableStateOf(false) }
     var failed by remember { mutableStateOf(false) }
     var playing by remember { mutableStateOf<ByteArray?>(null) }
-    val poster by produceState<ImageBitmap?>(null, attachment.blobId) {
+    val poster by produceState(shown.get(attachment.blobId), attachment.blobId) {
         if (attachment.size >= INLINE_LIMIT) return@produceState
-        value = runCatching {
+        value = shown.get(attachment.blobId) ?: runCatching {
             val bytes = Fetched.get(client, attachment)
             withContext(Dispatchers.IO) {
                 val reader = MediaMetadataRetriever()
@@ -147,7 +153,7 @@ fun VideoMessage(client: TetherClient, attachment: Attachment) {
                     reader.release()
                 }
             }
-        }.getOrNull()
+        }.getOrNull()?.also { shown.put(attachment.blobId, it) }
     }
     Box(
         Modifier

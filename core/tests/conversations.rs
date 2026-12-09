@@ -561,3 +561,39 @@ async fn apps_hear_of_newer_releases_from_the_server() {
     assert_eq!(newer.version, "0.2.0");
     assert_eq!(ana.newer_release("0.2.0").await.unwrap(), None, "already up to date");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn devices_keep_files() {
+    let server = server("").await;
+    let alice = server.register("alice", "laptop").await;
+    let bob = server.register("bob", "phone").await;
+    let dm = alice.start_dm("bob").await.unwrap();
+    let photo = b"a-very-private-photo ".repeat(50);
+    let sent = alice.send_attachment(&dm, &photo, "image/png", "photo.png", None).await.unwrap();
+    let MessageBody::Attachment(attachment) = &sent.body else { panic!("not an attachment") };
+    bob.sync().await.unwrap();
+    let kept = |name: &str| walk(&server.client_config(name).data_dir.join("attachments"));
+
+    // Nothing from strangers; then it's fetched before anyone looks.
+    bob.fetch_media(&dm).await.unwrap();
+    assert!(!server.client_config("bob-phone").data_dir.join("attachments").exists());
+    bob.accept_request(&dm).unwrap();
+    bob.fetch_media(&dm).await.unwrap();
+    assert_eq!((kept("bob-phone").len(), kept("alice-laptop").len()), (1, 1));
+    let file = kept("bob-phone").pop().unwrap();
+    assert!(!std::fs::read(&file).unwrap().windows(12).any(|part| part == b"very-private"), "kept encrypted");
+
+    // A damaged copy is fetched again.
+    std::fs::write(&file, b"damaged").unwrap();
+    assert_eq!(bob.download_attachment(attachment).await.unwrap(), photo);
+
+    // Both still have it when the server doesn't.
+    std::fs::remove_file(server.data_dir().join("blobs").join(&attachment.blob_id)).unwrap();
+    assert_eq!(bob.download_attachment(attachment).await.unwrap(), photo);
+    assert_eq!(alice.download_attachment(attachment).await.unwrap(), photo);
+
+    // Deleting the message deletes the copies.
+    alice.delete_message(&dm, &sent.id).await.unwrap();
+    bob.sync().await.unwrap();
+    assert!(kept("bob-phone").is_empty() && kept("alice-laptop").is_empty());
+}

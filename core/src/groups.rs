@@ -840,7 +840,8 @@ impl Client {
             return Err(Error::Invalid("Files can be at most 100 MB.".into()));
         }
         let (ciphertext, key, sha256) = seal::encrypt_attachment(bytes)?;
-        let uploaded: BlobUploaded = self.api().upload("/v1/blobs", ciphertext).await?.json().await?;
+        let uploaded: BlobUploaded = self.api().upload("/v1/blobs", ciphertext.clone()).await?.json().await?;
+        self.keep_file(&sha256, ciphertext).await;
         Ok(Attachment::file(uploaded.blob_id, key, sha256, bytes.len() as u64, mime, name))
     }
 
@@ -852,12 +853,6 @@ impl Client {
             false,
         )
         .await
-    }
-
-    /// Fetch and decrypt an attachment.
-    pub async fn download_attachment(&self, attachment: &Attachment) -> Result<Vec<u8>> {
-        let ciphertext = self.api().download(&format!("/v1/blobs/{}", attachment.blob_id)).await?;
-        seal::decrypt_attachment(&ciphertext, &attachment.key, &attachment.sha256)
     }
 
     /// Change the text of a message you sent.
@@ -884,7 +879,12 @@ impl Client {
         let _op = self.inner.op.lock().await;
         self.send_envelope(conversation_id, &Envelope::new(Body::Delete { target: message_id.to_owned() }), false)
             .await?;
-        crate::sync::apply_delete(&self.db(), conversation_id, message_id, &self.account().user_id)?;
+        let file = crate::attachments::file_of(&self.db(), conversation_id, message_id)?;
+        if crate::sync::apply_delete(&self.db(), conversation_id, message_id, &self.account().user_id)?
+            && let Some(file) = file
+        {
+            self.forget_file(&file);
+        }
         self.emit(Event::MessageChanged {
             conversation_id: conversation_id.to_owned(),
             message_id: message_id.to_owned(),

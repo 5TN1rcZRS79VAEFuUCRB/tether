@@ -91,6 +91,8 @@ struct ChatView: View {
             }
         }
         .task { await reload() }
+        // Pictures and videos further up are here before you scroll to them.
+        .task { try? await client.fetchMedia(conversationId: id) }
         .onAppear {
             model.visible = id
             model.notifications.clear(id)
