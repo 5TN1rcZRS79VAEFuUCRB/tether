@@ -170,7 +170,6 @@ struct ChatView: View {
         }
     }
 
-    @ViewBuilder
     /// How many of the newest messages are always laid out.
     private static let measured = 40
 
@@ -186,6 +185,7 @@ struct ChatView: View {
         var id: String { message.id }
     }
 
+    @ViewBuilder
     private func row(_ message: Message, after previous: Message?, newestMine: String?, scroll: ScrollViewProxy) -> some View {
         let heading = !message.continues(previous)
         MessageRow(
