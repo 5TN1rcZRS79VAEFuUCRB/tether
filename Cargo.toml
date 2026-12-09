@@ -4,7 +4,7 @@ members = ["core", "desktop", "ffi", "proto", "server", "tools/cli"]
 exclude = ["third_party"]
 
 [workspace.package]
-version = "0.2.20"
+version = "0.2.21"
 edition = "2024"
 license = "AGPL-3.0-only"
 
