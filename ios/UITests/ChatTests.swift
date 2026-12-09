@@ -114,6 +114,32 @@ final class ChatTests: XCTestCase {
         XCTAssertEqual(verdict.label, "photos upright")
     }
 
+    /// A chat whose newest message is taller than the screen opens at that
+    /// message's end, and scrolls back down there in one go.
+    private func openAtTheBottomOfALongMessage() {
+        let long = app.scrollViews.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'A very long message'")).firstMatch
+        wait(long, 60)
+        app.terminate()
+        app.launch()
+        wait(app.staticTexts["bob"])
+        app.staticTexts["bob"].firstMatch.tap()
+        let message = app.textViews["message"]
+        wait(message)
+        wait(long)
+        sleep(3)
+        shot("6-long-message")
+        let atTheEnd = { long.frame.maxY <= message.frame.minY + 2 && long.frame.maxY >= message.frame.minY - 120 }
+        XCTAssert(atTheEnd(), "opens at the end: message ends at \(long.frame.maxY), the box starts at \(message.frame.minY)")
+        // Up a little, then one swipe back down.
+        let middle = app.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.4))
+        middle.press(forDuration: 0.01, thenDragTo: middle.withOffset(CGVector(dx: 0, dy: 300)), withVelocity: .slow, thenHoldForDuration: 0.2)
+        sleep(1)
+        middle.withOffset(CGVector(dx: 0, dy: 200)).press(forDuration: 0.01, thenDragTo: middle.withOffset(CGVector(dx: 0, dy: -300)))
+        sleep(2)
+        shot("6-back-down")
+        XCTAssert(atTheEnd(), "one swipe gets back to the end: message ends at \(long.frame.maxY), the box starts at \(message.frame.minY)")
+    }
+
     func testSignUpChatAndComeBack() {
         app.launch()
         wait(app.buttons["Create an Account"])
@@ -232,6 +258,7 @@ final class ChatTests: XCTestCase {
         wait(app.staticTexts["bob"])
         scrollThroughPictures()
         sendPhotos()
+        openAtTheBottomOfALongMessage()
         app.terminate()
         app.launch()
         wait(app.staticTexts["bob"])
