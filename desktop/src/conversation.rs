@@ -1867,6 +1867,10 @@ impl ConversationView {
         let dialog = gtk::FileDialog::builder().title("Send Files").build();
         let Ok(files) = dialog.open_multiple_future(Some(&ui.window)).await else { return };
         let paths: Vec<_> = files.iter::<gio::File>().filter_map(|file| file.ok()?.path()).collect();
+        if paths.len() > 1 {
+            ui.toast(&format!("Sending {} files…", paths.len()));
+        }
+        let several = paths.len() > 1;
         for path in paths {
             let name = path.file_name().and_then(|name| name.to_str()).unwrap_or("file").to_owned();
             let (content_type, _) = gio::content_type_guess(Some(&path), None::<&[u8]>);
@@ -1874,7 +1878,9 @@ impl ConversationView {
                 .map(|mime| mime.to_string())
                 .unwrap_or_else(|| "application/octet-stream".into());
             self.stick_to_bottom.set(true);
-            ui.toast(&format!("Sending {name}…"));
+            if !several {
+                ui.toast(&format!("Sending {name}…"));
+            }
             let (client, id, file_name) = (ui.client.clone(), self.id.clone(), name.clone());
             let result = rt::run(async move {
                 let bytes =
