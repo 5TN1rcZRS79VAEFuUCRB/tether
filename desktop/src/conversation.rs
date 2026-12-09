@@ -1417,7 +1417,7 @@ impl ConversationView {
             // Room for it until it's here, so nothing moves when it comes.
             if let Some((width, height)) = ui.client.media_size(attachment) {
                 picture.set_size_request(-1, -1);
-                picture.set_paintable(Some(&gdk::Paintable::new_empty(width, height)));
+                picture.set_paintable(Some(&gdk::Paintable::new_empty(width as i32, height as i32)));
             }
             let attachment = attachment.clone();
             glib::spawn_future_local(clone!(
@@ -1428,8 +1428,7 @@ impl ConversationView {
                 async move {
                     let Some(bytes) = fetch(&ui, &attachment).await else { return };
                     // Large ones take a while: not on the thread that draws.
-                    let decoded =
-                        gio::spawn_blocking(move || gdk::Texture::from_bytes(&bytes).map(pictures::thumbnail)).await;
+                    let decoded = gio::spawn_blocking(move || pictures::thumbnail(&bytes)).await;
                     if let Ok(Ok(texture)) = decoded {
                         remember(&ui, &attachment, &texture);
                         picture.set_size_request(-1, -1);
@@ -1474,7 +1473,7 @@ impl ConversationView {
             }
         });
         if let Some((width, height)) = ui.client.media_size(attachment) {
-            video.reserve(width, height);
+            video.reserve(width as i32, height as i32);
         }
         if let Some(texture) = ui.thumbnails.get(&attachment.blob_id) {
             video.show(&texture);
@@ -2155,9 +2154,10 @@ async fn fetch(ui: &Rc<Ui>, attachment: &Attachment) -> Option<glib::Bytes> {
 /// Keep what's shown of a picture or video, and its size for next time.
 fn remember(ui: &Ui, attachment: &Attachment, texture: &gdk::Texture) {
     ui.thumbnails.put(&attachment.blob_id, texture);
-    let size = (texture.width(), texture.height());
-    if ui.client.media_size(attachment) != Some(size)
-        && let Err(error) = ui.client.set_media_size(attachment, size.0, size.1)
+    // Most are known already, from the file itself.
+    if ui.client.media_size(attachment).is_none()
+        && let Err(error) =
+            ui.client.set_media_size(attachment, Some((texture.width() as u32, texture.height() as u32)))
     {
         tracing::warn!("couldn't remember a picture's size: {error}");
     }

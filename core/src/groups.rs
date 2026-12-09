@@ -158,6 +158,12 @@ pub(crate) fn decorate(connection: &Connection, me: &str, message: &mut Message)
     if let MessageBody::Text { reply_to: Some(target), .. } = &message.body {
         message.reply = Some(quote(connection, me, &message.conversation_id, target)?);
     }
+    // Ones from before sizes were sent along, measured by this device.
+    if let Some(file) = crate::attachments::file_in_mut(&mut message.body)
+        && crate::attachments::has_size(file)
+    {
+        (file.width, file.height) = crate::attachments::known_size(connection, file).unzip();
+    }
     Ok(())
 }
 
@@ -842,7 +848,11 @@ impl Client {
         let (ciphertext, key, sha256) = seal::encrypt_attachment(bytes)?;
         let uploaded: BlobUploaded = self.api().upload("/v1/blobs", ciphertext.clone()).await?.json().await?;
         self.keep_file(&sha256, ciphertext).await;
-        Ok(Attachment::file(uploaded.blob_id, key, sha256, bytes.len() as u64, mime, name))
+        let mut attachment = Attachment::file(uploaded.blob_id, key, sha256, bytes.len() as u64, mime, name);
+        if crate::attachments::has_size(&attachment) {
+            (attachment.width, attachment.height) = crate::shape::size_of(bytes).unzip();
+        }
+        Ok(attachment)
     }
 
     async fn send_attached(&self, conversation_id: &str, attachment: Attachment) -> Result<Message> {

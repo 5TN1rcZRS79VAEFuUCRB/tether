@@ -18,6 +18,7 @@ mod profile;
 mod provider;
 mod recovery;
 pub mod seal;
+pub mod shape;
 mod signals;
 mod store;
 mod sync;

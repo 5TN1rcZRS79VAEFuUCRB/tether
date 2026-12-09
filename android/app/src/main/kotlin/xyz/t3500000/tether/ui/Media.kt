@@ -2,6 +2,8 @@ package xyz.t3500000.tether.ui
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.media.ExifInterface
 import android.media.MediaMetadataRetriever
 import android.media.MediaPlayer
 import android.os.Build
@@ -17,7 +19,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
@@ -54,6 +55,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -101,31 +103,68 @@ private val shown = object : LruCache<String, ImageBitmap>((Runtime.getRuntime()
     override fun sizeOf(key: String, value: ImageBitmap) = value.asAndroidBitmap().allocationByteCount
 }
 
-/** No bigger than the chat needs, however huge the file says it is. */
+/** The room a picture or video of this many pixels gets in the chat, the same before it's loaded as after. */
+@Composable
+private fun Modifier.chatSize(width: Int, height: Int): Modifier {
+    val dp = with(LocalDensity.current) { width.toDp() to height.toDp() }
+    val scale = minOf(1f, 276.dp / dp.first, 320.dp / dp.second)
+    return widthIn(max = dp.first * scale).aspectRatio(width.toFloat() / height)
+}
+
+/** What the sender said or this phone measured, or else what was loaded. */
+@Composable
+private fun Modifier.chatSize(attachment: Attachment, loaded: ImageBitmap?): Modifier? {
+    val (width, height) = attachment.width to attachment.height
+    return when {
+        width != null && height != null -> chatSize(width.toInt(), height.toInt())
+        loaded != null -> chatSize(loaded.width, loaded.height)
+        else -> null
+    }
+}
+
+/** No bigger than the chat needs, however huge the file says it is, and the right way up. */
 private fun decode(bytes: ByteArray): Bitmap? {
     val size = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     BitmapFactory.decodeByteArray(bytes, 0, bytes.size, size)
     var sample = 1
     while (maxOf(size.outWidth, size.outHeight) / sample > 1600) sample *= 2
-    return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
+    val saved = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
+        ?: return null
+    // Phones save photos sideways and note which way is up.
+    val turn = Matrix().apply {
+        when (runCatching { ExifInterface(bytes.inputStream()).getAttributeInt(ExifInterface.TAG_ORIENTATION, 1) }.getOrDefault(1)) {
+            ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> setScale(-1f, 1f)
+            ExifInterface.ORIENTATION_ROTATE_180 -> setRotate(180f)
+            ExifInterface.ORIENTATION_FLIP_VERTICAL -> setScale(1f, -1f)
+            ExifInterface.ORIENTATION_TRANSPOSE -> { setRotate(90f); postScale(-1f, 1f) }
+            ExifInterface.ORIENTATION_ROTATE_90 -> setRotate(90f)
+            ExifInterface.ORIENTATION_TRANSVERSE -> { setRotate(-90f); postScale(-1f, 1f) }
+            ExifInterface.ORIENTATION_ROTATE_270 -> setRotate(-90f)
+        }
+    }
+    return if (turn.isIdentity) saved else Bitmap.createBitmap(saved, 0, 0, saved.width, saved.height, turn, true)
 }
 
 @Composable
 fun Picture(client: TetherClient, attachment: Attachment, otherwise: @Composable () -> Unit = {}) {
+    var failed by remember(attachment.blobId) { mutableStateOf(false) }
     val image by produceState(shown.get(attachment.blobId), attachment.blobId) {
         value = shown.get(attachment.blobId) ?: runCatching {
             val bytes = client.downloadAttachment(attachment)
             withContext(Dispatchers.Default) { decode(bytes)?.asImageBitmap() }
         }.getOrNull()?.also { shown.put(attachment.blobId, it) }
+        failed = value == null
     }
-    image?.let {
-        Image(
-            it,
-            attachment.caption ?: attachment.name,
-            Modifier.widthIn(max = 276.dp).heightIn(max = 320.dp).clip(RoundedCornerShape(8.dp)),
-            contentScale = ContentScale.Fit,
-        )
-    } ?: otherwise()
+    val room = Modifier.chatSize(attachment, image)?.clip(RoundedCornerShape(8.dp))
+    val loaded = image
+    if (loaded != null && room != null) {
+        Image(loaded, attachment.caption ?: attachment.name, room, contentScale = ContentScale.Fit)
+    } else if (room != null && !failed) {
+        // Its room until it's here, so nothing moves when it comes.
+        Box(room.background(MaterialTheme.colorScheme.surfaceVariant))
+    } else {
+        otherwise()
+    }
 }
 
 /** A video in the chat: its first frame, and a tap plays it. */
@@ -170,9 +209,8 @@ fun VideoMessage(client: TetherClient, attachment: Attachment) {
             .semantics { contentDescription = "Video" },
         contentAlignment = Alignment.Center,
     ) {
-        poster?.let {
-            Image(it, null, Modifier.widthIn(max = 276.dp).heightIn(max = 320.dp), contentScale = ContentScale.Fit)
-        } ?: Box(Modifier.size(240.dp, 135.dp))
+        val room = Modifier.chatSize(attachment, poster) ?: Modifier.size(240.dp, 135.dp)
+        poster?.let { Image(it, null, room, contentScale = ContentScale.Fit) } ?: Box(room)
         Box(Modifier.size(54.dp).background(Color.Black.copy(alpha = 0.6f), CircleShape), contentAlignment = Alignment.Center) {
             if (loading) CircularProgressIndicator(Modifier.size(28.dp), Color.White) else Icon(Icons.Default.PlayArrow, null, tint = Color.White)
         }

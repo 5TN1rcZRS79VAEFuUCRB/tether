@@ -24,11 +24,10 @@ struct VideoMessageView: View {
     var body: some View {
         Button(action: play) {
             ZStack {
-                if let poster {
-                    Image(uiImage: poster)
-                        .resizable()
-                        .scaledToFit()
-                        .frame(maxWidth: min(280, poster.size.width), maxHeight: 320)
+                if let poster, let pixels = attachment.pixels(poster) {
+                    Image(uiImage: poster).resizable().chatSize(pixels)
+                } else if let pixels = attachment.pixels(nil) {
+                    Color(white: 0.15).chatSize(pixels)
                 } else {
                     Color(white: 0.15).frame(width: 240, height: 135)
                 }

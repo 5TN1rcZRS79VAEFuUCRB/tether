@@ -18,7 +18,7 @@ use crate::{
     error::Result,
     payload::Attachment,
     seal,
-    views::{ConversationState, MessageBody},
+    views::{ConversationState, Event, MessageBody},
 };
 
 /// What a device keeps at most; the files not used for longest go first.
@@ -99,12 +99,41 @@ fn open(path: &Path, attachment: &Attachment) -> Option<Vec<u8>> {
     }
 }
 
-fn files_in(body: &MessageBody) -> Option<&Attachment> {
+fn file_in(body: &MessageBody) -> Option<&Attachment> {
     match body {
         MessageBody::Attachment(attachment) => Some(attachment),
         MessageBody::Text { link: Some(link), .. } => link.media.as_ref(),
         _ => None,
     }
+}
+
+pub(crate) fn file_in_mut(body: &mut MessageBody) -> Option<&mut Attachment> {
+    match body {
+        MessageBody::Attachment(attachment) => Some(attachment),
+        MessageBody::Text { link: Some(link), .. } => link.media.as_mut(),
+        _ => None,
+    }
+}
+
+/// Whether it's something with a width and height.
+pub(crate) fn has_size(attachment: &Attachment) -> bool {
+    attachment.mime.starts_with("image/") || attachment.mime.starts_with("video/")
+}
+
+/// Its size as measured here; `Some(None)` when it couldn't be.
+fn measured(connection: &Connection, attachment: &Attachment) -> Option<Option<(u32, u32)>> {
+    connection
+        .prepare_cached("SELECT width, height FROM media_sizes WHERE blob_id = ?1")
+        .and_then(|mut statement| {
+            statement.query_row(params![attachment.blob_id], |row| Ok((row.get(0)?, row.get(1)?)))
+        })
+        .ok()
+        .map(|(width, height)| crate::shape::sensible(width, height))
+}
+
+/// How big it is, as its sender said or as measured here.
+pub(crate) fn known_size(connection: &Connection, attachment: &Attachment) -> Option<(u32, u32)> {
+    attachment.dimensions().or_else(|| measured(connection, attachment).flatten())
 }
 
 /// The file a message has, if any.
@@ -116,7 +145,7 @@ pub(crate) fn file_of(connection: &Connection, conversation_id: &str, message_id
             |row| row.get(0),
         )
         .optional()?;
-    Ok(body.and_then(|body| serde_json::from_str(&body).ok()).as_ref().and_then(files_in).cloned())
+    Ok(body.and_then(|body| serde_json::from_str(&body).ok()).as_ref().and_then(file_in).cloned())
 }
 
 impl Client {
@@ -128,6 +157,12 @@ impl Client {
             let _turn = turn.lock().await;
             self.fetch(&path, attachment).await
         };
+        if let Ok(bytes) = &result
+            && !self.size_settled(attachment)
+            && let Err(error) = self.set_media_size(attachment, crate::shape::size_of(bytes))
+        {
+            tracing::warn!("couldn't remember a file's size: {error}");
+        }
         let mut fetching = self.inner.kept.fetching.lock().expect("fetching lock");
         // The map's and this one: nobody else is waiting.
         if Arc::strong_count(&turn) <= 2 {
@@ -160,17 +195,19 @@ impl Client {
         let _ = fs::remove_file(self.inner.kept.path(&attachment.sha256));
     }
 
-    /// How big a picture or video is, if this device has shown it before.
-    pub fn media_size(&self, attachment: &Attachment) -> Option<(i32, i32)> {
-        self.db()
-            .query_row("SELECT width, height FROM media_sizes WHERE blob_id = ?1", params![attachment.blob_id], |row| {
-                Ok((row.get(0)?, row.get(1)?))
-            })
-            .ok()
+    /// How big a picture or video is, to leave room for it before it's loaded.
+    pub fn media_size(&self, attachment: &Attachment) -> Option<(u32, u32)> {
+        known_size(&self.db(), attachment)
     }
 
-    /// Remember how big it is, to leave room for it next time.
-    pub fn set_media_size(&self, attachment: &Attachment, width: i32, height: i32) -> Result<()> {
+    /// Whether there's nothing left to learn about its size.
+    fn size_settled(&self, attachment: &Attachment) -> bool {
+        !has_size(attachment) || attachment.dimensions().is_some() || measured(&self.db(), attachment).is_some()
+    }
+
+    /// Remember how big it is, for next time.
+    pub fn set_media_size(&self, attachment: &Attachment, size: Option<(u32, u32)>) -> Result<()> {
+        let (width, height) = size.unwrap_or_default();
         self.db().execute(
             "INSERT OR REPLACE INTO media_sizes (blob_id, width, height) VALUES (?1, ?2, ?3)",
             params![attachment.blob_id, width, height],
@@ -186,21 +223,36 @@ impl Client {
             return Ok(());
         }
         let mut left = AHEAD_TOTAL;
+        let mut learned = None;
         for message in self.messages(conversation_id, None, AHEAD_MESSAGES)?.iter().rev() {
-            let Some(file) = files_in(&message.body) else { continue };
+            let Some(file) = file_in(&message.body) else { continue };
             let shown = ["image/", "video/", "audio/"].iter().any(|kind| file.mime.starts_with(kind));
-            if !shown || file.size >= AHEAD_FILE || self.inner.kept.path(&file.sha256).exists() {
+            if !shown || file.size >= AHEAD_FILE {
                 continue;
             }
-            let Some(rest) = left.checked_sub(file.size) else { break };
-            left = rest;
+            let (kept, settled) = (self.inner.kept.path(&file.sha256).exists(), self.size_settled(file));
+            if kept && settled {
+                continue;
+            }
+            if !kept {
+                let Some(rest) = left.checked_sub(file.size) else { break };
+                left = rest;
+            }
             match self.download_attachment(file).await {
-                Ok(_) => {}
+                Ok(_) => {
+                    if !settled {
+                        learned = Some(message.id.clone());
+                    }
+                }
                 // No connection: the rest would fail as well.
                 Err(error @ crate::Error::Network(_)) => return Err(error),
                 // Gone from the server, most likely.
                 Err(error) => tracing::debug!("couldn't fetch a file ahead: {error}"),
             }
+        }
+        // The apps can leave room for them now.
+        if let Some(message_id) = learned {
+            self.emit(Event::MessageChanged { conversation_id: conversation_id.to_owned(), message_id });
         }
         Ok(())
     }

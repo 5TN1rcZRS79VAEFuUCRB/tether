@@ -61,6 +61,25 @@ struct Outgoing {
     }
 }
 
+/// The room a picture or video gets in the chat: the same before it's loaded
+/// as after, so nothing moves when it comes.
+extension View {
+    func chatSize(_ pixels: CGSize) -> some View {
+        // Two pixels a point, as pictures in the chat are drawn.
+        let (width, height) = (pixels.width / 2, pixels.height / 2)
+        let scale = min(1, 280 / width, 320 / height)
+        return aspectRatio(width / height, contentMode: .fit).frame(maxWidth: width * scale, alignment: .leading)
+    }
+}
+
+extension Attachment {
+    /// What the sender said or this device measured, or else what was loaded.
+    func pixels(_ loaded: UIImage?) -> CGSize? {
+        if let width, let height { return CGSize(width: Double(width), height: Double(height)) }
+        return loaded.map { CGSize(width: $0.size.width * $0.scale, height: $0.size.height * $0.scale) }
+    }
+}
+
 /// Files up to this size are fetched without asking.
 let inlineLimit: UInt64 = 20_000_000
 
@@ -70,6 +89,7 @@ struct AttachmentView: View {
     /// Without it, only the picture is shown, not the file's name.
     var onSave: (() -> Void)?
     @State private var loaded: UIImage?
+    @State private var failed = false
 
     private static let cache = NSCache<NSString, UIImage>()
     /// At once when it was shown before, so scrolling back doesn't flicker.
@@ -77,13 +97,14 @@ struct AttachmentView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            if let image {
+            if let image, let pixels = attachment.pixels(image) {
                 Image(uiImage: image)
                     .resizable()
-                    .scaledToFit()
-                    .frame(maxWidth: min(280, image.size.width), maxHeight: 320, alignment: .leading)
+                    .chatSize(pixels)
                     .clipShape(.rect(cornerRadius: 8))
                     .accessibilityLabel(attachment.caption ?? attachment.name)
+            } else if attachment.mime.hasPrefix("image/"), attachment.size < inlineLimit, !failed, let pixels = attachment.pixels(nil) {
+                Rectangle().fill(.quaternary).chatSize(pixels).clipShape(.rect(cornerRadius: 8)).accessibilityHidden(true)
             } else if attachment.mime.hasPrefix("video/") {
                 VideoMessageView(client: client, attachment: attachment)
             } else if attachment.mime.hasPrefix("audio/"), onSave != nil {
@@ -109,7 +130,11 @@ struct AttachmentView: View {
             }
             guard let data = try? await client.downloadAttachment(attachment: attachment),
                   let small = (try? await offMain({ thumbnail(data) })).flatMap({ $0 })
-            else { return }
+            else {
+                // Scrolling past it stops the loading; that's no failure.
+                failed = !Task.isCancelled
+                return
+            }
             Self.cache.setObject(small, forKey: id)
             loaded = small
         }

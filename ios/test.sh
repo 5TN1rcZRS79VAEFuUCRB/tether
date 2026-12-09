@@ -34,6 +34,18 @@ bob() {
     "$cli" send-file alice ios/Tests/clip.mp4
     "$cli" send alice see https://example.com
     "$cli" voice alice ios/Tests/tone.ogg --ms 3000
+    # Something to scroll through: pictures of all shapes between short and long texts.
+    until "$cli" read alice | grep -q "send pictures"; do sleep 1; done
+    icon=ios/Tether/Assets.xcassets/AppIcon.appiconset/icon.png
+    shapes=("300 900" "900 300" "600 600" "80 700" "1000 420")
+    for n in $(seq 1 30); do
+        read -r height width <<< "${shapes[$((n % 5))]}"
+        sips -z "$height" "$width" "$icon" --out "$work/$n.png" > /dev/null
+        "$cli" send-file alice "$work/$n.png"
+        "$cli" send alice "line $n"
+        if [ $((n % 4)) = 0 ]; then "$cli" send alice "$(printf 'a long message that takes up several lines %.0s' $(seq 9))"; fi
+    done
+    "$cli" send alice end of the pictures
 }
 bob > "$work/bob.log" 2>&1 &
 pids+=($!)

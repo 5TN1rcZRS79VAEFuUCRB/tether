@@ -157,6 +157,11 @@ pub struct Attachment {
     /// How long a recording lasts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duration_ms: Option<u64>,
+    /// How big a picture or video is in pixels, the right way up.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<u32>,
 }
 
 impl Attachment {
@@ -172,7 +177,14 @@ impl Attachment {
             caption: None,
             voice: false,
             duration_ms: None,
+            width: None,
+            height: None,
         }
+    }
+
+    /// Width and height, if it came with them.
+    pub fn dimensions(&self) -> Option<(u32, u32)> {
+        crate::shape::sensible(self.width?, self.height?)
     }
 }
 
@@ -251,6 +263,8 @@ mod tests {
                 caption: None,
                 voice: false,
                 duration_ms: None,
+                width: Some(640),
+                height: Some(480),
             })),
             Envelope::new(Body::Attachment(Attachment {
                 blob_id: "v".into(),
@@ -262,6 +276,8 @@ mod tests {
                 caption: None,
                 voice: true,
                 duration_ms: Some(3200),
+                width: None,
+                height: None,
             })),
         ];
         for envelope in envelopes {

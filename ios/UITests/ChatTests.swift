@@ -25,6 +25,62 @@ final class ChatTests: XCTestCase {
         }
     }
 
+    /// Where the numbered lines between the pictures are on the screen.
+    private func lines() -> [String: CGFloat] {
+        guard let snapshot = try? app.snapshot() else { return [:] }
+        var found: [String: CGFloat] = [:]
+        func look(_ element: XCUIElementSnapshot) {
+            if element.label.hasPrefix("line "), element.elementType == .staticText { found[element.label] = element.frame.minY }
+            element.children.forEach(look)
+        }
+        look(snapshot)
+        return found
+    }
+
+    /// Dragging up through pictures that haven't been shown since the app
+    /// started moves the chat as far as the finger, and it stays there.
+    private func scrollThroughPictures() {
+        app.staticTexts["bob"].firstMatch.tap()
+        let message = app.textViews["message"]
+        wait(message)
+        message.tap()
+        message.typeText("send pictures")
+        app.buttons["Send"].tap()
+        wait(app.scrollViews.staticTexts["end of the pictures"], 180)
+        app.terminate()
+        app.launch()
+        wait(app.staticTexts["bob"])
+        app.staticTexts["bob"].firstMatch.tap()
+        wait(app.scrollViews.staticTexts["end of the pictures"])
+        sleep(3)
+        shot("4-pictures")
+        let from = app.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.35))
+        let to = app.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.65))
+        let distance = to.screenPoint.y - from.screenPoint.y
+        var moves: [String] = []
+        var jumps = 0
+        var compared = 0
+        for _ in 1...20 {
+            let before = lines()
+            from.press(forDuration: 0.01, thenDragTo: to, withVelocity: .slow, thenHoldForDuration: 0.3)
+            sleep(1)
+            let after = lines()
+            let moved = after.compactMap { line, y in before[line].map { y - $0 } }
+            compared += moved.isEmpty ? 0 : 1
+            // The first few points only start the scrolling.
+            if moved.contains(where: { abs($0 - distance) > 30 }) { jumps += 1 }
+            moves.append("\(moved.map { Int($0) })")
+        }
+        shot("4-scrolled-up")
+        let report = "dragged \(Int(distance)) each time, moved \(moves.joined(separator: " "))"
+        let attachment = XCTAttachment(string: report)
+        attachment.name = "4-scrolling"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+        XCTAssertGreaterThan(compared, 10, report)
+        XCTAssertEqual(jumps, 0, report)
+    }
+
     func testSignUpChatAndComeBack() {
         app.launch()
         wait(app.buttons["Create an Account"])
@@ -138,6 +194,10 @@ final class ChatTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(header.frame.minY, bar.frame.maxY - 1)
 
         // The account is still there after a restart.
+        app.terminate()
+        app.launch()
+        wait(app.staticTexts["bob"])
+        scrollThroughPictures()
         app.terminate()
         app.launch()
         wait(app.staticTexts["bob"])

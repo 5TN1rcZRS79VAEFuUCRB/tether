@@ -580,9 +580,6 @@ async fn devices_keep_files() {
     bob.accept_request(&dm).unwrap();
     bob.fetch_media(&dm).await.unwrap();
     assert_eq!((kept("bob-phone").len(), kept("alice-laptop").len()), (1, 1));
-    assert_eq!(bob.media_size(attachment), None);
-    bob.set_media_size(attachment, 640, 480).unwrap();
-    assert_eq!(bob.media_size(attachment), Some((640, 480)));
     let file = kept("bob-phone").pop().unwrap();
     assert!(!std::fs::read(&file).unwrap().windows(12).any(|part| part == b"very-private"), "kept encrypted");
 
@@ -595,8 +592,21 @@ async fn devices_keep_files() {
     assert_eq!(bob.download_attachment(attachment).await.unwrap(), photo);
     assert_eq!(alice.download_attachment(attachment).await.unwrap(), photo);
 
+    // A real picture comes with its size.
+    let png = [b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\x02\x80\0\0\x01\xe0".as_slice(), &[0; 40]].concat();
+    let picture = alice.send_attachment(&dm, &png, "image/png", "real.png", None).await.unwrap();
+    bob.sync().await.unwrap();
+    let MessageBody::Attachment(picture) = &picture.body else { panic!("not an attachment") };
+    assert_eq!(picture.dimensions(), Some((640, 480)));
+    // One from an app that didn't say is measured once it's here.
+    let mut old = picture.clone();
+    (old.width, old.height) = (None, None);
+    assert_eq!(bob.media_size(&old), None);
+    bob.download_attachment(&old).await.unwrap();
+    assert_eq!(bob.media_size(&old), Some((640, 480)));
+
     // Deleting the message deletes the copies.
     alice.delete_message(&dm, &sent.id).await.unwrap();
     bob.sync().await.unwrap();
-    assert!(kept("bob-phone").is_empty() && kept("alice-laptop").is_empty());
+    assert_eq!((kept("bob-phone").len(), kept("alice-laptop").len()), (1, 1), "only the other picture is left");
 }

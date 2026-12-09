@@ -130,27 +130,57 @@ impl Thumbnails {
 /// left is at least this long.
 const THUMBNAIL: usize = 960;
 
-/// A smaller copy of a large picture; a small one stays as it is.
-pub fn thumbnail(texture: gdk::Texture) -> gdk::Texture {
+/// A picture as conversations show it: upright, and smaller when it's large.
+pub fn thumbnail(bytes: &glib::Bytes) -> Result<gdk::Texture, glib::Error> {
+    let texture = gdk::Texture::from_bytes(bytes)?;
     let (width, height) = (texture.width() as usize, texture.height() as usize);
+    // GTK leaves photos as they were saved, which is often sideways.
+    let turn = tether_core::shape::orientation(bytes);
     // Not so far that a long, thin one has nothing left.
-    let by = (width.max(height) / THUMBNAIL).min(width.min(height));
-    if by < 2 {
-        return texture;
+    let by = (width.max(height) / THUMBNAIL).min(width.min(height)).max(1);
+    if by == 1 && turn == 1 {
+        return Ok(texture);
     }
     let mut downloader = gdk::TextureDownloader::new(&texture);
     downloader.set_format(gdk::MemoryFormat::R8g8b8a8Premultiplied);
-    let (bytes, stride) = downloader.download_bytes();
-    let (small_width, small_height) = (width / by, height / by);
-    let pixels = shrink(&bytes, stride, small_width, small_height, by);
-    gdk::MemoryTexture::new(
-        small_width as i32,
-        small_height as i32,
+    let (pixels, stride) = downloader.download_bytes();
+    let (width, height) = (width / by, height / by);
+    let (pixels, width, height) = upright(shrink(&pixels, stride, width, height, by), width, height, turn);
+    Ok(gdk::MemoryTexture::new(
+        width as i32,
+        height as i32,
         gdk::MemoryFormat::R8g8b8a8Premultiplied,
         &glib::Bytes::from_owned(pixels),
-        small_width * 4,
+        width * 4,
     )
-    .upcast()
+    .upcast())
+}
+
+/// Turn a picture (four bytes a pixel) the right way up, given how Exif says
+/// it was saved. Also gives its new width and height.
+fn upright(pixels: Vec<u8>, width: usize, height: usize, turn: u8) -> (Vec<u8>, usize, usize) {
+    if !(2..=8).contains(&turn) {
+        return (pixels, width, height);
+    }
+    let (new_width, new_height) = if turn >= 5 { (height, width) } else { (width, height) };
+    let mut turned = Vec::with_capacity(pixels.len());
+    for y in 0..new_height {
+        for x in 0..new_width {
+            // Where this pixel was saved.
+            let (from_x, from_y) = match turn {
+                2 => (width - 1 - x, y),
+                3 => (width - 1 - x, height - 1 - y),
+                4 => (x, height - 1 - y),
+                5 => (y, x),
+                6 => (y, height - 1 - x),
+                7 => (width - 1 - y, height - 1 - x),
+                _ => (width - 1 - y, x),
+            };
+            let at = (from_y * width + from_x) * 4;
+            turned.extend_from_slice(&pixels[at..at + 4]);
+        }
+    }
+    (turned, new_width, new_height)
 }
 
 /// Each new pixel is the average of `by` × `by` old ones (four bytes each).
@@ -174,6 +204,21 @@ fn shrink(bytes: &[u8], stride: usize, width: usize, height: usize, by: usize) -
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn turns_upright() {
+        // Two wide, one high: A B.
+        let saved: Vec<u8> = b"AB".iter().flat_map(|&pixel| [pixel; 4]).collect();
+        let turned = |turn| {
+            let (pixels, width, height) = super::upright(saved.clone(), 2, 1, turn);
+            (pixels.iter().step_by(4).map(|&pixel| char::from(pixel)).collect::<String>(), width, height)
+        };
+        assert_eq!(turned(1), ("AB".into(), 2, 1));
+        assert_eq!(turned(3), ("BA".into(), 2, 1));
+        // A quarter clockwise puts the left end on top; the other way, the right end.
+        assert_eq!(turned(6), ("AB".into(), 1, 2));
+        assert_eq!(turned(8), ("BA".into(), 1, 2));
+    }
+
     #[test]
     fn shrinks_by_averaging() {
         // Two by two pixels into one, with padding after each line.
