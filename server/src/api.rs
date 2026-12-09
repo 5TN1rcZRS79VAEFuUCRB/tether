@@ -75,6 +75,9 @@ impl AppState {
     pub async fn deliver(&self, deliveries: Vec<Delivery>) {
         for delivery in deliveries {
             let connected = self.notifier.notify(&delivery.device_id, delivery.seq);
+            if connected && delivery.announce {
+                tracing::info!(device = crate::ds::short(&delivery.device_id), "message told over the live connection");
+            }
             if (!connected && !delivery.quiet) || delivery.ring {
                 self.pusher.wake(&self.db, &delivery).await;
             }

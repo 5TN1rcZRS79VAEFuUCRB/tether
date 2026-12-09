@@ -39,6 +39,11 @@ pub struct Delivery {
     pub own: bool,
 }
 
+/// Enough of a device id to tell devices apart in the log.
+pub fn short(device_id: &str) -> &str {
+    device_id.get(..8).unwrap_or(device_id)
+}
+
 pub fn parse_group_id(hex_id: &str) -> AppResult<GroupId> {
     let bytes = hex::decode(hex_id).map_err(|_| AppError::bad_request("bad_group_id", "Bad group id."))?;
     if bytes.len() != 16 {
@@ -455,6 +460,14 @@ pub fn application_message(
         )?;
         delivery.quiet = request.quiet && !ring;
         delivery.announce = !request.quiet && !request.background && !own && !silent;
+        if silent && !request.quiet && !request.background && !own {
+            let busy: Vec<&str> = in_use
+                .iter()
+                .filter(|device| Some(&device.user_id) == user_id.as_ref())
+                .map(|device| short(&device.device_id))
+                .collect();
+            tracing::info!(device = short(&device_id), in_use = ?busy, "message kept quiet: another of their devices is in use");
+        }
         if silent {
             transaction.execute("UPDATE inbox SET silent = 1 WHERE seq = ?1", params![delivery.seq as i64])?;
         }

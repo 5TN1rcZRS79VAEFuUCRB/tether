@@ -110,9 +110,10 @@ struct CallView: View {
                 if controls { VolumeButton(tile: screen) }
                 Spacer()
                 Button { setFullScreen(false) } label: {
+                    // The same size either way: a tap as it fades still lands.
                     HStack {
                         Image(systemName: "arrow.down.right.and.arrow.up.left")
-                        if controls { Text("Exit Full Screen") }
+                        Text("Exit Full Screen")
                     }
                     .padding(.horizontal, 14)
                     .frame(minWidth: 48, minHeight: 48)

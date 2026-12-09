@@ -88,6 +88,7 @@ impl Pusher {
             _ => Wake::Fetch,
         };
         if wake != Wake::Ring && !self.due(&delivery.device_id, wake) {
+            tracing::info!(device = crate::ds::short(&delivery.device_id), ?wake, "push skipped: one just went");
             return;
         }
         // Never hold up the request that caused the push.
@@ -97,7 +98,7 @@ impl Pusher {
                 let (fcm, db, device) = (fcm.clone(), db.clone(), delivery.device_id.clone());
                 tokio::spawn(async move {
                     let sent = fcm.send(&token, wake == Wake::Ring).await;
-                    finish(sent, &db, device, token).await;
+                    finish(sent, &db, device, token, wake).await;
                 });
             }
             ("apns", _, Some(apns)) => {
@@ -109,7 +110,7 @@ impl Pusher {
                 let (apns, db, device) = (apns.clone(), db.clone(), delivery.device_id.clone());
                 tokio::spawn(async move {
                     let sent = apns.send(&token, wake, voip).await;
-                    finish(sent, &db, device, token).await;
+                    finish(sent, &db, device, token, wake).await;
                 });
             }
             ("none", ..) => {}
@@ -135,9 +136,9 @@ impl Pusher {
 }
 
 /// Log a failure, and forget a token that no longer reaches the device.
-async fn finish(sent: anyhow::Result<Sent>, db: &Db, device: String, token: String) {
+async fn finish(sent: anyhow::Result<Sent>, db: &Db, device: String, token: String, wake: Wake) {
     match sent {
-        Ok(Sent::Delivered) => {}
+        Ok(Sent::Delivered) => tracing::info!(device = crate::ds::short(&device), ?wake, "push sent"),
         Ok(Sent::Unregistered) => {
             tracing::info!(device, "push token is no longer valid; forgetting it");
             let _ = db
