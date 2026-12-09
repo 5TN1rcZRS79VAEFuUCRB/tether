@@ -37,7 +37,7 @@ pub struct UpdatesConfig {
     pub github_repo: Option<String>,
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PushConfig {
     /// A Firebase service account key (JSON) for waking Android phones.
@@ -45,6 +45,20 @@ pub struct PushConfig {
     pub fcm_credentials: Option<PathBuf>,
     /// For notifications and calls on iPhones.
     pub apns: Option<ApnsConfig>,
+    /// How long a message is kept quiet on a phone while its owner is using
+    /// another device, before the phone announces it after all.
+    #[serde(default = "hold_seconds")]
+    pub hold_seconds: u64,
+}
+
+fn hold_seconds() -> u64 {
+    60
+}
+
+impl Default for PushConfig {
+    fn default() -> Self {
+        Self { fcm_credentials: None, apns: None, hold_seconds: hold_seconds() }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]

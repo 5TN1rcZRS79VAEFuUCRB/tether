@@ -134,3 +134,60 @@ async fn iphones_announce_messages_ring_for_calls_and_stay_quiet_otherwise() {
     bob.send_text(&chat, "still gone").await.unwrap();
     none(&mut pushes).await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_kept_quiet_for_another_device_is_announced_if_nobody_looks() {
+    let (apns, mut pushes) = fake_apns().await;
+    let keys = tempfile::tempdir().unwrap();
+    let key = keys.path().join("apns.p8");
+    let secret = p256::SecretKey::random(&mut rand::rngs::OsRng);
+    std::fs::write(&key, secret.to_pkcs8_pem(LineEnding::LF).unwrap().as_bytes()).unwrap();
+    let server = server(&format!(
+        "[push]\nhold_seconds = 1\n[push.apns]\nkey = {key:?}\nkey_id = \"KEY\"\nteam_id = \"TEAM\"\ntopic = \"app\"\nurl = \"{apns}\"\n"
+    ))
+    .await;
+    let laptop = server.register("alice", "laptop").await;
+    let bob = server.register("bob", "laptop").await;
+    let chat = bob.start_dm("alice").await.unwrap();
+    laptop.sync().await.unwrap();
+    laptop.accept_request(&chat).unwrap();
+    let phone = server.link(&laptop, "phone").await;
+    for client in [&laptop, &phone, &bob, &laptop, &phone] {
+        client.sync().await.unwrap();
+    }
+    phone.register_push("apns", Some("aa".into()), None).await.unwrap();
+    laptop.set_in_use(true);
+    let _stream = laptop.spawn_stream();
+    timeout(Duration::from_secs(5), async {
+        while server.state.in_use.devices().is_empty() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the server heard");
+    while pushes.try_recv().is_ok() {}
+
+    // Not looked at on the laptop: the phone hears after all.
+    bob.send_text(&chat, "are you there").await.unwrap();
+    none(&mut pushes).await;
+    let push = next(&mut pushes).await;
+    assert_eq!((push.token.as_str(), push.kind.as_str()), ("aa", "alert"));
+    let mut events = phone.events();
+    phone.sync().await.unwrap();
+    let silent = std::iter::from_fn(|| events.try_recv().ok())
+        .find_map(|event| match event {
+            Event::Message { silent, .. } => Some(silent),
+            _ => None,
+        })
+        .expect("the message came");
+    assert!(!silent, "and shows it");
+
+    // Read on the laptop in time: the phone stays quiet.
+    tokio::time::sleep(Duration::from_millis(5_200)).await;
+    bob.send_text(&chat, "still there?").await.unwrap();
+    laptop.sync().await.unwrap();
+    laptop.mark_read(&chat).unwrap();
+    laptop.send_read_receipt(&chat).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(1_500)).await;
+    none(&mut pushes).await;
+}

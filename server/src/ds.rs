@@ -37,6 +37,17 @@ pub struct Delivery {
     pub announce: bool,
     /// From another device of the same account.
     pub own: bool,
+    /// Someone else's new message, kept quiet because its owner was using
+    /// another device: announced after all if they don't look at it.
+    pub held: Option<Held>,
+}
+
+/// What's needed to tell later whether a held message was looked at.
+#[derive(Debug, Clone)]
+pub struct Held {
+    pub user_id: String,
+    pub group_id: String,
+    pub server_time: i64,
 }
 
 /// Enough of a device id to tell devices apart in the log.
@@ -168,6 +179,7 @@ pub fn enqueue_at(
         quiet: false,
         announce: false,
         own: false,
+        held: None,
     })
 }
 
@@ -459,8 +471,12 @@ pub fn application_message(
             server_time,
         )?;
         delivery.quiet = request.quiet && !ring;
-        delivery.announce = !request.quiet && !request.background && !own && !silent;
-        if silent && !request.quiet && !request.background && !own {
+        let worth_announcing = !request.quiet && !request.background && !own;
+        delivery.announce = worth_announcing && !silent;
+        if let Some(user_id) = user_id.as_ref().filter(|_| worth_announcing && silent) {
+            delivery.held = Some(Held { user_id: user_id.clone(), group_id: group_id_hex.to_owned(), server_time });
+        }
+        if silent && worth_announcing {
             let busy: Vec<&str> = in_use
                 .iter()
                 .filter(|device| Some(&device.user_id) == user_id.as_ref())

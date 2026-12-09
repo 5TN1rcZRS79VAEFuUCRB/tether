@@ -64,11 +64,63 @@ pub struct AppState {
     pub crypto: Arc<RustCrypto>,
     pub http: reqwest::Client,
     pub releases: crate::releases::Releases,
+    /// When each person last sent anything (a read receipt counts) to each
+    /// conversation: whether they looked at a held message. In memory only.
+    pub activity: Activity,
+}
+
+#[derive(Clone, Default)]
+pub struct Activity(Arc<std::sync::Mutex<std::collections::HashMap<(String, String), i64>>>);
+
+impl Activity {
+    fn record(&self, user_id: &str, group_id: &str, at: i64) {
+        let mut seen = self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        // Old entries can't matter to a hold any more.
+        if seen.len() > 10_000 {
+            seen.retain(|_, when| at - *when < 3_600_000);
+        }
+        seen.insert((user_id.to_owned(), group_id.to_owned()), at);
+    }
+
+    fn since(&self, user_id: &str, group_id: &str, at: i64) -> bool {
+        let seen = self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        seen.get(&(user_id.to_owned(), group_id.to_owned())).is_some_and(|when| *when > at)
+    }
 }
 
 impl AppState {
     pub fn blob_dir(&self) -> PathBuf {
         self.config.data_dir.join("blobs")
+    }
+
+    /// A message held back from a phone: if its owner hasn't been to the
+    /// conversation since and the phone hasn't fetched it, announce it now.
+    async fn announce_later(self, mut delivery: Delivery) {
+        let Some(held) = delivery.held.take() else { return };
+        tokio::time::sleep(Duration::from_secs(self.config.push.hold_seconds)).await;
+        let device = crate::ds::short(&delivery.device_id).to_owned();
+        if self.activity.since(&held.user_id, &held.group_id, held.server_time) {
+            tracing::info!(device, "held message was seen elsewhere");
+            return;
+        }
+        let (device_id, seq) = (delivery.device_id.clone(), delivery.seq as i64);
+        let waiting = self
+            .db
+            .call(move |connection| {
+                Ok(connection.execute(
+                    "UPDATE inbox SET silent = 0 WHERE seq = ?1 AND device_id = ?2
+                     AND EXISTS (SELECT 1 FROM devices WHERE device_id = ?2 AND push_service IS NOT NULL)",
+                    params![seq, device_id],
+                )? > 0)
+            })
+            .await
+            .unwrap_or(false);
+        if !waiting {
+            return;
+        }
+        tracing::info!(device, "held message not seen: announcing it");
+        delivery.announce = true;
+        self.pusher.wake(&self.db, &delivery).await;
     }
 
     /// Wake up devices: over the stream if connected, otherwise by push.
@@ -78,7 +130,9 @@ impl AppState {
             if connected && delivery.announce {
                 tracing::info!(device = crate::ds::short(&delivery.device_id), "message told over the live connection");
             }
-            if (!connected && !delivery.quiet) || delivery.ring {
+            if !connected && delivery.held.is_some() && !delivery.ring {
+                tokio::spawn(self.clone().announce_later(delivery));
+            } else if (!connected && !delivery.quiet) || delivery.ring {
                 self.pusher.wake(&self.db, &delivery).await;
             }
         }
@@ -683,6 +737,7 @@ async fn send_message(
 ) -> AppResult<Json<MessageAccepted>> {
     let in_use = state.in_use.devices();
     let inbox_limit = state.config.quota.inbox_items as i64;
+    let sender = (caller.user_id.clone(), group_id.clone());
     let (deliveries, server_time) = state
         .db
         .call(move |connection| {
@@ -705,6 +760,7 @@ async fn send_message(
             Ok((deliveries, server_time))
         })
         .await?;
+    state.activity.record(&sender.0, &sender.1, server_time);
     state.deliver(deliveries).await;
     Ok(Json(MessageAccepted { server_time }))
 }

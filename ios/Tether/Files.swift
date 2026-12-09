@@ -26,7 +26,7 @@ struct Outgoing {
 
     /// One just taken.
     init(photo: UIImage) throws {
-        guard let jpeg = photo.jpegData(compressionQuality: 0.9) else { throw Failure.unreadable }
+        guard let jpeg = photo.upright().jpegData(compressionQuality: 0.9) else { throw Failure.unreadable }
         try self.init(data: jpeg, mime: "image/jpeg", name: "Photo.jpg")
     }
 
@@ -36,7 +36,7 @@ struct Outgoing {
         if type.conforms(to: .image), !type.conforms(to: .gif) {
             // iPhone photos are HEIC, which other devices often can't show,
             // and say where they were taken. A fresh JPEG does neither.
-            guard let jpeg = UIImage(data: data)?.jpegData(compressionQuality: 0.9) else { throw Failure.unreadable }
+            guard let jpeg = UIImage(data: data)?.upright().jpegData(compressionQuality: 0.9) else { throw Failure.unreadable }
             try self.init(data: jpeg, mime: "image/jpeg", name: "Photo.jpg")
         } else {
             let name = type.conforms(to: .movie) ? "Video" : type.conforms(to: .gif) ? "Picture" : "File"
@@ -58,6 +58,19 @@ struct Outgoing {
             mime: type?.preferredMIMEType ?? "application/octet-stream",
             name: url.lastPathComponent
         )
+    }
+}
+
+extension UIImage {
+    /// Drawn the right way up. Photos are saved sideways with a note saying
+    /// which way is up, and not every app reads the note.
+    func upright() -> UIImage {
+        guard imageOrientation != .up else { return self }
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = scale
+        format.opaque = true
+        format.preferredRange = .standard
+        return UIGraphicsImageRenderer(size: size, format: format).image { _ in draw(in: CGRect(origin: .zero, size: size)) }
     }
 }
 

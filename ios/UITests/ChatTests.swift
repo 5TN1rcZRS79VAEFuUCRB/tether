@@ -81,6 +81,28 @@ final class ChatTests: XCTestCase {
         XCTAssertEqual(jumps, 0, report)
     }
 
+    /// Several photos at once from the library, one of them saved sideways
+    /// (ios/test.sh adds it). Bob says how they came.
+    private func sendPhotos() {
+        app.buttons["Send a File"].tap()
+        wait(app.buttons["Photo or Video"])
+        app.buttons["Photo or Video"].tap()
+        let photos = app.images.matching(NSPredicate(format: "label BEGINSWITH 'Photo'"))
+        wait(photos.firstMatch, 20)
+        sleep(2)
+        shot("5-picker")
+        let shown = photos.allElementsBoundByIndex.filter(\.isHittable)
+        XCTAssertGreaterThanOrEqual(shown.count, 2, "photos to pick")
+        for photo in shown { photo.tap() }
+        shot("5-picked")
+        app.buttons["Add"].tap()
+        let verdict = app.scrollViews.staticTexts
+            .matching(NSPredicate(format: "label BEGINSWITH 'photos' OR label BEGINSWITH 'the sideways'")).firstMatch
+        wait(verdict, 180)
+        shot("5-photos-sent")
+        XCTAssertEqual(verdict.label, "photos upright")
+    }
+
     func testSignUpChatAndComeBack() {
         app.launch()
         wait(app.buttons["Create an Account"])
@@ -198,6 +220,7 @@ final class ChatTests: XCTestCase {
         app.launch()
         wait(app.staticTexts["bob"])
         scrollThroughPictures()
+        sendPhotos()
         app.terminate()
         app.launch()
         wait(app.staticTexts["bob"])

@@ -617,7 +617,7 @@ private struct Composer: View {
     @State private var takingPhoto = false
     @State private var choosingPhoto = false
     @State private var choosingFile = false
-    @State private var photo: PhotosPickerItem?
+    @State private var photos: [PhotosPickerItem] = []
     @State private var sending = 0
 
     var body: some View {
@@ -662,20 +662,24 @@ private struct Composer: View {
         }
         .onDisappear { recorder?.cancel() }
         .fullScreenCover(isPresented: $takingPhoto) {
-            CameraView { photo in send { try await offMain { try Outgoing(photo: photo) } } }.ignoresSafeArea()
+            CameraView { photo in send([{ try await offMain { try Outgoing(photo: photo) } }]) }.ignoresSafeArea()
         }
         // It would cover the call.
         .onChange(of: model.calls.active?.uuid) { takingPhoto = false }
-        .photosPicker(isPresented: $choosingPhoto, selection: $photo, matching: .any(of: [.images, .videos]))
-        .onChange(of: photo) {
-            guard let picked = photo else { return }
-            photo = nil
-            send { try await Outgoing(photo: picked) }
+        .photosPicker(
+            isPresented: $choosingPhoto, selection: $photos, maxSelectionCount: 20, selectionBehavior: .ordered,
+            matching: .any(of: [.images, .videos])
+        )
+        .onChange(of: photos) {
+            guard !photos.isEmpty else { return }
+            let picked = photos
+            photos = []
+            send(picked.map { item in { try await Outgoing(photo: item) } })
         }
-        .fileImporter(isPresented: $choosingFile, allowedContentTypes: [.item]) { result in
-            send {
-                let url = try result.get()
-                return try await offMain { try Outgoing(file: url) }
+        .fileImporter(isPresented: $choosingFile, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
+            switch result {
+            case .success(let urls): send(urls.map { url in { try await offMain { try Outgoing(file: url) } } })
+            case .failure(let failure): error = failure.localizedDescription
             }
         }
     }
@@ -762,17 +766,20 @@ private struct Composer: View {
         }
     }
 
-    private func send(_ load: @escaping () async throws -> Outgoing) {
+    /// Send files one after another, in the order they were picked.
+    private func send(_ loads: [() async throws -> Outgoing]) {
         sending += 1
         error = nil
         Task {
-            do {
-                let file = try await load()
-                _ = try await client.sendAttachment(
-                    conversationId: id, bytes: file.data, mime: file.mime, name: file.name, caption: nil
-                )
-            } catch {
-                self.error = error.text
+            for load in loads {
+                do {
+                    let file = try await load()
+                    _ = try await client.sendAttachment(
+                        conversationId: id, bytes: file.data, mime: file.mime, name: file.name, caption: nil
+                    )
+                } catch {
+                    self.error = error.text
+                }
             }
             sending -= 1
         }

@@ -1861,28 +1861,30 @@ impl ConversationView {
         });
     }
 
+    /// Send the files someone picks, one after another in the order picked.
     async fn send_file(self: Rc<Self>) {
         let Some(ui) = self.ui.upgrade() else { return };
-        let Ok(file) = gtk::FileDialog::builder().title("Send a File").build().open_future(Some(&ui.window)).await
-        else {
-            return;
-        };
-        let Some(path) = file.path() else { return };
-        let name = path.file_name().and_then(|name| name.to_str()).unwrap_or("file").to_owned();
-        let (content_type, _) = gio::content_type_guess(Some(&path), None::<&[u8]>);
-        let mime = gio::content_type_get_mime_type(&content_type)
-            .map(|mime| mime.to_string())
-            .unwrap_or_else(|| "application/octet-stream".into());
-        self.stick_to_bottom.set(true);
-        ui.toast(&format!("Sending {name}…"));
-        let (client, id) = (ui.client.clone(), self.id.clone());
-        let result = rt::run(async move {
-            let bytes = tokio::fs::read(&path).await.map_err(|error| tether_core::Error::Invalid(error.to_string()))?;
-            client.send_attachment(&id, &bytes, &mime, &name, None).await
-        })
-        .await;
-        if let Err(error) = result {
-            ui.toast(&format!("Not sent: {error}"));
+        let dialog = gtk::FileDialog::builder().title("Send Files").build();
+        let Ok(files) = dialog.open_multiple_future(Some(&ui.window)).await else { return };
+        let paths: Vec<_> = files.iter::<gio::File>().filter_map(|file| file.ok()?.path()).collect();
+        for path in paths {
+            let name = path.file_name().and_then(|name| name.to_str()).unwrap_or("file").to_owned();
+            let (content_type, _) = gio::content_type_guess(Some(&path), None::<&[u8]>);
+            let mime = gio::content_type_get_mime_type(&content_type)
+                .map(|mime| mime.to_string())
+                .unwrap_or_else(|| "application/octet-stream".into());
+            self.stick_to_bottom.set(true);
+            ui.toast(&format!("Sending {name}…"));
+            let (client, id, file_name) = (ui.client.clone(), self.id.clone(), name.clone());
+            let result = rt::run(async move {
+                let bytes =
+                    tokio::fs::read(&path).await.map_err(|error| tether_core::Error::Invalid(error.to_string()))?;
+                client.send_attachment(&id, &bytes, &mime, &file_name, None).await
+            })
+            .await;
+            if let Err(error) = result {
+                ui.toast(&format!("{name} not sent: {error}"));
+            }
         }
     }
 

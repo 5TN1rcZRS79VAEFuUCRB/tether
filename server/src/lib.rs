@@ -38,6 +38,7 @@ pub fn state(config: Config) -> anyhow::Result<AppState> {
         crypto: Default::default(),
         http,
         releases: Default::default(),
+        activity: Default::default(),
     })
 }
 

@@ -46,6 +46,20 @@ bob() {
         if [ $((n % 4)) = 0 ]; then "$cli" send alice "$(printf 'a long message that takes up several lines %.0s' $(seq 9))"; fi
     done
     "$cli" send alice end of the pictures
+    # Photos picked several at a time arrive upright, with nothing left to turn.
+    until [ "$("$cli" read alice | grep -c 'file Photo.jpg')" -ge 2 ]; do sleep 1; done
+    sleep 10
+    verdict="photos upright" found=0
+    for id in $("$cli" read alice | grep -o 'file Photo.jpg ([^)]*) id [0-9a-f]*' | awk '{ print $NF }'); do
+        "$cli" get-file alice "$id" "$work/got.jpg"
+        size=$(sips -g pixelWidth -g pixelHeight -g orientation "$work/got.jpg" | awk '/pixel|orientation/ { sub(":", "", $1); printf "%s=%s ", $1, $2 }')
+        echo "received $size"
+        case "$size" in *orientation=[2-8]*) verdict="photos turned: $size";; esac
+        case "$size" in "pixelWidth=400 pixelHeight=300 "*) verdict="photos sideways: $size";; esac
+        case "$size" in "pixelWidth=300 pixelHeight=400 "*) found=1;; esac
+    done
+    if [ "$verdict" = "photos upright" ] && [ "$found" = 0 ]; then verdict="the sideways photo didn't come"; fi
+    "$cli" send alice "$verdict"
 }
 bob > "$work/bob.log" 2>&1 &
 pids+=($!)
@@ -57,6 +71,17 @@ print(found[-1]["udid"])')
 # One at a time, and fully started: on a busy machine the app wouldn't open.
 xcrun simctl shutdown all || true
 xcrun simctl bootstatus "$device" -b > /dev/null
+# A photo saved sideways, as iPhones save them: 400 by 300, noted as turned
+# a quarter, so 300 by 400 the right way up.
+sips -s format jpeg -z 300 400 ios/Tether/Assets.xcassets/AppIcon.appiconset/icon.png --out "$work/flat.jpg" > /dev/null
+python3 - "$work/flat.jpg" "$work/sideways.jpg" <<'PY'
+import sys
+data = open(sys.argv[1], "rb").read()
+tiff = b"MM\0*\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01\0\x06\0\0\0\0\0\0"
+exif = b"Exif\0\0" + tiff
+open(sys.argv[2], "wb").write(data[:2] + b"\xff\xe1" + (len(exif) + 2).to_bytes(2, "big") + exif + data[2:])
+PY
+xcrun simctl addmedia "$device" "$work/sideways.jpg"
 rm -rf "ios/build/$kind.xcresult"
 
 # If the app freezes, keep what it was doing next to the screenshots.

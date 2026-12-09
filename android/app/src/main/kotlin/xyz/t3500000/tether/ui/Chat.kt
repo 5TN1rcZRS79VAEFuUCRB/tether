@@ -140,20 +140,24 @@ fun Chat(tether: Tether, client: TetherClient, conversationId: String, onBack: (
     var recordedMs by remember { mutableStateOf(0L) }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
-    // A picture or file from the gallery or the phone's files, sent encrypted.
-    fun sendPicked(uri: Uri) {
+    // Pictures or files from the gallery or the phone's files, sent encrypted,
+    // one after another in the order they were picked.
+    fun sendPicked(uris: List<Uri>) {
+        if (uris.isEmpty()) return
         scope.launch {
-            try {
-                val (name, bytes) = withContext(Dispatchers.IO) { readPicked(context, uri) }
-                val mime = context.contentResolver.getType(uri) ?: "application/octet-stream"
-                client.sendAttachment(conversationId, bytes, mime, name, null)
-            } catch (failure: Exception) {
-                error = failure.message ?: "Couldn't send the file."
+            for (uri in uris) {
+                try {
+                    val (name, bytes) = withContext(Dispatchers.IO) { readPicked(context, uri) }
+                    val mime = context.contentResolver.getType(uri) ?: "application/octet-stream"
+                    client.sendAttachment(conversationId, bytes, mime, name, null)
+                } catch (failure: Exception) {
+                    error = failure.message ?: "Couldn't send the file."
+                }
             }
         }
     }
-    val pickFile = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri -> if (uri != null) sendPicked(uri) }
-    val pickMedia = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri -> if (uri != null) sendPicked(uri) }
+    val pickFile = rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents(), ::sendPicked)
+    val pickMedia = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(MAX_PICKED), ::sendPicked)
     val camera = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { taken ->
         if (!taken) {
             Photos.discard(context)
@@ -722,6 +726,9 @@ private fun MessageItem(
 
 /** A run of messages from one person continues while they're this close together. */
 private const val RUN_GAP_MS = 5 * 60 * 1000L
+
+/** At most this many photos and videos in one go. */
+private const val MAX_PICKED = 20
 
 private fun sameDay(a: Long, b: Long): Boolean {
     fun day(milliseconds: Long) = Calendar.getInstance().apply { timeInMillis = milliseconds }
