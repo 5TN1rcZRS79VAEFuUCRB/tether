@@ -760,6 +760,30 @@ impl ConversationView {
         });
     }
 
+    /// Take a message off the screen. If it has the keyboard focus (a
+    /// button in it was clicked), GTK would give the focus to the whole list
+    /// and scroll to its top; it goes to the message's new version, or else
+    /// the text box, without scrolling.
+    fn remove_row(&self, row: &gtk::Widget, replacement: Option<&gtk::Widget>) {
+        let focused =
+            row.root().and_then(|root| root.focus()).is_some_and(|focus| focus == *row || focus.is_ancestor(row));
+        if !focused {
+            self.messages.remove(row);
+            return;
+        }
+        let viewport = self.scroller.child().and_downcast::<gtk::Viewport>();
+        if let Some(viewport) = &viewport {
+            viewport.set_scroll_to_focus(false);
+        }
+        if !replacement.is_some_and(|widget| widget.child_focus(gtk::DirectionType::TabForward)) {
+            self.input.grab_focus();
+        }
+        self.messages.remove(row);
+        if let Some(viewport) = &viewport {
+            viewport.set_scroll_to_focus(true);
+        }
+    }
+
     /// How far below the top of the view a message starts.
     fn top_of(&self, row: &gtk::Widget) -> Option<f64> {
         row.compute_point(&self.scroller, &gtk::graphene::Point::zero()).map(|point| f64::from(point.y()))
@@ -838,12 +862,13 @@ impl ConversationView {
                 before => {
                     let noted = before.as_ref().is_some_and(|row| row.shown.notes.is_empty());
                     let (widget, label) = self.message_widget(&ui, &shown, noted);
-                    if let Some(before) = before {
-                        self.messages.remove(&before.widget);
-                    } else if !first {
+                    if before.is_none() && !first {
                         widget.add_css_class("arriving");
                     }
                     self.messages.append(&widget);
+                    if let Some(before) = before {
+                        self.remove_row(&before.widget, Some(&widget));
+                    }
                     Row { shown, widget, label }
                 }
             };
@@ -855,7 +880,7 @@ impl ConversationView {
             previous = Some(message);
         }
         for (id, row) in old {
-            self.messages.remove(&row.widget);
+            self.remove_row(&row.widget, None);
             self.bubbles.borrow_mut().remove(&id);
             self.videos.borrow_mut().remove(&id);
         }
