@@ -19,6 +19,12 @@ Each change is marked with a `Tether:` comment.
   playback volume through WebRTC's `AudioSourceInterface::SetVolume`.
 - `libwebrtc`: `RtcAudioTrack::set_volume` (`src/audio_track.rs`,
   `src/native/audio_track.rs`) makes it available from Rust.
+- `webrtc-sys`: `set_microphone_processing`, `set_microphone_volume` and
+  `use_default_microphone` (`include/livekit/peer_connection_factory.h`,
+  `src/peer_connection_factory.cpp`, `src/peer_connection_factory.rs`) change
+  the microphone's processing, volume and device.
+- `libwebrtc`: `native::microphone` (`src/native/microphone.rs`) makes them
+  available from Rust.
 
-Tether uses it for each person's volume and each shared screen's sound volume
+Tether uses these for its microphone settings, each person's volume and each shared screen's sound volume
 in calls. When a release of these crates offers the same, drop the copies.

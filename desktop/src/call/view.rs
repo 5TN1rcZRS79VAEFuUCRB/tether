@@ -112,7 +112,18 @@ impl CallWindow {
             .margin_top(10)
             .margin_bottom(14)
             .build();
-        controls.append(&microphone);
+        let settings = gtk::Button::builder()
+            .icon_name("pan-up-symbolic")
+            .tooltip_text("Microphone Settings")
+            .action_name("app.microphone")
+            .valign(gtk::Align::Center)
+            .build();
+        settings.add_css_class("circular");
+        settings.add_css_class("flat");
+        let sound = gtk::Box::new(gtk::Orientation::Horizontal, 2);
+        sound.append(&microphone);
+        sound.append(&settings);
+        controls.append(&sound);
         controls.append(&camera);
         controls.append(&screen);
         controls.append(&hang_up);

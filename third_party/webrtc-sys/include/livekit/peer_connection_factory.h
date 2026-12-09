@@ -98,6 +98,15 @@ class PeerConnectionFactory {
   webrtc::Environment env_;
 };
 
+// Tether: the microphone's settings, for every call in this process. Changed
+// processing takes hold when the microphone's track is next enabled.
+void set_microphone_processing(bool echo_cancellation,
+                               bool noise_suppression,
+                               bool auto_gain_control);
+void set_microphone_volume(float volume);
+// Tether: record from the system's default microphone, now and from now on.
+bool use_default_microphone();
+
 std::shared_ptr<PeerConnectionFactory> create_peer_connection_factory();
 std::shared_ptr<PeerConnectionFactory>
 create_peer_connection_factory_with_zero_playout_delay();

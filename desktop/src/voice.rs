@@ -18,21 +18,12 @@ pub struct Recorder {
 }
 
 impl Recorder {
-    /// Start recording from the default microphone. Test rigs (with
-    /// `TETHER_TEST_AUDIO`) record a tone instead.
+    /// Start recording from the chosen microphone.
     pub fn start() -> anyhow::Result<Self> {
-        gst::init()?;
-        let source = if std::env::var_os("TETHER_TEST_AUDIO").is_some() {
-            "audiotestsrc is-live=true wave=sine freq=523 volume=0.3"
-        } else {
-            "autoaudiosrc"
-        };
-        let pipeline = gst::parse::launch(&format!(
-            "{source} ! audioconvert ! audioresample ! audio/x-raw,rate=48000,channels=1 ! \
-             opusenc bitrate=32000 ! oggmux ! appsink name=sink sync=false"
-        ))?
-        .downcast::<gst::Pipeline>()
-        .map_err(|_| anyhow::anyhow!("not a pipeline"))?;
+        let pipeline = crate::microphone::pipeline(
+            "audioconvert ! audioresample ! audio/x-raw,rate=48000,channels=1 ! \
+             opusenc bitrate=32000 ! oggmux ! appsink name=sink sync=false",
+        )?;
         let sink = pipeline
             .by_name("sink")
             .and_then(|sink| sink.downcast::<gst_app::AppSink>().ok())

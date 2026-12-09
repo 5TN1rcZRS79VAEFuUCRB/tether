@@ -16,7 +16,9 @@
 
 #include "livekit/peer_connection_factory.h"
 
+#include <atomic>
 #include <memory>
+#include <mutex>
 #include <utility>
 #include <vector>
 
@@ -34,8 +36,10 @@
 #include "api/video_codecs/builtin_video_decoder_factory.h"
 #include "api/video_codecs/builtin_video_encoder_factory.h"
 #include "api/audio/audio_device.h"
+#include "api/audio/audio_processing.h"
 #include "api/audio_options.h"
 #include "livekit/adm_proxy.h"
+#include "pc/local_audio_source.h"
 #include "livekit/audio_track.h"
 #include "livekit/peer_connection.h"
 #include "livekit/rtc_error.h"
@@ -49,6 +53,57 @@
 
 namespace livekit_ffi {
 namespace {
+
+// Tether: the microphone's settings, for every call in this process.
+struct Microphone {
+  std::atomic<bool> echo_cancellation{true};
+  std::atomic<bool> noise_suppression{true};
+  std::atomic<bool> auto_gain_control{true};
+  std::atomic<float> volume{1.0f};
+  std::mutex mutex;
+  // The newest factory's; both guarded by `mutex`.
+  webrtc::scoped_refptr<webrtc::AudioProcessing> processing;
+  std::weak_ptr<RtcRuntime> runtime;
+  AdmProxy* device = nullptr;
+};
+
+Microphone& microphone() {
+  // Never destroyed: WebRTC's threads can outlive static destructors.
+  static Microphone* settings = new Microphone();
+  return *settings;
+}
+
+// Tether: WebRTC's own processing, with a volume after it.
+class MicrophoneProcessingBuilder final
+    : public webrtc::AudioProcessingBuilderInterface {
+ public:
+  webrtc::scoped_refptr<webrtc::AudioProcessing> Build(
+      const webrtc::Environment& env) override {
+    auto processing = webrtc::BuiltinAudioProcessingBuilder().Build(env);
+    if (processing) {
+      webrtc::AudioProcessing::Config config = processing->GetConfig();
+      config.capture_level_adjustment.enabled = true;
+      config.capture_level_adjustment.post_gain_factor = microphone().volume;
+      processing->ApplyConfig(config);
+    }
+    std::lock_guard<std::mutex> lock(microphone().mutex);
+    microphone().processing = processing;
+    return processing;
+  }
+};
+
+// Tether: the microphone, with the options as they are now. WebRTC reads
+// them when the track is sent and whenever it's enabled.
+class MicrophoneSource : public webrtc::LocalAudioSource {
+ public:
+  const webrtc::AudioOptions options() const override {
+    webrtc::AudioOptions options;
+    options.echo_cancellation = microphone().echo_cancellation.load();
+    options.noise_suppression = microphone().noise_suppression.load();
+    options.auto_gain_control = microphone().auto_gain_control.load();
+    return options;
+  }
+};
 
 constexpr char kForcePlayoutDelayFieldTrial[] =
     "WebRTC-ForcePlayoutDelay/min_ms:0,max_ms:0/";
@@ -194,7 +249,13 @@ PeerConnectionFactory::PeerConnectionFactory(
       std::move(std::make_unique<livekit_ffi::VideoDecoderFactory>());
   dependencies.audio_encoder_factory = webrtc::CreateBuiltinAudioEncoderFactory();
   dependencies.audio_decoder_factory = webrtc::CreateBuiltinAudioDecoderFactory();
-  dependencies.audio_processing_builder = std::make_unique<webrtc::BuiltinAudioProcessingBuilder>();
+  // Tether: was webrtc::BuiltinAudioProcessingBuilder.
+  dependencies.audio_processing_builder = std::make_unique<MicrophoneProcessingBuilder>();
+  {
+    std::lock_guard<std::mutex> lock(microphone().mutex);
+    microphone().runtime = rtc_runtime_;
+    microphone().device = adm_proxy_.get();
+  }
 
   webrtc::EnableMedia(dependencies);
   peer_factory_ =
@@ -209,6 +270,14 @@ PeerConnectionFactory::PeerConnectionFactory(
 PeerConnectionFactory::~PeerConnectionFactory() {
   RTC_LOG(LS_VERBOSE) << "PeerConnectionFactory::~PeerConnectionFactory()";
 
+  {
+    // Tether: nothing below may be reached from the microphone's settings.
+    std::lock_guard<std::mutex> lock(microphone().mutex);
+    if (microphone().device == adm_proxy_.get()) {
+      microphone().device = nullptr;
+      microphone().processing = nullptr;
+    }
+  }
   peer_factory_ = nullptr;
   audio_device_ = nullptr;
   rtc_runtime_->worker_thread()->BlockingCall(
@@ -248,13 +317,9 @@ std::shared_ptr<AudioTrack> PeerConnectionFactory::create_audio_track(
 std::shared_ptr<AudioTrack> PeerConnectionFactory::create_device_audio_track(
     rust::String label) const {
   // Create an audio source that uses the ADM for capture
-  webrtc::AudioOptions audio_options;
-  audio_options.echo_cancellation = true;
-  audio_options.auto_gain_control = true;
-  audio_options.noise_suppression = true;
-
+  // Tether: with options that can change; was peer_factory_->CreateAudioSource.
   webrtc::scoped_refptr<webrtc::AudioSourceInterface> audio_source =
-      peer_factory_->CreateAudioSource(audio_options);
+      webrtc::make_ref_counted<MicrophoneSource>();
 
   if (!audio_source) {
     RTC_LOG(LS_ERROR) << "Failed to create device audio source";
@@ -297,6 +362,56 @@ std::shared_ptr<AudioDeviceController> PeerConnectionFactory::audio_device() con
 bool PeerConnectionFactory::zero_playout_delay_enabled() const {
   return env_.field_trials().Lookup("WebRTC-ForcePlayoutDelay") ==
          kForcePlayoutDelayValue;
+}
+
+// Tether
+void set_microphone_processing(bool echo_cancellation,
+                               bool noise_suppression,
+                               bool auto_gain_control) {
+  microphone().echo_cancellation = echo_cancellation;
+  microphone().noise_suppression = noise_suppression;
+  microphone().auto_gain_control = auto_gain_control;
+}
+
+// Tether
+void set_microphone_volume(float volume) {
+  microphone().volume = volume;
+  std::lock_guard<std::mutex> lock(microphone().mutex);
+  if (microphone().processing) {
+    microphone().processing->SetRuntimeSetting(
+        webrtc::AudioProcessing::RuntimeSetting::CreateCapturePostGain(volume));
+  }
+}
+
+// Tether
+bool use_default_microphone() {
+  std::shared_ptr<RtcRuntime> runtime;
+  webrtc::scoped_refptr<AdmProxy> device;
+  {
+    std::lock_guard<std::mutex> lock(microphone().mutex);
+    runtime = microphone().runtime.lock();
+    if (!runtime || !microphone().device) {
+      return false;
+    }
+    device = microphone().device;
+  }
+  bool recording = device->RecordingIsInitialized();
+  if (recording) {
+    device->StopRecording();
+  }
+#if defined(WEBRTC_WIN)
+  bool done = device->SetRecordingDevice(
+                  webrtc::AudioDeviceModule::kDefaultCommunicationDevice) == 0;
+#else
+  // PulseAudio's list starts with the default.
+  bool done = device->SetRecordingDevice(0) == 0;
+#endif
+  if (recording) {
+    done = device->InitRecording() == 0 && device->StartRecording() == 0 && done;
+  }
+  // The proxy needs its runtime's threads to go away.
+  device = nullptr;
+  return done;
 }
 
 std::shared_ptr<PeerConnectionFactory> create_peer_connection_factory() {

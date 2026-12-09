@@ -17,8 +17,8 @@ use tether_core::{
 };
 
 use crate::{
-    DEFAULT_SERVER, autostart, call::Calls, conversation::ConversationView, dialogs, keystore, onboarding, pictures,
-    rt, tray,
+    DEFAULT_SERVER, autostart, call::Calls, conversation::ConversationView, dialogs, keystore, microphone, onboarding,
+    pictures, rt, tray,
 };
 
 /// Open the window, or with `background` (started at login) get ready
@@ -156,6 +156,7 @@ impl Ui {
         let main_menu = gio::Menu::new();
         main_menu.append(Some("Link Another Device…"), Some("app.link-device"));
         main_menu.append(Some("Your Account"), Some("app.account"));
+        main_menu.append(Some("Microphone Settings"), Some("app.microphone"));
         main_menu.append(Some("About Tether"), Some("app.about"));
         let running = gio::Menu::new();
         running.append(Some("Start When You Log In"), Some("app.autostart"));
@@ -808,6 +809,13 @@ impl Ui {
             }),
         );
         action("account", Box::new(|ui| ui.show_account()));
+        action(
+            "microphone",
+            Box::new(|ui| {
+                let calls = ui.calls.clone();
+                microphone::show(&ui.window, move |change| calls.microphone_changed(change));
+            }),
+        );
         action("about", Box::new(|ui| dialogs::about(&ui.window)));
         action("quit", Box::new(|ui| ui.application.quit()));
         app.set_accels_for_action("app.quit", &["<Primary>q"]);

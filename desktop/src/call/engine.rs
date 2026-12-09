@@ -29,6 +29,7 @@ use livekit::{
 use tether_core::CallJoin;
 
 use super::volume;
+use crate::microphone;
 
 use livekit::options::{AudioEncoding, VideoEncoding};
 
@@ -163,7 +164,7 @@ pub struct Engine {
     key_provider: KeyProvider,
     /// The key slot this device encrypts with: the conversation's epoch mod 16.
     key_index: AtomicI32,
-    _audio: Option<PlatformAudio>,
+    audio: Option<PlatformAudio>,
     /// Muting the publication (not just the track) tells the others.
     microphone: Option<LocalTrackPublication>,
     camera: tokio::sync::Mutex<Option<(Capture, LocalTrackPublication)>>,
@@ -188,7 +189,11 @@ impl Engine {
             None
         } else {
             match PlatformAudio::new() {
-                Ok(audio) => Some(audio),
+                Ok(audio) => {
+                    microphone::choose(&audio);
+                    microphone::process();
+                    Some(audio)
+                }
                 Err(error) => {
                     tracing::warn!("no sound devices: {error}");
                     None
@@ -237,7 +242,7 @@ impl Engine {
             room,
             key_provider,
             key_index: AtomicI32::new(join.key_index.into()),
-            _audio: audio,
+            audio,
             microphone,
             camera: tokio::sync::Mutex::default(),
             screen: tokio::sync::Mutex::default(),
@@ -396,6 +401,28 @@ impl Engine {
         }
     }
 
+    /// Follow a change in the microphone settings. Can take a moment.
+    pub fn microphone_changed(&self, change: microphone::Change) {
+        let _runtime = crate::rt::runtime().enter();
+        if change == microphone::Change::Device {
+            if let Some(audio) = &self.audio {
+                microphone::choose(audio);
+            }
+            return;
+        }
+        microphone::process();
+        // WebRTC reads the switches when the track is enabled; when muted,
+        // unmuting does that.
+        if change == microphone::Change::Processing
+            && let Some(publication) = &self.microphone
+            && let Some(LocalTrack::Audio(track)) = publication.track()
+            && !publication.is_muted()
+        {
+            track.rtc_track().set_enabled(false);
+            track.rtc_track().set_enabled(true);
+        }
+    }
+
     /// Where a capture's frames go: WebRTC, and your own tile.
     fn outputs(&self, video: &NativeVideoSource, preview: &FrameSlot, screen: bool) -> Outputs {
         let identity = self.room.local_participant().identity().to_string();
@@ -505,7 +532,12 @@ impl Engine {
         // turned it off for the microphone, so the other side heard
         // themselves through the speakers whenever the screen was shared.
         // Match the microphone's.
-        let options = AudioSourceOptions { echo_cancellation: true, noise_suppression: true, auto_gain_control: true };
+        let settings = microphone::settings();
+        let options = AudioSourceOptions {
+            echo_cancellation: settings.echo_cancellation,
+            noise_suppression: settings.noise_suppression,
+            auto_gain_control: settings.auto_gain,
+        };
         let source = NativeAudioSource::new(options, SOUND_RATE, 2, 100);
         let feed = tokio::spawn({
             let source = source.clone();

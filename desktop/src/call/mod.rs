@@ -79,6 +79,14 @@ impl Calls {
         self.ui.borrow().upgrade()
     }
 
+    /// The microphone settings changed; a call that's on follows.
+    pub fn microphone_changed(&self, change: crate::microphone::Change) {
+        let engine = self.active.borrow().as_ref().and_then(|active| active.engine.borrow().clone());
+        if let Some(engine) = engine {
+            rt::runtime().spawn_blocking(move || engine.microphone_changed(change));
+        }
+    }
+
     /// Call everyone in a conversation.
     pub fn start(self: &Rc<Self>, conversation_id: &str, video: bool) {
         self.open(conversation_id, None, video);

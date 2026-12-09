@@ -88,6 +88,15 @@ pub mod ffi {
         type PeerConnection = crate::peer_connection::ffi::PeerConnection;
         type PeerConnectionFactory;
 
+        // Tether
+        fn set_microphone_processing(
+            echo_cancellation: bool,
+            noise_suppression: bool,
+            auto_gain_control: bool,
+        );
+        fn set_microphone_volume(volume: f32);
+        fn use_default_microphone() -> bool;
+
         fn create_peer_connection_factory() -> SharedPtr<PeerConnectionFactory>;
         fn create_peer_connection_factory_with_zero_playout_delay(
         ) -> SharedPtr<PeerConnectionFactory>;

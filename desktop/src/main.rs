@@ -10,6 +10,7 @@ mod conversation;
 mod dialogs;
 mod keystore;
 mod media;
+mod microphone;
 mod onboarding;
 mod pictures;
 mod rt;
