@@ -4,11 +4,15 @@ A small end-to-end encrypted messenger: texts, files, voice messages,
 reactions and replies, and voice and video calls with screen sharing, sound
 included, on Linux, Windows, Android and iPhone.
 
-**Status:** early. The server, the shared client core, a terminal client and
-the desktop app (Linux and Windows) work: chats, voice and video calls, and
-screen sharing with sound. The Android app has chats and calls, watches
-shared screens with their sound, and rings while closed. The iPhone app
-comes next.
+**Status:** young, but in daily use. The desktop app (Linux and Windows), the
+Android app and the iPhone and iPad app all have chats, groups, voice
+messages, voice and video calls and screen sharing with sound, and ring while
+closed. Phones can share their screen too. New devices get your history, and
+a recovery key restores your account if you lose them all. Downloads are on
+the [releases page](https://github.com/5TN1rcZRS79VAEFuUCRB/tether/releases);
+the iPhone app is in testing on TestFlight, on its way to the App Store.
+
+See the [privacy policy](PRIVACY.md) for what the server keeps.
 
 ## How it works
 
@@ -43,6 +47,7 @@ comes next.
 | `desktop/`    | The Linux and Windows app (GTK 4 + libadwaita)                       |
 | `ffi/`        | The core for the phone apps, through UniFFI (Kotlin, Swift)          |
 | `android/`    | The Android app (Kotlin + Jetpack Compose)                           |
+| `ios/`        | The iPhone and iPad app (SwiftUI)                                    |
 
 ## Running the server
 
@@ -58,7 +63,8 @@ docker build -f server/Dockerfile -t tether-server .
 docker run -v ./tether.toml:/etc/tether/tether.toml:ro -v tether-data:/data -p 127.0.0.1:8095:8095 tether-server
 ```
 
-Admin commands (`ban`, `unban`, `delete`, `invite`, `signups`, `stats`):
+Admin commands (`ban`, `unban`, `delete`, `reports`, `resolve`, `invite`,
+`signups`, `stats`):
 
 ```sh
 tether-server --config tether.toml admin --help
@@ -167,6 +173,23 @@ for `xyz.t3500000.tether`, then:
 Pushes carry nothing but "check your inbox" or "a call is ringing". The
 phone then fetches and decrypts everything itself, so Google never sees who
 wrote what, or to whom.
+
+## The iPhone and iPad app
+
+It needs a Mac with Xcode, Rust's iOS targets and
+[XcodeGen](https://github.com/yonaskolb/XcodeGen):
+
+```sh
+sh ios/core.sh                      # the core and its Swift bindings
+xcodegen --spec ios/project.yml     # then open ios/Tether.xcodeproj
+bash ios/test.sh iPhone             # UI tests against a local server
+```
+
+CI builds it on every push to main (unsigned) and runs the tests on an
+iPhone and an iPad simulator. `ios/testflight.py RUN_ID --upload` signs that
+build and sends it to TestFlight, with keys that stay off GitHub. Calls ring
+through CallKit, and notifications come through Apple's push service, which
+carries ids only.
 
 ## Tests
 
