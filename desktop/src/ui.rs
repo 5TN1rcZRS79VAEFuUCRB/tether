@@ -131,7 +131,14 @@ pub struct Ui {
     tray: RefCell<Option<tray::Tray>>,
     /// Conversations with a notification out, to take back once they're read.
     notified: RefCell<HashSet<String>>,
+    /// When someone last moved or typed in the window (or came to it).
+    touched: Rc<Cell<Instant>>,
 }
+
+/// How long after the last touch a message in the open conversation counts
+/// as seen. A window left in front with nobody there mustn't mark things
+/// read: that tells the sender "seen", and keeps the phone quiet.
+const PRESENT: Duration = Duration::from_secs(120);
 
 impl Ui {
     pub fn start(application: &adw::Application, window: &adw::ApplicationWindow, client: Client) -> Rc<Self> {
@@ -239,6 +246,7 @@ impl Ui {
             calls: Calls::new(),
             tray: RefCell::default(),
             notified: RefCell::default(),
+            touched: Rc::new(Cell::new(Instant::now())),
             pictures: pictures::Pictures::default(),
         });
         ui.empty.set_child(None::<&gtk::Widget>);
@@ -411,7 +419,7 @@ impl Ui {
                     view.reload();
                 }
                 // On screen only when the call isn't covering it.
-                let seen = open && self.window.is_active() && !self.showing_call.get();
+                let seen = open && self.present() && !self.showing_call.get();
                 if seen {
                     self.read(&message.conversation_id);
                 }
@@ -479,6 +487,11 @@ impl Ui {
 
     /// The conversation is on screen: nothing in it is unread any more, and
     /// the others may hear so.
+    /// Someone's at the window now.
+    fn present(&self) -> bool {
+        self.window.is_active() && self.touched.get().elapsed() < PRESENT
+    }
+
     pub fn read(&self, id: &str) {
         let _ = self.client.mark_read(id);
         if self.notified.borrow_mut().remove(id) {
@@ -539,7 +552,7 @@ impl Ui {
         // without typing let phones ring for messages seen right here.
         const IDLE: Duration = Duration::from_secs(600);
         const AFTER: Duration = Duration::from_secs(60);
-        let touched = Rc::new(Cell::new(Instant::now()));
+        let touched = self.touched.clone();
         let check = clone!(
             #[weak(rename_to = ui)]
             self,
@@ -559,10 +572,22 @@ impl Ui {
             touched,
             #[strong]
             check,
+            #[weak(rename_to = ui)]
+            self,
+            #[upgrade_or]
+            glib::Propagation::Proceed,
             move |_, _| {
-                let idle = touched.replace(Instant::now()).elapsed() >= IDLE;
-                if idle {
+                let away = touched.replace(Instant::now()).elapsed();
+                if away >= IDLE {
                     check();
+                }
+                // Back at the window: what came meanwhile is seen now.
+                if away >= PRESENT
+                    && !ui.showing_call.get()
+                    && let Some(id) = ui.current_id()
+                {
+                    ui.read(&id);
+                    ui.queue_refresh();
                 }
                 glib::Propagation::Proceed
             }
