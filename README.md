@@ -10,7 +10,7 @@ messages, voice and video calls and screen sharing with sound, and ring while
 closed. Phones can share their screen too. New devices get your history, and
 a recovery key restores your account if you lose them all. Downloads are on
 the [releases page](https://github.com/5TN1rcZRS79VAEFuUCRB/tether/releases);
-the iPhone app is in testing on TestFlight, on its way to the App Store.
+the iPhone app is on TestFlight and waiting for Apple's App Store review.
 
 See the [privacy policy](PRIVACY.md) for what the server keeps.
 
@@ -21,8 +21,10 @@ See the [privacy policy](PRIVACY.md) for what the server keeps.
   one-to-one or group, is an MLS group holding every device of every member.
   The server sees who talks to whom, but not what they say.
 - **Accounts** have an identity key that signs a certificate for each device.
-  New devices are linked by scanning a code on an existing one; the code
-  carries the key, so the server can't step in between. Compare safety
+  A new device is linked by typing the 12-digit code it shows on one you
+  already have. Half of the code never goes to the server: the two devices
+  run a password check with it (SPAKE2), so the server can't step in
+  between. Compare safety
   numbers to be sure you're talking to the right person.
 - **Group changes** are signed but not encrypted, so the server can check them
   and keep one order: the first change for each epoch wins, and the other
@@ -128,7 +130,7 @@ every push and keeps the result as a download on the run.
 
 ```powershell
 desktop\windows\bundle.ps1
-iscc /DVersion=0.2.25 desktop\windows\tether.iss
+iscc /DVersion=0.2.26 desktop\windows\tether.iss
 ```
 
 It installs for the current user, without an administrator prompt, and
