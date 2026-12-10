@@ -19,7 +19,10 @@ pub async fn ask_text(
     dialog.set_default_response(Some("ok"));
     dialog.set_close_response("cancel");
     dialog.set_extra_child(Some(&entry));
-    entry.grab_focus();
+    // Ready to type into once it's on screen (asking any earlier does nothing).
+    entry.connect_map(|entry| {
+        entry.grab_focus();
+    });
     let response = dialog.choose_future(Some(parent)).await;
     let text = entry.text().trim().to_owned();
     (response == "ok" && !text.is_empty()).then_some(text)
