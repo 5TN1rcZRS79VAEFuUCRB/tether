@@ -54,6 +54,9 @@ pub(crate) struct FollowUps {
     pub pictures: BTreeSet<String>,
     /// Conversations that should get this account's profile (new people in them).
     pub profiles: BTreeSet<String>,
+    /// Requests accepted here: a "read" tells this account's other devices
+    /// (and the people asking) so.
+    pub accepted: BTreeSet<String>,
 }
 
 pub(crate) fn apply_edit(
@@ -513,6 +516,23 @@ impl Client {
     ) -> Result<()> {
         let me = self.account().user_id.clone();
         let outgoing = sender == me;
+        // Something from another of your devices: you accepted it there.
+        if outgoing
+            && connection.execute(
+                "UPDATE conversations SET state = 'active' WHERE group_id = ?1 AND state = 'request'",
+                params![conversation_id],
+            )? > 0
+        {
+            let provider = Provider::new(self.crypto(), connection);
+            if let Ok(group) = load_group(&provider, conversation_id) {
+                for (user, _) in group_devices(&group) {
+                    if user != me {
+                        connection.execute("UPDATE users SET contact = 1 WHERE user_id = ?1", params![user])?;
+                    }
+                }
+            }
+            events.push(Event::ConversationsChanged);
+        }
         let blocked: bool = connection
             .query_row("SELECT blocked FROM users WHERE user_id = ?1", params![sender], |row| row.get(0))
             .optional()?
@@ -820,6 +840,12 @@ impl Client {
                 .unwrap_or(false);
             if active && let Err(error) = self.send_profile(id).await {
                 self.follow_ups().profiles.insert(id.clone());
+                keep(error);
+            }
+        }
+        for id in &work.accepted {
+            if let Err(error) = self.send_accepted(id).await {
+                self.follow_ups().accepted.insert(id.clone());
                 keep(error);
             }
         }

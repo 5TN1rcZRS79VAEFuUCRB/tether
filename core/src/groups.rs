@@ -351,7 +351,23 @@ impl Client {
         )?;
         // They get this account's picture at the next sync (or with its first message).
         self.follow_ups().profiles.insert(conversation_id.to_owned());
+        self.follow_ups().accepted.insert(conversation_id.to_owned());
         self.emit(Event::ConversationsChanged);
+        Ok(())
+    }
+
+    /// Say a request was accepted here, with a "read" up to its newest message.
+    pub(crate) async fn send_accepted(&self, conversation_id: &str) -> Result<()> {
+        let until: i64 = self.db().query_row(
+            "SELECT COALESCE(MAX(received_at), 0) FROM messages WHERE group_id = ?1 AND sender_user_id NOT IN (?2, '')",
+            params![conversation_id, self.account().user_id],
+            |row| row.get(0),
+        )?;
+        self.send_envelope_with(conversation_id, &Envelope::new(Body::Read { until }), false, true).await?;
+        self.db().execute(
+            "UPDATE conversations SET read_sent = MAX(read_sent, ?2) WHERE group_id = ?1",
+            params![conversation_id, until],
+        )?;
         Ok(())
     }
 

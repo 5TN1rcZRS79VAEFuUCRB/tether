@@ -5,7 +5,7 @@ mod common;
 use std::time::Duration;
 
 use common::{server, sync_all};
-use tether_core::{Client, Event, Reaction};
+use tether_core::{Client, ConversationState, Event, Reaction};
 
 async fn wait_for(client: &Client, mut test: impl FnMut(&Event) -> bool) {
     let mut events = client.events();
@@ -67,7 +67,8 @@ async fn reactions_replies_and_read_receipts() {
     // his laptop stops counting it as unread.
     let question = ana.send_text(&dm, "coffee?").await.unwrap();
     sync_all(&[&ben, &ben_laptop]).await;
-    assert_eq!(ben_laptop.conversation(&dm).unwrap().unread, 2, "hello and coffee?");
+    // Accepting on the phone read "hello" everywhere.
+    assert_eq!(ben_laptop.conversation(&dm).unwrap().unread, 1, "coffee?");
     let seen = |client: &Client, id: &str| {
         client.messages(&dm, None, 20).unwrap().into_iter().find(|message| message.id == id).unwrap().seen_by
     };
@@ -123,4 +124,25 @@ async fn typing_reaches_connected_devices_only_while_it_lasts() {
     assert_eq!(ana.typing(&dm), ["ben"]);
     wait_for(&ana, |event| matches!(event, Event::Typing { .. })).await;
     assert!(ana.typing(&dm).is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn accepting_on_one_device_accepts_on_all() {
+    let server = server("").await;
+    let laptop = server.register("alice", "laptop").await;
+    let phone = server.link(&laptop, "phone").await;
+    let bob = server.register("bob", "laptop").await;
+    for client in [&laptop, &phone, &bob] {
+        client.sync().await.unwrap();
+    }
+    let dm = bob.start_dm("alice").await.unwrap();
+    bob.send_text(&dm, "hi").await.unwrap();
+    laptop.sync().await.unwrap();
+    phone.sync().await.unwrap();
+    assert_eq!(phone.conversation(&dm).unwrap().state, ConversationState::Request);
+
+    laptop.accept_request(&dm).unwrap();
+    laptop.sync().await.unwrap();
+    phone.sync().await.unwrap();
+    assert_eq!(phone.conversation(&dm).unwrap().state, ConversationState::Active, "accepted on the phone too");
 }
