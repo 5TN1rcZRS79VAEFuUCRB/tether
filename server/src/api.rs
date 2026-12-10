@@ -139,6 +139,17 @@ impl AppState {
     }
 }
 
+/// Requests the server turned down, with what was asked: a phone that
+/// can't send says only "Not sent", so the reason has to be found here.
+async fn note_refusals(request: axum::extract::Request, next: axum::middleware::Next) -> Response {
+    let (method, path) = (request.method().clone(), request.uri().path().to_owned());
+    let response = next.run(request).await;
+    if response.status().is_client_error() || response.status().is_server_error() {
+        tracing::info!(%method, %path, status = response.status().as_u16(), "request refused");
+    }
+    response
+}
+
 pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/v1/health", get(|| async { "ok" }))
@@ -181,6 +192,7 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/report", post(report))
         .route("/v1/account/delete", post(delete_account))
         .with_state(state)
+        .layer(axum::middleware::from_fn(note_refusals))
 }
 
 /// The device behind a request's `Authorization: Bearer` token.

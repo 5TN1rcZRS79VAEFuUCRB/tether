@@ -58,6 +58,9 @@ impl AppError {
 
 impl IntoResponse for AppError {
     fn into_response(self) -> Response {
+        if self.status.is_client_error() {
+            tracing::info!(code = %self.body.code, "refused: {}", self.body.message);
+        }
         (self.status, Json(self.body)).into_response()
     }
 }
