@@ -67,6 +67,7 @@ for part in want:
         print(match[-1]["udid"]); break')
 xcrun simctl shutdown all || true
 xcrun simctl bootstatus "$device" -b > /dev/null
+xcrun simctl ui "$device" appearance dark
 xcrun simctl status_bar "$device" override --time 9:41 --dataNetwork wifi --wifiMode active --wifiBars 3 \
     --cellularMode active --cellularBars 4 --batteryState charged --batteryLevel 100
 rm -rf "ios/build/store-$kind.xcresult"

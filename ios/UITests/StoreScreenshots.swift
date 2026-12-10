@@ -81,10 +81,5 @@ final class StoreScreenshots: XCTestCase {
         sleep(3)
         shot("1-list")
 
-        open("maya")
-        app.buttons["Call"].tap()
-        wait(app.buttons["Full Screen"])
-        sleep(3)
-        shot("4-call")
     }
 }
