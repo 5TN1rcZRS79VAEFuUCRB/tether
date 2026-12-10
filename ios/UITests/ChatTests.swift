@@ -186,7 +186,7 @@ final class ChatTests: XCTestCase {
         wait(username)
         username.tap()
         username.typeText("alice")
-        app.buttons["Create Account"].tap()
+        app.buttons["Agree and Create Account"].tap()
 
         wait(app.buttons["New Chat"])
         shot("2-empty")
