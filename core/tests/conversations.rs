@@ -662,6 +662,17 @@ async fn usernames_can_change() {
     assert!(bob.find_user("alicia").await.is_ok());
     assert!(bob.find_user("alice").await.is_err(), "the old name no longer finds her");
 
+    // A device that missed the news (no conversation to hear it in) catches
+    // up when it next starts.
+    let dora = server.register("dora", "laptop").await;
+    let dora_phone = server.link(&dora, "phone").await;
+    dora.change_username("dorothy").await.unwrap();
+    dora_phone.sync().await.unwrap();
+    drop(dora_phone);
+    let reopened = Client::open(server.client_config("dora-phone")).await.unwrap();
+    reopened.sync().await.unwrap();
+    assert_eq!(reopened.account().username, "dorothy");
+
     // The old name stays hers for a while, so nobody can pose as her.
     let taken = Client::register(server.client_config("mallory"), "alice", "x", "cli").await;
     assert!(matches!(taken, Err(Error::Server { status: 409, .. })), "{taken:?}");

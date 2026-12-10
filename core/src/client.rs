@@ -376,6 +376,7 @@ impl Client {
         api.set_token(row.session_token.clone());
         api.set_login(Login { device_id: row.device_id.clone(), signing_key });
         let (events, _) = broadcast::channel(256);
+        let me = row.user_id.clone();
         Ok(Self {
             inner: Arc::new(Inner {
                 db: Mutex::new(connection),
@@ -392,7 +393,9 @@ impl Client {
                 signer,
                 op: tokio::sync::Mutex::new(()),
                 events,
-                follow_ups: Mutex::default(),
+                // A username change made on another device while this one
+                // couldn't hear about it shows up here at the next start.
+                follow_ups: Mutex::new(crate::sync::FollowUps { names: [me].into(), ..Default::default() }),
                 local_links: Default::default(),
                 kept: crate::attachments::Kept::new(data_dir),
                 typing: Mutex::default(),
