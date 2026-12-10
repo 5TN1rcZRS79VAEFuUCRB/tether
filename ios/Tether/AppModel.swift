@@ -160,6 +160,11 @@ final class AppModel {
             pictureVersion += 1
         }
         calls.heard(event)
+        if case .conversationsChanged = event {
+            notifications.clearRead { [weak self] id in
+                (try? self?.client?.conversation(conversationId: id))?.unread == 0
+            }
+        }
         if case .message(let message, let silent) = event, !silent, announces(message),
            let conversation = try? client?.conversation(conversationId: message.conversationId) {
             notifications.message(message, in: conversation)

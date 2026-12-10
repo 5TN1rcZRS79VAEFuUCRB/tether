@@ -191,3 +191,36 @@ async fn a_message_kept_quiet_for_another_device_is_announced_if_nobody_looks() 
     tokio::time::sleep(Duration::from_millis(1_500)).await;
     none(&mut pushes).await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_phone_catching_up_stays_quiet_about_what_was_read_elsewhere() {
+    let server = server("").await;
+    let laptop = server.register("alice", "laptop").await;
+    let bob = server.register("bob", "laptop").await;
+    let chat = bob.start_dm("alice").await.unwrap();
+    laptop.sync().await.unwrap();
+    laptop.accept_request(&chat).unwrap();
+    let phone = server.link(&laptop, "phone").await;
+    for client in [&laptop, &phone, &bob, &laptop, &phone] {
+        client.sync().await.unwrap();
+    }
+    let quiet = |events: &mut tokio::sync::broadcast::Receiver<Event>| -> Vec<bool> {
+        std::iter::from_fn(|| events.try_recv().ok())
+            .filter_map(|event| match event {
+                Event::Message { silent, .. } => Some(silent),
+                _ => None,
+            })
+            .collect()
+    };
+
+    // Read on the laptop while the phone was asleep.
+    bob.send_text(&chat, "one").await.unwrap();
+    bob.send_text(&chat, "two").await.unwrap();
+    laptop.sync().await.unwrap();
+    laptop.mark_read(&chat).unwrap();
+    laptop.send_read_receipt(&chat).await.unwrap();
+    bob.send_text(&chat, "three").await.unwrap();
+    let mut events = phone.events();
+    phone.sync().await.unwrap();
+    assert_eq!(quiet(&mut events), [true, true, false], "only the unread one notifies");
+}

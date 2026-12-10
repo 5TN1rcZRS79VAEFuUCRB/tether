@@ -71,6 +71,13 @@ class Notifications(private val context: Context) {
 
     fun clearMessages(conversationId: String) = manager.cancel(conversationId, MESSAGE_ID)
 
+    /** Read on another device: its notifications here are old news. */
+    fun clearRead(isRead: (String) -> Boolean) {
+        manager.activeNotifications
+            .filter { it.id == MESSAGE_ID && it.tag != null && isRead(it.tag) }
+            .forEach { manager.cancel(it.tag, MESSAGE_ID) }
+    }
+
     /** Ring with the screen off or Tether in the background. */
     @android.annotation.SuppressLint("MissingPermission")
     fun incomingCall(ringing: Ringing, seconds: Long) {

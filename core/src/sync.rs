@@ -126,6 +126,17 @@ pub(crate) fn apply_reaction(
 
 /// Note that `reader` has read up to `until`. When it's this account (on
 /// another device), what's unread here follows.
+/// Whether one of your devices has shown this message already.
+fn read_already(connection: &Connection, me: &str, message: &Message) -> bool {
+    connection
+        .query_row(
+            "SELECT until FROM read_marks WHERE group_id = ?1 AND user_id = ?2",
+            params![message.conversation_id, me],
+            |row| row.get::<_, i64>(0),
+        )
+        .is_ok_and(|until| until >= message.received_at)
+}
+
 pub(crate) fn apply_read(
     connection: &Connection,
     me: &str,
@@ -251,7 +262,27 @@ impl Client {
     }
 
     /// Apply waiting inbox items. Caller holds the op lock.
+    ///
+    /// New messages are told about once everything waiting is in: a phone
+    /// catching up gets the messages before the "read" from the computer that
+    /// already showed them, and shouldn't notify about those.
     pub(crate) async fn sync_inbox_locked(&self) -> Result<()> {
+        let mut messages = Vec::new();
+        let result = self.drain_inbox(&mut messages).await;
+        let me = self.account().user_id.clone();
+        for mut event in messages {
+            if let Event::Message { message, silent } = &mut event
+                && !*silent
+                && read_already(&self.db(), &me, message)
+            {
+                *silent = true;
+            }
+            self.emit(event);
+        }
+        result
+    }
+
+    async fn drain_inbox(&self, messages: &mut Vec<Event>) -> Result<()> {
         loop {
             let after = self.inbox_seq()?;
             // A connection that died unnoticed would otherwise hold this up for minutes.
@@ -270,8 +301,10 @@ impl Client {
                 for mut event in events {
                     if let Event::Message { silent, .. } = &mut event {
                         *silent = item.silent;
+                        messages.push(event);
+                    } else {
+                        self.emit(event);
                     }
-                    self.emit(event);
                 }
             }
             self.api().post_empty("/v1/inbox/ack", &AckInbox { seq: last }).await?;

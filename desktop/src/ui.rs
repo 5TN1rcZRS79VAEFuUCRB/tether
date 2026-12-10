@@ -2,7 +2,7 @@
 
 use std::{
     cell::{Cell, RefCell},
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     rc::Rc,
     time::{Duration, Instant},
 };
@@ -129,6 +129,8 @@ pub struct Ui {
     pub pictures: pictures::Pictures,
     /// The tray icon, while there's a tray to show it in.
     tray: RefCell<Option<tray::Tray>>,
+    /// Conversations with a notification out, to take back once they're read.
+    notified: RefCell<HashSet<String>>,
 }
 
 impl Ui {
@@ -236,6 +238,7 @@ impl Ui {
             thumbnails: Default::default(),
             calls: Calls::new(),
             tray: RefCell::default(),
+            notified: RefCell::default(),
             pictures: pictures::Pictures::default(),
         });
         ui.empty.set_child(None::<&gtk::Widget>);
@@ -425,6 +428,7 @@ impl Ui {
                 self.queue_refresh();
             }
             Event::ConversationsChanged => {
+                self.withdraw_read();
                 // Also when history from another device filled in messages.
                 if let Some(view) = self.current.borrow().as_ref() {
                     view.refresh_header();
@@ -477,6 +481,9 @@ impl Ui {
     /// the others may hear so.
     pub fn read(&self, id: &str) {
         let _ = self.client.mark_read(id);
+        if self.notified.borrow_mut().remove(id) {
+            self.application.withdraw_notification(id);
+        }
         let (client, id) = (self.client.clone(), id.to_owned());
         rt::runtime().spawn(async move {
             if let Err(error) = client.send_read_receipt(&id).await {
@@ -502,6 +509,18 @@ impl Ui {
         notification
             .set_default_action_and_target_value("app.open-conversation", Some(&message.conversation_id.to_variant()));
         self.application.send_notification(Some(&message.conversation_id), &notification);
+        self.notified.borrow_mut().insert(message.conversation_id.clone());
+    }
+
+    /// Read on another device: its notifications here are old news.
+    fn withdraw_read(&self) {
+        self.notified.borrow_mut().retain(|id| {
+            let read = self.client.conversation(id).is_ok_and(|conversation| conversation.unread == 0);
+            if read {
+                self.application.withdraw_notification(id);
+            }
+            !read
+        });
     }
 
     pub fn current_id(&self) -> Option<String> {

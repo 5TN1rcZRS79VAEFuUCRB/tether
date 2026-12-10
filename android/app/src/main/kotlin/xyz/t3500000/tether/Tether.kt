@@ -111,6 +111,11 @@ class Tether(private val app: Application) {
     }
 
     private fun notify(event: Event) {
+        if (event is Event.ConversationsChanged) {
+            val client = clientState.value ?: return
+            notifications.clearRead { id -> runCatching { client.conversation(id).unread == 0u }.getOrDefault(false) }
+            return
+        }
         if (event !is Event.Message || event.message.outgoing || event.silent) return
         val message = event.message
         if (foreground && visibleConversation.value == message.conversationId) return

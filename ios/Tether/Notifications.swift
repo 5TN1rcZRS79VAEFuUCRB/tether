@@ -57,6 +57,16 @@ final class Notifications: NSObject, UNUserNotificationCenterDelegate {
         remove { $0 == conversation }
     }
 
+    /// Read on another device: its notifications here are old news.
+    func clearRead(_ isRead: @escaping @MainActor (String) -> Bool) {
+        Task {
+            let old = await center.deliveredNotifications()
+                .filter { ($0.request.content.userInfo["conversation"] as? String).map(isRead) ?? false }
+                .map(\.request.identifier)
+            center.removeDeliveredNotifications(withIdentifiers: old)
+        }
+    }
+
     func clearAll() {
         center.removeAllDeliveredNotifications()
     }
