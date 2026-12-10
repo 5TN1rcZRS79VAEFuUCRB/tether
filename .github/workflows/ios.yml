@@ -3,6 +3,13 @@ name: iOS
 on:
   push:
     branches: [main]
+    # Nothing the app's tests would see.
+    paths-ignore:
+      - '*.md'
+      - LICENSE
+      - ios/screenshots.sh
+      - ios/Tests/store/**
+      - .github/workflows/ios-screenshots.yml
   pull_request:
   # By hand, for when GitHub had no Mac free.
   workflow_dispatch:
