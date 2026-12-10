@@ -56,9 +56,12 @@ private struct SignUpView: View {
                 Text("Others find you by this. Letters, numbers, . _ -")
             }
             Section {
-                Button(busy ? "Creating…" : "Create Account", action: submit).disabled(username.isEmpty)
+                Button(busy ? "Creating…" : "Agree and Create Account", action: submit).disabled(username.isEmpty)
             } footer: {
-                ErrorText(error)
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("By creating an account, you agree to the [Terms of Use](https://github.com/5TN1rcZRS79VAEFuUCRB/tether/blob/main/TERMS.md). There's no tolerance for abuse or objectionable content, and you can block and report anyone.")
+                    ErrorText(error)
+                }
             }
         }
         .disabled(busy)

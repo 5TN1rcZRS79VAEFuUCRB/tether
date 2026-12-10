@@ -118,7 +118,18 @@ fn create_page(config: ClientConfig, done: Done) -> adw::NavigationPage {
     content.append(&group("Server", &[&server]));
     let error = error_label();
     content.append(&error);
-    let button = pill("Create Account", true);
+    let terms = gtk::Label::builder()
+        .label(
+            "By creating an account, you agree to the <a href=\"https://github.com/5TN1rcZRS79VAEFuUCRB/tether/blob/main/TERMS.md\">Terms of Use</a>. \
+             There's no tolerance for abuse or objectionable content, and you can block and report anyone.",
+        )
+        .use_markup(true)
+        .wrap(true)
+        .xalign(0.0)
+        .css_classes(["dim-label", "caption"])
+        .build();
+    content.append(&terms);
+    let button = pill("Agree and Create Account", true);
     content.append(&button);
     button.connect_clicked(clone!(
         #[weak]
@@ -151,7 +162,7 @@ fn create_page(config: ClientConfig, done: Done) -> adw::NavigationPage {
                             error.set_label(&problem.to_string());
                             error.set_visible(true);
                             button.set_sensitive(true);
-                            button.set_label("Create Account");
+                            button.set_label("Agree and Create Account");
                         }
                     }
                 }

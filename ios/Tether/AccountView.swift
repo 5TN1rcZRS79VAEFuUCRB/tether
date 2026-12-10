@@ -41,6 +41,7 @@ struct AccountView: View {
                 }
                 Section {
                     Link("Privacy Policy", destination: URL(string: "https://github.com/5TN1rcZRS79VAEFuUCRB/tether/blob/main/PRIVACY.md")!)
+                    Link("Terms of Use", destination: URL(string: "https://github.com/5TN1rcZRS79VAEFuUCRB/tether/blob/main/TERMS.md")!)
                     Link("Contact", destination: URL(string: "mailto:tetrahydramine@proton.me")!)
                     LabeledContent("Server", value: account.serverUrl.replacing("https://", with: ""))
                 }

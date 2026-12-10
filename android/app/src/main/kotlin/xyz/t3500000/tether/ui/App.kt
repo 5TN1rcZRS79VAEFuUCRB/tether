@@ -52,6 +52,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
@@ -286,10 +287,20 @@ private fun SignUp(tether: Tether) {
         keyboardActions = KeyboardActions(onGo = { submit() }),
         modifier = Modifier.fillMaxWidth(),
     )
-    Button({ submit() }, Modifier.fillMaxWidth().padding(top = 8.dp), enabled = !busy && username.isNotBlank()) {
-        Text(if (busy) "Creating…" else "Create account")
+    Text(
+        "By creating an account, you agree to the Terms of Use. There's no tolerance for abuse or " +
+            "objectionable content, and you can block and report anyone.",
+        style = MaterialTheme.typography.bodySmall,
+        modifier = Modifier.padding(top = 8.dp),
+    )
+    val links = LocalUriHandler.current
+    TextButton({ links.openUri(TERMS) }) { Text("Read the Terms of Use") }
+    Button({ submit() }, Modifier.fillMaxWidth(), enabled = !busy && username.isNotBlank()) {
+        Text(if (busy) "Creating…" else "Agree and create account")
     }
 }
+
+const val TERMS = "https://github.com/5TN1rcZRS79VAEFuUCRB/tether/blob/main/TERMS.md"
 
 @Composable
 private fun Restore(tether: Tether) {
