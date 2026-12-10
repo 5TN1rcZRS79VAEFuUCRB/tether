@@ -8,8 +8,10 @@ included, on Linux, Windows, Android and iPhone.
 Android app and the iPhone and iPad app all have chats, groups, voice
 messages, voice and video calls and screen sharing with sound, and ring while
 closed. Phones can share their screen too. New devices get your history, and
-a recovery key restores your account if you lose them all. Downloads are on
-the [releases page](https://github.com/5TN1rcZRS79VAEFuUCRB/tether/releases);
+a recovery key restores your account if you lose them all. You can change
+your username once a week; the old one stays yours for 30 days, so nobody can
+pose as you. Downloads are on the
+[releases page](https://github.com/5TN1rcZRS79VAEFuUCRB/tether/releases);
 the iPhone app is on TestFlight and waiting for Apple's App Store review.
 
 See the [privacy policy](PRIVACY.md) for what the server keeps.
@@ -65,8 +67,11 @@ docker build -f server/Dockerfile -t tether-server .
 docker run -v ./tether.toml:/etc/tether/tether.toml:ro -v tether-data:/data -p 127.0.0.1:8095:8095 tether-server
 ```
 
-Admin commands (`ban`, `unban`, `delete`, `reports`, `resolve`, `invite`,
-`signups`, `stats`):
+Against spam, sign-ups are limited per address and per hour overall, a new
+account can only start conversations with a few new people a day, and
+strangers' first messages arrive as requests. Admin commands (`ban`,
+`unban`, `delete`, `reports`, `resolve`, `invite`, `signups`, `recent`,
+`stats`):
 
 ```sh
 tether-server --config tether.toml admin --help
@@ -130,7 +135,7 @@ every push and keeps the result as a download on the run.
 
 ```powershell
 desktop\windows\bundle.ps1
-iscc /DVersion=0.2.26 desktop\windows\tether.iss
+iscc /DVersion=0.2.27 desktop\windows\tether.iss
 ```
 
 It installs for the current user, without an administrator prompt, and
