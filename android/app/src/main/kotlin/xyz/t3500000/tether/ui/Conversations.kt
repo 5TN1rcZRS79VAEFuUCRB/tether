@@ -26,6 +26,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -68,6 +69,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -507,11 +509,13 @@ private fun LinkDevice(client: TetherClient, onDone: () -> Unit) {
         title = { Text("Link a Device") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("On the new device, choose “I already have one”, then paste its code here.")
+                Text("On the new device, choose “I already have one”, then type the 12-digit code it shows.")
                 OutlinedTextField(
                     value = code,
                     onValueChange = { code = it.trim() },
                     label = { Text("Link code") },
+                    placeholder = { Text("1234-5678-9012") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     singleLine = true,
                     isError = error != null,
                     supportingText = error?.let { { Text(it) } },

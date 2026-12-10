@@ -1391,34 +1391,64 @@ async fn start_link(
     if !state.links.allow(client_address(&state, &headers, peer)) {
         return Err(AppError::too_many("Too many device links from your network. Wait a bit."));
     }
-    let link_id = random_token(16);
-    let id = link_id.clone();
-    state
+    if request.pake.as_ref().is_some_and(|pake| pake.len() > 64) {
+        return Err(AppError::bad_request("bad_key", "That link message is too big."));
+    }
+    let link_id = state
         .db
         .call(move |connection| {
             connection.execute("DELETE FROM links WHERE expires_at < ?1", params![now_ms()])?;
-            connection.execute(
-                "INSERT INTO links (link_id, ephemeral_key, expires_at) VALUES (?1, ?2, ?3)",
-                params![id, request.ephemeral_key, now_ms() + 10 * 60_000],
-            )?;
-            Ok(())
+            for _ in 0..20 {
+                // A short code is typed by hand, so its id is six digits; the
+                // password check keeps it safe to guess at.
+                let link_id = if request.pake.is_some() {
+                    format!("{:06}", rand::random::<u32>() % 1_000_000)
+                } else {
+                    random_token(16)
+                };
+                let inserted = connection.execute(
+                    "INSERT OR IGNORE INTO links (link_id, ephemeral_key, pake, expires_at) VALUES (?1, ?2, ?3, ?4)",
+                    params![link_id, request.ephemeral_key, request.pake, now_ms() + 10 * 60_000],
+                )?;
+                if inserted == 1 {
+                    return Ok(link_id);
+                }
+            }
+            Err(AppError::too_many("Too many devices are linking right now. Try again in a minute."))
         })
         .await?;
     Ok(Json(LinkCreated { link_id }))
 }
 
-/// A link that hasn't expired: `(ephemeral_key, sealed, approver_user_id)`.
-type LiveLink = (Vec<u8>, Option<Vec<u8>>, Option<String>);
+/// A link that hasn't expired.
+struct LiveLink {
+    ephemeral_key: Vec<u8>,
+    sealed: Option<Vec<u8>>,
+    approver: Option<String>,
+    pake: Option<Vec<u8>>,
+    pake_answer: Option<Vec<u8>>,
+}
 
 fn live_link(connection: &Connection, link_id: &str) -> AppResult<LiveLink> {
     connection
         .query_row(
-            "SELECT ephemeral_key, sealed, approver_user_id FROM links WHERE link_id = ?1 AND expires_at >= ?2",
+            "SELECT ephemeral_key, sealed, approver_user_id, pake, pake_answer FROM links
+             WHERE link_id = ?1 AND expires_at >= ?2",
             params![link_id, now_ms()],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            |row| {
+                Ok(LiveLink {
+                    ephemeral_key: row.get(0)?,
+                    sealed: row.get(1)?,
+                    approver: row.get(2)?,
+                    pake: row.get(3)?,
+                    pake_answer: row.get(4)?,
+                })
+            },
         )
         .optional()?
-        .ok_or_else(|| AppError::not_found("unknown_link", "That link code expired. Start again on the new device."))
+        .ok_or_else(|| {
+            AppError::not_found("unknown_link", "No new device is waiting with that code. Check it, or start again.")
+        })
 }
 
 async fn link_info(
@@ -1426,11 +1456,11 @@ async fn link_info(
     _auth: Auth,
     Path(link_id): Path<String>,
 ) -> AppResult<Json<LinkInfo>> {
-    let (ephemeral_key, sealed, _) = state.db.call(move |connection| live_link(connection, &link_id)).await?;
-    if sealed.is_some() {
+    let link = state.db.call(move |connection| live_link(connection, &link_id)).await?;
+    if link.sealed.is_some() {
         return Err(AppError::conflict("link_used", "That link code was already used."));
     }
-    Ok(Json(LinkInfo { ephemeral_key }))
+    Ok(Json(LinkInfo { ephemeral_key: link.ephemeral_key, pake: link.pake }))
 }
 
 async fn approve_link(
@@ -1439,16 +1469,16 @@ async fn approve_link(
     Path(link_id): Path<String>,
     Json(request): Json<LinkApproval>,
 ) -> AppResult<StatusCode> {
-    if request.sealed.len() > 4096 {
+    if request.sealed.len() > 4096 || request.pake.as_ref().is_some_and(|pake| pake.len() > 64) {
         return Err(AppError::bad_request("too_big", "The sealed link answer is too big."));
     }
     state
         .db
         .call(move |connection| {
             let updated = connection.execute(
-                "UPDATE links SET sealed = ?2, approver_user_id = ?3
+                "UPDATE links SET sealed = ?2, approver_user_id = ?3, pake_answer = ?5
                  WHERE link_id = ?1 AND sealed IS NULL AND expires_at >= ?4",
-                params![link_id, request.sealed, caller.user_id, now_ms()],
+                params![link_id, request.sealed, caller.user_id, now_ms(), request.pake],
             )?;
             if updated == 0 {
                 return Err(AppError::not_found("unknown_link", "That link code expired or was used."));
@@ -1460,9 +1490,9 @@ async fn approve_link(
 }
 
 async fn link_sealed(State(state): State<AppState>, Path(link_id): Path<String>) -> AppResult<Json<LinkApproval>> {
-    let (_, sealed, _) = state.db.call(move |connection| live_link(connection, &link_id)).await?;
-    let sealed = sealed.ok_or_else(|| AppError::new(StatusCode::ACCEPTED, "pending", "Not approved yet."))?;
-    Ok(Json(LinkApproval { sealed }))
+    let link = state.db.call(move |connection| live_link(connection, &link_id)).await?;
+    let sealed = link.sealed.ok_or_else(|| AppError::new(StatusCode::ACCEPTED, "pending", "Not approved yet."))?;
+    Ok(Json(LinkApproval { sealed, pake: link.pake_answer }))
 }
 
 async fn complete_link(
@@ -1476,8 +1506,8 @@ async fn complete_link(
         .db
         .call(move |connection| {
             let transaction = connection.transaction()?;
-            let (_, sealed, approver) = live_link(&transaction, &link_id)?;
-            if sealed.is_none() || approver.as_deref() != Some(request.user_id.as_str()) {
+            let link = live_link(&transaction, &link_id)?;
+            if link.sealed.is_none() || link.approver.as_deref() != Some(request.user_id.as_str()) {
                 return Err(AppError::forbidden("link_not_approved", "This link wasn't approved for that account."));
             }
             let identity_key: Vec<u8> = transaction.query_row(

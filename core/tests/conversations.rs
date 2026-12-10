@@ -610,3 +610,30 @@ async fn devices_keep_files() {
     bob.sync().await.unwrap();
     assert_eq!((kept("bob-phone").len(), kept("alice-laptop").len()), (1, 1), "only the other picture is left");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn link_codes_are_short_and_a_typo_fails_safely() {
+    let server = server("").await;
+    let laptop = server.register("alice", "laptop").await;
+
+    // Typed with a mistake: the new device refuses, and nothing links.
+    let pending = Client::begin_link(server.client_config("alice-phone"), "phone", "cli").await.unwrap();
+    let code = pending.code();
+    assert_eq!(code.len(), 14, "1234-5678-9012: {code}");
+    let mut wrong: Vec<char> = code.chars().collect();
+    wrong[13] = if wrong[13] == '0' { '1' } else { '0' };
+    let wrong: String = wrong.into_iter().collect();
+    let waiting = tokio::spawn(pending.wait());
+    laptop.approve_link(&wrong).await.unwrap();
+    let Err(error) = waiting.await.unwrap() else { panic!("a mistyped code must not link") };
+    assert!(error.to_string().contains("typed wrong"), "{error}");
+    assert!(laptop.approve_link("1234-5678").await.is_err(), "too short");
+
+    // Typed with spaces instead of dashes: links.
+    let pending = Client::begin_link(server.client_config("alice-phone2"), "phone", "cli").await.unwrap();
+    let spaced = pending.code().replace('-', " ");
+    let waiting = tokio::spawn(pending.wait());
+    laptop.approve_link(&spaced).await.unwrap();
+    let phone = waiting.await.unwrap().unwrap();
+    assert_eq!(phone.account().username, "alice");
+}

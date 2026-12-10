@@ -964,8 +964,8 @@ impl Ui {
         let Some(code) = dialogs::ask_text(
             &self.window,
             "Link Another Device",
-            "On the new device, choose Link This Device and paste its code here. Only do this for your own devices: they can read all your new messages.",
-            "tether-link:…",
+            "On the new device, choose Link This Device, then type the 12-digit code it shows. Only do this for your own devices: they can read all your new messages.",
+            "1234-5678-9012",
             "",
             "Link",
         )

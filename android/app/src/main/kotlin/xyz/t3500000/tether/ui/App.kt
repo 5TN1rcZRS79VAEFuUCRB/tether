@@ -392,7 +392,13 @@ private fun Link(tether: Tether) {
                 shape = MaterialTheme.shapes.medium,
             ) {
                 SelectionContainer {
-                    Text(code, Modifier.padding(16.dp), fontFamily = FontFamily.Monospace)
+                    Text(
+                        code,
+                        Modifier.fillMaxWidth().padding(16.dp),
+                        fontFamily = FontFamily.Monospace,
+                        style = MaterialTheme.typography.headlineMedium,
+                        textAlign = TextAlign.Center,
+                    )
                 }
             }
             TextButton({ scope.launch { clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("Tether link code", code))) } }) {

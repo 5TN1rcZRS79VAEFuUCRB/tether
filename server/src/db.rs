@@ -174,6 +174,11 @@ CREATE TABLE reports (
     r#"
 ALTER TABLE inbox ADD COLUMN silent INTEGER NOT NULL DEFAULT 0;
 "#,
+    // Short link codes: both halves of the password check.
+    r#"
+ALTER TABLE links ADD COLUMN pake BLOB;
+ALTER TABLE links ADD COLUMN pake_answer BLOB;
+"#,
 ];
 
 /// Milliseconds since the Unix epoch.

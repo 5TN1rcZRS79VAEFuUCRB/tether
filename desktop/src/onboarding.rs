@@ -264,12 +264,13 @@ fn link_page(config: ClientConfig, done: Done) -> adw::NavigationPage {
 
     let code_group = adw::PreferencesGroup::builder()
         .title("Link code")
-        .description("On your other device, open the menu, choose Link Another Device, and paste this code. It works for 10 minutes.")
+        .description("On your other device, open the menu, choose Link Another Device, and type this code. It works for 10 minutes.")
         .visible(false)
         .build();
     let code =
         gtk::Label::builder().selectable(true).wrap(true).wrap_mode(gtk::pango::WrapMode::Char).xalign(0.0).build();
     code.add_css_class("link-code");
+    code.add_css_class("title-1");
     let copy = gtk::Button::builder().label("Copy Code").halign(gtk::Align::Start).build();
     let waiting = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     waiting.append(&adw::Spinner::new());

@@ -11,9 +11,10 @@ use openmls_basic_credential::SignatureKeyPair;
 use openmls_rust_crypto::RustCrypto;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
+use spake2::{Ed25519Group, Identity, Password, Spake2};
 use tether_proto::{
-    self as proto, KeyPackageCount, LinkApproval, LinkComplete, LinkCreated, LinkRequest, NewDevice, RegisterRequest,
-    SessionResponse, UploadKeyPackages, UserInfo, cert::DeviceCertificate,
+    self as proto, KeyPackageCount, LinkApproval, LinkComplete, LinkCreated, LinkInfo, LinkRequest, NewDevice,
+    RegisterRequest, SessionResponse, UploadKeyPackages, UserInfo, cert::DeviceCertificate,
 };
 use tokio::sync::broadcast;
 
@@ -100,27 +101,39 @@ pub struct PendingLink {
     api: Api,
     key: LinkKey,
     link_id: String,
+    /// The secret half of the short code, and this side of the password check.
+    password: String,
+    pake: Spake2<Ed25519Group>,
     device_name: String,
     platform: String,
 }
 
+/// The two sides of the password check behind a short link code.
+const NEW_DEVICE: &[u8] = b"tether link: new device";
+const EXISTING_DEVICE: &[u8] = b"tether link: existing device";
+
 impl PendingLink {
-    /// Show this (as a QR code or text) to the existing device.
+    /// Twelve digits to type on the existing device, like `1234-5678-9012`:
+    /// the link's id, then a password the server never sees.
     pub fn code(&self) -> String {
-        format!("tether-link:{}:{}", self.link_id, proto::b64::encode(&self.key.public()))
+        let digits = format!("{}{}", self.link_id, self.password);
+        format!("{}-{}-{}", &digits[..4], &digits[4..8], &digits[8..])
     }
 
     /// Wait (up to 10 minutes) for the existing device, then set up this one.
     pub async fn wait(self) -> Result<Client> {
         let path = format!("/v1/link/{}/sealed", self.link_id);
-        let sealed = loop {
+        let approval = loop {
             if let Some(approval) = self.api.get_pending::<LinkApproval>(&path).await? {
-                break approval.sealed;
+                break approval;
             }
             tokio::time::sleep(std::time::Duration::from_secs(2)).await;
         };
-        let secrets: LinkSecrets = serde_json::from_slice(&self.key.open(&sealed)?)
-            .map_err(|_| Error::Crypto("the link answer is malformed".into()))?;
+        let mistyped = || Error::Invalid("The code was typed wrong on the other device. Start again.".into());
+        let code_key = self.pake.finish(&approval.pake.ok_or_else(mistyped)?).map_err(|_| mistyped())?;
+        let opened = self.key.open(&approval.sealed, Some(&code_key)).map_err(|_| mistyped())?;
+        let secrets: LinkSecrets =
+            serde_json::from_slice(&opened).map_err(|_| Error::Crypto("the link answer is malformed".into()))?;
         let identity_secret: [u8; 32] = secrets
             .identity_secret
             .as_slice()
@@ -237,12 +250,24 @@ impl Client {
         let api = Api::new(&config.server_url)?;
         api.check_clock().await?;
         let key = LinkKey::generate();
-        let created: LinkCreated = api.post("/v1/link", &LinkRequest { ephemeral_key: key.public().to_vec() }).await?;
+        let password = format!("{:06}", rand::random::<u32>() % 1_000_000);
+        let (pake, message) = Spake2::<Ed25519Group>::start_a(
+            &Password::new(password.as_bytes()),
+            &Identity::new(NEW_DEVICE),
+            &Identity::new(EXISTING_DEVICE),
+        );
+        let created: LinkCreated =
+            api.post("/v1/link", &LinkRequest { ephemeral_key: key.public().to_vec(), pake: Some(message) }).await?;
+        if created.link_id.len() != 6 || !created.link_id.bytes().all(|byte| byte.is_ascii_digit()) {
+            return Err(Error::Invalid("The server needs updating before devices can link.".into()));
+        }
         Ok(PendingLink {
             config,
             api,
             key,
             link_id: created.link_id,
+            password,
+            pake,
             device_name: device_name.to_owned(),
             platform: platform.to_owned(),
         })
@@ -410,18 +435,41 @@ impl Client {
         }
     }
 
-    /// Approve a new device of this account, given the code it shows.
+    /// Approve a new device of this account, given the code it shows: twelve
+    /// digits, or the long `tether-link:` kind older apps show.
     pub async fn approve_link(&self, code: &str) -> Result<()> {
-        let rest = code
-            .trim()
-            .strip_prefix("tether-link:")
-            .ok_or_else(|| Error::Invalid("That isn't a Tether link code.".into()))?;
-        let (link_id, key) =
-            rest.split_once(':').ok_or_else(|| Error::Invalid("That link code is incomplete.".into()))?;
-        let key: [u8; 32] = proto::b64::decode(key)
-            .ok()
-            .and_then(|key| key.try_into().ok())
-            .ok_or_else(|| Error::Invalid("That link code is damaged.".into()))?;
+        let code = code.trim();
+        let (link_id, key, code_key, answer) = if let Some(rest) = code.strip_prefix("tether-link:") {
+            let (link_id, key) =
+                rest.split_once(':').ok_or_else(|| Error::Invalid("That link code is incomplete.".into()))?;
+            let key: [u8; 32] = proto::b64::decode(key)
+                .ok()
+                .and_then(|key| key.try_into().ok())
+                .ok_or_else(|| Error::Invalid("That link code is damaged.".into()))?;
+            (link_id.to_owned(), key, None, None)
+        } else {
+            let digits: String = code.chars().filter(char::is_ascii_digit).collect();
+            if digits.len() != 12 || !code.chars().all(|c| c.is_ascii_digit() || c == '-' || c.is_whitespace()) {
+                return Err(Error::Invalid("A link code is 12 digits, like 1234-5678-9012.".into()));
+            }
+            let (link_id, password) = digits.split_at(6);
+            let info: LinkInfo = self.api().get(&format!("/v1/link/{link_id}")).await?;
+            let theirs = info
+                .pake
+                .ok_or_else(|| Error::Invalid("That link code is damaged. Start again on the new device.".into()))?;
+            let (pake, answer) = Spake2::<Ed25519Group>::start_b(
+                &Password::new(password.as_bytes()),
+                &Identity::new(NEW_DEVICE),
+                &Identity::new(EXISTING_DEVICE),
+            );
+            let code_key =
+                pake.finish(&theirs).map_err(|_| Error::Crypto("the new device's link message is damaged".into()))?;
+            let key: [u8; 32] = info
+                .ephemeral_key
+                .try_into()
+                .map_err(|_| Error::Crypto("the new device's link key is damaged".into()))?;
+            (link_id.to_owned(), key, Some(code_key), Some(answer))
+        };
         // The history so far goes along; linking still works without it.
         let history = match self.upload_history().await {
             Ok(history) => Some(history),
@@ -438,8 +486,10 @@ impl Client {
         })
         .map_err(|error| Error::Invalid(error.to_string()))?;
         // The key comes from the code itself, so the server can't swap in its own.
-        let sealed = seal::seal_for_link(&key, &secrets)?;
-        self.api().post_empty(&format!("/v1/link/{link_id}/approve"), &LinkApproval { sealed }).await
+        // A short code's key goes in too: the server, which hands over that key,
+        // can't swap in its own without knowing the code.
+        let sealed = seal::seal_for_link(&key, code_key.as_deref(), &secrets)?;
+        self.api().post_empty(&format!("/v1/link/{link_id}/approve"), &LinkApproval { sealed, pake: answer }).await
     }
 
     /// Keep enough key packages on the server for others to add this device.

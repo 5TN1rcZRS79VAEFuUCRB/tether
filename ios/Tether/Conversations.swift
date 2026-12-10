@@ -196,14 +196,16 @@ private struct LinkDeviceView: View {
     var body: some View {
         EntrySheet(title: "Link a Device", action: "Link", ready: !code.isEmpty, busy: busy, submit: submit) {
             Section {
-                TextField("Link Code", text: $code)
+                TextField("1234-5678-9012", text: $code)
+                    .keyboardType(.numbersAndPunctuation)
+                    .font(.title3.monospaced())
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .submitLabel(.go)
                     .onSubmit(submit)
             } footer: {
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("On the new device, choose to link it to your account, then paste its code here.")
+                    Text("On the new device, choose to link it to your account, then type the 12-digit code it shows.")
                     ErrorText(error)
                 }
             }

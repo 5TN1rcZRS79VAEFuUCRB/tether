@@ -55,8 +55,9 @@ impl LinkKey {
         PublicKey::from(&self.secret).to_bytes()
     }
 
-    /// Open what the existing device sealed to us.
-    pub fn open(&self, sealed: &[u8]) -> Result<Vec<u8>> {
+    /// Open what the existing device sealed to us (and, for a short code,
+    /// the key both sides got from the code).
+    pub fn open(&self, sealed: &[u8], code_key: Option<&[u8]>) -> Result<Vec<u8>> {
         if sealed.len() < 32 + 12 {
             return Err(Error::Crypto("the link answer is truncated".into()));
         }
@@ -64,7 +65,7 @@ impl LinkKey {
         let (nonce, ciphertext) = rest.split_at(12);
         let their_public: [u8; 32] = their_public.try_into().expect("split at 32");
         let shared = self.secret.diffie_hellman(&PublicKey::from(their_public));
-        let key = link_key(shared.as_bytes(), &their_public, &self.public());
+        let key = link_key(shared.as_bytes(), &their_public, &self.public(), code_key);
         let nonce: [u8; 12] = nonce.try_into().expect("split at 12");
         ChaCha20Poly1305::new(&key.into())
             .decrypt(&nonce.into(), ciphertext)
@@ -73,11 +74,11 @@ impl LinkKey {
 }
 
 /// Seal account secrets to a new device's link key.
-pub fn seal_for_link(new_device_public: &[u8; 32], plaintext: &[u8]) -> Result<Vec<u8>> {
+pub fn seal_for_link(new_device_public: &[u8; 32], code_key: Option<&[u8]>, plaintext: &[u8]) -> Result<Vec<u8>> {
     let ours = StaticSecret::from(random::<32>());
     let our_public = PublicKey::from(&ours).to_bytes();
     let shared = ours.diffie_hellman(&PublicKey::from(*new_device_public));
-    let key = link_key(shared.as_bytes(), &our_public, new_device_public);
+    let key = link_key(shared.as_bytes(), &our_public, new_device_public, code_key);
     let nonce = random::<12>();
     let ciphertext = ChaCha20Poly1305::new(&key.into()).encrypt(&nonce.into(), plaintext).map_err(Error::crypto)?;
     let mut sealed = our_public.to_vec();
@@ -86,12 +87,14 @@ pub fn seal_for_link(new_device_public: &[u8; 32], plaintext: &[u8]) -> Result<V
     Ok(sealed)
 }
 
-fn link_key(shared: &[u8], sender_public: &[u8], receiver_public: &[u8]) -> [u8; 32] {
+/// A short code's key goes in as the salt: without the code, a server that
+/// swapped in its own link key still can't open the answer.
+fn link_key(shared: &[u8], sender_public: &[u8], receiver_public: &[u8], code_key: Option<&[u8]>) -> [u8; 32] {
     let mut info = b"tether link v1".to_vec();
     info.extend_from_slice(sender_public);
     info.extend_from_slice(receiver_public);
     let mut key = [0; 32];
-    Hkdf::<Sha256>::new(None, shared).expand(&info, &mut key).expect("32 bytes is a valid HKDF length");
+    Hkdf::<Sha256>::new(code_key, shared).expand(&info, &mut key).expect("32 bytes is a valid HKDF length");
     key
 }
 
@@ -147,9 +150,14 @@ mod tests {
     #[test]
     fn link_seal_round_trip() {
         let new_device = LinkKey::generate();
-        let sealed = seal_for_link(&new_device.public(), b"secrets").unwrap();
-        assert_eq!(new_device.open(&sealed).unwrap(), b"secrets");
-        assert!(LinkKey::generate().open(&sealed).is_err());
+        let sealed = seal_for_link(&new_device.public(), None, b"secrets").unwrap();
+        assert_eq!(new_device.open(&sealed, None).unwrap(), b"secrets");
+        assert!(LinkKey::generate().open(&sealed, None).is_err());
+        // With a short code, its key is needed too.
+        let sealed = seal_for_link(&new_device.public(), Some(b"code key"), b"secrets").unwrap();
+        assert_eq!(new_device.open(&sealed, Some(b"code key")).unwrap(), b"secrets");
+        assert!(new_device.open(&sealed, Some(b"another")).is_err());
+        assert!(new_device.open(&sealed, None).is_err());
     }
 
     #[test]

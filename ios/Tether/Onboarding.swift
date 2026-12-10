@@ -135,7 +135,7 @@ private struct LinkView: View {
         Form {
             Section {
                 if let code {
-                    Text(code).font(.body.monospaced()).textSelection(.enabled).accessibilityIdentifier("link-code")
+                    Text(code).font(.title.monospaced()).frame(maxWidth: .infinity).textSelection(.enabled).accessibilityIdentifier("link-code")
                     Button("Copy") { UIPasteboard.general.string = code }
                     ShareLink("Send to My Computer", item: code)
                 } else if error == nil {

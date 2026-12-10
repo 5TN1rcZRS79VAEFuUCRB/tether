@@ -402,6 +402,11 @@ pub struct LinkRequest {
     /// The new device's ephemeral X25519 public key.
     #[serde(with = "b64")]
     pub ephemeral_key: Vec<u8>,
+    /// The new device's SPAKE2 message, for a short code typed on the
+    /// existing device. Without it the link id is long and the code carries
+    /// the key itself.
+    #[serde(default, with = "b64::option", skip_serializing_if = "Option::is_none")]
+    pub pake: Option<Vec<u8>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -414,6 +419,8 @@ pub struct LinkCreated {
 pub struct LinkInfo {
     #[serde(with = "b64")]
     pub ephemeral_key: Vec<u8>,
+    #[serde(default, with = "b64::option", skip_serializing_if = "Option::is_none")]
+    pub pake: Option<Vec<u8>>,
 }
 
 /// `POST /v1/link/{link_id}/approve`: the existing device's sealed answer.
@@ -422,6 +429,9 @@ pub struct LinkApproval {
     /// The account secrets, sealed to the new device's ephemeral key.
     #[serde(with = "b64")]
     pub sealed: Vec<u8>,
+    /// The existing device's SPAKE2 answer, when the code was a short one.
+    #[serde(default, with = "b64::option", skip_serializing_if = "Option::is_none")]
+    pub pake: Option<Vec<u8>>,
 }
 
 /// `POST /v1/link/{link_id}/complete`: the new device registers itself.
