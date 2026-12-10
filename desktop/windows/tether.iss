@@ -1,7 +1,7 @@
 ; The Windows installer, built with Inno Setup 6 from the folder bundle.ps1
 ; makes:
 ;
-;   iscc /DVersion=0.2.23 /DBundle=..\..\dist\Tether desktop\windows\tether.iss
+;   iscc /DVersion=0.2.24 /DBundle=..\..\dist\Tether desktop\windows\tether.iss
 ;
 ; It installs for the current user only (no administrator prompt), in a
 ; folder they can choose the first time (any drive), and never touches
