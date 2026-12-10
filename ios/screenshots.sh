@@ -73,6 +73,8 @@ xcrun simctl status_bar "$device" override --time 9:41 --dataNetwork wifi --wifi
 rm -rf "ios/build/store-$kind.xcresult"
 xcodebuild test -project ios/Tether.xcodeproj -scheme Tether -destination "id=$device" \
     -derivedDataPath ios/build/derived -resultBundlePath "ios/build/store-$kind.xcresult" \
-    -only-testing:TetherUITests/StoreScreenshots -parallel-testing-enabled NO CODE_SIGN_IDENTITY=- -quiet
+    -only-testing:TetherUITests/StoreScreenshots -parallel-testing-enabled NO CODE_SIGN_IDENTITY=- -quiet || status=$?
+# Kept either way: on a failure they show where it stopped.
 mkdir -p "ios/build/store/$kind"
-xcrun xcresulttool export attachments --path "ios/build/store-$kind.xcresult" --output-path "ios/build/store/$kind"
+xcrun xcresulttool export attachments --path "ios/build/store-$kind.xcresult" --output-path "ios/build/store/$kind" || true
+exit "${status:-0}"
