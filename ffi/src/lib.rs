@@ -192,7 +192,7 @@ macro_rules! call {
 #[uniffi::export]
 impl TetherClient {
     pub fn account(&self) -> Account {
-        self.client.account().clone().into()
+        self.client.account().into()
     }
 
     /// Hear about new messages, calls and changes until the client goes away.
@@ -424,6 +424,11 @@ impl TetherClient {
 
     pub async fn recovery_enabled(&self) -> Result<bool, TetherError> {
         call!(self, |client| client.recovery_enabled())
+    }
+
+    /// Change your username: once a week, and the old one stays yours for 30 days.
+    pub async fn change_username(&self, username: String) -> Result<(), TetherError> {
+        call!(self, |client| client.change_username(&username))
     }
 
     /// Set your profile picture (a small square PNG or JPEG), or remove it with `None`.

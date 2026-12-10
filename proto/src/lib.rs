@@ -396,6 +396,12 @@ pub struct CallToken {
     pub identity: String,
 }
 
+/// `PUT /v1/account/username`: change this account's username.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChangeUsername {
+    pub username: String,
+}
+
 /// `POST /v1/link`: a new device asks to join an account.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LinkRequest {

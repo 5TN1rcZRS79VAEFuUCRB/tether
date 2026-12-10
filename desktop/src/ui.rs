@@ -994,6 +994,9 @@ impl Ui {
         let name = gtk::Label::new(Some(&format!("@{}", account.username)));
         name.add_css_class("title-2");
         name.set_selectable(true);
+        let rename = gtk::Button::with_label("Change Username…");
+        rename.add_css_class("flat");
+        rename.set_halign(gtk::Align::Center);
         let choose = gtk::Button::with_label("Choose Picture…");
         choose.add_css_class("pill");
         choose.add_css_class("suggested-action");
@@ -1024,6 +1027,7 @@ impl Ui {
         column.set_margin_end(24);
         column.append(&avatar);
         column.append(&name);
+        column.append(&rename);
         column.append(&buttons);
         column.append(&note);
         let recovery = self.recovery_section(&column);
@@ -1033,6 +1037,39 @@ impl Ui {
         toolbar.add_top_bar(&adw::HeaderBar::new());
         toolbar.set_content(Some(&column));
         let dialog = adw::Dialog::builder().title("Your Account").content_width(380).child(&toolbar).build();
+        rename.connect_clicked(clone!(
+            #[weak(rename_to = ui)]
+            self,
+            #[weak]
+            dialog,
+            #[weak]
+            name,
+            move |_| {
+                glib::spawn_future_local(async move {
+                    let current = ui.client.username();
+                    let Some(wanted) = dialogs::ask_text(
+                        &dialog,
+                        "Change Username",
+                        "Everyone you talk to will see the new one. Your old username stays reserved for you for 30 days, and you can change it once a week.",
+                        "New username",
+                        &current,
+                        "Change",
+                    )
+                    .await
+                    else {
+                        return;
+                    };
+                    let client = ui.client.clone();
+                    match rt::run(async move { client.change_username(&wanted).await }).await {
+                        Ok(()) => {
+                            name.set_label(&format!("@{}", ui.client.username()));
+                            ui.toast("Username changed.");
+                        }
+                        Err(error) => ui.toast(&error.to_string()),
+                    }
+                });
+            }
+        ));
 
         // Set (Some) or remove (None) the picture, then show the result.
         let apply = Rc::new(clone!(

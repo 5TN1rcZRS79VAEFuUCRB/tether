@@ -179,6 +179,22 @@ ALTER TABLE inbox ADD COLUMN silent INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE links ADD COLUMN pake BLOB;
 ALTER TABLE links ADD COLUMN pake_answer BLOB;
 "#,
+    // Changing usernames (the old one stays held for a while), and the new
+    // people each account reached, for the daily limit.
+    r#"
+ALTER TABLE users ADD COLUMN renamed_at INTEGER;
+CREATE TABLE username_holds (
+    username TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    until INTEGER NOT NULL
+);
+CREATE TABLE reached (
+    user_id TEXT NOT NULL,
+    other_user_id TEXT NOT NULL,
+    at INTEGER NOT NULL,
+    PRIMARY KEY (user_id, other_user_id)
+);
+"#,
 ];
 
 /// Milliseconds since the Unix epoch.

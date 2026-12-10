@@ -31,6 +31,8 @@ pub enum Action {
     Signups { mode: String },
     /// Show counts of accounts, devices, groups and waiting messages.
     Stats,
+    /// List the accounts made in the last `hours` (24 if left out), newest first.
+    Recent { hours: Option<i64> },
 }
 
 /// What's left to do after an account's rows are gone.
@@ -164,6 +166,19 @@ pub fn run(db: &Db, blob_dir: &Path, action: Action) -> anyhow::Result<()> {
                 };
                 set_setting(connection, "invite_only", value)?;
                 println!("sign-ups are now {mode}");
+            }
+            Action::Recent { hours } => {
+                let since = now_ms() - hours.unwrap_or(24) * 3600 * 1000;
+                let mut statement = connection.prepare(
+                    "SELECT username, created_at, banned FROM users WHERE created_at > ?1 ORDER BY created_at DESC",
+                )?;
+                let rows = statement.query_map(params![since], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?, row.get::<_, bool>(2)?))
+                })?;
+                for row in rows {
+                    let (username, created_at, banned) = row?;
+                    println!("{created_at}\t{username}{}", if banned { "\t(banned)" } else { "" });
+                }
             }
             Action::Stats => {
                 let count = |table: &str| -> rusqlite::Result<i64> {

@@ -26,8 +26,8 @@ use rusqlite::{Connection, OptionalExtension, params};
 use sha2::{Digest, Sha256};
 use tether_proto::{
     self as proto, AckInbox, BackupStatus, BlobUploaded, BlockRequest, CallToken, CallTokenRequest, ChallengeRequest,
-    ChallengeResponse, ClaimKeyPackages, ClaimedKeyPackage, ClaimedKeyPackages, CommitAccepted, CreateGroup,
-    DeleteAccount, DeviceEvent, DeviceInfo, GroupStatus, InboxItem, InboxKind, InboxPage, KeyPackageCount,
+    ChallengeResponse, ChangeUsername, ClaimKeyPackages, ClaimedKeyPackage, ClaimedKeyPackages, CommitAccepted,
+    CreateGroup, DeleteAccount, DeviceEvent, DeviceInfo, GroupStatus, InboxItem, InboxKind, InboxPage, KeyPackageCount,
     LinkApproval, LinkComplete, LinkCreated, LinkInfo, LinkRequest, LoginRequest, MessageAccepted, NewDevice,
     RecoverInfo, RecoverRequest, RecoverStart, RegisterPush, RegisterRequest, ReportRequest, SendCommit, SendMessage,
     SendProposal, SendSignal, SessionResponse, SetBackup, SetPicture, SetRecovery, StreamEvent, UploadKeyPackages,
@@ -58,6 +58,8 @@ pub struct AppState {
     pub in_use: InUse,
     pub pusher: Pusher,
     pub signups: RateLimiter,
+    /// Sign-ups from everywhere together.
+    pub all_signups: RateLimiter,
     pub links: RateLimiter,
     /// Attempts at the recovery endpoints, per address.
     pub recoveries: RateLimiter,
@@ -175,6 +177,7 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/blobs", post(upload_blob).layer(DefaultBodyLimit::max(proto::MAX_BLOB_SIZE)))
         .route("/v1/blobs/{blob_id}", get(download_blob))
         .route("/v1/account/picture", put(set_picture))
+        .route("/v1/account/username", put(change_username))
         .route("/v1/account/recovery", put(set_recovery).delete(clear_recovery))
         .route("/v1/account/backup", get(backup_status).put(set_backup))
         .route("/v1/recover/start", post(recover_start))
@@ -351,6 +354,12 @@ async fn register(
     if !state.signups.allow(address) {
         return Err(AppError::too_many("Too many new accounts from your network today."));
     }
+    const EVERYONE: IpAddr = IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED);
+    if !state.all_signups.allow(EVERYONE) {
+        state.signups.refund(address);
+        tracing::warn!("sign-ups paused: the hourly limit for everyone was reached");
+        return Err(AppError::too_many("Lots of people are signing up right now. Try again in an hour."));
+    }
     let invite_only_default = state.config.signup.invite_only;
     let result = state
         .db
@@ -372,7 +381,7 @@ async fn register(
                 "INSERT OR IGNORE INTO users (user_id, username, identity_key, created_at) VALUES (?1, ?2, ?3, ?4)",
                 params![request.user_id, request.username, request.identity_key, now_ms()],
             )?;
-            if inserted == 0 {
+            if inserted == 0 || held(&transaction, &request.username, &request.user_id)? {
                 return Err(AppError::conflict("username_taken", "That username is taken."));
             }
             insert_device(&transaction, &request.user_id, &request.device_id, &request.device, &request.certificate)?;
@@ -383,7 +392,10 @@ async fn register(
         })
         .await;
     // A taken username or a missing invite doesn't count against the address.
-    let session = result.inspect_err(|_| state.signups.refund(address))?;
+    let session = result.inspect_err(|_| {
+        state.signups.refund(address);
+        state.all_signups.refund(EVERYONE);
+    })?;
     tracing::info!(user = %session.user_id, "account created");
     Ok(Json(session))
 }
@@ -474,6 +486,87 @@ async fn user_by_name(
 ) -> AppResult<Json<UserInfo>> {
     let username = username.to_lowercase();
     Ok(Json(state.db.call(move |connection| load_user(connection, "username", &username)).await?))
+}
+
+/// Whether someone else gave up `username` recently: it stays theirs for a
+/// while, so nobody can pose as them to the people who knew the old name.
+fn held(connection: &Connection, username: &str, user_id: &str) -> AppResult<bool> {
+    Ok(connection
+        .query_row(
+            "SELECT 1 FROM username_holds WHERE username = ?1 AND user_id != ?2 AND until > ?3",
+            params![username, user_id, now_ms()],
+            |_| Ok(()),
+        )
+        .optional()?
+        .is_some())
+}
+
+/// How long a username stays held after it's given up, and how often one
+/// account may change its own.
+const NAME_HOLD_MS: i64 = 30 * 24 * 3600 * 1000;
+const RENAME_EVERY_MS: i64 = 7 * 24 * 3600 * 1000;
+
+async fn change_username(
+    State(state): State<AppState>,
+    Auth(caller): Auth,
+    Json(request): Json<ChangeUsername>,
+) -> AppResult<StatusCode> {
+    let username = request.username.trim().to_lowercase();
+    if !proto::valid_username(&username) {
+        return Err(AppError::bad_request(
+            "bad_username",
+            "Usernames are 3 to 32 lowercase letters, digits, _ or ., starting with a letter.",
+        ));
+    }
+    let user_id = caller.user_id.clone();
+    let changed = state
+        .db
+        .call(move |connection| {
+            let transaction = connection.transaction()?;
+            let (old, renamed_at): (String, Option<i64>) = transaction.query_row(
+                "SELECT username, renamed_at FROM users WHERE user_id = ?1",
+                params![user_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?;
+            if old == username {
+                return Ok(None);
+            }
+            let now = now_ms();
+            if let Some(at) = renamed_at
+                && now - at < RENAME_EVERY_MS
+            {
+                let day = 24 * 3600 * 1000;
+                let days = (RENAME_EVERY_MS - (now - at) + day - 1) / day;
+                return Err(AppError::too_many(format!(
+                    "You can change your username once a week. Try again in {days} day{}.",
+                    if days == 1 { "" } else { "s" }
+                )));
+            }
+            let taken = transaction
+                .query_row("SELECT 1 FROM users WHERE username = ?1", params![username], |_| Ok(()))
+                .optional()?
+                .is_some();
+            if taken || held(&transaction, &username, &user_id)? {
+                return Err(AppError::conflict("username_taken", "That username is taken."));
+            }
+            transaction.execute(
+                "UPDATE users SET username = ?2, renamed_at = ?3 WHERE user_id = ?1",
+                params![user_id, username, now],
+            )?;
+            transaction
+                .execute("DELETE FROM username_holds WHERE username = ?1 OR until <= ?2", params![username, now])?;
+            transaction.execute(
+                "INSERT OR REPLACE INTO username_holds (username, user_id, until) VALUES (?1, ?2, ?3)",
+                params![old, user_id, now + NAME_HOLD_MS],
+            )?;
+            transaction.commit()?;
+            Ok(Some(old))
+        })
+        .await?;
+    if let Some(old) = changed {
+        tracing::info!(user = %caller.user_id, %old, new = %request.username.trim().to_lowercase(), "username changed");
+    }
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn user_by_id(
@@ -630,6 +723,49 @@ async fn key_package_count(State(state): State<AppState>, Auth(caller): Auth) ->
     Ok(Json(KeyPackageCount { count: count as u32, has_last_resort: last_resort > 0 }))
 }
 
+/// Count a first conversation with someone toward the day's limit, which is
+/// what keeps a spam account from messaging everyone. People who already
+/// share a conversation don't count.
+fn reach(connection: &Connection, user_id: &str, other: &str, (first_day, per_day): (u32, u32)) -> AppResult<()> {
+    let known = connection
+        .query_row(
+            "SELECT 1 FROM reached WHERE user_id = ?1 AND other_user_id = ?2
+             UNION ALL
+             SELECT 1 FROM group_members a JOIN devices da ON da.device_id = a.device_id
+             JOIN group_members b ON b.group_id = a.group_id JOIN devices db ON db.device_id = b.device_id
+             WHERE da.user_id = ?1 AND db.user_id = ?2
+             LIMIT 1",
+            params![user_id, other],
+            |_| Ok(()),
+        )
+        .optional()?
+        .is_some();
+    if known {
+        return Ok(());
+    }
+    let now = now_ms();
+    let day = 24 * 3600 * 1000;
+    let created_at: i64 =
+        connection.query_row("SELECT created_at FROM users WHERE user_id = ?1", params![user_id], |row| row.get(0))?;
+    let today: u32 = connection.query_row(
+        "SELECT COUNT(*) FROM reached WHERE user_id = ?1 AND at > ?2",
+        params![user_id, now - day],
+        |row| row.get(0),
+    )?;
+    let limit = if now - created_at < day { first_day } else { per_day };
+    if today >= limit {
+        tracing::warn!(user = %user_id, today, "hit the daily limit on new people");
+        return Err(AppError::too_many(
+            "You've started conversations with a lot of new people today. Try again tomorrow.",
+        ));
+    }
+    connection.execute(
+        "INSERT INTO reached (user_id, other_user_id, at) VALUES (?1, ?2, ?3)",
+        params![user_id, other, now],
+    )?;
+    Ok(())
+}
+
 async fn claim_key_packages(
     State(state): State<AppState>,
     Auth(caller): Auth,
@@ -638,12 +774,16 @@ async fn claim_key_packages(
     if request.user_ids.len() > 100 {
         return Err(AppError::bad_request("too_many", "Claim for at most 100 users at once."));
     }
+    let limits = (state.config.signup.new_people_first_day, state.config.signup.new_people_per_day);
     let claimed = state
         .db
         .call(move |connection| {
             let transaction = connection.transaction()?;
             let mut claimed = Vec::new();
             for user_id in &request.user_ids {
+                if *user_id != caller.user_id {
+                    reach(&transaction, &caller.user_id, user_id, limits)?;
+                }
                 let blocked = transaction
                     .query_row(
                         "SELECT 1 FROM blocks WHERE user_id = ?1 AND blocked_user_id = ?2",

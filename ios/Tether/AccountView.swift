@@ -11,8 +11,11 @@ struct AccountView: View {
     @State private var busy = false
     @State private var error: String?
     @State private var newKey: NewKey?
+    /// Bumped after a username change, to show the new one.
+    @State private var renamed = 0
 
     var body: some View {
+        let _ = renamed
         let account = client.account()
         let picture = model.picture(account.userId)
         NavigationStack {
@@ -24,6 +27,11 @@ struct AccountView: View {
                     }
                     .frame(maxWidth: .infinity)
                     .listRowBackground(Color.clear)
+                }
+                Section {
+                    NavigationLink("Change Username") {
+                        ChangeUsernameView(client: client, current: account.username) { renamed += 1 }
+                    }
                 }
                 Section {
                     PhotosPicker("Choose Picture", selection: $picked, matching: .images)
@@ -227,5 +235,58 @@ private struct RecoveryKeyView: View {
         .padding(24)
         .presentationDetents([.large])
         .interactiveDismissDisabled()
+    }
+}
+
+/// A new username: once a week, and the old one stays yours for 30 days.
+struct ChangeUsernameView: View {
+    let client: TetherClient
+    let current: String
+    let changed: () -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var username = ""
+    @State private var busy = false
+    @State private var error: String?
+
+    var body: some View {
+        Form {
+            Section {
+                TextField("New username", text: $username)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .submitLabel(.done)
+                    .onSubmit(submit)
+                    .accessibilityIdentifier("new-username")
+            } footer: {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Everyone you talk to will see the new one. Your old username stays reserved for you for 30 days, and you can change it once a week.")
+                    ErrorText(error)
+                }
+            }
+            Section {
+                Button("Change Username", action: submit)
+                    .disabled(busy || username.trimmingCharacters(in: .whitespaces).count < 3)
+            }
+        }
+        .navigationTitle("Change Username")
+        .navigationBarTitleDisplayMode(.inline)
+        .onAppear { if username.isEmpty { username = current } }
+    }
+
+    private func submit() {
+        let wanted = username.trimmingCharacters(in: .whitespaces).lowercased()
+        guard !busy, wanted.count >= 3 else { return }
+        busy = true
+        error = nil
+        Task {
+            do {
+                try await client.changeUsername(username: wanted)
+                changed()
+                dismiss()
+            } catch {
+                self.error = error.text
+            }
+            busy = false
+        }
     }
 }

@@ -87,12 +87,40 @@ pub struct SignupConfig {
     /// Accounts one address may create per day.
     #[serde(default = "default_per_ip_per_day")]
     pub per_ip_per_day: u32,
+    /// Accounts everyone together may create in an hour: a wave of sign-ups
+    /// from many addresses stops here.
+    #[serde(default = "default_per_hour")]
+    pub per_hour: u32,
+    /// New people (no conversation together yet) an account may reach per day...
+    #[serde(default = "default_new_people_per_day")]
+    pub new_people_per_day: u32,
+    /// ...and in its first day.
+    #[serde(default = "default_new_people_first_day")]
+    pub new_people_first_day: u32,
 }
 
 impl Default for SignupConfig {
     fn default() -> Self {
-        Self { invite_only: false, per_ip_per_day: default_per_ip_per_day() }
+        Self {
+            invite_only: false,
+            per_ip_per_day: default_per_ip_per_day(),
+            per_hour: default_per_hour(),
+            new_people_per_day: default_new_people_per_day(),
+            new_people_first_day: default_new_people_first_day(),
+        }
     }
+}
+
+fn default_per_hour() -> u32 {
+    30
+}
+
+fn default_new_people_per_day() -> u32 {
+    50
+}
+
+fn default_new_people_first_day() -> u32 {
+    10
 }
 
 #[derive(Debug, Clone, Deserialize)]

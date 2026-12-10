@@ -65,7 +65,10 @@ pub(crate) struct Inner {
     pub db: Mutex<Connection>,
     pub crypto: RustCrypto,
     pub api: Api,
+    /// Fixed for the device's life, except the username (see `username`).
     pub account: Account,
+    /// The account's username now: it can change.
+    pub username: Mutex<String>,
     pub identity: SigningKey,
     pub signer: SignatureKeyPair,
     /// Held while changing MLS state, so sending and syncing never interleave.
@@ -378,6 +381,7 @@ impl Client {
                 db: Mutex::new(connection),
                 crypto: RustCrypto::default(),
                 api,
+                username: Mutex::new(row.username.clone()),
                 account: Account {
                     user_id: row.user_id,
                     username: row.username,
@@ -398,8 +402,13 @@ impl Client {
         })
     }
 
-    pub fn account(&self) -> &Account {
-        &self.inner.account
+    pub fn account(&self) -> Account {
+        Account { username: self.username(), ..self.inner.account.clone() }
+    }
+
+    /// This account's username (which can change).
+    pub fn username(&self) -> String {
+        self.inner.username.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()
     }
 
     /// Listen for things that happen.
@@ -480,7 +489,7 @@ impl Client {
         };
         let secrets = serde_json::to_vec(&LinkSecrets {
             user_id: self.inner.account.user_id.clone(),
-            username: self.inner.account.username.clone(),
+            username: self.username(),
             identity_secret: self.inner.identity.to_bytes().to_vec(),
             history,
         })
@@ -546,6 +555,68 @@ impl Client {
                 crate::groups::load_group(&provider, id).is_ok_and(|group| group.pending_proposals().next().is_some())
             })
             .collect())
+    }
+
+    /// Change this account's username. Everyone in your conversations (and
+    /// your other devices) picks up the new one; the old one stays reserved
+    /// for you for 30 days. Once a week at most.
+    pub async fn change_username(&self, username: &str) -> Result<()> {
+        let username = username.trim().trim_start_matches('@').to_lowercase();
+        if !proto::valid_username(&username) {
+            return Err(Error::Invalid(
+                "Usernames are 3 to 32 lowercase letters, digits, _ or ., starting with a letter.".into(),
+            ));
+        }
+        if username == self.username() {
+            return Ok(());
+        }
+        self.api().put_empty("/v1/account/username", &proto::ChangeUsername { username: username.clone() }).await?;
+        self.set_own_username(&username)?;
+        let conversations: Vec<String> = {
+            let connection = self.db();
+            let mut statement = connection.prepare("SELECT group_id FROM conversations WHERE state = 'active'")?;
+            statement.query_map([], |row| row.get(0))?.collect::<std::result::Result<_, _>>()?
+        };
+        self.follow_ups().renamed.extend(conversations);
+        // The rename is done; telling everyone is retried with later syncs.
+        if let Err(error) = self.sync().await {
+            tracing::warn!("couldn't announce the new username yet: {error}");
+        }
+        Ok(())
+    }
+
+    fn set_own_username(&self, username: &str) -> Result<()> {
+        {
+            let connection = self.db();
+            connection.execute("UPDATE account SET username = ?1", params![username])?;
+            connection.execute(
+                "UPDATE users SET username = ?2 WHERE user_id = ?1",
+                params![self.inner.account.user_id, username],
+            )?;
+        }
+        *self.inner.username.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = username.to_owned();
+        self.emit(Event::ConversationsChanged);
+        // Avatars show the name's first letter.
+        self.emit(Event::PictureChanged { id: self.inner.account.user_id.clone() });
+        Ok(())
+    }
+
+    /// Someone said their username changed (or joined): ask the server.
+    pub(crate) async fn look_up_name(&self, user_id: &str) -> Result<()> {
+        let info: UserInfo = self.api().get(&format!("/v1/users/{user_id}")).await?;
+        if info.user_id == self.inner.account.user_id {
+            if info.username != self.username() {
+                self.set_own_username(&info.username)?;
+            }
+            return Ok(());
+        }
+        let before = crate::sync::username_or(&self.db(), user_id, "");
+        self.remember_user(&info)?;
+        if before != info.username {
+            self.emit(Event::ConversationsChanged);
+            self.emit(Event::PictureChanged { id: user_id.to_owned() });
+        }
+        Ok(())
     }
 
     pub(crate) async fn refresh_user(&self, user_id: &str) -> Result<()> {

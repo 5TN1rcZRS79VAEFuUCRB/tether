@@ -29,6 +29,7 @@ pub fn state(config: Config) -> anyhow::Result<AppState> {
     Ok(AppState {
         db,
         signups,
+        all_signups: RateLimiter::new(config.signup.per_hour, Duration::from_secs(3600)),
         links: RateLimiter::new(20, Duration::from_secs(3600)),
         recoveries: RateLimiter::new(20, Duration::from_secs(3600)),
         config: Arc::new(config),
@@ -81,6 +82,8 @@ async fn cleanup(state: AppState) {
                 }
                 let now = db::now_ms();
                 transaction.execute("DELETE FROM links WHERE expires_at < ?1", params![now])?;
+                transaction.execute("DELETE FROM username_holds WHERE until < ?1", params![now])?;
+                transaction.execute("DELETE FROM reached WHERE at < ?1", params![now - 30 * 24 * 3600 * 1000])?;
                 transaction.execute("DELETE FROM challenges WHERE expires_at < ?1", params![now])?;
                 // Items for devices that no longer exist (deleted accounts).
                 transaction.execute("DELETE FROM inbox WHERE device_id NOT IN (SELECT device_id FROM devices)", [])?;

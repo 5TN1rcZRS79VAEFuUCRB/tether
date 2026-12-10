@@ -57,6 +57,10 @@ pub(crate) struct FollowUps {
     /// Requests accepted here: a "read" tells this account's other devices
     /// (and the people asking) so.
     pub accepted: BTreeSet<String>,
+    /// Conversations to tell that this account's username changed.
+    pub renamed: BTreeSet<String>,
+    /// People (this account too) whose username should be looked up again.
+    pub names: BTreeSet<String>,
 }
 
 pub(crate) fn apply_edit(
@@ -755,7 +759,11 @@ impl Client {
                     changed(events, target);
                 }
             }
-            Body::Profile | Body::Unknown => {}
+            // Sent on joining and on a username change: look the name up again.
+            Body::Profile => {
+                self.follow_ups().names.insert(sender.to_owned());
+            }
+            Body::Unknown => {}
         }
         Ok(())
     }
@@ -841,6 +849,26 @@ impl Client {
             if active && let Err(error) = self.send_profile(id).await {
                 self.follow_ups().profiles.insert(id.clone());
                 keep(error);
+            }
+        }
+        for id in &work.renamed {
+            match self.send_envelope_with(id, &Envelope::new(Body::Profile), false, true).await {
+                Ok(_) => {}
+                Err(error @ Error::Network(_)) => {
+                    self.follow_ups().renamed.insert(id.clone());
+                    keep(error);
+                }
+                Err(error) => tracing::warn!(conversation = %id, "couldn't announce the new username: {error}"),
+            }
+        }
+        for user in &work.names {
+            match self.look_up_name(user).await {
+                Ok(()) => {}
+                Err(error @ Error::Network(_)) => {
+                    self.follow_ups().names.insert(user.clone());
+                    keep(error);
+                }
+                Err(error) => tracing::warn!(user = %user, "couldn't look up a username: {error}"),
             }
         }
         for id in &work.accepted {

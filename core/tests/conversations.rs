@@ -637,3 +637,56 @@ async fn link_codes_are_short_and_a_typo_fails_safely() {
     let phone = waiting.await.unwrap().unwrap();
     assert_eq!(phone.account().username, "alice");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn usernames_can_change() {
+    let server = server("").await;
+    let alice = server.register("alice", "laptop").await;
+    let alice_phone = server.link(&alice, "phone").await;
+    let bob = server.register("bob", "laptop").await;
+    let dm = bob.start_dm("alice").await.unwrap();
+    bob.send_text(&dm, "hi").await.unwrap();
+    sync_all(&[&alice, &alice_phone, &bob]).await;
+    alice.accept_request(&dm).unwrap();
+    alice.send_text(&dm, "hello from alice").await.unwrap();
+    sync_all(&[&alice, &alice_phone, &bob]).await;
+
+    alice.change_username("@Alicia").await.unwrap();
+    assert_eq!(alice.account().username, "alicia");
+    sync_all(&[&alice_phone, &bob]).await;
+    sync_all(&[&alice_phone, &bob]).await;
+    assert_eq!(alice_phone.account().username, "alicia", "her other devices follow");
+    assert_eq!(bob.conversation(&dm).unwrap().title, "alicia", "the people she talks to see it");
+    let from_her = bob.messages(&dm, None, 10).unwrap().into_iter().find(|m| !m.outgoing).unwrap();
+    assert_eq!(from_her.sender_username, "alicia", "her old messages too");
+    assert!(bob.find_user("alicia").await.is_ok());
+    assert!(bob.find_user("alice").await.is_err(), "the old name no longer finds her");
+
+    // The old name stays hers for a while, so nobody can pose as her.
+    let taken = Client::register(server.client_config("mallory"), "alice", "x", "cli").await;
+    assert!(matches!(taken, Err(Error::Server { status: 409, .. })), "{taken:?}");
+    let taken = bob.change_username("alice").await;
+    assert!(matches!(taken, Err(Error::Server { status: 409, .. })), "{taken:?}");
+    // Once a week.
+    let again = alice.change_username("alice2").await;
+    assert!(matches!(again, Err(Error::Server { status: 429, .. })), "{again:?}");
+    assert!(bob.change_username("9lives").await.is_err(), "the usual rules");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn new_accounts_reach_few_new_people_a_day() {
+    let server = server("[signup]\nnew_people_first_day = 2\n").await;
+    let spammer = server.register("spammer", "x").await;
+    let mut people = Vec::new();
+    for name in ["ann", "ben", "cat"] {
+        people.push(server.register(name, "x").await);
+    }
+    let first = spammer.start_dm("ann").await.unwrap();
+    spammer.start_dm("ben").await.unwrap();
+    let third = spammer.start_dm("cat").await;
+    assert!(matches!(third, Err(Error::Server { status: 429, .. })), "{third:?}");
+    // People already in a conversation together don't count.
+    spammer.send_text(&first, "still fine").await.unwrap();
+    let group = spammer.create_group("pals", &["ann".to_owned(), "ben".to_owned()]).await;
+    assert!(group.is_ok(), "{group:?}");
+}

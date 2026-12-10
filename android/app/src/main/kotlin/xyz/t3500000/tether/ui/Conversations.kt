@@ -218,7 +218,8 @@ private fun ConversationRow(conversation: Conversation, picture: ImageBitmap?, o
 /** Your name and picture (which you can change here). */
 @Composable
 private fun AccountDialog(tether: Tether, client: TetherClient, onDone: () -> Unit) {
-    val me = remember(client) { client.account() }
+    var me by remember(client) { mutableStateOf(client.account()) }
+    var renaming by remember { mutableStateOf<String?>(null) }
     val picture = rememberPicture(tether, me.userId)
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
@@ -250,7 +251,42 @@ private fun AccountDialog(tether: Tether, client: TetherClient, onDone: () -> Un
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Avatar(me.username, 112.dp, picture)
-                Text("@${me.username}", style = MaterialTheme.typography.titleLarge)
+                val wanted = renaming
+                if (wanted == null) {
+                    Text("@${me.username}", style = MaterialTheme.typography.titleLarge)
+                    TextButton({ renaming = me.username; error = null }, enabled = !busy) { Text("Change Username") }
+                } else {
+                    OutlinedTextField(
+                        value = wanted,
+                        onValueChange = { renaming = it.trim().lowercase() },
+                        label = { Text("New username") },
+                        singleLine = true,
+                        enabled = !busy,
+                        keyboardOptions = KeyboardOptions(autoCorrectEnabled = false),
+                    )
+                    Text(
+                        "Everyone you talk to will see the new one. Your old username stays reserved for you for 30 days, and you can change it once a week.",
+                        style = MaterialTheme.typography.bodySmall,
+                        textAlign = TextAlign.Center,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton({ renaming = null; error = null }, enabled = !busy) { Text("Cancel") }
+                        Button(
+                            {
+                                busy = true
+                                error = null
+                                scope.launch {
+                                    runCatching { client.changeUsername(wanted) }
+                                        .onSuccess { me = client.account(); renaming = null }
+                                        .onFailure { error = it.message ?: "Couldn't change your username." }
+                                    busy = false
+                                }
+                            },
+                            enabled = !busy && wanted.length >= 3,
+                        ) { Text("Change") }
+                    }
+                }
                 Button(
                     { pick.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
                     enabled = !busy,

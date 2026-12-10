@@ -21,6 +21,7 @@ impl RateLimiter {
 
     /// Count one attempt from `address`; `false` means it's over the limit.
     pub fn allow(&self, address: IpAddr) -> bool {
+        let address = network(address);
         let now = Instant::now();
         let mut hits = self.hits.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         hits.retain(|_, times| {
@@ -37,6 +38,7 @@ impl RateLimiter {
 
     /// Take back the last attempt from `address`, when it didn't use anything up.
     pub fn refund(&self, address: IpAddr) {
+        let address = network(address);
         let mut hits = self.hits.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         if let Some(times) = hits.get_mut(&address) {
             times.pop();
@@ -44,9 +46,29 @@ impl RateLimiter {
     }
 }
 
+/// One home or phone gets a whole IPv6 /64, so that's what counts as one address.
+fn network(address: IpAddr) -> IpAddr {
+    match address {
+        IpAddr::V6(v6) if v6.to_ipv4_mapped().is_none() => {
+            let segments = v6.segments();
+            IpAddr::V6(std::net::Ipv6Addr::new(segments[0], segments[1], segments[2], segments[3], 0, 0, 0, 0))
+        }
+        IpAddr::V6(v6) => IpAddr::V4(v6.to_ipv4_mapped().expect("checked")),
+        v4 => v4,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_ipv6_network_is_one_address() {
+        let limiter = RateLimiter::new(1, Duration::from_secs(60));
+        assert!(limiter.allow("2001:db8:1:2::1".parse().unwrap()));
+        assert!(!limiter.allow("2001:db8:1:2:ffff::9".parse().unwrap()), "same /64");
+        assert!(limiter.allow("2001:db8:1:3::1".parse().unwrap()));
+    }
 
     #[test]
     fn limits_per_address() {
