@@ -1,0 +1,54 @@
+name: iOS screenshots
+
+# By hand, when the App Store needs new ones.
+on:
+  workflow_dispatch:
+
+# No signing here: Apple keys never go to GitHub.
+permissions:
+  contents: read
+
+jobs:
+  app:
+    runs-on: macos-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios, aarch64-apple-ios-sim
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+      # Most changes to the app leave the core alone.
+      - uses: actions/cache/restore@v4
+        id: core
+        with:
+          path: |
+            ios/build/TetherCore.xcframework
+            ios/build/bindings
+          key: ios-core-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'core/**', 'ffi/**', 'proto/**', 'ios/core.sh') }}
+      - if: steps.core.outputs.cache-hit != 'true'
+        run: sh ios/core.sh
+      # Now, so a failing test doesn't cost the next run a rebuild.
+      - if: steps.core.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ios/build/TetherCore.xcframework
+            ios/build/bindings
+          key: ${{ steps.core.outputs.cache-primary-key }}
+      - run: brew install xcodegen
+      - run: xcodegen --spec ios/project.yml
+      - name: iPhone
+        id: iphone
+        run: bash ios/screenshots.sh iPhone
+      - name: iPad
+        if: ${{ !cancelled() && steps.iphone.outcome != 'skipped' }}
+        run: bash ios/screenshots.sh iPad
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with:
+          name: store-screenshots
+          path: ios/build/store
+          if-no-files-found: ignore

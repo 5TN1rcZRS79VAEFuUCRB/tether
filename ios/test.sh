@@ -108,4 +108,4 @@ frozen > /dev/null 2>&1 &
 pids+=($!)
 xcodebuild test -project ios/Tether.xcodeproj -scheme Tether -destination "id=$device" \
     -derivedDataPath ios/build/derived -resultBundlePath "ios/build/$kind.xcresult" \
-    -parallel-testing-enabled NO CODE_SIGN_IDENTITY=- -quiet
+    -skip-testing:TetherUITests/StoreScreenshots -parallel-testing-enabled NO CODE_SIGN_IDENTITY=- -quiet
