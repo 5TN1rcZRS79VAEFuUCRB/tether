@@ -2,7 +2,7 @@
 
 use std::{
     cell::{Cell, RefCell},
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     rc::{Rc, Weak},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -28,8 +28,15 @@ use crate::{
 /// Pictures and videos up to this size are fetched without asking.
 const INLINE_LIMIT: u64 = 20 * 1024 * 1024;
 
-/// How many messages are drawn at first, and added each time you reach the top.
+/// How many messages are drawn at first.
 const PAGE: u32 = 300;
+/// How many older ones come at a time when scrolling up: few enough that
+/// adding them doesn't hold up the scrolling.
+const OLDER: u32 = 25;
+/// How many messages go in one block of the list.
+const BLOCK: i32 = 50;
+/// The fastest a fling carried on here goes, in pixels a second.
+const MAX_FLING: f64 = 12_000.0;
 
 pub struct ConversationView {
     pub id: String,
@@ -42,7 +49,13 @@ pub struct ConversationView {
     request: adw::Banner,
     warning: adw::Banner,
     left: adw::Banner,
-    messages: gtk::Box,
+    /// Blocks of messages, each in a row of its own. Not a box: one added on
+    /// top would move every block after it in the style tree, and GTK would
+    /// work out the style of every message again.
+    messages: gtk::Grid,
+    /// The blocks, top to bottom, and the grid row of the first.
+    blocks: RefCell<std::collections::VecDeque<gtk::Box>>,
+    first_row: Cell<i32>,
     scroller: gtk::ScrolledWindow,
     composer: gtk::Box,
     input: gtk::TextView,
@@ -73,6 +86,16 @@ pub struct ConversationView {
     /// How many messages to draw, and whether there are older ones.
     limit: Cell<u32>,
     more: Cell<bool>,
+    /// A touchpad fling GTK is carrying on with (it may have ended since).
+    flung: Cell<bool>,
+    /// Older messages were just added, and aren't laid out yet.
+    loading: Cell<bool>,
+    /// Drawing all the older messages at once: they don't come in like new ones.
+    older: Cell<bool>,
+    /// The last scrolling the person did: when (frame time), where, how fast.
+    motion: Cell<(i64, f64, f64)>,
+    /// A fling carried on here: GTK's would undo keeping the place.
+    momentum: Cell<bool>,
     selection: RefCell<Option<Selection>>,
     /// Where the pointer is (in the scroller) while dragging a selection.
     dragging: Cell<Option<(f64, f64)>>,
@@ -115,6 +138,8 @@ struct Row {
     widget: gtk::Widget,
     /// Its text, if it has any.
     label: Option<gtk::Label>,
+    /// When it came: older ones are fetched from before the first.
+    received_at: i64,
 }
 
 #[derive(PartialEq)]
@@ -162,12 +187,7 @@ impl ConversationView {
         let warning = adw::Banner::new("");
         let left = adw::Banner::new("You're no longer in this conversation.");
 
-        let messages = gtk::Box::builder()
-            .orientation(gtk::Orientation::Vertical)
-            .margin_top(4)
-            .margin_bottom(12)
-            .valign(gtk::Align::End)
-            .build();
+        let messages = gtk::Grid::builder().margin_top(4).margin_bottom(12).valign(gtk::Align::End).build();
         let clamp = adw::Clamp::builder().maximum_size(1000).tightening_threshold(600).child(&messages).build();
         let scroller = gtk::ScrolledWindow::builder()
             .child(&clamp)
@@ -292,6 +312,8 @@ impl ConversationView {
             warning,
             left,
             messages,
+            blocks: RefCell::default(),
+            first_row: Cell::new(0),
             scroller,
             composer,
             input,
@@ -315,6 +337,11 @@ impl ConversationView {
             bubbles: RefCell::default(),
             limit: Cell::new(PAGE),
             more: Cell::new(false),
+            flung: Cell::new(false),
+            loading: Cell::new(false),
+            older: Cell::new(false),
+            motion: Cell::new((0, 0.0, 0.0)),
+            momentum: Cell::new(false),
             selection: RefCell::default(),
             dragging: Cell::default(),
             videos: RefCell::default(),
@@ -350,6 +377,52 @@ impl ConversationView {
             }
         ));
 
+        // Flings on a touchpad: GTK carries them on after the fingers lift.
+        let flings = gtk::EventControllerScroll::builder()
+            .flags(gtk::EventControllerScrollFlags::VERTICAL | gtk::EventControllerScrollFlags::KINETIC)
+            .propagation_phase(gtk::PropagationPhase::Capture)
+            .build();
+        flings.connect_scroll_begin(clone!(
+            #[weak]
+            view,
+            move |_| {
+                view.flung.set(false);
+                view.momentum.set(false);
+            }
+        ));
+        flings.connect_scroll(clone!(
+            #[weak]
+            view,
+            #[upgrade_or]
+            glib::Propagation::Proceed,
+            move |scroll, _, _| {
+                // Scrolling again stops one carried on here.
+                view.momentum.set(false);
+                // A mouse wheel doesn't fling.
+                if scroll.unit() == gdk::ScrollUnit::Wheel {
+                    view.flung.set(false);
+                }
+                glib::Propagation::Proceed
+            }
+        ));
+        flings.connect_decelerate(clone!(
+            #[weak]
+            view,
+            move |_, _, _| view.flung.set(true)
+        ));
+        view.scroller.add_controller(flings);
+        // A click stops it, as it does GTK's; so does grabbing the scroll bar.
+        let stop = gtk::GestureClick::builder().propagation_phase(gtk::PropagationPhase::Capture).button(0).build();
+        stop.connect_pressed(clone!(
+            #[weak]
+            view,
+            move |_, _, _, _| {
+                view.flung.set(false);
+                view.momentum.set(false);
+            }
+        ));
+        view.scroller.add_controller(stop);
+
         // Stay at the newest message unless the user scrolled up.
         let adjustment = view.scroller.vadjustment();
         adjustment.connect_value_changed(clone!(
@@ -367,9 +440,11 @@ impl ConversationView {
                     anchor.value = adjustment.value();
                 }
                 if person {
+                    view.note_motion(adjustment.value());
                     let bottom = adjustment.upper() - adjustment.page_size();
                     view.stick_to_bottom.set(adjustment.value() >= bottom - 24.0);
-                    if view.more.get() && adjustment.value() < adjustment.page_size() {
+                    // A little ahead, so they're there before the top is.
+                    if view.more.get() && !view.loading.get() && adjustment.value() < adjustment.page_size() * 3.0 {
                         view.more.set(false);
                         glib::idle_add_local_once(move || view.load_older());
                     }
@@ -840,6 +915,8 @@ impl ConversationView {
         if !self.scroller.is_mapped() {
             return;
         }
+        // Laid out now, older ones and all.
+        self.loading.set(false);
         let adjustment = self.scroller.vadjustment();
         let bottom = (adjustment.upper() - adjustment.page_size()).max(0.0);
         if self.stick_to_bottom.get() {
@@ -888,7 +965,7 @@ impl ConversationView {
         let focused =
             row.root().and_then(|root| root.focus()).is_some_and(|focus| focus == *row || focus.is_ancestor(row));
         if !focused {
-            self.messages.remove(row);
+            self.take_out(row);
             return;
         }
         let viewport = self.scroller.child().and_downcast::<gtk::Viewport>();
@@ -898,10 +975,139 @@ impl ConversationView {
         if !replacement.is_some_and(|widget| widget.child_focus(gtk::DirectionType::TabForward)) {
             self.input.grab_focus();
         }
-        self.messages.remove(row);
+        self.take_out(row);
         if let Some(viewport) = &viewport {
             viewport.set_scroll_to_focus(true);
         }
+    }
+
+    /// Out of its block; a block left empty goes too.
+    fn take_out(&self, row: &gtk::Widget) {
+        let Some(block) = row.parent().and_downcast::<gtk::Box>() else { return };
+        block.remove(row);
+        if block.first_child().is_some() {
+            return;
+        }
+        self.messages.remove(&block);
+        let at = self.blocks.borrow().iter().position(|other| *other == block);
+        match at {
+            Some(0) => {
+                self.blocks.borrow_mut().pop_front();
+                self.first_row.set(self.first_row.get() + 1);
+            }
+            Some(at) => {
+                self.blocks.borrow_mut().remove(at);
+                self.number_blocks(at);
+            }
+            None => {}
+        }
+    }
+
+    /// Gives the blocks from there on the grid rows they belong in.
+    fn number_blocks(&self, from: usize) {
+        let Some(layout) = self.messages.layout_manager() else { return };
+        let first = self.first_row.get();
+        for (at, block) in self.blocks.borrow().iter().enumerate().skip(from) {
+            let row = first + at as i32;
+            if let Ok(child) = layout.layout_child(block).downcast::<gtk::GridLayoutChild>()
+                && child.row() != row
+            {
+                child.set_row(row);
+            }
+        }
+    }
+
+    /// A new block, at that place among the others.
+    fn new_block(&self, at: usize) -> gtk::Box {
+        let block = gtk::Box::builder().orientation(gtk::Orientation::Vertical).hexpand(true).build();
+        let count = self.blocks.borrow().len();
+        let at = at.min(count);
+        // On top: the others keep their rows.
+        if at == 0 && count > 0 {
+            self.first_row.set(self.first_row.get() - 1);
+        }
+        self.messages.attach(&block, 0, self.first_row.get() + at as i32, 1, 1);
+        self.blocks.borrow_mut().insert(at, block.clone());
+        self.number_blocks(at + 1);
+        block
+    }
+
+    /// Where a block is among the others.
+    fn block_at(&self, block: &gtk::Widget) -> Option<usize> {
+        self.blocks.borrow().iter().position(|other| other.upcast_ref::<gtk::Widget>() == block)
+    }
+
+    /// The block shown before or after this one.
+    fn next_block(&self, block: &gtk::Widget, after: bool) -> Option<gtk::Box> {
+        let at = self.block_at(block)?;
+        let at = if after { at + 1 } else { at.checked_sub(1)? };
+        self.blocks.borrow().get(at).cloned()
+    }
+
+    /// Whether a message's row comes right after that one (or first).
+    fn follows(&self, row: &gtk::Widget, above: Option<&gtk::Widget>) -> bool {
+        let Some(block) = row.parent() else { return false };
+        if block.parent().as_ref() != Some(self.messages.upcast_ref()) {
+            return false;
+        }
+        let before = row.prev_sibling().or_else(|| self.next_block(&block, false).and_then(|block| block.last_child()));
+        before.as_ref() == above
+    }
+
+    /// Put a message's row right after that one (or first). Rows are kept in
+    /// blocks: GTK lays a block out again only when something in it changes.
+    fn place_row(&self, row: &gtk::Widget, above: Option<&gtk::Widget>) {
+        if let Some(above) = above
+            && above.parent().is_some()
+            && above.parent() == row.parent()
+        {
+            if let Some(block) = above.parent().and_downcast::<gtk::Box>() {
+                block.reorder_child_after(row, Some(above));
+            }
+            return;
+        }
+        if row.parent().is_some() {
+            self.take_out(row);
+        }
+        let full = |block: &gtk::Box| {
+            let mut count = 0;
+            let mut child = block.first_child();
+            while let Some(current) = child {
+                count += 1;
+                child = current.next_sibling();
+            }
+            count >= BLOCK
+        };
+        let (block, after) = match above.and_then(|above| Some((above, above.parent()?.downcast::<gtk::Box>().ok()?))) {
+            Some((above, block)) if full(&block) => {
+                let at = self.block_at(block.upcast_ref()).map_or(usize::MAX, |at| at + 1);
+                if above.next_sibling().is_none() {
+                    // That's its last: a new block after it.
+                    (self.new_block(at), None)
+                } else {
+                    // What comes after it moves to a block of its own.
+                    let rest = self.new_block(at);
+                    let viewport = self.scroller.child().and_downcast::<gtk::Viewport>();
+                    if let Some(viewport) = &viewport {
+                        viewport.set_scroll_to_focus(false);
+                    }
+                    while let Some(next) = above.next_sibling() {
+                        block.remove(&next);
+                        rest.append(&next);
+                    }
+                    if let Some(viewport) = &viewport {
+                        viewport.set_scroll_to_focus(true);
+                    }
+                    (block, Some(above.clone()))
+                }
+            }
+            Some((above, block)) => (block, Some(above.clone())),
+            None => {
+                let first = self.blocks.borrow().front().filter(|first| !full(first)).cloned();
+                (first.unwrap_or_else(|| self.new_block(0)), None)
+            }
+        };
+        block.insert_child_after(row, after.as_ref());
     }
 
     /// How far below the top of the view a message starts.
@@ -911,9 +1117,78 @@ impl ConversationView {
 
     /// Scroll there, without it counting as the person's doing.
     fn place(&self, value: f64) {
+        let adjustment = self.scroller.vadjustment();
+        let (when, at, speed) = self.motion.get();
+        self.motion.set((when, at + value - adjustment.value(), speed));
         self.placing.set(true);
-        self.scroller.vadjustment().set_value(value);
+        adjustment.set_value(value);
         self.placing.set(false);
+    }
+
+    /// Where the person scrolled to, and how fast they're going.
+    fn note_motion(&self, value: f64) {
+        let Some(clock) = self.scroller.frame_clock() else { return };
+        let now = clock.frame_time();
+        let (when, at, speed) = self.motion.get();
+        let seconds = (now - when) as f64 / 1e6;
+        let speed = match seconds {
+            // The same frame: what it was.
+            s if s <= 0.0 => speed,
+            // A while since: starting from still.
+            s if s > 0.1 => 0.0,
+            s => 0.5 * speed + 0.5 * (value - at) / s,
+        };
+        self.motion.set((now, value, speed));
+    }
+
+    /// A fling GTK is carrying on with right now, and how fast.
+    fn fling_speed(&self) -> Option<f64> {
+        let now = self.scroller.frame_clock()?.frame_time();
+        let (when, _, speed) = self.motion.get();
+        (self.flung.get() && now - when < 50_000 && speed.abs() > 20.0).then_some(speed)
+    }
+
+    /// Carry on a fling that GTK was gliding: GTK keeps its own idea of
+    /// where the view is, and would put it back after messages arrive above.
+    /// Slows down as GTK's do.
+    fn keep_flinging(self: &Rc<Self>, speed: f64) {
+        let was = self.scroller.is_kinetic_scrolling();
+        // Turning it off stops GTK's.
+        self.scroller.set_kinetic_scrolling(!was);
+        self.scroller.set_kinetic_scrolling(was);
+        self.flung.set(false);
+        if self.momentum.replace(true) {
+            return;
+        }
+        let view = Rc::downgrade(self);
+        // No faster than a hard flick.
+        let speed = Cell::new(speed.clamp(-MAX_FLING, MAX_FLING));
+        let last: Cell<Option<i64>> = Cell::new(None);
+        // At the top, the older messages may not be laid out yet.
+        let waited = Cell::new(0);
+        self.scroller.add_tick_callback(move |scroller, clock| {
+            let Some(view) = view.upgrade() else { return glib::ControlFlow::Break };
+            let now = clock.frame_time();
+            let seconds = last.get().map_or(1.0 / 60.0, |last| ((now - last) as f64 / 1e6).min(0.1));
+            last.set(Some(now));
+            speed.set(speed.get() * (-4.0 * seconds).exp());
+            let speed = speed.get();
+            let adjustment = scroller.vadjustment();
+            let bottom = (adjustment.upper() - adjustment.page_size()).max(0.0);
+            let next = (adjustment.value() + speed * seconds).clamp(0.0, bottom);
+            if next == adjustment.value() && waited.get() < 10 {
+                waited.set(waited.get() + 1);
+                return glib::ControlFlow::Continue;
+            }
+            if !view.momentum.get() || speed.abs() < 20.0 || next == adjustment.value() {
+                view.momentum.set(false);
+                return glib::ControlFlow::Break;
+            }
+            waited.set(0);
+            // As if the person scrolled: the place is kept, more load.
+            adjustment.set_value(next);
+            glib::ControlFlow::Continue
+        });
     }
 
     /// Ease down to the newest message, unless the person scrolls up.
@@ -950,6 +1225,17 @@ impl ConversationView {
         let last = self.rows.borrow().last().map(|row| row.shown.message.id.clone());
         let mut old: HashMap<String, Row> =
             self.rows.take().into_iter().map(|row| (row.shown.message.id.clone(), row)).collect();
+        // Ones no longer shown go first: left in place, the one after each
+        // would look out of place, and so would every one after that.
+        let wanted: HashSet<&str> = messages.iter().map(|message| message.id.as_str()).collect();
+        let gone: Vec<String> = old.keys().filter(|id| !wanted.contains(id.as_str())).cloned().collect();
+        for id in gone {
+            if let Some(row) = old.remove(&id) {
+                self.remove_row(&row.widget, None);
+            }
+            self.bubbles.borrow_mut().remove(&id);
+            self.videos.borrow_mut().remove(&id);
+        }
         let mut rows = Vec::with_capacity(messages.len());
         let mut above: Option<gtk::Widget> = None;
         let mut slow = false;
@@ -957,43 +1243,25 @@ impl ConversationView {
         let newest_mine = messages.iter().rposition(|message| message.outgoing);
         let mut previous: Option<&Message> = None;
         for (index, message) in messages.iter().enumerate() {
-            // Messages from the same person close together share one heading.
-            let continues = previous.is_some_and(|previous| {
-                previous.sender_user_id == message.sender_user_id
-                    && !matches!(previous.body, MessageBody::Notice { .. })
-                    && message.sent_at - previous.sent_at < RUN_GAP_MS
-                    && same_day(previous.sent_at, message.sent_at)
-            });
             slow |= message.status == MessageStatus::Sending && !sending_slowly(message);
-            // Leaving out what changes without looking any different.
-            let status = match message.status {
-                MessageStatus::Sending if !sending_slowly(message) => MessageStatus::Sent,
-                status => status,
-            };
-            let shown = Shown {
-                message: Message { received_at: 0, seen_by: 0, status, ..message.clone() },
-                time: format_time(message.sent_at),
-                heading: !continues,
-                notes: notes(message, newest_mine == Some(index), group),
-                picture: if continues { None } else { ui.picture(&message.sender_user_id) },
-            };
+            let shown = shown(&ui, message, previous, newest_mine == Some(index), group);
             let row = match old.remove(&message.id) {
                 Some(row) if row.shown == shown => row,
                 before => {
                     let noted = before.as_ref().is_some_and(|row| row.shown.notes.is_empty());
                     let (widget, label) = self.message_widget(&ui, &shown, noted);
-                    if before.is_none() && !first {
+                    if before.is_none() && !first && !self.older.get() {
                         widget.add_css_class("arriving");
                     }
-                    self.messages.append(&widget);
+                    self.place_row(&widget, above.as_ref());
                     if let Some(before) = before {
                         self.remove_row(&before.widget, Some(&widget));
                     }
-                    Row { shown, widget, label }
+                    Row { shown, widget, label, received_at: message.received_at }
                 }
             };
-            if row.widget.prev_sibling() != above {
-                self.messages.reorder_child_after(&row.widget, above.as_ref());
+            if !self.follows(&row.widget, above.as_ref()) {
+                self.place_row(&row.widget, above.as_ref());
             }
             above = Some(row.widget.clone());
             rows.push(row);
@@ -1030,10 +1298,76 @@ impl ConversationView {
 
     /// Draw another page of older messages; what's on screen stays put.
     fn load_older(self: &Rc<Self>) {
-        self.limit.set(self.limit.get() + PAGE);
-        self.reload();
-        for row in self.rows.borrow().iter() {
-            row.widget.remove_css_class("arriving");
+        let Some(ui) = self.ui.upgrade() else { return };
+        let fling = self.fling_speed();
+        // From the first one shown back: ones that came at the same moment
+        // as it may be shown already.
+        let (oldest, shown_already, mine_shown) = {
+            let rows = self.rows.borrow();
+            let Some(oldest) = rows.first().map(|row| row.received_at) else { return };
+            let shown_already: HashSet<String> = rows
+                .iter()
+                .take_while(|row| row.received_at == oldest)
+                .map(|row| row.shown.message.id.clone())
+                .collect();
+            (oldest, shown_already, rows.iter().any(|row| row.shown.message.outgoing))
+        };
+        let asked = OLDER + shown_already.len() as u32;
+        let mut older = match ui.client.messages(&self.id, Some(oldest.saturating_add(1)), asked) {
+            Ok(messages) => messages,
+            Err(error) => return ui.toast(&error.to_string()),
+        };
+        self.more.set(older.len() as u32 >= asked);
+        older.retain(|message| !shown_already.contains(&message.id));
+        if older.is_empty() {
+            return;
+        }
+        let group = self.conversation().is_some_and(|conversation| conversation.kind == ConversationKind::Group);
+        // "Seen" goes under your newest message only.
+        let newest_mine = if mine_shown { None } else { older.iter().rposition(|message| message.outgoing) };
+        let mut rows = Vec::with_capacity(older.len() + self.rows.borrow().len());
+        // In a block of their own, on top.
+        let block = self.new_block(0);
+        let mut previous: Option<&Message> = None;
+        for (index, message) in older.iter().enumerate() {
+            let shown = shown(&ui, message, previous, newest_mine == Some(index), group);
+            let (widget, label) = self.message_widget(&ui, &shown, false);
+            block.append(&widget);
+            rows.push(Row { shown, widget, label, received_at: message.received_at });
+            previous = Some(message);
+        }
+        // What was first may now carry on from the one before it.
+        let joined = self.rows.borrow().first().and_then(|first| {
+            let previous = older.last()?;
+            (first.shown.heading && continues(previous, &first.shown.message)).then(|| Shown {
+                message: first.shown.message.clone(),
+                time: first.shown.time.clone(),
+                heading: false,
+                notes: first.shown.notes.clone(),
+                picture: None,
+            })
+        });
+        if let Some(shown) = joined {
+            let (widget, label) = self.message_widget(&ui, &shown, false);
+            let old = {
+                let mut current = self.rows.borrow_mut();
+                let first = &mut current[0];
+                self.place_row(&widget, Some(&first.widget));
+                let old = std::mem::replace(&mut first.widget, widget.clone());
+                first.shown = shown;
+                first.label = label;
+                old
+            };
+            self.remove_row(&old, Some(&widget));
+        }
+        rows.append(&mut self.rows.borrow_mut());
+        self.limit.set(rows.len() as u32);
+        *self.rows.borrow_mut() = rows;
+        // Not more until these have their places.
+        self.loading.set(true);
+        // Going up: on it goes, from where it was, over the new ones.
+        if let Some(speed) = fling.filter(|speed| *speed < 0.0) {
+            self.keep_flinging(speed);
         }
     }
 
@@ -1195,10 +1529,9 @@ impl ConversationView {
     fn select_all(self: &Rc<Self>) {
         if self.more.get() {
             self.limit.set(u32::MAX / 2);
+            self.older.set(true);
             self.reload();
-            for row in self.rows.borrow().iter() {
-                row.widget.remove_css_class("arriving");
-            }
+            self.older.set(false);
         }
         let selection = {
             let rows = self.rows.borrow();
@@ -2425,6 +2758,31 @@ const RUN_GAP_MS: i64 = 5 * 60 * 1000;
 
 /// The size of the pictures beside messages.
 const AVATAR: i32 = 36;
+
+/// Messages from the same person close together share one heading.
+fn continues(previous: &Message, message: &Message) -> bool {
+    previous.sender_user_id == message.sender_user_id
+        && !matches!(previous.body, MessageBody::Notice { .. })
+        && message.sent_at - previous.sent_at < RUN_GAP_MS
+        && same_day(previous.sent_at, message.sent_at)
+}
+
+/// How a message looks, coming after the one before it.
+fn shown(ui: &Ui, message: &Message, previous: Option<&Message>, newest_mine: bool, group: bool) -> Shown {
+    let continues = previous.is_some_and(|previous| continues(previous, message));
+    // Leaving out what changes without looking any different.
+    let status = match message.status {
+        MessageStatus::Sending if !sending_slowly(message) => MessageStatus::Sent,
+        status => status,
+    };
+    Shown {
+        message: Message { received_at: 0, seen_by: 0, status, ..message.clone() },
+        time: format_time(message.sent_at),
+        heading: !continues,
+        notes: notes(message, newest_mine, group),
+        picture: if continues { None } else { ui.picture(&message.sender_user_id) },
+    }
+}
 
 fn same_day(a: i64, b: i64) -> bool {
     let day = |milliseconds: i64| {
