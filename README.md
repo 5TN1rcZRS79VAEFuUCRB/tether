@@ -12,7 +12,9 @@ a recovery key restores your account if you lose them all. You can change
 your username once a week; the old one stays yours for 30 days, so nobody can
 pose as you. Downloads are on the
 [releases page](https://github.com/5TN1rcZRS79VAEFuUCRB/tether/releases);
-the iPhone app is on TestFlight and waiting for Apple's App Store review.
+the iPhone and iPad app is on the
+[App Store](https://apps.apple.com/app/id6843773341) (the newest version
+may still be in Apple's review) and on TestFlight.
 
 See the [privacy policy](PRIVACY.md) for what the server keeps.
 
@@ -194,7 +196,8 @@ bash ios/test.sh iPhone             # UI tests against a local server
 
 CI builds it on every push to main (unsigned) and runs the tests on an
 iPhone and an iPad simulator. `ios/testflight.py RUN_ID --upload` signs that
-build and sends it to TestFlight, with keys that stay off GitHub. Calls ring
+build and sends it to TestFlight, with keys that stay off GitHub, and
+`ios/appstore.py VERSION NOTES.md` sends it on to App Store review. Calls ring
 through CallKit, and notifications come through Apple's push service, which
 carries ids only.
 
