@@ -83,6 +83,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.key.Key
@@ -137,6 +138,8 @@ import xyz.t3500000.tether.core.TetherClient
 fun Chat(tether: Tether, client: TetherClient, conversationId: String, onBack: () -> Unit, onCall: (Boolean) -> Unit, onJoin: (String, Boolean) -> Unit) {
     var conversation by remember { mutableStateOf<Conversation?>(null) }
     var messages by remember { mutableStateOf<List<Message>>(emptyList()) }
+    /** How many messages to show: more load as you scroll up to the oldest. */
+    var limit by remember(conversationId) { mutableStateOf(PAGE) }
     var draft by rememberSaveable(conversationId) { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
     var typing by remember { mutableStateOf<List<String>>(emptyList()) }
@@ -226,12 +229,12 @@ fun Chat(tether: Tether, client: TetherClient, conversationId: String, onBack: (
             if (tether.visibleConversation.value == conversationId) tether.visibleConversation.value = null
         }
     }
-    LaunchedEffect(conversationId) {
+    LaunchedEffect(conversationId, limit) {
         suspend fun reload() {
             withContext(Dispatchers.IO) {
                 runCatching {
                     conversation = client.conversation(conversationId)
-                    messages = client.messages(conversationId, null, 300u).asReversed()
+                    messages = client.messages(conversationId, null, limit).asReversed()
                     client.markRead(conversationId)
                 }
             }
@@ -251,6 +254,13 @@ fun Chat(tether: Tether, client: TetherClient, conversationId: String, onBack: (
             if (event is Event.Typing && event.conversationId == conversationId) typing = client.typing(conversationId)
             if (mine) reload()
         }
+    }
+    // Near the oldest message shown, the ones before it load.
+    LaunchedEffect(conversationId) {
+        snapshotFlow { list.layoutInfo.visibleItemsInfo.lastOrNull()?.index to messages.size }
+            .collect { (oldestVisible, shown) ->
+                if (oldestVisible != null && shown >= limit.toInt() && oldestVisible >= shown - 20) limit += PAGE
+            }
     }
     // Pictures and videos further up are here before you scroll to them.
     LaunchedEffect(conversationId) { runCatching { client.fetchMedia(conversationId) } }
@@ -750,6 +760,9 @@ private fun MessageItem(
 
 /** A run of messages from one person continues while they're this close together. */
 private const val RUN_GAP_MS = 5 * 60 * 1000L
+
+/** Messages loaded at a time. */
+private const val PAGE = 300u
 
 /** At most this many photos and videos in one go. */
 private const val MAX_PICKED = 20

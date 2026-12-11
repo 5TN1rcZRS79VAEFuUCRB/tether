@@ -69,6 +69,10 @@ bob() {
     "$cli" voice alice ios/Tests/long.ogg --ms 60000
     until "$cli" read alice | grep -q "it's playing"; do sleep 1; done
     for n in $(seq 1 25); do "$cli" send alice "after the voice $n"; done
+    # More than a chat loads at once: scrolling up brings the older ones.
+    until "$cli" read alice | grep -q "send lots"; do sleep 1; done
+    for n in $(seq 1 260); do "$cli" send alice "filler $n"; done
+    "$cli" send alice "end of the filler"
 }
 bob > "$work/bob.log" 2>&1 &
 pids+=($!)

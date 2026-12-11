@@ -23,12 +23,21 @@ struct ChatView: View {
     @State private var reporting: ReportView.Subject?
     @State private var choosingPicture = false
     @State private var groupPicture: PhotosPickerItem?
+    /// How many messages to show: more load as you scroll up to the oldest.
+    @State private var limit: UInt32 = Self.page
+    @State private var loadingOlder = false
+    @State private var openedAt = Date.now
+    private static let page: UInt32 = 300
 
     var body: some View {
         ScrollViewReader { scroll in
             ScrollView {
                 VStack(spacing: 0) {
                     LazyVStack(alignment: .leading, spacing: 0) {
+                        if messages.count >= Int(limit) {
+                            ProgressView().frame(maxWidth: .infinity).padding(8)
+                                .onAppear { loadOlder(scroll) }
+                        }
                         let newestMine = messages.last { $0.outgoing }?.id
                         ForEach(Array(messages.enumerated()), id: \.element.id) { index, message in
                             row(message, after: index > 0 ? messages[index - 1] : nil, newestMine: newestMine, scroll: scroll)
@@ -296,12 +305,27 @@ struct ChatView: View {
         }
     }
 
+    /// Scrolled up to the oldest message shown: the ones before it load,
+    /// and the one you were at stays where it was.
+    private func loadOlder(_ scroll: ScrollViewProxy) {
+        // Not while the chat is still opening at the newest message.
+        guard !loadingOlder, messages.count >= Int(limit), Date.now.timeIntervalSince(openedAt) > 1 else { return }
+        loadingOlder = true
+        let oldest = messages.first?.id
+        limit += Self.page
+        Task {
+            await reload()
+            if let oldest { scroll.scrollTo(oldest, anchor: .top) }
+            loadingOlder = false
+        }
+    }
+
     private func reload() async {
-        let (client, id) = (client, id)
+        let (client, id, limit) = (client, id, limit)
         // Only what's on screen counts as read.
         let reading = model.active
         let loaded = try? await offMain {
-            let loaded = (try client.conversation(conversationId: id), try client.messages(conversationId: id, before: nil, limit: 300))
+            let loaded = (try client.conversation(conversationId: id), try client.messages(conversationId: id, before: nil, limit: limit))
             if reading { try client.markRead(conversationId: id) }
             return loaded
         }

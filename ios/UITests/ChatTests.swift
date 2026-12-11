@@ -177,6 +177,24 @@ final class ChatTests: XCTestCase {
         app.buttons["Pause"].firstMatch.tap()
     }
 
+    /// More messages than a chat loads at once: scrolling up to the oldest
+    /// shown brings the ones before it, back to the very first.
+    private func olderMessagesLoad() {
+        let message = app.textViews["message"]
+        message.tap()
+        message.typeText("send lots")
+        app.buttons["Send"].tap()
+        wait(app.scrollViews.staticTexts["end of the filler"], 400)
+        let first = app.scrollViews.staticTexts["hello from the iPhone"]
+        // Flicks down in the chat, above the keyboard: toward older messages.
+        let from = app.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.15))
+        for _ in 1...150 where !first.exists {
+            from.press(forDuration: 0.01, thenDragTo: from.withOffset(CGVector(dx: 0, dy: 250)), withVelocity: .fast, thenHoldForDuration: 0)
+        }
+        shot("8-first-message")
+        XCTAssert(first.exists, "scrolling up reaches the first message")
+    }
+
     func testSignUpChatAndComeBack() {
         app.launch()
         wait(app.buttons["Create an Account"])
@@ -301,6 +319,7 @@ final class ChatTests: XCTestCase {
         sendPhotos()
         openAtTheBottomOfALongMessage()
         voiceKeepsPlaying()
+        olderMessagesLoad()
         app.terminate()
         app.launch()
         wait(app.staticTexts["bob"])
