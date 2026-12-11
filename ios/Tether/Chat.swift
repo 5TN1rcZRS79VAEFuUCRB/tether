@@ -684,6 +684,9 @@ private struct Composer: View {
     @State private var choosingFile = false
     @State private var photos: [PhotosPickerItem] = []
     @State private var sending = 0
+    @State private var preparing = 0
+    /// Picked to send: shown first, with room for a caption.
+    @State private var picked: PickedBatch?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -702,6 +705,7 @@ private struct Composer: View {
                     Button("Cancel Reply", systemImage: "xmark") { replyingTo = nil }.labelStyle(.iconOnly)
                 }
             }
+            if preparing > 0 { Text("Getting it ready…").font(.caption).foregroundStyle(.secondary) }
             if sending > 0 { Text("Sending the file…").font(.caption).foregroundStyle(.secondary) }
             if let error { ErrorText(error).font(.caption) }
             if let recorder { recording(recorder) } else { entry }
@@ -711,7 +715,13 @@ private struct Composer: View {
         .onChange(of: replyingTo?.id) { if replyingTo != nil { draft.focus() } }
         .onDisappear { recorder?.cancel() }
         .fullScreenCover(isPresented: $takingPhoto) {
-            CameraView { photo in send([{ try await offMain { try Outgoing(photo: photo) } }]) }.ignoresSafeArea()
+            CameraView { photo in prepare([{ try await offMain { try Outgoing(photo: photo) } }]) }.ignoresSafeArea()
+        }
+        .fullScreenCover(item: $picked) { batch in
+            SendPreview(batch: batch, onCancel: { picked = nil }) { caption in
+                picked = nil
+                send(batch.items.map(\.file), caption: caption)
+            }
         }
         // It would cover the call.
         .onChange(of: model.calls.active?.uuid) { takingPhoto = false }
@@ -723,11 +733,11 @@ private struct Composer: View {
             guard !photos.isEmpty else { return }
             let picked = photos
             photos = []
-            send(picked.map { item in { try await Outgoing(photo: item) } })
+            prepare(picked.map { item in { try await Outgoing(photo: item) } })
         }
         .fileImporter(isPresented: $choosingFile, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
             switch result {
-            case .success(let urls): send(urls.map { url in { try await offMain { try Outgoing(file: url) } } })
+            case .success(let urls): prepare(urls.map { url in { try await offMain { try Outgoing(file: url) } } })
             case .failure(let failure): error = failure.localizedDescription
             }
         }
@@ -805,16 +815,35 @@ private struct Composer: View {
         }
     }
 
-    /// Send files one after another, in the order they were picked.
-    private func send(_ loads: [() async throws -> Outgoing]) {
-        sending += 1
+    /// Read what was picked, to show it before it goes.
+    private func prepare(_ loads: [() async throws -> Outgoing]) {
+        preparing += 1
         error = nil
         Task {
+            var items: [PickedBatch.Item] = []
             for load in loads {
                 do {
                     let file = try await load()
+                    items.append(.init(file: file, preview: await preview(file)))
+                } catch {
+                    self.error = error.text
+                }
+            }
+            preparing -= 1
+            if !items.isEmpty { picked = PickedBatch(items: items) }
+        }
+    }
+
+    /// Send files one after another, in the order they were picked; the
+    /// caption goes with the last, right under them all.
+    private func send(_ files: [Outgoing], caption: String) {
+        sending += 1
+        Task {
+            for (at, file) in files.enumerated() {
+                do {
                     _ = try await client.sendAttachment(
-                        conversationId: id, bytes: file.data, mime: file.mime, name: file.name, caption: nil
+                        conversationId: id, bytes: file.data, mime: file.mime, name: file.name,
+                        caption: at == files.count - 1 && !caption.isEmpty ? caption : nil
                     )
                 } catch {
                     self.error = error.text
@@ -851,6 +880,101 @@ private struct Composer: View {
             } catch {
                 self.error = error.text
             }
+        }
+    }
+}
+
+/// What's picked to send, before it goes.
+private struct PickedBatch: Identifiable {
+    struct Item {
+        let file: Outgoing
+        let preview: UIImage?
+    }
+
+    let id = UUID()
+    let items: [Item]
+}
+
+/// A small picture of a picture or a video's first frame, for the check before sending.
+private func preview(_ file: Outgoing) async -> UIImage? {
+    if file.mime.hasPrefix("image/") {
+        let data = file.data
+        return (try? await offMain { () -> UIImage? in
+            guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+            let options: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: 1600,
+            ]
+            return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary).map { UIImage(cgImage: $0) }
+        }) ?? nil
+    }
+    guard file.mime.hasPrefix("video/"), let copy = try? SharedFile(file.data, name: file.name) else { return nil }
+    defer { copy.delete() }
+    let generator = AVAssetImageGenerator(asset: AVURLAsset(url: copy.url))
+    generator.appliesPreferredTrackTransform = true
+    generator.maximumSize = CGSize(width: 1600, height: 1600)
+    return (try? await generator.image(at: .zero).image).map { UIImage(cgImage: $0) }
+}
+
+/// What's about to be sent, with room for a caption.
+private struct SendPreview: View {
+    let batch: PickedBatch
+    let onCancel: () -> Void
+    let onSend: (String) -> Void
+    @State private var caption = ""
+    @State private var page = 0
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Button("Cancel", action: onCancel)
+                Spacer()
+                if batch.items.count > 1 { Text("\(page + 1) of \(batch.items.count)").monospacedDigit() }
+            }
+            .padding()
+            TabView(selection: $page) {
+                ForEach(Array(batch.items.enumerated()), id: \.offset) { index, item in
+                    shown(item).tag(index)
+                }
+            }
+            .tabViewStyle(.page(indexDisplayMode: batch.items.count > 1 ? .always : .never))
+            HStack(alignment: .bottom) {
+                TextField("Add a caption", text: $caption, axis: .vertical)
+                    .lineLimit(1...4)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .background(.quaternary, in: .rect(cornerRadius: 20))
+                Button("Send", systemImage: "arrow.up.circle.fill") {
+                    onSend(caption.trimmingCharacters(in: .whitespacesAndNewlines))
+                }
+                .labelStyle(.iconOnly)
+                .font(.title)
+                .accessibilityIdentifier("send-picked")
+            }
+            .padding(12)
+        }
+        .background(.black)
+        .environment(\.colorScheme, .dark)
+    }
+
+    @ViewBuilder private func shown(_ item: PickedBatch.Item) -> some View {
+        if let preview = item.preview {
+            Image(uiImage: preview)
+                .resizable()
+                .scaledToFit()
+                .overlay {
+                    if item.file.mime.hasPrefix("video/") {
+                        Image(systemName: "play.fill")
+                            .font(.title2)
+                            .frame(width: 54, height: 54)
+                            .background(.black.opacity(0.6), in: .circle)
+                            .foregroundStyle(.white)
+                    }
+                }
+                .accessibilityLabel(item.file.name)
+        } else {
+            Label(item.file.name, systemImage: "paperclip").padding()
         }
     }
 }

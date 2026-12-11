@@ -103,6 +103,7 @@ struct AttachmentView: View {
     var onSave: (() -> Void)?
     @State private var loaded: UIImage?
     @State private var failed = false
+    @State private var enlarged = false
 
     private static let cache = NSCache<NSString, UIImage>()
     /// At once when it was shown before, so scrolling back doesn't flicker.
@@ -116,6 +117,12 @@ struct AttachmentView: View {
                     .chatSize(pixels)
                     .clipShape(.rect(cornerRadius: 8))
                     .accessibilityLabel(attachment.caption ?? attachment.name)
+                    .accessibilityAddTraits(.isButton)
+                    .accessibilityHint("Shows it larger")
+                    .onTapGesture { enlarged = true }
+                    .fullScreenCover(isPresented: $enlarged) {
+                        PictureScreen(client: client, attachment: attachment, small: image) { enlarged = false }
+                    }
             } else if attachment.mime.hasPrefix("image/"), attachment.size < inlineLimit, !failed, let pixels = attachment.pixels(nil) {
                 Rectangle().fill(.quaternary).chatSize(pixels).clipShape(.rect(cornerRadius: 8)).accessibilityHidden(true)
             } else if attachment.mime.hasPrefix("video/") {
@@ -154,13 +161,59 @@ struct AttachmentView: View {
     }
 }
 
-/// A picture no bigger than the chat needs, however huge the file says it is.
-private func thumbnail(_ data: Data) -> UIImage? {
+/// A picture on the whole screen: pinch or double-tap to zoom, drag to look
+/// around, swipe down to leave. Starts with the chat's copy, then a sharper one.
+private struct PictureScreen: View {
+    let client: TetherClient
+    let attachment: Attachment
+    let small: UIImage
+    let onDone: () -> Void
+    @State private var large: UIImage?
+    @State private var sharing: SharedFile?
+    @State private var lastShared: SharedFile?
+
+    var body: some View {
+        ZStack(alignment: .top) {
+            Color.black.ignoresSafeArea()
+            Zoomable(onTap: { _, _ in }, onSwipeDown: onDone) {
+                Image(uiImage: large ?? small).resizable().scaledToFit()
+                    .accessibilityLabel(attachment.caption ?? attachment.name)
+            }
+            .ignoresSafeArea()
+            HStack {
+                Button("Done", action: onDone).bold()
+                Spacer()
+                Button("Share", systemImage: "square.and.arrow.up", action: share).labelStyle(.iconOnly)
+            }
+            .padding()
+            .background(.black.opacity(0.4))
+        }
+        .environment(\.colorScheme, .dark)
+        .task {
+            guard let data = try? await client.downloadAttachment(attachment: attachment) else { return }
+            large = (try? await offMain({ thumbnail(data, longest: 4096) })).flatMap { $0 }
+        }
+        .sheet(item: $sharing, onDismiss: { lastShared?.delete() }) { ShareSheet(file: $0) }
+    }
+
+    private func share() {
+        Task {
+            guard let data = try? await client.downloadAttachment(attachment: attachment),
+                  let file = try? SharedFile(data, name: attachment.name) else { return }
+            lastShared = file
+            sharing = file
+        }
+    }
+}
+
+/// A picture no bigger than the chat (or the screen, with `longest`) needs,
+/// however huge the file says it is.
+private func thumbnail(_ data: Data, longest: Int = 1200) -> UIImage? {
     guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
     let options: [CFString: Any] = [
         kCGImageSourceCreateThumbnailFromImageAlways: true,
         kCGImageSourceCreateThumbnailWithTransform: true,
-        kCGImageSourceThumbnailMaxPixelSize: 1200,
+        kCGImageSourceThumbnailMaxPixelSize: longest,
     ]
     return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary).map { UIImage(cgImage: $0, scale: 2, orientation: .up) }
 }

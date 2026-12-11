@@ -107,11 +107,30 @@ final class ChatTests: XCTestCase {
         let confirm = app.buttons.matching(NSPredicate(format: "label IN {'Add', 'Done'} OR identifier IN {'Add', 'Done'}")).firstMatch
         wait(confirm, 10)
         confirm.tap()
+        // A look at them first, and a caption.
+        let send = app.buttons["send-picked"]
+        wait(send, 60)
+        let caption = app.textFields["Add a caption"]
+        caption.tap()
+        caption.typeText("our photos")
+        shot("5-before-sending")
+        send.tap()
         let verdict = app.scrollViews.staticTexts
             .matching(NSPredicate(format: "label BEGINSWITH 'photos' OR label BEGINSWITH 'the sideways'")).firstMatch
         wait(verdict, 180)
         shot("5-photos-sent")
         XCTAssertEqual(verdict.label, "photos upright")
+        // A tap shows a picture on the whole screen.
+        let last = app.scrollViews.buttons["our photos"]
+        wait(last, 30)
+        last.tap()
+        let done = app.buttons["Done"]
+        wait(done, 10)
+        sleep(2)
+        shot("5-picture-large")
+        XCTAssert(app.buttons["Share"].exists, "it can be shared from there")
+        done.tap()
+        wait(app.textViews["message"], 10)
     }
 
     /// A chat whose newest message is taller than the screen opens at that
@@ -225,7 +244,7 @@ final class ChatTests: XCTestCase {
         wait(app.staticTexts["hi from bob"], 60)
         wait(app.staticTexts["answering you"], 60)
         wait(app.buttons["👍"], 60)
-        wait(app.images["a picture"], 60)
+        wait(app.buttons["a picture"], 60)
         wait(app.buttons["Play"], 60)
         // The newest message stays in view while the picture above it loads.
         let inView = expectation(for: NSPredicate(format: "isHittable == true"), evaluatedWith: app.buttons["Play"])

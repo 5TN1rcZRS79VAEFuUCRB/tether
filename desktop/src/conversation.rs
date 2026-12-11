@@ -1568,6 +1568,39 @@ impl ConversationView {
             .width_request(160)
             .height_request(120)
             .build();
+        // A click shows it on the whole screen, sharp.
+        picture.set_cursor_from_name(Some("zoom-in"));
+        let click = gtk::GestureClick::new();
+        let shown = attachment.clone();
+        click.connect_released(clone!(
+            #[weak]
+            ui,
+            #[weak]
+            picture,
+            move |_, _, _, _| {
+                let attachment = shown.clone();
+                let save = clone!(
+                    #[weak]
+                    ui,
+                    #[strong]
+                    attachment,
+                    move || drop(glib::spawn_future_local(save_attachment(ui.clone(), attachment.clone())))
+                );
+                let parent = Some(ui.window.clone().upcast::<gtk::Window>());
+                let large = media::show_large(parent, picture.paintable().as_ref(), save);
+                glib::spawn_future_local(clone!(
+                    #[weak]
+                    ui,
+                    async move {
+                        let Some(bytes) = fetch(&ui, &attachment).await else { return };
+                        if let Ok(Ok(texture)) = gio::spawn_blocking(move || pictures::large(&bytes)).await {
+                            large.set_paintable(Some(&texture));
+                        }
+                    }
+                ));
+            }
+        ));
+        picture.add_controller(click);
         let tall =
             adw::Clamp::builder().orientation(gtk::Orientation::Vertical).maximum_size(320).child(&picture).build();
         if let Some(texture) = ui.thumbnails.get(&attachment.blob_id) {
@@ -2097,33 +2130,58 @@ impl ConversationView {
         });
     }
 
-    /// Send the files someone picks, one after another in the order picked.
+    /// Send the files someone picks, one after another in the order picked,
+    /// once they've seen what's going and added a caption if they like.
     async fn send_file(self: Rc<Self>) {
         let Some(ui) = self.ui.upgrade() else { return };
         let dialog = gtk::FileDialog::builder().title("Send Files").build();
         let Ok(files) = dialog.open_multiple_future(Some(&ui.window)).await else { return };
         let paths: Vec<_> = files.iter::<gio::File>().filter_map(|file| file.ok()?.path()).collect();
-        if paths.len() > 1 {
-            ui.toast(&format!("Sending {} files…", paths.len()));
-        }
-        let several = paths.len() > 1;
+        let mut picked = Vec::new();
+        let mut shown = Vec::new();
         for path in paths {
             let name = path.file_name().and_then(|name| name.to_str()).unwrap_or("file").to_owned();
             let (content_type, _) = gio::content_type_guess(Some(&path), None::<&[u8]>);
             let mime = gio::content_type_get_mime_type(&content_type)
                 .map(|mime| mime.to_string())
                 .unwrap_or_else(|| "application/octet-stream".into());
+            let bytes = match rt::run(tokio::fs::read(path)).await {
+                Ok(bytes) => glib::Bytes::from_owned(bytes),
+                Err(error) => {
+                    ui.toast(&format!("Couldn't read {name}: {error}"));
+                    continue;
+                }
+            };
+            let picture = if mime.starts_with("image/") {
+                let bytes = bytes.clone();
+                gio::spawn_blocking(move || pictures::thumbnail(&bytes)).await.ok().and_then(Result::ok)
+            } else {
+                None
+            };
+            shown.push(dialogs::Picked { name: name.clone(), picture });
+            picked.push((name, mime, bytes));
+        }
+        if picked.is_empty() {
+            return;
+        }
+        let Some(caption) = dialogs::confirm_send(&ui.window, &shown).await else { return };
+        let several = picked.len() > 1;
+        ui.toast(&if several {
+            format!("Sending {} files…", picked.len())
+        } else {
+            format!("Sending {}…", picked[0].0)
+        });
+        let last = picked.len() - 1;
+        for (at, (name, mime, bytes)) in picked.into_iter().enumerate() {
             self.stick_to_bottom.set(true);
-            if !several {
-                ui.toast(&format!("Sending {name}…"));
-            }
+            // The caption goes with the last, right under them all.
+            let caption = (at == last && !caption.is_empty()).then(|| caption.clone());
             let (client, id, file_name) = (ui.client.clone(), self.id.clone(), name.clone());
-            let result = rt::run(async move {
-                let bytes =
-                    tokio::fs::read(&path).await.map_err(|error| tether_core::Error::Invalid(error.to_string()))?;
-                client.send_attachment(&id, &bytes, &mime, &file_name, None).await
-            })
-            .await;
+            let result =
+                rt::run(
+                    async move { client.send_attachment(&id, &bytes, &mime, &file_name, caption.as_deref()).await },
+                )
+                .await;
             if let Err(error) = result {
                 ui.toast(&format!("{name} not sent: {error}"));
             }

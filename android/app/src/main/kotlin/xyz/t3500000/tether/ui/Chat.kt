@@ -151,16 +151,35 @@ fun Chat(tether: Tether, client: TetherClient, conversationId: String, onBack: (
     var recordedMs by remember { mutableStateOf(0L) }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
-    // Pictures or files from the gallery or the phone's files, sent encrypted,
-    // one after another in the order they were picked.
+    /** Picked to send: shown first, with room for a caption. */
+    var outgoing by remember(conversationId) { mutableStateOf<List<Outgoing>?>(null) }
+    // Pictures or files from the gallery or the phone's files, shown before they go.
     fun sendPicked(uris: List<Uri>) {
         if (uris.isEmpty()) return
         scope.launch {
-            for (uri in uris) {
+            val picked = uris.mapNotNull { uri ->
                 try {
-                    val (name, bytes) = withContext(Dispatchers.IO) { readPicked(context, uri) }
-                    val mime = context.contentResolver.getType(uri) ?: "application/octet-stream"
-                    client.sendAttachment(conversationId, bytes, mime, name, null)
+                    withContext(Dispatchers.IO) {
+                        val (name, bytes) = readPicked(context, uri)
+                        val mime = context.contentResolver.getType(uri) ?: "application/octet-stream"
+                        Outgoing(name, mime, bytes, previewOf(mime, bytes))
+                    }
+                } catch (failure: Exception) {
+                    error = failure.message ?: "Couldn't read the file."
+                    null
+                }
+            }
+            if (picked.isNotEmpty()) outgoing = picked
+        }
+    }
+    // Sent encrypted, one after another in the order they were picked; the
+    // caption goes with the last, right under them all.
+    fun sendOutgoing(picked: List<Outgoing>, caption: String) {
+        scope.launch {
+            for ((at, file) in picked.withIndex()) {
+                try {
+                    val said = caption.takeIf { at == picked.lastIndex && it.isNotEmpty() }
+                    client.sendAttachment(conversationId, file.bytes, file.mime, file.name, said)
                 } catch (failure: Exception) {
                     error = failure.message ?: "Couldn't send the file."
                 }
@@ -176,10 +195,12 @@ fun Chat(tether: Tether, client: TetherClient, conversationId: String, onBack: (
         }
         scope.launch {
             try {
-                val photo = withContext(Dispatchers.IO) { Photos.take(context) }
-                client.sendAttachment(conversationId, photo, "image/jpeg", "Photo.jpg", null)
+                outgoing = withContext(Dispatchers.IO) {
+                    val photo = Photos.take(context)
+                    listOf(Outgoing("Photo.jpg", "image/jpeg", photo, previewOf("image/jpeg", photo)))
+                }
             } catch (failure: Exception) {
-                error = failure.message ?: "Couldn't send the photo."
+                error = failure.message ?: "Couldn't read the photo."
             }
         }
     }
@@ -283,6 +304,12 @@ fun Chat(tether: Tether, client: TetherClient, conversationId: String, onBack: (
         if (changed.isEmpty() || changed == (message.body as? MessageBody.Text)?.text) return
         scope.launch {
             runCatching { client.editMessage(conversationId, message.id, changed) }.onFailure { error = it.message }
+        }
+    }
+    outgoing?.let { picked ->
+        SendPreview(picked, onCancel = { outgoing = null }) { caption ->
+            outgoing = null
+            sendOutgoing(picked, caption)
         }
     }
     deleting?.let { message ->
@@ -643,7 +670,11 @@ private fun MessageItem(
                     if (body.attachment.voice) {
                         VoiceMessage(client, body.attachment)
                     } else {
-                        AttachmentView(client, body.attachment, onSave = { save.launch(body.attachment.name) })
+                        AttachmentView(
+                            client, body.attachment,
+                            onSave = { save.launch(body.attachment.name) },
+                            onMenu = { menu = true },
+                        )
                     }
                 is MessageBody.Call -> {
                     Text(
@@ -774,10 +805,10 @@ private fun sameDay(a: Long, b: Long): Boolean {
 }
 
 @Composable
-private fun AttachmentView(client: TetherClient, attachment: Attachment, onSave: () -> Unit) {
+private fun AttachmentView(client: TetherClient, attachment: Attachment, onSave: () -> Unit, onMenu: () -> Unit) {
     val video = attachment.mime.startsWith("video/")
     if (attachment.mime.startsWith("image/") && attachment.size < INLINE_LIMIT) {
-        Picture(client, attachment) { Text("🖼 ${attachment.name}") }
+        Picture(client, attachment, onSave = onSave, onLongPress = onMenu) { Text("🖼 ${attachment.name}") }
     } else if (video && attachment.size < PLAY_LIMIT) {
         VideoMessage(client, attachment)
     } else if (attachment.mime.startsWith("audio/") && attachment.size < PLAY_LIMIT) {

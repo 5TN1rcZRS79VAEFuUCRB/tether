@@ -300,7 +300,7 @@ private struct VolumeButton: View {
 
 /// Pinch or double-tap to zoom, drag to look around, tap for the buttons,
 /// swipe down (when not zoomed in) to leave.
-private struct Zoomable<Content: View>: View {
+struct Zoomable<Content: View>: View {
     /// With where, and the size of the area.
     let onTap: (CGPoint, CGSize) -> Void
     let onSwipeDown: () -> Void

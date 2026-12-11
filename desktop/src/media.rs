@@ -551,6 +551,70 @@ impl Video {
     }
 }
 
+/// A picture on the whole screen, until Escape, a click, or the button.
+/// Gives the picture shown, so a sharper one can take its place.
+pub fn show_large(
+    parent: Option<gtk::Window>,
+    paintable: Option<&gdk::Paintable>,
+    on_save: impl Fn() + 'static,
+) -> gtk::Picture {
+    let picture = gtk::Picture::builder().content_fit(gtk::ContentFit::Contain).can_shrink(true).build();
+    picture.set_paintable(paintable);
+    let corner_button = |icon: &str, tip: &str| {
+        let button = gtk::Button::builder().icon_name(icon).tooltip_text(tip).build();
+        button.add_css_class("circular");
+        button.add_css_class("osd");
+        button
+    };
+    let save = corner_button("document-save-symbolic", "Save");
+    let close = corner_button("window-close-symbolic", "Close");
+    let buttons = gtk::Box::builder()
+        .spacing(8)
+        .halign(gtk::Align::End)
+        .valign(gtk::Align::Start)
+        .margin_top(16)
+        .margin_end(16)
+        .build();
+    buttons.append(&save);
+    buttons.append(&close);
+    let overlay = gtk::Overlay::builder().child(&picture).build();
+    overlay.add_overlay(&buttons);
+    let window = gtk::Window::builder().title("Picture").child(&overlay).decorated(false).build();
+    window.add_css_class("video-window");
+    window.set_transient_for(parent.as_ref());
+    close.connect_clicked(clone!(
+        #[weak]
+        window,
+        move |_| window.close()
+    ));
+    save.connect_clicked(move |_| on_save());
+    let keys = gtk::EventControllerKey::builder().propagation_phase(gtk::PropagationPhase::Capture).build();
+    keys.connect_key_pressed(clone!(
+        #[weak]
+        window,
+        #[upgrade_or]
+        glib::Propagation::Proceed,
+        move |_, key, _, _| {
+            if key != gdk::Key::Escape {
+                return glib::Propagation::Proceed;
+            }
+            window.close();
+            glib::Propagation::Stop
+        }
+    ));
+    window.add_controller(keys);
+    let click = gtk::GestureClick::new();
+    click.connect_released(clone!(
+        #[weak]
+        window,
+        move |_, _, _, _| window.close()
+    ));
+    picture.add_controller(click);
+    window.fullscreen();
+    window.present();
+    picture
+}
+
 #[cfg(test)]
 mod tests {
     use super::part;

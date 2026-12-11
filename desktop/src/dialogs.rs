@@ -1,6 +1,7 @@
 //! Small dialogs: questions, confirmations, about.
 
 use adw::prelude::*;
+use gtk::gdk;
 
 /// Ask for one line of text. `None` if cancelled or empty.
 pub async fn ask_text(
@@ -26,6 +27,70 @@ pub async fn ask_text(
     let response = dialog.choose_future(Some(parent)).await;
     let text = entry.text().trim().to_owned();
     (response == "ok" && !text.is_empty()).then_some(text)
+}
+
+/// Something picked to send, as the check before sending shows it.
+pub struct Picked {
+    pub name: String,
+    pub picture: Option<gdk::Texture>,
+}
+
+/// Show what's about to be sent, with room for a caption. `None` if
+/// cancelled, else the caption (maybe empty).
+pub async fn confirm_send(parent: &impl IsA<gtk::Widget>, picked: &[Picked]) -> Option<String> {
+    let column = gtk::Box::new(gtk::Orientation::Vertical, 12);
+    let pictures = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    let tall = if picked.len() == 1 { 280 } else { 140 };
+    for picture in picked.iter().filter_map(|item| item.picture.as_ref()) {
+        // As tall as the rest, as wide as its shape says (within reason).
+        let wide = (tall * picture.width() / picture.height().max(1)).clamp(40, 320);
+        let shown = gtk::Picture::builder()
+            .paintable(picture)
+            .content_fit(gtk::ContentFit::Contain)
+            .can_shrink(true)
+            .width_request(wide)
+            .height_request(tall)
+            .build();
+        pictures.append(&shown);
+    }
+    if pictures.first_child().is_some() {
+        pictures.set_halign(gtk::Align::Center);
+        let scroller = gtk::ScrolledWindow::builder()
+            .child(&pictures)
+            .vscrollbar_policy(gtk::PolicyType::Never)
+            .min_content_height(tall)
+            .max_content_height(tall)
+            .propagate_natural_width(true)
+            .build();
+        column.append(&scroller);
+    }
+    for item in picked.iter().filter(|item| item.picture.is_none()) {
+        let label = gtk::Label::builder()
+            .label(format!("📎 {}", item.name))
+            .xalign(0.0)
+            .ellipsize(gtk::pango::EllipsizeMode::Middle)
+            .build();
+        column.append(&label);
+    }
+    let caption = gtk::Entry::builder().placeholder_text("Add a caption").activates_default(true).build();
+    caption.update_property(&[gtk::accessible::Property::Label("Caption")]);
+    column.append(&caption);
+    let heading = match picked.len() {
+        1 => "Send This?".to_owned(),
+        count => format!("Send These {count}?"),
+    };
+    let dialog = adw::AlertDialog::new(Some(&heading), None);
+    dialog.set_prefer_wide_layout(true);
+    dialog.add_responses(&[("cancel", "Cancel"), ("send", "Send")]);
+    dialog.set_response_appearance("send", adw::ResponseAppearance::Suggested);
+    dialog.set_default_response(Some("send"));
+    dialog.set_close_response("cancel");
+    dialog.set_extra_child(Some(&column));
+    caption.connect_map(|entry| {
+        entry.grab_focus();
+    });
+    let response = dialog.choose_future(Some(parent)).await;
+    (response == "send").then(|| caption.text().trim().to_owned())
 }
 
 /// Ask for a group's name and members.

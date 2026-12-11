@@ -10,29 +10,40 @@ import android.os.Build
 import android.util.LruCache
 import android.view.SurfaceHolder
 import android.view.SurfaceView
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -50,10 +61,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalUriHandler
@@ -122,12 +136,12 @@ private fun Modifier.chatSize(attachment: Attachment, loaded: ImageBitmap?): Mod
     }
 }
 
-/** No bigger than the chat needs, however huge the file says it is, and the right way up. */
-private fun decode(bytes: ByteArray): Bitmap? {
+/** No bigger than the chat needs (or the screen, with [longest]), however huge the file says it is, and the right way up. */
+fun decode(bytes: ByteArray, longest: Int = 1600): Bitmap? {
     val size = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     BitmapFactory.decodeByteArray(bytes, 0, bytes.size, size)
     var sample = 1
-    while (maxOf(size.outWidth, size.outHeight) / sample > 1600) sample *= 2
+    while (maxOf(size.outWidth, size.outHeight) / sample > longest) sample *= 2
     val saved = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
         ?: return null
     // Phones save photos sideways and note which way is up.
@@ -145,8 +159,17 @@ private fun decode(bytes: ByteArray): Bitmap? {
     return if (turn.isIdentity) saved else Bitmap.createBitmap(saved, 0, 0, saved.width, saved.height, turn, true)
 }
 
+/** A picture in the chat. A tap shows it on the whole screen; a long press does [onLongPress]. */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun Picture(client: TetherClient, attachment: Attachment, otherwise: @Composable () -> Unit = {}) {
+fun Picture(
+    client: TetherClient,
+    attachment: Attachment,
+    onSave: (() -> Unit)? = null,
+    onLongPress: (() -> Unit)? = null,
+    otherwise: @Composable () -> Unit = {},
+) {
+    var open by remember(attachment.blobId) { mutableStateOf(false) }
     var failed by remember(attachment.blobId) { mutableStateOf(false) }
     val image by produceState(shown.get(attachment.blobId), attachment.blobId) {
         value = shown.get(attachment.blobId) ?: runCatching {
@@ -158,12 +181,81 @@ fun Picture(client: TetherClient, attachment: Attachment, otherwise: @Composable
     val room = Modifier.chatSize(attachment, image)?.clip(RoundedCornerShape(8.dp))
     val loaded = image
     if (loaded != null && room != null) {
-        Image(loaded, attachment.caption ?: attachment.name, room, contentScale = ContentScale.Fit)
+        Image(
+            loaded,
+            attachment.caption ?: attachment.name,
+            room.combinedClickable(onClickLabel = "Show Larger", onLongClick = onLongPress) { open = true },
+            contentScale = ContentScale.Fit,
+        )
+        if (open) PictureScreen(client, attachment, loaded, onSave) { open = false }
     } else if (room != null && !failed) {
         // Its room until it's here, so nothing moves when it comes.
         Box(room.background(MaterialTheme.colorScheme.surfaceVariant))
     } else {
         otherwise()
+    }
+}
+
+/**
+ * A picture on the whole screen: pinch or double-tap to zoom, drag to look
+ * around. Starts with the chat's copy, then a sharper one.
+ */
+@Composable
+private fun PictureScreen(
+    client: TetherClient,
+    attachment: Attachment,
+    small: ImageBitmap,
+    onSave: (() -> Unit)?,
+    onClose: () -> Unit,
+) {
+    val large by produceState<ImageBitmap?>(null, attachment.blobId) {
+        value = runCatching {
+            val bytes = Fetched.get(client, attachment)
+            withContext(Dispatchers.Default) { decode(bytes, 4096)?.asImageBitmap() }
+        }.getOrNull()
+    }
+    Dialog(onClose, DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+        var scale by remember { mutableFloatStateOf(1f) }
+        var offset by remember { mutableStateOf(Offset.Zero) }
+        Box(Modifier.fillMaxSize().background(Color.Black)) {
+            Image(
+                large ?: small,
+                attachment.caption ?: attachment.name,
+                Modifier
+                    .fillMaxSize()
+                    .pointerInput(Unit) {
+                        detectTapGestures(onDoubleTap = {
+                            scale = if (scale > 1f) 1f else 2.5f
+                            offset = Offset.Zero
+                        })
+                    }
+                    .pointerInput(Unit) {
+                        detectTransformGestures { _, pan, zoom, _ ->
+                            scale = (scale * zoom).coerceIn(1f, 8f)
+                            // Kept within the picture's edges.
+                            val (x, y) = size.width * (scale - 1) / 2 to size.height * (scale - 1) / 2
+                            offset = if (scale == 1f) {
+                                Offset.Zero
+                            } else {
+                                Offset((offset.x + pan.x).coerceIn(-x, x), (offset.y + pan.y).coerceIn(-y, y))
+                            }
+                        }
+                    }
+                    .graphicsLayer {
+                        scaleX = scale
+                        scaleY = scale
+                        translationX = offset.x
+                        translationY = offset.y
+                    },
+                contentScale = ContentScale.Fit,
+            )
+            Row(Modifier.align(Alignment.TopEnd).safeDrawingPadding().padding(4.dp)) {
+                onSave?.let { save ->
+                    IconButton(save) { Icon(Icons.Default.Download, "Save", tint = Color.White) }
+                }
+                IconButton(onClose) { Icon(Icons.Default.Close, "Close", tint = Color.White) }
+            }
+        }
     }
 }
 
@@ -340,6 +432,81 @@ fun LinkCard(client: TetherClient, link: LinkPreview) {
         }
         link.media?.takeIf { it.size < INLINE_LIMIT }?.let {
             if (it.mime.startsWith("video/")) VideoMessage(client, it) else Picture(client, it)
+        }
+    }
+}
+
+/** Something picked to send, read and ready, with what the check before sending shows of it. */
+class Outgoing(val name: String, val mime: String, val bytes: ByteArray, val preview: ImageBitmap?)
+
+/** A small picture of a picture or a video's first frame, for the check before sending. */
+fun previewOf(mime: String, bytes: ByteArray): ImageBitmap? = runCatching {
+    when {
+        mime.startsWith("image/") -> decode(bytes, 1200)?.asImageBitmap()
+        mime.startsWith("video/") -> {
+            val reader = MediaMetadataRetriever()
+            try {
+                reader.setDataSource(BytesSource(bytes))
+                val frame = if (Build.VERSION.SDK_INT >= 27) {
+                    reader.getScaledFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 1200, 1200)
+                } else {
+                    reader.getFrameAtTime(0)
+                }
+                frame?.asImageBitmap()
+            } finally {
+                reader.release()
+            }
+        }
+        else -> null
+    }
+}.getOrNull()
+
+/** What's about to be sent, with room for a caption, before it goes. */
+@Composable
+fun SendPreview(picked: List<Outgoing>, onCancel: () -> Unit, onSend: (caption: String) -> Unit) {
+    var caption by remember { mutableStateOf("") }
+    val pages = rememberPagerState { picked.size }
+    Dialog(onCancel, DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+        Column(Modifier.fillMaxSize().background(Color.Black).safeDrawingPadding().imePadding()) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onCancel) { Icon(Icons.Default.Close, "Cancel", tint = Color.White) }
+                if (picked.size > 1) {
+                    Text("${pages.currentPage + 1} of ${picked.size}", color = Color.White)
+                }
+            }
+            HorizontalPager(pages, Modifier.weight(1f).fillMaxWidth()) { page ->
+                val item = picked[page]
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    val preview = item.preview
+                    if (preview != null) {
+                        Image(preview, item.name, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+                        if (item.mime.startsWith("video/")) {
+                            Box(Modifier.size(54.dp).background(Color.Black.copy(alpha = 0.6f), CircleShape), contentAlignment = Alignment.Center) {
+                                Icon(Icons.Default.PlayArrow, "Video", tint = Color.White)
+                            }
+                        }
+                    } else {
+                        Text("📎 ${item.name}", color = Color.White, modifier = Modifier.padding(24.dp))
+                    }
+                }
+            }
+            Row(Modifier.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                OutlinedTextField(
+                    caption,
+                    { caption = it },
+                    Modifier.weight(1f),
+                    placeholder = { Text("Add a caption") },
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedTextColor = Color.White,
+                        unfocusedTextColor = Color.White,
+                        cursorColor = Color.White,
+                    ),
+                    maxLines = 4,
+                )
+                IconButton({ onSend(caption.trim()) }) {
+                    Icon(Icons.AutoMirrored.Filled.Send, "Send", tint = Color.White)
+                }
+            }
         }
     }
 }

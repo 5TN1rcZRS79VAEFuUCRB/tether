@@ -130,14 +130,27 @@ impl Thumbnails {
 /// left is at least this long.
 const THUMBNAIL: usize = 960;
 
+/// A picture on the whole screen: no bigger than screens are.
+const LARGE: usize = 4096;
+
 /// A picture as conversations show it: upright, and smaller when it's large.
 pub fn thumbnail(bytes: &glib::Bytes) -> Result<gdk::Texture, glib::Error> {
+    upright_within(bytes, THUMBNAIL)
+}
+
+/// A picture as it's shown on the whole screen: upright, at full size
+/// unless it's larger than any screen.
+pub fn large(bytes: &glib::Bytes) -> Result<gdk::Texture, glib::Error> {
+    upright_within(bytes, LARGE)
+}
+
+fn upright_within(bytes: &glib::Bytes, longest: usize) -> Result<gdk::Texture, glib::Error> {
     let texture = gdk::Texture::from_bytes(bytes)?;
     let (width, height) = (texture.width() as usize, texture.height() as usize);
     // GTK leaves photos as they were saved, which is often sideways.
     let turn = tether_core::shape::orientation(bytes);
     // Not so far that a long, thin one has nothing left.
-    let by = (width.max(height) / THUMBNAIL).min(width.min(height)).max(1);
+    let by = (width.max(height) / longest).min(width.min(height)).max(1);
     if by == 1 && turn == 1 {
         return Ok(texture);
     }

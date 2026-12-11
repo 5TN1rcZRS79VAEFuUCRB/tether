@@ -71,7 +71,7 @@ final class StoreScreenshots: XCTestCase {
         shot("2-chat")
 
         open("Weekend trip")
-        wait(app.images["The view from the deck 😍"])
+        wait(app.buttons["The view from the deck 😍"])
         sleep(3)
         shot("3-group")
 
