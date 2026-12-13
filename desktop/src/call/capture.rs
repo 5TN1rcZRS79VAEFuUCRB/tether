@@ -6,7 +6,7 @@
 use std::os::fd::RawFd;
 use std::{
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, Weak,
         atomic::{AtomicBool, Ordering},
     },
     time::{Duration, Instant},
@@ -52,6 +52,9 @@ pub struct Outputs {
     /// with a frame still on order it orders another, and the compositor
     /// throws it out ("session already has a frame object").
     pub on_stall: Option<Box<dyn Fn() + Send + Sync>>,
+    /// Gone when the capture isn't wanted any more, even before it started:
+    /// a window that isn't changing can keep a start waiting for seconds.
+    pub wanted: Weak<()>,
 }
 
 pub struct Capture {
@@ -476,7 +479,7 @@ impl Capture {
         what: &str,
         watch: Option<Arc<Mutex<Watch>>>,
     ) -> anyhow::Result<Self> {
-        let Outputs { video, preview, latest, on_preview, on_end, on_stall } = outputs;
+        let Outputs { video, preview, latest, on_preview, on_end, on_stall, wanted } = outputs;
         let sink = pipeline
             .by_name("sink")
             .and_then(|sink| sink.downcast::<gst_app::AppSink>().ok())
@@ -519,7 +522,17 @@ impl Capture {
         }
         // Fail now, not silently later, when the device is busy or missing.
         let bus = pipeline.bus().ok_or_else(|| anyhow!("no bus"))?;
-        let (result, state, _) = pipeline.state(gst::ClockTime::from_seconds(5));
+        let asked = Instant::now();
+        let (result, state) = loop {
+            let (result, state, _) = pipeline.state(gst::ClockTime::from_mseconds(100));
+            if wanted.strong_count() == 0 {
+                let _ = pipeline.set_state(gst::State::Null);
+                return Err(anyhow!("The {what} isn't wanted any more."));
+            }
+            if result != Ok(gst::StateChangeSuccess::Async) || asked.elapsed() >= Duration::from_secs(5) {
+                break (result, state);
+            }
+        };
         if let Some(error) = bus_error(&pipeline) {
             // What the source offered, to see why it didn't fit.
             for element in pipeline.iterate_elements().into_iter().flatten() {
@@ -553,6 +566,10 @@ impl Capture {
                     {
                         tracing::info!("the shared window changed size and stopped; capturing it afresh");
                         if let Some(on_stall) = &on_stall {
+                            // Still connected, so the desktop sees a capture
+                            // all along, but at rest: one that runs on can
+                            // crash the portal at the next size change.
+                            let _ = pipeline.set_state(gst::State::Paused);
                             on_stall();
                         } else {
                             let _ = pipeline.set_state(gst::State::Null);
@@ -649,7 +666,7 @@ fn to_i420(frame: &gst_video::VideoFrameRef<&gst::BufferRef>) -> I420Buffer {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
+    use std::{sync::Arc, time::Duration};
 
     use livekit::webrtc::{prelude::VideoResolution, video_source::native::NativeVideoSource};
 
@@ -660,6 +677,7 @@ mod tests {
         let _runtime = crate::rt::runtime().enter();
         let preview = FrameSlot::default();
         let video = NativeVideoSource::new(VideoResolution { width: 640, height: 480 }, true);
+        let wanted = Arc::new(());
         let outputs = Outputs {
             video,
             preview: preview.clone(),
@@ -667,6 +685,7 @@ mod tests {
             on_preview: Box::new(|| ()),
             on_end: Box::new(|| ()),
             on_stall: None,
+            wanted: Arc::downgrade(&wanted),
         };
         let _capture = Capture::screen_from(source, true, outputs).unwrap();
         std::thread::sleep(Duration::from_millis(1500));

@@ -61,10 +61,15 @@ struct Sound {
 }
 
 struct ScreenShare {
-    /// Missing while it's being captured afresh.
+    /// Missing when it died and isn't back yet.
     capture: Option<(Capture, screen::Session)>,
-    /// Which capture this is; word from any other is out of date.
+    /// Which capture this is, or will be while `renewing`; word from any
+    /// other is out of date.
     capture_id: u64,
+    /// It's being captured afresh.
+    renewing: bool,
+    /// Held as long as the share is on; see [`Outputs::wanted`].
+    wanted: Arc<()>,
     captured: Instant,
     /// When captures died on their own lately.
     deaths: Vec<Instant>,
@@ -93,6 +98,7 @@ async fn close_capture((capture, session): (Capture, screen::Session)) {
 
 impl ScreenShare {
     async fn stop(self, room: &Room) {
+        drop(self.wanted);
         let participant = room.local_participant();
         if let Some(sound) = self.sound {
             sound.feed.abort();
@@ -458,7 +464,14 @@ impl Engine {
     }
 
     /// Where a capture's frames go: WebRTC, and your own tile.
-    fn outputs(&self, video: &NativeVideoSource, preview: &FrameSlot, latest: Latest, screen: bool) -> Outputs {
+    fn outputs(
+        &self,
+        video: &NativeVideoSource,
+        preview: &FrameSlot,
+        latest: Latest,
+        wanted: &Arc<()>,
+        screen: bool,
+    ) -> Outputs {
         let identity = self.room.local_participant().identity().to_string();
         let (frames, ended) = (self.updates.clone(), self.updates.clone());
         Outputs {
@@ -472,6 +485,7 @@ impl Engine {
                 let _ = ended.try_send(Update::CaptureEnded { screen, why: None });
             }),
             on_stall: None,
+            wanted: Arc::downgrade(wanted),
         }
     }
 
@@ -482,6 +496,7 @@ impl Engine {
         video: &NativeVideoSource,
         preview: &FrameSlot,
         latest: &Latest,
+        wanted: &Arc<()>,
         id: u64,
     ) -> Outputs {
         let lost = |died: bool| {
@@ -495,7 +510,7 @@ impl Engine {
         Outputs {
             on_end: Box::new(lost(true)),
             on_stall: Some(Box::new(lost(false))),
-            ..self.outputs(video, preview, latest.clone(), true)
+            ..self.outputs(video, preview, latest.clone(), wanted, true)
         }
     }
 
@@ -504,30 +519,36 @@ impl Engine {
     /// window changed size. The share itself goes on: the others keep the
     /// last picture until the new one comes, and the sound never stops. The
     /// lock isn't held meanwhile, so stopping and hanging up don't wait.
+    ///
+    /// A stalled capture stays open until its replacement runs: desktops
+    /// announce screen capture starting and stopping (Noctalia shows it in
+    /// the middle of the screen), and should see one that never stopped.
     async fn recapture(self: Arc<Self>, id: u64, died: bool) {
         let next = self.captures.fetch_add(1, Ordering::Relaxed);
         let mut tries = 0;
-        let (old, source, preview, latest, hopeless) = loop {
+        let (choice, dead, source, preview, latest, hopeless) = loop {
             let mut guard = self.screen.lock().await;
             let Some(share) = guard.as_mut().filter(|share| share.capture_id == id) else { return };
             let since = share.captured.elapsed();
-            if since >= RECAPTURE_AT_MOST_EVERY
-                && let Some(old) = share.capture.take()
-            {
+            if since >= RECAPTURE_AT_MOST_EVERY && !share.renewing {
                 share.capture_id = next;
+                share.renewing = true;
+                let choice = share.capture.as_ref().and_then(|(_, session)| session.again());
+                let dead = if died { share.capture.take() } else { None };
                 if died {
                     share.deaths.retain(|at| at.elapsed() < Duration::from_secs(60));
                     share.deaths.push(Instant::now());
                 }
                 let hopeless = share.deaths.len() > MOST_DEATHS;
-                break (old, share.source.clone(), share.preview.clone(), share.latest.clone(), hopeless);
+                break (choice, dead, share.source.clone(), share.preview.clone(), share.latest.clone(), hopeless);
             }
             let wait = RECAPTURE_AT_MOST_EVERY.saturating_sub(since).max(Duration::from_millis(50));
             drop(guard);
             tokio::time::sleep(wait).await;
         };
-        let choice = old.1.again();
-        close_capture(old).await;
+        if let Some(dead) = dead {
+            close_capture(dead).await;
+        }
         if hopeless {
             tracing::warn!("the screen capture keeps stopping; giving up");
             self.screen_ended(Some("Screen sharing stopped: the system's screen capture keeps failing.")).await;
@@ -538,15 +559,25 @@ impl Engine {
             return;
         };
         loop {
-            let outputs = self.screen_outputs(&source, &preview, &latest, next);
+            let outputs = {
+                let guard = self.screen.lock().await;
+                // Only borrowed: holding on to it would keep the capture wanted.
+                let Some(share) = guard.as_ref().filter(|share| share.capture_id == next) else { return };
+                self.screen_outputs(&source, &preview, &latest, &share.wanted, next)
+            };
             let started = tokio::time::timeout(Duration::from_secs(8), screen::start(choice.clone(), outputs)).await;
             let mut guard = self.screen.lock().await;
             let current = guard.as_mut().filter(|share| share.capture_id == next);
             let error = match (started, current) {
                 (Ok(Ok(capture)), Some(share)) => {
                     tracing::info!(died, "capturing the screen afresh");
-                    share.capture = Some(capture);
+                    let stalled = share.capture.replace(capture);
+                    share.renewing = false;
                     share.captured = Instant::now();
+                    drop(guard);
+                    if let Some(stalled) = stalled {
+                        close_capture(stalled).await;
+                    }
                     return;
                 }
                 // Stopped meanwhile.
@@ -599,7 +630,8 @@ impl Engine {
         let resolution = VideoResolution { width: capture::CAMERA_WIDTH, height: capture::CAMERA_HEIGHT };
         let source = NativeVideoSource::new(resolution, false);
         let preview = FrameSlot::default();
-        let outputs = self.outputs(&source, &preview, Latest::default(), false);
+        let wanted = Arc::new(());
+        let outputs = self.outputs(&source, &preview, Latest::default(), &wanted, false);
         let capture = tokio::task::spawn_blocking(move || Capture::camera(outputs)).await??;
         let track = LocalVideoTrack::create_video_track("camera", RtcVideoSource::Native(source));
         let options = TrackPublishOptions { source: TrackSource::Camera, simulcast: true, ..Default::default() };
@@ -632,8 +664,10 @@ impl Engine {
         let source = NativeVideoSource::new(resolution, true);
         let preview = FrameSlot::default();
         let latest = Latest::default();
+        let wanted = Arc::new(());
         let capture_id = self.captures.fetch_add(1, Ordering::Relaxed);
-        let capture = screen::start(choice, self.screen_outputs(&source, &preview, &latest, capture_id)).await?;
+        let outputs = self.screen_outputs(&source, &preview, &latest, &wanted, capture_id);
+        let capture = screen::start(choice, outputs).await?;
         let track = LocalVideoTrack::create_video_track("screen", RtcVideoSource::Native(source.clone()));
         let options = TrackPublishOptions {
             source: TrackSource::Screenshare,
@@ -663,6 +697,8 @@ impl Engine {
         *share = Some(ScreenShare {
             capture: Some(capture),
             capture_id,
+            renewing: false,
+            wanted,
             captured: Instant::now(),
             deaths: Vec::new(),
             source,

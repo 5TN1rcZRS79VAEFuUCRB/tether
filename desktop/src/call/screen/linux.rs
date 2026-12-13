@@ -48,6 +48,9 @@ impl Session {
     }
 }
 
+/// How long the portal may take when it needn't ask anyone.
+const ANSWER_WITHIN: std::time::Duration = std::time::Duration::from_secs(2);
+
 pub async fn start(choice: Choice, mut outputs: Outputs) -> anyhow::Result<(Capture, Session)> {
     if let Err(error) = ready_picker().await {
         tracing::info!("couldn't check the screen-share portal: {error}");
@@ -69,9 +72,19 @@ pub async fn start(choice: Choice, mut outputs: Outputs) -> anyhow::Result<(Capt
     let answer = async {
         portal.select_sources(&session, options).await?.response()?;
         portal.start(&session, None, Default::default()).await?.response()
-    }
-    .await;
+    };
+    // Nobody is asked when it's the same again, so it's quick, or the portal
+    // crashed and will never answer.
+    let answer = if choice.again.is_some() {
+        tokio::time::timeout(ANSWER_WITHIN, answer).await.ok()
+    } else {
+        Some(answer.await)
+    };
     let picked = share_picker::picked();
+    let Some(answer) = answer else {
+        let _ = tokio::time::timeout(ANSWER_WITHIN, session.close()).await;
+        anyhow::bail!("the screen-share portal didn't answer");
+    };
     if picked.is_none() {
         // It can't be opened again without asking.
         outputs.on_stall = None;
