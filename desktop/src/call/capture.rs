@@ -29,15 +29,29 @@ pub const SCREEN_HEIGHT: u32 = 1080;
 /// Send the last frame again when nothing new has come for this long.
 const REPEAT_AFTER: Duration = Duration::from_secs(1);
 
+/// The newest frame and when it was last sent.
+pub type Latest = Arc<Mutex<Option<(gst::Sample, Instant)>>>;
+
 /// Where frames go.
 pub struct Outputs {
     pub video: NativeVideoSource,
     pub preview: FrameSlot,
+    /// Sent again while the picture holds still: a window that isn't
+    /// changing yields no frames at all, and someone joining late would
+    /// otherwise see nothing. A capture that replaces another starts with
+    /// the other's, as its own first frame may be a while.
+    pub latest: Latest,
     /// A preview frame is waiting.
     pub on_preview: Box<dyn Fn() + Send + Sync>,
     /// The capture stopped by itself: the camera went away, or the screen
     /// share was ended from outside the app.
     pub on_end: Box<dyn Fn() + Send + Sync>,
+    /// A shared window's picture stopped after a size change, and it should
+    /// be captured afresh. Without this, the same stream is started over,
+    /// which can crash xdg-desktop-portal-wlr before 0.9: when it resumes
+    /// with a frame still on order it orders another, and the compositor
+    /// throws it out ("session already has a frame object").
+    pub on_stall: Option<Box<dyn Fn() + Send + Sync>>,
 }
 
 pub struct Capture {
@@ -137,8 +151,8 @@ fn square_pixels(pipeline: &gst::Pipeline) {
 /// Recover from size changes. When a shared window changes size, the
 /// portal switches the stream to the new size, and with
 /// xdg-desktop-portal-wlr before 0.9 no frame comes after that: it runs out
-/// of buffers. Starting the pipeline over (on the same portal stream) picks
-/// up the new size cleanly. Some windows wobble in size by a pixel or two
+/// of buffers. Capturing afresh (see [`Outputs::on_stall`]) picks up the new
+/// size cleanly. Some windows wobble in size by a pixel or two
 /// many times a second (LibreWolf moves a hidden helper surface back and
 /// forth), so restart only when frames really stopped after a change, and
 /// at most once a second; a portal that copes gets no restarts at all.
@@ -462,15 +476,11 @@ impl Capture {
         what: &str,
         watch: Option<Arc<Mutex<Watch>>>,
     ) -> anyhow::Result<Self> {
-        let Outputs { video, preview, on_preview, on_end } = outputs;
+        let Outputs { video, preview, latest, on_preview, on_end, on_stall } = outputs;
         let sink = pipeline
             .by_name("sink")
             .and_then(|sink| sink.downcast::<gst_app::AppSink>().ok())
             .ok_or_else(|| anyhow!("no appsink"))?;
-        // The newest frame, so it can be sent again while the picture holds
-        // still: a window that isn't changing yields no frames at all, and
-        // someone joining late would otherwise see nothing.
-        let latest: Arc<Mutex<Option<(gst::Sample, Instant)>>> = Arc::default();
         let mut count = 0u64;
         sink.set_callbacks(
             gst_app::AppSinkCallbacks::builder()
@@ -541,9 +551,13 @@ impl Capture {
                         && watch.lock().unwrap().should_restart()
                         && let Some(pipeline) = pipeline.upgrade()
                     {
-                        tracing::info!("the shared window changed size and stopped; restarting the capture");
-                        let _ = pipeline.set_state(gst::State::Null);
-                        let _ = pipeline.set_state(gst::State::Playing);
+                        tracing::info!("the shared window changed size and stopped; capturing it afresh");
+                        if let Some(on_stall) = &on_stall {
+                            on_stall();
+                        } else {
+                            let _ = pipeline.set_state(gst::State::Null);
+                            let _ = pipeline.set_state(gst::State::Playing);
+                        }
                     }
                     let mut latest = latest.lock().unwrap();
                     let Some((sample, at)) = latest.as_mut() else { continue };
@@ -639,14 +653,21 @@ mod tests {
 
     use livekit::webrtc::{prelude::VideoResolution, video_source::native::NativeVideoSource};
 
-    use super::{Capture, FrameSlot, Outputs, drawn_area, empty_edges};
+    use super::{Capture, FrameSlot, Latest, Outputs, drawn_area, empty_edges};
 
     /// A window shared from `source`: the size it's sent in, once it settles.
     fn shared_size(source: &str) -> (u32, u32) {
         let _runtime = crate::rt::runtime().enter();
         let preview = FrameSlot::default();
         let video = NativeVideoSource::new(VideoResolution { width: 640, height: 480 }, true);
-        let outputs = Outputs { video, preview: preview.clone(), on_preview: Box::new(|| ()), on_end: Box::new(|| ()) };
+        let outputs = Outputs {
+            video,
+            preview: preview.clone(),
+            latest: Latest::default(),
+            on_preview: Box::new(|| ()),
+            on_end: Box::new(|| ()),
+            on_stall: None,
+        };
         let _capture = Capture::screen_from(source, true, outputs).unwrap();
         std::thread::sleep(Duration::from_millis(1500));
         let frame = preview.take().expect("a frame");

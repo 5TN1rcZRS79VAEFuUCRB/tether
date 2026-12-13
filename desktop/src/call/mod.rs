@@ -368,7 +368,10 @@ impl Calls {
             Update::VideoPaused { identity, screen, paused } => {
                 window.video_paused(&Self::key_for(active, &identity), screen, paused)
             }
-            Update::CaptureEnded { screen } => {
+            Update::CaptureEnded { screen, why } => {
+                if let (Some(why), Some(ui)) = (why, self.ui()) {
+                    ui.toast(why);
+                }
                 // The button's handler tidies up the rest.
                 if screen {
                     window.screen.set_active(false);

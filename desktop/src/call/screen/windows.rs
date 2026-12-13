@@ -8,6 +8,7 @@ use super::{SOUND_CHUNK, SOUND_RATE, Sound, win32};
 use crate::call::capture::{Capture, Outputs};
 
 /// What the person picked to share.
+#[derive(Clone)]
 pub enum Choice {
     Monitor(u64),
     Window(u64),
@@ -79,6 +80,11 @@ pub struct Session;
 
 impl Session {
     pub async fn close(self) {}
+
+    /// A capture that stops here stopped for good: the window was closed.
+    pub fn again(&self) -> Option<Choice> {
+        None
+    }
 }
 
 pub async fn start(choice: Choice, outputs: Outputs) -> anyhow::Result<(Capture, Session)> {

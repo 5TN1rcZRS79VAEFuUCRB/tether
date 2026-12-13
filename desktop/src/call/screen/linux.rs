@@ -8,16 +8,23 @@ use ashpd::desktop::{
 use gtk::prelude::IsA;
 
 use super::{SOUND_CHUNK, Sound};
-use crate::call::{
-    capture::{Capture, Outputs},
-    engine::Cancelled,
+use crate::{
+    call::{
+        capture::{Capture, Outputs},
+        engine::Cancelled,
+    },
+    share_picker,
 };
 
-/// The portal asks what to share, so there's nothing to choose beforehand.
-pub struct Choice;
+/// The portal asks what to share, so there's nothing to choose beforehand,
+/// except when a share carries on: then it's what was picked before.
+#[derive(Clone)]
+pub struct Choice {
+    again: Option<String>,
+}
 
 pub async fn pick(_parent: &impl IsA<gtk::Widget>) -> Option<Choice> {
-    Some(Choice)
+    Some(Choice { again: None })
 }
 
 /// The portal session; the share lasts as long as it does.
@@ -25,15 +32,23 @@ pub struct Session {
     _fd: OwnedFd,
     session: ashpd::desktop::Session<Screencast>,
     _portal: Screencast,
+    /// What was picked, when it was Tether's own picker that asked.
+    picked: Option<String>,
 }
 
 impl Session {
     pub async fn close(self) {
         let _ = self.session.close().await;
     }
+
+    /// The same screen or window once more, without asking. Only Tether's
+    /// own picker can do that.
+    pub fn again(&self) -> Option<Choice> {
+        self.picked.clone().map(|line| Choice { again: Some(line) })
+    }
 }
 
-pub async fn start(_choice: Choice, outputs: Outputs) -> anyhow::Result<(Capture, Session)> {
+pub async fn start(choice: Choice, mut outputs: Outputs) -> anyhow::Result<(Capture, Session)> {
     if let Err(error) = ready_picker().await {
         tracing::info!("couldn't check the screen-share portal: {error}");
     }
@@ -44,14 +59,33 @@ pub async fn start(_choice: Choice, outputs: Outputs) -> anyhow::Result<(Capture
         .set_sources(SourceType::MONITOR | SourceType::WINDOW)
         .set_multiple(false)
         .set_persist_mode(PersistMode::DoNot);
-    portal.select_sources(&session, options).await?.response()?;
-    let streams = match portal.start(&session, None, Default::default()).await?.response() {
+    if let Err(error) = share_picker::prepare(choice.again.as_deref())
+        && choice.again.is_some()
+    {
+        let _ = session.close().await;
+        return Err(error.into());
+    }
+    // A picker closed without choosing is reported by either call.
+    let answer = async {
+        portal.select_sources(&session, options).await?.response()?;
+        portal.start(&session, None, Default::default()).await?.response()
+    }
+    .await;
+    let picked = share_picker::picked();
+    if picked.is_none() {
+        // It can't be opened again without asking.
+        outputs.on_stall = None;
+    }
+    let streams = match answer {
         Ok(streams) => streams,
         Err(ashpd::Error::Response(ashpd::desktop::ResponseError::Cancelled)) => {
             let _ = session.close().await;
             return Err(Cancelled.into());
         }
-        Err(error) => return Err(error.into()),
+        Err(error) => {
+            let _ = session.close().await;
+            return Err(error.into());
+        }
     };
     let stream = streams.streams().first().ok_or_else(|| anyhow::anyhow!("Nothing was picked to share."))?;
     let node = stream.pipe_wire_node_id();
@@ -59,7 +93,7 @@ pub async fn start(_choice: Choice, outputs: Outputs) -> anyhow::Result<(Capture
     let fd = portal.open_pipe_wire_remote(&session, Default::default()).await?;
     let raw = fd.as_raw_fd();
     match tokio::task::spawn_blocking(move || Capture::screen(raw, node, window, outputs)).await? {
-        Ok(capture) => Ok((capture, Session { _fd: fd, session, _portal: portal })),
+        Ok(capture) => Ok((capture, Session { _fd: fd, session, _portal: portal, picked })),
         Err(error) => {
             let _ = session.close().await;
             Err(error)
@@ -103,9 +137,8 @@ pub async fn sound() -> anyhow::Result<Sound> {
 async fn ready_picker() -> anyhow::Result<()> {
     let Some(config) = portal_config() else { return Ok(()) };
     let Ok(text) = std::fs::read_to_string(&config) else { return Ok(()) };
-    let ours = text
-        .lines()
-        .any(|line| line.trim_start().starts_with("chooser_cmd") && line.contains(crate::share_picker::ARGUMENT));
+    let ours =
+        text.lines().any(|line| line.trim_start().starts_with("chooser_cmd") && line.contains(share_picker::ARGUMENT));
     if !ours {
         return Ok(());
     }

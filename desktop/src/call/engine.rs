@@ -4,9 +4,12 @@
 //! Everything here runs on the tokio runtime; the window hears about changes
 //! through [`Update`]s.
 
-use std::sync::{
-    Arc, Mutex,
-    atomic::{AtomicI32, Ordering},
+use std::{
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicI32, AtomicU64, Ordering},
+    },
+    time::{Duration, Instant},
 };
 
 use futures_util::StreamExt;
@@ -34,7 +37,7 @@ use crate::microphone;
 use livekit::options::{AudioEncoding, VideoEncoding};
 
 use super::{
-    capture::{self, Capture, Outputs},
+    capture::{self, Capture, Latest, Outputs},
     screen::{self, SOUND_CHUNK, SOUND_RATE},
 };
 
@@ -58,10 +61,34 @@ struct Sound {
 }
 
 struct ScreenShare {
-    _capture: Capture,
-    session: screen::Session,
+    /// Missing while it's being captured afresh.
+    capture: Option<(Capture, screen::Session)>,
+    /// Which capture this is; word from any other is out of date.
+    capture_id: u64,
+    captured: Instant,
+    /// When captures died on their own lately.
+    deaths: Vec<Instant>,
+    source: NativeVideoSource,
+    preview: FrameSlot,
+    latest: Latest,
     video: LocalTrackPublication,
     sound: Option<Sound>,
+}
+
+/// A screen capture that keeps dying is given up after this many times in a
+/// minute.
+const MOST_DEATHS: usize = 5;
+/// Tries at capturing afresh: a portal that crashed takes a moment to be back.
+const RECAPTURE_TRIES: u32 = 8;
+const RECAPTURE_WAIT: Duration = Duration::from_millis(500);
+/// Capture afresh at most this often: a window being resized changes size
+/// all the time.
+const RECAPTURE_AT_MOST_EVERY: Duration = Duration::from_secs(1);
+
+async fn close_capture((capture, session): (Capture, screen::Session)) {
+    // The capture first, or it would see its stream go away and report that.
+    drop(capture);
+    let _ = tokio::time::timeout(Duration::from_secs(2), session.close()).await;
 }
 
 impl ScreenShare {
@@ -72,7 +99,9 @@ impl ScreenShare {
             let _ = participant.unpublish_track(&sound.publication.sid()).await;
         }
         let _ = participant.unpublish_track(&self.video.sid()).await;
-        self.session.close().await;
+        if let Some(capture) = self.capture {
+            close_capture(capture).await;
+        }
     }
 }
 
@@ -151,6 +180,8 @@ pub enum Update {
     /// share was ended from outside the app).
     CaptureEnded {
         screen: bool,
+        /// What to tell the person, if it isn't obvious to them.
+        why: Option<&'static str>,
     },
     Reconnecting,
     Reconnected,
@@ -169,6 +200,8 @@ pub struct Engine {
     microphone: Option<LocalTrackPublication>,
     camera: tokio::sync::Mutex<Option<(Capture, LocalTrackPublication)>>,
     screen: tokio::sync::Mutex<Option<ScreenShare>>,
+    /// Counts screen captures, to tell them apart.
+    captures: AtomicU64,
     updates: async_channel::Sender<Update>,
     tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
     /// Everyone's sound coming in: their identity, whether it's a shared
@@ -246,6 +279,7 @@ impl Engine {
             microphone,
             camera: tokio::sync::Mutex::default(),
             screen: tokio::sync::Mutex::default(),
+            captures: AtomicU64::default(),
             updates: sender.clone(),
             tasks: Mutex::default(),
             sounds: Mutex::default(),
@@ -424,19 +458,126 @@ impl Engine {
     }
 
     /// Where a capture's frames go: WebRTC, and your own tile.
-    fn outputs(&self, video: &NativeVideoSource, preview: &FrameSlot, screen: bool) -> Outputs {
+    fn outputs(&self, video: &NativeVideoSource, preview: &FrameSlot, latest: Latest, screen: bool) -> Outputs {
         let identity = self.room.local_participant().identity().to_string();
         let (frames, ended) = (self.updates.clone(), self.updates.clone());
         Outputs {
             video: video.clone(),
             preview: preview.clone(),
+            latest,
             on_preview: Box::new(move || {
                 let _ = frames.try_send(Update::VideoFrame { identity: identity.clone(), screen });
             }),
             on_end: Box::new(move || {
-                let _ = ended.try_send(Update::CaptureEnded { screen });
+                let _ = ended.try_send(Update::CaptureEnded { screen, why: None });
             }),
+            on_stall: None,
         }
+    }
+
+    /// Where screen capture number `id` goes. When it stops by itself, it's
+    /// replaced without the share ending, if possible.
+    fn screen_outputs(
+        self: &Arc<Self>,
+        video: &NativeVideoSource,
+        preview: &FrameSlot,
+        latest: &Latest,
+        id: u64,
+    ) -> Outputs {
+        let lost = |died: bool| {
+            let engine = Arc::downgrade(self);
+            move || {
+                if let Some(engine) = engine.upgrade() {
+                    crate::rt::runtime().spawn(engine.recapture(id, died));
+                }
+            }
+        };
+        Outputs {
+            on_end: Box::new(lost(true)),
+            on_stall: Some(Box::new(lost(false))),
+            ..self.outputs(video, preview, latest.clone(), true)
+        }
+    }
+
+    /// Capture the same screen or window afresh: capture number `id` died
+    /// (the portal crashed, or the window was closed), or stalled when the
+    /// window changed size. The share itself goes on: the others keep the
+    /// last picture until the new one comes, and the sound never stops. The
+    /// lock isn't held meanwhile, so stopping and hanging up don't wait.
+    async fn recapture(self: Arc<Self>, id: u64, died: bool) {
+        let next = self.captures.fetch_add(1, Ordering::Relaxed);
+        let mut tries = 0;
+        let (old, source, preview, latest, hopeless) = loop {
+            let mut guard = self.screen.lock().await;
+            let Some(share) = guard.as_mut().filter(|share| share.capture_id == id) else { return };
+            let since = share.captured.elapsed();
+            if since >= RECAPTURE_AT_MOST_EVERY
+                && let Some(old) = share.capture.take()
+            {
+                share.capture_id = next;
+                if died {
+                    share.deaths.retain(|at| at.elapsed() < Duration::from_secs(60));
+                    share.deaths.push(Instant::now());
+                }
+                let hopeless = share.deaths.len() > MOST_DEATHS;
+                break (old, share.source.clone(), share.preview.clone(), share.latest.clone(), hopeless);
+            }
+            let wait = RECAPTURE_AT_MOST_EVERY.saturating_sub(since).max(Duration::from_millis(50));
+            drop(guard);
+            tokio::time::sleep(wait).await;
+        };
+        let choice = old.1.again();
+        close_capture(old).await;
+        if hopeless {
+            tracing::warn!("the screen capture keeps stopping; giving up");
+            self.screen_ended(Some("Screen sharing stopped: the system's screen capture keeps failing.")).await;
+            return;
+        }
+        let Some(choice) = choice else {
+            self.screen_ended(None).await;
+            return;
+        };
+        loop {
+            let outputs = self.screen_outputs(&source, &preview, &latest, next);
+            let started = tokio::time::timeout(Duration::from_secs(8), screen::start(choice.clone(), outputs)).await;
+            let mut guard = self.screen.lock().await;
+            let current = guard.as_mut().filter(|share| share.capture_id == next);
+            let error = match (started, current) {
+                (Ok(Ok(capture)), Some(share)) => {
+                    tracing::info!(died, "capturing the screen afresh");
+                    share.capture = Some(capture);
+                    share.captured = Instant::now();
+                    return;
+                }
+                // Stopped meanwhile.
+                (Ok(Ok(capture)), None) => {
+                    drop(guard);
+                    close_capture(capture).await;
+                    return;
+                }
+                (_, None) => return,
+                (Ok(Err(error)), _) => error,
+                (Err(_), _) => anyhow::anyhow!("the screen-share portal didn't answer"),
+            };
+            drop(guard);
+            if error.downcast_ref::<Cancelled>().is_some() {
+                tracing::info!("what was shared is gone");
+                self.screen_ended(Some("Screen sharing stopped: the window you shared was closed.")).await;
+                return;
+            }
+            tries += 1;
+            tracing::warn!(tries, "capturing the screen afresh: {error:#}");
+            if tries >= RECAPTURE_TRIES {
+                self.screen_ended(Some("Screen sharing stopped: the system's screen capture failed.")).await;
+                return;
+            }
+            tokio::time::sleep(RECAPTURE_WAIT).await;
+        }
+    }
+
+    /// The share can't go on; the window turns it off.
+    async fn screen_ended(&self, why: Option<&'static str>) {
+        let _ = self.updates.send(Update::CaptureEnded { screen: true, why }).await;
     }
 
     /// Turn the camera on or off. Others see it as a video track that comes
@@ -458,7 +599,7 @@ impl Engine {
         let resolution = VideoResolution { width: capture::CAMERA_WIDTH, height: capture::CAMERA_HEIGHT };
         let source = NativeVideoSource::new(resolution, false);
         let preview = FrameSlot::default();
-        let outputs = self.outputs(&source, &preview, false);
+        let outputs = self.outputs(&source, &preview, Latest::default(), false);
         let capture = tokio::task::spawn_blocking(move || Capture::camera(outputs)).await??;
         let track = LocalVideoTrack::create_video_track("camera", RtcVideoSource::Native(source));
         let options = TrackPublishOptions { source: TrackSource::Camera, simulcast: true, ..Default::default() };
@@ -473,7 +614,7 @@ impl Engine {
     /// computer except Tether. `choice` is what the person picked (on Linux
     /// the system asks instead); if they cancel the system's picker, this
     /// returns [`Cancelled`]. Returns whether sound is shared.
-    pub async fn set_screen(&self, choice: Option<screen::Choice>) -> anyhow::Result<bool> {
+    pub async fn set_screen(self: &Arc<Self>, choice: Option<screen::Choice>) -> anyhow::Result<bool> {
         let mut share = self.screen.lock().await;
         let identity = self.room.local_participant().identity().to_string();
         let Some(choice) = choice else {
@@ -490,9 +631,10 @@ impl Engine {
         let resolution = VideoResolution { width: capture::SCREEN_WIDTH, height: capture::SCREEN_HEIGHT };
         let source = NativeVideoSource::new(resolution, true);
         let preview = FrameSlot::default();
-        let outputs = self.outputs(&source, &preview, true);
-        let (capture, session) = screen::start(choice, outputs).await?;
-        let track = LocalVideoTrack::create_video_track("screen", RtcVideoSource::Native(source));
+        let latest = Latest::default();
+        let capture_id = self.captures.fetch_add(1, Ordering::Relaxed);
+        let capture = screen::start(choice, self.screen_outputs(&source, &preview, &latest, capture_id)).await?;
+        let track = LocalVideoTrack::create_video_track("screen", RtcVideoSource::Native(source.clone()));
         let options = TrackPublishOptions {
             source: TrackSource::Screenshare,
             simulcast: false,
@@ -504,7 +646,7 @@ impl Engine {
         let video = match self.room.local_participant().publish_track(LocalTrack::Video(track), options).await {
             Ok(video) => video,
             Err(error) => {
-                session.close().await;
+                close_capture(capture).await;
                 return Err(error.into());
             }
         };
@@ -517,8 +659,18 @@ impl Engine {
             }
         };
         let shared_sound = sound.is_some();
-        let _ = self.updates.send(Update::VideoStarted { identity, screen: true, slot: preview }).await;
-        *share = Some(ScreenShare { _capture: capture, session, video, sound });
+        let _ = self.updates.send(Update::VideoStarted { identity, screen: true, slot: preview.clone() }).await;
+        *share = Some(ScreenShare {
+            capture: Some(capture),
+            capture_id,
+            captured: Instant::now(),
+            deaths: Vec::new(),
+            source,
+            preview,
+            latest,
+            video,
+            sound,
+        });
         Ok(shared_sound)
     }
 

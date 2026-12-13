@@ -14,7 +14,7 @@
 //!
 //! Previews come from grim, when it's installed.
 
-use std::{cell::RefCell, io::Read, rc::Rc, time::Duration};
+use std::{cell::RefCell, io::Read, path::PathBuf, rc::Rc, time::Duration};
 
 use adw::prelude::*;
 use gtk::{
@@ -55,10 +55,80 @@ fn parse(line: &str) -> Option<Source> {
     Some(Source { line: line.to_owned(), screen, name: name.to_owned(), id: id.to_owned() })
 }
 
+/// The picker runs on its own, started by the portal, so it and the app
+/// leave each other notes in the runtime folder: what was picked last, and
+/// what the app wants again without asking.
+fn note(name: &str) -> Option<PathBuf> {
+    let folder = PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR").filter(|value| !value.is_empty())?).join("tether");
+    std::fs::create_dir_all(&folder).ok()?;
+    Some(folder.join(name))
+}
+
+const PICKED: &str = "share-picked";
+const AGAIN: &str = "share-again";
+/// A request to share the same thing again counts only this long, so one
+/// that was never used can't answer for some other app later.
+const AGAIN_LASTS: Duration = Duration::from_secs(5);
+
+/// Before asking the portal: forget the last pick, and leave word to take
+/// `again` (a pick from before) without showing the picker.
+pub fn prepare(again: Option<&str>) -> std::io::Result<()> {
+    let missing = || std::io::Error::other("no runtime folder");
+    let _ = std::fs::remove_file(note(PICKED).ok_or_else(missing)?);
+    let request = note(AGAIN).ok_or_else(missing)?;
+    match again {
+        Some(line) => std::fs::write(request, line),
+        None => {
+            let _ = std::fs::remove_file(request);
+            Ok(())
+        }
+    }
+}
+
+/// After the portal answered: what was picked, when it was this picker that
+/// was asked.
+pub fn picked() -> Option<String> {
+    if let Some(request) = note(AGAIN) {
+        let _ = std::fs::remove_file(request);
+    }
+    let path = note(PICKED)?;
+    let line = std::fs::read_to_string(&path).ok()?;
+    let _ = std::fs::remove_file(path);
+    Some(line)
+}
+
+/// What the app wants shared again, used once.
+fn wanted_again() -> Option<String> {
+    let path = note(AGAIN)?;
+    let written = std::fs::metadata(&path).ok()?.modified().ok()?;
+    let line = std::fs::read_to_string(&path).ok()?;
+    let _ = std::fs::remove_file(path);
+    written.elapsed().is_ok_and(|age| age < AGAIN_LASTS).then_some(line)
+}
+
+/// The same screen or window as in `line`, from before: a window keeps its
+/// identifier, but its title may have changed since.
+fn same<'a>(sources: &'a [Source], line: &str) -> Option<&'a Source> {
+    let wanted = parse(line)?;
+    sources.iter().find(|source| source.screen == wanted.screen && !source.id.is_empty() && source.id == wanted.id)
+}
+
+fn answer(line: &str) -> glib::ExitCode {
+    if let Some(path) = note(PICKED) {
+        let _ = std::fs::write(path, line);
+    }
+    println!("{line}");
+    glib::ExitCode::SUCCESS
+}
+
 pub fn run() -> glib::ExitCode {
     let mut input = String::new();
     let _ = std::io::stdin().read_to_string(&mut input);
     let sources: Rc<Vec<Source>> = Rc::new(input.lines().filter_map(parse).collect());
+    if let Some(line) = wanted_again() {
+        // Gone means the window was closed: cancel rather than ask.
+        return same(&sources, &line).map_or(glib::ExitCode::FAILURE, |source| answer(&source.line));
+    }
     if sources.is_empty() {
         return glib::ExitCode::FAILURE;
     }
@@ -77,10 +147,7 @@ pub fn run() -> glib::ExitCode {
     ));
     application.run_with_args::<&str>(&[]);
     match chosen.take() {
-        Some(line) => {
-            println!("{line}");
-            glib::ExitCode::SUCCESS
-        }
+        Some(line) => answer(&line),
         None => glib::ExitCode::FAILURE,
     }
 }
@@ -276,5 +343,24 @@ async fn snapshot(arguments: &[String]) -> Option<gdk::Texture> {
             process.force_exit();
             None
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Source, parse, same};
+
+    #[test]
+    fn finds_the_same_source_again() {
+        let sources: Vec<Source> = ["Monitor: DP-1 Some Screen", "Window: New title (a1)", "Window: Other (b2)"]
+            .iter()
+            .filter_map(|line| parse(line))
+            .collect();
+        let found = |line| same(&sources, line).map(|source| source.line.as_str());
+        assert_eq!(found("Window: Old (title) (a1)"), Some("Window: New title (a1)"));
+        assert_eq!(found("Monitor: DP-1 Some Screen"), Some("Monitor: DP-1 Some Screen"));
+        // Closed, or never had an identifier: nothing, not some other window.
+        assert_eq!(found("Window: Other (c3)"), None);
+        assert_eq!(found("Window: Other"), None);
     }
 }
