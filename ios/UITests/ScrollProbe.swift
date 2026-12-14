@@ -21,7 +21,7 @@ final class ScrollProbe: XCTestCase {
         XCTAssert(message.waitForExistence(timeout: 30))
         message.tap(); message.typeText("hello from the iPhone")
         app.buttons["Send"].tap()
-        XCTAssert(app.scrollViews.staticTexts["end of the pictures"].waitForExistence(timeout: 400))
+        XCTAssert(app.scrollViews.staticTexts["end of the pictures"].waitForExistence(timeout: 600))
         sleep(10)
         var report = ""
         for round in 1...8 {

@@ -56,8 +56,13 @@ struct ChatView: View {
             .scrollDismissesKeyboard(.interactively)
             .modifier(FollowNewest(newest: messages.last, scroll: scroll))
             .modifier(AtTheTop {
-                guard !loadingOlder, let target = rowToReach(in: messages.map(\.id), drawn: drawn.ids) else { return }
-                scroll.scrollTo(target, anchor: .top)
+                guard !loadingOlder else { return }
+                if let target = rowToReach(in: messages.map(\.id), drawn: drawn.ids) {
+                    scroll.scrollTo(target, anchor: .top)
+                } else {
+                    // The spinner asks only once, when it comes into view.
+                    loadOlder(scroll)
+                }
             })
             // The message being changed comes into view, so its box can take the cursor.
             .onChange(of: editing?.id) {

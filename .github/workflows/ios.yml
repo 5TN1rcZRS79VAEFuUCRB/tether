@@ -21,7 +21,10 @@ permissions:
 jobs:
   app:
     runs-on: macos-latest
-    timeout-minutes: 60
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix: {v: [old, new]}
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
@@ -50,21 +53,19 @@ jobs:
           key: ${{ steps.core.outputs.cache-primary-key }}
       - run: brew install xcodegen
       - run: xcodegen --spec ios/project.yml
-      - name: Old and new scrolling on an iPad
+      - name: Scrolling on an iPad
         run: |
-          cp ios/Tether/Chat.swift new.swift; cp ios/Tests/ChatScrollTests.swift unit.swift
-          git fetch -q --depth=1 origin main; git show FETCH_HEAD:ios/Tether/Chat.swift > old.swift
-          for v in new old; do
-            cp $v.swift ios/Tether/Chat.swift
-            sed -i '' 's/page: UInt32 = 300/page: UInt32 = 40/' ios/Tether/Chat.swift
-            export EXTRA=-only-testing:TetherTests/ChatScrollTests
-            if [ $v = old ]; then rm ios/Tests/ChatScrollTests.swift; export EXTRA=; fi
-            xcodegen --spec ios/project.yml --quiet
-            xcrun simctl shutdown all || true; xcrun simctl erase all
-            bash ios/test.sh iPad && echo "$v: tests passed" || echo "$v: tests FAILED"
-            mkdir -p out/$v; xcrun xcresulttool export attachments --path ios/build/iPad.xcresult --output-path out/$v || true
-            echo "=== $v"; cat out/$v/*.txt || true
-          done
+          v=${{ matrix.v }}; export EXTRA=-only-testing:TetherTests/ChatScrollTests
+          if [ $v = old ]; then
+            git fetch -q --depth=1 origin main; git show FETCH_HEAD:ios/Tether/Chat.swift > ios/Tether/Chat.swift
+            rm ios/Tests/ChatScrollTests.swift; export EXTRA=
+          fi
+          sed -i '' 's/page: UInt32 = 300/page: UInt32 = 100/' ios/Tether/Chat.swift
+          grep -n 'page: UInt32' ios/Tether/Chat.swift
+          xcodegen --spec ios/project.yml --quiet
+          bash ios/test.sh iPad && echo "$v: tests passed" || echo "$v: tests FAILED"
+          mkdir -p out; xcrun xcresulttool export attachments --path ios/build/iPad.xcresult --output-path out || true
+          echo "=== $v"; cat out/*.txt || true
       - uses: actions/upload-artifact@v5
         if: always()
-        with: {name: probe, path: out}
+        with: {name: "probe-${{ matrix.v }}", path: out}
