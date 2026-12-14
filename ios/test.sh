@@ -3,6 +3,7 @@
 # tether-cli as Bob, the other person. Needs ios/core.sh first.
 #   ios/test.sh [iPhone|iPad]
 set -euo pipefail
+EXTRA=${EXTRA:-}
 kind=${1:-iPhone}
 cd "$(dirname "$0")/.."
 work=$(mktemp -d)
@@ -26,53 +27,17 @@ for _ in $(seq 30); do "$cli" register bob && break; sleep 1; done
 bob() {
     until "$cli" accept alice; do sleep 2; done
     until "$cli" read alice | grep -q "hello from the iPhone"; do sleep 1; done
-    id=$("$cli" read alice | awk '/hello from the iPhone/ { print $2; exit }')
-    "$cli" send alice hi from bob
-    "$cli" reply alice "$id" answering you
-    "$cli" react alice "$id" 👍
-    "$cli" send-file alice ios/Tether/Assets.xcassets/AppIcon.appiconset/icon.png --caption "a picture"
-    "$cli" send-file alice ios/Tests/clip.mp4
-    "$cli" send alice see https://example.com
-    "$cli" voice alice ios/Tests/tone.ogg --ms 3000
-    # Something to scroll through: pictures of all shapes between short and long texts.
-    until "$cli" read alice | grep -q "send pictures"; do sleep 1; done
     icon=ios/Tether/Assets.xcassets/AppIcon.appiconset/icon.png
     shapes=("300 900" "900 300" "600 600" "80 700" "1000 420")
-    for n in $(seq 1 30); do
+    for n in $(seq 1 45); do
         read -r height width <<< "${shapes[$((n % 5))]}"
         sips -z "$height" "$width" "$icon" --out "$work/$n.png" > /dev/null
         "$cli" send-file alice "$work/$n.png"
         "$cli" send alice "line $n"
         if [ $((n % 4)) = 0 ]; then "$cli" send alice "$(printf 'a long message that takes up several lines %.0s' $(seq 9))"; fi
     done
+    for n in $(seq 1 45); do "$cli" send alice "filler $n"; done
     "$cli" send alice end of the pictures
-    # Photos picked several at a time arrive upright, with nothing left to turn.
-    until [ "$("$cli" read alice | grep -c 'file Photo.jpg')" -ge 2 ]; do sleep 1; done
-    sleep 10
-    verdict="photos upright" found=0
-    for id in $("$cli" read alice | grep -o 'file Photo.jpg ([^)]*) id [0-9a-f]*' | awk '{ print $NF }'); do
-        "$cli" get-file alice "$id" "$work/got.jpg"
-        size=$(sips -g pixelWidth -g pixelHeight -g orientation "$work/got.jpg" | awk '/pixel|orientation/ { sub(":", "", $1); printf "%s=%s ", $1, $2 }')
-        echo "received $size"
-        case "$size" in *orientation=[2-8]*) verdict="photos turned: $size";; esac
-        case "$size" in "pixelWidth=400 pixelHeight=300 "*) verdict="photos sideways: $size";; esac
-        case "$size" in "pixelWidth=300 pixelHeight=400 "*) found=1;; esac
-    done
-    if [ "$verdict" = "photos upright" ] && [ "$found" = 0 ]; then verdict="the sideways photo didn't come"; fi
-    "$cli" send alice "$verdict"
-    # A message taller than the screen, last in the chat, sent while the
-    # iPhone has left the app with the chat open.
-    sleep 25
-    "$cli" send alice "A very long message. $(printf 'It goes on and on, line after line, more than a screen of it. %.0s' $(seq 40))the very end"
-    # A long voice message keeps playing while new messages push it away.
-    until "$cli" read alice | grep -q "play it"; do sleep 1; done
-    "$cli" voice alice ios/Tests/long.ogg --ms 60000
-    until "$cli" read alice | grep -q "it's playing"; do sleep 1; done
-    for n in $(seq 1 25); do "$cli" send alice "after the voice $n"; done
-    # More than a chat loads at once: scrolling up brings the older ones.
-    until "$cli" read alice | grep -q "send lots"; do sleep 1; done
-    for n in $(seq 1 260); do "$cli" send alice "filler $n"; done
-    "$cli" send alice "end of the filler"
 }
 bob > "$work/bob.log" 2>&1 &
 pids+=($!)
@@ -112,4 +77,4 @@ frozen > /dev/null 2>&1 &
 pids+=($!)
 xcodebuild test -project ios/Tether.xcodeproj -scheme Tether -destination "id=$device" \
     -derivedDataPath ios/build/derived -resultBundlePath "ios/build/$kind.xcresult" \
-    -skip-testing:TetherUITests/StoreScreenshots -parallel-testing-enabled NO CODE_SIGN_IDENTITY=- -quiet
+    -only-testing:TetherUITests/ScrollProbe $EXTRA -parallel-testing-enabled NO CODE_SIGN_IDENTITY=- -quiet

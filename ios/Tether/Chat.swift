@@ -27,6 +27,7 @@ struct ChatView: View {
     @State private var limit: UInt32 = Self.page
     @State private var loadingOlder = false
     @State private var openedAt = Date.now
+    @State private var drawn = DrawnRows()
     private static let page: UInt32 = 300
 
     var body: some View {
@@ -41,6 +42,8 @@ struct ChatView: View {
                         let newestMine = messages.last { $0.outgoing }?.id
                         ForEach(Array(messages.enumerated()), id: \.element.id) { index, message in
                             row(message, after: index > 0 ? messages[index - 1] : nil, newestMine: newestMine, scroll: scroll)
+                                .onAppear { drawn.ids.insert(message.id) }
+                                .onDisappear { drawn.ids.remove(message.id) }
                         }
                     }
                     .padding(.top, 12)
@@ -52,6 +55,10 @@ struct ChatView: View {
             .defaultScrollAnchor(.bottom)
             .scrollDismissesKeyboard(.interactively)
             .modifier(FollowNewest(newest: messages.last, scroll: scroll))
+            .modifier(AtTheTop {
+                guard !loadingOlder, let target = rowToReach(in: messages.map(\.id), drawn: drawn.ids) else { return }
+                scroll.scrollTo(target, anchor: .top)
+            })
             // The message being changed comes into view, so its box can take the cursor.
             .onChange(of: editing?.id) {
                 if let id = editing?.id { withAnimation { scroll.scrollTo(id, anchor: .center) } }
@@ -337,6 +344,39 @@ struct ChatView: View {
             withAnimation(arrived ? nil : .snappy(duration: 0.25)) { (conversation, messages) = loaded }
         }
         if reading { try? await client.sendReadReceipt(conversationId: id) }
+    }
+}
+
+/// Which messages the lazy list has drawn just now. A class, so that keeping
+/// count while scrolling doesn't draw the chat again.
+final class DrawnRows {
+    var ids: Set<String> = []
+}
+
+/// The list guesses the heights of rows it hasn't drawn. After older messages
+/// load, a wrong guess can leave the oldest ones above the top edge, where
+/// scrolling can't reach. Called when scrolling stops at the top: the message
+/// to scroll to so they can be reached again, or nil if none are missing.
+/// `messages` is oldest first.
+func rowToReach(in messages: [String], drawn: Set<String>) -> String? {
+    guard let top = messages.firstIndex(where: drawn.contains), top > 0 else { return nil }
+    // Just the one above, so you keep your place.
+    return messages[top - 1]
+}
+
+/// Says when scrolling has come to rest at the very top.
+private struct AtTheTop: ViewModifier {
+    let action: () -> Void
+
+    func body(content: Content) -> some View {
+        if #available(iOS 18, *) {
+            content.onScrollPhaseChange { _, new, context in
+                let place = context.geometry
+                if new == .idle, place.contentOffset.y + place.contentInsets.top <= 1 { action() }
+            }
+        } else {
+            content
+        }
     }
 }
 
