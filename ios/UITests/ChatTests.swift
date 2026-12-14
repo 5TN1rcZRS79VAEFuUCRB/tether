@@ -25,6 +25,11 @@ final class ChatTests: XCTestCase {
         }
     }
 
+    /// A tap that many points off the middle of a button.
+    private func tapBeside(_ button: XCUIElement, dx: CGFloat, dy: CGFloat) {
+        button.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).withOffset(CGVector(dx: dx, dy: dy)).tap()
+    }
+
     /// Where the numbered lines between the pictures are on the screen.
     private func lines() -> [String: CGFloat] {
         guard let snapshot = try? app.snapshot() else { return [:] }
@@ -300,7 +305,8 @@ final class ChatTests: XCTestCase {
         app.buttons["Call"].tap()
         wait(app.buttons["Full Screen"])
         shot("3-shared-screen")
-        app.buttons["Full Screen"].tap()
+        // Fingers land beside the little arrows, so all around them counts.
+        tapBeside(app.buttons["Full Screen"], dx: -14, dy: 0)
         let exit = app.buttons["Exit Full Screen"]
         wait(exit)
         sleep(5)
@@ -321,7 +327,7 @@ final class ChatTests: XCTestCase {
             exit.tap()
             wait(app.buttons["Full Screen"])
         }
-        app.buttons["Back to Chat"].tap()
+        tapBeside(app.buttons["Back to Chat"], dx: 0, dy: 16)
         let bar = app.buttons["Return to Call"]
         wait(bar)
         sleep(1)

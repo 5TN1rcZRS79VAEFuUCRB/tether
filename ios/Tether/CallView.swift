@@ -63,10 +63,11 @@ struct CallView: View {
             }
             .padding(.horizontal, 56)
             HStack {
-                Button("Back to Chat", systemImage: "chevron.down") { call.hidden = true }
-                    .labelStyle(.iconOnly)
-                    .font(.title2)
-                    .padding(8)
+                // Only what's in the label takes taps, so the room around the icon is too.
+                Button { call.hidden = true } label: {
+                    Image(systemName: "chevron.down").font(.title2).frame(width: 44, height: 44).contentShape(.rect)
+                }
+                .accessibilityLabel("Back to Chat")
                 Spacer()
             }
         }
@@ -90,12 +91,15 @@ struct CallView: View {
         }
         .overlay(alignment: .topTrailing) {
             if !fullScreen {
-                Button("Full Screen", systemImage: "arrow.up.left.and.arrow.down.right") { setFullScreen(true) }
-                    .labelStyle(.iconOnly)
-                    .padding(10)
-                    .background(.black.opacity(0.55), in: .circle)
-                    .foregroundStyle(.white)
-                    .padding(8)
+                Button { setFullScreen(true) } label: {
+                    Image(systemName: "arrow.up.left.and.arrow.down.right")
+                        .frame(width: 38, height: 38)
+                        .background(.black.opacity(0.55), in: .circle)
+                        .foregroundStyle(.white)
+                        .padding(8)
+                        .contentShape(.rect)
+                }
+                .accessibilityLabel("Full Screen")
             }
         }
         .overlay(alignment: .topLeading) {
