@@ -24,7 +24,7 @@ jobs:
     timeout-minutes: 90
     strategy:
       fail-fast: false
-      matrix: {v: [old, new]}
+      matrix: {v: [old, new], copy: [1, 2]}
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
@@ -65,7 +65,9 @@ jobs:
           xcodegen --spec ios/project.yml --quiet
           bash ios/test.sh iPad && echo "$v: tests passed" || echo "$v: tests FAILED"
           mkdir -p out; xcrun xcresulttool export attachments --path ios/build/iPad.xcresult --output-path out || true
-          echo "=== $v"; cat out/*.txt || true
+          cp -R ios/build/screenshots out/frozen || true
+          xcrun xcresulttool get test-results summary --path ios/build/iPad.xcresult > out/summary.json || true
+          echo "=== $v"; grep -h "^round" out/*.txt || true; grep -i failureText out/summary.json || true; ls out/frozen || true
       - uses: actions/upload-artifact@v5
         if: always()
-        with: {name: "probe-${{ matrix.v }}", path: out}
+        with: {name: "probe-${{ matrix.v }}-${{ matrix.copy }}", path: out}
