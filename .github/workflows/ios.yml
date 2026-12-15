@@ -21,10 +21,10 @@ permissions:
 jobs:
   app:
     runs-on: macos-latest
-    timeout-minutes: 90
+    timeout-minutes: 150
     strategy:
       fail-fast: false
-      matrix: {v: [old, new], copy: [1, 2]}
+      matrix: {copy: [1]}
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
@@ -53,21 +53,23 @@ jobs:
           key: ${{ steps.core.outputs.cache-primary-key }}
       - run: brew install xcodegen
       - run: xcodegen --spec ios/project.yml
-      - name: Scrolling on an iPad
+      - name: Scrolling on an iPad, old then new
         run: |
-          v=${{ matrix.v }}; export EXTRA=-only-testing:TetherTests/ChatScrollTests
-          if [ $v = old ]; then
-            git fetch -q --depth=1 origin main; git show FETCH_HEAD:ios/Tether/Chat.swift > ios/Tether/Chat.swift
-            rm ios/Tests/ChatScrollTests.swift; export EXTRA=
-          fi
-          sed -i '' 's/page: UInt32 = 300/page: UInt32 = 100/' ios/Tether/Chat.swift
-          grep -n 'page: UInt32' ios/Tether/Chat.swift
-          xcodegen --spec ios/project.yml --quiet
-          bash ios/test.sh iPad && echo "$v: tests passed" || echo "$v: tests FAILED"
-          mkdir -p out; xcrun xcresulttool export attachments --path ios/build/iPad.xcresult --output-path out || true
-          cp -R ios/build/screenshots out/frozen || true
-          xcrun xcresulttool get test-results summary --path ios/build/iPad.xcresult > out/summary.json || true
-          echo "=== $v"; grep -h "^round" out/*.txt || true; grep -i failureText out/summary.json || true; ls out/frozen || true
+          cp ios/Tether/Chat.swift new.swift; cp ios/Tests/ChatScrollTests.swift unit.swift
+          git fetch -q --depth=1 origin main; git show FETCH_HEAD:ios/Tether/Chat.swift > old.swift
+          for v in old new; do
+            cp $v.swift ios/Tether/Chat.swift; export EXTRA=
+            if [ $v = new ]; then cp unit.swift ios/Tests/ChatScrollTests.swift; export EXTRA=-only-testing:TetherTests/ChatScrollTests; else rm -f ios/Tests/ChatScrollTests.swift; fi
+            sed -i '' 's/page: UInt32 = 300/page: UInt32 = 100/' ios/Tether/Chat.swift
+            xcodegen --spec ios/project.yml --quiet
+            xcrun simctl shutdown all || true; xcrun simctl erase all
+            rm -rf ios/build/screenshots
+            bash ios/test.sh iPad && echo "$v: tests passed" || echo "$v: tests FAILED"
+            mkdir -p out/$v; xcrun xcresulttool export attachments --path ios/build/iPad.xcresult --output-path out/$v || true
+            cp -R ios/build/screenshots out/$v/frozen || true
+            xcrun xcresulttool get test-results summary --path ios/build/iPad.xcresult > out/$v/summary.json || true
+            echo "=== $v"; grep -h "^round" out/$v/*.txt || true; grep -i failureText out/$v/summary.json || true; ls out/$v/frozen || true
+          done
       - uses: actions/upload-artifact@v5
         if: always()
-        with: {name: "probe-${{ matrix.v }}-${{ matrix.copy }}", path: out}
+        with: {name: probe, path: out}

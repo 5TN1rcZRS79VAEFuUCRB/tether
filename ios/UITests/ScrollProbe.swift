@@ -17,6 +17,10 @@ final class ScrollProbe: XCTestCase {
         XCTAssert(them.waitForExistence(timeout: 30))
         them.tap(); them.typeText("bob")
         app.buttons["Start"].tap()
+        // Bob may not be signed up yet.
+        for _ in 1...10 where !app.textViews["message"].waitForExistence(timeout: 6) {
+            if app.buttons["Start"].exists { app.buttons["Start"].tap() }
+        }
         let message = app.textViews["message"]
         XCTAssert(message.waitForExistence(timeout: 30))
         message.tap(); message.typeText("hello from the iPhone")
