@@ -7,6 +7,8 @@ struct CallView: View {
     @State private var controls = true
     /// The shared screen or camera on the whole display, if any.
     @State private var fullID: String?
+    /// Where the full-screen exit is, on the display.
+    @State private var exitFrame = CGRect.null
 
     private var full: Tile? { fullID.flatMap { id in call.tiles.first { $0.id == id } } }
     private var fullScreen: Bool { full != nil }
@@ -88,10 +90,11 @@ struct CallView: View {
     /// A shared screen or camera that can be zoomed into; in full screen a
     /// tap shows or hides the buttons.
     private func zoomable(_ tile: Tile) -> some View {
-        Zoomable { place, size in
+        Zoomable { place, _ in
             guard fullScreen else { return }
-            // The picture can get a tap meant for the button in its corner.
-            if place.x > size.width - 250, place.y < 100 {
+            // The picture can get a tap meant for the exit; it sits lower under
+            // the notch on an upright picture than on a sideways one.
+            if exitFrame.insetBy(dx: -24, dy: -24).contains(place) {
                 setFullScreen(nil)
             } else {
                 withAnimation { controls.toggle() }
@@ -138,6 +141,7 @@ struct CallView: View {
                 }
                 .accessibilityLabel("Exit Full Screen")
                 .opacity(controls ? 1 : 0.5)
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { exitFrame = $0 }
             }
             Spacer()
         }
@@ -332,7 +336,7 @@ private struct VolumeButton: View {
 /// Pinch or double-tap to zoom, drag to look around, tap for the buttons,
 /// swipe down (when not zoomed in) to leave.
 struct Zoomable<Content: View>: View {
-    /// With where, and the size of the area.
+    /// With where on the display, and the size of the area.
     let onTap: (CGPoint, CGSize) -> Void
     let onSwipeDown: () -> Void
     @ViewBuilder let content: Content
@@ -368,7 +372,7 @@ struct Zoomable<Content: View>: View {
                         offset = .zero
                     }
                 }
-                .onTapGesture { onTap($0, area.size) }
+                .onTapGesture(coordinateSpace: .global) { onTap($0, area.size) }
         }
         .clipped()
     }
