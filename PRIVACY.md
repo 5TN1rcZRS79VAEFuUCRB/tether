@@ -25,7 +25,10 @@ There's no phone number or email address to give, and Tether never looks at
 your contacts.
 
 **While you're using Tether:** your device tells the server so, and your other
-devices stay quiet. That's kept in memory only, until you stop.
+devices stay quiet. That's kept in memory only, until you stop. The server
+also remembers, in memory only and for at most three days, which of your
+phones it woke to show a message from which conversation, so that reading
+it on another device can clear that notification.
 
 **IP addresses:** the server counts sign-ups, device links and account
 recoveries per IP address for up to a day, in memory only. The call relay's

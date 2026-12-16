@@ -7,7 +7,8 @@ included, on Linux, Windows, Android and iPhone.
 **Status:** young, but in daily use. The desktop app (Linux and Windows), the
 Android app and the iPhone and iPad app all have chats, groups, voice
 messages, voice and video calls and screen sharing with sound, and ring while
-closed. Phones can share their screen too. New devices get your history, and
+closed. Android phones can share their screen too (iPhones and iPads can't
+yet). New devices get your history, and
 a recovery key restores your account if you lose them all. You can change
 your username once a week; the old one stays yours for 30 days, so nobody can
 pose as you. Downloads are on the
@@ -137,7 +138,7 @@ every push and keeps the result as a download on the run.
 
 ```powershell
 desktop\windows\bundle.ps1
-iscc /DVersion=0.2.33 desktop\windows\tether.iss
+iscc /DVersion=0.2.34 desktop\windows\tether.iss
 ```
 
 It installs for the current user, without an administrator prompt, and
