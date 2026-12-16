@@ -5,7 +5,11 @@ struct CallView: View {
     let call: Call
     @Environment(AppModel.self) private var model
     @State private var controls = true
-    @State private var fullScreen = false
+    /// The shared screen or camera on the whole display, if any.
+    @State private var fullID: String?
+
+    private var full: Tile? { fullID.flatMap { id in call.tiles.first { $0.id == id } } }
+    private var fullScreen: Bool { full != nil }
 
     private var calls: Calls { model.calls }
     private var iPad: Bool { UIDevice.current.userInterfaceIdiom == .pad }
@@ -14,9 +18,9 @@ struct CallView: View {
         let screen = call.tiles.first { $0.screen && !$0.local }
         ZStack {
             Color.black.ignoresSafeArea()
-            if let screen, fullScreen {
+            if let full {
                 // The picture fills the display; its buttons keep clear of the edges.
-                sharedScreen(screen).ignoresSafeArea().overlay { fullScreenButtons(screen) }
+                zoomable(full).ignoresSafeArea().overlay { fullScreenButtons(full) }
             } else {
                 VStack(spacing: 8) {
                     header
@@ -35,7 +39,8 @@ struct CallView: View {
         .environment(\.colorScheme, .dark)
         .statusBarHidden(fullScreen)
         .persistentSystemOverlays(fullScreen ? .hidden : .automatic)
-        .onChange(of: screen == nil) { if screen == nil { setFullScreen(false) } }
+        // Whoever was on the whole display left, or stopped sharing.
+        .onChange(of: fullID != nil && full == nil) { _, gone in if gone { setFullScreen(nil) } }
         // In full screen the buttons get out of the way after a moment.
         .task(id: fullScreen && controls) {
             guard fullScreen, controls, (try? await Task.sleep(for: .seconds(3))) != nil else { return }
@@ -51,7 +56,7 @@ struct CallView: View {
         }
         .onDisappear {
             UIApplication.shared.isIdleTimerDisabled = false
-            if fullScreen { setFullScreen(false) }
+            if fullScreen { setFullScreen(nil) }
         }
     }
 
@@ -75,45 +80,51 @@ struct CallView: View {
     }
 
     private func sharedScreen(_ screen: Tile) -> some View {
+        zoomable(screen)
+            .overlay(alignment: .topTrailing) { fullScreenButton(screen) }
+            .overlay(alignment: .topLeading) { VolumeButton(tile: screen).padding(8) }
+    }
+
+    /// A shared screen or camera that can be zoomed into; in full screen a
+    /// tap shows or hides the buttons.
+    private func zoomable(_ tile: Tile) -> some View {
         Zoomable { place, size in
             guard fullScreen else { return }
             // The picture can get a tap meant for the button in its corner.
             if place.x > size.width - 250, place.y < 100 {
-                setFullScreen(false)
+                setFullScreen(nil)
             } else {
                 withAnimation { controls.toggle() }
             }
         } onSwipeDown: {
-            if fullScreen { setFullScreen(false) }
+            if fullScreen { setFullScreen(nil) }
         } content: {
             // The video would keep the touches to itself.
-            TileView(tile: screen, fit: true, label: controls).allowsHitTesting(false)
-        }
-        .overlay(alignment: .topTrailing) {
-            if !fullScreen {
-                Button { setFullScreen(true) } label: {
-                    Image(systemName: "arrow.up.left.and.arrow.down.right")
-                        .frame(width: 38, height: 38)
-                        .background(.black.opacity(0.55), in: .circle)
-                        .foregroundStyle(.white)
-                        .padding(8)
-                        .contentShape(.rect)
-                }
-                .accessibilityLabel("Full Screen")
-            }
-        }
-        .overlay(alignment: .topLeading) {
-            if !fullScreen { VolumeButton(tile: screen).padding(8) }
+            TileView(tile: tile, fit: true, label: controls || !fullScreen).allowsHitTesting(false)
         }
     }
 
+    /// Puts a shared screen, or someone's camera, on the whole display.
+    private func fullScreenButton(_ tile: Tile, small: Bool = false) -> some View {
+        Button { setFullScreen(tile) } label: {
+            Image(systemName: "arrow.up.left.and.arrow.down.right")
+                .font(small ? .footnote : .body)
+                .frame(width: small ? 30 : 38, height: small ? 30 : 38)
+                .background(.black.opacity(0.55), in: .circle)
+                .foregroundStyle(.white)
+                .padding(small ? 4 : 8)
+                .contentShape(.rect)
+        }
+        .accessibilityLabel(tile.screen ? "Full Screen" : "Full Screen for \(tile.name)")
+    }
+
     /// The way out is always there; it only gets out of the way a little.
-    private func fullScreenButtons(_ screen: Tile) -> some View {
+    private func fullScreenButtons(_ tile: Tile) -> some View {
         VStack {
             HStack {
-                if controls { VolumeButton(tile: screen) }
+                if controls { VolumeButton(tile: tile) }
                 Spacer()
-                Button { setFullScreen(false) } label: {
+                Button { setFullScreen(nil) } label: {
                     // The same size either way: a tap as it fades still lands.
                     HStack {
                         Image(systemName: "arrow.down.right.and.arrow.up.left")
@@ -137,7 +148,11 @@ struct CallView: View {
         ScrollView(.horizontal) {
             HStack {
                 ForEach(call.tiles.filter { $0.id != screen.id }) { tile in
-                    TileView(tile: tile).overlay(alignment: .topLeading) { VolumeButton(tile: tile).padding(4) }.frame(width: 150)
+                    TileView(tile: tile)
+                        .overlay(alignment: .topLeading) { VolumeButton(tile: tile).padding(4) }
+                        // Someone's camera can have the whole display too.
+                        .overlay(alignment: .topTrailing) { if !tile.local { fullScreenButton(tile, small: true) } }
+                        .frame(width: 150)
                 }
             }
         }
@@ -152,6 +167,9 @@ struct CallView: View {
             // Just the two of you: them on the whole screen, you in the corner.
             TileView(tile: others[0], fit: true)
                 .overlay(alignment: .topLeading) { VolumeButton(tile: others[0]).padding(8) }
+                .overlay(alignment: .bottomTrailing) {
+                    if others[0].video != nil { fullScreenButton(others[0]) }
+                }
                 .overlay(alignment: .topTrailing) {
                     TileView(tile: me, small: true).frame(width: 100, height: 150).padding(12)
                 }
@@ -161,7 +179,11 @@ struct CallView: View {
                 ForEach(Array(stride(from: 0, to: call.tiles.count, by: columns)), id: \.self) { start in
                     GridRow {
                         ForEach(call.tiles[start..<min(start + columns, call.tiles.count)]) { tile in
-                            TileView(tile: tile).overlay(alignment: .topLeading) { VolumeButton(tile: tile).padding(8) }
+                            TileView(tile: tile)
+                                .overlay(alignment: .topLeading) { VolumeButton(tile: tile).padding(8) }
+                                .overlay(alignment: .topTrailing) {
+                                    if !tile.local, tile.video != nil { fullScreenButton(tile, small: true) }
+                                }
                         }
                     }
                 }
@@ -195,16 +217,17 @@ struct CallView: View {
         .frame(maxWidth: .infinity)
     }
 
-    /// Turns the picture to suit a shared screen, even with rotation locked.
-    private func setFullScreen(_ on: Bool) {
-        fullScreen = on
+    /// Puts `tile` (or with `nil`, nothing) on the whole display, turning
+    /// the iPhone to suit the picture even with rotation locked.
+    private func setFullScreen(_ tile: Tile?) {
+        fullID = tile?.id
         controls = true
         // An iPad shows it well either way up.
         if iPad { return }
-        let size = call.tiles.first { $0.screen && !$0.local }?.video?.dimensions
-        let wide = size.map { $0.width >= $0.height } ?? true
+        let size = tile?.video?.dimensions
+        let wide = size.map { $0.width >= $0.height } ?? (tile?.screen ?? false)
         let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene
-        scene?.requestGeometryUpdate(.iOS(interfaceOrientations: on && wide ? .landscape : .portrait)) { _ in }
+        scene?.requestGeometryUpdate(.iOS(interfaceOrientations: tile != nil && wide ? .landscape : .portrait)) { _ in }
     }
 }
 

@@ -184,12 +184,16 @@ private fun CallContent(call: Call, calls: Calls, onHide: () -> Unit) {
     var controls by rememberSaveable { mutableStateOf(true) }
     val room = call.room
     val screen = tiles.firstOrNull { it.screen && !it.local }
-    // Watching a shared screen on the whole phone, turned to suit it.
-    var fullScreen by rememberSaveable { mutableStateOf(false) }
-    val screenShape = videoShape(screen?.video)
-    LaunchedEffect(screen == null) { if (screen == null) fullScreen = false }
-    FullScreenMode(fullScreen, landscape = (screenShape ?: 1.6f) >= 1f)
-    BackHandler(fullScreen) { fullScreen = false }
+    // Watching a shared screen (or someone's camera) on the whole phone,
+    // turned to suit it.
+    var fullKey by rememberSaveable { mutableStateOf<String?>(null) }
+    val full = tiles.firstOrNull { it.key == fullKey }
+    val fullScreen = full != null
+    val fullShape = videoShape(full?.video)
+    // Whoever was on the whole display left, or stopped sharing.
+    LaunchedEffect(fullKey != null && full == null) { if (fullKey != null && full == null) fullKey = null }
+    FullScreenMode(fullScreen, landscape = (fullShape ?: if (full?.screen != false) 1.6f else 0.75f) >= 1f)
+    BackHandler(fullScreen) { fullKey = null }
     // Back goes to the chat; the call carries on.
     BackHandler(!fullScreen) { onHide() }
     KeepScreenOn(tiles.any { !it.local && it.video != null })
@@ -201,16 +205,17 @@ private fun CallContent(call: Call, calls: Calls, onHide: () -> Unit) {
         }
     }
 
-    if (fullScreen && room != null && screen != null) {
+    if (full != null && room != null) {
         SharedScreen(
-            room, screen, Modifier.fillMaxSize().background(Color.Black),
+            room, full, Modifier.fillMaxSize().background(Color.Black),
             fullScreen = true,
             showButtons = controls,
             onTap = { controls = !controls },
-            onFullScreen = { fullScreen = false },
+            onFullScreen = { fullKey = null },
         )
         return
     }
+    val showFull = { tile: Tile -> fullKey = tile.key; controls = true }
 
     Box(Modifier.fillMaxSize().background(CallBackground)) {
         Column(Modifier.fillMaxSize().safeDrawingPadding()) {
@@ -242,7 +247,7 @@ private fun CallContent(call: Call, calls: Calls, onHide: () -> Unit) {
                             fullScreen = false,
                             showButtons = controls,
                             onTap = { controls = !controls },
-                            onFullScreen = { fullScreen = true; controls = true },
+                            onFullScreen = { showFull(screen) },
                         )
                         if (controls) {
                             LazyRow(
@@ -250,7 +255,11 @@ private fun CallContent(call: Call, calls: Calls, onHide: () -> Unit) {
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 items(tiles.filter { it.key != screen.key }, key = { it.key }) { tile ->
-                                    TileView(room, tile, Modifier.width(160.dp).fillMaxSize())
+                                    Box(Modifier.width(160.dp).fillMaxSize()) {
+                                        TileView(room, tile, Modifier.fillMaxSize())
+                                        // Someone's camera can have the whole display too.
+                                        if (!tile.local) FullScreenButton(tile, Modifier.align(Alignment.TopEnd)) { showFull(tile) }
+                                    }
                                 }
                             }
                         }
@@ -262,6 +271,9 @@ private fun CallContent(call: Call, calls: Calls, onHide: () -> Unit) {
                         // Just the two of you: them on the whole screen, shown
                         // whole, and you in a small window in the corner.
                         TileView(room, others[0], Modifier.fillMaxSize().padding(8.dp), fit = true)
+                        if (others[0].video != null) {
+                            FullScreenButton(others[0], Modifier.align(Alignment.BottomEnd).padding(12.dp)) { showFull(others[0]) }
+                        }
                         TileView(
                             room,
                             me,
@@ -269,7 +281,7 @@ private fun CallContent(call: Call, calls: Calls, onHide: () -> Unit) {
                             small = true,
                         )
                     } else {
-                        Grid(room, tiles)
+                        Grid(room, tiles, showFull)
                     }
                 }
             }
@@ -317,13 +329,20 @@ private fun Toggle(on: Boolean, label: String, icon: androidx.compose.ui.graphic
 }
 
 @Composable
-private fun BoxScope.Grid(room: Room, tiles: List<Tile>) {
+private fun BoxScope.Grid(room: Room, tiles: List<Tile>, onFullScreen: (Tile) -> Unit) {
     val columns = ceil(sqrt(tiles.size.toDouble())).toInt().coerceAtLeast(1)
     val rows = tiles.chunked(columns)
     Column(Modifier.fillMaxSize().padding(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         rows.forEach { row ->
             Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                row.forEach { tile -> TileView(room, tile, Modifier.weight(1f).fillMaxSize()) }
+                row.forEach { tile ->
+                    Box(Modifier.weight(1f).fillMaxSize()) {
+                        TileView(room, tile, Modifier.fillMaxSize())
+                        if (!tile.local && tile.video != null) {
+                            FullScreenButton(tile, Modifier.align(Alignment.TopEnd)) { onFullScreen(tile) }
+                        }
+                    }
+                }
                 repeat(columns - row.size) { Box(Modifier.weight(1f)) }
             }
         }
@@ -431,6 +450,19 @@ private fun VolumeButton(room: Room, tile: Tile, modifier: Modifier) {
  * Someone's shared screen: pinch (or double-tap) to zoom in on part of it,
  * drag to look around, tap to show or hide the buttons.
  */
+/** Puts someone's camera on the whole display. */
+@Composable
+private fun FullScreenButton(tile: Tile, modifier: Modifier, onClick: () -> Unit) {
+    FilledTonalIconButton(
+        onClick,
+        modifier.padding(4.dp).size(40.dp),
+        colors = IconButtonDefaults.filledTonalIconButtonColors(
+            containerColor = Color.Black.copy(alpha = 0.55f),
+            contentColor = Color.White,
+        ),
+    ) { Icon(Icons.Default.Fullscreen, if (tile.screen) "Full Screen" else "Full Screen for ${tile.name}") }
+}
+
 @Composable
 private fun SharedScreen(
     room: Room,

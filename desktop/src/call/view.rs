@@ -9,7 +9,7 @@ use std::{
 
 use adw::prelude::*;
 use gtk::{
-    gdk,
+    gdk, gio,
     glib::{self, clone},
 };
 
@@ -35,6 +35,9 @@ struct Tile {
     paused: Cell<bool>,
     /// How loud they (or their screen's sound) play; not on your own tiles.
     volume: Option<gtk::MenuButton>,
+    /// Puts the tile on the whole window; not on your own tiles.
+    full: Option<gtk::Button>,
+    name: String,
 }
 
 /// The call, shown in the main window's content side.
@@ -57,6 +60,16 @@ pub struct CallWindow {
     volume_changed: VolumeChanged,
     /// Identities whose shared screen has its own sound.
     screen_sound: RefCell<HashSet<String>>,
+    /// The tile on the whole window, if any.
+    full: RefCell<Option<Full>>,
+}
+
+/// A tile on the whole window, and how the window was before.
+struct Full {
+    key: String,
+    was_full_screen: bool,
+    /// Whether the conversation list was hidden already.
+    was_collapsed: Option<bool>,
 }
 
 impl CallWindow {
@@ -150,7 +163,36 @@ impl CallWindow {
             encrypted: Cell::new(true),
             volume_changed: VolumeChanged::default(),
             screen_sound: RefCell::default(),
+            full: RefCell::default(),
         });
+        let actions = gio::SimpleActionGroup::new();
+        let full_screen = gio::SimpleAction::new("full-screen", Some(glib::VariantTy::STRING));
+        full_screen.connect_activate(clone!(
+            #[weak]
+            view,
+            move |_, key| {
+                let key = key.and_then(|key| key.get::<String>()).unwrap_or_default();
+                let showing = view.full.borrow().as_ref().is_some_and(|full| full.key == key);
+                view.set_full(if showing { None } else { Some(&key) });
+            }
+        ));
+        actions.add_action(&full_screen);
+        view.root.insert_action_group("call", Some(&actions));
+        let keys = gtk::EventControllerKey::new();
+        keys.connect_key_pressed(clone!(
+            #[weak]
+            view,
+            #[upgrade_or]
+            glib::Propagation::Proceed,
+            move |_, key, _, _| {
+                if key == gdk::Key::Escape && view.full.borrow().is_some() {
+                    view.set_full(None);
+                    return glib::Propagation::Stop;
+                }
+                glib::Propagation::Proceed
+            }
+        ));
+        view.root.add_controller(keys);
         view.add_person(ME, &format!("{my_name} (you)"), my_picture);
         view.microphone.connect_toggled(|button| {
             let on = button.is_active();
@@ -262,6 +304,24 @@ impl CallWindow {
             overlay.add_overlay(&button);
             button
         });
+        // Someone's camera or screen can have the whole window.
+        let full = (identity != ME).then(|| {
+            let button = gtk::Button::builder()
+                .icon_name("view-fullscreen-symbolic")
+                .tooltip_text("Full Screen")
+                .action_name("call.full-screen")
+                .action_target(&key.to_variant())
+                .halign(gtk::Align::End)
+                .valign(gtk::Align::End)
+                .margin_end(8)
+                .margin_bottom(8)
+                .build();
+            button.add_css_class("circular");
+            button.add_css_class("osd");
+            button.update_property(&[gtk::accessible::Property::Label(&format!("Full Screen for {name}"))]);
+            overlay.add_overlay(&button);
+            button
+        });
         overlay.add_css_class("call-tile");
         overlay.set_overflow(gtk::Overflow::Hidden);
         overlay.set_size_request(240, 160);
@@ -285,6 +345,8 @@ impl CallWindow {
                 slot: RefCell::default(),
                 paused: Cell::new(false),
                 volume,
+                full,
+                name: name.to_owned(),
             },
         );
         self.relayout();
@@ -357,6 +419,10 @@ impl CallWindow {
         }
         let order = self.order.borrow();
         let tiles = self.tiles.borrow();
+        if let Some(tile) = self.full.borrow().as_ref().and_then(|full| tiles.get(&full.key)) {
+            self.grid.attach(&tile.child, 0, 0, 1, 1);
+            return;
+        }
         let count = order.len().max(1);
         let columns = (count as f64).sqrt().ceil() as usize;
         for (index, key) in order.iter().enumerate() {
@@ -366,7 +432,67 @@ impl CallWindow {
         }
     }
 
+    /// Put `key`'s tile on the whole window (full screen), or with `None`
+    /// go back to everyone's.
+    fn set_full(&self, key: Option<&str>) {
+        let window = self.root.root().and_downcast::<gtk::Window>();
+        // The conversation list beside the call goes too.
+        let split =
+            self.root.ancestor(adw::NavigationSplitView::static_type()).and_downcast::<adw::NavigationSplitView>();
+        let before = self.full.borrow_mut().take();
+        let (was_full_screen, was_collapsed) = match &before {
+            Some(full) => (full.was_full_screen, full.was_collapsed),
+            None => (
+                window.as_ref().is_some_and(|window| window.is_fullscreen()),
+                split.as_ref().map(|split| split.is_collapsed()),
+            ),
+        };
+        if let Some(key) = key.filter(|key| self.tiles.borrow().contains_key(*key)) {
+            *self.full.borrow_mut() = Some(Full { key: key.to_owned(), was_full_screen, was_collapsed });
+        }
+        let full = self.full.borrow().as_ref().map(|full| full.key.clone());
+        for (key, tile) in self.tiles.borrow().iter() {
+            if let Some(button) = &tile.full {
+                let this = full.as_deref() == Some(key.as_str());
+                button.set_icon_name(if this { "view-restore-symbolic" } else { "view-fullscreen-symbolic" });
+                button.set_tooltip_text(Some(if this { "Exit Full Screen" } else { "Full Screen" }));
+                let label = if this { "Exit Full Screen".to_owned() } else { format!("Full Screen for {}", tile.name) };
+                button.update_property(&[gtk::accessible::Property::Label(&label)]);
+            }
+        }
+        self.root.set_reveal_top_bars(full.is_none());
+        self.root.set_reveal_bottom_bars(full.is_none());
+        if full.is_some() {
+            self.root.add_css_class("call-full");
+        } else {
+            self.root.remove_css_class("call-full");
+        }
+        if let Some(split) = split {
+            match (full.is_some(), was_collapsed) {
+                (true, _) => {
+                    split.set_collapsed(true);
+                    split.set_show_content(true);
+                }
+                (false, Some(collapsed)) => split.set_collapsed(collapsed),
+                (false, None) => {}
+            }
+        }
+        if let Some(window) = window
+            && !was_full_screen
+        {
+            if full.is_some() {
+                window.fullscreen();
+            } else {
+                window.unfullscreen();
+            }
+        }
+        self.relayout();
+    }
+
     fn remove_tile(&self, key: &str) {
+        if self.full.borrow().as_ref().is_some_and(|full| full.key == key) {
+            self.set_full(None);
+        }
         if self.tiles.borrow_mut().remove(key).is_some() {
             self.order.borrow_mut().retain(|k| k != key);
             self.relayout();

@@ -148,6 +148,14 @@ button.reaction.mine {
     border-radius: 12px;
     background-color: alpha(currentColor, 0.08);
 }
+/* One person's camera or screen on the whole window. */
+.call-full {
+    background-color: black;
+}
+.call-full .call-tile {
+    border-radius: 0;
+    background-color: black;
+}
 .call-tile.speaking {
     outline: 3px solid var(--accent-color);
     outline-offset: -3px;

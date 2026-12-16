@@ -327,6 +327,16 @@ final class ChatTests: XCTestCase {
             exit.tap()
             wait(app.buttons["Full Screen"])
         }
+        // Someone's camera, under the shared screen, can have the display too.
+        let camera = app.buttons["Full Screen for bob"]
+        wait(camera)
+        tapBeside(camera, dx: -10, dy: 0)
+        wait(exit)
+        sleep(1)
+        shot("3-full-screen-camera")
+        XCTAssertFalse(app.buttons["Full Screen"].exists, "the camera has the whole display")
+        exit.tap()
+        wait(app.buttons["Full Screen"])
         tapBeside(app.buttons["Back to Chat"], dx: 0, dy: 16)
         let bar = app.buttons["Return to Call"]
         wait(bar)
