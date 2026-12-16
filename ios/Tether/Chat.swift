@@ -230,6 +230,8 @@ struct ChatView: View {
                 model.calls.start(conversation, callId: callId, video: video)
             }
         case .select: selecting = message
+        // Needs the whole album: the row's caller handles it.
+        case .saveAll: break
         case .report:
             if let person = try? client.person(userId: message.senderUserId) {
                 reporting = .init(person: person, message: message)
