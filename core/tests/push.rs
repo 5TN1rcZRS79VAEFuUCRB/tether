@@ -188,6 +188,8 @@ async fn a_message_kept_quiet_for_another_device_is_announced_if_nobody_looks() 
     laptop.sync().await.unwrap();
     laptop.mark_read(&chat).unwrap();
     laptop.send_read_receipt(&chat).await.unwrap();
+    // Only the quiet wake that takes back the first message's notification.
+    assert_eq!(next(&mut pushes).await.kind, "background");
     tokio::time::sleep(Duration::from_millis(1_500)).await;
     none(&mut pushes).await;
 }
@@ -223,4 +225,53 @@ async fn a_phone_catching_up_stays_quiet_about_what_was_read_elsewhere() {
     let mut events = phone.events();
     phone.sync().await.unwrap();
     assert_eq!(quiet(&mut events), [true, true, false], "only the unread one notifies");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn reading_on_another_device_wakes_the_phone_to_take_its_notification_back() {
+    let (apns, mut pushes) = fake_apns().await;
+    let keys = tempfile::tempdir().unwrap();
+    let key = keys.path().join("apns.p8");
+    let secret = p256::SecretKey::random(&mut rand::rngs::OsRng);
+    std::fs::write(&key, secret.to_pkcs8_pem(LineEnding::LF).unwrap().as_bytes()).unwrap();
+    let server = server(&format!(
+        "[push.apns]\nkey = {key:?}\nkey_id = \"KEY\"\nteam_id = \"TEAM\"\ntopic = \"app\"\nurl = \"{apns}\"\n"
+    ))
+    .await;
+    let laptop = server.register("alice", "laptop").await;
+    let bob = server.register("bob", "laptop").await;
+    let chat = bob.start_dm("alice").await.unwrap();
+    laptop.sync().await.unwrap();
+    laptop.accept_request(&chat).unwrap();
+    let phone = server.link(&laptop, "phone").await;
+    for client in [&laptop, &phone, &bob, &laptop, &phone] {
+        client.sync().await.unwrap();
+    }
+    phone.register_push("apns", Some("aa".into()), None).await.unwrap();
+    while pushes.try_recv().is_ok() {}
+
+    // A read receipt for a conversation the phone never notified about
+    // wakes nothing.
+    laptop.mark_read(&chat).unwrap();
+    laptop.send_read_receipt(&chat).await.unwrap();
+    none(&mut pushes).await;
+
+    // The phone announced a message; reading it on the laptop right after
+    // still wakes the phone, once, to tidy up.
+    bob.send_text(&chat, "look at this").await.unwrap();
+    assert_eq!(next(&mut pushes).await.kind, "alert");
+    laptop.sync().await.unwrap();
+    laptop.mark_read(&chat).unwrap();
+    laptop.send_read_receipt(&chat).await.unwrap();
+    let push = next(&mut pushes).await;
+    assert_eq!((push.token.as_str(), push.kind.as_str()), ("aa", "background"));
+    let mut events = phone.events();
+    phone.sync().await.unwrap();
+    assert!(
+        std::iter::from_fn(|| events.try_recv().ok()).any(|event| matches!(event, Event::ConversationsChanged)),
+        "the phone learns it was read"
+    );
+    assert_eq!(phone.conversation(&chat).unwrap().unread, 0);
+    laptop.send_read_receipt(&chat).await.unwrap();
+    none(&mut pushes).await;
 }

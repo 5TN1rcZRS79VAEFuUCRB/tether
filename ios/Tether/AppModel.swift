@@ -179,9 +179,13 @@ final class AppModel {
         default: return false
         }
         if message.outgoing { return false }
+        // In the background (woken by a push) everything new is news.
+        if UIApplication.shared.applicationState == .background { return true }
         // Opening Tether fetches what piled up; the list shows that already.
-        let fresh = message.receivedAt - message.sentAt < 60_000
-        return !active || (fresh && visible != message.conversationId)
+        // (Not `active`: that's still false while a tap is opening Tether.)
+        let now = Int64(Date().timeIntervalSince1970 * 1000)
+        let fresh = now - message.receivedAt < 60_000
+        return fresh && visible != message.conversationId
     }
 
     private static var folder: URL { .applicationSupportDirectory.appending(path: "account") }

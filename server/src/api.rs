@@ -4,7 +4,7 @@ use std::{
     net::{IpAddr, SocketAddr},
     path::PathBuf,
     sync::Arc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use axum::{
@@ -69,6 +69,35 @@ pub struct AppState {
     /// When each person last sent anything (a read receipt counts) to each
     /// conversation: whether they looked at a held message. In memory only.
     pub activity: Activity,
+    /// Which conversations each phone was woken to notify about, so that
+    /// reading one elsewhere can take those notifications back.
+    pub shown: Shown,
+}
+
+#[derive(Clone, Default)]
+pub struct Shown(Arc<std::sync::Mutex<std::collections::HashMap<(String, String), Instant>>>);
+
+impl Shown {
+    /// Long enough for any notification anyone would still have up.
+    const KEPT: Duration = Duration::from_secs(3 * 24 * 3600);
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, std::collections::HashMap<(String, String), Instant>> {
+        self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn add(&self, device_id: &str, group_id: &str) {
+        let mut shown = self.lock();
+        if shown.len() > 10_000 {
+            shown.retain(|_, at| at.elapsed() < Self::KEPT);
+        }
+        shown.insert((device_id.to_owned(), group_id.to_owned()), Instant::now());
+    }
+
+    /// Whether the device may show a notification for the conversation,
+    /// forgetting it: it's dealt with either way.
+    fn take(&self, device_id: &str, group_id: &str) -> bool {
+        self.lock().remove(&(device_id.to_owned(), group_id.to_owned())).is_some_and(|at| at.elapsed() < Self::KEPT)
+    }
 }
 
 #[derive(Clone, Default)]
@@ -122,6 +151,7 @@ impl AppState {
         }
         tracing::info!(device, "held message not seen: announcing it");
         delivery.announce = true;
+        self.shown.add(&delivery.device_id, &delivery.group_id);
         self.pusher.wake(&self.db, &delivery).await;
     }
 
@@ -135,7 +165,16 @@ impl AppState {
             if !connected && delivery.held.is_some() && !delivery.ring {
                 tokio::spawn(self.clone().announce_later(delivery));
             } else if (!connected && !delivery.quiet) || delivery.ring {
+                if !delivery.own && !delivery.ring {
+                    self.shown.add(&delivery.device_id, &delivery.group_id);
+                }
                 self.pusher.wake(&self.db, &delivery).await;
+            } else if !connected && delivery.own && self.shown.take(&delivery.device_id, &delivery.group_id) {
+                // Read on another device (a read receipt is quiet): wake
+                // this one just to take its notifications back.
+                tracing::info!(device = crate::ds::short(&delivery.device_id), "read elsewhere: tidying notifications");
+                let tidy = Delivery { tidy: true, announce: false, ..delivery };
+                self.pusher.wake(&self.db, &tidy).await;
             }
         }
     }
@@ -890,6 +929,7 @@ async fn send_message(
     let in_use = state.in_use.devices();
     let inbox_limit = state.config.quota.inbox_items as i64;
     let sender = (caller.user_id.clone(), group_id.clone());
+    let device_id = caller.device_id.clone();
     let (deliveries, server_time) = state
         .db
         .call(move |connection| {
@@ -913,6 +953,8 @@ async fn send_message(
         })
         .await?;
     state.activity.record(&sender.0, &sender.1, server_time);
+    // Sending there means it was looked at here.
+    state.shown.take(&device_id, &sender.1);
     state.deliver(deliveries).await;
     Ok(Json(MessageAccepted { server_time }))
 }

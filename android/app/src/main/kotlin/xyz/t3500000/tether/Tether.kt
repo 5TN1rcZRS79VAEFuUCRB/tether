@@ -33,6 +33,9 @@ import xyz.t3500000.tether.core.open as openAccount
 import xyz.t3500000.tether.core.recover as recoverAccount
 import xyz.t3500000.tether.core.register as registerAccount
 
+/** Older than this when it arrives, a message piled up while Tether was closed. */
+private const val PILED_UP_MS = 60_000L
+
 class TetherApp : Application() {
     lateinit var tether: Tether
         private set
@@ -119,6 +122,8 @@ class Tether(private val app: Application) {
         if (event !is Event.Message || event.message.outgoing || event.silent) return
         val message = event.message
         if (foreground && visibleConversation.value == message.conversationId) return
+        // Opening Tether fetches what piled up; the list shows that already.
+        if (foreground && System.currentTimeMillis() - message.receivedAt >= PILED_UP_MS) return
         val conversation = runCatching { clientState.value?.conversation(message.conversationId) }.getOrNull() ?: return
         notifications.message(message, conversation.title, conversation.kind)
     }

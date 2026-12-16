@@ -35,6 +35,9 @@ enum Wake {
     Announce,
     /// Something to fetch, with nothing to announce.
     Fetch,
+    /// Like Fetch, to take back notifications; counted apart so it isn't
+    /// skipped for coming right after the push it tidies up.
+    Tidy,
 }
 
 #[derive(Clone, Default)]
@@ -85,6 +88,7 @@ impl Pusher {
             Delivery { ring: true, own, .. } if !(apple && *own) => Wake::Ring,
             // Android fetches first and then decides what to show.
             Delivery { announce: true, .. } if apple => Wake::Announce,
+            Delivery { tidy: true, .. } => Wake::Tidy,
             _ => Wake::Fetch,
         };
         if wake != Wake::Ring && !self.due(&delivery.device_id, wake) {
@@ -212,7 +216,7 @@ impl Apns {
             Wake::Ring if voip => ("voip", "10", 30, json!({ "aps": {} })),
             Wake::Ring => ("alert", "10", 30, alert("Incoming call")),
             Wake::Announce => ("alert", "10", 86_400, alert("New message")),
-            Wake::Fetch => ("background", "5", 86_400, json!({ "aps": { "content-available": 1 } })),
+            Wake::Fetch | Wake::Tidy => ("background", "5", 86_400, json!({ "aps": { "content-available": 1 } })),
         };
         let expires = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() + lasts;
         let mut request = self

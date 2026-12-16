@@ -139,6 +139,8 @@ pub struct Ui {
 /// as seen. A window left in front with nobody there mustn't mark things
 /// read: that tells the sender "seen", and keeps the phone quiet.
 const PRESENT: Duration = Duration::from_secs(120);
+/// Older than this when it arrives, a message piled up while Tether was away.
+const PILED_UP_MS: i64 = 60_000;
 
 impl Ui {
     pub fn start(application: &adw::Application, window: &adw::ApplicationWindow, client: Client) -> Rc<Self> {
@@ -424,7 +426,10 @@ impl Ui {
                     self.read(&message.conversation_id);
                 }
                 let notice = matches!(message.body, MessageBody::Notice { .. });
-                if !message.outgoing && !notice && !seen && !silent {
+                // What piled up while Tether wasn't running (or this computer
+                // slept) shows as unread; the phone told of it at the time.
+                let fresh = now_ms() - message.received_at < PILED_UP_MS;
+                if !message.outgoing && !notice && !seen && !silent && fresh {
                     self.notify(&message);
                 }
                 self.queue_refresh();
@@ -1336,4 +1341,11 @@ fn conversation_row(conversation: &Conversation, picture: Option<&gdk::Texture>)
     let row = gtk::ListBoxRow::builder().child(&row_box).build();
     row.set_widget_name(&conversation.id);
     row
+}
+
+/// Now, in milliseconds since 1970, like message times.
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| i64::try_from(since.as_millis()).unwrap_or(i64::MAX))
 }

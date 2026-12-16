@@ -29,6 +29,8 @@ pub struct DeviceRef {
 pub struct Delivery {
     pub device_id: String,
     pub seq: u64,
+    /// The conversation it's in.
+    pub group_id: String,
     /// Ring for a call rather than a plain wake-up.
     pub ring: bool,
     /// Don't wake a sleeping device for it.
@@ -40,6 +42,9 @@ pub struct Delivery {
     /// Someone else's new message, kept quiet because its owner was using
     /// another device: announced after all if they don't look at it.
     pub held: Option<Held>,
+    /// Only to take back notifications this device shows for the
+    /// conversation: its owner read it on another device.
+    pub tidy: bool,
 }
 
 /// What's needed to tell later whether a held message was looked at.
@@ -175,11 +180,13 @@ pub fn enqueue_at(
     Ok(Delivery {
         device_id: device_id.to_owned(),
         seq: connection.last_insert_rowid() as u64,
+        group_id: group_id.to_owned(),
         ring,
         quiet: false,
         announce: false,
         own: false,
         held: None,
+        tidy: false,
     })
 }
 
