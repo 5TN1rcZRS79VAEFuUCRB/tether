@@ -25,16 +25,57 @@ struct AppNode {
     client: Option<u32>,
     /// From the node's full properties, once they've arrived.
     pid: Option<Option<u32>>,
+    /// The app ids it gives (application.id, application.icon-name), lower case.
+    names: Vec<String>,
     _proxy: Option<(pw::node::Node, pw::node::NodeListener)>,
+}
+
+/// A shared window's app: only its sound is taken.
+#[derive(Default)]
+struct Only {
+    /// Its process; sound from any process it started counts too.
+    pid: Option<u32>,
+    /// Its app id, lower case.
+    app: Option<String>,
+}
+
+impl Only {
+    fn takes(&self, pid: Option<u32>, names: &[String]) -> bool {
+        self.pid.is_some_and(|root| pid.is_some_and(|pid| descends(pid, root)))
+            || self.app.as_ref().is_some_and(|app| names.contains(app))
+    }
+}
+
+/// Whether `pid` is `root` or was started by it, however indirectly.
+fn descends(mut pid: u32, root: u32) -> bool {
+    for _ in 0..64 {
+        if pid == root {
+            return true;
+        }
+        match parent(pid) {
+            Some(next) if next > 1 && next != pid => pid = next,
+            _ => return false,
+        }
+    }
+    false
+}
+
+fn parent(pid: u32) -> Option<u32> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    // "pid (name) state ppid ...": the name may hold spaces and brackets.
+    stat[stat.rfind(')')? + 1..].split_whitespace().nth(1)?.parse().ok()
 }
 
 #[derive(Default)]
 struct Graph {
     exclude: Option<u32>,
+    only: Option<Only>,
     apps: HashMap<u32, AppNode>,
     /// Each client's process: native PipeWire apps say who they are here,
     /// PulseAudio apps on the node itself.
     clients: HashMap<u32, Option<u32>>,
+    /// A sandboxed (Flatpak) client's app id, lower case.
+    client_apps: HashMap<u32, String>,
     ports: HashMap<u32, Port>,
     /// Our own node, once the stream is up.
     ours: Option<u32>,
@@ -52,8 +93,9 @@ fn wanted(channel: &str, ours: &str) -> bool {
 }
 
 impl Graph {
-    /// The apps whose sound we take: all but the excluded process. An app
-    /// whose client hasn't shown up yet waits for it.
+    /// The apps whose sound we take: all but the excluded process (or only
+    /// a shared window's app). An app whose client hasn't shown up yet waits
+    /// for it.
     fn sources(&self) -> HashSet<u32> {
         self.apps
             .iter()
@@ -61,7 +103,11 @@ impl Graph {
                 let Some(own) = app.pid else { return false };
                 let pid = own.or_else(|| app.client.and_then(|client| self.clients.get(&client).copied().flatten()));
                 let known = own.is_some() || app.client.is_none_or(|client| self.clients.contains_key(&client));
-                known && (self.exclude.is_none() || pid != self.exclude)
+                let mut names = app.names.clone();
+                names.extend(app.client.and_then(|client| self.client_apps.get(&client)).cloned());
+                known
+                    && (self.exclude.is_none() || pid != self.exclude)
+                    && self.only.as_ref().is_none_or(|only| only.takes(pid, &names))
             })
             .map(|(id, _)| *id)
             .collect()
@@ -111,14 +157,21 @@ impl Graph {
     fn removed(&mut self, id: u32) {
         self.apps.remove(&id);
         self.clients.remove(&id);
+        self.client_apps.remove(&id);
         self.ports.remove(&id);
         self.links.retain(|(output, input), _| *output != id && *input != id);
     }
 }
 
 pub fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let exclude: Option<u32> =
-        std::env::args().skip_while(|arg| arg != "--exclude-pid").nth(1).and_then(|pid| pid.parse().ok());
+    let option = |name: &str| std::env::args().skip_while(|arg| arg != name).nth(1);
+    let exclude: Option<u32> = option("--exclude-pid").and_then(|pid| pid.parse().ok());
+    // Sharing a window: only its app's sound.
+    let only = Only {
+        pid: option("--only-pid").and_then(|pid| pid.parse().ok()),
+        app: option("--only-app").map(|app| app.to_lowercase()),
+    };
+    let only = (only.pid.is_some() || only.app.is_some()).then_some(only);
 
     // Tether closes our stdin when the share stops, or when it exits.
     std::thread::spawn(|| {
@@ -142,7 +195,7 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
     let context = pw::context::ContextRc::new(&mainloop, None)?;
     let core = context.connect_rc(None)?;
     let registry = core.get_registry_rc()?;
-    let graph = Rc::new(RefCell::new(Graph { exclude, ..Graph::default() }));
+    let graph = Rc::new(RefCell::new(Graph { exclude, only, ..Graph::default() }));
 
     let _registry_listener = registry
         .add_listener_local()
@@ -166,25 +219,39 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
                             .info({
                                 let (graph, core) = (graph.clone(), core.clone());
                                 move |info| {
-                                    let pid = info
-                                        .props()
+                                    let props = info.props();
+                                    let pid = props
                                         .and_then(|props| props.get("application.process.id"))
                                         .and_then(|pid| pid.parse().ok());
+                                    let names = ["application.id", "application.icon-name"]
+                                        .iter()
+                                        .filter_map(|key| props.and_then(|props| props.get(key)))
+                                        .map(str::to_lowercase)
+                                        .collect();
                                     let mut graph = graph.borrow_mut();
                                     if let Some(app) = graph.apps.get_mut(&id) {
                                         app.pid = Some(pid);
+                                        app.names = names;
                                     }
                                     graph.sync(&core);
                                 }
                             })
                             .register();
-                        let app = AppNode { client: number("client.id"), pid: None, _proxy: Some((node, listener)) };
+                        let app = AppNode {
+                            client: number("client.id"),
+                            pid: None,
+                            names: Vec::new(),
+                            _proxy: Some((node, listener)),
+                        };
                         state.apps.insert(global.id, app);
                     }
                     ObjectType::Client => {
                         let number = |key: &str| props.get(key).and_then(|value| value.parse::<u32>().ok());
                         let pid = number("application.process.id").or_else(|| number("pipewire.sec.pid"));
                         state.clients.insert(global.id, pid);
+                        if let Some(app) = props.get("pipewire.access.portal.app_id").filter(|app| !app.is_empty()) {
+                            state.client_apps.insert(global.id, app.to_lowercase());
+                        }
                     }
                     ObjectType::Port => {
                         if props.get("port.monitor") == Some("true") {

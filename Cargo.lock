@@ -5287,6 +5287,7 @@ dependencies = [
  "oo7",
  "pipewire",
  "rand 0.8.8",
+ "serde_json",
  "tether-core",
  "tokio",
  "tracing",

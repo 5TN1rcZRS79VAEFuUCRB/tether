@@ -643,7 +643,7 @@ impl Engine {
     }
 
     /// Share a screen or window, with the sound of everything on this
-    /// computer except Tether. `choice` is what the person picked (on Linux
+    /// computer except Tether (a window: only its own app's, when known). `choice` is what the person picked (on Linux
     /// the system asks instead); if they cancel the system's picker, this
     /// returns [`Cancelled`]. Returns whether sound is shared.
     pub async fn set_screen(self: &Arc<Self>, choice: Option<screen::Choice>) -> anyhow::Result<bool> {
@@ -685,7 +685,9 @@ impl Engine {
             }
         };
         self.encrypt_with_current_key();
-        let sound = match self.share_sound().await {
+        // A window shares its own app's sound; a screen, everyone's.
+        let app = capture.1.app();
+        let sound = match self.share_sound(app.as_ref()).await {
             Ok(sound) => Some(sound),
             Err(error) => {
                 tracing::warn!("screen share sound: {error:#}");
@@ -711,8 +713,8 @@ impl Engine {
     }
 
     /// Capture the computer's sound and publish it.
-    async fn share_sound(&self) -> anyhow::Result<Sound> {
-        let screen::Sound { _keep: capture, mut chunks } = screen::sound().await?;
+    async fn share_sound(&self, app: Option<&screen::App>) -> anyhow::Result<Sound> {
+        let screen::Sound { _keep: capture, mut chunks } = screen::sound(app).await?;
         // These options don't touch this sound: a native source's audio goes
         // straight to the sender, unprocessed. But WebRTC keeps one set of
         // processing switches for the whole call, and publishing a source

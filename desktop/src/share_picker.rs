@@ -97,6 +97,13 @@ pub fn picked() -> Option<String> {
     Some(line)
 }
 
+/// A picked window's foreign-toplevel identifier and title; `None` for a
+/// screen.
+pub fn window(line: &str) -> Option<(String, String)> {
+    let source = parse(line).filter(|source| !source.screen)?;
+    Some((source.id, source.name))
+}
+
 /// What the app wants shared again, used once.
 fn wanted_again() -> Option<String> {
     let path = note(AGAIN)?;

@@ -5,6 +5,8 @@
 
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(target_os = "linux")]
+mod owner;
 #[cfg(windows)]
 mod win32;
 #[cfg(windows)]
@@ -12,8 +14,10 @@ mod windows;
 
 #[cfg(target_os = "linux")]
 pub use linux::{Choice, Session, pick, sound, start};
+#[cfg(target_os = "linux")]
+pub use owner::App;
 #[cfg(windows)]
-pub use windows::{Choice, Session, pick, sound, start};
+pub use windows::{App, Choice, Session, pick, sound, start};
 
 /// Samples per chunk of screen sound: 10 ms of 48 kHz stereo.
 pub const SOUND_RATE: u32 = 48_000;

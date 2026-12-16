@@ -7,7 +7,7 @@ use ashpd::desktop::{
 };
 use gtk::prelude::IsA;
 
-use super::{SOUND_CHUNK, Sound};
+use super::{SOUND_CHUNK, Sound, owner};
 use crate::{
     call::{
         capture::{Capture, Outputs},
@@ -34,6 +34,8 @@ pub struct Session {
     _portal: Screencast,
     /// What was picked, when it was Tether's own picker that asked.
     picked: Option<String>,
+    /// The app whose window this is, when the desktop says.
+    app: Option<owner::App>,
 }
 
 impl Session {
@@ -45,6 +47,11 @@ impl Session {
     /// own picker can do that.
     pub fn again(&self) -> Option<Choice> {
         self.picked.clone().map(|line| Choice { again: Some(line) })
+    }
+
+    /// Whose sound to share: a window's app, or with `None`, every app.
+    pub fn app(&self) -> Option<owner::App> {
+        self.app.clone()
     }
 }
 
@@ -103,10 +110,17 @@ pub async fn start(choice: Choice, mut outputs: Outputs) -> anyhow::Result<(Capt
     let stream = streams.streams().first().ok_or_else(|| anyhow::anyhow!("Nothing was picked to share."))?;
     let node = stream.pipe_wire_node_id();
     let window = stream.source_type() == Some(SourceType::WINDOW);
+    let app = match picked.as_deref().and_then(share_picker::window).filter(|_| window) {
+        Some((id, title)) => owner::of_window(&id, &title).await,
+        None => None,
+    };
+    if window {
+        tracing::info!(?app, "sharing a window");
+    }
     let fd = portal.open_pipe_wire_remote(&session, Default::default()).await?;
     let raw = fd.as_raw_fd();
     match tokio::task::spawn_blocking(move || Capture::screen(raw, node, window, outputs)).await? {
-        Ok(capture) => Ok((capture, Session { _fd: fd, session, _portal: portal, picked })),
+        Ok(capture) => Ok((capture, Session { _fd: fd, session, _portal: portal, picked, app })),
         Err(error) => {
             let _ = session.close().await;
             Err(error)
@@ -114,12 +128,19 @@ pub async fn start(choice: Choice, mut outputs: Outputs) -> anyhow::Result<(Capt
     }
 }
 
-/// Start tether-sound, which hears every app except this one.
-pub async fn sound() -> anyhow::Result<Sound> {
+/// Start tether-sound, which hears `app` (a shared window's), or with
+/// `None` every app; never this one.
+pub async fn sound(app: Option<&owner::App>) -> anyhow::Result<Sound> {
     let helper = std::env::current_exe()?.with_file_name("tether-sound");
-    let mut child = tokio::process::Command::new(&helper)
-        .arg("--exclude-pid")
-        .arg(std::process::id().to_string())
+    let mut command = tokio::process::Command::new(&helper);
+    command.arg("--exclude-pid").arg(std::process::id().to_string());
+    if let Some(pid) = app.and_then(|app| app.pid) {
+        command.arg("--only-pid").arg(pid.to_string());
+    }
+    if let Some(app_id) = app.and_then(|app| app.app_id.as_deref()) {
+        command.arg("--only-app").arg(app_id);
+    }
+    let mut child = command
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .kill_on_drop(true)

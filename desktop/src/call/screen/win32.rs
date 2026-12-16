@@ -3,10 +3,13 @@
 
 use windows_sys::{
     Win32::{
-        Foundation::{HWND, LPARAM, RECT},
+        Foundation::{CloseHandle, HWND, LPARAM, RECT},
         Graphics::{
             Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute},
             Gdi::{EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO},
+        },
+        System::Threading::{
+            OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
         },
         UI::WindowsAndMessaging::{
             EnumWindows, GW_OWNER, GWL_EXSTYLE, GetWindow, GetWindowLongPtrW, GetWindowTextLengthW, GetWindowTextW,
@@ -102,4 +105,37 @@ pub fn windows() -> Vec<Window> {
     // SAFETY: the callback only touches `found`, which outlives the call.
     unsafe { EnumWindows(Some(each), &mut found as *mut _ as LPARAM) };
     found
+}
+
+/// The process whose sound goes with a shared window: the one that owns it.
+/// `None` for a Store app, whose window belongs to ApplicationFrameHost while
+/// the app itself runs (and plays) in another process.
+pub fn window_process(handle: u64) -> Option<u32> {
+    let mut pid = 0u32;
+    // SAFETY: a plain query; a stale handle just gives 0.
+    unsafe { GetWindowThreadProcessId(handle as HWND, &mut pid) };
+    if pid == 0 {
+        return None;
+    }
+    let name = process_name(pid).unwrap_or_default();
+    (!name.eq_ignore_ascii_case("ApplicationFrameHost.exe")).then_some(pid)
+}
+
+fn process_name(pid: u32) -> Option<String> {
+    // SAFETY: the handle is checked and closed; the buffer's length is passed.
+    unsafe {
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if process.is_null() {
+            return None;
+        }
+        let mut path = [0u16; 1024];
+        let mut length = path.len() as u32;
+        let ok = QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, path.as_mut_ptr(), &mut length);
+        CloseHandle(process);
+        if ok == 0 {
+            return None;
+        }
+        let path = String::from_utf16_lossy(&path[..length as usize]);
+        path.rsplit('\\').next().map(str::to_owned)
+    }
 }

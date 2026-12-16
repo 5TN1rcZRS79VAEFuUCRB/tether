@@ -75,11 +75,25 @@ pub async fn pick(parent: &impl IsA<gtk::Widget>) -> Option<Choice> {
     usize::try_from(index).ok().and_then(|index| choices.into_iter().nth(index))
 }
 
-/// Nothing to hold open on Windows.
-pub struct Session;
+/// Whose sound a window share carries: the window's process and the ones
+/// it started (browsers play sound from a child).
+#[derive(Clone, Debug)]
+pub struct App {
+    pub pid: u32,
+}
+
+/// Nothing to hold open on Windows; only whose window it is.
+pub struct Session {
+    app: Option<App>,
+}
 
 impl Session {
     pub async fn close(self) {}
+
+    /// Whose sound to share: a window's app, or with `None`, every app.
+    pub fn app(&self) -> Option<App> {
+        self.app.clone()
+    }
 
     /// A capture that stops here stopped for good: the window was closed.
     pub fn again(&self) -> Option<Choice> {
@@ -90,23 +104,29 @@ impl Session {
 pub async fn start(choice: Choice, outputs: Outputs) -> anyhow::Result<(Capture, Session)> {
     // Windows Graphics Capture can follow a single window; whole screens use
     // the default (DXGI desktop duplication), which works on more machines.
-    let source = match choice {
-        Choice::Monitor(handle) => format!("d3d11screencapturesrc monitor-handle={handle} show-cursor=true"),
-        Choice::Window(handle) => {
-            format!("d3d11screencapturesrc capture-api=wgc window-handle={handle} show-cursor=true")
-        }
+    let (source, app) = match choice {
+        Choice::Monitor(handle) => (format!("d3d11screencapturesrc monitor-handle={handle} show-cursor=true"), None),
+        Choice::Window(handle) => (
+            format!("d3d11screencapturesrc capture-api=wgc window-handle={handle} show-cursor=true"),
+            win32::window_process(handle).map(|pid| App { pid }),
+        ),
     };
+    tracing::info!(?app, "sharing");
     let capture = tokio::task::spawn_blocking(move || Capture::screen_from(&source, false, outputs)).await??;
-    Ok((capture, Session))
+    Ok((capture, Session { app }))
 }
 
-/// Everything this computer plays except Tether itself (and anything it
-/// starts), so the call's own voices never echo back to the others.
-pub async fn sound() -> anyhow::Result<Sound> {
+/// A shared window's app (`app`), or everything this computer plays except
+/// Tether itself (and anything it starts), so the call's own voices never
+/// echo back to the others.
+pub async fn sound(app: Option<&App>) -> anyhow::Result<Sound> {
     gst::init()?;
-    let pid = std::process::id();
+    let (mode, pid) = match app {
+        Some(app) => ("include-process-tree", app.pid),
+        None => ("exclude-process-tree", std::process::id()),
+    };
     let pipeline = gst::parse::launch(&format!(
-        "wasapi2src loopback=true loopback-mode=exclude-process-tree loopback-target-pid={pid} low-latency=true ! \
+        "wasapi2src loopback=true loopback-mode={mode} loopback-target-pid={pid} low-latency=true ! \
          audioconvert ! audioresample ! \
          audio/x-raw,format=S16LE,rate={SOUND_RATE},channels=2,layout=interleaved ! \
          appsink name=sink sync=false"
