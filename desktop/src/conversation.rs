@@ -13,7 +13,8 @@ use gtk::{
     glib::{self, clone},
 };
 use tether_core::{
-    Attachment, Conversation, ConversationKind, ConversationState, LinkPreview, Message, MessageBody, MessageStatus,
+    Album, Attachment, Conversation, ConversationKind, ConversationState, LinkPreview, Message, MessageBody,
+    MessageStatus,
 };
 
 use crate::{
@@ -27,6 +28,8 @@ use crate::{
 
 /// Pictures and videos up to this size are fetched without asking.
 const INLINE_LIMIT: u64 = 20 * 1024 * 1024;
+/// How big each square of an album is.
+const ALBUM_CELL: i32 = 150;
 
 /// How many messages are drawn at first.
 const PAGE: u32 = 300;
@@ -145,12 +148,58 @@ struct Row {
 #[derive(PartialEq)]
 struct Shown {
     message: Message,
+    /// Its place among pictures sent together.
+    part: Part,
     /// When it was sent, as shown: yesterday's reads differently from today's.
     time: String,
     heading: bool,
     /// What's under it: edited, not sent yet, seen.
     notes: String,
     picture: Option<gdk::Texture>,
+}
+
+/// Pictures, videos and files sent together show as one: the first of them
+/// in the conversation shows them all, the others nothing.
+#[derive(Clone, PartialEq)]
+enum Part {
+    Alone,
+    /// The whole album, in order (this one too).
+    Leads(Vec<Message>),
+    Follows,
+}
+
+/// Each message's part, among those loaded.
+fn parts(messages: &[Message]) -> Vec<Part> {
+    let key = |message: &Message| match &message.body {
+        MessageBody::Attachment(Attachment { album: Some(album), voice: false, .. }) => {
+            Some((message.sender_user_id.clone(), album.id.clone()))
+        }
+        _ => None,
+    };
+    let mut albums: HashMap<(String, String), Vec<&Message>> = HashMap::new();
+    for message in messages {
+        if let Some(key) = key(message) {
+            albums.entry(key).or_default().push(message);
+        }
+    }
+    messages
+        .iter()
+        .map(|message| {
+            let Some(members) = key(message).and_then(|key| albums.get(&key)) else { return Part::Alone };
+            if members.len() < 2 {
+                return Part::Alone;
+            }
+            if members[0].id != message.id {
+                return Part::Follows;
+            }
+            let mut members: Vec<Message> = members.iter().map(|member| (*member).clone()).collect();
+            members.sort_by_key(|member| match &member.body {
+                MessageBody::Attachment(attachment) => attachment.album.as_ref().map_or(0, |album| album.index),
+                _ => 0,
+            });
+            Part::Leads(members.into_iter().map(|member| Message { received_at: 0, seen_by: 0, ..member }).collect())
+        })
+        .collect()
 }
 
 /// The voice message being played.
@@ -1242,9 +1291,10 @@ impl ConversationView {
         // "Seen" goes under your newest message only.
         let newest_mine = messages.iter().rposition(|message| message.outgoing);
         let mut previous: Option<&Message> = None;
+        let parts = parts(&messages);
         for (index, message) in messages.iter().enumerate() {
             slow |= message.status == MessageStatus::Sending && !sending_slowly(message);
-            let shown = shown(&ui, message, previous, newest_mine == Some(index), group);
+            let shown = shown(&ui, message, previous, newest_mine == Some(index), group, parts[index].clone());
             let row = match old.remove(&message.id) {
                 Some(row) if row.shown == shown => row,
                 before => {
@@ -1329,8 +1379,9 @@ impl ConversationView {
         // In a block of their own, on top.
         let block = self.new_block(0);
         let mut previous: Option<&Message> = None;
+        let parts = parts(&older);
         for (index, message) in older.iter().enumerate() {
-            let shown = shown(&ui, message, previous, newest_mine == Some(index), group);
+            let shown = shown(&ui, message, previous, newest_mine == Some(index), group, parts[index].clone());
             let (widget, label) = self.message_widget(&ui, &shown, false);
             block.append(&widget);
             rows.push(Row { shown, widget, label, received_at: message.received_at });
@@ -1341,6 +1392,7 @@ impl ConversationView {
             let previous = older.last()?;
             (first.shown.heading && continues(previous, &first.shown.message)).then(|| Shown {
                 message: first.shown.message.clone(),
+                part: first.shown.part.clone(),
                 time: first.shown.time.clone(),
                 heading: false,
                 notes: first.shown.notes.clone(),
@@ -1686,7 +1738,11 @@ impl ConversationView {
         // The line under it is new, so it fades in.
         noted: bool,
     ) -> (gtk::Widget, Option<gtk::Label>) {
-        let Shown { message, time, heading, notes, picture } = shown;
+        let Shown { message, part, time, heading, notes, picture } = shown;
+        if *part == Part::Follows {
+            // Shown with the first of its album.
+            return (gtk::Box::new(gtk::Orientation::Vertical, 0).upcast(), None);
+        }
         if let MessageBody::Notice { text } = &message.body {
             let label = gtk::Label::builder()
                 .label(text)
@@ -1803,6 +1859,9 @@ impl ConversationView {
             }
             MessageBody::Attachment(attachment) if attachment.voice => {
                 content.append(&self.voice_widget(ui, attachment))
+            }
+            MessageBody::Attachment(_) if let Part::Leads(members) = part => {
+                content.append(&self.album_widget(ui, members));
             }
             MessageBody::Attachment(attachment) => {
                 content.append(&self.attachment_widget(ui, &message.id, attachment));
@@ -1970,6 +2029,144 @@ impl ConversationView {
             .child(&tall)
             .build()
             .upcast()
+    }
+
+    /// Pictures, videos and files sent together: the pictures and videos in
+    /// a grid, the files under it, and one button to save them all.
+    fn album_widget(self: &Rc<Self>, ui: &Rc<Ui>, members: &[Message]) -> gtk::Widget {
+        let attachments: Vec<(&str, &Attachment)> = members
+            .iter()
+            .filter_map(|member| match &member.body {
+                MessageBody::Attachment(attachment) => Some((member.id.as_str(), attachment)),
+                _ => None,
+            })
+            .collect();
+        let column = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        let shown_in_grid = |attachment: &Attachment| {
+            let mime = mime_of(attachment);
+            (mime.starts_with("image/") && attachment.size <= INLINE_LIMIT) || mime.starts_with("video/")
+        };
+        let media: Vec<_> = attachments.iter().filter(|(_, attachment)| shown_in_grid(attachment)).collect();
+        let columns = if media.len() <= 4 { 2 } else { 3 };
+        let grid = gtk::Grid::builder()
+            .row_spacing(4)
+            .column_spacing(4)
+            .halign(gtk::Align::Start)
+            .row_homogeneous(true)
+            .column_homogeneous(true)
+            .build();
+        grid.add_css_class("album");
+        for (index, (id, attachment)) in media.iter().enumerate() {
+            let cell = if mime_of(attachment).starts_with("video/") {
+                self.video_widget(ui, id, attachment)
+            } else {
+                self.picture_cell(ui, attachment)
+            };
+            cell.set_size_request(ALBUM_CELL, ALBUM_CELL);
+            // A square, whatever the picture's own size.
+            let square = |child: &gtk::Widget, orientation| {
+                adw::Clamp::builder()
+                    .orientation(orientation)
+                    .maximum_size(ALBUM_CELL)
+                    .tightening_threshold(ALBUM_CELL)
+                    .child(child)
+                    .build()
+                    .upcast::<gtk::Widget>()
+            };
+            let cell = square(&square(&cell, gtk::Orientation::Vertical), gtk::Orientation::Horizontal);
+            grid.attach(&cell, (index % columns) as i32, (index / columns) as i32, 1, 1);
+        }
+        if !media.is_empty() {
+            column.append(&grid);
+        }
+        for (id, attachment) in attachments.iter().filter(|(_, attachment)| !shown_in_grid(attachment)) {
+            let file = self.attachment_widget(ui, id, &Attachment { caption: None, ..(*attachment).clone() });
+            column.append(&file);
+        }
+        // A caption goes on one of them (the last, from Tether).
+        for caption in attachments.iter().filter_map(|(_, attachment)| attachment.caption.as_deref()) {
+            column.append(&gtk::Label::builder().label(caption).wrap(true).xalign(0.0).build());
+        }
+        let line = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        let summary = gtk::Label::builder().label(album_summary(&attachments)).xalign(0.0).build();
+        summary.add_css_class("meta");
+        line.append(&summary);
+        let save = gtk::Button::builder().icon_name("document-save-symbolic").tooltip_text("Save All").build();
+        save.add_css_class("flat");
+        save.add_css_class("circular");
+        save.update_property(&[gtk::accessible::Property::Label("Save All")]);
+        let all: Vec<Attachment> = attachments.iter().map(|(_, attachment)| (*attachment).clone()).collect();
+        save.connect_clicked(clone!(
+            #[weak]
+            ui,
+            move |_| drop(glib::spawn_future_local(save_all(ui, all.clone())))
+        ));
+        line.append(&save);
+        column.append(&line);
+        column.upcast()
+    }
+
+    /// One square picture of an album; a click shows it whole.
+    fn picture_cell(&self, ui: &Rc<Ui>, attachment: &Attachment) -> gtk::Widget {
+        let picture = gtk::Picture::builder()
+            .content_fit(gtk::ContentFit::Cover)
+            .can_shrink(true)
+            .width_request(ALBUM_CELL)
+            .height_request(ALBUM_CELL)
+            .build();
+        picture.add_css_class("album-cell");
+        picture.set_cursor_from_name(Some("zoom-in"));
+        let click = gtk::GestureClick::new();
+        let shown = attachment.clone();
+        click.connect_released(clone!(
+            #[weak]
+            ui,
+            #[weak]
+            picture,
+            move |_, _, _, _| {
+                let attachment = shown.clone();
+                let save = clone!(
+                    #[weak]
+                    ui,
+                    #[strong]
+                    attachment,
+                    move || drop(glib::spawn_future_local(save_attachment(ui.clone(), attachment.clone())))
+                );
+                let parent = Some(ui.window.clone().upcast::<gtk::Window>());
+                let large = media::show_large(parent, picture.paintable().as_ref(), save);
+                glib::spawn_future_local(clone!(
+                    #[weak]
+                    ui,
+                    async move {
+                        let Some(bytes) = fetch(&ui, &attachment).await else { return };
+                        if let Ok(Ok(texture)) = gio::spawn_blocking(move || pictures::large(&bytes)).await {
+                            large.set_paintable(Some(&texture));
+                        }
+                    }
+                ));
+            }
+        ));
+        picture.add_controller(click);
+        if let Some(texture) = ui.thumbnails.get(&attachment.blob_id) {
+            picture.set_paintable(Some(&texture));
+        } else {
+            let attachment = attachment.clone();
+            glib::spawn_future_local(clone!(
+                #[weak]
+                ui,
+                #[weak]
+                picture,
+                async move {
+                    let Some(bytes) = fetch(&ui, &attachment).await else { return };
+                    let decoded = gio::spawn_blocking(move || pictures::thumbnail(&bytes)).await;
+                    if let Ok(Ok(texture)) = decoded {
+                        remember(&ui, &attachment, &texture);
+                        picture.set_paintable(Some(&texture));
+                    }
+                }
+            ));
+        }
+        picture.upcast()
     }
 
     /// A video that plays in the conversation. It's the same one when its
@@ -2505,16 +2702,19 @@ impl ConversationView {
             format!("Sending {}…", picked[0].0)
         });
         let last = picked.len() - 1;
+        // Sent together, they're shown together.
+        let album_id = format!("{:016x}", rand::random::<u64>());
+        let count = picked.len() as u32;
         for (at, (name, mime, bytes)) in picked.into_iter().enumerate() {
             self.stick_to_bottom.set(true);
             // The caption goes with the last, right under them all.
             let caption = (at == last && !caption.is_empty()).then(|| caption.clone());
+            let album = several.then(|| Album { id: album_id.clone(), index: at as u32, count });
             let (client, id, file_name) = (ui.client.clone(), self.id.clone(), name.clone());
-            let result =
-                rt::run(
-                    async move { client.send_attachment(&id, &bytes, &mime, &file_name, caption.as_deref()).await },
-                )
-                .await;
+            let result = rt::run(async move {
+                client.send_album_item(&id, &bytes, &mime, &file_name, caption.as_deref(), album).await
+            })
+            .await;
             if let Err(error) = result {
                 ui.toast(&format!("{name} not sent: {error}"));
             }
@@ -2768,7 +2968,7 @@ fn continues(previous: &Message, message: &Message) -> bool {
 }
 
 /// How a message looks, coming after the one before it.
-fn shown(ui: &Ui, message: &Message, previous: Option<&Message>, newest_mine: bool, group: bool) -> Shown {
+fn shown(ui: &Ui, message: &Message, previous: Option<&Message>, newest_mine: bool, group: bool, part: Part) -> Shown {
     let continues = previous.is_some_and(|previous| continues(previous, message));
     // Leaving out what changes without looking any different.
     let status = match message.status {
@@ -2777,6 +2977,7 @@ fn shown(ui: &Ui, message: &Message, previous: Option<&Message>, newest_mine: bo
     };
     Shown {
         message: Message { received_at: 0, seen_by: 0, status, ..message.clone() },
+        part,
         time: format_time(message.sent_at),
         heading: !continues,
         notes: notes(message, newest_mine, group),
@@ -2853,6 +3054,71 @@ fn remember(ui: &Ui, attachment: &Attachment, texture: &gdk::Texture) {
     }
 }
 
+/// "3 photos", "2 photos, 1 video", "4 files".
+fn album_summary(attachments: &[(&str, &Attachment)]) -> String {
+    let (mut photos, mut videos) = (0, 0);
+    for (_, attachment) in attachments {
+        let mime = mime_of(attachment);
+        if mime.starts_with("image/") {
+            photos += 1;
+        } else if mime.starts_with("video/") {
+            videos += 1;
+        }
+    }
+    let files = attachments.len() - photos - videos;
+    let count = |number: usize, one: &str, many: &str| match number {
+        0 => None,
+        1 => Some(format!("1 {one}")),
+        _ => Some(format!("{number} {many}")),
+    };
+    [count(photos, "photo", "photos"), count(videos, "video", "videos"), count(files, "file", "files")]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Save everything sent together into a folder, each under its own name.
+async fn save_all(ui: Rc<Ui>, attachments: Vec<Attachment>) {
+    let dialog = gtk::FileDialog::builder().title("Save All To").build();
+    let Ok(folder) = dialog.select_folder_future(Some(&ui.window)).await else {
+        return;
+    };
+    let Some(folder) = folder.path() else { return };
+    let mut saved = 0;
+    for attachment in &attachments {
+        let Some(bytes) = fetch(&ui, attachment).await else { continue };
+        let path = free_name(&folder, &attachment.name);
+        let data = bytes.to_vec();
+        match rt::run(async move { tokio::fs::write(&path, data).await }).await {
+            Ok(()) => saved += 1,
+            Err(error) => {
+                ui.toast(&format!("Couldn't save {}: {error}", attachment.name));
+                return;
+            }
+        }
+    }
+    ui.toast(&format!("Saved {saved} of {}", attachments.len()));
+}
+
+/// `name` in `folder`, numbered if something there has that name already.
+fn free_name(folder: &std::path::Path, name: &str) -> std::path::PathBuf {
+    // Only the name: what came in a message mustn't point anywhere else.
+    let name = std::path::Path::new(name).file_name().and_then(|name| name.to_str()).unwrap_or("file");
+    let path = folder.join(name);
+    if !path.exists() {
+        return path;
+    }
+    let (stem, extension) = match name.rsplit_once('.') {
+        Some((stem, extension)) if !stem.is_empty() => (stem, format!(".{extension}")),
+        _ => (name, String::new()),
+    };
+    (2..)
+        .map(|number| folder.join(format!("{stem} ({number}){extension}")))
+        .find(|path| !path.exists())
+        .expect("some number is free")
+}
+
 async fn save_attachment(ui: Rc<Ui>, attachment: Attachment) {
     let dialog = gtk::FileDialog::builder().title("Save File").initial_name(attachment.name.as_str()).build();
     let Ok(file) = dialog.save_future(Some(&ui.window)).await else {
@@ -2866,5 +3132,23 @@ async fn save_attachment(ui: Rc<Ui>, attachment: Attachment) {
     match rt::run(async move { tokio::fs::write(&path, data).await }).await {
         Ok(()) => ui.toast(&format!("Saved {}", attachment.name)),
         Err(error) => ui.toast(&format!("Couldn't save: {error}")),
+    }
+}
+
+#[cfg(test)]
+mod album_tests {
+    use super::*;
+
+    #[test]
+    fn saving_all_never_overwrites_or_leaves_the_folder() {
+        let folder = std::env::temp_dir().join(format!("tether-save-all-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        assert_eq!(free_name(&folder, "a.png"), folder.join("a.png"));
+        std::fs::write(folder.join("a.png"), b"x").unwrap();
+        assert_eq!(free_name(&folder, "a.png"), folder.join("a (2).png"));
+        std::fs::write(folder.join("a (2).png"), b"x").unwrap();
+        assert_eq!(free_name(&folder, "a.png"), folder.join("a (3).png"));
+        assert_eq!(free_name(&folder, "../../etc/passwd"), folder.join("passwd"));
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 }

@@ -162,6 +162,21 @@ pub struct Attachment {
     pub width: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub height: Option<u32>,
+    /// One of several photos, videos or files sent together, shown together.
+    /// Apps from before albums show each on its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub album: Option<Album>,
+}
+
+/// Where an attachment belongs among those sent together.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct Album {
+    /// The same for every item, made up by the sender.
+    pub id: String,
+    /// This one's place, from 0.
+    pub index: u32,
+    /// How many there are.
+    pub count: u32,
 }
 
 impl Attachment {
@@ -179,6 +194,7 @@ impl Attachment {
             duration_ms: None,
             width: None,
             height: None,
+            album: None,
         }
     }
 
@@ -265,6 +281,7 @@ mod tests {
                 duration_ms: None,
                 width: Some(640),
                 height: Some(480),
+                album: Some(Album { id: "x1".into(), index: 1, count: 3 }),
             })),
             Envelope::new(Body::Attachment(Attachment {
                 blob_id: "v".into(),
@@ -278,6 +295,7 @@ mod tests {
                 duration_ms: Some(3200),
                 width: None,
                 height: None,
+                album: None,
             })),
         ];
         for envelope in envelopes {

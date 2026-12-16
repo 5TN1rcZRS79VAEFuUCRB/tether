@@ -81,6 +81,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withLink
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
@@ -159,7 +160,10 @@ fun decode(bytes: ByteArray, longest: Int = 1600): Bitmap? {
     return if (turn.isIdentity) saved else Bitmap.createBitmap(saved, 0, 0, saved.width, saved.height, turn, true)
 }
 
-/** A picture in the chat. A tap shows it on the whole screen; a long press does [onLongPress]. */
+/**
+ * A picture in the chat (or with [square], cut to a square of that size, as
+ * in an album). A tap shows it on the whole screen; a long press does [onLongPress].
+ */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun Picture(
@@ -167,6 +171,7 @@ fun Picture(
     attachment: Attachment,
     onSave: (() -> Unit)? = null,
     onLongPress: (() -> Unit)? = null,
+    square: Dp? = null,
     otherwise: @Composable () -> Unit = {},
 ) {
     var open by remember(attachment.blobId) { mutableStateOf(false) }
@@ -178,14 +183,15 @@ fun Picture(
         }.getOrNull()?.also { shown.put(attachment.blobId, it) }
         failed = value == null
     }
-    val room = Modifier.chatSize(attachment, image)?.clip(RoundedCornerShape(8.dp))
+    val room = (if (square != null) Modifier.size(square) else Modifier.chatSize(attachment, image))
+        ?.clip(RoundedCornerShape(if (square != null) 4.dp else 8.dp))
     val loaded = image
     if (loaded != null && room != null) {
         Image(
             loaded,
             attachment.caption ?: attachment.name,
             room.combinedClickable(onClickLabel = "Show Larger", onLongClick = onLongPress) { open = true },
-            contentScale = ContentScale.Fit,
+            contentScale = if (square != null) ContentScale.Crop else ContentScale.Fit,
         )
         if (open) PictureScreen(client, attachment, loaded, onSave) { open = false }
     } else if (room != null && !failed) {

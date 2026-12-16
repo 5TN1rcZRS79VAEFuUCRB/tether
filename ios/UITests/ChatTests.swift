@@ -125,8 +125,14 @@ final class ChatTests: XCTestCase {
         wait(verdict, 180)
         shot("5-photos-sent")
         XCTAssertEqual(verdict.label, "photos upright")
+        // Picked together, they show together: one grid, one caption, one Save All.
+        wait(app.scrollViews.staticTexts["our photos"], 30)
+        wait(app.scrollViews.staticTexts["\(count) photos"], 30)
+        XCTAssertEqual(app.scrollViews.staticTexts.matching(NSPredicate(format: "label == 'our photos'")).count, 1)
+        XCTAssert(app.scrollViews.buttons["Save All"].exists, "they can be saved all at once")
+        shot("5-album")
         // A tap shows a picture on the whole screen.
-        let last = app.scrollViews.buttons["our photos"]
+        let last = app.scrollViews.buttons.matching(NSPredicate(format: "label == 'Photo.jpg'")).firstMatch
         wait(last, 30)
         last.tap()
         let done = app.buttons["Done"]

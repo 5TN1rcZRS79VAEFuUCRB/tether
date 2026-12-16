@@ -39,8 +39,13 @@ struct ChatView: View {
                                 .onAppear { loadOlder(scroll) }
                         }
                         let newestMine = messages.last { $0.outgoing }?.id
+                        let albums = albumsOf(messages)
                         ForEach(Array(messages.enumerated()), id: \.element.id) { index, message in
-                            row(message, after: index > 0 ? messages[index - 1] : nil, newestMine: newestMine, scroll: scroll)
+                            // The rest of an album shows with its first.
+                            if albums[message.id]?.isEmpty != true {
+                                row(message, after: index > 0 ? messages[index - 1] : nil, newestMine: newestMine,
+                                    album: albums[message.id], scroll: scroll)
+                            }
                         }
                     }
                     .padding(.top, 12)
@@ -187,11 +192,12 @@ struct ChatView: View {
     }
 
     @ViewBuilder
-    private func row(_ message: Message, after previous: Message?, newestMine: String?, scroll: ScrollViewProxy) -> some View {
+    private func row(_ message: Message, after previous: Message?, newestMine: String?, album: [Message]?, scroll: ScrollViewProxy) -> some View {
         let heading = !message.continues(previous)
         MessageRow(
             client: client,
             message: message,
+            album: album,
             group: conversation?.kind == .group,
             heading: heading,
             showSeen: message.id == newestMine,
@@ -199,7 +205,9 @@ struct ChatView: View {
             highlighted: highlighted == message.id,
             onQuote: { show($0, scroll) },
             onReact: { react(message, $0) },
-            onAction: { act($0, on: message) },
+            onAction: { action in
+                if action == .saveAll, let album { saveAll(album) } else { act(action, on: message) }
+            },
             editing: editing?.id == message.id,
             onSaveEdit: { save(message, $0) },
             onCancelEdit: { editing = nil }
@@ -236,6 +244,24 @@ struct ChatView: View {
                 } catch {
                     self.error = error.text
                 }
+            }
+        }
+    }
+
+    /// Everything sent together, into the share sheet (which offers Save to Photos).
+    private func saveAll(_ album: [Message]) {
+        Task {
+            do {
+                var files: [(Data, String)] = []
+                for member in album {
+                    guard case .attachment(let attachment) = member.body else { continue }
+                    files.append((try await client.downloadAttachment(attachment: attachment), attachment.name))
+                }
+                let file = try SharedFile(files)
+                lastShared = file
+                sharing = file
+            } catch {
+                self.error = error.text
             }
         }
     }
@@ -430,11 +456,34 @@ extension Message: Identifiable {
     }
 }
 
+/// Pictures, videos and files sent together, by message: the first of each
+/// album gets the whole album in order, the rest an empty list (they show
+/// with the first). Ones on their own aren't in it.
+func albumsOf(_ messages: [Message]) -> [String: [Message]] {
+    func key(_ message: Message) -> String? {
+        guard case .attachment(let attachment) = message.body, !attachment.voice, let album = attachment.album else { return nil }
+        return message.senderUserId + " " + album.id
+    }
+    var groups: [String: [Message]] = [:]
+    for message in messages { if let key = key(message) { groups[key, default: []].append(message) } }
+    var found: [String: [Message]] = [:]
+    for members in groups.values where members.count > 1 {
+        let ordered = members.sorted {
+            guard case .attachment(let a) = $0.body, case .attachment(let b) = $1.body else { return false }
+            return (a.album?.index ?? 0) < (b.album?.index ?? 0)
+        }
+        for member in members { found[member.id] = member.id == members[0].id ? ordered : [] }
+    }
+    return found
+}
+
 struct MessageRow: View {
-    enum Action { case react, reply, edit, delete, select, save, join, report }
+    enum Action { case react, reply, edit, delete, select, save, saveAll, join, report }
 
     let client: TetherClient
     let message: Message
+    /// Everything sent together with it, when this one shows them all.
+    var album: [Message]? = nil
     let group: Bool
     let heading: Bool
     /// Your newest message: say whether it's been seen.
@@ -511,6 +560,10 @@ struct MessageRow: View {
             let parts = textParts(text: text)
             if parts.contains(where: \.link) { Text(linked(parts)) } else { Text(text) }
             if let link = message.link { LinkCard(client: client, link: link) }
+        case .attachment where album != nil:
+            AlbumView(client: client, attachments: (album ?? []).compactMap {
+                if case .attachment(let attachment) = $0.body { attachment } else { nil }
+            }) { onAction(.saveAll) }
         case .attachment(let attachment):
             if attachment.voice {
                 VoiceMessageView(client: client, attachment: attachment)
@@ -563,6 +616,7 @@ struct MessageRow: View {
                 Button("Select Text", systemImage: "text.cursor") { onAction(.select) }
             case .attachment(let attachment):
                 answers
+                if album != nil { Button("Save All", systemImage: "square.and.arrow.down") { onAction(.saveAll) } }
                 if !attachment.voice { Button("Save or Share", systemImage: "square.and.arrow.up") { onAction(.save) } }
             default:
                 EmptyView()
@@ -837,13 +891,16 @@ private struct Composer: View {
     /// Send files one after another, in the order they were picked; the
     /// caption goes with the last, right under them all.
     private func send(_ files: [Outgoing], caption: String) {
+        let albumId = UUID().uuidString
         sending += 1
         Task {
             for (at, file) in files.enumerated() {
                 do {
                     _ = try await client.sendAttachment(
                         conversationId: id, bytes: file.data, mime: file.mime, name: file.name,
-                        caption: at == files.count - 1 && !caption.isEmpty ? caption : nil
+                        caption: at == files.count - 1 && !caption.isEmpty ? caption : nil,
+                        // Sent together, they're shown together.
+                        album: files.count > 1 ? Album(id: albumId, index: UInt32(at), count: UInt32(files.count)) : nil
                     )
                 } catch {
                     self.error = error.text

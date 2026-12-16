@@ -116,10 +116,12 @@ enum Command {
         #[arg(long)]
         ms: u64,
     },
-    /// Send a file.
+    /// Send a file; several are sent together, as an album.
     SendFile {
         conversation: String,
-        path: PathBuf,
+        #[arg(required = true)]
+        paths: Vec<PathBuf>,
+        /// Goes with the last one.
         #[arg(long)]
         caption: Option<String>,
     },
@@ -412,11 +414,19 @@ async fn main() -> Result<()> {
                 if path.extension().is_some_and(|extension| extension == "m4a") { "audio/mp4" } else { "audio/ogg" };
             client.send_voice(&id, &bytes, mime, ms).await?;
         }
-        Command::SendFile { conversation, path, caption } => {
+        Command::SendFile { conversation, paths, caption } => {
             let id = resolve(&client, &conversation)?;
-            let bytes = std::fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
-            let name = path.file_name().and_then(|name| name.to_str()).unwrap_or("file");
-            client.send_attachment(&id, &bytes, mime_for(name), name, caption.as_deref()).await?;
+            let album_id = format!("{:016x}", rand::random::<u64>());
+            let count = paths.len() as u32;
+            for (index, path) in paths.iter().enumerate() {
+                let bytes = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
+                let name = path.file_name().and_then(|name| name.to_str()).unwrap_or("file");
+                let last = index + 1 == paths.len();
+                let album =
+                    (count > 1).then(|| tether_core::Album { id: album_id.clone(), index: index as u32, count });
+                let caption = caption.as_deref().filter(|_| last);
+                client.send_album_item(&id, &bytes, mime_for(name), name, caption, album).await?;
+            }
         }
         Command::Picture { path, remove } => match (path, remove) {
             (Some(path), false) => {

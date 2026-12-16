@@ -171,6 +171,31 @@ pub struct Attachment {
     /// How big a picture or video is in pixels, when known.
     pub width: Option<u32>,
     pub height: Option<u32>,
+    /// One of several sent together, to show together.
+    pub album: Option<Album>,
+}
+
+/// Where an attachment belongs among those sent together.
+#[derive(Clone, PartialEq, Eq, uniffi::Record)]
+pub struct Album {
+    /// The same for every item.
+    pub id: String,
+    /// This one's place, from 0.
+    pub index: u32,
+    /// How many there are.
+    pub count: u32,
+}
+
+impl From<core::Album> for Album {
+    fn from(album: core::Album) -> Self {
+        Self { id: album.id, index: album.index, count: album.count }
+    }
+}
+
+impl From<Album> for core::Album {
+    fn from(album: Album) -> Self {
+        Self { id: album.id, index: album.index, count: album.count }
+    }
 }
 
 impl From<core::Attachment> for Attachment {
@@ -187,6 +212,7 @@ impl From<core::Attachment> for Attachment {
             duration_ms: attachment.duration_ms,
             width: attachment.width,
             height: attachment.height,
+            album: attachment.album.map(Into::into),
         }
     }
 }
@@ -205,6 +231,7 @@ impl From<Attachment> for core::Attachment {
             duration_ms: attachment.duration_ms,
             width: attachment.width,
             height: attachment.height,
+            album: attachment.album.map(Into::into),
         }
     }
 }

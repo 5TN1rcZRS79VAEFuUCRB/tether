@@ -105,7 +105,7 @@ struct AttachmentView: View {
     @State private var failed = false
     @State private var enlarged = false
 
-    private static let cache = NSCache<NSString, UIImage>()
+    static let cache = NSCache<NSString, UIImage>()
     /// At once when it was shown before, so scrolling back doesn't flicker.
     private var image: UIImage? { loaded ?? Self.cache.object(forKey: attachment.blobId as NSString) }
 
@@ -163,7 +163,7 @@ struct AttachmentView: View {
 
 /// A picture on the whole screen: pinch or double-tap to zoom, drag to look
 /// around, swipe down to leave. Starts with the chat's copy, then a sharper one.
-private struct PictureScreen: View {
+struct PictureScreen: View {
     let client: TetherClient
     let attachment: Attachment
     let small: UIImage
@@ -222,15 +222,33 @@ private func thumbnail(_ data: Data, longest: Int = 1200) -> UIImage? {
 /// deleted once the share sheet closes.
 struct SharedFile: Identifiable {
     let id = UUID()
-    let url: URL
+    /// One file, or several shared together (an album).
+    let urls: [URL]
+    var url: URL { urls[0] }
 
     init(_ data: Data, name: String) throws {
+        try self.init([(data, name)])
+    }
+
+    init(_ files: [(Data, String)]) throws {
         let folder = FileManager.default.temporaryDirectory.appending(path: "share-\(id.uuidString)")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        // The sender picks the name: keep it inside the folder.
-        let safe = name.replacing("/", with: "_")
-        url = folder.appending(path: safe.isEmpty || safe.hasPrefix(".") ? "file\(safe)" : safe)
-        try data.write(to: url, options: .completeFileProtection)
+        var urls: [URL] = []
+        for (data, name) in files {
+            // The sender picks the name: keep it inside the folder.
+            let safe = name.replacing("/", with: "_")
+            var url = folder.appending(path: safe.isEmpty || safe.hasPrefix(".") ? "file\(safe)" : safe)
+            // Two with the same name: number the later one.
+            var number = 2
+            while urls.contains(url) {
+                let base = (safe as NSString).deletingPathExtension, ext = (safe as NSString).pathExtension
+                url = folder.appending(path: ext.isEmpty ? "\(base) (\(number))" : "\(base) (\(number)).\(ext)")
+                number += 1
+            }
+            try data.write(to: url, options: .completeFileProtection)
+            urls.append(url)
+        }
+        self.urls = urls
     }
 
     func delete() {
@@ -242,8 +260,105 @@ struct ShareSheet: UIViewControllerRepresentable {
     let file: SharedFile
 
     func makeUIViewController(context: Context) -> UIActivityViewController {
-        UIActivityViewController(activityItems: [file.url], applicationActivities: nil)
+        UIActivityViewController(activityItems: file.urls, applicationActivities: nil)
     }
 
     func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
+}
+
+/// Pictures, videos and files sent together: the pictures as squares in a
+/// grid, then the rest, the caption, and one button to save them all.
+struct AlbumView: View {
+    let client: TetherClient
+    let attachments: [Attachment]
+    let onSaveAll: () -> Void
+
+    private var pictures: [Attachment] { attachments.filter { $0.mime.hasPrefix("image/") && $0.size < inlineLimit } }
+    private var others: [Attachment] { attachments.filter { !($0.mime.hasPrefix("image/") && $0.size < inlineLimit) } }
+
+    var body: some View {
+        let columns = pictures.count <= 4 ? 2 : 3
+        let side: CGFloat = columns == 2 ? 120 : 84
+        VStack(alignment: .leading, spacing: 4) {
+            Grid(horizontalSpacing: 4, verticalSpacing: 4) {
+                ForEach(Array(stride(from: 0, to: pictures.count, by: columns)), id: \.self) { start in
+                    GridRow {
+                        ForEach(pictures[start..<min(start + columns, pictures.count)], id: \.blobId) { picture in
+                            AlbumSquare(client: client, attachment: picture, side: side)
+                        }
+                    }
+                }
+            }
+            ForEach(others, id: \.blobId) { other in
+                AttachmentView(client: client, attachment: Attachment(
+                    blobId: other.blobId, key: other.key, sha256: other.sha256, size: other.size, mime: other.mime,
+                    name: other.name, caption: nil, voice: other.voice, durationMs: other.durationMs,
+                    width: other.width, height: other.height, album: other.album
+                ), onSave: onSaveAll)
+            }
+            ForEach(Array(attachments.compactMap(\.caption).enumerated()), id: \.offset) { Text($0.element) }
+            HStack {
+                Text(albumSummary(attachments)).font(.caption2).foregroundStyle(.secondary)
+                Button("Save All", systemImage: "square.and.arrow.down", action: onSaveAll)
+                    .labelStyle(.titleAndIcon)
+                    .font(.caption)
+                    .buttonStyle(.borderless)
+            }
+        }
+    }
+}
+
+/// "3 photos", "2 photos, 1 video", "4 files".
+func albumSummary(_ attachments: [Attachment]) -> String {
+    let photos = attachments.filter { $0.mime.hasPrefix("image/") }.count
+    let videos = attachments.filter { $0.mime.hasPrefix("video/") }.count
+    let files = attachments.count - photos - videos
+    func count(_ number: Int, _ one: String, _ many: String) -> String? {
+        number == 0 ? nil : number == 1 ? "1 \(one)" : "\(number) \(many)"
+    }
+    return [count(photos, "photo", "photos"), count(videos, "video", "videos"), count(files, "file", "files")]
+        .compactMap { $0 }.joined(separator: ", ")
+}
+
+/// One picture of an album, cut to a square; a tap shows it whole.
+private struct AlbumSquare: View {
+    let client: TetherClient
+    let attachment: Attachment
+    let side: CGFloat
+    @State private var loaded: UIImage?
+    @State private var enlarged = false
+
+    private var image: UIImage? { loaded ?? AttachmentView.cache.object(forKey: attachment.blobId as NSString) }
+
+    var body: some View {
+        Group {
+            if let image {
+                Image(uiImage: image).resizable().scaledToFill()
+            } else {
+                Rectangle().fill(.quaternary)
+            }
+        }
+        .frame(width: side, height: side)
+        .clipShape(.rect(cornerRadius: 4))
+        .contentShape(.rect)
+        .accessibilityLabel(attachment.name)
+        .accessibilityAddTraits(.isButton)
+        .accessibilityHint("Shows it larger")
+        .onTapGesture { if image != nil { enlarged = true } }
+        .fullScreenCover(isPresented: $enlarged) {
+            if let image { PictureScreen(client: client, attachment: attachment, small: image) { enlarged = false } }
+        }
+        .task(id: attachment.blobId) {
+            let id = attachment.blobId as NSString
+            if let known = AttachmentView.cache.object(forKey: id) {
+                loaded = known
+                return
+            }
+            guard let data = try? await client.downloadAttachment(attachment: attachment),
+                  let small = (try? await offMain({ thumbnail(data) })).flatMap({ $0 })
+            else { return }
+            AttachmentView.cache.setObject(small, forKey: id)
+            loaded = small
+        }
+    }
 }

@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.provider.OpenableColumns
+import android.provider.DocumentsContract
 import android.view.ContextThemeWrapper
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -117,12 +118,14 @@ import androidx.emoji2.emojipicker.EmojiPickerView
 import java.text.DateFormat
 import java.util.Calendar
 import java.util.Date
+import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import xyz.t3500000.tether.Photos
 import xyz.t3500000.tether.Tether
+import xyz.t3500000.tether.core.Album
 import xyz.t3500000.tether.core.Attachment
 import xyz.t3500000.tether.core.Conversation
 import xyz.t3500000.tether.core.ConversationKind
@@ -175,11 +178,14 @@ fun Chat(tether: Tether, client: TetherClient, conversationId: String, onBack: (
     // Sent encrypted, one after another in the order they were picked; the
     // caption goes with the last, right under them all.
     fun sendOutgoing(picked: List<Outgoing>, caption: String) {
+        // Sent together, they're shown together.
+        val albumId = UUID.randomUUID().toString()
         scope.launch {
             for ((at, file) in picked.withIndex()) {
                 try {
                     val said = caption.takeIf { at == picked.lastIndex && it.isNotEmpty() }
-                    client.sendAttachment(conversationId, file.bytes, file.mime, file.name, said)
+                    val album = if (picked.size > 1) Album(albumId, at.toUInt(), picked.size.toUInt()) else null
+                    client.sendAttachment(conversationId, file.bytes, file.mime, file.name, said, album)
                 } catch (failure: Exception) {
                     error = failure.message ?: "Couldn't send the file."
                 }
@@ -445,7 +451,11 @@ fun Chat(tether: Tether, client: TetherClient, conversationId: String, onBack: (
         ) {
             // Newest first: the one before a message is the next one in the list.
             val newestMine = messages.indexOfFirst { it.outgoing }
+            val albums = albumsOf(messages)
             itemsIndexed(messages, key = { _, message -> message.id }) { index, message ->
+                val album = albums[message.id]
+                // Shown with the first of its album.
+                if (album != null && album.isEmpty()) return@itemsIndexed
                 val previous = messages.getOrNull(index + 1)
                 val continues = previous != null &&
                     previous.senderUserId == message.senderUserId &&
@@ -454,6 +464,7 @@ fun Chat(tether: Tether, client: TetherClient, conversationId: String, onBack: (
                     sameDay(previous.sentAt, message.sentAt)
                 MessageItem(
                     client, message, group,
+                    album = album,
                     modifier = Modifier.animateItem(),
                     heading = !continues,
                     showSeen = index == newestMine,
@@ -554,6 +565,8 @@ private fun MessageItem(
     client: TetherClient,
     message: Message,
     group: Boolean,
+    /** Everything sent together with it, when this one shows them all. */
+    album: List<Message>?,
     modifier: Modifier,
     /** The first of a run of messages from one person: show their name and the time. */
     heading: Boolean,
@@ -666,6 +679,7 @@ private fun MessageItem(
                     LinkedText(body.text)
                     message.link?.let { LinkCard(client, it) }
                 }
+                is MessageBody.Attachment if album != null -> AlbumView(client, album, onMenu = { menu = true })
                 is MessageBody.Attachment ->
                     if (body.attachment.voice) {
                         VoiceMessage(client, body.attachment)
@@ -787,6 +801,88 @@ private fun MessageItem(
             )
         }
     }
+}
+
+/**
+ * Pictures, videos and files sent together, by message: the first of each
+ * album in the list gets the whole album in order, the rest an empty list
+ * (they're shown with the first). Alone ones aren't in it.
+ */
+private fun albumsOf(messages: List<Message>): Map<String, List<Message>> {
+    fun albumOf(message: Message) = (message.body as? MessageBody.Attachment)?.attachment
+        ?.takeIf { !it.voice }?.album?.let { message.senderUserId to it.id }
+    val found = mutableMapOf<String, List<Message>>()
+    // The list is newest first; the album shows where its oldest one is.
+    messages.filter { albumOf(it) != null }.groupBy(::albumOf).values.filter { it.size > 1 }.forEach { members ->
+        val ordered = members.sortedBy { (it.body as MessageBody.Attachment).attachment.album!!.index }
+        val first = members.last()
+        members.forEach { found[it.id] = if (it.id == first.id) ordered else emptyList() }
+    }
+    return found
+}
+
+/** Pictures sent together: squares in a grid, then videos and files, and one Save All. */
+@Composable
+private fun AlbumView(client: TetherClient, members: List<Message>, onMenu: () -> Unit) {
+    val attachments = members.mapNotNull { (it.body as? MessageBody.Attachment)?.attachment }
+    val (pictures, others) = attachments.partition { it.mime.startsWith("image/") && it.size < INLINE_LIMIT }
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val saveAll = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { folder ->
+        if (folder == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            var saved = 0
+            for (attachment in attachments) {
+                val ok = runCatching {
+                    val bytes = client.downloadAttachment(attachment)
+                    withContext(Dispatchers.IO) { saveInto(context, folder, attachment, bytes) }
+                }
+                if (ok.isSuccess) saved++
+            }
+            Toast.makeText(context, "Saved $saved of ${attachments.size}.", Toast.LENGTH_SHORT).show()
+        }
+    }
+    val columns = if (pictures.size <= 4) 2 else 3
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        pictures.chunked(columns).forEach { row ->
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                row.forEach { attachment ->
+                    Picture(client, attachment, onLongPress = onMenu, square = if (columns == 2) 132.dp else 88.dp)
+                }
+            }
+        }
+        others.forEach { attachment -> AttachmentView(client, attachment.copy(caption = null), onSave = {}, onMenu = onMenu) }
+        attachments.mapNotNull { it.caption }.forEach { Text(it) }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(albumSummary(attachments), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            TextButton({ saveAll.launch(null) }) { Text("Save All") }
+        }
+    }
+}
+
+/** "3 photos", "2 photos, 1 video", "4 files". */
+private fun albumSummary(attachments: List<Attachment>): String {
+    val photos = attachments.count { it.mime.startsWith("image/") }
+    val videos = attachments.count { it.mime.startsWith("video/") }
+    val files = attachments.size - photos - videos
+    fun count(number: Int, one: String, many: String) = when (number) {
+        0 -> null
+        1 -> "1 $one"
+        else -> "$number $many"
+    }
+    return listOfNotNull(count(photos, "photo", "photos"), count(videos, "video", "videos"), count(files, "file", "files"))
+        .joinToString(", ")
+}
+
+/** Write an attachment into a folder the person picked, under its own name. */
+private fun saveInto(context: Context, folder: Uri, attachment: Attachment, bytes: ByteArray) {
+    val resolver = context.contentResolver
+    val parent = DocumentsContract.buildDocumentUriUsingTree(folder, DocumentsContract.getTreeDocumentId(folder))
+    // Only the name: what came in a message mustn't point anywhere else.
+    val name = attachment.name.substringAfterLast('/').ifEmpty { "file" }
+    // The folder's provider numbers it if the name is taken.
+    val file = DocumentsContract.createDocument(resolver, parent, attachment.mime, name) ?: error("couldn't create $name")
+    resolver.openOutputStream(file)?.use { it.write(bytes) } ?: error("couldn't write $name")
 }
 
 /** A run of messages from one person continues while they're this close together. */

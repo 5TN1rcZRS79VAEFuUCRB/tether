@@ -396,9 +396,17 @@ impl TetherClient {
         mime: String,
         name: String,
         caption: Option<String>,
+        album: Option<Album>,
     ) -> Result<Message, TetherError> {
-        let message =
-            call!(self, |client| client.send_attachment(&conversation_id, &bytes, &mime, &name, caption.as_deref()))?;
+        let album = album.map(Into::into);
+        let message = call!(self, |client| client.send_album_item(
+            &conversation_id,
+            &bytes,
+            &mime,
+            &name,
+            caption.as_deref(),
+            album
+        ))?;
         Ok(message.into())
     }
 

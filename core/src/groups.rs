@@ -13,7 +13,7 @@ use tether_proto::{
 use crate::{
     client::{CIPHERSUITE, Client, person},
     error::{Error, Result},
-    payload::{self, Attachment, Body, CallAction, Envelope},
+    payload::{self, Album, Attachment, Body, CallAction, Envelope},
     provider::Provider,
     seal,
     views::{
@@ -836,8 +836,23 @@ impl Client {
         name: &str,
         caption: Option<&str>,
     ) -> Result<Message> {
+        self.send_album_item(conversation_id, bytes, mime, name, caption, None).await
+    }
+
+    /// Like `send_attachment`, as one of several sent together (`album`),
+    /// which apps show together.
+    pub async fn send_album_item(
+        &self,
+        conversation_id: &str,
+        bytes: &[u8],
+        mime: &str,
+        name: &str,
+        caption: Option<&str>,
+        album: Option<Album>,
+    ) -> Result<Message> {
         let mut attachment = self.upload_attachment(bytes, mime, name).await?;
         attachment.caption = caption.map(str::to_owned);
+        attachment.album = album;
         self.send_attached(conversation_id, attachment).await
     }
 
