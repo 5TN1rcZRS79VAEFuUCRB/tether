@@ -283,7 +283,11 @@ final class Calls: NSObject {
 
     func toggleMicrophone() {
         guard let active else { return }
-        controller.request(CXTransaction(action: CXSetMutedCallAction(call: active.uuid, muted: active.microphone))) { _ in }
+        let on = !active.microphone
+        controller.request(CXTransaction(action: CXSetMutedCallAction(call: active.uuid, muted: !on))) { error in
+            // CallKit lost track of it: switch the microphone anyway.
+            if error != nil { Task { @MainActor in await self.setMicrophone(active, on: on) } }
+        }
     }
 
     /// Hear nobody, and be muted too, as in other call apps; or hear everyone again.
