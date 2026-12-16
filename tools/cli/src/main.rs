@@ -226,7 +226,15 @@ fn print_message(message: &Message) {
     let body = match &message.body {
         MessageBody::Text { text, .. } => text.clone(),
         MessageBody::Attachment(attachment) => {
-            format!("[file {} ({} bytes, {}) id {}]", attachment.name, attachment.size, attachment.mime, message.id)
+            let album = match &attachment.album {
+                Some(album) => format!(" album {} {}/{}", album.id, album.index + 1, album.count),
+                None => String::new(),
+            };
+            let caption = attachment.caption.as_ref().map(|caption| format!(" \"{caption}\"")).unwrap_or_default();
+            format!(
+                "[file {} ({} bytes, {}) id {}{album}]{caption}",
+                attachment.name, attachment.size, attachment.mime, message.id
+            )
         }
         MessageBody::Call { call_id, video, ended } => {
             format!(

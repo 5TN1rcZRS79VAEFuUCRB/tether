@@ -855,10 +855,14 @@ private fun AlbumView(client: TetherClient, members: List<Message>, onMenu: () -
         attachments.mapNotNull { it.caption }.forEach { Text(it) }
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(albumSummary(attachments), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            TextButton({ saveAll.launch(null) }) { Text("Save All") }
+            // Opens in Pictures: Android won't hand out the top folder or Download itself.
+            TextButton({ saveAll.launch(PICTURES_FOLDER) }) { Text("Save All") }
         }
     }
 }
+
+private val PICTURES_FOLDER: Uri =
+    DocumentsContract.buildDocumentUri("com.android.externalstorage.documents", "primary:Pictures")
 
 /** "3 photos", "2 photos, 1 video", "4 files". */
 private fun albumSummary(attachments: List<Attachment>): String {
