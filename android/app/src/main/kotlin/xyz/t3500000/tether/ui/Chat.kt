@@ -36,6 +36,10 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -87,6 +91,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.isAltPressed
@@ -825,7 +830,10 @@ private fun albumsOf(messages: List<Message>): Map<String, List<Message>> {
 @Composable
 private fun AlbumView(client: TetherClient, members: List<Message>, onMenu: () -> Unit) {
     val attachments = members.mapNotNull { (it.body as? MessageBody.Attachment)?.attachment }
-    val (pictures, others) = attachments.partition { it.mime.startsWith("image/") && it.size < INLINE_LIMIT }
+    // Pictures and videos are swiped through; other files are listed under them.
+    val (pictures, others) = attachments.partition {
+        (it.mime.startsWith("image/") && it.size < INLINE_LIMIT) || it.mime.startsWith("video/")
+    }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val saveAll = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { folder ->
@@ -842,24 +850,42 @@ private fun AlbumView(client: TetherClient, members: List<Message>, onMenu: () -
             Toast.makeText(context, "Saved $saved of ${attachments.size}.", Toast.LENGTH_SHORT).show()
         }
     }
-    val columns = if (pictures.size <= 4) 2 else 3
+    // One at a time: swipe sideways for the next.
+    val pager = rememberPagerState { pictures.size }
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        pictures.chunked(columns).forEach { row ->
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                row.forEach { attachment ->
-                    Picture(client, attachment, onLongPress = onMenu, square = if (columns == 2) 132.dp else 88.dp)
+        if (pictures.isNotEmpty()) {
+            HorizontalPager(pager, Modifier.size(ALBUM_PAGE), pageSpacing = 8.dp) { page ->
+                val shown = pictures[page]
+                if (shown.mime.startsWith("video/")) {
+                    Box(Modifier.size(ALBUM_PAGE).clip(RoundedCornerShape(4.dp)), contentAlignment = Alignment.Center) {
+                        AttachmentView(client, shown.copy(caption = null), onSave = {}, onMenu = onMenu)
+                    }
+                } else {
+                    Picture(client, shown, onLongPress = onMenu, square = ALBUM_PAGE)
+                }
+            }
+        }
+        if (pictures.size > 1) {
+            Row(Modifier.width(ALBUM_PAGE), horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally)) {
+                repeat(pictures.size) { page ->
+                    val color = if (page == pager.currentPage) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
+                    Box(Modifier.size(6.dp).background(color, CircleShape))
                 }
             }
         }
         others.forEach { attachment -> AttachmentView(client, attachment.copy(caption = null), onSave = {}, onMenu = onMenu) }
         attachments.mapNotNull { it.caption }.forEach { Text(it) }
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(albumSummary(attachments), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            val place = if (pictures.size > 1) " · ${pager.currentPage + 1} of ${pictures.size}" else ""
+            Text(albumSummary(attachments) + place, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             // Opens in Pictures: Android won't hand out the top folder or Download itself.
             TextButton({ saveAll.launch(PICTURES_FOLDER) }) { Text("Save All") }
         }
     }
 }
+
+/** How big each picture of an album is, swiping through them. */
+private val ALBUM_PAGE = 260.dp
 
 private val PICTURES_FOLDER: Uri =
     DocumentsContract.buildDocumentUri("com.android.externalstorage.documents", "primary:Pictures")

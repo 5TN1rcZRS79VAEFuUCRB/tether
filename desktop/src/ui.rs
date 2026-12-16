@@ -558,18 +558,24 @@ impl Ui {
         const IDLE: Duration = Duration::from_secs(600);
         const AFTER: Duration = Duration::from_secs(60);
         let touched = self.touched.clone();
+        // The computer is going to sleep: nobody's here, whatever the clock says.
+        let sleeping = Rc::new(Cell::new(false));
         let check = clone!(
             #[weak(rename_to = ui)]
             self,
             #[strong]
             touched,
+            #[strong]
+            sleeping,
             move || {
                 // Leaving the window counts as touching it (see below).
                 let limit = if ui.window.is_active() { IDLE } else { AFTER };
-                let here = touched.get().elapsed() < limit;
+                let here = touched.get().elapsed() < limit && !sleeping.get();
                 ui.client.set_in_use(here || ui.calls.in_call());
             }
         );
+        #[cfg(target_os = "linux")]
+        self.watch_sleep(sleeping, check.clone());
         let input = gtk::EventControllerLegacy::new();
         input.set_propagation_phase(gtk::PropagationPhase::Capture);
         input.connect_event(clone!(
@@ -621,6 +627,30 @@ impl Ui {
                 }
             ),
         );
+    }
+
+    /// Before the computer sleeps, say nobody's here: the server would
+    /// otherwise keep the phones quiet until it noticed the connection had
+    /// gone (up to a minute and a half).
+    #[cfg(target_os = "linux")]
+    fn watch_sleep(&self, sleeping: Rc<Cell<bool>>, check: impl Fn() + 'static) {
+        let Ok(bus) = gio::bus_get_sync(gio::BusType::System, gio::Cancellable::NONE) else { return };
+        let watch = bus.subscribe_to_signal(
+            Some("org.freedesktop.login1"),
+            Some("org.freedesktop.login1.Manager"),
+            Some("PrepareForSleep"),
+            Some("/org/freedesktop/login1"),
+            None,
+            gio::DBusSignalFlags::NONE,
+            move |signal| {
+                let Some((going,)) = signal.parameters.get::<(bool,)>() else { return };
+                tracing::info!(going, "sleep");
+                sleeping.set(going);
+                check();
+            },
+        );
+        // For as long as Tether runs (dropping it would stop the watching).
+        std::mem::forget(watch);
     }
 
     fn watch_clock(self: &Rc<Self>) {

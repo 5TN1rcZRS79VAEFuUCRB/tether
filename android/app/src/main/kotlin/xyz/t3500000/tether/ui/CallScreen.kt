@@ -38,6 +38,8 @@ import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.CallEnd
+import androidx.compose.material.icons.filled.Headset
+import androidx.compose.material.icons.filled.HeadsetOff
 import androidx.compose.material.icons.filled.Cameraswitch
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.FullscreenExit
@@ -169,6 +171,7 @@ private fun CallContent(call: Call, calls: Calls, onHide: () -> Unit) {
     val tiles by call.tiles.collectAsStateWithLifecycle()
     val status by call.status.collectAsStateWithLifecycle()
     val microphone by call.microphone.collectAsStateWithLifecycle()
+    val deafened by Volumes.deafened.collectAsStateWithLifecycle()
     val camera by call.camera.collectAsStateWithLifecycle()
     val speaker by call.speaker.collectAsStateWithLifecycle()
     val sharing by call.sharing.collectAsStateWithLifecycle()
@@ -293,6 +296,9 @@ private fun CallContent(call: Call, calls: Calls, onHide: () -> Unit) {
                 ) {
                     Toggle(microphone, if (microphone) "Mute" else "Unmute", if (microphone) Icons.Default.Mic else Icons.Default.MicOff) {
                         calls.setMicrophone(!microphone)
+                    }
+                    Toggle(!deafened, if (deafened) "Undeafen" else "Deafen", if (deafened) Icons.Default.HeadsetOff else Icons.Default.Headset) {
+                        calls.setDeafened(!deafened)
                     }
                     Toggle(camera, if (camera) "Turn Camera Off" else "Turn Camera On", if (camera) Icons.Default.Videocam else Icons.Default.VideocamOff) {
                         calls.setCamera(!camera)

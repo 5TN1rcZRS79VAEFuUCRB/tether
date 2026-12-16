@@ -50,7 +50,8 @@ class Notifications(private val context: Context) {
 
     /** A new message, unless that conversation is on screen. */
     @android.annotation.SuppressLint("MissingPermission")
-    fun message(message: Message, title: String, kind: ConversationKind) {
+    /** [late]: it waited while the phone kept Tether asleep; it updates the chat's notification without a sound. */
+    fun message(message: Message, title: String, kind: ConversationKind, late: Boolean = false) {
         if (!allowed()) return
         val sender = Person.Builder().setName(message.senderUsername).setKey(message.senderUserId).build()
         val me = Person.Builder().setName("You").build()
@@ -65,6 +66,7 @@ class Notifications(private val context: Context) {
             .setContentIntent(open(message.conversationId))
             .setAutoCancel(true)
             .setWhen(message.sentAt)
+            .setSilent(late)
             .build()
         manager.notify(message.conversationId, MESSAGE_ID, notification)
     }

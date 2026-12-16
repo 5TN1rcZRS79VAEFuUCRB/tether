@@ -127,10 +127,17 @@ final class ChatTests: XCTestCase {
         XCTAssertEqual(verdict.label, "photos upright")
         // Picked together, they show together: one grid, one caption, one Save All.
         wait(app.scrollViews.staticTexts["our photos"], 30)
-        wait(app.scrollViews.staticTexts["\(count) photos"], 30)
+        let place = app.scrollViews.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "\(count) photos")).firstMatch
+        wait(place, 30)
+        XCTAssertEqual(place.label, "\(count) photos · 1 of \(count)")
         XCTAssertEqual(app.scrollViews.staticTexts.matching(NSPredicate(format: "label == 'our photos'")).count, 1)
         XCTAssert(app.scrollViews.buttons["Save All"].exists, "they can be saved all at once")
         shot("5-album")
+        // Swiping shows the next one.
+        app.scrollViews.buttons.matching(NSPredicate(format: "label == 'Photo.jpg'")).firstMatch.swipeLeft()
+        sleep(1)
+        XCTAssertEqual(place.label, "\(count) photos · 2 of \(count)")
+        shot("5-album-swiped")
         // A tap shows a picture on the whole screen.
         let last = app.scrollViews.buttons.matching(NSPredicate(format: "label == 'Photo.jpg'")).firstMatch
         wait(last, 30)
@@ -343,6 +350,15 @@ final class ChatTests: XCTestCase {
         XCTAssertFalse(app.buttons["Full Screen"].exists, "the camera has the whole display")
         exit.tap()
         wait(app.buttons["Full Screen"])
+        // Deafened, you hear nobody and are muted; undeafened, the microphone is as it was.
+        let talking = app.buttons["Mute"].exists
+        app.buttons["Deafen"].tap()
+        wait(app.buttons["Undeafen"], 10)
+        wait(app.buttons["Unmute"], 10)
+        shot("3-deafened")
+        app.buttons["Undeafen"].tap()
+        wait(app.buttons["Deafen"], 10)
+        wait(app.buttons[talking ? "Mute" : "Unmute"], 10)
         tapBeside(app.buttons["Back to Chat"], dx: 0, dy: 16)
         let bar = app.buttons["Return to Call"]
         wait(bar)

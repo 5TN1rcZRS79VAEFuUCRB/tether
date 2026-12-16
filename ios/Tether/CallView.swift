@@ -195,6 +195,7 @@ struct CallView: View {
     private var buttons: some View {
         HStack {
             button(call.microphone ? "Mute" : "Unmute", call.microphone ? "mic.fill" : "mic.slash.fill", on: call.microphone, calls.toggleMicrophone)
+            button(call.deafened ? "Undeafen" : "Deafen", "headphones", on: !call.deafened, calls.toggleDeafened)
             button(call.camera ? "Turn Camera Off" : "Turn Camera On", call.camera ? "video.fill" : "video.slash.fill", on: call.camera, calls.toggleCamera)
             if call.camera { button("Switch Camera", "arrow.triangle.2.circlepath.camera.fill", on: false, calls.switchCamera) }
             // An iPad has no earpiece.
@@ -205,11 +206,14 @@ struct CallView: View {
         .padding(.vertical, 12)
     }
 
+    private var crowded: Bool { call.camera && !iPad }
+
     private func button(_ label: String, _ icon: String, on: Bool, color: Color? = nil, _ action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: icon)
                 .font(.title2)
-                .frame(width: 58, height: 58)
+                // Six buttons don't fit the smaller iPhones at full size.
+                .frame(width: crowded ? 50 : 58, height: crowded ? 50 : 58)
                 .background(color ?? (on ? .white : .white.opacity(0.2)), in: .circle)
                 .foregroundStyle(color != nil || !on ? .white : .black)
         }

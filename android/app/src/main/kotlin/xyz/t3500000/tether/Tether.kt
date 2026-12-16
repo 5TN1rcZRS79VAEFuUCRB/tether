@@ -123,9 +123,10 @@ class Tether(private val app: Application) {
         val message = event.message
         if (foreground && visibleConversation.value == message.conversationId) return
         // Opening Tether fetches what piled up; the list shows that already.
-        if (foreground && System.currentTimeMillis() - message.receivedAt >= PILED_UP_MS) return
+        val late = System.currentTimeMillis() - message.receivedAt >= PILED_UP_MS
+        if (foreground && late) return
         val conversation = runCatching { clientState.value?.conversation(message.conversationId) }.getOrNull() ?: return
-        notifications.message(message, conversation.title, conversation.kind)
+        notifications.message(message, conversation.title, conversation.kind, late)
     }
 
     /** The account, once it's open (or null if there is none). */

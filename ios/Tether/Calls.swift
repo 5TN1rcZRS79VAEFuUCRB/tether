@@ -37,6 +37,10 @@ final class Call {
     /// Tucked away behind the chat, still going.
     var hidden = false
     fileprivate(set) var microphone = true
+    /// Hearing nobody.
+    fileprivate(set) var deafened = false
+    /// The microphone was on when deafening muted it: undeafening turns it back on.
+    @ObservationIgnored fileprivate var micBeforeDeafen = false
     fileprivate(set) var camera = false
     fileprivate(set) var speaker: Bool
     @ObservationIgnored fileprivate var callId: String?
@@ -282,7 +286,27 @@ final class Calls: NSObject {
         controller.request(CXTransaction(action: CXSetMutedCallAction(call: active.uuid, muted: active.microphone))) { _ in }
     }
 
+    /// Hear nobody, and be muted too, as in other call apps; or hear everyone again.
+    func toggleDeafened() {
+        guard let active else { return }
+        active.deafened.toggle()
+        applyVolumes()
+        if active.deafened {
+            active.micBeforeDeafen = active.microphone
+            if active.microphone { toggleMicrophone() }
+        } else if active.micBeforeDeafen {
+            active.micBeforeDeafen = false
+            if !active.microphone { toggleMicrophone() }
+        }
+    }
+
     private func setMicrophone(_ call: Call, on: Bool) async {
+        // Talking means listening too.
+        if on, call.deafened {
+            call.deafened = false
+            call.micBeforeDeafen = false
+            applyVolumes()
+        }
         if on, AVAudioApplication.shared.recordPermission != .granted {
             call.microphone = false
             notice = "Allow the microphone in Settings to talk."
@@ -352,11 +376,12 @@ final class Calls: NSObject {
 
     private func applyVolumes() {
         guard let room = active?.room else { return }
+        let deafened = active?.deafened == true
         for participant in room.remoteParticipants.values {
             let user = String((participant.identity?.stringValue ?? "").prefix { $0 != ":" })
             for publication in participant.trackPublications.values {
                 guard let track = publication.track as? RemoteAudioTrack else { continue }
-                track.volume = volumes[user + (publication.source == .screenShareAudio ? "/screen" : "")] ?? 1
+                track.volume = deafened ? 0 : volumes[user + (publication.source == .screenShareAudio ? "/screen" : "")] ?? 1
             }
         }
     }

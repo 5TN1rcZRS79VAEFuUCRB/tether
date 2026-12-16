@@ -167,7 +167,7 @@ final class AppModel {
         }
         if case .message(let message, let silent) = event, !silent, announces(message),
            let conversation = try? client?.conversation(conversationId: message.conversationId) {
-            notifications.message(message, in: conversation)
+            notifications.message(message, in: conversation, late: !fresh(message))
         }
         events.send(event)
     }
@@ -179,13 +179,17 @@ final class AppModel {
         default: return false
         }
         if message.outgoing { return false }
-        // In the background (woken by a push) everything new is news.
+        // In the background (woken by a push) everything new is news; what
+        // piled up while iOS kept Tether asleep is merged (see `late`).
         if UIApplication.shared.applicationState == .background { return true }
         // Opening Tether fetches what piled up; the list shows that already.
         // (Not `active`: that's still false while a tap is opening Tether.)
-        let now = Int64(Date().timeIntervalSince1970 * 1000)
-        let fresh = now - message.receivedAt < 60_000
-        return fresh && visible != message.conversationId
+        return fresh(message) && visible != message.conversationId
+    }
+
+    /// Came in just now, not while Tether was kept from running.
+    private func fresh(_ message: Message) -> Bool {
+        Int64(Date().timeIntervalSince1970 * 1000) - message.receivedAt < 60_000
     }
 
     private static var folder: URL { .applicationSupportDirectory.appending(path: "account") }

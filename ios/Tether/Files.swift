@@ -273,21 +273,40 @@ struct AlbumView: View {
     let attachments: [Attachment]
     let onSaveAll: () -> Void
 
-    private var pictures: [Attachment] { attachments.filter { $0.mime.hasPrefix("image/") && $0.size < inlineLimit } }
-    private var others: [Attachment] { attachments.filter { !($0.mime.hasPrefix("image/") && $0.size < inlineLimit) } }
+    /// Swiped through: pictures and videos. Other files are listed under them.
+    private var pictures: [Attachment] { attachments.filter(swiped) }
+    private var others: [Attachment] { attachments.filter { !swiped($0) } }
+
+    private func swiped(_ attachment: Attachment) -> Bool {
+        (attachment.mime.hasPrefix("image/") && attachment.size < inlineLimit) || attachment.mime.hasPrefix("video/")
+    }
+
+    /// The picture showing, swiping through them.
+    @State private var page = 0
 
     var body: some View {
-        let columns = pictures.count <= 4 ? 2 : 3
-        let side: CGFloat = columns == 2 ? 120 : 84
+        let side: CGFloat = 260
         VStack(alignment: .leading, spacing: 4) {
-            Grid(horizontalSpacing: 4, verticalSpacing: 4) {
-                ForEach(Array(stride(from: 0, to: pictures.count, by: columns)), id: \.self) { start in
-                    GridRow {
-                        ForEach(pictures[start..<min(start + columns, pictures.count)], id: \.blobId) { picture in
-                            AlbumSquare(client: client, attachment: picture, side: side)
+            if !pictures.isEmpty {
+                // One at a time: swipe sideways for the next.
+                TabView(selection: $page) {
+                    ForEach(Array(pictures.enumerated()), id: \.element.blobId) { index, picture in
+                        Group {
+                            if picture.mime.hasPrefix("video/") {
+                                VideoMessageView(client: client, attachment: picture)
+                                    .frame(width: side, height: side)
+                                    .clipped()
+                            } else {
+                                AlbumSquare(client: client, attachment: picture, side: side)
+                            }
                         }
+                        .tag(index)
                     }
                 }
+                .tabViewStyle(.page(indexDisplayMode: pictures.count > 1 ? .always : .never))
+                .indexViewStyle(.page(backgroundDisplayMode: .always))
+                .frame(width: side, height: side)
+                .clipShape(.rect(cornerRadius: 4))
             }
             ForEach(others, id: \.blobId) { other in
                 AttachmentView(client: client, attachment: Attachment(
@@ -298,7 +317,8 @@ struct AlbumView: View {
             }
             ForEach(Array(attachments.compactMap(\.caption).enumerated()), id: \.offset) { Text($0.element) }
             HStack {
-                Text(albumSummary(attachments)).font(.caption2).foregroundStyle(.secondary)
+                Text(albumSummary(attachments) + (pictures.count > 1 ? " · \(page + 1) of \(pictures.count)" : ""))
+                    .font(.caption2).foregroundStyle(.secondary)
                 Button("Save All", systemImage: "square.and.arrow.down", action: onSaveAll)
                     .labelStyle(.titleAndIcon)
                     .font(.caption)

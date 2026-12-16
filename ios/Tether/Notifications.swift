@@ -9,6 +9,8 @@ final class Notifications: NSObject, UNUserNotificationCenterDelegate {
     private let center = UNUserNotificationCenter.current()
     /// The push made a sound already.
     var sounded = false
+    /// Messages that waited, by conversation, merged into one notification.
+    private var late: [String: Int] = [:]
 
     init(model: AppModel) {
         self.model = model
@@ -27,13 +29,25 @@ final class Notifications: NSObject, UNUserNotificationCenterDelegate {
         }
     }
 
-    func message(_ message: Message, in conversation: Conversation) {
+    /// `late`: it waited on the server while iOS kept Tether from running,
+    /// so its "New message" was shown long ago. Several of those at once
+    /// would be a burst: they share one quiet notification per chat.
+    func message(_ message: Message, in conversation: Conversation, late isLate: Bool = false) {
+        var id = message.id, body = message.preview, quiet = false
+        if isLate {
+            let count = (late[conversation.id] ?? 0) + 1
+            late[conversation.id] = count
+            id = "late-\(conversation.id)"
+            if count > 1 { body += "\n…and \(count - 1) more" }
+            quiet = true
+        }
         show(
-            id: message.id,
+            id: id,
             title: message.senderUsername,
             subtitle: conversation.kind == .group ? conversation.title : "",
-            body: message.preview,
-            conversation: conversation.id
+            body: body,
+            conversation: conversation.id,
+            quiet: quiet
         )
     }
 
@@ -41,19 +55,20 @@ final class Notifications: NSObject, UNUserNotificationCenterDelegate {
         show(id: UUID().uuidString, title: text, subtitle: "", body: "", conversation: conversation)
     }
 
-    private func show(id: String, title: String, subtitle: String, body: String, conversation: String) {
+    private func show(id: String, title: String, subtitle: String, body: String, conversation: String, quiet: Bool = false) {
         let content = UNMutableNotificationContent()
         content.title = title
         content.subtitle = subtitle
         content.body = body
         content.threadIdentifier = conversation
         content.userInfo = ["conversation": conversation]
-        content.sound = sounded ? nil : .default
+        content.sound = sounded || quiet ? nil : .default
         center.add(UNNotificationRequest(identifier: id, content: content, trigger: nil))
     }
 
     /// Opened, so its notifications are old news.
     func clear(_ conversation: String) {
+        late[conversation] = nil
         remove { $0 == conversation }
     }
 
@@ -62,12 +77,15 @@ final class Notifications: NSObject, UNUserNotificationCenterDelegate {
         Task {
             let old = await center.deliveredNotifications()
                 .filter { ($0.request.content.userInfo["conversation"] as? String).map(isRead) ?? false }
-                .map(\.request.identifier)
-            center.removeDeliveredNotifications(withIdentifiers: old)
+            for notification in old {
+                if let id = notification.request.content.userInfo["conversation"] as? String { late[id] = nil }
+            }
+            center.removeDeliveredNotifications(withIdentifiers: old.map(\.request.identifier))
         }
     }
 
     func clearAll() {
+        late = [:]
         center.removeAllDeliveredNotifications()
     }
 

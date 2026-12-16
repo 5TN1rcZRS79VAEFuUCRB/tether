@@ -29,7 +29,8 @@ use crate::{
 /// Pictures and videos up to this size are fetched without asking.
 const INLINE_LIMIT: u64 = 20 * 1024 * 1024;
 /// How big each square of an album is.
-const ALBUM_CELL: i32 = 150;
+/// How big each picture of an album is, swiping through them.
+const ALBUM_CELL: i32 = 280;
 
 /// How many messages are drawn at first.
 const PAGE: u32 = 300;
@@ -2047,16 +2048,17 @@ impl ConversationView {
             (mime.starts_with("image/") && attachment.size <= INLINE_LIMIT) || mime.starts_with("video/")
         };
         let media: Vec<_> = attachments.iter().filter(|(_, attachment)| shown_in_grid(attachment)).collect();
-        let columns = if media.len() <= 4 { 2 } else { 3 };
-        let grid = gtk::Grid::builder()
-            .row_spacing(4)
-            .column_spacing(4)
-            .halign(gtk::Align::Start)
-            .row_homogeneous(true)
-            .column_homogeneous(true)
+        // One at a time, side by side: swipe, drag or use the arrows to see the next.
+        let carousel = gtk::Box::new(gtk::Orientation::Vertical, 4);
+        carousel.set_halign(gtk::Align::Start);
+        let pages = adw::Carousel::builder()
+            .allow_mouse_drag(true)
+            // The wheel scrolls the chat.
+            .allow_scroll_wheel(false)
+            .spacing(8)
             .build();
-        grid.add_css_class("album");
-        for (index, (id, attachment)) in media.iter().enumerate() {
+        pages.add_css_class("album");
+        for (id, attachment) in &media {
             let cell = if mime_of(attachment).starts_with("video/") {
                 self.video_widget(ui, id, attachment)
             } else {
@@ -2073,11 +2075,64 @@ impl ConversationView {
                     .build()
                     .upcast::<gtk::Widget>()
             };
-            let cell = square(&square(&cell, gtk::Orientation::Vertical), gtk::Orientation::Horizontal);
-            grid.attach(&cell, (index % columns) as i32, (index / columns) as i32, 1, 1);
+            pages.append(&square(&square(&cell, gtk::Orientation::Vertical), gtk::Orientation::Horizontal));
+        }
+        let overlay = gtk::Overlay::builder().child(&pages).build();
+        let arrow = |icon: &str, label: &str, align: gtk::Align, step: i32| {
+            let button = gtk::Button::builder()
+                .icon_name(icon)
+                .tooltip_text(label)
+                .halign(align)
+                .valign(gtk::Align::Center)
+                .margin_start(6)
+                .margin_end(6)
+                .build();
+            button.add_css_class("osd");
+            button.add_css_class("circular");
+            button.update_property(&[gtk::accessible::Property::Label(label)]);
+            button.connect_clicked(clone!(
+                #[weak]
+                pages,
+                move |_| {
+                    let at = pages.position().round() as i32 + step;
+                    if at >= 0 && (at as u32) < pages.n_pages() {
+                        pages.scroll_to(&pages.nth_page(at as u32), true);
+                    }
+                }
+            ));
+            overlay.add_overlay(&button);
+            button
+        };
+        let previous = arrow("go-previous-symbolic", "Previous", gtk::Align::Start, -1);
+        let next = arrow("go-next-symbolic", "Next", gtk::Align::End, 1);
+        let count = gtk::Label::builder().xalign(0.0).build();
+        count.add_css_class("meta");
+        let follow = clone!(
+            #[weak]
+            pages,
+            #[weak]
+            previous,
+            #[weak]
+            next,
+            #[weak]
+            count,
+            move || {
+                let at = pages.position().round() as u32;
+                let total = pages.n_pages();
+                previous.set_visible(at > 0);
+                next.set_visible(at + 1 < total);
+                count.set_label(&format!("· {} of {total}", at + 1));
+            }
+        );
+        follow();
+        pages.connect_position_notify(move |_| follow());
+        carousel.append(&overlay);
+        if media.len() > 1 {
+            let dots = adw::CarouselIndicatorDots::builder().carousel(&pages).halign(gtk::Align::Center).build();
+            carousel.append(&dots);
         }
         if !media.is_empty() {
-            column.append(&grid);
+            column.append(&carousel);
         }
         for (id, attachment) in attachments.iter().filter(|(_, attachment)| !shown_in_grid(attachment)) {
             let file = self.attachment_widget(ui, id, &Attachment { caption: None, ..(*attachment).clone() });
@@ -2091,6 +2146,9 @@ impl ConversationView {
         let summary = gtk::Label::builder().label(album_summary(&attachments)).xalign(0.0).build();
         summary.add_css_class("meta");
         line.append(&summary);
+        if media.len() > 1 {
+            line.append(&count);
+        }
         let save = gtk::Button::builder().icon_name("document-save-symbolic").tooltip_text("Save All").build();
         save.add_css_class("flat");
         save.add_css_class("circular");

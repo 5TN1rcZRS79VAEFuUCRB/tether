@@ -18,6 +18,9 @@ object Volumes {
     /** Twice as loud, at most. */
     const val LOUDEST = 2f
 
+    /** Hearing nobody in the call (until it's over). */
+    val deafened = MutableStateFlow(false)
+
     /** (account, shared screen) to volume. */
     val levels = MutableStateFlow<Map<Pair<String, Boolean>, Float>>(emptyMap())
 
@@ -35,11 +38,12 @@ object Volumes {
     /** Play everything in the room at the volumes set. */
     fun apply(room: Room) {
         val levels = levels.value
+        val deafened = deafened.value
         for (participant in room.remoteParticipants.values) {
             val identity = participant.identity?.value ?: continue
             for ((source, screen) in listOf(Track.Source.MICROPHONE to false, Track.Source.SCREEN_SHARE_AUDIO to true)) {
                 val track = participant.getTrackPublication(source)?.track as? RemoteAudioTrack ?: continue
-                track.setVolume(get(levels, identity, screen).toDouble())
+                track.setVolume(if (deafened) 0.0 else get(levels, identity, screen).toDouble())
             }
         }
     }

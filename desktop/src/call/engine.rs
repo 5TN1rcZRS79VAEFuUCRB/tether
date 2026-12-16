@@ -7,7 +7,7 @@
 use std::{
     sync::{
         Arc, Mutex,
-        atomic::{AtomicI32, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -213,6 +213,8 @@ pub struct Engine {
     /// Everyone's sound coming in: their identity, whether it's a shared
     /// screen's, and the track (for its volume).
     sounds: Mutex<Vec<(String, bool, RemoteAudioTrack)>>,
+    /// Hearing nobody: every sound coming in plays at nothing.
+    deafened: AtomicBool,
 }
 
 /// Test rigs without sound hardware send a tone and log what they hear.
@@ -289,6 +291,7 @@ impl Engine {
             updates: sender.clone(),
             tasks: Mutex::default(),
             sounds: Mutex::default(),
+            deafened: AtomicBool::new(false),
         });
         // People already in the room.
         for participant in engine.room.remote_participants().values() {
@@ -339,7 +342,7 @@ impl Engine {
                         }
                         RemoteTrack::Audio(audio) => {
                             let screen = publication.source() == TrackSource::ScreenshareAudio;
-                            audio.rtc_track().set_volume(volume::get(&identity, screen));
+                            audio.rtc_track().set_volume(self.level(&identity, screen));
                             self.sounds.lock().unwrap().push((identity.clone(), screen, audio.clone()));
                             if screen {
                                 send(Update::ScreenSound { identity: identity.clone(), present: true }).await;
@@ -769,12 +772,26 @@ impl Engine {
     /// from 0 to [`volume::LOUDEST`]; all their devices follow it.
     pub fn set_volume(&self, identity: &str, screen: bool, level: f64) {
         volume::set(identity, screen, level);
-        let level = volume::get(identity, screen);
+        let level = self.level(identity, screen);
         for (other, other_screen, track) in self.sounds.lock().unwrap().iter() {
             if *other_screen == screen && volume::person(other) == volume::person(identity) {
                 track.rtc_track().set_volume(level);
             }
         }
+    }
+
+    /// Hear nobody (screens' sound included), or everyone again at the
+    /// volume each was at.
+    pub fn set_deafened(&self, deafened: bool) {
+        self.deafened.store(deafened, Ordering::Relaxed);
+        for (identity, screen, track) in self.sounds.lock().unwrap().iter() {
+            track.rtc_track().set_volume(self.level(identity, *screen));
+        }
+    }
+
+    /// How loud someone plays right now.
+    fn level(&self, identity: &str, screen: bool) -> f64 {
+        if self.deafened.load(Ordering::Relaxed) { 0.0 } else { volume::get(identity, screen) }
     }
 
     pub fn has_microphone(&self) -> bool {

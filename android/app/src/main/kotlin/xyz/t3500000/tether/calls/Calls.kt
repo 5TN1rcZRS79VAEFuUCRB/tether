@@ -292,9 +292,32 @@ class Calls(private val app: Application, val tether: Tether, private val scope:
         }
     }
 
+    /** The microphone was on when deafening muted it: undeafening turns it back on. */
+    private var micBeforeDeafen = false
+
+    /** Hear nobody, and be muted too, as in other call apps; or hear everyone again. */
+    fun setDeafened(on: Boolean) {
+        val call = activeState.value ?: return
+        Volumes.deafened.value = on
+        call.room?.let { Volumes.apply(it) }
+        if (on) {
+            micBeforeDeafen = call.microphone.value
+            if (call.microphone.value) setMicrophone(false)
+        } else if (micBeforeDeafen) {
+            micBeforeDeafen = false
+            setMicrophone(true)
+        }
+    }
+
     fun setMicrophone(on: Boolean) {
         val call = activeState.value ?: return
         val room = call.room ?: return
+        // Talking means listening too.
+        if (on && Volumes.deafened.value) {
+            micBeforeDeafen = false
+            Volumes.deafened.value = false
+            Volumes.apply(room)
+        }
         if (on && !granted(Manifest.permission.RECORD_AUDIO)) {
             toast("Allow the microphone in Settings to talk.")
             return
@@ -424,6 +447,8 @@ class Calls(private val app: Application, val tether: Tether, private val scope:
         val call = activeState.value ?: return
         call.over = true
         activeState.value = null
+        Volumes.deafened.value = false
+        micBeforeDeafen = false
         CallService.stop(app)
         val room = call.room
         stopScreenSound(call, room)

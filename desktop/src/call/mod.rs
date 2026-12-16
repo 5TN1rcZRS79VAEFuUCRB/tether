@@ -54,6 +54,8 @@ struct Active {
     names: RefCell<HashMap<String, String>>,
     someone_came: Cell<bool>,
     over: Cell<bool>,
+    /// The microphone was on when deafening muted it: undeafening turns it back on.
+    mic_before_deafen: Cell<bool>,
 }
 
 struct Ringing {
@@ -124,6 +126,7 @@ impl Calls {
             names: RefCell::default(),
             someone_came: Cell::new(false),
             over: Cell::new(false),
+            mic_before_deafen: Cell::new(false),
         });
         active.window.set_status(Some(if call_id.is_some() { "Joining…" } else { "Calling…" }));
         active.window.chat.connect_clicked(clone!(
@@ -153,6 +156,29 @@ impl Calls {
                     engine.set_microphone(button.is_active());
                 }
                 active.window.set_muted(ME, !button.is_active());
+                // Talking means listening too.
+                if button.is_active() && active.window.deafen.is_active() {
+                    active.mic_before_deafen.set(false);
+                    active.window.deafen.set_active(false);
+                }
+            }
+        ));
+        active.window.deafen.connect_toggled(clone!(
+            #[weak]
+            active,
+            move |button| {
+                let deafened = button.is_active();
+                let microphone = &active.window.microphone;
+                // As in other call apps: deafened, you're muted as well.
+                if deafened {
+                    active.mic_before_deafen.set(microphone.is_active());
+                    microphone.set_active(false);
+                } else if active.mic_before_deafen.replace(false) {
+                    microphone.set_active(true);
+                }
+                if let Some(engine) = active.engine.borrow().as_ref() {
+                    engine.set_deafened(deafened);
+                }
             }
         ));
         active.window.camera.connect_toggled(clone!(
@@ -205,6 +231,9 @@ impl Calls {
                 }
             };
             *active.engine.borrow_mut() = Some(engine.clone());
+            // Pressed while it was connecting.
+            engine.set_microphone(active.window.microphone.is_active());
+            engine.set_deafened(active.window.deafen.is_active());
             if active.over.get() {
                 rt::run(async move { engine.leave().await }).await;
                 return;

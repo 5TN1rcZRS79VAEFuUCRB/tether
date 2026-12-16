@@ -51,6 +51,8 @@ pub struct CallWindow {
     order: RefCell<Vec<String>>,
     status: gtk::Label,
     pub microphone: gtk::ToggleButton,
+    /// On: hearing nobody.
+    pub deafen: gtk::ToggleButton,
     pub camera: gtk::ToggleButton,
     pub screen: gtk::ToggleButton,
     pub hang_up: gtk::Button,
@@ -106,6 +108,11 @@ impl CallWindow {
             .build();
         microphone.add_css_class("circular");
         microphone.add_css_class("call-control");
+        let deafen =
+            gtk::ToggleButton::builder().icon_name("audio-volume-high-symbolic").tooltip_text("Deafen").build();
+        deafen.update_property(&[gtk::accessible::Property::Label("Deafen")]);
+        deafen.add_css_class("circular");
+        deafen.add_css_class("call-control");
         let camera =
             gtk::ToggleButton::builder().icon_name("camera-disabled-symbolic").tooltip_text("Turn Camera On").build();
         camera.add_css_class("circular");
@@ -137,6 +144,7 @@ impl CallWindow {
         sound.append(&microphone);
         sound.append(&settings);
         controls.append(&sound);
+        controls.append(&deafen);
         controls.append(&camera);
         controls.append(&screen);
         controls.append(&hang_up);
@@ -155,6 +163,7 @@ impl CallWindow {
             order: RefCell::default(),
             status,
             microphone,
+            deafen,
             camera,
             screen,
             hang_up,
@@ -198,6 +207,13 @@ impl CallWindow {
             let on = button.is_active();
             button.set_icon_name(if on { "audio-input-microphone-symbolic" } else { "microphone-disabled-symbolic" });
             button.set_tooltip_text(Some(if on { "Mute" } else { "Unmute" }));
+        });
+        view.deafen.connect_toggled(|button| {
+            let on = button.is_active();
+            button.set_icon_name(if on { "audio-volume-muted-symbolic" } else { "audio-volume-high-symbolic" });
+            let label = if on { "Undeafen" } else { "Deafen" };
+            button.set_tooltip_text(Some(label));
+            button.update_property(&[gtk::accessible::Property::Label(label)]);
         });
         view.camera.connect_toggled(|button| {
             let on = button.is_active();
@@ -320,6 +336,13 @@ impl CallWindow {
             button.add_css_class("osd");
             button.update_property(&[gtk::accessible::Property::Label(&format!("Full Screen for {name}"))]);
             overlay.add_overlay(&button);
+            // Only with a picture to fill the screen (or to get back out).
+            button.set_visible(false);
+            stack.connect_visible_child_name_notify(clone!(
+                #[weak]
+                button,
+                move |stack| button.set_visible(showing_video(stack) || is_exit(&button))
+            ));
             button
         });
         overlay.add_css_class("call-tile");
@@ -458,6 +481,7 @@ impl CallWindow {
                 button.set_tooltip_text(Some(if this { "Exit Full Screen" } else { "Full Screen" }));
                 let label = if this { "Exit Full Screen".to_owned() } else { format!("Full Screen for {}", tile.name) };
                 button.update_property(&[gtk::accessible::Property::Label(&label)]);
+                button.set_visible(this || showing_video(&tile.stack));
             }
         }
         self.root.set_reveal_top_bars(full.is_none());
@@ -598,6 +622,15 @@ impl CallWindow {
             tile.stack.set_visible_child_name("avatar");
         }
     }
+}
+
+fn showing_video(stack: &gtk::Stack) -> bool {
+    stack.visible_child_name().as_deref() == Some("video")
+}
+
+/// The tile's button leads out of full screen.
+fn is_exit(button: &gtk::Button) -> bool {
+    button.icon_name().as_deref() == Some("view-restore-symbolic")
 }
 
 fn volume_icon(level: f64) -> &'static str {
