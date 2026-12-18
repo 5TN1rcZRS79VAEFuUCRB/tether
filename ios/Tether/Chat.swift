@@ -740,8 +740,11 @@ private struct Composer: View {
     @State private var photos: [PhotosPickerItem] = []
     @State private var sending = 0
     @State private var preparing = 0
-    /// Picked to send: shown first, with room for a caption.
-    @State private var picked: PickedBatch?
+    /// Picked to send: shown above the box until sent, with what's written
+    /// there as their caption.
+    @State private var picked: [Picked] = []
+    /// Shown big, from the row of picked ones.
+    @State private var looking: Picked?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -763,6 +766,7 @@ private struct Composer: View {
             if preparing > 0 { Text("Getting it ready…").font(.caption).foregroundStyle(.secondary) }
             if sending > 0 { Text("Sending the file…").font(.caption).foregroundStyle(.secondary) }
             if let error { ErrorText(error).font(.caption) }
+            if recorder == nil, !picked.isEmpty { pickedRow }
             if let recorder { recording(recorder) } else { entry }
         }
         .padding(.horizontal, 12)
@@ -777,11 +781,8 @@ private struct Composer: View {
         .fullScreenCover(isPresented: $takingPhoto) {
             CameraView { photo in prepare([{ try await offMain { try Outgoing(photo: photo) } }]) }.ignoresSafeArea()
         }
-        .fullScreenCover(item: $picked) { batch in
-            SendPreview(batch: batch, onCancel: { picked = nil }) { caption in
-                picked = nil
-                send(batch.items.map(\.file), caption: caption)
-            }
+        .fullScreenCover(item: $looking) { item in
+            PickedView(item: item) { looking = nil }
         }
         // It would cover the call.
         .onChange(of: model.calls.active?.uuid) { takingPhoto = false }
@@ -831,12 +832,60 @@ private struct Composer: View {
                     }
                 }
                 .background(.quaternary, in: .rect(cornerRadius: 20))
-            if draft.blank {
+            if draft.blank, picked.isEmpty {
                 Button("Record a Voice Message", systemImage: "mic.circle.fill", action: record).labelStyle(.iconOnly).font(.title)
             } else {
                 Button("Send", systemImage: "arrow.up.circle.fill", action: sendText).labelStyle(.iconOnly).font(.title)
             }
         }
+    }
+
+    /// What's picked to send: tap one to see it, or take it out.
+    private var pickedRow: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(picked) { item in
+                    Button { looking = item } label: { thumbnail(item) }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(item.file.name)
+                        .accessibilityIdentifier("picked")
+                        .overlay(alignment: .topTrailing) {
+                            Button("Remove \(item.file.name)", systemImage: "xmark.circle.fill") {
+                                picked.removeAll { $0.id == item.id }
+                            }
+                            .labelStyle(.iconOnly)
+                            .symbolRenderingMode(.palette)
+                            .foregroundStyle(.white, .black.opacity(0.6))
+                            .font(.title3)
+                            .padding(2)
+                        }
+                }
+            }
+            .padding(.vertical, 2)
+        }
+    }
+
+    private func thumbnail(_ item: Picked) -> some View {
+        Group {
+            if let preview = item.preview {
+                Image(uiImage: preview).resizable().scaledToFill()
+                    .overlay {
+                        if item.file.mime.hasPrefix("video/") {
+                            Image(systemName: "play.fill").foregroundStyle(.white).shadow(radius: 2)
+                        }
+                    }
+            } else {
+                VStack(spacing: 2) {
+                    Image(systemName: "doc")
+                    Text(item.file.name).font(.caption2).lineLimit(2).multilineTextAlignment(.center)
+                }
+                .padding(4)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(.quaternary)
+            }
+        }
+        .frame(width: 72, height: 72)
+        .clipShape(.rect(cornerRadius: 10))
     }
 
     private func recording(_ recorder: VoiceRecorder) -> some View {
@@ -866,6 +915,12 @@ private struct Composer: View {
     private func sendText() {
         let text = draft.take().trimmingCharacters(in: .whitespacesAndNewlines)
         Drafts[id] = ""
+        if !picked.isEmpty {
+            // What's written goes with them, as their caption.
+            let files = picked.map(\.file)
+            picked = []
+            return send(files, caption: text)
+        }
         guard !text.isEmpty else { return }
         let reply = replyingTo?.id
         replyingTo = nil
@@ -882,17 +937,15 @@ private struct Composer: View {
         preparing += 1
         error = nil
         Task {
-            var items: [PickedBatch.Item] = []
             for load in loads {
                 do {
                     let file = try await load()
-                    items.append(.init(file: file, preview: await preview(file)))
+                    picked.append(Picked(file: file, preview: await preview(file)))
                 } catch {
                     self.error = error.text
                 }
             }
             preparing -= 1
-            if !items.isEmpty { picked = PickedBatch(items: items) }
         }
     }
 
@@ -949,15 +1002,11 @@ private struct Composer: View {
     }
 }
 
-/// What's picked to send, before it goes.
-private struct PickedBatch: Identifiable {
-    struct Item {
-        let file: Outgoing
-        let preview: UIImage?
-    }
-
+/// Something picked to send, before it goes.
+private struct Picked: Identifiable {
     let id = UUID()
-    let items: [Item]
+    let file: Outgoing
+    let preview: UIImage?
 }
 
 /// A small picture of a picture or a video's first frame, for the check before sending.
@@ -982,76 +1031,42 @@ private func preview(_ file: Outgoing) async -> UIImage? {
     return (try? await generator.image(at: .zero).image).map { UIImage(cgImage: $0) }
 }
 
-/// What's about to be sent, with room for a caption.
-private struct SendPreview: View {
-    let batch: PickedBatch
-    let onCancel: () -> Void
-    let onSend: (String) -> Void
-    @State private var caption = ""
-    @State private var page = 0
-    @FocusState private var typing: Bool
+/// One picked thing, big, before it's sent.
+private struct PickedView: View {
+    let item: Picked
+    let onDone: () -> Void
 
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Button("Cancel", action: onCancel)
+                Text(item.file.name).lineLimit(1)
                 Spacer()
-                if batch.items.count > 1 { Text("\(page + 1) of \(batch.items.count)").monospacedDigit() }
-                if typing { Button("Done") { typing = false }.bold() }
+                Button("Done", action: onDone).bold()
             }
             .padding()
-            // The bars keep their room when the keyboard opens; the pictures shrink.
-            .layoutPriority(1)
-            TabView(selection: $page) {
-                ForEach(Array(batch.items.enumerated()), id: \.offset) { index, item in
-                    shown(item).tag(index)
+            Group {
+                if let preview = item.preview {
+                    Image(uiImage: preview)
+                        .resizable()
+                        .scaledToFit()
+                        .overlay {
+                            if item.file.mime.hasPrefix("video/") {
+                                Image(systemName: "play.fill")
+                                    .font(.title2)
+                                    .frame(width: 54, height: 54)
+                                    .background(.black.opacity(0.6), in: .circle)
+                                    .foregroundStyle(.white)
+                            }
+                        }
+                        .accessibilityLabel(item.file.name)
+                } else {
+                    Label(item.file.name, systemImage: "paperclip").padding()
                 }
             }
-            .tabViewStyle(.page(indexDisplayMode: batch.items.count > 1 ? .always : .never))
-            .frame(minHeight: 0, maxHeight: .infinity)
-            // A tap on the pictures puts the keyboard away.
-            .contentShape(.rect)
-            .onTapGesture { typing = false }
-            HStack(alignment: .bottom) {
-                TextField("Add a caption", text: $caption, axis: .vertical)
-                    .focused($typing)
-                    .lineLimit(1...4)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
-                    .background(.quaternary, in: .rect(cornerRadius: 20))
-                Button("Send", systemImage: "arrow.up.circle.fill") {
-                    onSend(caption.trimmingCharacters(in: .whitespacesAndNewlines))
-                }
-                .labelStyle(.iconOnly)
-                .font(.title)
-                .accessibilityIdentifier("send-picked")
-            }
-            .padding(12)
-            .layoutPriority(1)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .background(.black)
         .environment(\.colorScheme, .dark)
-    }
-
-    @ViewBuilder private func shown(_ item: PickedBatch.Item) -> some View {
-        if let preview = item.preview {
-            Image(uiImage: preview)
-                .resizable()
-                .scaledToFit()
-                .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
-                .overlay {
-                    if item.file.mime.hasPrefix("video/") {
-                        Image(systemName: "play.fill")
-                            .font(.title2)
-                            .frame(width: 54, height: 54)
-                            .background(.black.opacity(0.6), in: .circle)
-                            .foregroundStyle(.white)
-                    }
-                }
-                .accessibilityLabel(item.file.name)
-        } else {
-            Label(item.file.name, systemImage: "paperclip").padding()
-        }
     }
 }
 
