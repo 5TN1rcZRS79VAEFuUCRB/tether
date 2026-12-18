@@ -2799,7 +2799,9 @@ impl ConversationView {
         }
         match clipboard.read_texture_future().await {
             Ok(Some(texture)) => {
-                let bytes = texture.save_to_png_bytes();
+                // A whole screen takes a moment to compress: not while the window waits.
+                let png = texture.clone();
+                let Ok(bytes) = gio::spawn_blocking(move || png.save_to_png_bytes()).await else { return };
                 self.add_picked(Pending {
                     name: "Pasted picture.png".into(),
                     mime: "image/png".into(),
