@@ -139,6 +139,10 @@ enum Command {
         #[arg(long, conflicts_with = "path")]
         remove: bool,
     },
+    /// Change this account's username (once a week at most).
+    Username {
+        username: String,
+    },
     /// Save someone's profile picture (yours too), if this device has it.
     GetPicture {
         username: String,
@@ -453,6 +457,10 @@ async fn main() -> Result<()> {
             }
             _ => anyhow::bail!("give a picture, or --remove"),
         },
+        Command::Username { username } => {
+            client.change_username(&username).await?;
+            println!("You are now @{}.", client.username());
+        }
         Command::GetPicture { username, output } => {
             let person = client.find_user(&username).await?;
             match client.picture(&person.user_id)? {
