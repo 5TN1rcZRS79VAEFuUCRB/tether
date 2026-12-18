@@ -7,7 +7,7 @@ kind=${1:-iPhone}
 cd "$(dirname "$0")/.."
 work=$(mktemp -d)
 pids=()
-trap 'kill "${pids[@]}" 2>/dev/null || true; echo "--- bob"; cat "$work/bob.log" || true; rm -rf "$work"' EXIT
+trap 'kill "${pids[@]}" 2>/dev/null || true; echo "--- bob"; cat "$work/bob.log" || true; mkdir -p ios/build/screenshots; cp "$work/server.log" "ios/build/screenshots/$kind-server.log" || true; rm -rf "$work"' EXIT
 
 cargo build --locked -p tether-server -p tether-cli
 cat > "$work/tether.toml" <<TOML
