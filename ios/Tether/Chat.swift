@@ -380,6 +380,10 @@ private struct FollowNewest: ViewModifier {
     /// Scrolling that's animated until then is from here, not the person.
     @State private var glidingUntil = Date.distantPast
     @State private var settling = false
+    /// A finger on the chat: past its end then is the finger's doing.
+    @State private var touching = false
+    @State private var pastEnd = false
+    @Environment(\.scenePhase) private var phase
 
     private var gliding: Bool { Date.now < glidingUntil }
 
@@ -393,6 +397,7 @@ private struct FollowNewest: ViewModifier {
         if #available(iOS 18, *) {
             moved
                 .onScrollPhaseChange { old, new, context in
+                    touching = new == .tracking || new == .interacting
                     if gliding, new == .animating || old == .animating {
                         // A picture loading halfway can leave it short.
                         if new == .idle, following { toNewest(animated: false) }
@@ -423,6 +428,18 @@ private struct FollowNewest: ViewModifier {
                         try? await Task.sleep(for: .milliseconds(400))
                         if following { toNewest(animated: false) }
                     }
+                }
+                // Left below its end, as when the keyboard went away with the
+                // app in the background: blank space under the newest message.
+                .onScrollGeometryChange(for: Bool.self) {
+                    $0.visibleRect.maxY - $0.contentSize.height - $0.contentInsets.bottom > 30
+                } action: { _, past in
+                    pastEnd = past
+                    if past, !touching { toNewest(animated: true) }
+                }
+                // Scrolling while in the background can come to nothing.
+                .onChange(of: phase) {
+                    if phase == .active, pastEnd { toNewest(animated: false) }
                 }
         } else {
             moved
