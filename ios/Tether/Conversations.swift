@@ -53,6 +53,9 @@ struct ConversationsView: View {
         .navigationSplitViewStyle(.balanced)
         .task { await reload() }
         .onReceive(model.events) { _ in Task { await reload() } }
+        // Back from a chat: what was read there isn't unread here. (The list
+        // may have counted a message that came in before the chat marked it read.)
+        .onChange(of: open) { Task { await reload() } }
         .onChange(of: model.openRequest, initial: true) {
             guard let wanted = model.openRequest else { return }
             model.openRequest = nil
