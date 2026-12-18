@@ -113,8 +113,11 @@ final class ChatTests: XCTestCase {
         wait(confirm, 10)
         confirm.tap()
         // They wait above the box; what's written there is their caption.
-        wait(app.buttons.matching(identifier: "picked").firstMatch, 60)
-        XCTAssertEqual(app.buttons.matching(identifier: "picked").count, count)
+        // They come in one by one, as each is read.
+        let picked = app.buttons.matching(identifier: "picked")
+        let all = expectation(for: NSPredicate(format: "count == %d", count), evaluatedWith: picked)
+        wait(for: [all], timeout: 60)
+        XCTAssertEqual(picked.count, count)
         let caption = app.textViews["message"]
         caption.tap()
         caption.typeText("our photos")
