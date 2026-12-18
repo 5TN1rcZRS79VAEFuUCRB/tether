@@ -14,6 +14,8 @@ anyhow = "1"
 clap = { version = "4", features = ["derive", "env"] }
 hex = "0.4"
 rand = "0.8"
+serde = { workspace = true }
+serde_json = { workspace = true }
 tether-core = { path = "../../core" }
 tokio = { workspace = true }
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }

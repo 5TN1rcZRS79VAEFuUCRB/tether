@@ -11,6 +11,8 @@ use std::{
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use rand::RngCore;
+mod rpc;
+
 use tether_core::{CallJoin, Client, ClientConfig, Conversation, Event, Message, MessageBody};
 
 #[derive(Parser)]
@@ -146,6 +148,8 @@ enum Command {
     Sync,
     /// Stay connected and print what happens.
     Listen,
+    /// Serve line-delimited JSON-RPC on stdin and stdout, for other programs.
+    Rpc,
     /// Show the safety number to compare with someone.
     Safety {
         username: String,
@@ -320,7 +324,7 @@ async fn main() -> Result<()> {
     }
     let client = Client::open(config).await?;
     // Catch up first, so conversation names and ids are current.
-    if !matches!(cli.command, Command::Approve { .. } | Command::Whoami | Command::Listen) {
+    if !matches!(cli.command, Command::Approve { .. } | Command::Whoami | Command::Listen | Command::Rpc) {
         client.sync().await?;
     }
     let me = client.account().clone();
@@ -473,6 +477,7 @@ async fn main() -> Result<()> {
             println!("Saved {}.", output.display());
         }
         Command::Sync => client.sync().await?,
+        Command::Rpc => rpc::serve(client).await?,
         Command::Listen => {
             let mut events = client.events();
             let stream = client.spawn_stream();
