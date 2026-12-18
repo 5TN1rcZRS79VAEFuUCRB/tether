@@ -1,8 +1,10 @@
 import UIKit
 import UserNotifications
 
-/// What shows outside the app. The server's push only says "New message";
-/// when iOS lets Tether run, it fetches the real one and shows that instead.
+/// What shows outside the app. Pushes for messages are shown by the
+/// notification extension; this shows what arrives while Tether is live,
+/// and handles taps and clearing. (Before the extension, the push said
+/// "New message" and the app replaced it when iOS let it run.)
 @MainActor
 final class Notifications: NSObject, UNUserNotificationCenterDelegate {
     private unowned let model: AppModel

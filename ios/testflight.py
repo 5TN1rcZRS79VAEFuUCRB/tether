@@ -63,17 +63,23 @@ def sign(run_id, work):
     with tarfile.open(work / "Tether-unsigned.tgz") as archive:
         archive.extractall(payload, filter="data")
     app = payload / "Tether.app"
-    profile = keys / "tether.mobileprovision"
-    shutil.copyfile(profile, app / "embedded.mobileprovision")
-    decoded = run("openssl", "smime", "-inform", "der", "-verify", "-noverify", "-in", profile, capture_output=True)
-    allowed = plistlib.loads(decoded.stdout)["Entitlements"]
-    allowed["keychain-access-groups"] = [allowed["application-identifier"]]
-    entitlements = work / "entitlements.plist"
-    entitlements.write_bytes(plistlib.dumps(allowed))
+    # Each bundle gets its own profile, and the entitlements it allows.
+    bundles = {".": "tether.mobileprovision", "PlugIns/NotificationService.appex": "notifications.mobileprovision"}
+    scoped = []
+    for path, name in bundles.items():
+        if not (app / path).exists():
+            sys.exit(f"{path} is missing from the build")
+        profile = keys / name
+        shutil.copyfile(profile, app / path / "embedded.mobileprovision")
+        decoded = run("openssl", "smime", "-inform", "der", "-verify", "-noverify", "-in", profile, capture_output=True)
+        allowed = plistlib.loads(decoded.stdout)["Entitlements"]
+        allowed["keychain-access-groups"] = [allowed["application-identifier"]]
+        entitlements = work / (pathlib.Path(name).stem + ".entitlements.plist")
+        entitlements.write_bytes(plistlib.dumps(allowed))
+        scoped += ["--entitlements-xml-file", str(entitlements) if path == "." else f"{path}:{entitlements}"]
     run(
         shutil.which("rcodesign") or pathlib.Path.home() / ".cargo/bin/rcodesign", "sign", "--pem-file", keys / "apple-distribution.key",
-        "--certificate-der-file", keys / "apple-distribution.cer",
-        "--entitlements-xml-file", entitlements, app,
+        "--certificate-der-file", keys / "apple-distribution.cer", *scoped, app,
     )
     ipa = build / "Tether.ipa"
     build.mkdir(exist_ok=True)
