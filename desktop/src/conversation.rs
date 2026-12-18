@@ -1578,6 +1578,24 @@ impl ConversationView {
         // Together: one taking the press doesn't take it from the other.
         click.group_with(&drag);
 
+        // A click anywhere else in the conversation, like beside the
+        // messages, selects nothing too.
+        let elsewhere = gtk::GestureClick::builder().propagation_phase(gtk::PropagationPhase::Capture).build();
+        elsewhere.connect_pressed(clone!(
+            #[weak(rename_to = view)]
+            self,
+            move |_, _, x, y| {
+                let on_messages = view
+                    .root
+                    .pick(x, y, gtk::PickFlags::DEFAULT)
+                    .is_some_and(|widget| widget == view.messages || widget.is_ancestor(&view.messages));
+                if !on_messages && view.selection.take().is_some() {
+                    view.show_selection();
+                }
+            }
+        ));
+        self.root.add_controller(elsewhere);
+
         // Wherever the keyboard is in the conversation, usually the composer.
         let keys = gtk::EventControllerKey::builder().propagation_phase(gtk::PropagationPhase::Capture).build();
         keys.connect_key_pressed(clone!(
