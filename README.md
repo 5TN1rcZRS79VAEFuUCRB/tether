@@ -239,6 +239,12 @@ all read each other, that racing group changes both land, that offline
 devices catch up, and that no message text or file content can be found in
 the server's files.
 
+CI builds pushes to `main` on the project's own server: Linux and Android
+jobs on runners labelled `tether-arch`, and the Windows build in a Windows
+VM (`tether-win`) that is started for the one job and thrown away after.
+Pull requests, which anyone can open, build on GitHub's machines, as do the
+iPhone builds.
+
 ## License
 
 Tether is free software under the [GNU Affero General Public License,
