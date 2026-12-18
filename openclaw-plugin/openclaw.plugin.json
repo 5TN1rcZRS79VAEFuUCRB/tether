@@ -1,0 +1,33 @@
+{
+  "id": "tether",
+  "categories": ["channels"],
+  "name": "Tether",
+  "description": "OpenClaw channel plugin for the Tether messenger (tether-cli rpc).",
+  "activation": { "onStartup": false },
+  "channels": ["tether"],
+  "configSchema": { "type": "object", "additionalProperties": false, "properties": {} },
+  "channelConfigs": {
+    "tether": {
+      "schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "name": { "type": "string" },
+          "enabled": { "type": "boolean" },
+          "cliPath": { "type": "string" },
+          "dataDir": { "type": "string" },
+          "dmPolicy": { "type": "string", "enum": ["pairing", "allowlist", "open", "disabled"] },
+          "allowFrom": { "type": "array", "items": { "type": "string" } },
+          "defaultTo": { "type": "string" },
+          "textChunkLimit": { "type": "integer", "minimum": 100, "maximum": 60000 },
+          "typingIndicator": { "type": "boolean" }
+        }
+      },
+      "uiHints": {
+        "cliPath": { "label": "tether-cli path", "help": "Absolute path to a tether-cli build with the rpc command." },
+        "dataDir": { "label": "Bot device folder", "help": "The tether-cli --data folder for the bot's device (holds its keys)." },
+        "allowFrom": { "label": "Allowed Tether user ids", "help": "Tether user ids (UUIDs). @username entries also work but usernames can change." }
+      }
+    }
+  }
+}
