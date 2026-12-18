@@ -127,15 +127,59 @@ private struct VideoScreen: View {
     }
 }
 
-/// A message's text with its links made tappable.
-func linked(_ parts: [TextPart]) -> AttributedString {
-    parts.reduce(into: AttributedString()) { whole, part in
-        var piece = AttributedString(part.text)
-        if part.link, let url = URL(string: part.text) {
-            piece.link = url
-            piece.underlineStyle = .single
+/// A message's text, formatted (see `formatText`), with its links tappable.
+struct FormattedText: View {
+    let blocks: [TextBlock]
+
+    init(_ text: String) { blocks = formatText(text: text) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
+                switch block {
+                case .paragraph(let spans):
+                    Text(styled(spans))
+                case .code(let text):
+                    Text(text)
+                        .font(.system(.callout, design: .monospaced))
+                        .padding(8)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(.secondary.opacity(0.12), in: .rect(cornerRadius: 6))
+                case .quote(let spans):
+                    HStack(spacing: 8) {
+                        RoundedRectangle(cornerRadius: 1.5).fill(.secondary.opacity(0.5)).frame(width: 3)
+                        Text(styled(spans)).foregroundStyle(.secondary)
+                    }
+                    .fixedSize(horizontal: false, vertical: true)
+                case .item(let marker, let indent, let spans):
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        Text(marker).foregroundStyle(.secondary).monospacedDigit()
+                        Text(styled(spans))
+                    }
+                    .padding(.leading, CGFloat(indent) * 16)
+                }
+            }
         }
-        whole += piece
+        // Always its whole height: measured short while the chat is still
+        // opening, a long message ran on past the end the chat scrolls to.
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func styled(_ spans: [TextSpan]) -> AttributedString {
+        spans.reduce(into: AttributedString()) { whole, span in
+            var piece = AttributedString(span.text)
+            var intent: InlinePresentationIntent = []
+            if span.bold { intent.insert(.stronglyEmphasized) }
+            if span.italic { intent.insert(.emphasized) }
+            if span.strike { intent.insert(.strikethrough) }
+            if span.code { intent.insert(.code) }
+            if !intent.isEmpty { piece.inlinePresentationIntent = intent }
+            if let link = span.link, let url = URL(string: link) {
+                piece.link = url
+                piece.underlineStyle = .single
+            }
+            whole += piece
+        }
     }
 }
 

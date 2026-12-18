@@ -681,7 +681,7 @@ private fun MessageItem(
             when (body) {
                 is MessageBody.Text if editing -> EditBox(body.text, onSaveEdit, onCancelEdit)
                 is MessageBody.Text -> {
-                    LinkedText(body.text)
+                    FormattedText(body.text)
                     message.link?.let { LinkCard(client, it) }
                 }
                 is MessageBody.Attachment if album != null -> AlbumView(client, album, onMenu = { menu = true })

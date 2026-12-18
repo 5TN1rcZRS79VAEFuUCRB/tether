@@ -302,30 +302,61 @@ pub struct LinkPreview {
     pub media: Option<Attachment>,
 }
 
-/// A stretch of a message's text: a link, or what's between them.
+/// A stretch of a message's text with one style.
 #[derive(Debug, PartialEq, uniffi::Record)]
-pub struct TextPart {
+pub struct TextSpan {
     pub text: String,
-    pub link: bool,
+    pub bold: bool,
+    pub italic: bool,
+    pub strike: bool,
+    pub code: bool,
+    /// The address, when it's a link.
+    pub link: Option<String>,
 }
 
-/// Split a message's text at its links.
-#[uniffi::export]
-pub fn text_parts(text: String) -> Vec<TextPart> {
-    let mut parts = Vec::new();
-    let mut done = 0;
-    let mut add = |range: std::ops::Range<usize>, link| {
-        if !range.is_empty() {
-            parts.push(TextPart { text: text[range].to_owned(), link });
-        }
-    };
-    for link in core::links(&text) {
-        add(done..link.start, false);
-        done = link.end;
-        add(link, true);
+impl From<core::markup::Span> for TextSpan {
+    fn from(span: core::markup::Span) -> Self {
+        let core::markup::Span { text, bold, italic, strike, code, link } = span;
+        Self { text, bold, italic, strike, code, link }
     }
-    add(done..text.len(), false);
-    parts
+}
+
+/// A part of a message's text: lines, a code block, a quote or a list item.
+#[derive(Debug, PartialEq, uniffi::Enum)]
+pub enum TextBlock {
+    Paragraph {
+        spans: Vec<TextSpan>,
+    },
+    Code {
+        text: String,
+    },
+    Quote {
+        spans: Vec<TextSpan>,
+    },
+    /// `marker` is "•" or the number typed, like "3.".
+    Item {
+        marker: String,
+        indent: u8,
+        spans: Vec<TextSpan>,
+    },
+}
+
+/// A message's text, formatted (the part of Markdown that suits chat; see
+/// the core's `markup`). Copying a message should still copy its text.
+#[uniffi::export]
+pub fn format_text(text: String) -> Vec<TextBlock> {
+    let spans = |spans: Vec<core::markup::Span>| spans.into_iter().map(Into::into).collect();
+    core::markup::format(&text)
+        .into_iter()
+        .map(|block| match block {
+            core::markup::Block::Paragraph(parts) => TextBlock::Paragraph { spans: spans(parts) },
+            core::markup::Block::Code(text) => TextBlock::Code { text },
+            core::markup::Block::Quote(parts) => TextBlock::Quote { spans: spans(parts) },
+            core::markup::Block::Item { marker, indent, spans: parts } => {
+                TextBlock::Item { marker, indent, spans: spans(parts) }
+            }
+        })
+        .collect()
 }
 
 #[derive(uniffi::Record)]
@@ -514,12 +545,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn splits_text_at_links() {
-        let part = |text: &str, link| TextPart { text: text.into(), link };
+    fn formats_text() {
+        let span = |text: &str, link: Option<&str>| TextSpan {
+            text: text.into(),
+            bold: false,
+            italic: false,
+            strike: false,
+            code: false,
+            link: link.map(Into::into),
+        };
         assert_eq!(
-            text_parts("see https://a.example, ok".into()),
-            [part("see ", false), part("https://a.example", true), part(", ok", false)]
+            format_text("see https://a.example, ok".into()),
+            [TextBlock::Paragraph {
+                spans: vec![
+                    span("see ", None),
+                    span("https://a.example", Some("https://a.example")),
+                    span(", ok", None)
+                ]
+            }]
         );
-        assert_eq!(text_parts("hi".into()), [part("hi", false)]);
+        assert_eq!(format_text("```\nx\n```".into()), [TextBlock::Code { text: "x".into() }]);
     }
 }

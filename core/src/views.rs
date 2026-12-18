@@ -137,7 +137,9 @@ impl MessageBody {
     /// A one-line preview for conversation lists and notifications.
     pub fn preview(&self) -> String {
         match self {
-            Self::Text { text, .. } => text.lines().next().unwrap_or_default().chars().take(120).collect(),
+            Self::Text { text, .. } => {
+                crate::markup::plain(text).lines().next().unwrap_or_default().chars().take(120).collect()
+            }
             Self::Attachment(attachment) if attachment.voice => match attachment.duration_ms {
                 Some(duration) => format!("🎤 Voice message ({})", format_duration(duration)),
                 None => "🎤 Voice message".into(),

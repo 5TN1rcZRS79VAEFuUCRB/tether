@@ -42,6 +42,11 @@ See the [privacy policy](PRIVACY.md) for what the server keeps.
 - **On the device**, everything is kept in a SQLCipher database whose key lives
   in the platform's key store.
 - **Push notifications** carry ids only.
+- **Formatting**: messages are sent as typed, and shown with the part of
+  Markdown that suits chat (`**bold**`, `*italic*`, `~~struck~~`, `` `code` ``,
+  code blocks, `> ` quotes and lists). The core works it out
+  (`core/src/markup.rs`), so every app shows it alike; previews and
+  notifications leave the markers out.
 
 ## Layout
 
@@ -211,7 +216,12 @@ iPhone and an iPad simulator. `ios/testflight.py RUN_ID --upload` signs that
 build and sends it to TestFlight, with keys that stay off GitHub, and
 `ios/appstore.py VERSION NOTES.md` sends it on to App Store review. Calls ring
 through CallKit, and notifications come through Apple's push service, which
-carries ids only.
+carries ids only. A notification service extension (`ios/NotificationService`)
+fetches and decrypts each message as its push arrives, even when Tether was
+swiped away, and shows it with the sender's picture. It shares the account
+with the app through the App Group `group.xyz.t3500000.tether`, so signing
+needs a second profile, `notifications.mobileprovision`, for
+`xyz.t3500000.tether.notifications`.
 
 ## Tests
 

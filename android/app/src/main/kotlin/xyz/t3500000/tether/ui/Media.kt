@@ -17,19 +17,26 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -77,10 +84,13 @@ import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withLink
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -94,7 +104,9 @@ import kotlinx.coroutines.withContext
 import xyz.t3500000.tether.core.Attachment
 import xyz.t3500000.tether.core.LinkPreview
 import xyz.t3500000.tether.core.TetherClient
-import xyz.t3500000.tether.core.textParts
+import xyz.t3500000.tether.core.TextBlock
+import xyz.t3500000.tether.core.TextSpan
+import xyz.t3500000.tether.core.formatText
 
 /** Files up to this size are fetched without asking. */
 val INLINE_LIMIT = 20_000_000uL
@@ -391,24 +403,58 @@ private fun VideoScreen(bytes: ByteArray, onError: () -> Unit, onClose: () -> Un
     }
 }
 
-/** A message's text with its links made tappable. */
+/** A message's text, formatted (see `formatText`), with its links tappable. */
 @Composable
-fun LinkedText(text: String) {
-    val parts = remember(text) { textParts(text) }
+fun FormattedText(text: String) {
+    val blocks = remember(text) { formatText(text) }
     val uris = LocalUriHandler.current
-    val style = TextLinkStyles(SpanStyle(MaterialTheme.colorScheme.primary, textDecoration = TextDecoration.Underline))
-    Text(
-        buildAnnotatedString {
-            parts.forEach { part ->
-                if (part.link) {
-                    withLink(LinkAnnotation.Url(part.text, style) { runCatching { uris.openUri(part.text) } }) { append(part.text) }
+    val colors = MaterialTheme.colorScheme
+    val linkStyle = TextLinkStyles(SpanStyle(colors.primary, textDecoration = TextDecoration.Underline))
+    val codeStyle = SpanStyle(fontFamily = FontFamily.Monospace, background = colors.surfaceVariant)
+    val body = MaterialTheme.typography.bodyLarge
+    fun styled(spans: List<TextSpan>) = buildAnnotatedString {
+        spans.forEach { span ->
+            val decorations = listOfNotNull(
+                TextDecoration.LineThrough.takeIf { span.strike },
+            )
+            val style = SpanStyle(
+                fontWeight = if (span.bold) FontWeight.Bold else null,
+                fontStyle = if (span.italic) FontStyle.Italic else null,
+                textDecoration = if (decorations.isEmpty()) null else TextDecoration.combine(decorations),
+            ).merge(if (span.code) codeStyle else null)
+            withStyle(style) {
+                val link = span.link
+                if (link != null) {
+                    withLink(LinkAnnotation.Url(link, linkStyle) { runCatching { uris.openUri(link) } }) { append(span.text) }
                 } else {
-                    append(part.text)
+                    append(span.text)
                 }
             }
-        },
-        style = MaterialTheme.typography.bodyLarge,
-    )
+        }
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        blocks.forEach { block ->
+            when (block) {
+                is TextBlock.Paragraph -> Text(styled(block.spans), style = body)
+                is TextBlock.Code -> Surface(color = colors.surfaceVariant, shape = RoundedCornerShape(6.dp)) {
+                    Text(
+                        block.text,
+                        style = body.copy(fontFamily = FontFamily.Monospace, fontSize = body.fontSize * 0.9f),
+                        modifier = Modifier.horizontalScroll(rememberScrollState()).padding(8.dp),
+                        softWrap = false,
+                    )
+                }
+                is TextBlock.Quote -> Row(Modifier.height(IntrinsicSize.Min)) {
+                    Box(Modifier.width(3.dp).fillMaxHeight().background(colors.outline, RoundedCornerShape(2.dp)))
+                    Text(styled(block.spans), style = body, color = colors.onSurfaceVariant, modifier = Modifier.padding(start = 8.dp))
+                }
+                is TextBlock.Item -> Row(Modifier.padding(start = (block.indent.toInt() * 16).dp)) {
+                    Text(block.marker, style = body, color = colors.onSurfaceVariant, modifier = Modifier.padding(end = 6.dp))
+                    Text(styled(block.spans), style = body)
+                }
+            }
+        }
+    }
 }
 
 /** What a link leads to. The sender's device looked; this one doesn't. */

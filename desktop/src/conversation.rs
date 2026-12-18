@@ -1838,7 +1838,7 @@ impl ConversationView {
         match &message.body {
             MessageBody::Text { text, link, .. } => {
                 let label = text_label(text);
-                if let Some(markup) = with_links(text) {
+                if let Some(markup) = formatted(text) {
                     label.set_markup(&markup);
                 }
                 label.add_css_class("message-text");
@@ -3050,22 +3050,54 @@ fn same_day(a: i64, b: i64) -> bool {
     day(a) == day(b)
 }
 
-/// The text as markup with its links made clickable, if it has any.
-fn with_links(text: &str) -> Option<String> {
-    let links = tether_core::links(text);
-    if links.is_empty() {
+/// The text as markup, formatted (see the core's `markup`) with its links
+/// clickable, unless it's plain. One label for it all, so selecting and
+/// copying work across it.
+fn formatted(text: &str) -> Option<String> {
+    use tether_core::markup::{Block, Span};
+    let blocks = tether_core::markup::format(text);
+    if let [Block::Paragraph(spans)] = blocks.as_slice()
+        && spans.iter().all(|span| Span { text: String::new(), ..span.clone() } == Span::default())
+    {
         return None;
     }
-    let mut markup = String::new();
-    let mut done = 0;
-    for link in links {
-        let address = glib::markup_escape_text(&text[link.clone()]);
-        markup += &glib::markup_escape_text(&text[done..link.start]);
-        markup += &format!("<a href=\"{address}\" title=\"\">{address}</a>");
-        done = link.end;
-    }
-    markup += &glib::markup_escape_text(&text[done..]);
-    Some(markup)
+    let shaded = "bgcolor=\"#808080\" bgalpha=\"18%\"";
+    let spans = |spans: &[Span]| {
+        let mut markup = String::new();
+        for span in spans {
+            let mut piece = glib::markup_escape_text(&span.text).to_string();
+            if let Some(link) = &span.link {
+                piece = format!("<a href=\"{}\" title=\"\">{piece}</a>", glib::markup_escape_text(link));
+            }
+            if span.code {
+                piece = format!("<span font_family=\"monospace\" {shaded}>{piece}</span>");
+            }
+            for (on, tag) in [(span.strike, "s"), (span.italic, "i"), (span.bold, "b")] {
+                if on {
+                    piece = format!("<{tag}>{piece}</{tag}>");
+                }
+            }
+            markup += &piece;
+        }
+        markup
+    };
+    let lines: Vec<String> = blocks
+        .iter()
+        .map(|block| match block {
+            Block::Paragraph(parts) => spans(parts),
+            Block::Code(code) => {
+                format!("<span font_family=\"monospace\" {shaded}>{}</span>", glib::markup_escape_text(code))
+            }
+            Block::Quote(parts) => {
+                let bar = "<span fgalpha=\"40%\">▎</span> ";
+                format!("<span fgalpha=\"75%\">{bar}{}</span>", spans(parts).replace('\n', &format!("\n{bar}")))
+            }
+            Block::Item { marker, indent, spans: parts } => {
+                format!("{}<span fgalpha=\"75%\">{marker}</span> {}", "    ".repeat(usize::from(*indent)), spans(parts))
+            }
+        })
+        .collect();
+    Some(lines.join("\n"))
 }
 
 fn format_time(milliseconds: i64) -> String {
@@ -3208,5 +3240,26 @@ mod album_tests {
         assert_eq!(free_name(&folder, "a.png"), folder.join("a (3).png"));
         assert_eq!(free_name(&folder, "../../etc/passwd"), folder.join("passwd"));
         std::fs::remove_dir_all(&folder).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod format_tests {
+    use super::*;
+
+    #[test]
+    fn formatted_text_is_valid_markup() {
+        assert_eq!(formatted("just text"), None);
+        let text = "**bold <b>** _it_ ~~gone~~ `a&b` https://a.example/x_y\n> quote\n> two\n  - item\n```\nfn x() -> &'a T {}\n```";
+        let markup = formatted(text).unwrap();
+        // Links are GTK's own addition to Pango's markup.
+        let opening = markup.find("<a ").unwrap();
+        let closing = opening + markup[opening..].find('>').unwrap() + 1;
+        let markup = format!("{}{}", &markup[..opening], &markup[closing..]).replace("</a>", "");
+        let (_, shown, _) = gtk::pango::parse_markup(&markup, '\0').unwrap();
+        assert_eq!(
+            shown,
+            "bold <b> it gone a&b https://a.example/x_y\n▎ quote\n▎ two\n    • item\nfn x() -> &'a T {}"
+        );
     }
 }

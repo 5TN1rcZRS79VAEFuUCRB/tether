@@ -559,11 +559,7 @@ struct MessageRow: View {
         case .text(let text, _) where editing:
             EditBox(original: text, onSave: onSaveEdit, onCancel: onCancelEdit)
         case .text(let text, _):
-            let parts = textParts(text: text)
-            // Always its whole height: measured short while the chat is still
-            // opening, a long message ran on past the end the chat scrolls to.
-            Group { if parts.contains(where: \.link) { Text(linked(parts)) } else { Text(text) } }
-                .fixedSize(horizontal: false, vertical: true)
+            FormattedText(text)
             if let link = message.link { LinkCard(client: client, link: link) }
         case .attachment where album != nil:
             AlbumView(client: client, attachments: (album ?? []).compactMap {
