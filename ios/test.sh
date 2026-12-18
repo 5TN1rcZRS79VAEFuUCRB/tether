@@ -84,6 +84,9 @@ print(found[-1]["udid"])')
 # One at a time, and fully started: on a busy machine the app wouldn't open.
 xcrun simctl shutdown all || true
 xcrun simctl bootstatus "$device" -b > /dev/null
+# Calls turn the microphone back on after Deafen; without the permission the
+# app (rightly) refuses and says to allow it in Settings.
+xcrun simctl privacy "$device" grant microphone xyz.t3500000.tether
 # A photo saved sideways, as iPhones save them: 400 by 300, noted as turned
 # a quarter, so 300 by 400 the right way up.
 sips -s format jpeg -z 300 400 ios/Tether/Assets.xcassets/AppIcon.appiconset/icon.png --out "$work/flat.jpg" > /dev/null
