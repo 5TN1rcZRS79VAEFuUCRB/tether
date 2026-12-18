@@ -50,7 +50,8 @@ See the [privacy policy](PRIVACY.md) for what the server keeps.
 | `proto/`      | Types shared by the server and clients: the HTTP API, device certificates |
 | `server/`     | The server: accounts, delivery, attachments, call tokens (axum + SQLite) |
 | `core/`       | The client core every app uses: keys, MLS, storage, sync, calls      |
-| `tools/cli/`  | `tether-cli`, a terminal client for testing                          |
+| `tools/cli/`  | `tether-cli`, a terminal client for testing and for bots             |
+| `openclaw-plugin/` | A channel plugin for [OpenClaw](https://openclaw.ai), through `tether-cli rpc` |
 | `desktop/`    | The Linux and Windows app (GTK 4 + libadwaita)                       |
 | `ffi/`        | The core for the phone apps, through UniFFI (Kotlin, Swift)          |
 | `android/`    | The Android app (Kotlin + Jetpack Compose)                           |
@@ -89,7 +90,17 @@ tether-cli --server http://127.0.0.1:8095 --data bob register bob
 tether-cli --data alice dm bob
 tether-cli --data alice send bob hello
 tether-cli --data bob read alice
+tether-cli --data bob username bobby   # a new username, once a week at most
 ```
+
+### Bots
+
+`tether-cli --data DIR rpc` lets another program drive a device: one
+JSON-RPC 2.0 object per line on stdin and stdout. It can list chats, send
+texts and files, fetch files, react, show typing and accept requests, and
+after `watch.subscribe` new messages arrive as `message` notifications. The
+methods are listed at the top of [`tools/cli/src/rpc.rs`](tools/cli/src/rpc.rs).
+The [OpenClaw plugin](openclaw-plugin/) is built on it.
 
 ## The desktop app
 
