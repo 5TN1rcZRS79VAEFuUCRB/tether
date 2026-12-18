@@ -772,7 +772,12 @@ private struct Composer: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
         .onChange(of: replyingTo?.id) { if replyingTo != nil { draft.focus() } }
-        .onDisappear { recorder?.cancel() }
+        // What you were writing is still there when you come back.
+        .onAppear { if draft.empty, !Drafts[id].isEmpty { draft.put(Drafts[id]) } }
+        .onDisappear {
+            recorder?.cancel()
+            Drafts[id] = draft.text
+        }
         .fullScreenCover(isPresented: $takingPhoto) {
             CameraView { photo in prepare([{ try await offMain { try Outgoing(photo: photo) } }]) }.ignoresSafeArea()
         }
@@ -857,12 +862,14 @@ private struct Composer: View {
 
     private func edited() {
         if !draft.empty { error = nil }
+        Drafts[id] = draft.text
         let typing = !draft.empty
         Task { try? await client.setTyping(conversationId: id, typing: typing) }
     }
 
     private func sendText() {
         let text = draft.take().trimmingCharacters(in: .whitespacesAndNewlines)
+        Drafts[id] = ""
         guard !text.isEmpty else { return }
         let reply = replyingTo?.id
         replyingTo = nil
