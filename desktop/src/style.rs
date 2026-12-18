@@ -128,6 +128,10 @@ button.reaction.mine {
 .editing {
     margin: 2px 0 4px 0;
 }
+.picked {
+    border-radius: 10px;
+    background-color: alpha(currentColor, 0.1);
+}
 .composer-frame textview {
     background: none;
 }

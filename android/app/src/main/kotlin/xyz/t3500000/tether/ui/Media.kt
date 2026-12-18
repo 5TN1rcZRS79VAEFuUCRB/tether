@@ -22,20 +22,20 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.pager.HorizontalPager
-import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -49,8 +49,6 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -513,50 +511,66 @@ fun previewOf(mime: String, bytes: ByteArray): ImageBitmap? = runCatching {
     }
 }.getOrNull()
 
-/** What's about to be sent, with room for a caption, before it goes. */
+/** What's picked to send, waiting above the box: tap one to see it, or × to take it out. */
 @Composable
-fun SendPreview(picked: List<Outgoing>, onCancel: () -> Unit, onSend: (caption: String) -> Unit) {
-    var caption by remember { mutableStateOf("") }
-    val pages = rememberPagerState { picked.size }
-    Dialog(onCancel, DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
-        Column(Modifier.fillMaxSize().background(Color.Black).safeDrawingPadding().imePadding()) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onCancel) { Icon(Icons.Default.Close, "Cancel", tint = Color.White) }
-                if (picked.size > 1) {
-                    Text("${pages.currentPage + 1} of ${picked.size}", color = Color.White)
-                }
-            }
-            HorizontalPager(pages, Modifier.weight(1f).fillMaxWidth()) { page ->
-                val item = picked[page]
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    val preview = item.preview
-                    if (preview != null) {
-                        Image(preview, item.name, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
-                        if (item.mime.startsWith("video/")) {
-                            Box(Modifier.size(54.dp).background(Color.Black.copy(alpha = 0.6f), CircleShape), contentAlignment = Alignment.Center) {
-                                Icon(Icons.Default.PlayArrow, "Video", tint = Color.White)
-                            }
-                        }
-                    } else {
-                        Text("📎 ${item.name}", color = Color.White, modifier = Modifier.padding(24.dp))
+fun PickedRow(picked: List<Outgoing>, onLook: (Outgoing) -> Unit, onRemove: (Outgoing) -> Unit) {
+    LazyRow(
+        Modifier.fillMaxWidth().padding(top = 8.dp),
+        contentPadding = PaddingValues(horizontal = 16.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        items(picked) { item ->
+            Box(Modifier.size(72.dp).clip(RoundedCornerShape(10.dp)).clickable { onLook(item) }) {
+                val preview = item.preview
+                if (preview != null) {
+                    Image(preview, item.name, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                    if (item.mime.startsWith("video/")) {
+                        Icon(Icons.Default.PlayArrow, "Video", Modifier.align(Alignment.Center), tint = Color.White)
+                    }
+                } else {
+                    Surface(color = MaterialTheme.colorScheme.surfaceVariant, modifier = Modifier.fillMaxSize()) {
+                        Text(
+                            "📎 ${item.name}",
+                            Modifier.padding(4.dp),
+                            style = MaterialTheme.typography.labelSmall,
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                 }
+                Box(
+                    Modifier.align(Alignment.TopEnd).padding(2.dp).size(24.dp)
+                        .background(Color.Black.copy(alpha = 0.6f), CircleShape)
+                        .clickable { onRemove(item) },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.Default.Close, "Remove ${item.name}", Modifier.size(16.dp), tint = Color.White)
+                }
             }
-            Row(Modifier.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                OutlinedTextField(
-                    caption,
-                    { caption = it },
-                    Modifier.weight(1f),
-                    placeholder = { Text("Add a caption") },
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedTextColor = Color.White,
-                        unfocusedTextColor = Color.White,
-                        cursorColor = Color.White,
-                    ),
-                    maxLines = 4,
-                )
-                IconButton({ onSend(caption.trim()) }) {
-                    Icon(Icons.AutoMirrored.Filled.Send, "Send", tint = Color.White)
+        }
+    }
+}
+
+/** One picked thing, big, before it's sent. */
+@Composable
+fun PickedPreview(item: Outgoing, onDone: () -> Unit) {
+    Dialog(onDone, DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+        Column(Modifier.fillMaxSize().background(Color.Black).safeDrawingPadding()) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onDone) { Icon(Icons.Default.Close, "Close", tint = Color.White) }
+                Text(item.name, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                val preview = item.preview
+                if (preview != null) {
+                    Image(preview, item.name, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+                    if (item.mime.startsWith("video/")) {
+                        Box(Modifier.size(54.dp).background(Color.Black.copy(alpha = 0.6f), CircleShape), contentAlignment = Alignment.Center) {
+                            Icon(Icons.Default.PlayArrow, "Video", tint = Color.White)
+                        }
+                    }
+                } else {
+                    Text("📎 ${item.name}", color = Color.White, modifier = Modifier.padding(24.dp))
                 }
             }
         }

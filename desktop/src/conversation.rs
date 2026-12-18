@@ -108,6 +108,19 @@ pub struct ConversationView {
     videos: RefCell<HashMap<String, Rc<Video>>>,
     /// The message being edited, where it is in the chat.
     editing: RefCell<Option<Editing>>,
+    /// Picked or pasted to send: shown above the box until sent, with what's
+    /// written there as their caption.
+    picked: RefCell<Vec<Pending>>,
+    picked_row: gtk::Box,
+    picked_bar: gtk::ScrolledWindow,
+}
+
+/// A file waiting above the box to be sent.
+struct Pending {
+    name: String,
+    mime: String,
+    bytes: glib::Bytes,
+    picture: Option<gdk::Texture>,
 }
 
 /// A message's text, swapped for a box to change it in.
@@ -336,9 +349,19 @@ impl ConversationView {
         reply_line.append(&reply_label);
         reply_line.append(&cancel_reply);
         let reply_bar = gtk::Revealer::builder().child(&reply_line).build();
+        let picked_row = gtk::Box::builder().spacing(8).build();
+        let picked_bar = gtk::ScrolledWindow::builder()
+            .child(&picked_row)
+            .vscrollbar_policy(gtk::PolicyType::Never)
+            .margin_start(16)
+            .margin_end(8)
+            .margin_top(6)
+            .visible(false)
+            .build();
         let bottom = gtk::Box::new(gtk::Orientation::Vertical, 0);
         bottom.append(&typing);
         bottom.append(&reply_bar);
+        bottom.append(&picked_bar);
         bottom.append(&composer);
         let composer_clamp = adw::Clamp::builder().maximum_size(860).child(&bottom).build();
 
@@ -396,6 +419,9 @@ impl ConversationView {
             dragging: Cell::default(),
             videos: RefCell::default(),
             editing: RefCell::default(),
+            picked: RefCell::default(),
+            picked_row,
+            picked_bar,
         });
         view.add_selecting();
         view.mic.connect_clicked(clone!(
@@ -569,6 +595,21 @@ impl ConversationView {
             }
         ));
         view.input.add_controller(keys);
+        // Pasted pictures and files wait above the box, like picked ones.
+        view.input.connect_paste_clipboard(clone!(
+            #[weak]
+            view,
+            move |input| {
+                let clipboard = input.clipboard();
+                let types = clipboard.formats().mime_types();
+                let files = types.iter().any(|kind| kind == "text/uri-list");
+                let picture = types.iter().any(|kind| kind.starts_with("image/"));
+                if files || picture {
+                    input.stop_signal_emission_by_name("paste-clipboard");
+                    glib::spawn_future_local(view.paste(clipboard, files));
+                }
+            }
+        ));
         send.connect_clicked(clone!(
             #[weak]
             view,
@@ -1980,7 +2021,7 @@ impl ConversationView {
                     move || drop(glib::spawn_future_local(save_attachment(ui.clone(), attachment.clone())))
                 );
                 let parent = Some(ui.window.clone().upcast::<gtk::Window>());
-                let large = media::show_large(parent, picture.paintable().as_ref(), save);
+                let large = media::show_large(parent, picture.paintable().as_ref(), Some(Box::new(save)));
                 glib::spawn_future_local(clone!(
                     #[weak]
                     ui,
@@ -2191,7 +2232,7 @@ impl ConversationView {
                     move || drop(glib::spawn_future_local(save_attachment(ui.clone(), attachment.clone())))
                 );
                 let parent = Some(ui.window.clone().upcast::<gtk::Window>());
-                let large = media::show_large(parent, picture.paintable().as_ref(), save);
+                let large = media::show_large(parent, picture.paintable().as_ref(), Some(Box::new(save)));
                 glib::spawn_future_local(clone!(
                     #[weak]
                     ui,
@@ -2699,6 +2740,14 @@ impl ConversationView {
         let buffer = self.input.buffer();
         let (start, end) = buffer.bounds();
         let text = buffer.text(&start, &end, false).trim().to_owned();
+        if !self.picked.borrow().is_empty() {
+            // What's written goes with them, as their caption.
+            buffer.set_text("");
+            let picked = self.picked.take();
+            self.show_picked();
+            glib::spawn_future_local(self.clone().send_picked(ui, picked, text));
+            return;
+        }
         if text.is_empty() {
             return;
         }
@@ -2718,15 +2767,52 @@ impl ConversationView {
         });
     }
 
-    /// Send the files someone picks, one after another in the order picked,
-    /// once they've seen what's going and added a caption if they like.
+    /// Put the files someone picks above the box, to go with the next message.
     async fn send_file(self: Rc<Self>) {
         let Some(ui) = self.ui.upgrade() else { return };
         let dialog = gtk::FileDialog::builder().title("Send Files").build();
         let Ok(files) = dialog.open_multiple_future(Some(&ui.window)).await else { return };
         let paths: Vec<_> = files.iter::<gio::File>().filter_map(|file| file.ok()?.path()).collect();
-        let mut picked = Vec::new();
-        let mut shown = Vec::new();
+        self.add_files(&ui, paths).await;
+    }
+
+    /// Pictures or files from the clipboard; anything else is pasted as text.
+    async fn paste(self: Rc<Self>, clipboard: gdk::Clipboard, files: bool) {
+        let Some(ui) = self.ui.upgrade() else { return };
+        if files {
+            let read = clipboard.read_value_future(gdk::FileList::static_type(), glib::Priority::DEFAULT).await;
+            let paths: Vec<_> = read
+                .ok()
+                .and_then(|value| value.get::<gdk::FileList>().ok())
+                .map(|list| list.files().iter().filter_map(|file| file.path()).collect())
+                .unwrap_or_default();
+            // Links, say, rather than files here.
+            if paths.is_empty() {
+                if let Ok(Some(text)) = clipboard.read_text_future().await {
+                    let buffer = self.input.buffer();
+                    buffer.delete_selection(true, true);
+                    buffer.insert_at_cursor(&text);
+                }
+                return;
+            }
+            return self.add_files(&ui, paths).await;
+        }
+        match clipboard.read_texture_future().await {
+            Ok(Some(texture)) => {
+                let bytes = texture.save_to_png_bytes();
+                self.add_picked(Pending {
+                    name: "Pasted picture.png".into(),
+                    mime: "image/png".into(),
+                    bytes,
+                    picture: Some(texture),
+                });
+            }
+            Ok(None) => {}
+            Err(error) => ui.toast(&format!("Couldn't paste it: {error}")),
+        }
+    }
+
+    async fn add_files(self: &Rc<Self>, ui: &Rc<Ui>, paths: Vec<std::path::PathBuf>) {
         for path in paths {
             let name = path.file_name().and_then(|name| name.to_str()).unwrap_or("file").to_owned();
             let (content_type, _) = gio::content_type_guess(Some(&path), None::<&[u8]>);
@@ -2746,26 +2832,110 @@ impl ConversationView {
             } else {
                 None
             };
-            shown.push(dialogs::Picked { name: name.clone(), picture });
-            picked.push((name, mime, bytes));
+            self.add_picked(Pending { name, mime, bytes, picture });
         }
-        if picked.is_empty() {
-            return;
+    }
+
+    fn add_picked(self: &Rc<Self>, pending: Pending) {
+        self.picked.borrow_mut().push(pending);
+        self.show_picked();
+        self.input.grab_focus();
+    }
+
+    /// The row of what's waiting: click one to see it, or × to take it out.
+    fn show_picked(self: &Rc<Self>) {
+        while let Some(child) = self.picked_row.first_child() {
+            self.picked_row.remove(&child);
         }
-        let Some(caption) = dialogs::confirm_send(&ui.window, &shown).await else { return };
+        let picked = self.picked.borrow();
+        self.picked_bar.set_visible(!picked.is_empty());
+        for (at, pending) in picked.iter().enumerate() {
+            let shown: gtk::Widget = match &pending.picture {
+                Some(picture) => gtk::Picture::builder()
+                    .paintable(picture)
+                    .content_fit(gtk::ContentFit::Cover)
+                    .can_shrink(true)
+                    .build()
+                    .upcast(),
+                None => {
+                    let label = gtk::Label::builder()
+                        .label(format!("📎\n{}", pending.name))
+                        .justify(gtk::Justification::Center)
+                        .wrap(true)
+                        .wrap_mode(gtk::pango::WrapMode::WordChar)
+                        .lines(3)
+                        .ellipsize(gtk::pango::EllipsizeMode::End)
+                        .max_width_chars(8)
+                        .build();
+                    label.add_css_class("caption");
+                    label.upcast()
+                }
+            };
+            shown.set_size_request(72, 72);
+            shown.set_tooltip_text(Some(&pending.name));
+            let tile = gtk::Overlay::builder().child(&shown).overflow(gtk::Overflow::Hidden).build();
+            tile.add_css_class("picked");
+            let remove = gtk::Button::builder()
+                .icon_name("window-close-symbolic")
+                .tooltip_text(format!("Remove {}", pending.name))
+                .halign(gtk::Align::End)
+                .valign(gtk::Align::Start)
+                .margin_top(2)
+                .margin_end(2)
+                .build();
+            remove.add_css_class("circular");
+            remove.add_css_class("osd");
+            remove.connect_clicked(clone!(
+                #[weak(rename_to = view)]
+                self,
+                move |_| {
+                    if at < view.picked.borrow().len() {
+                        view.picked.borrow_mut().remove(at);
+                    }
+                    view.show_picked();
+                }
+            ));
+            tile.add_overlay(&remove);
+            if let Some(picture) = pending.picture.clone() {
+                let bytes = pending.bytes.clone();
+                let click = gtk::GestureClick::new();
+                click.connect_released(clone!(
+                    #[weak(rename_to = view)]
+                    self,
+                    move |_, _, _, _| {
+                        let Some(ui) = view.ui.upgrade() else { return };
+                        let parent = Some(ui.window.clone().upcast::<gtk::Window>());
+                        let large = media::show_large(parent, Some(picture.upcast_ref()), None);
+                        let bytes = bytes.clone();
+                        glib::spawn_future_local(async move {
+                            if let Ok(Ok(texture)) = gio::spawn_blocking(move || pictures::large(&bytes)).await {
+                                large.set_paintable(Some(&texture));
+                            }
+                        });
+                    }
+                ));
+                shown.add_controller(click);
+                shown.set_cursor_from_name(Some("pointer"));
+            }
+            self.picked_row.append(&tile);
+        }
+    }
+
+    /// Send files one after another, in the order they were picked; the
+    /// caption goes with the last, right under them all.
+    async fn send_picked(self: Rc<Self>, ui: Rc<Ui>, picked: Vec<Pending>, caption: String) {
         let several = picked.len() > 1;
         ui.toast(&if several {
             format!("Sending {} files…", picked.len())
         } else {
-            format!("Sending {}…", picked[0].0)
+            format!("Sending {}…", picked[0].name)
         });
         let last = picked.len() - 1;
         // Sent together, they're shown together.
         let album_id = format!("{:016x}", rand::random::<u64>());
         let count = picked.len() as u32;
-        for (at, (name, mime, bytes)) in picked.into_iter().enumerate() {
+        for (at, Pending { name, mime, bytes, .. }) in picked.into_iter().enumerate() {
             self.stick_to_bottom.set(true);
-            // The caption goes with the last, right under them all.
             let caption = (at == last && !caption.is_empty()).then(|| caption.clone());
             let album = several.then(|| Album { id: album_id.clone(), index: at as u32, count });
             let (client, id, file_name) = (ui.client.clone(), self.id.clone(), name.clone());
@@ -3257,9 +3427,6 @@ mod format_tests {
         let closing = opening + markup[opening..].find('>').unwrap() + 1;
         let markup = format!("{}{}", &markup[..opening], &markup[closing..]).replace("</a>", "");
         let (_, shown, _) = gtk::pango::parse_markup(&markup, '\0').unwrap();
-        assert_eq!(
-            shown,
-            "bold <b> it gone a&b https://a.example/x_y\n▎ quote\n▎ two\n    • item\nfn x() -> &'a T {}"
-        );
+        assert_eq!(shown, "bold <b> it gone a&b https://a.example/x_y\n▎ quote\n▎ two\n    • item\nfn x() -> &'a T {}");
     }
 }

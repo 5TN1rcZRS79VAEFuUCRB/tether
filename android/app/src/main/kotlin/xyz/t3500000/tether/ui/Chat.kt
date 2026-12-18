@@ -159,9 +159,11 @@ fun Chat(tether: Tether, client: TetherClient, conversationId: String, onBack: (
     var recordedMs by remember { mutableStateOf(0L) }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
-    /** Picked to send: shown first, with room for a caption. */
-    var outgoing by remember(conversationId) { mutableStateOf<List<Outgoing>?>(null) }
-    // Pictures or files from the gallery or the phone's files, shown before they go.
+    /** Picked to send: shown above the box until sent, with what's written there as their caption. */
+    var outgoing by remember(conversationId) { mutableStateOf<List<Outgoing>>(emptyList()) }
+    /** Shown big, from the row of picked ones. */
+    var looking by remember(conversationId) { mutableStateOf<Outgoing?>(null) }
+    // Pictures or files from the gallery or the phone's files, waiting above the box.
     fun sendPicked(uris: List<Uri>) {
         if (uris.isEmpty()) return
         scope.launch {
@@ -177,7 +179,7 @@ fun Chat(tether: Tether, client: TetherClient, conversationId: String, onBack: (
                     null
                 }
             }
-            if (picked.isNotEmpty()) outgoing = picked
+            outgoing = outgoing + picked
         }
     }
     // Sent encrypted, one after another in the order they were picked; the
@@ -206,9 +208,9 @@ fun Chat(tether: Tether, client: TetherClient, conversationId: String, onBack: (
         }
         scope.launch {
             try {
-                outgoing = withContext(Dispatchers.IO) {
+                outgoing = outgoing + withContext(Dispatchers.IO) {
                     val photo = Photos.take(context)
-                    listOf(Outgoing("Photo.jpg", "image/jpeg", photo, previewOf("image/jpeg", photo)))
+                    Outgoing("Photo.jpg", "image/jpeg", photo, previewOf("image/jpeg", photo))
                 }
             } catch (failure: Exception) {
                 error = failure.message ?: "Couldn't read the photo."
@@ -317,12 +319,7 @@ fun Chat(tether: Tether, client: TetherClient, conversationId: String, onBack: (
             runCatching { client.editMessage(conversationId, message.id, changed) }.onFailure { error = it.message }
         }
     }
-    outgoing?.let { picked ->
-        SendPreview(picked, onCancel = { outgoing = null }) { caption ->
-            outgoing = null
-            sendOutgoing(picked, caption)
-        }
-    }
+    looking?.let { item -> PickedPreview(item) { looking = null } }
     deleting?.let { message ->
         AlertDialog(
             onDismissRequest = { deleting = null },
@@ -384,6 +381,9 @@ fun Chat(tether: Tether, client: TetherClient, conversationId: String, onBack: (
                         scope.launch { runCatching { client.setTyping(conversationId, now) } }
                     },
                     error = error,
+                    picked = outgoing,
+                    onLook = { looking = it },
+                    onRemove = { item -> outgoing = outgoing.filter { it !== item } },
                     enabled = current != null,
                     typing = typing,
                     replyingTo = replyingTo,
@@ -425,7 +425,13 @@ fun Chat(tether: Tether, client: TetherClient, conversationId: String, onBack: (
                     onFile = { pickFile.launch("*/*") },
                     onSend = {
                         val text = draft.trim()
-                        if (text.isNotEmpty()) {
+                        if (outgoing.isNotEmpty()) {
+                            // What's written goes with them, as their caption.
+                            val picked = outgoing
+                            outgoing = emptyList()
+                            draft = ""
+                            sendOutgoing(picked, text)
+                        } else if (text.isNotEmpty()) {
                             draft = ""
                             val reply = replyingTo?.id
                             replyingTo = null
@@ -982,6 +988,9 @@ private fun Composer(
     draft: String,
     onDraft: (String) -> Unit,
     error: String?,
+    picked: List<Outgoing>,
+    onLook: (Outgoing) -> Unit,
+    onRemove: (Outgoing) -> Unit,
     enabled: Boolean,
     typing: List<String>,
     replyingTo: Message?,
@@ -1043,6 +1052,7 @@ private fun Composer(
             }
             return@Column
         }
+        if (picked.isNotEmpty()) PickedRow(picked, onLook, onRemove)
         Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
             Box {
                 var attaching by remember { mutableStateOf(false) }
@@ -1098,7 +1108,7 @@ private fun Composer(
                     runCatching { focus.requestFocus() }
                 }
             }
-            if (draft.isBlank()) {
+            if (draft.isBlank() && picked.isEmpty()) {
                 FilledIconButton(onRecord, Modifier.padding(start = 8.dp), enabled = enabled) {
                     Icon(Icons.Default.Mic, "Record a Voice Message")
                 }

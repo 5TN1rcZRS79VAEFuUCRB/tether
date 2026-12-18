@@ -125,6 +125,10 @@ The local database key is kept in the system keyring (GNOME Keyring, KWallet
 or any Secret Service). To try several accounts on one machine, give each a
 profile: `TETHER_PROFILE=second cargo run -p tether-desktop`.
 
+Files picked with the paperclip, or pictures and files pasted with Ctrl+V,
+wait above the message box until you send; what you type goes with them as
+their caption. The phone apps work the same way.
+
 Calls use the microphone and speakers through PulseAudio or PipeWire. Each
 call's media is encrypted with a key only the conversation's devices can
 derive; a person whose device can't decrypt shows as "Can't decrypt" in the
