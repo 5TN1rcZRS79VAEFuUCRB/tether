@@ -51,7 +51,7 @@ See the [privacy policy](PRIVACY.md) for what the server keeps.
 | `server/`     | The server: accounts, delivery, attachments, call tokens (axum + SQLite) |
 | `core/`       | The client core every app uses: keys, MLS, storage, sync, calls      |
 | `tools/cli/`  | `tether-cli`, a terminal client for testing and for bots             |
-| `openclaw-plugin/` | A channel plugin for [OpenClaw](https://openclaw.ai), through `tether-cli rpc` |
+| `openclaw-plugin/` | A channel plugin for OpenClaw, through `tether-cli rpc` |
 | `desktop/`    | The Linux and Windows app (GTK 4 + libadwaita)                       |
 | `ffi/`        | The core for the phone apps, through UniFFI (Kotlin, Swift)          |
 | `android/`    | The Android app (Kotlin + Jetpack Compose)                           |
