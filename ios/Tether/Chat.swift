@@ -983,6 +983,7 @@ private struct SendPreview: View {
     let onSend: (String) -> Void
     @State private var caption = ""
     @State private var page = 0
+    @FocusState private var typing: Bool
 
     var body: some View {
         VStack(spacing: 0) {
@@ -990,16 +991,24 @@ private struct SendPreview: View {
                 Button("Cancel", action: onCancel)
                 Spacer()
                 if batch.items.count > 1 { Text("\(page + 1) of \(batch.items.count)").monospacedDigit() }
+                if typing { Button("Done") { typing = false }.bold() }
             }
             .padding()
+            // The bars keep their room when the keyboard opens; the pictures shrink.
+            .layoutPriority(1)
             TabView(selection: $page) {
                 ForEach(Array(batch.items.enumerated()), id: \.offset) { index, item in
                     shown(item).tag(index)
                 }
             }
             .tabViewStyle(.page(indexDisplayMode: batch.items.count > 1 ? .always : .never))
+            .frame(minHeight: 0, maxHeight: .infinity)
+            // A tap on the pictures puts the keyboard away.
+            .contentShape(.rect)
+            .onTapGesture { typing = false }
             HStack(alignment: .bottom) {
                 TextField("Add a caption", text: $caption, axis: .vertical)
+                    .focused($typing)
                     .lineLimit(1...4)
                     .padding(.horizontal, 12)
                     .padding(.vertical, 8)
@@ -1012,6 +1021,7 @@ private struct SendPreview: View {
                 .accessibilityIdentifier("send-picked")
             }
             .padding(12)
+            .layoutPriority(1)
         }
         .background(.black)
         .environment(\.colorScheme, .dark)
@@ -1022,6 +1032,7 @@ private struct SendPreview: View {
             Image(uiImage: preview)
                 .resizable()
                 .scaledToFit()
+                .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
                 .overlay {
                     if item.file.mime.hasPrefix("video/") {
                         Image(systemName: "play.fill")
