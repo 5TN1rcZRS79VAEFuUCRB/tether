@@ -63,8 +63,13 @@ class Tether(private val app: Application) {
     val problem: StateFlow<String?> = problemState
     val events: SharedFlow<Event> = eventFlow
     val calls = Calls(app, this, scope)
-    val notifications = Notifications(app)
     val pictures = Pictures { clientState.value }
+    // Straight from the core, not the cache: notifications aren't made on the main thread.
+    val notifications = Notifications(app) { id ->
+        runCatching {
+            clientState.value?.picture(id)?.let { android.graphics.BitmapFactory.decodeByteArray(it, 0, it.size) }
+        }.getOrNull()
+    }
 
     /** The conversation on screen, which needs no notifications. */
     val visibleConversation = MutableStateFlow<String?>(null)
@@ -126,7 +131,7 @@ class Tether(private val app: Application) {
         val late = System.currentTimeMillis() - message.receivedAt >= PILED_UP_MS
         if (foreground && late) return
         val conversation = runCatching { clientState.value?.conversation(message.conversationId) }.getOrNull() ?: return
-        notifications.message(message, conversation.title, conversation.kind, late)
+        notifications.message(message, conversation, late)
     }
 
     /** The account, once it's open (or null if there is none). */
