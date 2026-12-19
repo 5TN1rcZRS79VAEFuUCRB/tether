@@ -101,7 +101,14 @@ class Tether(private val app: Application) {
                 clientState.value?.let { client ->
                     client.setInUse(true)
                     client.connect()
-                    scope.launch { runCatching { client.sync() } }
+                    // Back in a chat left open: it doesn't open again, so its
+                    // notifications from meanwhile are cleared here.
+                    visibleConversation.value?.let(notifications::clearMessages)
+                    clearRead(client)
+                    scope.launch {
+                        runCatching { client.sync() }
+                        clearRead(client)
+                    }
                 }
             }
 
@@ -118,10 +125,14 @@ class Tether(private val app: Application) {
         scope.launch { eventFlow.collect { if (it is Event.PictureChanged) pictures.changed(it.id) } }
     }
 
+    /** Notifications for chats with nothing unread: read here or elsewhere. */
+    private fun clearRead(client: TetherClient) {
+        notifications.clearRead { id -> runCatching { client.conversation(id).unread == 0u }.getOrDefault(false) }
+    }
+
     private fun notify(event: Event) {
         if (event is Event.ConversationsChanged) {
-            val client = clientState.value ?: return
-            notifications.clearRead { id -> runCatching { client.conversation(id).unread == 0u }.getOrDefault(false) }
+            clearRead(clientState.value ?: return)
             return
         }
         if (event !is Event.Message || event.message.outgoing || event.silent) return
