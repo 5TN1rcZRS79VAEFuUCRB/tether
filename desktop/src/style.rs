@@ -1,4 +1,4 @@
-use gtk::gdk;
+use gtk::{gdk, glib};
 
 const CSS: &str = r#"
 .message {
@@ -208,5 +208,25 @@ pub fn load() {
     provider.load_from_string(CSS);
     if let Some(display) = gdk::Display::default() {
         gtk::style_context_add_provider_for_display(&display, &provider, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
+        icons(&display);
     }
+}
+
+/// Icons the theme lacks, kept in the program and written out where GTK
+/// looks for them, so they take the theme's colours like its own.
+const ICONS: &[(&str, &str)] =
+    &[("headphones-disabled-symbolic.svg", include_str!("../data/icons/headphones-disabled-symbolic.svg"))];
+
+fn icons(display: &gdk::Display) {
+    let dir = glib::user_cache_dir().join("tether").join("icons");
+    if std::fs::create_dir_all(&dir).is_err() {
+        return;
+    }
+    for (name, svg) in ICONS {
+        let path = dir.join(name);
+        if std::fs::read_to_string(&path).ok().as_deref() != Some(*svg) && std::fs::write(&path, svg).is_err() {
+            tracing::warn!("couldn't write the icon {name}");
+        }
+    }
+    gtk::IconTheme::for_display(display).add_search_path(&dir);
 }
