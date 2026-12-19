@@ -18,7 +18,7 @@ use crate::{
     seal,
     views::{
         CallJoin, Conversation, ConversationKind, ConversationState, Event, Message, MessageBody, MessageStatus,
-        Person, Quote, Reaction,
+        Person, Quote, Reaction, Reader,
     },
 };
 
@@ -151,9 +151,16 @@ pub(crate) fn decorate(connection: &Connection, me: &str, message: &mut Message)
     }
     message.reactions = reactions;
     if message.outgoing && message.status == MessageStatus::Sent {
-        message.seen_by = connection
-            .prepare_cached("SELECT COUNT(*) FROM read_marks WHERE group_id = ?1 AND user_id != ?2 AND until >= ?3")?
-            .query_row(params![message.conversation_id, me, message.received_at], |row| row.get(0))?;
+        message.readers = connection
+            .prepare_cached(
+                "SELECT r.user_id, COALESCE(u.username, '') FROM read_marks r LEFT JOIN users u ON u.user_id = r.user_id
+                 WHERE r.group_id = ?1 AND r.user_id != ?2 AND r.until >= ?3 ORDER BY r.until",
+            )?
+            .query_map(params![message.conversation_id, me, message.received_at], |row| {
+                Ok(Reader { user_id: row.get(0)?, username: row.get(1)? })
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        message.seen_by = message.readers.len() as u32;
     }
     if let MessageBody::Text { reply_to: Some(target), .. } = &message.body {
         message.reply = Some(quote(connection, me, &message.conversation_id, target)?);
@@ -716,6 +723,7 @@ impl Client {
             edited: false,
             reactions: Vec::new(),
             seen_by: 0,
+            readers: Vec::new(),
             reply: None,
         };
         store_message(&self.db(), &message)?;
@@ -1125,6 +1133,7 @@ impl Client {
                     edited: row.get::<_, Option<i64>>(6)?.is_some(),
                     reactions: Vec::new(),
                     seen_by: 0,
+                    readers: Vec::new(),
                     reply: None,
                 })
             })?

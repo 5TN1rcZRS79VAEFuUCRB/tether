@@ -7,7 +7,7 @@ kind=${1:-iPhone}
 cd "$(dirname "$0")/.."
 work=$(mktemp -d)
 pids=()
-trap 'kill "${pids[@]}" 2>/dev/null || true; echo "--- bob"; cat "$work/bob.log" || true; rm -rf "$work"' EXIT
+trap 'kill "${pids[@]}" 2>/dev/null || true; echo "--- bob"; cat "$work/bob.log" || true; mkdir -p ios/build/screenshots; cp "$work/server.log" "ios/build/screenshots/$kind-server.log" || true; rm -rf "$work"' EXIT
 
 cargo build --locked -p tether-server -p tether-cli
 cat > "$work/tether.toml" <<TOML
@@ -84,6 +84,9 @@ print(found[-1]["udid"])')
 # One at a time, and fully started: on a busy machine the app wouldn't open.
 xcrun simctl shutdown all || true
 xcrun simctl bootstatus "$device" -b > /dev/null
+# Calls turn the microphone back on after Deafen; without the permission the
+# app (rightly) refuses and says to allow it in Settings.
+xcrun simctl privacy "$device" grant microphone xyz.t3500000.tether
 # A photo saved sideways, as iPhones save them: 400 by 300, noted as turned
 # a quarter, so 300 by 400 the right way up.
 sips -s format jpeg -z 300 400 ios/Tether/Assets.xcassets/AppIcon.appiconset/icon.png --out "$work/flat.jpg" > /dev/null
@@ -112,4 +115,4 @@ frozen > /dev/null 2>&1 &
 pids+=($!)
 xcodebuild test -project ios/Tether.xcodeproj -scheme Tether -destination "id=$device" \
     -derivedDataPath ios/build/derived -resultBundlePath "ios/build/$kind.xcresult" \
-    -skip-testing:TetherUITests/StoreScreenshots -parallel-testing-enabled NO CODE_SIGN_IDENTITY=- -quiet
+    -skip-testing:TetherUITests/StoreScreenshots ${ONLY:+-only-testing:$ONLY} -parallel-testing-enabled NO CODE_SIGN_IDENTITY=- -quiet

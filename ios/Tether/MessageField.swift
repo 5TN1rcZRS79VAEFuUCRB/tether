@@ -39,6 +39,23 @@ final class Draft {
     }
 }
 
+/// Unsent messages, per chat: they're still there when you come back, even
+/// after the app was closed.
+@MainActor
+enum Drafts {
+    private static let key = "drafts"
+    private static var all = UserDefaults.standard.dictionary(forKey: key) as? [String: String] ?? [:]
+
+    static subscript(conversation: String) -> String {
+        get { all[conversation] ?? "" }
+        set {
+            guard all[conversation, default: ""] != newValue else { return }
+            all[conversation] = newValue.isEmpty ? nil : newValue
+            UserDefaults.standard.set(all, forKey: key)
+        }
+    }
+}
+
 /// Where a message is written: grows up to six lines, then scrolls.
 struct MessageField: UIViewRepresentable {
     let draft: Draft

@@ -11,8 +11,12 @@ on:
       - ios/Tests/store/**
       - .github/workflows/ios-screenshots.yml
   pull_request:
-  # By hand, for when GitHub had no Mac free.
+  # By hand, for when GitHub had no Mac free, or to run one test again.
   workflow_dispatch:
+    inputs:
+      only:
+        description: "Just this test, on an iPhone (like TetherUITests/ChatTests/testSignUpChatAndComeBack)"
+        default: ""
 
 # No signing here: Apple keys never go to GitHub.
 permissions:
@@ -64,9 +68,11 @@ jobs:
       - name: Test on an iPhone simulator
         id: iphone
         run: bash ios/test.sh iPhone
+        env:
+          ONLY: ${{ inputs.only }}
       - name: Test on an iPad simulator
         # Also when the iPhone's failed: one run then tells about both.
-        if: ${{ !cancelled() && steps.iphone.outcome != 'skipped' }}
+        if: ${{ !cancelled() && steps.iphone.outcome != 'skipped' && !inputs.only }}
         run: bash ios/test.sh iPad
       - name: Collect the screenshots
         if: always()

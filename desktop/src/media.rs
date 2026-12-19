@@ -104,7 +104,9 @@ impl Player {
 
     pub fn seek(&self, to: Duration) {
         let to = gst::ClockTime::from_nseconds(to.as_nanos() as u64);
-        let _ = self.playbin.seek_simple(gst::SeekFlags::FLUSH | gst::SeekFlags::KEY_UNIT, to);
+        // To the very spot, not the nearest whole picture before it: screen
+        // recordings can have one at the start only, so that went back to 0.
+        let _ = self.playbin.seek_simple(gst::SeekFlags::FLUSH | gst::SeekFlags::ACCURATE, to);
     }
 
     pub fn position(&self) -> Duration {
@@ -556,7 +558,7 @@ impl Video {
 pub fn show_large(
     parent: Option<gtk::Window>,
     paintable: Option<&gdk::Paintable>,
-    on_save: impl Fn() + 'static,
+    on_save: Option<Box<dyn Fn()>>,
 ) -> gtk::Picture {
     let picture = gtk::Picture::builder().content_fit(gtk::ContentFit::Contain).can_shrink(true).build();
     picture.set_paintable(paintable);
@@ -587,7 +589,10 @@ pub fn show_large(
         window,
         move |_| window.close()
     ));
-    save.connect_clicked(move |_| on_save());
+    match on_save {
+        Some(on_save) => drop(save.connect_clicked(move |_| on_save())),
+        None => save.set_visible(false),
+    }
     let keys = gtk::EventControllerKey::builder().propagation_phase(gtk::PropagationPhase::Capture).build();
     keys.connect_key_pressed(clone!(
         #[weak]

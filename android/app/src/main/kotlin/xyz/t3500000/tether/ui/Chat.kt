@@ -159,9 +159,11 @@ fun Chat(tether: Tether, client: TetherClient, conversationId: String, onBack: (
     var recordedMs by remember { mutableStateOf(0L) }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
-    /** Picked to send: shown first, with room for a caption. */
-    var outgoing by remember(conversationId) { mutableStateOf<List<Outgoing>?>(null) }
-    // Pictures or files from the gallery or the phone's files, shown before they go.
+    /** Picked to send: shown above the box until sent, with what's written there as their caption. */
+    var outgoing by remember(conversationId) { mutableStateOf<List<Outgoing>>(emptyList()) }
+    /** Shown big, from the row of picked ones. */
+    var looking by remember(conversationId) { mutableStateOf<Outgoing?>(null) }
+    // Pictures or files from the gallery or the phone's files, waiting above the box.
     fun sendPicked(uris: List<Uri>) {
         if (uris.isEmpty()) return
         scope.launch {
@@ -177,7 +179,7 @@ fun Chat(tether: Tether, client: TetherClient, conversationId: String, onBack: (
                     null
                 }
             }
-            if (picked.isNotEmpty()) outgoing = picked
+            outgoing = outgoing + picked
         }
     }
     // Sent encrypted, one after another in the order they were picked; the
@@ -206,9 +208,9 @@ fun Chat(tether: Tether, client: TetherClient, conversationId: String, onBack: (
         }
         scope.launch {
             try {
-                outgoing = withContext(Dispatchers.IO) {
+                outgoing = outgoing + withContext(Dispatchers.IO) {
                     val photo = Photos.take(context)
-                    listOf(Outgoing("Photo.jpg", "image/jpeg", photo, previewOf("image/jpeg", photo)))
+                    Outgoing("Photo.jpg", "image/jpeg", photo, previewOf("image/jpeg", photo))
                 }
             } catch (failure: Exception) {
                 error = failure.message ?: "Couldn't read the photo."
@@ -317,12 +319,7 @@ fun Chat(tether: Tether, client: TetherClient, conversationId: String, onBack: (
             runCatching { client.editMessage(conversationId, message.id, changed) }.onFailure { error = it.message }
         }
     }
-    outgoing?.let { picked ->
-        SendPreview(picked, onCancel = { outgoing = null }) { caption ->
-            outgoing = null
-            sendOutgoing(picked, caption)
-        }
-    }
+    looking?.let { item -> PickedPreview(item) { looking = null } }
     deleting?.let { message ->
         AlertDialog(
             onDismissRequest = { deleting = null },
@@ -384,6 +381,9 @@ fun Chat(tether: Tether, client: TetherClient, conversationId: String, onBack: (
                         scope.launch { runCatching { client.setTyping(conversationId, now) } }
                     },
                     error = error,
+                    picked = outgoing,
+                    onLook = { looking = it },
+                    onRemove = { item -> outgoing = outgoing.filter { it !== item } },
                     enabled = current != null,
                     typing = typing,
                     replyingTo = replyingTo,
@@ -425,7 +425,13 @@ fun Chat(tether: Tether, client: TetherClient, conversationId: String, onBack: (
                     onFile = { pickFile.launch("*/*") },
                     onSend = {
                         val text = draft.trim()
-                        if (text.isNotEmpty()) {
+                        if (outgoing.isNotEmpty()) {
+                            // What's written goes with them, as their caption.
+                            val picked = outgoing
+                            outgoing = emptyList()
+                            draft = ""
+                            sendOutgoing(picked, text)
+                        } else if (text.isNotEmpty()) {
                             draft = ""
                             val reply = replyingTo?.id
                             replyingTo = null
@@ -474,6 +480,7 @@ fun Chat(tether: Tether, client: TetherClient, conversationId: String, onBack: (
                     heading = !continues,
                     showSeen = index == newestMine,
                     picture = rememberPicture(tether, message.senderUserId.takeIf { !continues }),
+                    pictureOf = { rememberPicture(tether, it) },
                     onJoin = onJoin,
                     canAnswer = current?.state == ConversationState.ACTIVE,
                     highlighted = highlighted == message.id,
@@ -564,6 +571,9 @@ private fun EmojiPicker(onDismiss: () -> Unit, onPick: (String) -> Unit) {
     }
 }
 
+/** How many of the pictures of who's seen a message, before the rest are just counted. */
+private const val SEEN_SHOWN = 8
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun MessageItem(
@@ -579,6 +589,8 @@ private fun MessageItem(
     showSeen: Boolean,
     /** The sender's picture, shown beside the first of a run. */
     picture: ImageBitmap?,
+    /** Anyone's picture, for who's seen it. */
+    pictureOf: @Composable (String) -> ImageBitmap?,
     onJoin: (String, Boolean) -> Unit,
     canAnswer: Boolean,
     highlighted: Boolean,
@@ -681,7 +693,7 @@ private fun MessageItem(
             when (body) {
                 is MessageBody.Text if editing -> EditBox(body.text, onSaveEdit, onCancelEdit)
                 is MessageBody.Text -> {
-                    LinkedText(body.text)
+                    FormattedText(body.text)
                     message.link?.let { LinkCard(client, it) }
                 }
                 is MessageBody.Attachment if album != null -> AlbumView(client, album, onMenu = { menu = true })
@@ -725,8 +737,8 @@ private fun MessageItem(
                 when {
                     message.status == MessageStatus.SENDING -> "Sending…".takeIf { slow }
                     message.status == MessageStatus.FAILED -> "Not sent"
-                    showSeen && message.seenBy > 0u && group -> "Seen by ${message.seenBy}"
-                    showSeen && message.seenBy > 0u -> "Seen"
+                    // A group shows who instead, with their pictures.
+                    showSeen && message.seenBy > 0u && !group -> "Seen"
                     else -> null
                 },
             )
@@ -739,6 +751,21 @@ private fun MessageItem(
                     style = MaterialTheme.typography.labelSmall,
                     color = if (message.status == MessageStatus.FAILED) MaterialTheme.colorScheme.error else dim,
                 )
+            }
+            // In a group, who has read your newest message, as little pictures.
+            val seen = if (showSeen && group && message.status == MessageStatus.SENT) message.readers else emptyList()
+            AnimatedVisibility(seen.isNotEmpty(), enter = fadeIn() + expandVertically(), exit = fadeOut() + shrinkVertically()) {
+                val names = seen.joinToString(", ") { it.username }
+                Row(
+                    Modifier.padding(top = 2.dp).semantics(mergeDescendants = true) { contentDescription = "Seen by $names" },
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    seen.take(SEEN_SHOWN).forEach { reader -> Avatar(reader.username, 16.dp, pictureOf(reader.userId)) }
+                    if (seen.size > SEEN_SHOWN) {
+                        Text("+${seen.size - SEEN_SHOWN}", style = MaterialTheme.typography.labelSmall, color = dim)
+                    }
+                }
             }
             if (message.reactions.isNotEmpty()) {
                 Row(Modifier.padding(vertical = 2.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -982,6 +1009,9 @@ private fun Composer(
     draft: String,
     onDraft: (String) -> Unit,
     error: String?,
+    picked: List<Outgoing>,
+    onLook: (Outgoing) -> Unit,
+    onRemove: (Outgoing) -> Unit,
     enabled: Boolean,
     typing: List<String>,
     replyingTo: Message?,
@@ -1043,6 +1073,7 @@ private fun Composer(
             }
             return@Column
         }
+        if (picked.isNotEmpty()) PickedRow(picked, onLook, onRemove)
         Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
             Box {
                 var attaching by remember { mutableStateOf(false) }
@@ -1098,7 +1129,7 @@ private fun Composer(
                     runCatching { focus.requestFocus() }
                 }
             }
-            if (draft.isBlank()) {
+            if (draft.isBlank() && picked.isEmpty()) {
                 FilledIconButton(onRecord, Modifier.padding(start = 8.dp), enabled = enabled) {
                     Icon(Icons.Default.Mic, "Record a Voice Message")
                 }

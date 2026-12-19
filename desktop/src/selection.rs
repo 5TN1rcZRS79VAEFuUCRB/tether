@@ -98,6 +98,14 @@ pub fn word(text: &str, at: usize) -> (usize, usize) {
 
 /// Colour in part of a label, or nothing.
 pub fn highlight(label: &gtk::Label, part: Option<(usize, usize)>) {
+    // GTK mixes the colour into a formatted label's own styling, where taking
+    // it away doesn't reach: start again from the markup.
+    if label.uses_markup() && label.attributes().is_some() {
+        let markup = label.label();
+        label.set_attributes(None);
+        label.set_label("");
+        label.set_markup(&markup);
+    }
     let Some((start, end)) = part.filter(|(start, end)| start < end) else {
         return label.set_attributes(None);
     };

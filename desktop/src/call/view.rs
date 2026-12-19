@@ -108,8 +108,7 @@ impl CallWindow {
             .build();
         microphone.add_css_class("circular");
         microphone.add_css_class("call-control");
-        let deafen =
-            gtk::ToggleButton::builder().icon_name("audio-volume-high-symbolic").tooltip_text("Deafen").build();
+        let deafen = gtk::ToggleButton::builder().icon_name("audio-headphones-symbolic").tooltip_text("Deafen").build();
         deafen.update_property(&[gtk::accessible::Property::Label("Deafen")]);
         deafen.add_css_class("circular");
         deafen.add_css_class("call-control");
@@ -210,7 +209,7 @@ impl CallWindow {
         });
         view.deafen.connect_toggled(|button| {
             let on = button.is_active();
-            button.set_icon_name(if on { "audio-volume-muted-symbolic" } else { "audio-volume-high-symbolic" });
+            button.set_icon_name(if on { "headphones-disabled-symbolic" } else { "audio-headphones-symbolic" });
             let label = if on { "Undeafen" } else { "Deafen" };
             button.set_tooltip_text(Some(label));
             button.update_property(&[gtk::accessible::Property::Label(label)]);

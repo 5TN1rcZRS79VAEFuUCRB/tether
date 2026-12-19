@@ -26,6 +26,8 @@ final class AppModel {
     /// Goes up when someone's picture changes, so what shows pictures redraws.
     private var pictureVersion = 0
     @ObservationIgnored private var pictures: [String: UIImage?] = [:]
+    /// Tells the notification extension the app is fetching messages itself.
+    @ObservationIgnored private let live = Shared.LiveMark()
 
     var serverURL: String {
         #if DEBUG
@@ -74,12 +76,14 @@ final class AppModel {
     func registerPush() {
         guard let client, pushToken != nil || calls.voipToken != nil else { return }
         let (token, voip) = (pushToken, calls.voipToken)
-        Task { try? await client.registerPush(service: "apns", token: token, voipToken: voip) }
+        // The notification extension shows messages (see `Shared`).
+        Task { try? await client.registerPush(service: "apns-nse", token: token, voipToken: voip) }
     }
 
     /// While Tether is in use here, your other devices don't notify you.
     func useChanged() {
         client?.setInUse(inUse: active || calls.active != nil)
+        live.set(client != nil && (active || calls.busy))
     }
 
     /// A call ended: drop the live connection too if Tether isn't open.
@@ -100,7 +104,11 @@ final class AppModel {
             }
             client.connect()
             notifications.clearPushed()
-            Task { try? await client.sync() }
+            Task {
+                try? await client.sync()
+                // The notification extension may have fetched messages meanwhile.
+                events.send(.conversationsChanged)
+            }
         case .background:
             if !calls.busy { client?.disconnect() }
         default:
@@ -192,11 +200,12 @@ final class AppModel {
         Int64(Date().timeIntervalSince1970 * 1000) - message.receivedAt < 60_000
     }
 
-    private static var folder: URL { .applicationSupportDirectory.appending(path: "account") }
+    private static var folder: URL { Shared.folder }
 
     private func config() throws -> ClientConfig {
         // The database key never leaves this iPhone, so a backup of the
         // database couldn't be opened anywhere else.
+        Shared.moveOldFolder()
         var folder = Self.folder
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         var values = URLResourceValues()

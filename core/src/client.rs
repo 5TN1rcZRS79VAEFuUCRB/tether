@@ -72,7 +72,7 @@ pub(crate) struct Inner {
     pub identity: SigningKey,
     pub signer: SignatureKeyPair,
     /// Held while changing MLS state, so sending and syncing never interleave.
-    pub op: tokio::sync::Mutex<()>,
+    pub op: OpLock,
     pub events: broadcast::Sender<Event>,
     pub follow_ups: Mutex<crate::sync::FollowUps>,
     pub typing: Mutex<crate::signals::Typing>,
@@ -391,7 +391,7 @@ impl Client {
                 },
                 identity: SigningKey::from_bytes(&identity_secret),
                 signer,
-                op: tokio::sync::Mutex::new(()),
+                op: OpLock::new(data_dir),
                 events,
                 // A username change made on another device while this one
                 // couldn't hear about it shows up here at the next start.
@@ -766,4 +766,52 @@ pub(crate) fn person(connection: &Connection, user_id: &str) -> Result<Option<Pe
             },
         )
         .optional()?)
+}
+
+/// Held while changing encryption state. Within this process it's a mutex;
+/// across processes (the iPhone app and its notification extension share
+/// the account) a lock on a file next to the database, so only one of them
+/// works on the inbox and the groups at a time.
+pub(crate) struct OpLock {
+    here: tokio::sync::Mutex<()>,
+    path: PathBuf,
+}
+
+pub(crate) struct OpGuard<'a> {
+    _here: tokio::sync::MutexGuard<'a, ()>,
+    _file: Option<std::fs::File>,
+}
+
+impl OpLock {
+    fn new(data_dir: &Path) -> Self {
+        Self { here: tokio::sync::Mutex::new(()), path: data_dir.join("op.lock") }
+    }
+
+    pub async fn lock(&self) -> OpGuard<'_> {
+        let here = self.here.lock().await;
+        let file = match std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&self.path) {
+            Ok(file) => file,
+            Err(error) => {
+                // Better on with only this process's lock than not at all.
+                tracing::warn!("couldn't open {}: {error}", self.path.display());
+                return OpGuard { _here: here, _file: None };
+            }
+        };
+        // Not a blocking wait: that would hold up the async runtime. The
+        // other process holds it for moments at a time; a lock it held
+        // goes when it exits or is killed.
+        let started = std::time::Instant::now();
+        loop {
+            match file.try_lock() {
+                Ok(()) => return OpGuard { _here: here, _file: Some(file) },
+                Err(std::fs::TryLockError::WouldBlock) if started.elapsed() < std::time::Duration::from_secs(60) => {
+                    tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+                }
+                Err(error) => {
+                    tracing::warn!("couldn't lock {}: {error}", self.path.display());
+                    return OpGuard { _here: here, _file: None };
+                }
+            }
+        }
+    }
 }
