@@ -1515,6 +1515,7 @@ impl ConversationView {
                     let Some(anchor) = view.spot_at(x, y) else { return };
                     drag.set_state(gtk::EventSequenceState::Claimed);
                     *view.selection.borrow_mut() = Some(Selection { head: anchor.clone(), anchor });
+                    view.keys_to_selection();
                     view.dragging.set(Some((0.0, 0.0)));
                     view.scroll_while_dragging();
                 }
@@ -1562,6 +1563,9 @@ impl ConversationView {
                         let spot = |at| Spot { message: spot.message.clone(), at };
                         selection = Some(Selection { anchor: spot(start), head: spot(end) });
                     }
+                }
+                if selection.is_some() {
+                    view.keys_to_selection();
                 }
                 *view.selection.borrow_mut() = selection;
                 view.show_selection();
@@ -1611,10 +1615,19 @@ impl ConversationView {
             self,
             #[upgrade_or]
             glib::Propagation::Proceed,
-            move |_, key, _, state| {
+            move |keys, key, _, state| {
                 let control = state.contains(gdk::ModifierType::CONTROL_MASK);
                 let buffer = view.input.buffer();
-                match key.to_lower() {
+                // Ctrl+C and Ctrl+A by the key's place too, as GTK's own
+                // shortcuts go: with a Russian or Greek layout on, the key
+                // marked C doesn't give a "c".
+                let event = keys.current_event().and_then(|event| event.downcast::<gdk::KeyEvent>().ok());
+                let by_place = [gdk::Key::c, gdk::Key::a].into_iter().find(|wanted| {
+                    event.as_ref().is_some_and(|event| {
+                        event.matches(*wanted, gdk::ModifierType::CONTROL_MASK) != gdk::KeyMatch::None
+                    })
+                });
+                match by_place.unwrap_or_else(|| key.to_lower()) {
                     gdk::Key::c if control && !buffer.has_selection() && view.selection.borrow().is_some() => {
                         let text = view.selected_text();
                         if text.is_empty() {
@@ -1643,6 +1656,21 @@ impl ConversationView {
                 }
             }
         ));
+    }
+
+    /// Ctrl+C goes to the selected messages: the composer's own selection
+    /// would win, and the keyboard may be outside the conversation (the chat
+    /// list after picking a chat), where its keys never arrive.
+    fn keys_to_selection(&self) {
+        let buffer = self.input.buffer();
+        if buffer.has_selection() {
+            let cursor = buffer.iter_at_mark(&buffer.get_insert());
+            buffer.select_range(&cursor, &cursor);
+        }
+        let inside = self.root.root().and_then(|root| root.focus()).is_some_and(|focus| focus.is_ancestor(&self.root));
+        if !inside {
+            self.input.grab_focus();
+        }
     }
 
     /// Everything, back to the first message.
