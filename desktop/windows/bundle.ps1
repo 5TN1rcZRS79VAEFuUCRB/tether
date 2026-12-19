@@ -25,7 +25,7 @@ try {
     # phones), videos, and test sources for test rigs.
     $plugins = @(
         "app", "audioconvert", "audioparsers", "audioresample", "audiotestsrc",
-        "autodetect", "coreelements", "d3d11", "isomp4", "jpeg", "mediafoundation",
+        "autodetect", "coreelements", "d3d11", "d3d12", "isomp4", "jpeg", "mediafoundation",
         "ogg", "opus", "playback", "typefindfunctions", "videoconvertscale",
         "videofilter", "videoparsersbad", "videorate", "vpx", "matroska", "videotestsrc", "volume", "wasapi2", "wavparse"
     )
