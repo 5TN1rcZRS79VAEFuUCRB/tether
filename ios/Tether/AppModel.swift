@@ -104,10 +104,15 @@ final class AppModel {
             }
             client.connect()
             notifications.clearPushed()
+            // Back in a chat left open: it doesn't appear again, so its
+            // notifications from meanwhile are cleared here.
+            if let visible { notifications.clear(visible) }
+            clearRead()
             Task {
                 try? await client.sync()
                 // The notification extension may have fetched messages meanwhile.
                 events.send(.conversationsChanged)
+                clearRead()
             }
         case .background:
             if !calls.busy { client?.disconnect() }
@@ -169,15 +174,20 @@ final class AppModel {
         }
         calls.heard(event)
         if case .conversationsChanged = event {
-            notifications.clearRead { [weak self] id in
-                (try? self?.client?.conversation(conversationId: id))?.unread == 0
-            }
+            clearRead()
         }
         if case .message(let message, let silent) = event, !silent, announces(message),
            let conversation = try? client?.conversation(conversationId: message.conversationId) {
             notifications.message(message, in: conversation, late: !fresh(message))
         }
         events.send(event)
+    }
+
+    /// Notifications for chats with nothing unread: read here or elsewhere.
+    private func clearRead() {
+        notifications.clearRead { [weak self] id in
+            (try? self?.client?.conversation(conversationId: id))?.unread == 0
+        }
     }
 
     private func announces(_ message: Message) -> Bool {
