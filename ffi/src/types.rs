@@ -285,6 +285,8 @@ pub struct Message {
     pub reactions: Vec<Reaction>,
     /// For your own messages: how many others have read this far.
     pub seen_by: u32,
+    /// And who they are, to show their pictures.
+    pub readers: Vec<Reader>,
     /// What this message replies to.
     pub reply: Option<Quote>,
     /// What a link in it leads to.
@@ -359,6 +361,13 @@ pub fn format_text(text: String) -> Vec<TextBlock> {
         .collect()
 }
 
+/// Someone who has read this far.
+#[derive(uniffi::Record)]
+pub struct Reader {
+    pub user_id: String,
+    pub username: String,
+}
+
 #[derive(uniffi::Record)]
 pub struct Reaction {
     pub emoji: String,
@@ -418,6 +427,11 @@ impl From<core::Message> for Message {
                 .map(|reaction| Reaction { emoji: reaction.emoji, count: reaction.count, mine: reaction.mine })
                 .collect(),
             seen_by: message.seen_by,
+            readers: message
+                .readers
+                .into_iter()
+                .map(|reader| Reader { user_id: reader.user_id, username: reader.username })
+                .collect(),
             reply: message.reply.map(|quote| Quote {
                 message_id: quote.message_id,
                 sender_username: quote.sender_username,

@@ -112,8 +112,17 @@ pub struct Message {
     pub reactions: Vec<Reaction>,
     /// For your own messages: how many others have read this far.
     pub seen_by: u32,
+    /// And who they are.
+    pub readers: Vec<Reader>,
     /// What this message replies to.
     pub reply: Option<Quote>,
+}
+
+/// Someone who has read this far, to show their picture.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reader {
+    pub user_id: String,
+    pub username: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

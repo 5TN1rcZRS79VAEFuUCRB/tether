@@ -548,9 +548,14 @@ struct MessageRow: View {
                     }
                     if let quote = message.reply { QuoteView(quote: quote) { onQuote(quote.messageId) } }
                     content
-                    if !notes.isEmpty {
-                        Text(notes).font(.caption2).foregroundStyle(message.status == .failed ? AnyShapeStyle(.red) : AnyShapeStyle(.secondary))
-                            .transition(.opacity)
+                    if !notes.isEmpty || !seen.isEmpty {
+                        HStack(spacing: 6) {
+                            if !notes.isEmpty {
+                                Text(notes).font(.caption2).foregroundStyle(message.status == .failed ? AnyShapeStyle(.red) : AnyShapeStyle(.secondary))
+                            }
+                            if !seen.isEmpty { seenFaces }
+                        }
+                        .transition(.opacity)
                     }
                     if !message.reactions.isEmpty { reactions }
                 }
@@ -604,9 +609,29 @@ struct MessageRow: View {
         switch message.status {
         case .sending: if slow { notes.append("Sending…") }
         case .failed: notes.append("Not sent")
-        default: if showSeen, message.seenBy > 0 { notes.append(group ? "Seen by \(message.seenBy)" : "Seen") }
+        // A group shows who instead, with their pictures.
+        default: if showSeen, message.seenBy > 0, !group { notes.append("Seen") }
         }
         return notes.joined(separator: " · ")
+    }
+
+    /// In a group, who has read your newest message.
+    private var seen: [Reader] {
+        showSeen && group && message.status == .sent ? message.readers : []
+    }
+
+    private var seenFaces: some View {
+        let shown = 8
+        return HStack(spacing: 2) {
+            ForEach(seen.prefix(shown), id: \.userId) { reader in
+                Avatar(name: reader.username, size: 16, picture: model.picture(reader.userId))
+            }
+            if seen.count > shown {
+                Text("+\(seen.count - shown)").font(.caption2).foregroundStyle(.secondary)
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Seen by " + seen.map(\.username).joined(separator: ", "))
     }
 
     private var reactions: some View {

@@ -170,6 +170,8 @@ struct Shown {
     /// What's under it: edited, not sent yet, seen.
     notes: String,
     picture: Option<gdk::Texture>,
+    /// In a group, who has read your newest message: their names and pictures.
+    seen: Vec<(String, Option<gdk::Texture>)>,
 }
 
 /// Pictures, videos and files sent together show as one: the first of them
@@ -211,7 +213,12 @@ fn parts(messages: &[Message]) -> Vec<Part> {
                 MessageBody::Attachment(attachment) => attachment.album.as_ref().map_or(0, |album| album.index),
                 _ => 0,
             });
-            Part::Leads(members.into_iter().map(|member| Message { received_at: 0, seen_by: 0, ..member }).collect())
+            Part::Leads(
+                members
+                    .into_iter()
+                    .map(|member| Message { received_at: 0, seen_by: 0, readers: Vec::new(), ..member })
+                    .collect(),
+            )
         })
         .collect()
 }
@@ -1439,6 +1446,7 @@ impl ConversationView {
                 heading: false,
                 notes: first.shown.notes.clone(),
                 picture: None,
+                seen: first.shown.seen.clone(),
             })
         });
         if let Some(shown) = joined {
@@ -1798,7 +1806,7 @@ impl ConversationView {
         // The line under it is new, so it fades in.
         noted: bool,
     ) -> (gtk::Widget, Option<gtk::Label>) {
-        let Shown { message, part, time, heading, notes, picture } = shown;
+        let Shown { message, part, time, heading, notes, picture, seen } = shown;
         if *part == Part::Follows {
             // Shown with the first of its album.
             return (gtk::Box::new(gtk::Orientation::Vertical, 0).upcast(), None);
@@ -1955,16 +1963,37 @@ impl ConversationView {
             }
             MessageBody::Notice { .. } => unreachable!(),
         }
-        if !notes.is_empty() {
-            let meta = gtk::Label::builder().label(notes).xalign(0.0).build();
-            meta.add_css_class("meta");
-            if noted {
-                meta.add_css_class("appearing");
+        if !notes.is_empty() || !seen.is_empty() {
+            let line = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+            if !notes.is_empty() {
+                let meta = gtk::Label::builder().label(notes).xalign(0.0).build();
+                meta.add_css_class("meta");
+                if noted {
+                    meta.add_css_class("appearing");
+                }
+                if message.status == MessageStatus::Failed {
+                    meta.add_css_class("error");
+                }
+                line.append(&meta);
             }
-            if message.status == MessageStatus::Failed {
-                meta.add_css_class("error");
+            // Who's seen it, as little pictures; their names on hover.
+            if !seen.is_empty() {
+                let faces = gtk::Box::new(gtk::Orientation::Horizontal, 2);
+                faces.add_css_class("seen");
+                faces.set_margin_top(2);
+                for (name, picture) in seen.iter().take(SEEN_SHOWN) {
+                    faces.append(&pictures::avatar(SEEN_SIZE, name, picture.as_ref()));
+                }
+                if seen.len() > SEEN_SHOWN {
+                    let more = gtk::Label::new(Some(&format!("+{}", seen.len() - SEEN_SHOWN)));
+                    more.add_css_class("meta");
+                    faces.append(&more);
+                }
+                let names: Vec<&str> = seen.iter().map(|(name, _)| name.as_str()).collect();
+                faces.set_tooltip_text(Some(&format!("Seen by {}", names.join(", "))));
+                line.append(&faces);
             }
-            content.append(&meta);
+            content.append(&line);
         }
         if !message.reactions.is_empty() {
             let pills = gtk::Box::new(gtk::Orientation::Horizontal, 4);
@@ -3177,10 +3206,8 @@ fn notes(message: &Message, newest: bool, group: bool) -> String {
     match message.status {
         MessageStatus::Sending if sending_slowly(message) => notes.push("sending…".to_owned()),
         MessageStatus::Failed => notes.push("not sent".to_owned()),
-        MessageStatus::Sent if newest && message.seen_by > 0 && group => {
-            notes.push(format!("seen by {}", message.seen_by));
-        }
-        MessageStatus::Sent if newest && message.seen_by > 0 => notes.push("seen".to_owned()),
+        // A group shows who instead, with their pictures.
+        MessageStatus::Sent if newest && message.seen_by > 0 && !group => notes.push("seen".to_owned()),
         _ => {}
     }
     notes.join(" · ")
@@ -3207,6 +3234,11 @@ const RUN_GAP_MS: i64 = 5 * 60 * 1000;
 /// The size of the pictures beside messages.
 const AVATAR: i32 = 36;
 
+/// The pictures of who's seen a message in a group: how big, and how many
+/// before the rest are just counted.
+const SEEN_SIZE: i32 = 16;
+const SEEN_SHOWN: usize = 8;
+
 /// Messages from the same person close together share one heading.
 fn continues(previous: &Message, message: &Message) -> bool {
     previous.sender_user_id == message.sender_user_id
@@ -3224,12 +3256,17 @@ fn shown(ui: &Ui, message: &Message, previous: Option<&Message>, newest_mine: bo
         status => status,
     };
     Shown {
-        message: Message { received_at: 0, seen_by: 0, status, ..message.clone() },
+        message: Message { received_at: 0, seen_by: 0, readers: Vec::new(), status, ..message.clone() },
         part,
         time: format_time(message.sent_at),
         heading: !continues,
         notes: notes(message, newest_mine, group),
         picture: if continues { None } else { ui.picture(&message.sender_user_id) },
+        seen: if newest_mine && group && message.status == MessageStatus::Sent {
+            message.readers.iter().map(|reader| (reader.username.clone(), ui.picture(&reader.user_id))).collect()
+        } else {
+            Vec::new()
+        },
     }
 }
 
