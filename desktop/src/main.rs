@@ -12,6 +12,8 @@ mod keystore;
 mod media;
 mod microphone;
 mod onboarding;
+#[cfg(windows)]
+mod one_copy;
 mod pictures;
 mod rt;
 mod selection;
@@ -72,6 +74,15 @@ fn main() -> glib::ExitCode {
     // Started at login: stay in the tray until opened.
     let background = std::cell::Cell::new(arguments.iter().any(|argument| argument == autostart::BACKGROUND));
     let profile = std::env::var("TETHER_PROFILE").ok().filter(|profile| !profile.is_empty());
+    // Another copy on this account is running: it shows its window instead.
+    // Checked before logging starts, which would replace that copy's log.
+    #[cfg(windows)]
+    {
+        let name = profile.as_deref().map_or_else(|| APP_ID.to_owned(), |profile| format!("{APP_ID}.{profile}"));
+        if !one_copy::claim(&name, background.get()) {
+            return glib::ExitCode::SUCCESS;
+        }
+    }
     start_logging(profile.as_deref());
     tracing::info!(version = env!("CARGO_PKG_VERSION"), "starting");
     #[cfg(windows)]
