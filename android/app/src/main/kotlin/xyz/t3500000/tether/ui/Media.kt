@@ -391,7 +391,14 @@ private fun VideoScreen(bytes: ByteArray, onError: () -> Unit, onClose: () -> Un
                 val length = if (ready) player.duration.coerceAtLeast(1) else 1
                 Slider(
                     position.toFloat().coerceIn(0f, length.toFloat()),
-                    { if (ready) { position = it.toInt(); player.seekTo(position) } },
+                    {
+                        if (ready) {
+                            position = it.toInt()
+                            // To the very spot: the plain seek goes to the whole picture before it, and
+                            // screen recordings can have one at the start only.
+                            if (Build.VERSION.SDK_INT >= 26) player.seekTo(position.toLong(), MediaPlayer.SEEK_CLOSEST) else player.seekTo(position)
+                        }
+                    },
                     Modifier.weight(1f).padding(horizontal = 8.dp),
                     valueRange = 0f..length.toFloat(),
                 )
@@ -554,6 +561,12 @@ fun PickedRow(picked: List<Outgoing>, onLook: (Outgoing) -> Unit, onRemove: (Out
 /** One picked thing, big, before it's sent. */
 @Composable
 fun PickedPreview(item: Outgoing, onDone: () -> Unit) {
+    // A video plays, as it will once sent; one that won't shows its first frame.
+    var unplayable by remember(item) { mutableStateOf(false) }
+    if (item.mime.startsWith("video/") && !unplayable) {
+        VideoScreen(item.bytes, onError = { unplayable = true }, onClose = onDone)
+        return
+    }
     Dialog(onDone, DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         Column(Modifier.fillMaxSize().background(Color.Black).safeDrawingPadding()) {
             Row(verticalAlignment = Alignment.CenterVertically) {

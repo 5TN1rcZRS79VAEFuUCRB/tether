@@ -1,4 +1,5 @@
 import AVFoundation
+import AVKit
 import PhotosUI
 import SwiftUI
 
@@ -1077,6 +1078,8 @@ private func preview(_ file: Outgoing) async -> UIImage? {
 private struct PickedView: View {
     let item: Picked
     let onDone: () -> Void
+    /// A video plays, as it will once sent, from a copy kept while it's shown.
+    @State private var video: (file: SharedFile, player: AVPlayer)?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -1087,7 +1090,9 @@ private struct PickedView: View {
             }
             .padding()
             Group {
-                if let preview = item.preview {
+                if let video {
+                    VideoPlayer(player: video.player)
+                } else if let preview = item.preview {
                     Image(uiImage: preview)
                         .resizable()
                         .scaledToFit()
@@ -1109,6 +1114,22 @@ private struct PickedView: View {
         }
         .background(.black)
         .environment(\.colorScheme, .dark)
+        .onAppear {
+            guard item.file.mime.hasPrefix("video/"), video == nil,
+                  let file = try? SharedFile(item.file.data, name: item.file.name) else { return }
+            let player = AVPlayer(url: file.url)
+            video = (file, player)
+            VoicePlayer.stopCurrent()
+            VoicePlayer.useSpeaker()
+            player.play()
+        }
+        .onDisappear {
+            guard let video else { return }
+            video.player.pause()
+            video.file.delete()
+            self.video = nil
+            VoicePlayer.doneWithSpeaker()
+        }
     }
 }
 

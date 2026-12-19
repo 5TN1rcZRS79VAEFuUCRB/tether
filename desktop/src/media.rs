@@ -104,7 +104,9 @@ impl Player {
 
     pub fn seek(&self, to: Duration) {
         let to = gst::ClockTime::from_nseconds(to.as_nanos() as u64);
-        let _ = self.playbin.seek_simple(gst::SeekFlags::FLUSH | gst::SeekFlags::KEY_UNIT, to);
+        // To the very spot, not the nearest whole picture before it: screen
+        // recordings can have one at the start only, so that went back to 0.
+        let _ = self.playbin.seek_simple(gst::SeekFlags::FLUSH | gst::SeekFlags::ACCURATE, to);
     }
 
     pub fn position(&self) -> Duration {
