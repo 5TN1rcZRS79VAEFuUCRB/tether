@@ -25,6 +25,9 @@ Each change is marked with a `Tether:` comment.
   the microphone's processing, volume and device.
 - `libwebrtc`: `native::microphone` (`src/native/microphone.rs`) makes them
   available from Rust.
+- `webrtc-sys`: the audio device proxy (`src/adm_proxy.cpp`) swaps Windows'
+  "communications" device for the everyday default, so calls don't make
+  Windows turn every other app down.
 
 Tether uses these for its microphone settings, each person's volume and each shared screen's sound volume
 in calls. When a release of these crates offers the same, drop the copies.

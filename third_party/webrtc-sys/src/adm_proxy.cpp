@@ -421,7 +421,18 @@ int32_t AdmProxy::SetPlayoutDevice(uint16_t index) {
   });
 }
 
+// Tether: Windows treats sound on the "communications" device as a call and
+// turns every other app down (by 80% unless the user changed it) until it
+// stops. WebRTC asks for that device by default; use the everyday one.
+static webrtc::AudioDeviceModule::WindowsDeviceType EverydayDevice(
+    webrtc::AudioDeviceModule::WindowsDeviceType device) {
+  return device == webrtc::AudioDeviceModule::kDefaultCommunicationDevice
+             ? webrtc::AudioDeviceModule::kDefaultDevice
+             : device;
+}
+
 int32_t AdmProxy::SetPlayoutDevice(WindowsDeviceType device) {
+  device = EverydayDevice(device);
   return RunOnWorker([this, device] {
     RTC_DCHECK_RUN_ON(worker_thread_);
     selected_playout_device_ = DeviceSelection(device);
@@ -444,6 +455,7 @@ int32_t AdmProxy::SetRecordingDevice(uint16_t index) {
 }
 
 int32_t AdmProxy::SetRecordingDevice(WindowsDeviceType device) {
+  device = EverydayDevice(device);
   return RunOnWorker([this, device] {
     RTC_DCHECK_RUN_ON(worker_thread_);
     selected_recording_device_ = DeviceSelection(device);
