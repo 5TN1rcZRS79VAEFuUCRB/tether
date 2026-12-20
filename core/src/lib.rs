@@ -12,6 +12,7 @@ mod error;
 mod groups;
 mod history;
 mod link;
+pub mod markup;
 mod merge;
 pub mod payload;
 mod profile;

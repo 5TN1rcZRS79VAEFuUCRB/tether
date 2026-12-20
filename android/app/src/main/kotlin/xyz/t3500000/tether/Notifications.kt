@@ -6,15 +6,24 @@ import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.Rect
+import android.graphics.RectF
+import android.graphics.Typeface
 import android.media.AudioAttributes
 import android.media.RingtoneManager
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.Person
+import androidx.core.graphics.drawable.IconCompat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import xyz.t3500000.tether.calls.Ringing
+import xyz.t3500000.tether.core.Conversation
 import xyz.t3500000.tether.core.ConversationKind
 import xyz.t3500000.tether.core.Message
 
@@ -22,7 +31,7 @@ import xyz.t3500000.tether.core.Message
  * What Tether shows outside the app. Everything here is decrypted on the
  * phone; the push that woke it carried nothing but "check your inbox".
  */
-class Notifications(private val context: Context) {
+class Notifications(private val context: Context, private val picture: (String) -> Bitmap?) {
     private val manager = NotificationManagerCompat.from(context)
 
     init {
@@ -51,9 +60,15 @@ class Notifications(private val context: Context) {
     /** A new message, unless that conversation is on screen. */
     @android.annotation.SuppressLint("MissingPermission")
     /** [late]: it waited while the phone kept Tether asleep; it updates the chat's notification without a sound. */
-    fun message(message: Message, title: String, kind: ConversationKind, late: Boolean = false) {
+    fun message(message: Message, conversation: Conversation, late: Boolean = false) {
         if (!allowed()) return
-        val sender = Person.Builder().setName(message.senderUsername).setKey(message.senderUserId).build()
+        val title = conversation.title
+        val kind = conversation.kind
+        val sender = Person.Builder()
+            .setName(message.senderUsername)
+            .setKey(message.senderUserId)
+            .setIcon(IconCompat.createWithBitmap(avatar(message.senderUsername, picture(message.senderUserId))))
+            .build()
         val me = Person.Builder().setName("You").build()
         val style = NotificationCompat.MessagingStyle(me)
             .setGroupConversation(kind == ConversationKind.GROUP)
@@ -62,6 +77,7 @@ class Notifications(private val context: Context) {
         val notification = NotificationCompat.Builder(context, MESSAGES)
             .setSmallIcon(R.drawable.ic_launcher_foreground)
             .setStyle(style)
+            .setLargeIcon(if (kind == ConversationKind.GROUP) groupAvatar(conversation) else avatar(message.senderUsername, picture(message.senderUserId)))
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
             .setContentIntent(open(message.conversationId))
             .setAutoCancel(true)
@@ -69,6 +85,56 @@ class Notifications(private val context: Context) {
             .setSilent(late)
             .build()
         manager.notify(message.conversationId, MESSAGE_ID, notification)
+    }
+
+    /** Their picture, round, or a coloured circle with an initial, as in the app. */
+    private fun avatar(name: String, picture: Bitmap?): Bitmap {
+        val out = Bitmap.createBitmap(AVATAR, AVATAR, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(out)
+        canvas.clipPath(Path().apply { addCircle(AVATAR / 2f, AVATAR / 2f, AVATAR / 2f, Path.Direction.CW) })
+        drawFace(canvas, RectF(0f, 0f, AVATAR.toFloat(), AVATAR.toFloat()), name, picture)
+        return out
+    }
+
+    /**
+     * The group's own picture; without one, two of its members' side by
+     * side (their pictures or initials), or the group's initial.
+     */
+    private fun groupAvatar(conversation: Conversation): Bitmap {
+        picture(conversation.id)?.let { return avatar(conversation.title, it) }
+        val shown = conversation.members.take(2)
+        if (shown.size < 2) return avatar(conversation.title, null)
+        val out = Bitmap.createBitmap(AVATAR, AVATAR, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(out)
+        canvas.clipPath(Path().apply { addCircle(AVATAR / 2f, AVATAR / 2f, AVATAR / 2f, Path.Direction.CW) })
+        val half = AVATAR / 2f
+        shown.forEachIndexed { index, person ->
+            canvas.save()
+            canvas.clipRect(index * half, 0f, (index + 1) * half, AVATAR.toFloat())
+            // Each face centred in its half.
+            drawFace(canvas, RectF(index * half - half / 2, 0f, index * half + half * 1.5f, AVATAR.toFloat()), person.username, picture(person.userId))
+            canvas.restore()
+        }
+        canvas.drawRect(half - 2f, 0f, half + 2f, AVATAR.toFloat(), Paint().apply { color = 0xFFFFFFFF.toInt() })
+        return out
+    }
+
+    private fun drawFace(canvas: Canvas, area: RectF, name: String, picture: Bitmap?) {
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+        if (picture != null) {
+            val side = minOf(picture.width, picture.height)
+            val source = Rect((picture.width - side) / 2, (picture.height - side) / 2, (picture.width + side) / 2, (picture.height + side) / 2)
+            canvas.drawBitmap(picture, source, area, paint)
+            return
+        }
+        paint.color = PALETTE[Math.floorMod(name.hashCode(), PALETTE.size)].toInt()
+        canvas.drawRect(area, paint)
+        paint.color = 0xFFFFFFFF.toInt()
+        paint.textSize = area.height() * 0.45f
+        paint.typeface = Typeface.DEFAULT_BOLD
+        paint.textAlign = Paint.Align.CENTER
+        val letter = name.firstOrNull()?.uppercase() ?: "?"
+        canvas.drawText(letter, area.centerX(), area.centerY() - (paint.descent() + paint.ascent()) / 2, paint)
     }
 
     fun clearMessages(conversationId: String) = manager.cancel(conversationId, MESSAGE_ID)
@@ -146,6 +212,9 @@ class Notifications(private val context: Context) {
     )
 
     companion object {
+        private const val AVATAR = 192
+        /** The app's avatar colours (ui/Conversations.kt). */
+        private val PALETTE = longArrayOf(0xFF2B6CB0, 0xFF9B2C2C, 0xFF2F855A, 0xFFB7791F, 0xFF6B46C1, 0xFFB83280, 0xFF2C7A7B)
         private const val MESSAGES = "messages"
         private const val INCOMING = "incoming-call"
         private const val MISSED = "missed-calls"

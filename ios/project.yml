@@ -7,7 +7,7 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "0.2.34"
+    MARKETING_VERSION: "0.2.35"
     CURRENT_PROJECT_VERSION: "1"
     # The core is built for Apple silicon simulators only.
     "EXCLUDED_ARCHS[sdk=iphonesimulator*]": x86_64
@@ -21,12 +21,14 @@ targets:
     platform: iOS
     sources:
       - Tether
+      - Shared
       - path: build/bindings
         group: Core
     dependencies:
       - framework: build/TetherCore.xcframework
         embed: false
       - package: LiveKit
+      - target: NotificationService
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: xyz.t3500000.tether
@@ -57,10 +59,44 @@ targets:
         NSMicrophoneUsageDescription: Tether uses the microphone for calls and voice messages.
         NSCameraUsageDescription: Tether uses the camera for video calls and photos you send.
         UIBackgroundModes: [audio, voip, remote-notification]
+        # Communication notifications: messages show the sender's picture.
+        NSUserActivityTypes: [INSendMessageIntent]
     entitlements:
       path: build/Tether.entitlements
       properties:
         aps-environment: production
+        com.apple.security.application-groups: [group.xyz.t3500000.tether]
+        com.apple.developer.usernotifications.communication: true
+  # Shows each message push as the message itself (see NotificationService.swift).
+  NotificationService:
+    type: app-extension
+    platform: iOS
+    sources:
+      - NotificationService
+      - Shared
+      - path: build/bindings
+        group: Core
+    dependencies:
+      - framework: build/TetherCore.xcframework
+        embed: false
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: xyz.t3500000.tether.notifications
+        TARGETED_DEVICE_FAMILY: "1,2"
+        OTHER_LDFLAGS: ["$(inherited)", "-framework", "Security", "-framework", "SystemConfiguration"]
+    info:
+      path: build/NotificationService-Info.plist
+      properties:
+        CFBundleDisplayName: Tether
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.usernotifications.service
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).NotificationService
+    entitlements:
+      path: build/NotificationService.entitlements
+      properties:
+        com.apple.security.application-groups: [group.xyz.t3500000.tether]
   TetherTests:
     type: bundle.unit-test
     platform: iOS

@@ -170,7 +170,15 @@ pub fn open(path: &Path, key: &[u8; 32]) -> Result<Connection> {
     connection
         .query_row("SELECT count(*) FROM sqlite_master", [], |row| row.get::<_, i64>(0))
         .map_err(|_| Error::Storage("the database key is wrong or the file is damaged".into()))?;
-    connection.execute_batch("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;")?;
+    // Another process (the iPhone app's notification extension) can be
+    // writing for a moment: wait for it rather than fail.
+    connection.busy_timeout(std::time::Duration::from_secs(10))?;
+    // On iPhones the database is shared with the notification extension,
+    // in a folder iOS ends the app for holding a file lock in when it
+    // suspends it. A WAL database is locked as long as it's open; a
+    // rollback journal only while writing.
+    let journal = if cfg!(target_os = "ios") { "DELETE" } else { "WAL" };
+    connection.execute_batch(&format!("PRAGMA journal_mode = {journal}; PRAGMA foreign_keys = ON;"))?;
     migrate(&mut connection)?;
     Ok(connection)
 }

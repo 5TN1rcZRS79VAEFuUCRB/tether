@@ -283,6 +283,9 @@ struct AlbumView: View {
 
     /// The picture showing, swiping through them.
     @State private var page = 0
+    /// Shown on the whole screen. From here, not from inside a page: a page
+    /// of a swiped view can't always put a screen over the app.
+    @State private var enlarged: (Attachment, UIImage)?
 
     var body: some View {
         let side: CGFloat = 260
@@ -297,7 +300,7 @@ struct AlbumView: View {
                                     .frame(width: side, height: side)
                                     .clipped()
                             } else {
-                                AlbumSquare(client: client, attachment: picture, side: side)
+                                AlbumSquare(client: client, attachment: picture, side: side) { enlarged = (picture, $0) }
                             }
                         }
                         .tag(index)
@@ -307,6 +310,11 @@ struct AlbumView: View {
                 .indexViewStyle(.page(backgroundDisplayMode: .always))
                 .frame(width: side, height: side)
                 .clipShape(.rect(cornerRadius: 4))
+                .fullScreenCover(isPresented: Binding(get: { enlarged != nil }, set: { if !$0 { enlarged = nil } })) {
+                    if let enlarged {
+                        PictureScreen(client: client, attachment: enlarged.0, small: enlarged.1) { self.enlarged = nil }
+                    }
+                }
             }
             ForEach(others, id: \.blobId) { other in
                 AttachmentView(client: client, attachment: Attachment(
@@ -345,8 +353,8 @@ private struct AlbumSquare: View {
     let client: TetherClient
     let attachment: Attachment
     let side: CGFloat
+    let onTap: (UIImage) -> Void
     @State private var loaded: UIImage?
-    @State private var enlarged = false
 
     private var image: UIImage? { loaded ?? AttachmentView.cache.object(forKey: attachment.blobId as NSString) }
 
@@ -364,10 +372,7 @@ private struct AlbumSquare: View {
         .accessibilityLabel(attachment.name)
         .accessibilityAddTraits(.isButton)
         .accessibilityHint("Shows it larger")
-        .onTapGesture { if image != nil { enlarged = true } }
-        .fullScreenCover(isPresented: $enlarged) {
-            if let image { PictureScreen(client: client, attachment: attachment, small: image) { enlarged = false } }
-        }
+        .onTapGesture { if let image { onTap(image) } }
         .task(id: attachment.blobId) {
             let id = attachment.blobId as NSString
             if let known = AttachmentView.cache.object(forKey: id) {

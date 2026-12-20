@@ -217,6 +217,7 @@ pub(crate) fn add_notice(
         edited: false,
         reactions: Vec::new(),
         seen_by: 0,
+        readers: Vec::new(),
         reply: None,
     };
     store_message(connection, &message)?;
@@ -558,6 +559,7 @@ impl Client {
             edited: false,
             reactions: Vec::new(),
             seen_by: 0,
+            readers: Vec::new(),
             reply: None,
         };
         if let Some(profile) = &envelope.profile

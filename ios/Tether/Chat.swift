@@ -1,4 +1,5 @@
 import AVFoundation
+import AVKit
 import PhotosUI
 import SwiftUI
 
@@ -380,6 +381,10 @@ private struct FollowNewest: ViewModifier {
     /// Scrolling that's animated until then is from here, not the person.
     @State private var glidingUntil = Date.distantPast
     @State private var settling = false
+    /// A finger on the chat: past its end then is the finger's doing.
+    @State private var touching = false
+    @State private var pastEnd = false
+    @Environment(\.scenePhase) private var phase
 
     private var gliding: Bool { Date.now < glidingUntil }
 
@@ -393,6 +398,7 @@ private struct FollowNewest: ViewModifier {
         if #available(iOS 18, *) {
             moved
                 .onScrollPhaseChange { old, new, context in
+                    touching = new == .tracking || new == .interacting
                     if gliding, new == .animating || old == .animating {
                         // A picture loading halfway can leave it short.
                         if new == .idle, following { toNewest(animated: false) }
@@ -423,6 +429,18 @@ private struct FollowNewest: ViewModifier {
                         try? await Task.sleep(for: .milliseconds(400))
                         if following { toNewest(animated: false) }
                     }
+                }
+                // Left below its end, as when the keyboard went away with the
+                // app in the background: blank space under the newest message.
+                .onScrollGeometryChange(for: Bool.self) {
+                    $0.visibleRect.maxY - $0.contentSize.height - $0.contentInsets.bottom > 30
+                } action: { _, past in
+                    pastEnd = past
+                    if past, !touching { toNewest(animated: true) }
+                }
+                // Scrolling while in the background can come to nothing.
+                .onChange(of: phase) {
+                    if phase == .active, pastEnd { toNewest(animated: false) }
                 }
         } else {
             moved
@@ -531,9 +549,14 @@ struct MessageRow: View {
                     }
                     if let quote = message.reply { QuoteView(quote: quote) { onQuote(quote.messageId) } }
                     content
-                    if !notes.isEmpty {
-                        Text(notes).font(.caption2).foregroundStyle(message.status == .failed ? AnyShapeStyle(.red) : AnyShapeStyle(.secondary))
-                            .transition(.opacity)
+                    if !notes.isEmpty || !seen.isEmpty {
+                        HStack(spacing: 6) {
+                            if !notes.isEmpty {
+                                Text(notes).font(.caption2).foregroundStyle(message.status == .failed ? AnyShapeStyle(.red) : AnyShapeStyle(.secondary))
+                            }
+                            if !seen.isEmpty { seenFaces }
+                        }
+                        .transition(.opacity)
                     }
                     if !message.reactions.isEmpty { reactions }
                 }
@@ -559,8 +582,7 @@ struct MessageRow: View {
         case .text(let text, _) where editing:
             EditBox(original: text, onSave: onSaveEdit, onCancel: onCancelEdit)
         case .text(let text, _):
-            let parts = textParts(text: text)
-            if parts.contains(where: \.link) { Text(linked(parts)) } else { Text(text) }
+            FormattedText(text)
             if let link = message.link { LinkCard(client: client, link: link) }
         case .attachment where album != nil:
             AlbumView(client: client, attachments: (album ?? []).compactMap {
@@ -588,9 +610,29 @@ struct MessageRow: View {
         switch message.status {
         case .sending: if slow { notes.append("Sending…") }
         case .failed: notes.append("Not sent")
-        default: if showSeen, message.seenBy > 0 { notes.append(group ? "Seen by \(message.seenBy)" : "Seen") }
+        // A group shows who instead, with their pictures.
+        default: if showSeen, message.seenBy > 0, !group { notes.append("Seen") }
         }
         return notes.joined(separator: " · ")
+    }
+
+    /// In a group, who has read your newest message.
+    private var seen: [Reader] {
+        showSeen && group && message.status == .sent ? message.readers : []
+    }
+
+    private var seenFaces: some View {
+        let shown = 8
+        return HStack(spacing: 2) {
+            ForEach(seen.prefix(shown), id: \.userId) { reader in
+                Avatar(name: reader.username, size: 16, picture: model.picture(reader.userId))
+            }
+            if seen.count > shown {
+                Text("+\(seen.count - shown)").font(.caption2).foregroundStyle(.secondary)
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Seen by " + seen.map(\.username).joined(separator: ", "))
     }
 
     private var reactions: some View {
@@ -741,8 +783,11 @@ private struct Composer: View {
     @State private var photos: [PhotosPickerItem] = []
     @State private var sending = 0
     @State private var preparing = 0
-    /// Picked to send: shown first, with room for a caption.
-    @State private var picked: PickedBatch?
+    /// Picked to send: shown above the box until sent, with what's written
+    /// there as their caption.
+    @State private var picked: [Picked] = []
+    /// Shown big, from the row of picked ones.
+    @State private var looking: Picked?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -764,20 +809,23 @@ private struct Composer: View {
             if preparing > 0 { Text("Getting it ready…").font(.caption).foregroundStyle(.secondary) }
             if sending > 0 { Text("Sending the file…").font(.caption).foregroundStyle(.secondary) }
             if let error { ErrorText(error).font(.caption) }
+            if recorder == nil, !picked.isEmpty { pickedRow }
             if let recorder { recording(recorder) } else { entry }
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
         .onChange(of: replyingTo?.id) { if replyingTo != nil { draft.focus() } }
-        .onDisappear { recorder?.cancel() }
+        // What you were writing is still there when you come back.
+        .onAppear { if draft.empty, !Drafts[id].isEmpty { draft.put(Drafts[id]) } }
+        .onDisappear {
+            recorder?.cancel()
+            Drafts[id] = draft.text
+        }
         .fullScreenCover(isPresented: $takingPhoto) {
             CameraView { photo in prepare([{ try await offMain { try Outgoing(photo: photo) } }]) }.ignoresSafeArea()
         }
-        .fullScreenCover(item: $picked) { batch in
-            SendPreview(batch: batch, onCancel: { picked = nil }) { caption in
-                picked = nil
-                send(batch.items.map(\.file), caption: caption)
-            }
+        .fullScreenCover(item: $looking) { item in
+            PickedView(item: item) { looking = nil }
         }
         // It would cover the call.
         .onChange(of: model.calls.active?.uuid) { takingPhoto = false }
@@ -827,12 +875,60 @@ private struct Composer: View {
                     }
                 }
                 .background(.quaternary, in: .rect(cornerRadius: 20))
-            if draft.blank {
+            if draft.blank, picked.isEmpty {
                 Button("Record a Voice Message", systemImage: "mic.circle.fill", action: record).labelStyle(.iconOnly).font(.title)
             } else {
                 Button("Send", systemImage: "arrow.up.circle.fill", action: sendText).labelStyle(.iconOnly).font(.title)
             }
         }
+    }
+
+    /// What's picked to send: tap one to see it, or take it out.
+    private var pickedRow: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(picked) { item in
+                    Button { looking = item } label: { thumbnail(item) }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(item.file.name)
+                        .accessibilityIdentifier("picked")
+                        .overlay(alignment: .topTrailing) {
+                            Button("Remove \(item.file.name)", systemImage: "xmark.circle.fill") {
+                                picked.removeAll { $0.id == item.id }
+                            }
+                            .labelStyle(.iconOnly)
+                            .symbolRenderingMode(.palette)
+                            .foregroundStyle(.white, .black.opacity(0.6))
+                            .font(.title3)
+                            .padding(2)
+                        }
+                }
+            }
+            .padding(.vertical, 2)
+        }
+    }
+
+    private func thumbnail(_ item: Picked) -> some View {
+        Group {
+            if let preview = item.preview {
+                Image(uiImage: preview).resizable().scaledToFill()
+                    .overlay {
+                        if item.file.mime.hasPrefix("video/") {
+                            Image(systemName: "play.fill").foregroundStyle(.white).shadow(radius: 2)
+                        }
+                    }
+            } else {
+                VStack(spacing: 2) {
+                    Image(systemName: "doc")
+                    Text(item.file.name).font(.caption2).lineLimit(2).multilineTextAlignment(.center)
+                }
+                .padding(4)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(.quaternary)
+            }
+        }
+        .frame(width: 72, height: 72)
+        .clipShape(.rect(cornerRadius: 10))
     }
 
     private func recording(_ recorder: VoiceRecorder) -> some View {
@@ -854,12 +950,20 @@ private struct Composer: View {
 
     private func edited() {
         if !draft.empty { error = nil }
+        Drafts[id] = draft.text
         let typing = !draft.empty
         Task { try? await client.setTyping(conversationId: id, typing: typing) }
     }
 
     private func sendText() {
         let text = draft.take().trimmingCharacters(in: .whitespacesAndNewlines)
+        Drafts[id] = ""
+        if !picked.isEmpty {
+            // What's written goes with them, as their caption.
+            let files = picked.map(\.file)
+            picked = []
+            return send(files, caption: text)
+        }
         guard !text.isEmpty else { return }
         let reply = replyingTo?.id
         replyingTo = nil
@@ -876,17 +980,15 @@ private struct Composer: View {
         preparing += 1
         error = nil
         Task {
-            var items: [PickedBatch.Item] = []
             for load in loads {
                 do {
                     let file = try await load()
-                    items.append(.init(file: file, preview: await preview(file)))
+                    picked.append(Picked(file: file, preview: await preview(file)))
                 } catch {
                     self.error = error.text
                 }
             }
             preparing -= 1
-            if !items.isEmpty { picked = PickedBatch(items: items) }
         }
     }
 
@@ -943,15 +1045,11 @@ private struct Composer: View {
     }
 }
 
-/// What's picked to send, before it goes.
-private struct PickedBatch: Identifiable {
-    struct Item {
-        let file: Outgoing
-        let preview: UIImage?
-    }
-
+/// Something picked to send, before it goes.
+private struct Picked: Identifiable {
     let id = UUID()
-    let items: [Item]
+    let file: Outgoing
+    let preview: UIImage?
 }
 
 /// A small picture of a picture or a video's first frame, for the check before sending.
@@ -976,64 +1074,61 @@ private func preview(_ file: Outgoing) async -> UIImage? {
     return (try? await generator.image(at: .zero).image).map { UIImage(cgImage: $0) }
 }
 
-/// What's about to be sent, with room for a caption.
-private struct SendPreview: View {
-    let batch: PickedBatch
-    let onCancel: () -> Void
-    let onSend: (String) -> Void
-    @State private var caption = ""
-    @State private var page = 0
+/// One picked thing, big, before it's sent.
+private struct PickedView: View {
+    let item: Picked
+    let onDone: () -> Void
+    /// A video plays, as it will once sent, from a copy kept while it's shown.
+    @State private var video: (file: SharedFile, player: AVPlayer)?
 
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Button("Cancel", action: onCancel)
+                Text(item.file.name).lineLimit(1)
                 Spacer()
-                if batch.items.count > 1 { Text("\(page + 1) of \(batch.items.count)").monospacedDigit() }
+                Button("Done", action: onDone).bold()
             }
             .padding()
-            TabView(selection: $page) {
-                ForEach(Array(batch.items.enumerated()), id: \.offset) { index, item in
-                    shown(item).tag(index)
+            Group {
+                if let video {
+                    VideoPlayer(player: video.player)
+                } else if let preview = item.preview {
+                    Image(uiImage: preview)
+                        .resizable()
+                        .scaledToFit()
+                        .overlay {
+                            if item.file.mime.hasPrefix("video/") {
+                                Image(systemName: "play.fill")
+                                    .font(.title2)
+                                    .frame(width: 54, height: 54)
+                                    .background(.black.opacity(0.6), in: .circle)
+                                    .foregroundStyle(.white)
+                            }
+                        }
+                        .accessibilityLabel(item.file.name)
+                } else {
+                    Label(item.file.name, systemImage: "paperclip").padding()
                 }
             }
-            .tabViewStyle(.page(indexDisplayMode: batch.items.count > 1 ? .always : .never))
-            HStack(alignment: .bottom) {
-                TextField("Add a caption", text: $caption, axis: .vertical)
-                    .lineLimit(1...4)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
-                    .background(.quaternary, in: .rect(cornerRadius: 20))
-                Button("Send", systemImage: "arrow.up.circle.fill") {
-                    onSend(caption.trimmingCharacters(in: .whitespacesAndNewlines))
-                }
-                .labelStyle(.iconOnly)
-                .font(.title)
-                .accessibilityIdentifier("send-picked")
-            }
-            .padding(12)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .background(.black)
         .environment(\.colorScheme, .dark)
-    }
-
-    @ViewBuilder private func shown(_ item: PickedBatch.Item) -> some View {
-        if let preview = item.preview {
-            Image(uiImage: preview)
-                .resizable()
-                .scaledToFit()
-                .overlay {
-                    if item.file.mime.hasPrefix("video/") {
-                        Image(systemName: "play.fill")
-                            .font(.title2)
-                            .frame(width: 54, height: 54)
-                            .background(.black.opacity(0.6), in: .circle)
-                            .foregroundStyle(.white)
-                    }
-                }
-                .accessibilityLabel(item.file.name)
-        } else {
-            Label(item.file.name, systemImage: "paperclip").padding()
+        .onAppear {
+            guard item.file.mime.hasPrefix("video/"), video == nil,
+                  let file = try? SharedFile(item.file.data, name: item.file.name) else { return }
+            let player = AVPlayer(url: file.url)
+            video = (file, player)
+            VoicePlayer.stopCurrent()
+            VoicePlayer.useSpeaker()
+            player.play()
+        }
+        .onDisappear {
+            guard let video else { return }
+            video.player.pause()
+            video.file.delete()
+            self.video = nil
+            VoicePlayer.doneWithSpeaker()
         }
     }
 }

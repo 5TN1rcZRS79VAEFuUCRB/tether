@@ -273,7 +273,13 @@ impl Engine {
         };
         let microphone = match microphone {
             Some(track) => {
-                let options = TrackPublishOptions { source: TrackSource::Microphone, dtx: true, ..Default::default() };
+                // 64 kbit/s, past which voices don't sound better (the default is 48).
+                let options = TrackPublishOptions {
+                    source: TrackSource::Microphone,
+                    dtx: true,
+                    audio_encoding: Some(AudioEncoding { max_bitrate: 64_000 }),
+                    ..Default::default()
+                };
                 Some(room.local_participant().publish_track(LocalTrack::Audio(track), options).await?)
             }
             None => None,

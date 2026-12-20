@@ -45,7 +45,9 @@ struct ConversationsView: View {
             }
         } detail: {
             if let open {
-                NavigationStack { ChatView(client: client, id: open) { self.open = nil } }.id(open)
+                // Not in a NavigationStack of its own: on an iPhone that's a
+                // stack in the split view's, and it sometimes came up black.
+                ChatView(client: client, id: open) { self.open = nil }.id(open)
             } else {
                 ContentUnavailableView("Choose a Conversation", systemImage: "bubble.left.and.bubble.right")
             }
@@ -53,6 +55,9 @@ struct ConversationsView: View {
         .navigationSplitViewStyle(.balanced)
         .task { await reload() }
         .onReceive(model.events) { _ in Task { await reload() } }
+        // Back from a chat: what was read there isn't unread here. (The list
+        // may have counted a message that came in before the chat marked it read.)
+        .onChange(of: open) { Task { await reload() } }
         .onChange(of: model.openRequest, initial: true) {
             guard let wanted = model.openRequest else { return }
             model.openRequest = nil

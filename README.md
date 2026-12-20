@@ -42,6 +42,11 @@ See the [privacy policy](PRIVACY.md) for what the server keeps.
 - **On the device**, everything is kept in a SQLCipher database whose key lives
   in the platform's key store.
 - **Push notifications** carry ids only.
+- **Formatting**: messages are sent as typed, and shown with the part of
+  Markdown that suits chat (`**bold**`, `*italic*`, `~~struck~~`, `` `code` ``,
+  code blocks, `> ` quotes and lists). The core works it out
+  (`core/src/markup.rs`), so every app shows it alike; previews and
+  notifications leave the markers out.
 
 ## Layout
 
@@ -50,7 +55,7 @@ See the [privacy policy](PRIVACY.md) for what the server keeps.
 | `proto/`      | Types shared by the server and clients: the HTTP API, device certificates |
 | `server/`     | The server: accounts, delivery, attachments, call tokens (axum + SQLite) |
 | `core/`       | The client core every app uses: keys, MLS, storage, sync, calls      |
-| `tools/cli/`  | `tether-cli`, a terminal client for testing                          |
+| `tools/cli/`  | `tether-cli`, a terminal client for testing and for bots             |
 | `desktop/`    | The Linux and Windows app (GTK 4 + libadwaita)                       |
 | `ffi/`        | The core for the phone apps, through UniFFI (Kotlin, Swift)          |
 | `android/`    | The Android app (Kotlin + Jetpack Compose)                           |
@@ -89,7 +94,16 @@ tether-cli --server http://127.0.0.1:8095 --data bob register bob
 tether-cli --data alice dm bob
 tether-cli --data alice send bob hello
 tether-cli --data bob read alice
+tether-cli --data bob username bobby   # a new username, once a week at most
 ```
+
+### Bots
+
+`tether-cli --data DIR rpc` lets another program drive a device: one
+JSON-RPC 2.0 object per line on stdin and stdout. It can list chats, send
+texts and files, fetch files, react, show typing and accept requests, and
+after `watch.subscribe` new messages arrive as `message` notifications. The
+methods are listed at the top of [`tools/cli/src/rpc.rs`](tools/cli/src/rpc.rs).
 
 ## The desktop app
 
@@ -108,6 +122,10 @@ To install it for your user, with a launcher entry and icon, run
 The local database key is kept in the system keyring (GNOME Keyring, KWallet
 or any Secret Service). To try several accounts on one machine, give each a
 profile: `TETHER_PROFILE=second cargo run -p tether-desktop`.
+
+Files picked with the paperclip, or pictures and files pasted with Ctrl+V,
+wait above the message box until you send; what you type goes with them as
+their caption. The phone apps work the same way.
 
 Calls use the microphone and speakers through PulseAudio or PipeWire. Each
 call's media is encrypted with a key only the conversation's devices can
@@ -138,7 +156,7 @@ every push and keeps the result as a download on the run.
 
 ```powershell
 desktop\windows\bundle.ps1
-iscc /DVersion=0.2.34 desktop\windows\tether.iss
+iscc /DVersion=0.2.35 desktop\windows\tether.iss
 ```
 
 It installs for the current user, without an administrator prompt, and
@@ -200,7 +218,12 @@ iPhone and an iPad simulator. `ios/testflight.py RUN_ID --upload` signs that
 build and sends it to TestFlight, with keys that stay off GitHub, and
 `ios/appstore.py VERSION NOTES.md` sends it on to App Store review. Calls ring
 through CallKit, and notifications come through Apple's push service, which
-carries ids only.
+carries ids only. A notification service extension (`ios/NotificationService`)
+fetches and decrypts each message as its push arrives, even when Tether was
+swiped away, and shows it with the sender's picture. It shares the account
+with the app through the App Group `group.xyz.t3500000.tether`, so signing
+needs a second profile, `notifications.mobileprovision`, for
+`xyz.t3500000.tether.notifications`.
 
 ## Tests
 
@@ -213,6 +236,12 @@ database and check, among other things, that several people and devices can
 all read each other, that racing group changes both land, that offline
 devices catch up, and that no message text or file content can be found in
 the server's files.
+
+CI builds pushes to `main` on the project's own server: Linux and Android
+jobs on runners labelled `tether-arch`, and the Windows build in a Windows
+VM (`tether-win`) that is started for the one job and thrown away after.
+Pull requests, which anyone can open, build on GitHub's machines, as do the
+iPhone builds.
 
 ## License
 

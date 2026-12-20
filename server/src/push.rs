@@ -81,7 +81,7 @@ impl Pusher {
             .ok()
             .flatten();
         let Some(target) = target else { return };
-        let apple = target.service == "apns";
+        let apple = target.service.starts_with("apns");
         // An iPhone shows a call for every call push, so it gets none for
         // calls started on its owner's other devices.
         let wake = match delivery {
@@ -105,7 +105,8 @@ impl Pusher {
                     finish(sent, &db, device, token, wake).await;
                 });
             }
-            ("apns", _, Some(apns)) => {
+            ("apns" | "apns-nse", _, Some(apns)) => {
+                let extension = target.service == "apns-nse";
                 let (token, voip) = match (wake, target.voip_token, target.token) {
                     (Wake::Ring, Some(token), _) => (token, true),
                     (_, _, Some(token)) => (token, false),
@@ -113,7 +114,7 @@ impl Pusher {
                 };
                 let (apns, db, device) = (apns.clone(), db.clone(), delivery.device_id.clone());
                 tokio::spawn(async move {
-                    let sent = apns.send(&token, wake, voip).await;
+                    let sent = apns.send(&token, wake, voip, extension).await;
                     finish(sent, &db, device, token, wake).await;
                 });
             }
@@ -208,13 +209,25 @@ impl Apns {
         Ok(token)
     }
 
-    async fn send(&self, token: &str, wake: Wake, voip: bool) -> anyhow::Result<Sent> {
-        // The app replaces "New message" with the real one if iOS lets it
-        // run; after being swiped away, this is all that shows.
+    /// `extension`: the app has a notification extension (`apns-nse`),
+    /// which iOS runs for every message push, even after the app was swiped
+    /// away: it fetches and decrypts the messages and shows them in place of
+    /// "New message", so the app itself needn't wake, and each message keeps
+    /// its own notification.
+    async fn send(&self, token: &str, wake: Wake, voip: bool, extension: bool) -> anyhow::Result<Sent> {
+        // Without the extension, the app replaces "New message" with the
+        // real one if iOS lets it run; after being swiped away, this is all
+        // that shows.
         let alert = |text: &str| json!({ "aps": { "alert": text, "sound": "default", "content-available": 1 } });
         let (kind, priority, lasts, body) = match wake {
             Wake::Ring if voip => ("voip", "10", 30, json!({ "aps": {} })),
             Wake::Ring => ("alert", "10", 30, alert("Incoming call")),
+            Wake::Announce if extension => (
+                "alert",
+                "10",
+                86_400,
+                json!({ "aps": { "alert": "New message", "sound": "default", "mutable-content": 1 } }),
+            ),
             Wake::Announce => ("alert", "10", 86_400, alert("New message")),
             Wake::Fetch | Wake::Tidy => ("background", "5", 86_400, json!({ "aps": { "content-available": 1 } })),
         };
@@ -228,7 +241,7 @@ impl Apns {
             .header("apns-priority", priority)
             .header("apns-expiration", expires)
             .json(&body);
-        if wake == Wake::Announce {
+        if wake == Wake::Announce && !extension {
             // One "New message" at a time, however many there are.
             request = request.header("apns-collapse-id", "inbox");
         }

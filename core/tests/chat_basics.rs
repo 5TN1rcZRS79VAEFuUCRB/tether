@@ -79,6 +79,10 @@ async fn reactions_replies_and_read_receipts() {
     sync_all(&[&ana, &ben_laptop]).await;
     assert_eq!(seen(&ana, &question.id), 1);
     assert_eq!(seen(&ana, &hello.id), 1);
+    // Who saw it, to show their picture.
+    let readers =
+        ana.messages(&dm, None, 20).unwrap().into_iter().find(|message| message.id == question.id).unwrap().readers;
+    assert_eq!(readers.iter().map(|reader| reader.username.as_str()).collect::<Vec<_>>(), ["ben"]);
     assert_eq!(ben_laptop.conversation(&dm).unwrap().unread, 0);
     // Ben's own messages aren't "seen" by his own reading.
     let ben_reply = ben.messages(&dm, None, 20).unwrap().into_iter().find(|message| message.outgoing).unwrap();

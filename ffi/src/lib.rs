@@ -236,6 +236,24 @@ impl TetherClient {
         call!(self, |client| client.sync())
     }
 
+    /// Catch up, and say which of the messages that came are worth a
+    /// notification (someone else's, not seen elsewhere already), oldest
+    /// first. For the iPhone's notification extension, which has no
+    /// listener.
+    pub async fn sync_for_notifications(&self) -> Result<Vec<Message>, TetherError> {
+        let mut events = self.client.events();
+        call!(self, |client| client.sync())?;
+        let mut messages = Vec::new();
+        while let Ok(event) = events.try_recv() {
+            if let tether_core::Event::Message { message, silent: false } = event
+                && !message.outgoing
+            {
+                messages.push(message.into());
+            }
+        }
+        Ok(messages)
+    }
+
     /// The newest release, if it's newer than `current_version` (the app's
     /// own). Asked of the Tether server only.
     pub async fn newer_release(&self, current_version: String) -> Result<Option<Release>, TetherError> {

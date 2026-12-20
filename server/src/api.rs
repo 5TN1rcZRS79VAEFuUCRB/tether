@@ -1503,14 +1503,14 @@ async fn register_push(
     Auth(caller): Auth,
     Json(request): Json<RegisterPush>,
 ) -> AppResult<StatusCode> {
-    if !matches!(request.service.as_str(), "fcm" | "apns" | "none") {
-        return Err(AppError::bad_request("bad_service", "Push service must be fcm, apns or none."));
+    if !matches!(request.service.as_str(), "fcm" | "apns" | "apns-nse" | "none") {
+        return Err(AppError::bad_request("bad_service", "Push service must be fcm, apns, apns-nse or none."));
     }
     // Apple's tokens are hex, and go into the address pushes are sent to.
     let hex = |token: &Option<String>| {
         token.as_ref().is_none_or(|token| token.len() <= 200 && token.bytes().all(|byte| byte.is_ascii_hexdigit()))
     };
-    if request.service == "apns" && !(hex(&request.token) && hex(&request.voip_token)) {
+    if request.service.starts_with("apns") && !(hex(&request.token) && hex(&request.voip_token)) {
         return Err(AppError::bad_request("bad_token", "That isn't an APNs token."));
     }
     state

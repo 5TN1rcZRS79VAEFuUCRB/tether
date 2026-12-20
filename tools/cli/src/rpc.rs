@@ -1,5 +1,5 @@
 //! `tether-cli rpc`: line-delimited JSON-RPC 2.0 over stdin and stdout, so
-//! another program (such as an OpenClaw channel plugin) can drive this device.
+//! another program (such as a chat bot) can drive this device.
 //!
 //! One JSON object per line each way. Requests carry an `id`; replies echo it.
 //! After `watch.subscribe`, new messages arrive as notifications:

@@ -7,19 +7,29 @@ on:
   # Publishing a release builds its installer and attaches it.
   release:
     types: [published]
+  workflow_dispatch:
+
+# Everything but pull requests (anyone can open one) builds on a Windows VM
+# on our own server (tether-win), started for the one job: see
+# ~/winrunner/dispatch.sh there.
 
 jobs:
   desktop:
-    runs-on: windows-latest
+    runs-on: ${{ github.event_name != 'pull_request' && 'tether-win' || 'windows-latest' }}
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@v5
+        with:
+          clean: ${{ github.event_name == 'pull_request' }}
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
+      # Our VM keeps its build folder and downloads on a disk of their own.
       - uses: Swatinem/rust-cache@v2
+        if: github.event_name == 'pull_request'
       - uses: actions/cache@v4
+        if: github.event_name == 'pull_request'
         with:
           path: C:\downloads
           key: windows-deps-${{ hashFiles('desktop/windows/deps.ps1') }}

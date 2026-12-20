@@ -17,19 +17,26 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.pager.HorizontalPager
-import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -42,8 +49,6 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -77,10 +82,13 @@ import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withLink
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -94,7 +102,9 @@ import kotlinx.coroutines.withContext
 import xyz.t3500000.tether.core.Attachment
 import xyz.t3500000.tether.core.LinkPreview
 import xyz.t3500000.tether.core.TetherClient
-import xyz.t3500000.tether.core.textParts
+import xyz.t3500000.tether.core.TextBlock
+import xyz.t3500000.tether.core.TextSpan
+import xyz.t3500000.tether.core.formatText
 
 /** Files up to this size are fetched without asking. */
 val INLINE_LIMIT = 20_000_000uL
@@ -381,7 +391,14 @@ private fun VideoScreen(bytes: ByteArray, onError: () -> Unit, onClose: () -> Un
                 val length = if (ready) player.duration.coerceAtLeast(1) else 1
                 Slider(
                     position.toFloat().coerceIn(0f, length.toFloat()),
-                    { if (ready) { position = it.toInt(); player.seekTo(position) } },
+                    {
+                        if (ready) {
+                            position = it.toInt()
+                            // To the very spot: the plain seek goes to the whole picture before it, and
+                            // screen recordings can have one at the start only.
+                            if (Build.VERSION.SDK_INT >= 26) player.seekTo(position.toLong(), MediaPlayer.SEEK_CLOSEST) else player.seekTo(position)
+                        }
+                    },
                     Modifier.weight(1f).padding(horizontal = 8.dp),
                     valueRange = 0f..length.toFloat(),
                 )
@@ -391,24 +408,58 @@ private fun VideoScreen(bytes: ByteArray, onError: () -> Unit, onClose: () -> Un
     }
 }
 
-/** A message's text with its links made tappable. */
+/** A message's text, formatted (see `formatText`), with its links tappable. */
 @Composable
-fun LinkedText(text: String) {
-    val parts = remember(text) { textParts(text) }
+fun FormattedText(text: String) {
+    val blocks = remember(text) { formatText(text) }
     val uris = LocalUriHandler.current
-    val style = TextLinkStyles(SpanStyle(MaterialTheme.colorScheme.primary, textDecoration = TextDecoration.Underline))
-    Text(
-        buildAnnotatedString {
-            parts.forEach { part ->
-                if (part.link) {
-                    withLink(LinkAnnotation.Url(part.text, style) { runCatching { uris.openUri(part.text) } }) { append(part.text) }
+    val colors = MaterialTheme.colorScheme
+    val linkStyle = TextLinkStyles(SpanStyle(colors.primary, textDecoration = TextDecoration.Underline))
+    val codeStyle = SpanStyle(fontFamily = FontFamily.Monospace, background = colors.surfaceVariant)
+    val body = MaterialTheme.typography.bodyLarge
+    fun styled(spans: List<TextSpan>) = buildAnnotatedString {
+        spans.forEach { span ->
+            val decorations = listOfNotNull(
+                TextDecoration.LineThrough.takeIf { span.strike },
+            )
+            val style = SpanStyle(
+                fontWeight = if (span.bold) FontWeight.Bold else null,
+                fontStyle = if (span.italic) FontStyle.Italic else null,
+                textDecoration = if (decorations.isEmpty()) null else TextDecoration.combine(decorations),
+            ).merge(if (span.code) codeStyle else null)
+            withStyle(style) {
+                val link = span.link
+                if (link != null) {
+                    withLink(LinkAnnotation.Url(link, linkStyle) { runCatching { uris.openUri(link) } }) { append(span.text) }
                 } else {
-                    append(part.text)
+                    append(span.text)
                 }
             }
-        },
-        style = MaterialTheme.typography.bodyLarge,
-    )
+        }
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        blocks.forEach { block ->
+            when (block) {
+                is TextBlock.Paragraph -> Text(styled(block.spans), style = body)
+                is TextBlock.Code -> Surface(color = colors.surfaceVariant, shape = RoundedCornerShape(6.dp)) {
+                    Text(
+                        block.text,
+                        style = body.copy(fontFamily = FontFamily.Monospace, fontSize = body.fontSize * 0.9f),
+                        modifier = Modifier.horizontalScroll(rememberScrollState()).padding(8.dp),
+                        softWrap = false,
+                    )
+                }
+                is TextBlock.Quote -> Row(Modifier.height(IntrinsicSize.Min)) {
+                    Box(Modifier.width(3.dp).fillMaxHeight().background(colors.outline, RoundedCornerShape(2.dp)))
+                    Text(styled(block.spans), style = body, color = colors.onSurfaceVariant, modifier = Modifier.padding(start = 8.dp))
+                }
+                is TextBlock.Item -> Row(Modifier.padding(start = (block.indent.toInt() * 16).dp)) {
+                    Text(block.marker, style = body, color = colors.onSurfaceVariant, modifier = Modifier.padding(end = 6.dp))
+                    Text(styled(block.spans), style = body)
+                }
+            }
+        }
+    }
 }
 
 /** What a link leads to. The sender's device looked; this one doesn't. */
@@ -467,50 +518,72 @@ fun previewOf(mime: String, bytes: ByteArray): ImageBitmap? = runCatching {
     }
 }.getOrNull()
 
-/** What's about to be sent, with room for a caption, before it goes. */
+/** What's picked to send, waiting above the box: tap one to see it, or × to take it out. */
 @Composable
-fun SendPreview(picked: List<Outgoing>, onCancel: () -> Unit, onSend: (caption: String) -> Unit) {
-    var caption by remember { mutableStateOf("") }
-    val pages = rememberPagerState { picked.size }
-    Dialog(onCancel, DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
-        Column(Modifier.fillMaxSize().background(Color.Black).safeDrawingPadding().imePadding()) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onCancel) { Icon(Icons.Default.Close, "Cancel", tint = Color.White) }
-                if (picked.size > 1) {
-                    Text("${pages.currentPage + 1} of ${picked.size}", color = Color.White)
-                }
-            }
-            HorizontalPager(pages, Modifier.weight(1f).fillMaxWidth()) { page ->
-                val item = picked[page]
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    val preview = item.preview
-                    if (preview != null) {
-                        Image(preview, item.name, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
-                        if (item.mime.startsWith("video/")) {
-                            Box(Modifier.size(54.dp).background(Color.Black.copy(alpha = 0.6f), CircleShape), contentAlignment = Alignment.Center) {
-                                Icon(Icons.Default.PlayArrow, "Video", tint = Color.White)
-                            }
-                        }
-                    } else {
-                        Text("📎 ${item.name}", color = Color.White, modifier = Modifier.padding(24.dp))
+fun PickedRow(picked: List<Outgoing>, onLook: (Outgoing) -> Unit, onRemove: (Outgoing) -> Unit) {
+    LazyRow(
+        Modifier.fillMaxWidth().padding(top = 8.dp),
+        contentPadding = PaddingValues(horizontal = 16.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        items(picked) { item ->
+            Box(Modifier.size(72.dp).clip(RoundedCornerShape(10.dp)).clickable { onLook(item) }) {
+                val preview = item.preview
+                if (preview != null) {
+                    Image(preview, item.name, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                    if (item.mime.startsWith("video/")) {
+                        Icon(Icons.Default.PlayArrow, "Video", Modifier.align(Alignment.Center), tint = Color.White)
+                    }
+                } else {
+                    Surface(color = MaterialTheme.colorScheme.surfaceVariant, modifier = Modifier.fillMaxSize()) {
+                        Text(
+                            "📎 ${item.name}",
+                            Modifier.padding(4.dp),
+                            style = MaterialTheme.typography.labelSmall,
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                 }
+                Box(
+                    Modifier.align(Alignment.TopEnd).padding(2.dp).size(24.dp)
+                        .background(Color.Black.copy(alpha = 0.6f), CircleShape)
+                        .clickable { onRemove(item) },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.Default.Close, "Remove ${item.name}", Modifier.size(16.dp), tint = Color.White)
+                }
             }
-            Row(Modifier.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                OutlinedTextField(
-                    caption,
-                    { caption = it },
-                    Modifier.weight(1f),
-                    placeholder = { Text("Add a caption") },
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedTextColor = Color.White,
-                        unfocusedTextColor = Color.White,
-                        cursorColor = Color.White,
-                    ),
-                    maxLines = 4,
-                )
-                IconButton({ onSend(caption.trim()) }) {
-                    Icon(Icons.AutoMirrored.Filled.Send, "Send", tint = Color.White)
+        }
+    }
+}
+
+/** One picked thing, big, before it's sent. */
+@Composable
+fun PickedPreview(item: Outgoing, onDone: () -> Unit) {
+    // A video plays, as it will once sent; one that won't shows its first frame.
+    var unplayable by remember(item) { mutableStateOf(false) }
+    if (item.mime.startsWith("video/") && !unplayable) {
+        VideoScreen(item.bytes, onError = { unplayable = true }, onClose = onDone)
+        return
+    }
+    Dialog(onDone, DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+        Column(Modifier.fillMaxSize().background(Color.Black).safeDrawingPadding()) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onDone) { Icon(Icons.Default.Close, "Close", tint = Color.White) }
+                Text(item.name, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                val preview = item.preview
+                if (preview != null) {
+                    Image(preview, item.name, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+                    if (item.mime.startsWith("video/")) {
+                        Box(Modifier.size(54.dp).background(Color.Black.copy(alpha = 0.6f), CircleShape), contentAlignment = Alignment.Center) {
+                            Icon(Icons.Default.PlayArrow, "Video", tint = Color.White)
+                        }
+                    }
+                } else {
+                    Text("📎 ${item.name}", color = Color.White, modifier = Modifier.padding(24.dp))
                 }
             }
         }

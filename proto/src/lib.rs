@@ -367,7 +367,7 @@ pub struct BlobUploaded {
 /// `POST /v1/push`: where to wake this device.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RegisterPush {
-    /// `fcm`, `apns` or `none`.
+    /// `fcm`, `apns`, `apns-nse` (an iPhone app with a notification extension) or `none`.
     pub service: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token: Option<String>,

@@ -63,8 +63,13 @@ class Tether(private val app: Application) {
     val problem: StateFlow<String?> = problemState
     val events: SharedFlow<Event> = eventFlow
     val calls = Calls(app, this, scope)
-    val notifications = Notifications(app)
     val pictures = Pictures { clientState.value }
+    // Straight from the core, not the cache: notifications aren't made on the main thread.
+    val notifications = Notifications(app) { id ->
+        runCatching {
+            clientState.value?.picture(id)?.let { android.graphics.BitmapFactory.decodeByteArray(it, 0, it.size) }
+        }.getOrNull()
+    }
 
     /** The conversation on screen, which needs no notifications. */
     val visibleConversation = MutableStateFlow<String?>(null)
@@ -96,7 +101,14 @@ class Tether(private val app: Application) {
                 clientState.value?.let { client ->
                     client.setInUse(true)
                     client.connect()
-                    scope.launch { runCatching { client.sync() } }
+                    // Back in a chat left open: it doesn't open again, so its
+                    // notifications from meanwhile are cleared here.
+                    visibleConversation.value?.let(notifications::clearMessages)
+                    clearRead(client)
+                    scope.launch {
+                        runCatching { client.sync() }
+                        clearRead(client)
+                    }
                 }
             }
 
@@ -113,10 +125,14 @@ class Tether(private val app: Application) {
         scope.launch { eventFlow.collect { if (it is Event.PictureChanged) pictures.changed(it.id) } }
     }
 
+    /** Notifications for chats with nothing unread: read here or elsewhere. */
+    private fun clearRead(client: TetherClient) {
+        notifications.clearRead { id -> runCatching { client.conversation(id).unread == 0u }.getOrDefault(false) }
+    }
+
     private fun notify(event: Event) {
         if (event is Event.ConversationsChanged) {
-            val client = clientState.value ?: return
-            notifications.clearRead { id -> runCatching { client.conversation(id).unread == 0u }.getOrDefault(false) }
+            clearRead(clientState.value ?: return)
             return
         }
         if (event !is Event.Message || event.message.outgoing || event.silent) return
@@ -126,7 +142,7 @@ class Tether(private val app: Application) {
         val late = System.currentTimeMillis() - message.receivedAt >= PILED_UP_MS
         if (foreground && late) return
         val conversation = runCatching { clientState.value?.conversation(message.conversationId) }.getOrNull() ?: return
-        notifications.message(message, conversation.title, conversation.kind, late)
+        notifications.message(message, conversation, late)
     }
 
     /** The account, once it's open (or null if there is none). */

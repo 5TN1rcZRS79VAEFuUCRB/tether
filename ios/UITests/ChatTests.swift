@@ -112,14 +112,17 @@ final class ChatTests: XCTestCase {
         let confirm = app.buttons.matching(NSPredicate(format: "label IN {'Add', 'Done'} OR identifier IN {'Add', 'Done'}")).firstMatch
         wait(confirm, 10)
         confirm.tap()
-        // A look at them first, and a caption.
-        let send = app.buttons["send-picked"]
-        wait(send, 60)
-        let caption = app.textFields["Add a caption"]
+        // They wait above the box; what's written there is their caption.
+        // They come in one by one, as each is read.
+        let picked = app.buttons.matching(identifier: "picked")
+        let all = expectation(for: NSPredicate(format: "count == %d", count), evaluatedWith: picked)
+        wait(for: [all], timeout: 60)
+        XCTAssertEqual(picked.count, count)
+        let caption = app.textViews["message"]
         caption.tap()
         caption.typeText("our photos")
         shot("5-before-sending")
-        send.tap()
+        app.buttons["Send"].tap()
         let verdict = app.scrollViews.staticTexts
             .matching(NSPredicate(format: "label BEGINSWITH 'photos' OR label BEGINSWITH 'the sideways'")).firstMatch
         wait(verdict, 180)

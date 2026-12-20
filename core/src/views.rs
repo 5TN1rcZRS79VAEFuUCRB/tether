@@ -112,8 +112,17 @@ pub struct Message {
     pub reactions: Vec<Reaction>,
     /// For your own messages: how many others have read this far.
     pub seen_by: u32,
+    /// And who they are.
+    pub readers: Vec<Reader>,
     /// What this message replies to.
     pub reply: Option<Quote>,
+}
+
+/// Someone who has read this far, to show their picture.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reader {
+    pub user_id: String,
+    pub username: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -137,7 +146,9 @@ impl MessageBody {
     /// A one-line preview for conversation lists and notifications.
     pub fn preview(&self) -> String {
         match self {
-            Self::Text { text, .. } => text.lines().next().unwrap_or_default().chars().take(120).collect(),
+            Self::Text { text, .. } => {
+                crate::markup::plain(text).lines().next().unwrap_or_default().chars().take(120).collect()
+            }
             Self::Attachment(attachment) if attachment.voice => match attachment.duration_ms {
                 Some(duration) => format!("🎤 Voice message ({})", format_duration(duration)),
                 None => "🎤 Voice message".into(),
