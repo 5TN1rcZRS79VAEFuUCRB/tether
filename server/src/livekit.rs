@@ -19,6 +19,8 @@ struct VideoGrant {
     room_join: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     room_create: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    room_list: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     can_publish: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -85,4 +87,38 @@ pub async fn ensure_room(http: &reqwest::Client, config: &LivekitConfig, room: &
         return Err(AppError::internal(format!("LiveKit CreateRoom failed: {status} {body}")));
     }
     Ok(())
+}
+
+/// Rooms whose names start with `prefix` that are in use: someone is in, or
+/// the room is under half a minute old (whoever made it is still joining).
+pub async fn live_rooms(http: &reqwest::Client, config: &LivekitConfig, prefix: &str) -> AppResult<Vec<String>> {
+    let token = sign(config, "tether-server", None, VideoGrant { room_list: true, ..Default::default() }, 60)?;
+    let url = format!("{}/twirp/livekit.RoomService/ListRooms", config.api_url.trim_end_matches('/'));
+    let response =
+        http.post(url).bearer_auth(token).json(&serde_json::json!({})).send().await.map_err(AppError::internal)?;
+    if !response.status().is_success() {
+        let status = response.status();
+        let body = response.text().await.unwrap_or_default();
+        return Err(AppError::internal(format!("LiveKit ListRooms failed: {status} {body}")));
+    }
+    let body: serde_json::Value = response.json().await.map_err(AppError::internal)?;
+    // LiveKit writes 64-bit numbers as strings.
+    let number = |value: Option<&serde_json::Value>| {
+        value.and_then(|value| value.as_u64().or_else(|| value.as_str().and_then(|text| text.parse().ok())))
+    };
+    let mut rooms: Vec<(u64, String)> = body["rooms"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|room| {
+            let name = room["name"].as_str()?;
+            let people = number(room.get("num_participants").or(room.get("numParticipants"))).unwrap_or(0);
+            let created = number(room.get("creation_time").or(room.get("creationTime"))).unwrap_or(0);
+            (name.starts_with(prefix) && (people > 0 || now().saturating_sub(created) < 30))
+                .then(|| (created, name.to_owned()))
+        })
+        .collect();
+    // Oldest first: that's the call people are most likely in.
+    rooms.sort();
+    Ok(rooms.into_iter().map(|(_, name)| name).collect())
 }

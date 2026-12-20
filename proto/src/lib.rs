@@ -396,6 +396,21 @@ pub struct CallToken {
     pub identity: String,
 }
 
+/// `POST /v1/calls/ongoing`: is a call already going in a conversation?
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OngoingCallRequest {
+    /// Hex MLS group id of the conversation.
+    pub group_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OngoingCall {
+    /// Calls people are in (or just started), oldest first. Join one rather
+    /// than starting another.
+    #[serde(default)]
+    pub call_ids: Vec<String>,
+}
+
 /// `PUT /v1/account/username`: change this account's username.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChangeUsername {

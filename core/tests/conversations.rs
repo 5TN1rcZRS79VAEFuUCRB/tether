@@ -307,6 +307,8 @@ async fn calls_ring_and_share_a_key() {
     assert_eq!(joined.key, call.key, "both sides derive the same media key");
     assert_eq!(joined.key_index, call.key_index);
     assert_ne!(joined.identity, call.identity);
+    let again = bob.start_call(&dm, false).await.unwrap();
+    assert_eq!(again.call_id, call.call_id, "calling while a call is going joins it");
     assert_ne!(bob.call_key(&dm, &"ab".repeat(16)).unwrap().0, call.key, "each call has its own key");
 
     // Someone outside the conversation gets no token.
@@ -340,6 +342,7 @@ async fn calls_ring_and_share_a_key() {
         };
     assert!(call_ended(&alice, &call.call_id) && call_ended(&bob, &call.call_id));
     let second = alice.start_call(&dm, false).await.unwrap();
+    assert_ne!(second.call_id, call.call_id, "an ended call isn't joined again");
     sync_all(&[&bob, &bob_phone_two]).await;
     assert!(!call_ended(&bob, &second.call_id));
     alice.end_call(&dm, &second.call_id, false).await.unwrap();

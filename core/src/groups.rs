@@ -7,7 +7,7 @@ use rand::RngCore;
 use rusqlite::{Connection, OptionalExtension, params};
 use tether_proto::{
     self as proto, BlobUploaded, CallToken, CallTokenRequest, ClaimKeyPackages, ClaimedKeyPackages, CommitAccepted,
-    CreateGroup, GroupStatus, MessageAccepted, SendCommit, SendMessage, SendProposal,
+    CreateGroup, GroupStatus, MessageAccepted, OngoingCall, OngoingCallRequest, SendCommit, SendMessage, SendProposal,
 };
 
 use crate::{
@@ -941,8 +941,24 @@ impl Client {
         Ok(())
     }
 
-    /// Start a call: rings everyone else in the conversation.
+    /// Start a call: rings everyone else in the conversation. If people are
+    /// already in a call there, joins that one instead of starting another.
     pub async fn start_call(&self, conversation_id: &str, video: bool) -> Result<CallJoin> {
+        // An older server doesn't know; then just start one.
+        let ongoing: Result<OngoingCall> =
+            self.api().post("/v1/calls/ongoing", &OngoingCallRequest { group_id: conversation_id.to_owned() }).await;
+        for call_id in ongoing.map(|ongoing| ongoing.call_ids).unwrap_or_default() {
+            // A room lingers a while after its call ends; that one's over.
+            let ended: bool = self.db().query_row(
+                "SELECT EXISTS(SELECT 1 FROM messages WHERE group_id = ?1 AND json_extract(body, '$.type') = 'call'
+                 AND json_extract(body, '$.call_id') = ?2 AND json_extract(body, '$.ended') IS 1)",
+                rusqlite::params![conversation_id, call_id],
+                |row| row.get(0),
+            )?;
+            if !ended {
+                return self.join_call(conversation_id, &call_id).await;
+            }
+        }
         let mut raw = [0u8; 16];
         rand::thread_rng().fill_bytes(&mut raw);
         let call_id = hex::encode(raw);

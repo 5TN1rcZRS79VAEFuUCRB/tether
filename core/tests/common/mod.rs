@@ -71,13 +71,16 @@ pub async fn server(extra: &str) -> TestServer {
     TestServer { url, dir, state }
 }
 
-/// A stand-in for LiveKit's API that accepts every CreateRoom.
+/// A stand-in for LiveKit's API that accepts every CreateRoom, and lists
+/// the rooms made as just created.
 pub async fn fake_livekit() -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
+    let rooms = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
     tokio::spawn(async move {
         loop {
             let Ok((mut socket, _)) = listener.accept().await else { return };
+            let rooms = rooms.clone();
             tokio::spawn(async move {
                 let mut request = Vec::new();
                 let mut buffer = [0u8; 4096];
@@ -99,9 +102,29 @@ pub async fn fake_livekit() -> String {
                         }
                     }
                 }
-                let _ = socket
-                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}")
-                    .await;
+                let text = String::from_utf8_lossy(&request).into_owned();
+                let (head, body) = text.split_once("\r\n\r\n").unwrap_or((&text, ""));
+                let answer = if head.contains("/CreateRoom") {
+                    let room: serde_json::Value = serde_json::from_str(body).unwrap_or_default();
+                    rooms.lock().unwrap().push(room["name"].as_str().unwrap_or_default().to_owned());
+                    "{}".to_owned()
+                } else if head.contains("/ListRooms") {
+                    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+                    let listed: Vec<_> = rooms
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .map(|name| serde_json::json!({ "name": name, "num_participants": 0, "creation_time": now.to_string() }))
+                        .collect();
+                    serde_json::json!({ "rooms": listed }).to_string()
+                } else {
+                    "{}".to_owned()
+                };
+                let reply = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}",
+                    answer.len()
+                );
+                let _ = socket.write_all(reply.as_bytes()).await;
             });
         }
     });

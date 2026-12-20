@@ -29,9 +29,9 @@ use tether_proto::{
     ChallengeResponse, ChangeUsername, ClaimKeyPackages, ClaimedKeyPackage, ClaimedKeyPackages, CommitAccepted,
     CreateGroup, DeleteAccount, DeviceEvent, DeviceInfo, GroupStatus, InboxItem, InboxKind, InboxPage, KeyPackageCount,
     LinkApproval, LinkComplete, LinkCreated, LinkInfo, LinkRequest, LoginRequest, MessageAccepted, NewDevice,
-    RecoverInfo, RecoverRequest, RecoverStart, RegisterPush, RegisterRequest, ReportRequest, SendCommit, SendMessage,
-    SendProposal, SendSignal, SessionResponse, SetBackup, SetPicture, SetRecovery, StreamEvent, UploadKeyPackages,
-    UserInfo, cert::DeviceCertificate,
+    OngoingCall, OngoingCallRequest, RecoverInfo, RecoverRequest, RecoverStart, RegisterPush, RegisterRequest,
+    ReportRequest, SendCommit, SendMessage, SendProposal, SendSignal, SessionResponse, SetBackup, SetPicture,
+    SetRecovery, StreamEvent, UploadKeyPackages, UserInfo, cert::DeviceCertificate,
 };
 
 use crate::{
@@ -224,6 +224,7 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/recover", post(recover))
         .route("/v1/push", post(register_push))
         .route("/v1/calls/token", post(call_token))
+        .route("/v1/calls/ongoing", post(ongoing_call))
         .route("/v1/link", post(start_link))
         .route("/v1/link/{link_id}", get(link_info))
         .route("/v1/link/{link_id}/approve", post(approve_link))
@@ -1559,6 +1560,30 @@ async fn call_token(
     livekit::ensure_room(&state.http, &livekit, &room).await?;
     let token = livekit::join_token(&livekit, &room, &identity, &username)?;
     Ok(Json(CallToken { url: livekit.ws_url, token, room, identity }))
+}
+
+async fn ongoing_call(
+    State(state): State<AppState>,
+    Auth(caller): Auth,
+    Json(request): Json<OngoingCallRequest>,
+) -> AppResult<Json<OngoingCall>> {
+    let Some(livekit) = state.config.livekit.clone() else {
+        return Ok(Json(OngoingCall { call_ids: Vec::new() }));
+    };
+    ds::parse_group_id(&request.group_id)?;
+    let (group_id, device_id) = (request.group_id.clone(), caller.device_id.clone());
+    if !state.db.call(move |connection| ds::is_member(connection, &group_id, &device_id)).await? {
+        return Err(AppError::forbidden("not_member", "You're not in this conversation."));
+    }
+    let prefix = format!("tether-{}-", request.group_id);
+    let rooms = livekit::live_rooms(&state.http, &livekit, &prefix).await?;
+    let call_ids = rooms
+        .iter()
+        .filter_map(|room| room.strip_prefix(&prefix))
+        .filter(|id| id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit()))
+        .map(str::to_owned)
+        .collect();
+    Ok(Json(OngoingCall { call_ids }))
 }
 
 async fn start_link(
