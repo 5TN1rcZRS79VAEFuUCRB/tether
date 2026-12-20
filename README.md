@@ -156,7 +156,7 @@ every push and keeps the result as a download on the run.
 
 ```powershell
 desktop\windows\bundle.ps1
-iscc /DVersion=0.2.35 desktop\windows\tether.iss
+iscc /DVersion=0.2.36 desktop\windows\tether.iss
 ```
 
 It installs for the current user, without an administrator prompt, and
