@@ -218,6 +218,9 @@ const ICONS: &[(&str, &str)] =
     &[("headphones-disabled-symbolic.svg", include_str!("../data/icons/headphones-disabled-symbolic.svg"))];
 
 fn icons(display: &gdk::Display) {
+    // The program is drawn for Adwaita's icons. Another desktop's own (KDE's
+    // Breeze) have other shapes under the same names, or lack some.
+    gtk::Settings::for_display(display).set_gtk_icon_theme_name(Some("Adwaita"));
     let dir = glib::user_cache_dir().join("tether").join("icons");
     if std::fs::create_dir_all(&dir).is_err() {
         return;
