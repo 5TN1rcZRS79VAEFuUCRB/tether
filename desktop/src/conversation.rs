@@ -31,8 +31,11 @@ const INLINE_LIMIT: u64 = 20 * 1024 * 1024;
 /// How wide and tall an album's pages are at most.
 const ALBUM_PAGE: u32 = 320;
 
-/// How many messages are drawn at first.
-const PAGE: u32 = 300;
+/// How many messages are drawn at first: enough to fill a window, few enough
+/// that a conversation opens at once.
+const PAGE: u32 = 50;
+/// How far back following a reply goes, in messages.
+const JUMP: usize = 2000;
 /// How many older ones come at a time when scrolling up: few enough that
 /// adding them doesn't hold up the scrolling.
 const OLDER: u32 = 25;
@@ -1016,6 +1019,17 @@ impl ConversationView {
         self.loading.set(false);
         let adjustment = self.scroller.vadjustment();
         let bottom = (adjustment.upper() - adjustment.page_size()).max(0.0);
+        // Once what's on screen is drawn, a few screens more above it, so
+        // scrolling up has somewhere to go.
+        if self.more.get() && adjustment.page_size() > 0.0 && adjustment.upper() < adjustment.page_size() * 4.0 {
+            self.more.set(false);
+            let view = Rc::downgrade(self);
+            glib::idle_add_local_once(move || {
+                if let Some(view) = view.upgrade() {
+                    view.load_older();
+                }
+            });
+        }
         if self.stick_to_bottom.get() {
             self.anchor.take();
             let left = bottom - adjustment.value();
@@ -2503,6 +2517,27 @@ impl ConversationView {
 
     /// Scroll to a message and flash it, as when following a reply.
     fn show_message(self: &Rc<Self>, id: &str) {
+        if !self.bubbles.borrow().contains_key(id) {
+            // Not drawn yet: get it, and go there once it has its place.
+            while self.more.get() && self.rows.borrow().len() < JUMP && !self.bubbles.borrow().contains_key(id) {
+                self.more.set(false);
+                self.load_older();
+            }
+            if self.bubbles.borrow().contains_key(id) {
+                let (view, id, laid_out) = (Rc::downgrade(self), id.to_owned(), Cell::new(false));
+                self.scroller.add_tick_callback(move |_, _| {
+                    // The first one comes before the layout.
+                    if !laid_out.replace(true) {
+                        return glib::ControlFlow::Continue;
+                    }
+                    if let Some(view) = view.upgrade() {
+                        view.show_message(&id);
+                    }
+                    glib::ControlFlow::Break
+                });
+                return;
+            }
+        }
         let Some(bubble) = self.bubbles.borrow().get(id).cloned() else {
             if let Some(ui) = self.ui.upgrade() {
                 ui.toast("That message is too far back to show.");
