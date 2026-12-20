@@ -28,9 +28,8 @@ use crate::{
 
 /// Pictures and videos up to this size are fetched without asking.
 const INLINE_LIMIT: u64 = 20 * 1024 * 1024;
-/// How big each square of an album is.
-/// How big each picture of an album is, swiping through them.
-const ALBUM_CELL: i32 = 280;
+/// How wide and tall an album's pages are at most.
+const ALBUM_PAGE: u32 = 320;
 
 /// How many messages are drawn at first.
 const PAGE: u32 = 300;
@@ -2148,8 +2147,8 @@ impl ConversationView {
             .upcast()
     }
 
-    /// Pictures, videos and files sent together: the pictures and videos in
-    /// a grid, the files under it, and one button to save them all.
+    /// Pictures, videos and files sent together: the pictures and videos to
+    /// swipe through, the files under them, and one button to save them all.
     fn album_widget(self: &Rc<Self>, ui: &Rc<Ui>, members: &[Message]) -> gtk::Widget {
         let attachments: Vec<(&str, &Attachment)> = members
             .iter()
@@ -2174,25 +2173,38 @@ impl ConversationView {
             .spacing(8)
             .build();
         pages.add_css_class("album");
+        // Every page is as big as the biggest picture needs, so each shows
+        // whole and nothing moves while swiping.
+        let holders: Rc<RefCell<Vec<(adw::Clamp, adw::Clamp)>>> = Rc::default();
+        let shown: Vec<Attachment> = media.iter().map(|(_, attachment)| (*attachment).clone()).collect();
+        let fit: Rc<dyn Fn()> = Rc::new(clone!(
+            #[weak]
+            ui,
+            #[strong]
+            holders,
+            move || {
+                let (width, height) = album_page(shown.iter().map(|attachment| ui.client.media_size(attachment)));
+                for (wide, tall) in holders.borrow().iter() {
+                    for (clamp, size) in [(wide, width), (tall, height)] {
+                        clamp.set_maximum_size(size);
+                        clamp.set_tightening_threshold(size);
+                    }
+                    wide.set_size_request(width, height);
+                }
+            }
+        ));
         for (id, attachment) in &media {
             let cell = if mime_of(attachment).starts_with("video/") {
                 self.video_widget(ui, id, attachment)
             } else {
-                self.picture_cell(ui, attachment)
+                self.picture_cell(ui, attachment, fit.clone())
             };
-            cell.set_size_request(ALBUM_CELL, ALBUM_CELL);
-            // A square, whatever the picture's own size.
-            let square = |child: &gtk::Widget, orientation| {
-                adw::Clamp::builder()
-                    .orientation(orientation)
-                    .maximum_size(ALBUM_CELL)
-                    .tightening_threshold(ALBUM_CELL)
-                    .child(child)
-                    .build()
-                    .upcast::<gtk::Widget>()
-            };
-            pages.append(&square(&square(&cell, gtk::Orientation::Vertical), gtk::Orientation::Horizontal));
+            let tall = adw::Clamp::builder().orientation(gtk::Orientation::Vertical).child(&cell).build();
+            let wide = adw::Clamp::builder().child(&tall).build();
+            pages.append(&wide);
+            holders.borrow_mut().push((wide, tall));
         }
+        fit();
         let overlay = gtk::Overlay::builder().child(&pages).build();
         let arrow = |icon: &str, label: &str, align: gtk::Align, step: i32| {
             let button = gtk::Button::builder()
@@ -2280,15 +2292,10 @@ impl ConversationView {
         column.upcast()
     }
 
-    /// One square picture of an album; a click shows it whole.
-    fn picture_cell(&self, ui: &Rc<Ui>, attachment: &Attachment) -> gtk::Widget {
-        let picture = gtk::Picture::builder()
-            .content_fit(gtk::ContentFit::Cover)
-            .can_shrink(true)
-            .width_request(ALBUM_CELL)
-            .height_request(ALBUM_CELL)
-            .build();
-        picture.add_css_class("album-cell");
+    /// One picture of an album; a click shows it large. `sized` is called
+    /// when it's here and its size is known.
+    fn picture_cell(&self, ui: &Rc<Ui>, attachment: &Attachment, sized: Rc<dyn Fn()>) -> gtk::Widget {
+        let picture = gtk::Picture::builder().content_fit(gtk::ContentFit::Contain).can_shrink(true).build();
         picture.set_cursor_from_name(Some("zoom-in"));
         let click = gtk::GestureClick::new();
         let shown = attachment.clone();
@@ -2336,6 +2343,7 @@ impl ConversationView {
                     if let Ok(Ok(texture)) = decoded {
                         remember(&ui, &attachment, &texture);
                         picture.set_paintable(Some(&texture));
+                        sized();
                     }
                 }
             ));
@@ -3399,6 +3407,21 @@ fn remember(ui: &Ui, attachment: &Attachment, texture: &gdk::Texture) {
     }
 }
 
+/// How big an album's pages are: room for each picture whole, at most
+/// [`ALBUM_PAGE`] either way. Sizes not known yet don't count.
+fn album_page(sizes: impl Iterator<Item = Option<(u32, u32)>>) -> (i32, i32) {
+    let most = f64::from(ALBUM_PAGE);
+    let fitted = sizes.flatten().filter(|(width, height)| *width > 0 && *height > 0).map(|(width, height)| {
+        let (width, height) = (f64::from(width), f64::from(height));
+        let scale = (most / width).min(most / height).min(1.0);
+        ((width * scale).round() as i32, (height * scale).round() as i32)
+    });
+    // Never too small for the arrows.
+    fitted
+        .reduce(|page, size| (page.0.max(size.0), page.1.max(size.1)))
+        .map_or((ALBUM_PAGE as i32, ALBUM_PAGE as i32 * 3 / 4), |(width, height)| (width.max(160), height.max(120)))
+}
+
 /// "3 photos", "2 photos, 1 video", "4 files".
 fn album_summary(attachments: &[(&str, &Attachment)]) -> String {
     let (mut photos, mut videos) = (0, 0);
@@ -3483,6 +3506,15 @@ async fn save_attachment(ui: Rc<Ui>, attachment: Attachment) {
 #[cfg(test)]
 mod album_tests {
     use super::*;
+
+    #[test]
+    fn album_pages_fit_every_picture_whole() {
+        // Two desktop screenshots; one with a phone's; none known; tiny.
+        assert_eq!(album_page([Some((2560, 1440)), Some((1920, 1080))].into_iter()), (320, 180));
+        assert_eq!(album_page([Some((1920, 1080)), Some((1080, 2400)), None].into_iter()), (320, 320));
+        assert_eq!(album_page([None, None].into_iter()), (320, 240));
+        assert_eq!(album_page([Some((32, 32))].into_iter()), (160, 120));
+    }
 
     #[test]
     fn saving_all_never_overwrites_or_leaves_the_folder() {

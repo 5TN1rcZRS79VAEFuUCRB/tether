@@ -246,10 +246,12 @@ impl Engine {
             // Test rigs: prove others can't decode media sent with another key.
             key.iter_mut().for_each(|byte| *byte ^= 0x5a);
         }
-        // Keys change per MLS epoch, never by ratcheting; and report frames
-        // that won't decrypt instead of retrying them forever.
+        // Keys change per MLS epoch, never by ratcheting. And never give up on
+        // someone: with a tolerance, that many undecryptable frames (a camera
+        // coming on in the wrong slot) end all their media for good, even once
+        // the right key is in use. `watch_decryption` reports what won't decrypt.
         let key_options =
-            KeyProviderOptions { ratchet_window_size: 0, failure_tolerance: 10, ..KeyProviderOptions::default() };
+            KeyProviderOptions { ratchet_window_size: 0, failure_tolerance: -1, ..KeyProviderOptions::default() };
         let key_provider = KeyProvider::with_shared_key(key_options, key.clone());
         key_provider.set_shared_key(key, join.key_index.into());
         let mut options = RoomOptions::default();
@@ -406,6 +408,9 @@ impl Engine {
                         send(Update::Encryption { identity, ok }).await;
                     }
                 }
+                // After a lost connection the SDK publishes everything again
+                // by itself, with new encryptors that start on slot 0.
+                RoomEvent::LocalTrackPublished { .. } => self.encrypt_with_current_key(),
                 RoomEvent::Reconnecting => send(Update::Reconnecting).await,
                 RoomEvent::Reconnected => send(Update::Reconnected).await,
                 RoomEvent::Disconnected { reason } => {
@@ -427,8 +432,8 @@ impl Engine {
 
     /// Point this device's encryptors at the current key. WebRTC encrypts
     /// with whichever slot a sender was told, slot 0 unless told otherwise,
-    /// so this runs after every publish and key change. Receivers read the
-    /// slot from each frame.
+    /// so this runs after every publish (the SDK's own, too) and key change.
+    /// Receivers read the slot from each frame.
     fn encrypt_with_current_key(&self) {
         let me = self.room.local_participant().identity();
         let index = self.key_index.load(Ordering::Relaxed);

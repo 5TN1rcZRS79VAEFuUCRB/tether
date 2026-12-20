@@ -12,7 +12,7 @@ import livekit.org.webrtc.FrameCryptorKeyDerivationAlgorithm
  * The call's media key, which every device in the conversation derives from
  * its MLS epoch. Set up exactly like the desktop's: the key is 32 raw bytes
  * in slot epoch mod 16, never ratcheted, and frames that don't decrypt are
- * reported rather than retried or passed through.
+ * dropped, never passed through.
  */
 class CallKeys private constructor(private val base: BaseKeyProvider) : KeyProvider by base {
     @Volatile
@@ -25,7 +25,7 @@ class CallKeys private constructor(private val base: BaseKeyProvider) : KeyProvi
             "", // no marker for unencrypted frames: everything must decrypt
             0, // no ratcheting; keys change per epoch instead
             true, // one key for everyone
-            10, // report a track after this many undecryptable frames
+            -1, // never give up on someone: a few bad frames would end their media for good
             16, // key slots
             true, // drop frames while encryption isn't ready instead of passing them through
             FrameCryptorKeyDerivationAlgorithm.PBKDF2,

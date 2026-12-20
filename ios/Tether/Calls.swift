@@ -231,9 +231,10 @@ final class Calls: NSObject {
 
     private func connect(_ call: Call, _ join: CallJoin) async throws {
         // Exactly like the other apps: 32 raw bytes in slot epoch mod 16,
-        // never ratcheted, and nothing unencrypted let through.
+        // never ratcheted, and nothing unencrypted let through. Never give
+        // up on someone (-1): a few bad frames would end their media for good.
         let keys = BaseKeyProvider(options: KeyProviderOptions(
-            sharedKey: true, ratchetWindowSize: 0, uncryptedMagicBytes: Data(), failureTolerance: 10,
+            sharedKey: true, ratchetWindowSize: 0, uncryptedMagicBytes: Data(), failureTolerance: -1,
             keyRingSize: 16, discardFrameWhenCryptorNotReady: true
         ))
         keys.setKey(keyData: join.key, index: Int32(join.keyIndex))
