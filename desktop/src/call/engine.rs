@@ -273,11 +273,12 @@ impl Engine {
         };
         let microphone = match microphone {
             Some(track) => {
-                // 64 kbit/s, past which voices don't sound better (the default is 48).
+                // Full quality: 96 kbit/s (the default is 48), and no DTX,
+                // which thins quiet speech and breathing into comfort noise.
                 let options = TrackPublishOptions {
                     source: TrackSource::Microphone,
-                    dtx: true,
-                    audio_encoding: Some(AudioEncoding { max_bitrate: 64_000 }),
+                    dtx: false,
+                    audio_encoding: Some(AudioEncoding { max_bitrate: 96_000 }),
                     ..Default::default()
                 };
                 Some(room.local_participant().publish_track(LocalTrack::Audio(track), options).await?)
