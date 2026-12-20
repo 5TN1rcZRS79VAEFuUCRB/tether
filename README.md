@@ -164,7 +164,9 @@ upgrading or uninstalling keeps your account and messages.
 
 The database key is sealed with Windows' own data protection for your user
 account. Screen sharing shows Tether's own list of screens and windows; the
-sound of everything on the computer except Tether goes along with it.
+sound of everything on the computer except Tether goes along with it. HDR
+screens are shared at the brightness Windows shows ordinary windows at
+(needs Direct3D 12; without it they come out too bright).
 
 ## The Android app
 

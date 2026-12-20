@@ -451,7 +451,13 @@ impl Capture {
     pub fn screen_from(description: &str, window: bool, outputs: Outputs) -> anyhow::Result<Self> {
         gst::init()?;
         // Windows captures into GPU memory; bring it back for converting.
-        let download = if cfg!(windows) { "d3d11download ! " } else { "" };
+        let download = if !cfg!(windows) {
+            ""
+        } else if description.starts_with("d3d12") {
+            "d3d12download ! "
+        } else {
+            "d3d11download ! "
+        };
         // A window may come with an empty border to cut off (Linux only).
         // Without the plugin for that, share it border and all.
         let crop = window && cfg!(target_os = "linux") && gst::ElementFactory::find("videocrop").is_some();

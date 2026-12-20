@@ -104,7 +104,20 @@ impl Session {
 pub async fn start(choice: Choice, outputs: Outputs) -> anyhow::Result<(Capture, Session)> {
     // Windows Graphics Capture can follow a single window; whole screens use
     // the default (DXGI desktop duplication), which works on more machines.
+    let direct3d12 = match choice {
+        Choice::Monitor(handle) => tokio::task::spawn_blocking(move || direct3d12_works(handle)).await?,
+        Choice::Window(_) => false,
+    };
     let (source, app) = match choice {
+        Choice::Monitor(handle) if direct3d12 => (
+            // An HDR screen comes as HDR, made SDR at the brightness Windows
+            // shows ordinary windows at; then 8 bits, before leaving the GPU.
+            format!(
+                "d3d12screencapturesrc monitor-handle={handle} show-cursor=true ! d3d12convert ! \
+                 video/x-raw(memory:D3D12Memory),format=BGRA"
+            ),
+            None,
+        ),
         Choice::Monitor(handle) => (format!("d3d11screencapturesrc monitor-handle={handle} show-cursor=true"), None),
         Choice::Window(handle) => (
             format!("d3d11screencapturesrc capture-api=wgc window-handle={handle} show-cursor=true"),
@@ -114,6 +127,24 @@ pub async fn start(choice: Choice, outputs: Outputs) -> anyhow::Result<(Capture,
     tracing::info!(?app, "sharing");
     let capture = tokio::task::spawn_blocking(move || Capture::screen_from(&source, false, outputs)).await??;
     Ok((capture, Session { app }))
+}
+
+/// Whether the Direct3D 12 capture can share this screen. Unlike the
+/// Direct3D 11 one, it handles HDR: that one's screens come out far too
+/// bright, Windows' own conversion to 8 bits taking the HDR values as SDR.
+fn direct3d12_works(monitor: u64) -> bool {
+    if gst::init().is_err() || gst::ElementFactory::find("d3d12screencapturesrc").is_none() {
+        return false;
+    }
+    let description = format!("d3d12screencapturesrc monitor-handle={monitor} ! fakesink");
+    let Ok(pipeline) = gst::parse::launch(&description) else { return false };
+    let works =
+        pipeline.set_state(gst::State::Paused).is_ok() && pipeline.state(gst::ClockTime::from_seconds(3)).0.is_ok();
+    let _ = pipeline.set_state(gst::State::Null);
+    if !works {
+        tracing::info!("Direct3D 12 capture unavailable; sharing through Direct3D 11");
+    }
+    works
 }
 
 /// A shared window's app (`app`), or everything this computer plays except
