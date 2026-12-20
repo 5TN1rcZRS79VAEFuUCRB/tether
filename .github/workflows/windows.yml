@@ -50,6 +50,8 @@ jobs:
       - name: Installer
         shell: pwsh
         run: |
+          # Our VM keeps its folders between builds: no older installers.
+          Remove-Item dist\Tether-*-setup.exe -ErrorAction SilentlyContinue
           $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
           if (-not (Test-Path $iscc)) {
               choco install innosetup --yes --no-progress | Out-Null
