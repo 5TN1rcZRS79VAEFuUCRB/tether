@@ -17,6 +17,7 @@ use std::{
     collections::HashMap,
     rc::{Rc, Weak},
     sync::Arc,
+    time::{Duration, Instant},
 };
 
 use adw::prelude::*;
@@ -27,8 +28,8 @@ use gtk::{
 use tether_core::{CallJoin, ConversationKind};
 
 use self::{
-    engine::{Engine, Update},
-    ring::Ringer,
+    engine::{Connection, Engine, Update},
+    ring::{Ringer, Sound},
     view::{CallWindow, ME},
 };
 use crate::{rt, ui::Ui};
@@ -36,6 +37,19 @@ use crate::{rt, ui::Ui};
 /// How long an incoming call rings, and how long an outgoing one waits for an answer.
 const RING_SECONDS: u32 = 45;
 const NO_ANSWER_SECONDS: u32 = 60;
+/// How long a DM's call waits for the other side when their connection drops:
+/// their Tether tries for about this long to get back in.
+const COME_BACK_SECONDS: u32 = 90;
+/// They hung up, says the call server; Tether's own word for it follows.
+const HUNG_UP_SECONDS: u32 = 5;
+/// LiveKit's own reconnecting gets this long before Tether joins afresh. It
+/// can't manage by itself when the room is gone (the server restarted), and
+/// would try for a minute.
+const RECONNECT_FOR: Duration = Duration::from_secs(12);
+/// How long to try joining again after losing the call.
+const REJOIN_FOR: Duration = Duration::from_secs(90);
+/// One try at joining takes no longer than this.
+const REJOIN_TRY: Duration = Duration::from_secs(20);
 
 pub struct Calls {
     ui: RefCell<Weak<Ui>>,
@@ -46,6 +60,8 @@ pub struct Calls {
 struct Active {
     conversation_id: String,
     dm: bool,
+    /// Joined a call that was there, rather than started one.
+    joined: bool,
     call_id: RefCell<Option<String>>,
     /// This device's identity in the room.
     identity: RefCell<String>,
@@ -54,6 +70,17 @@ struct Active {
     names: RefCell<HashMap<String, String>>,
     someone_came: Cell<bool>,
     over: Cell<bool>,
+    /// The other side ended it: when they're gone from the room, that's it.
+    ended: Cell<bool>,
+    /// The connection was lost for good and this device is joining again.
+    rejoining: Cell<bool>,
+    /// Counts who comes and goes, so a wait for someone to come back knows
+    /// that it's out of date.
+    comings: Cell<u32>,
+    /// When this device last got into the room.
+    connected: Cell<Option<Instant>>,
+    /// Heard while it rings at the other end.
+    ringback: RefCell<Option<Ringer>>,
     /// The microphone was on when deafening muted it: undeafening turns it back on.
     mic_before_deafen: Cell<bool>,
 }
@@ -119,6 +146,7 @@ impl Calls {
         let active = Rc::new(Active {
             conversation_id: conversation_id.to_owned(),
             dm: conversation.kind == ConversationKind::Dm,
+            joined: call_id.is_some(),
             call_id: RefCell::new(call_id.clone()),
             identity: RefCell::default(),
             engine: RefCell::default(),
@@ -126,6 +154,11 @@ impl Calls {
             names: RefCell::default(),
             someone_came: Cell::new(false),
             over: Cell::new(false),
+            ended: Cell::new(false),
+            rejoining: Cell::new(false),
+            comings: Cell::new(0),
+            connected: Cell::new(None),
+            ringback: RefCell::default(),
             mic_before_deafen: Cell::new(false),
         });
         active.window.set_status(Some(if call_id.is_some() { "Joining…" } else { "Calling…" }));
@@ -222,7 +255,7 @@ impl Calls {
                 return;
             }
             let connected = rt::run(async move { Engine::connect(&join).await }).await;
-            let (engine, updates) = match connected {
+            let (engine, mut updates) = match connected {
                 Ok(connected) => connected,
                 Err(error) => {
                     ui.toast(&format!("Couldn't connect the call: {error:#}"));
@@ -244,24 +277,228 @@ impl Calls {
                 ui.toast("No microphone found. Others can't hear you.");
             }
             active.window.connected();
+            active.connected.set(Some(Instant::now()));
+            calls.watch_sizes(&active);
             if video {
                 active.window.camera.set_active(true);
             }
-            if active.dm && active.window.people() == 0 {
-                active.window.set_status(Some(if active.someone_came.get() { "" } else { "Calling…" }));
-                calls.no_answer_timer(&active);
-            } else if active.window.people() == 0 {
-                active.window.set_status(Some("Waiting for others…"));
-            } else {
-                active.window.set_status(None);
+            if !active.joined && engine.identities().is_empty() {
+                *active.ringback.borrow_mut() = Ringer::start(Sound::Ringback);
             }
-            while let Ok(update) = updates.recv().await {
-                if active.over.get() {
-                    break;
+            if active.dm && engine.identities().is_empty() {
+                calls.no_answer_timer(&active);
+            }
+            calls.show_status(&active);
+            drop(engine);
+            loop {
+                let mut rejoin = false;
+                let mut reconnecting: Option<Instant> = None;
+                loop {
+                    let update = match reconnecting {
+                        None => updates.recv().await,
+                        Some(since) => {
+                            let left = RECONNECT_FOR.saturating_sub(since.elapsed());
+                            match glib::future_with_timeout(left, updates.recv()).await {
+                                Ok(update) => update,
+                                Err(_) => {
+                                    rejoin = true;
+                                    break;
+                                }
+                            }
+                        }
+                    };
+                    let Ok(update) = update else { break };
+                    if active.over.get() {
+                        return;
+                    }
+                    match update {
+                        Update::Reconnecting => reconnecting = reconnecting.or(Some(Instant::now())),
+                        Update::Reconnected => reconnecting = None,
+                        _ => {}
+                    }
+                    if let Update::Ended { rejoin: worth_it } = update {
+                        rejoin = worth_it;
+                        break;
+                    }
+                    calls.apply(&active, update);
                 }
-                calls.apply(&active, update);
+                if active.over.get() {
+                    return;
+                }
+                let again = if rejoin { calls.rejoin(&active).await } else { None };
+                match again {
+                    Some(again) => updates = again,
+                    None if active.over.get() => return,
+                    None => {
+                        ui.toast("The call was disconnected.");
+                        calls.hang_up(None);
+                        return;
+                    }
+                }
             }
         });
+    }
+
+    /// The connection was lost and LiveKit gave up on it: join the same call
+    /// again with everything as it was, trying for a while. Meanwhile
+    /// everyone stays on screen.
+    async fn rejoin(self: &Rc<Self>, active: &Rc<Active>) -> Option<async_channel::Receiver<Update>> {
+        tracing::info!("lost the call; joining it again");
+        let until = Instant::now() + REJOIN_FOR;
+        let window = &active.window;
+        active.rejoining.set(true);
+        self.show_status(active);
+        let camera = window.camera.is_active();
+        let old = active.engine.borrow_mut().take();
+        // With no engine, the buttons only change how they look.
+        if window.screen.is_active() {
+            window.screen.set_active(false);
+            if let Some(ui) = self.ui() {
+                ui.toast("Screen sharing stopped: the call's connection was lost.");
+            }
+        }
+        // The microphone and camera are needed again.
+        if let Some(old) = old {
+            rt::run(async move { old.leave().await }).await;
+        }
+        let call_id = active.call_id.borrow().clone()?;
+        let mut wait = 1;
+        let (engine, updates) = loop {
+            if active.over.get() {
+                return None;
+            }
+            let client = self.ui()?.client.clone();
+            let (id, call_id) = (active.conversation_id.clone(), call_id.clone());
+            let tried = rt::run(async move {
+                tokio::time::timeout(REJOIN_TRY, async move {
+                    let join = client.join_call(&id, &call_id).await?;
+                    Engine::connect(&join).await
+                })
+                .await
+                .unwrap_or_else(|_| Err(anyhow::anyhow!("it took too long")))
+            })
+            .await;
+            match tried {
+                Ok(connected) => break connected,
+                Err(error) => tracing::info!("joining the call again: {error:#}"),
+            }
+            if Instant::now() >= until {
+                return None;
+            }
+            glib::timeout_future_seconds(wait).await;
+            wait = (wait * 2).min(5);
+        };
+        if active.over.get() {
+            rt::run(async move { engine.leave().await }).await;
+            return None;
+        }
+        tracing::info!("back in the call");
+        engine.set_microphone(window.microphone.is_active());
+        engine.set_deafened(window.deafen.is_active());
+        window.videos_stopped();
+        let here = engine.identities();
+        *active.engine.borrow_mut() = Some(engine);
+        active.connected.set(Some(Instant::now()));
+        active.rejoining.set(false);
+        for gone in window.identities().iter().filter(|identity| !here.contains(*identity)) {
+            window.remove_person(gone);
+        }
+        if window.people() == 0 {
+            self.nobody_left(active, false);
+        } else {
+            self.show_status(active);
+        }
+        if camera {
+            // Already on, so its handler has to hear of it again.
+            window.camera.set_active(true);
+            self.camera_toggled(active, true);
+        }
+        Some(updates)
+    }
+
+    /// The line under the tiles.
+    fn show_status(&self, active: &Active) {
+        let status = if active.rejoining.get() {
+            Some("Connection lost. Joining again…")
+        } else if active.window.people() > 0 {
+            None
+        } else if active.dm && active.someone_came.get() {
+            Some("They lost their connection. Waiting for them to come back…")
+        } else if active.dm {
+            Some("Calling…")
+        } else {
+            Some("Waiting for others…")
+        };
+        active.window.set_status(status);
+    }
+
+    /// Everyone else is gone. A group's call goes on; a DM's is over if they
+    /// hung up, but not when their connection dropped: they get a while to
+    /// come back.
+    fn nobody_left(self: &Rc<Self>, active: &Rc<Active>, hung_up: bool) {
+        if !active.dm {
+            return self.show_status(active);
+        }
+        if active.ended.get() {
+            if let Some(ui) = self.ui() {
+                ui.toast("Call ended.");
+            }
+            return self.hang_up(None);
+        }
+        if !hung_up {
+            self.show_status(active);
+        }
+        let coming = active.comings.get();
+        glib::timeout_add_seconds_local_once(
+            if hung_up { HUNG_UP_SECONDS } else { COME_BACK_SECONDS },
+            clone!(
+                #[weak(rename_to = calls)]
+                self,
+                #[weak]
+                active,
+                move || {
+                    if active.over.get() || active.rejoining.get() || active.comings.get() != coming {
+                        return;
+                    }
+                    if let Some(ui) = calls.ui() {
+                        ui.toast(if hung_up { "Call ended." } else { "Call ended: they didn't come back." });
+                    }
+                    calls.hang_up(None);
+                }
+            ),
+        );
+    }
+
+    /// Keep asking for everyone's camera in the size it's shown at.
+    fn watch_sizes(&self, active: &Rc<Active>) {
+        glib::timeout_add_seconds_local(
+            1,
+            clone!(
+                #[weak]
+                active,
+                #[upgrade_or]
+                glib::ControlFlow::Break,
+                move || {
+                    if active.over.get() {
+                        return glib::ControlFlow::Break;
+                    }
+                    if let Some(engine) = active.engine.borrow().as_ref() {
+                        for identity in active.window.identities() {
+                            engine.set_shown_size(&identity, active.window.shown_size(&identity));
+                        }
+                    }
+                    glib::ControlFlow::Continue
+                }
+            ),
+        );
+    }
+
+    /// Someone came or went. Not for those already there on joining.
+    fn chime(active: &Active, sound: Sound) {
+        let settled = active.connected.get().is_some_and(|at| at.elapsed() > Duration::from_secs(2));
+        if settled && !active.window.deafen.is_active() {
+            ring::play(sound);
+        }
     }
 
     fn camera_toggled(self: &Rc<Self>, active: &Rc<Active>, on: bool) {
@@ -362,22 +599,26 @@ impl Calls {
                 // Identities are "<user>:<device>".
                 let user = identity.split_once(':').map_or(identity.as_str(), |(user, _)| user);
                 let picture = self.ui().and_then(|ui| ui.picture(user));
+                let new = !window.identities().contains(&identity);
                 window.add_person(&identity, &name, picture.as_ref());
                 active.someone_came.set(true);
-                window.set_status(None);
-            }
-            Update::Left { identity } => {
-                window.remove_person(&identity);
-                if window.people() == 0 {
-                    if active.dm {
-                        if let Some(ui) = self.ui() {
-                            ui.toast("Call ended.");
-                        }
-                        self.hang_up(None);
-                    } else {
-                        window.set_status(Some("Waiting for others…"));
-                    }
+                active.comings.set(active.comings.get() + 1);
+                active.ringback.borrow_mut().take();
+                if new {
+                    Self::chime(active, Sound::Joined);
                 }
+                self.show_status(active);
+            }
+            Update::Left { identity, hung_up } => {
+                window.remove_person(&identity);
+                active.comings.set(active.comings.get() + 1);
+                Self::chime(active, Sound::Left);
+                if window.people() == 0 {
+                    self.nobody_left(active, hung_up);
+                }
+            }
+            Update::Connection { identity, connection } => {
+                window.set_connection(&Self::key_for(active, &identity), connection)
             }
             Update::Muted { identity, muted } => window.set_muted(&Self::key_for(active, &identity), muted),
             Update::Speaking { identities } => {
@@ -409,14 +650,12 @@ impl Calls {
                 }
             }
             Update::Reconnecting => window.set_status(Some("Reconnecting…")),
-            Update::Reconnected => window.set_status(None),
-            Update::Ended { reason } => {
-                tracing::info!(%reason, "call disconnected");
-                if let Some(ui) = self.ui() {
-                    ui.toast("The call was disconnected.");
-                }
-                self.hang_up(None);
+            Update::Reconnected => {
+                window.set_connection(ME, Connection::Fine);
+                self.show_status(active);
             }
+            // Handled where the updates come in.
+            Update::Ended { .. } => {}
         }
     }
 
@@ -425,20 +664,18 @@ impl Calls {
     pub fn hang_up(self: &Rc<Self>, _reason: Option<&str>) {
         let Some(active) = self.active.borrow_mut().take() else { return };
         active.over.set(true);
+        active.ringback.borrow_mut().take();
+        // By what's on screen: while reconnecting, the room itself is empty.
+        let alone = active.window.people() == 0;
         if let Some(ui) = self.ui() {
             ui.set_call(None);
         }
         let engine = active.engine.borrow_mut().take();
         let calls = self.clone();
         glib::spawn_future_local(async move {
-            let alone = match engine {
-                Some(engine) => {
-                    let others = engine.others();
-                    rt::run(async move { engine.leave().await }).await;
-                    others == 0
-                }
-                None => true,
-            };
+            if let Some(engine) = engine {
+                rt::run(async move { engine.leave().await }).await;
+            }
             if active.dm || alone {
                 calls.send_end(&active);
             }
@@ -530,7 +767,7 @@ impl Calls {
             caller: heading,
             video,
             dialog,
-            _ringer: Ringer::start(),
+            _ringer: Ringer::start(Sound::Ring),
             timeout: Some(timeout),
         });
     }
@@ -574,9 +811,11 @@ impl Calls {
             self.stop_ringing(true);
         }
         let empty = self.active.borrow().as_ref().is_some_and(|active| {
-            active.conversation_id == conversation_id
-                && active.call_id.borrow().as_deref() == Some(call_id)
-                && active.window.people() == 0
+            let this = active.conversation_id == conversation_id && active.call_id.borrow().as_deref() == Some(call_id);
+            if this {
+                active.ended.set(true);
+            }
+            this && (active.window.people() == 0 || (active.dm && active.rejoining.get()))
         });
         if empty {
             if let Some(ui) = self.ui() {

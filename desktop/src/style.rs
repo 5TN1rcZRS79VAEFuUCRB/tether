@@ -346,6 +346,9 @@ button.reaction.mine {
     background-color: rgba(0, 0, 0, 0.55);
     color: white;
 }
+.call-connection {
+    color: var(--warning-color);
+}
 .call-warning {
     margin: 8px;
     padding: 2px 8px;

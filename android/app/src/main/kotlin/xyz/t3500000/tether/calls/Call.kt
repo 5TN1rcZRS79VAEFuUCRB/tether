@@ -2,6 +2,7 @@ package xyz.t3500000.tether.calls
 
 import io.livekit.android.audio.ScreenAudioCapturer
 import io.livekit.android.room.Room
+import io.livekit.android.room.participant.ConnectionQuality
 import io.livekit.android.room.participant.Participant
 import io.livekit.android.room.track.Track
 import io.livekit.android.room.track.VideoTrack
@@ -21,6 +22,8 @@ data class Tile(
     val sound: Boolean = false,
     /** Like looking in a mirror: your own front camera. */
     val mirrored: Boolean = false,
+    /** What's wrong with their connection to the call, if anything. */
+    val trouble: String? = null,
 )
 
 /** A call this phone is in. */
@@ -38,6 +41,20 @@ class Call(
     var joined = false
     var someoneCame = false
     var over = false
+    /** The other side ended it: when they're gone from the room, that's it. */
+    var ended = false
+    /** LiveKit is getting the connection back. */
+    var reconnecting = false
+    /** The connection was lost for good, and this phone is joining again. */
+    var rejoining = false
+    /** Counts who comes and goes, so a wait for someone to come back knows it's out of date. */
+    var comings = 0
+    /** Nobody else is here. While reconnecting the room itself is empty, so go by what's on screen. */
+    val alone: Boolean
+        get() {
+            val room = room
+            return if (room == null || reconnecting || rejoining) tiles.value.none { !it.local } else room.remoteParticipants.isEmpty()
+        }
 
     val tiles = MutableStateFlow<List<Tile>>(emptyList())
     val status = MutableStateFlow<String?>("Connecting…")
@@ -57,6 +74,13 @@ class Call(
 
     /** Rebuild the tiles from the room as it is now. */
     fun refresh() {
+        if (reconnecting || rejoining) {
+            // Everyone stays on screen until it's known who is still there,
+            // but their videos are gone with the old connection.
+            this.tiles.value = this.tiles.value.filter { !it.screen }
+                .map { if (it.local && !rejoining) it else it.copy(video = null) }
+            return
+        }
         val room = room ?: return
         val tiles = mutableListOf<Tile>()
         fun add(participant: Participant, local: Boolean) {
@@ -75,6 +99,11 @@ class Call(
                 muted = microphone == null || microphone.muted,
                 undecryptable = broken,
                 mirrored = local && frontCamera.value,
+                trouble = when (participant.connectionQuality) {
+                    ConnectionQuality.POOR -> "Weak connection"
+                    ConnectionQuality.LOST -> "Connection lost"
+                    else -> null
+                },
             )
             val screenSound = participant.getTrackPublication(Track.Source.SCREEN_SHARE_AUDIO)?.track != null
             (screen?.track as? VideoTrack)?.let { track ->

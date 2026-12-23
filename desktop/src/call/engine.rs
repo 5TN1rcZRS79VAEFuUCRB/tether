@@ -5,6 +5,7 @@
 //! through [`Update`]s.
 
 use std::{
+    collections::{HashMap, HashSet},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering},
@@ -19,6 +20,7 @@ use livekit::{
         key_provider::{KeyProvider, KeyProviderOptions},
     },
     prelude::*,
+    track::VideoQuality,
     webrtc::{
         audio_source::native::NativeAudioSource,
         audio_stream::native::NativeAudioStream,
@@ -140,8 +142,17 @@ pub enum Update {
         identity: String,
         name: String,
     },
+    /// Gone from the room: `hung_up` if they said so, rather than their
+    /// connection dropping. While this device itself reconnects nobody
+    /// counts as gone.
     Left {
         identity: String,
+        hung_up: bool,
+    },
+    /// How good someone's connection to the call is (this device's, too).
+    Connection {
+        identity: String,
+        connection: Connection,
     },
     Muted {
         identity: String,
@@ -191,9 +202,32 @@ pub enum Update {
     },
     Reconnecting,
     Reconnected,
+    /// Out of the room for good. `rejoin` if the connection was to blame, so
+    /// joining again may work.
     Ended {
-        reason: String,
+        rejoin: bool,
     },
+}
+
+/// Someone's connection to the call.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Connection {
+    Fine,
+    Weak,
+    Lost,
+}
+
+/// Whether joining again makes sense after the room was lost for `reason`:
+/// not if someone meant it, or this account's device joined from elsewhere
+/// (they'd throw each other out forever).
+fn worth_rejoining(reason: DisconnectReason) -> bool {
+    !matches!(
+        reason,
+        DisconnectReason::ClientInitiated
+            | DisconnectReason::DuplicateIdentity
+            | DisconnectReason::ParticipantRemoved
+            | DisconnectReason::RoomDeleted
+    )
 }
 
 pub struct Engine {
@@ -215,6 +249,8 @@ pub struct Engine {
     sounds: Mutex<Vec<(String, bool, RemoteAudioTrack)>>,
     /// Hearing nobody: every sound coming in plays at nothing.
     deafened: AtomicBool,
+    /// The picture size asked for, by the video's track.
+    asked: Mutex<HashMap<TrackSid, VideoQuality>>,
 }
 
 /// Test rigs without sound hardware send a tone and log what they hear.
@@ -301,6 +337,7 @@ impl Engine {
             tasks: Mutex::default(),
             sounds: Mutex::default(),
             deafened: AtomicBool::new(false),
+            asked: Mutex::default(),
         });
         // People already in the room.
         for participant in engine.room.remote_participants().values() {
@@ -325,14 +362,32 @@ impl Engine {
                 let _ = sender.send(update).await;
             }
         };
+        // Who the window shows. A full reconnect starts with the SDK saying
+        // that everyone left; they didn't, so that waits until it's done.
+        let mut here: HashSet<String> = self.identities();
+        let mut reconnecting = false;
         while let Some(event) = events.recv().await {
             match event {
                 RoomEvent::ParticipantConnected(participant) => {
+                    here.insert(participant.identity().to_string());
                     send(Update::Joined { identity: participant.identity().to_string(), name: participant.name() })
                         .await;
                 }
                 RoomEvent::ParticipantDisconnected(participant) => {
-                    send(Update::Left { identity: participant.identity().to_string() }).await;
+                    let identity = participant.identity().to_string();
+                    if !reconnecting && here.remove(&identity) {
+                        let hung_up = participant.disconnect_reason() == DisconnectReason::ClientInitiated;
+                        tracing::info!(%identity, reason = ?participant.disconnect_reason(), "left the call");
+                        send(Update::Left { identity, hung_up }).await;
+                    }
+                }
+                RoomEvent::ConnectionQualityChanged { quality, participant } => {
+                    let connection = match quality {
+                        ConnectionQuality::Excellent | ConnectionQuality::Good => Connection::Fine,
+                        ConnectionQuality::Poor => Connection::Weak,
+                        ConnectionQuality::Lost => Connection::Lost,
+                    };
+                    send(Update::Connection { identity: participant.identity().to_string(), connection }).await;
                 }
                 RoomEvent::TrackSubscribed { track, publication, participant } => {
                     let identity = participant.identity().to_string();
@@ -411,10 +466,24 @@ impl Engine {
                 // After a lost connection the SDK publishes everything again
                 // by itself, with new encryptors that start on slot 0.
                 RoomEvent::LocalTrackPublished { .. } => self.encrypt_with_current_key(),
-                RoomEvent::Reconnecting => send(Update::Reconnecting).await,
-                RoomEvent::Reconnected => send(Update::Reconnected).await,
+                RoomEvent::Reconnecting => {
+                    tracing::info!("the call is reconnecting");
+                    reconnecting = true;
+                    send(Update::Reconnecting).await;
+                }
+                RoomEvent::Reconnected => {
+                    tracing::info!("the call reconnected");
+                    reconnecting = false;
+                    let now = self.identities();
+                    for identity in here.difference(&now) {
+                        send(Update::Left { identity: identity.clone(), hung_up: false }).await;
+                    }
+                    here = now;
+                    send(Update::Reconnected).await;
+                }
                 RoomEvent::Disconnected { reason } => {
-                    send(Update::Ended { reason: format!("{reason:?}") }).await;
+                    tracing::info!(?reason, "out of the call's room");
+                    send(Update::Ended { rejoin: worth_rejoining(reason.into()) }).await;
                     break;
                 }
                 _ => {}
@@ -810,8 +879,34 @@ impl Engine {
         self.microphone.is_some()
     }
 
-    pub fn others(&self) -> usize {
-        self.room.remote_participants().len()
+    /// Everyone else in the room.
+    pub fn identities(&self) -> HashSet<String> {
+        self.room.remote_participants().keys().map(ToString::to_string).collect()
+    }
+
+    /// Ask for someone's camera no bigger than it's shown, at `size`
+    /// pixels on its shorter side: small tiles then cost little to receive and decode, and once
+    /// nobody needs the big picture its sender stops making it.
+    pub fn set_shown_size(&self, identity: &str, size: i32) {
+        let _runtime = crate::rt::runtime().enter();
+        let quality = match size {
+            ..=240 => VideoQuality::Low,
+            241..=480 => VideoQuality::Medium,
+            _ => VideoQuality::High,
+        };
+        let Some(participant) = self.room.remote_participants().remove(&ParticipantIdentity::from(identity.to_owned()))
+        else {
+            return;
+        };
+        for (sid, publication) in participant.track_publications() {
+            if publication.source() == TrackSource::Camera
+                && publication.is_subscribed()
+                && publication.simulcasted()
+                && self.asked.lock().unwrap().insert(sid, quality) != Some(quality)
+            {
+                publication.set_video_quality(quality);
+            }
+        }
     }
 
     pub async fn leave(&self) {
@@ -822,8 +917,11 @@ impl Engine {
         for handle in self.tasks.lock().unwrap().drain(..) {
             handle.abort();
         }
-        if let Err(error) = self.room.close().await {
-            tracing::warn!("leaving the call: {error}");
+        // Without a connection there may be nobody to say goodbye to.
+        match tokio::time::timeout(Duration::from_secs(5), self.room.close()).await {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => tracing::warn!("leaving the call: {error}"),
+            Err(_) => tracing::warn!("leaving the call took too long"),
         }
     }
 }

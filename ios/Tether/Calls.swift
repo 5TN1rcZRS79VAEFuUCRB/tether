@@ -12,12 +12,14 @@ struct Tile: Identifiable {
     let name: String
     let local: Bool
     let screen: Bool
-    let video: VideoTrack?
+    var video: VideoTrack?
     let muted: Bool
     /// Their media arrives but won't decrypt: a wrong or missing key.
     let undecryptable: Bool
     /// Has sound of its own to turn up or down.
     let sound: Bool
+    /// What's wrong with their connection to the call, if anything.
+    var trouble: String?
 
     var userId: String { String(identity.prefix { $0 != ":" }) }
 }
@@ -48,6 +50,17 @@ final class Call {
     @ObservationIgnored fileprivate var keys: BaseKeyProvider?
     @ObservationIgnored fileprivate var someoneCame = false
     @ObservationIgnored fileprivate var over = false
+    /// The other side ended it: when they're gone from the room, that's it.
+    @ObservationIgnored fileprivate var ended = false
+    /// LiveKit is getting the connection back.
+    @ObservationIgnored fileprivate var reconnecting = false
+    /// The connection was lost for good, and this iPhone is joining again.
+    @ObservationIgnored fileprivate var rejoining = false
+    /// Been in the room.
+    @ObservationIgnored fileprivate var connected = false
+    /// Counts who comes and goes, so a wait for someone to come back knows
+    /// that it's out of date.
+    @ObservationIgnored fileprivate var comings = 0
     @ObservationIgnored fileprivate var undecryptable: Set<String> = []
 
     fileprivate init(uuid: UUID, conversation: Conversation, callId: String?, video: Bool) {
@@ -62,8 +75,25 @@ final class Call {
         status = callId == nil ? "Calling…" : "Joining…"
     }
 
+    /// Nobody else is here. While reconnecting the room itself is empty, so
+    /// go by what's on screen.
+    fileprivate var alone: Bool {
+        if let room, !reconnecting, !rejoining { return room.remoteParticipants.isEmpty }
+        return tiles.allSatisfy(\.local)
+    }
+
     /// Rebuild the tiles from the room as it is now.
     fileprivate func refresh() {
+        if reconnecting || rejoining {
+            // Everyone stays on screen until it's known who is still there,
+            // but their videos are gone with the old connection.
+            tiles = tiles.filter { !$0.screen }.map { tile in
+                var tile = tile
+                if !tile.local || rejoining { tile.video = nil }
+                return tile
+            }
+            return
+        }
         guard let room else { return }
         var tiles: [Tile] = []
         func add(_ participant: Participant, local: Bool) {
@@ -76,10 +106,16 @@ final class Call {
             let voice = publication(.microphone)
             let camera = publication(.camera)
             let broken = undecryptable.contains(identity)
+            let trouble: String? = switch participant.connectionQuality {
+            case .poor: "Weak connection"
+            case .lost: "Connection lost"
+            default: nil
+            }
             tiles.append(Tile(
                 id: identity, identity: identity, name: name, local: local, screen: false,
                 video: camera?.isMuted == false ? camera?.track as? VideoTrack : nil,
-                muted: voice == nil || voice?.isMuted == true, undecryptable: broken, sound: !local
+                muted: voice == nil || voice?.isMuted == true, undecryptable: broken, sound: !local,
+                trouble: trouble
             ))
             if let screen = publication(.screenShareVideo)?.track as? VideoTrack {
                 tiles.append(Tile(
@@ -115,6 +151,15 @@ final class Calls: NSObject {
 
     private static let ringSeconds = 45.0
     private static let noAnswerSeconds = 60.0
+    /// How long a DM's call waits for the other side when their connection drops.
+    private static let comeBackSeconds = 90.0
+    /// Gone this long without a word that they hung up: say that their connection dropped.
+    private static let sayLostSeconds = 3.0
+    /// LiveKit's own reconnecting gets this long before Tether joins afresh.
+    /// It can't manage by itself when the room is gone (the server restarted).
+    private static let reconnectSeconds = 12.0
+    /// How long to try joining again after losing the call.
+    private static let rejoinSeconds = 90.0
 
     private(set) var active: Call?
     /// Something to tell the person, such as "No answer."
@@ -230,6 +275,21 @@ final class Calls: NSObject {
     }
 
     private func connect(_ call: Call, _ join: CallJoin) async throws {
+        try await enter(call, join)
+        if call.over { return }
+        if call.dm, !call.someoneCame {
+            Task {
+                try? await Task.sleep(for: .seconds(Self.noAnswerSeconds))
+                if !call.over, !call.someoneCame {
+                    notice = "No answer."
+                    finish(call, reason: .unanswered)
+                }
+            }
+        }
+    }
+
+    /// Get into the call's room, with the microphone and camera as they should be.
+    private func enter(_ call: Call, _ join: CallJoin) async throws {
         // Exactly like the other apps: 32 raw bytes in slot epoch mod 16,
         // never ratcheted, and nothing unencrypted let through. Never give
         // up on someone (-1): a few bad frames would end their media for good.
@@ -239,6 +299,9 @@ final class Calls: NSObject {
         ))
         keys.setKey(keyData: join.key, index: Int32(join.keyIndex))
         let room = Room(delegate: self, roomOptions: RoomOptions(
+            // Fuller than the default (48 kbit/s), and without DTX, which
+            // thins quiet speech into comfort noise.
+            defaultAudioPublishOptions: AudioPublishOptions(encoding: AudioEncoding(maxBitrate: 64_000), dtx: false),
             adaptiveStream: false, dynacast: true,
             encryptionOptions: EncryptionOptions(keyProvider: keys, encryptionType: .gcm),
             reportRemoteTrackStatistics: true
@@ -252,28 +315,99 @@ final class Calls: NSObject {
         }
         // The keys may have changed while connecting.
         epochChanged(call.conversationId)
-        if room.remoteParticipants.isEmpty {
-            call.status = call.joined ? "Waiting for others…" : "Ringing…"
-        } else {
+        let camera = call.connected ? call.camera : call.video
+        call.connected = true
+        call.rejoining = false
+        call.reconnecting = false
+        if !room.remoteParticipants.isEmpty {
             someoneCame(call)
+        } else if call.someoneCame {
+            nobodyLeft(call)
+        } else {
+            showStatus(call)
         }
+        if call.over { return }
         if call.microphone { await setMicrophone(call, on: true) }
-        if call.video { await setCamera(call, on: true) }
+        if camera { await setCamera(call, on: true) }
+        applyVolumes()
         call.refresh()
         Task { await watchDecryption(call, room) }
-        if !call.someoneCame {
-            Task {
-                try? await Task.sleep(for: .seconds(Self.noAnswerSeconds))
-                if !call.over, !call.someoneCame {
-                    notice = "No answer."
-                    finish(call, reason: .unanswered)
-                }
+    }
+
+    private func showStatus(_ call: Call) {
+        call.status = if call.rejoining {
+            "Connection lost. Joining again…"
+        } else if call.reconnecting {
+            "Reconnecting…"
+        } else if !call.alone {
+            nil
+        } else if call.joined || call.someoneCame {
+            "Waiting for others…"
+        } else {
+            "Ringing…"
+        }
+    }
+
+    /// Everyone else is gone. A group's call goes on; a DM's is over if they
+    /// hung up, but not when their connection dropped: they get a while to
+    /// come back.
+    private func nobodyLeft(_ call: Call) {
+        call.comings += 1
+        guard call.dm else { return showStatus(call) }
+        if call.ended {
+            notice = "Call ended."
+            return finish(call, reason: .remoteEnded, sendEnd: false)
+        }
+        let coming = call.comings
+        func waiting() -> Bool { !call.over && !call.reconnecting && !call.rejoining && call.comings == coming }
+        Task {
+            try? await Task.sleep(for: .seconds(Self.sayLostSeconds))
+            if waiting() { call.status = "They lost their connection. Waiting for them…" }
+            try? await Task.sleep(for: .seconds(Self.comeBackSeconds))
+            if waiting() {
+                notice = "Call ended: they didn't come back."
+                finish(call, reason: .remoteEnded)
             }
         }
     }
 
+    /// The connection was lost and LiveKit couldn't get it back: join the
+    /// same call again with everything as it was, trying for a while.
+    private func rejoin(_ call: Call) async {
+        if call.over || call.rejoining { return }
+        call.rejoining = true
+        showStatus(call)
+        let until = Date.now.addingTimeInterval(Self.rejoinSeconds)
+        var wait = 1.0
+        await leaveRoom(call)
+        while !call.over {
+            do {
+                guard let client = model.client, let callId = call.callId else { throw CancellationError() }
+                try await enter(call, client.joinCall(conversationId: call.conversationId, callId: callId))
+                return
+            } catch {
+                if call.over { return }
+                await leaveRoom(call)
+            }
+            if Date.now >= until {
+                notice = "The call dropped."
+                return finish(call, reason: .failed, sendEnd: false)
+            }
+            try? await Task.sleep(for: .seconds(wait))
+            wait = min(wait * 2, 5)
+        }
+    }
+
+    private func leaveRoom(_ call: Call) async {
+        let room = call.room
+        call.room = nil
+        call.refresh()
+        await room?.disconnect()
+    }
+
     private func someoneCame(_ call: Call) {
-        call.status = nil
+        call.comings += 1
+        showStatus(call)
         if call.someoneCame { return }
         call.someoneCame = true
         // Starts the clock on the iPhone's call screen.
@@ -398,7 +532,7 @@ final class Calls: NSObject {
         func number<T: BinaryInteger>(_ value: T?) -> Int64 { value.map { Int64(clamping: $0) } ?? 0 }
         var last: [String: (packets: Int64, decoded: Int64)] = [:]
         var stalled: [String: Int] = [:]
-        while !call.over {
+        while !call.over, call.room === room {
             try? await Task.sleep(for: .seconds(3))
             for participant in room.remoteParticipants.values {
                 guard let identity = participant.identity?.stringValue else { continue }
@@ -440,11 +574,11 @@ final class Calls: NSObject {
     /// With a `reason`, it wasn't the person hanging up, so CallKit hears it.
     private func finish(_ call: Call, reason: CXCallEndedReason?, sendEnd: Bool = true) {
         if call.over { return }
+        let alone = call.alone
         call.over = true
         if active === call { active = nil }
         if let reason { provider.reportCall(with: call.uuid, endedAt: nil, reason: reason) }
         let room = call.room
-        let alone = room?.remoteParticipants.isEmpty ?? true
         let client = model.client
         // Going to the background mustn't cut this short.
         let background = UIApplication.shared.beginBackgroundTask()
@@ -473,9 +607,12 @@ final class Calls: NSObject {
                 stopRinging(.remoteEnded)
                 model.notifications.missedCall("Missed call from \(ringing.caller)", conversationId)
             }
-            if let active, active.callId == callId, active.room?.remoteParticipants.isEmpty ?? true {
-                notice = declined ? "Declined." : "Call ended."
-                finish(active, reason: .remoteEnded, sendEnd: false)
+            if let active, active.callId == callId {
+                active.ended = true
+                if active.alone || (active.dm && active.rejoining) {
+                    notice = declined ? "Declined." : "Call ended."
+                    finish(active, reason: .remoteEnded, sendEnd: false)
+                }
             }
         case .epochChanged(let conversationId, _):
             epochChanged(conversationId)
@@ -696,20 +833,49 @@ extension Calls: RoomDelegate {
     nonisolated func room(_ room: Room, participantDidDisconnect participant: RemoteParticipant) {
         changed(room) { call in
             if let identity = participant.identity?.stringValue { call.undecryptable.remove(identity) }
-            guard room.remoteParticipants.isEmpty else { return }
-            if call.dm {
-                self.notice = "Call ended."
-                self.finish(call, reason: .remoteEnded)
-            } else {
-                call.status = "Waiting for others…"
+            // A full reconnect starts with LiveKit saying that everyone
+            // left; who's really gone shows once it's done.
+            if !call.reconnecting, !call.rejoining, room.remoteParticipants.isEmpty { self.nobodyLeft(call) }
+        }
+    }
+
+    nonisolated func roomIsReconnecting(_ room: Room) {
+        changed(room) { call in
+            if call.reconnecting || call.rejoining { return }
+            call.reconnecting = true
+            self.showStatus(call)
+            Task {
+                try? await Task.sleep(for: .seconds(Self.reconnectSeconds))
+                if call.reconnecting, call.room === room { await self.rejoin(call) }
             }
         }
     }
 
+    nonisolated func roomDidReconnect(_ room: Room) {
+        changed(room) { call in
+            if call.rejoining { return }
+            call.reconnecting = false
+            if room.remoteParticipants.isEmpty, call.someoneCame { self.nobodyLeft(call) } else { self.showStatus(call) }
+        }
+    }
+
+    nonisolated func room(_ room: Room, participant: Participant, didUpdateConnectionQuality quality: ConnectionQuality) {
+        changed(room)
+    }
+
     nonisolated func room(_ room: Room, didDisconnectWithError error: LiveKitError?) {
         changed(room) { call in
-            self.notice = "The call dropped."
-            self.finish(call, reason: .failed, sendEnd: false)
+            // Joining, the first time or again, reports its own failures.
+            if call.rejoining || !call.connected { return }
+            switch error?.type {
+            // Someone meant it, or this account's device joined from
+            // elsewhere (they'd throw each other out forever).
+            case .duplicateIdentity, .participantRemoved, .roomDeleted:
+                self.notice = "The call dropped."
+                self.finish(call, reason: .failed, sendEnd: false)
+            default:
+                Task { await self.rejoin(call) }
+            }
         }
     }
 

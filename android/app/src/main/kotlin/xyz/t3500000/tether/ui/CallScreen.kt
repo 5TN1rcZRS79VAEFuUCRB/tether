@@ -377,6 +377,9 @@ private fun TileView(room: Room, tile: Tile, modifier: Modifier, fit: Boolean = 
             ) {
                 if (tile.muted && !tile.screen) Icon(Icons.Default.MicOff, "Muted", Modifier.size(14.dp), tint = Color.White)
                 Text(tile.name, Modifier.padding(start = 4.dp), color = Color.White, style = MaterialTheme.typography.labelMedium)
+                if (tile.trouble != null && !small) {
+                    Text(tile.trouble, Modifier.padding(start = 6.dp), color = Color(0xFFF5C451), style = MaterialTheme.typography.labelMedium)
+                }
             }
             if (!small) VolumeButton(room, tile, Modifier.align(Alignment.TopStart).padding(4.dp))
             if (tile.undecryptable) {

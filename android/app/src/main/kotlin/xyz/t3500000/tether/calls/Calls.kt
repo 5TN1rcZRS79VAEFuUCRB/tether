@@ -5,9 +5,12 @@ import android.app.Application
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.AudioManager
 import android.media.Ringtone
 import android.media.RingtoneManager
+import android.media.ToneGenerator
 import android.os.Build
+import android.os.SystemClock
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
@@ -22,9 +25,11 @@ import io.livekit.android.audio.AudioSwitchHandler
 import io.livekit.android.audio.ScreenAudioCapturer
 import io.livekit.android.e2ee.E2EEOptions
 import io.livekit.android.e2ee.E2EEState
+import io.livekit.android.events.DisconnectReason
 import io.livekit.android.events.RoomEvent
 import io.livekit.android.events.collect
 import io.livekit.android.room.Room
+import io.livekit.android.room.participant.AudioTrackPublishDefaults
 import io.livekit.android.room.track.CameraPosition
 import io.livekit.android.room.track.LocalAudioTrack
 import io.livekit.android.room.track.LocalVideoTrack
@@ -37,6 +42,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeout
 import xyz.t3500000.tether.Tether
 import xyz.t3500000.tether.core.CallJoin
 import xyz.t3500000.tether.core.ConversationKind
@@ -44,6 +50,18 @@ import xyz.t3500000.tether.core.Event
 
 private const val RING_SECONDS = 45L
 private const val NO_ANSWER_SECONDS = 60L
+/** How long a DM's call waits for the other side when their connection drops. */
+private const val COME_BACK_SECONDS = 90L
+/** Gone this long without a word that they hung up: say that their connection dropped. */
+private const val SAY_LOST_SECONDS = 3L
+/**
+ * LiveKit's own reconnecting gets this long before Tether joins afresh. It
+ * can't manage by itself when the room is gone (the server restarted).
+ */
+private const val RECONNECT_SECONDS = 12L
+/** How long to try joining again after losing the call, and how long one try may take. */
+private const val REJOIN_SECONDS = 90L
+private const val REJOIN_TRY_SECONDS = 20L
 /** The notification Android shows while the screen is shared. */
 private const val SCREEN_NOTIFICATION = 2
 
@@ -150,6 +168,21 @@ class Calls(private val app: Application, val tether: Tether, private val scope:
     }
 
     private suspend fun connect(call: Call, join: CallJoin) {
+        enter(call, join)
+        if (call.over) return
+        if (call.dm && !call.someoneCame) {
+            scope.launch {
+                delay(NO_ANSWER_SECONDS * 1000)
+                if (!call.over && !call.someoneCame) {
+                    toast("No answer.")
+                    hangUp()
+                }
+            }
+        }
+    }
+
+    /** Get into the call's room, with the microphone and camera as they should be. */
+    private suspend fun enter(call: Call, join: CallJoin) {
         // Loads WebRTC, which the keys live in.
         LiveKit.loggingLevel = io.livekit.android.util.LoggingLevel.INFO
         LiveKit.init(app)
@@ -157,9 +190,14 @@ class Calls(private val app: Application, val tether: Tether, private val scope:
         val room = LiveKit.create(
             app,
             RoomOptions(
-                adaptiveStream = false,
+                // Video comes in no bigger than it's shown, and not at all
+                // while it's out of sight.
+                adaptiveStream = true,
                 dynacast = true,
                 e2eeOptions = E2EEOptions(keys), // AES-GCM, as on the desktop
+                // Fuller than the default (48 kbit/s), and without DTX, which
+                // thins quiet speech into comfort noise.
+                audioTrackPublishDefaults = AudioTrackPublishDefaults(audioBitrate = 64_000, dtx = false),
             ),
         )
         call.keys = keys
@@ -171,52 +209,151 @@ class Calls(private val app: Application, val tether: Tether, private val scope:
         scope.launch { room.events.collect { event -> onRoomEvent(call, event) } }
         room.connect(join.url, join.token)
         if (call.over) return
-        call.status.value = when {
-            room.remoteParticipants.isNotEmpty() -> null
-            call.joined -> "Waiting for others…"
-            else -> "Ringing…"
-        }
-        if (room.remoteParticipants.isNotEmpty()) call.someoneCame = true
-        val microphone = granted(Manifest.permission.RECORD_AUDIO)
+        val microphone = call.microphone.value && granted(Manifest.permission.RECORD_AUDIO)
         call.microphone.value = microphone
         if (microphone) room.localParticipant.setMicrophoneEnabled(true)
-        if (call.video && granted(Manifest.permission.CAMERA)) {
+        if ((if (call.rejoining) call.camera.value else call.video) && granted(Manifest.permission.CAMERA)) {
             call.camera.value = runCatching { room.localParticipant.setCameraEnabled(true) }
                 .onFailure { Log.w("Tether", "the camera didn't start", it) }
                 .getOrDefault(false)
         }
+        if (call.over) return
+        call.rejoining = false
+        call.reconnecting = false
         keys.encryptWithCurrentKey(room)
         applySpeaker(call)
+        Volumes.apply(room)
         call.refresh()
+        if (room.remoteParticipants.isNotEmpty()) {
+            someoneCame(call)
+        } else if (call.someoneCame) {
+            nobodyLeft(call)
+        } else {
+            showStatus(call)
+            if (!call.joined) startRingback()
+        }
         CallService.show(app)
         scope.launch { watchDecryption(call, room) }
-        if (!call.someoneCame) {
-            scope.launch {
-                delay(NO_ANSWER_SECONDS * 1000)
-                if (!call.over && !call.someoneCame) {
-                    toast("No answer.")
-                    hangUp()
-                }
+    }
+
+    private fun someoneCame(call: Call) {
+        call.someoneCame = true
+        call.comings++
+        stopRingback()
+        showStatus(call)
+    }
+
+    private fun showStatus(call: Call) {
+        call.status.value = when {
+            call.rejoining -> "Connection lost. Joining again…"
+            call.reconnecting -> "Reconnecting…"
+            !call.alone -> null
+            call.joined || call.someoneCame -> "Waiting for others…"
+            else -> "Ringing…"
+        }
+    }
+
+    /**
+     * Everyone else is gone. A group's call goes on; a DM's is over if they
+     * hung up, but not when their connection dropped: they get a while to
+     * come back.
+     */
+    private fun nobodyLeft(call: Call) {
+        call.comings++
+        if (!call.dm) return showStatus(call)
+        if (call.ended) {
+            toast("Call ended.")
+            return hangUp(sendEnd = false)
+        }
+        val coming = call.comings
+        fun waiting() = !call.over && !call.reconnecting && !call.rejoining && call.comings == coming
+        scope.launch {
+            delay(SAY_LOST_SECONDS * 1000)
+            if (waiting()) call.status.value = "They lost their connection. Waiting for them…"
+            delay(COME_BACK_SECONDS * 1000)
+            if (waiting()) {
+                toast("Call ended: they didn't come back.")
+                hangUp()
             }
         }
     }
 
-    private fun onRoomEvent(call: Call, event: RoomEvent) {
-        if (call.over) return
-        when (event) {
-            is RoomEvent.ParticipantConnected -> {
-                call.someoneCame = true
-                call.status.value = null
+    /**
+     * The connection was lost and LiveKit couldn't get it back: join the same
+     * call again with everything as it was, trying for a while.
+     */
+    private suspend fun rejoin(call: Call) {
+        if (call.over || call.rejoining) return
+        Log.i("Tether", "lost the call; joining it again")
+        call.rejoining = true
+        val until = SystemClock.elapsedRealtime() + REJOIN_SECONDS * 1000
+        if (call.sharing.value) {
+            call.sharing.value = false
+            toast("Screen sharing stopped: the call's connection was lost.")
+        }
+        leaveRoom(call)
+        showStatus(call)
+        var wait = 1_000L
+        while (!call.over) {
+            try {
+                withTimeout(REJOIN_TRY_SECONDS * 1000) {
+                    val client = client ?: error("signed out")
+                    enter(call, client.joinCall(call.conversationId, call.callId ?: error("no call")))
+                }
+                Log.i("Tether", "back in the call")
+                return
+            } catch (error: Exception) {
+                Log.i("Tether", "joining the call again: $error")
             }
-            is RoomEvent.ParticipantDisconnected -> {
+            if (call.over) return
+            // It may have got as far as joining: not twice.
+            call.rejoining = true
+            leaveRoom(call)
+            if (SystemClock.elapsedRealtime() >= until) {
+                toast("The call dropped.")
+                return hangUp(sendEnd = false)
+            }
+            delay(wait)
+            wait = (wait * 2).coerceAtMost(5_000)
+        }
+    }
+
+    private fun leaveRoom(call: Call) {
+        val room = call.room ?: return
+        stopScreenSound(call, room)
+        call.room = null
+        call.refresh()
+        room.disconnect()
+        room.release()
+    }
+
+    private fun onRoomEvent(call: Call, event: RoomEvent) {
+        if (call.over || event.room !== call.room) return
+        when (event) {
+            is RoomEvent.Reconnecting -> if (!call.reconnecting && !call.rejoining) {
+                Log.i("Tether", "the call is reconnecting")
+                call.reconnecting = true
+                showStatus(call)
+                scope.launch {
+                    delay(RECONNECT_SECONDS * 1000)
+                    if (call.reconnecting && call.room === event.room) rejoin(call)
+                }
+            }
+            is RoomEvent.Reconnected -> {
+                Log.i("Tether", "the call reconnected")
+                call.reconnecting = false
+                call.keys?.encryptWithCurrentKey(event.room)
+                if (event.room.remoteParticipants.isEmpty() && call.someoneCame) nobodyLeft(call) else showStatus(call)
+                if (call.over) return
+            }
+            is RoomEvent.ParticipantConnected -> someoneCame(call)
+            // A full reconnect starts with LiveKit saying that everyone left;
+            // who's really gone shows once it's done.
+            is RoomEvent.ParticipantDisconnected -> if (!call.reconnecting && !call.rejoining) {
                 event.participant.identity?.value?.let { call.undecryptable.remove(it) }
                 if (event.room.remoteParticipants.isEmpty()) {
-                    if (call.dm) {
-                        toast("Call ended.")
-                        hangUp()
-                        return
-                    }
-                    call.status.value = "Waiting for others…"
+                    nobodyLeft(call)
+                    if (call.over) return
                 }
             }
             is RoomEvent.TrackPublished -> call.keys?.encryptWithCurrentKey(event.room)
@@ -234,8 +371,20 @@ class Calls(private val app: Application, val tether: Tether, private val scope:
                 }
             }
             is RoomEvent.Disconnected -> {
-                toast("The call dropped.")
-                hangUp(sendEnd = false)
+                Log.i("Tether", "out of the call's room: ${event.reason}")
+                // Joining again reports its own failures.
+                if (call.rejoining) return
+                when (event.reason) {
+                    // Someone meant it, or this account's device joined from
+                    // elsewhere (they'd throw each other out forever).
+                    DisconnectReason.CLIENT_INITIATED, DisconnectReason.DUPLICATE_IDENTITY,
+                    DisconnectReason.PARTICIPANT_REMOVED, DisconnectReason.ROOM_DELETED -> {
+                        toast("The call dropped.")
+                        hangUp(sendEnd = false)
+                    }
+                    // The first try at connecting reports its own failure too.
+                    else -> if (call.tiles.value.isNotEmpty()) scope.launch { rejoin(call) }
+                }
                 return
             }
             else -> Unit
@@ -252,7 +401,7 @@ class Calls(private val app: Application, val tether: Tether, private val scope:
         val debug = app.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0
         val last = mutableMapOf<String, Pair<Long, Long>>()
         val stalled = mutableMapOf<String, Int>()
-        while (!call.over) {
+        while (!call.over && call.room === room) {
             delay(3_000)
             var changed = false
             for (participant in room.remoteParticipants.values) {
@@ -311,18 +460,20 @@ class Calls(private val app: Application, val tether: Tether, private val scope:
 
     fun setMicrophone(on: Boolean) {
         val call = activeState.value ?: return
-        val room = call.room ?: return
+        val room = call.room
         // Talking means listening too.
         if (on && Volumes.deafened.value) {
             micBeforeDeafen = false
             Volumes.deafened.value = false
-            Volumes.apply(room)
+            room?.let { Volumes.apply(it) }
         }
         if (on && !granted(Manifest.permission.RECORD_AUDIO)) {
             toast("Allow the microphone in Settings to talk.")
             return
         }
         call.microphone.value = on
+        // Between two connections: joining again goes by this.
+        if (room == null) return
         if (call.screenSound != null) {
             // The microphone track carries the screen's sound too, so it
             // stays on; ScreenSound leaves the voice out while muted.
@@ -445,14 +596,15 @@ class Calls(private val app: Application, val tether: Tether, private val scope:
     /** Leave; in a DM, or as the last one out, tell the others it's over. */
     fun hangUp(sendEnd: Boolean = true) {
         val call = activeState.value ?: return
+        val alone = call.alone
         call.over = true
+        stopRingback()
         activeState.value = null
         Volumes.deafened.value = false
         micBeforeDeafen = false
         CallService.stop(app)
         val room = call.room
         stopScreenSound(call, room)
-        val alone = room == null || room.remoteParticipants.isEmpty()
         room?.disconnect()
         room?.release()
         val callId = call.callId
@@ -496,8 +648,9 @@ class Calls(private val app: Application, val tether: Tether, private val scope:
             tether.notifications.missedCall("Missed call from ${ringing.caller}", conversationId)
         }
         val call = activeState.value ?: return
-        val room = call.room
-        if (call.conversationId == conversationId && call.callId == callId && (room == null || room.remoteParticipants.isEmpty())) {
+        if (call.conversationId != conversationId || call.callId != callId) return
+        call.ended = true
+        if (call.alone || (call.dm && call.rejoining)) {
             toast(if (declined) "Declined." else "Call ended.")
             hangUp(sendEnd = false)
         }
@@ -531,6 +684,21 @@ class Calls(private val app: Application, val tether: Tether, private val scope:
             }
             vibrator()?.vibrate(VibrationEffect.createWaveform(longArrayOf(0, 800, 800), 0))
         }
+    }
+
+    /** What the caller hears while it rings at the other end. */
+    private var ringback: ToneGenerator? = null
+
+    private fun startRingback() {
+        if (ringback != null) return
+        // Android has no tone to spare now and then; the call goes on without.
+        ringback = runCatching { ToneGenerator(AudioManager.STREAM_VOICE_CALL, 50) }.getOrNull()
+        ringback?.startTone(ToneGenerator.TONE_SUP_RINGTONE)
+    }
+
+    private fun stopRingback() {
+        ringback?.release()
+        ringback = null
     }
 
     private fun vibrator(): Vibrator? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {

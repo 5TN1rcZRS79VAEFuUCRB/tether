@@ -14,7 +14,7 @@ use gtk::{
 };
 
 use super::{
-    engine::{Frame, FrameSlot},
+    engine::{Connection, Frame, FrameSlot},
     volume,
 };
 
@@ -29,6 +29,8 @@ struct Tile {
     stack: gtk::Stack,
     picture: gtk::Picture,
     muted: gtk::Image,
+    /// Says so when their connection is weak or gone.
+    connection: gtk::Label,
     warning: gtk::Label,
     slot: RefCell<Option<FrameSlot>>,
     /// Their camera is off for now (muted, not gone): show the avatar.
@@ -297,6 +299,9 @@ impl CallWindow {
         name_box.set_valign(gtk::Align::End);
         name_box.append(&muted);
         name_box.append(&label);
+        let connection = gtk::Label::builder().visible(false).build();
+        connection.add_css_class("call-connection");
+        name_box.append(&connection);
         let warning = gtk::Label::builder()
             .label("Can't decrypt")
             .tooltip_text(
@@ -363,6 +368,7 @@ impl CallWindow {
                 stack,
                 picture,
                 muted,
+                connection,
                 warning,
                 slot: RefCell::default(),
                 paused: Cell::new(false),
@@ -549,6 +555,49 @@ impl CallWindow {
         }
     }
 
+    pub fn set_connection(&self, key: &str, connection: Connection) {
+        if let Some(tile) = self.tiles.borrow().get(key) {
+            let text = match connection {
+                Connection::Fine => "",
+                Connection::Weak => "Weak connection",
+                Connection::Lost => "Connection lost",
+            };
+            tile.connection.set_label(text);
+            tile.connection.set_visible(!text.is_empty());
+        }
+    }
+
+    /// Everyone else in the call, as shown.
+    pub fn identities(&self) -> Vec<String> {
+        self.tiles.borrow().keys().filter(|key| !key.is_empty() && !key.ends_with("#screen")).cloned().collect()
+    }
+
+    /// Every video ended at once: the call is joined afresh.
+    pub fn videos_stopped(&self) {
+        let keys: Vec<String> = self.tiles.borrow().keys().cloned().collect();
+        for key in keys {
+            match key.strip_suffix("#screen") {
+                Some(identity) => self.video_stopped(identity, true),
+                None => self.video_stopped(&key, false),
+            }
+        }
+    }
+
+    /// The shorter side of someone's picture as shown on the display, in the
+    /// display's own pixels; 0 when it isn't visible. Phones held upright
+    /// send tall pictures, so go by the picture's real shape.
+    pub fn shown_size(&self, identity: &str) -> i32 {
+        let tiles = self.tiles.borrow();
+        let Some(tile) = tiles.get(identity).filter(|tile| tile.child.is_mapped()) else { return 0 };
+        let aspect = tile
+            .picture
+            .paintable()
+            .map(|picture| picture.intrinsic_aspect_ratio())
+            .filter(|aspect| *aspect > 0.0)
+            .unwrap_or(16.0 / 9.0);
+        fitted_short_side(tile.child.width(), tile.child.height(), aspect) * tile.child.scale_factor()
+    }
+
     pub fn set_speaking(&self, keys: &[String]) {
         for (key, tile) in self.tiles.borrow().iter() {
             let speaking = keys.iter().any(|speaker| speaker == key);
@@ -650,4 +699,24 @@ pub fn texture(frame: Frame) -> gdk::MemoryTexture {
         &bytes,
         frame.width as usize * 4,
     )
+}
+
+/// The shorter side of a picture that fits whole into a tile.
+fn fitted_short_side(width: i32, height: i32, aspect: f64) -> i32 {
+    let shown_width = f64::from(width).min(f64::from(height) * aspect);
+    shown_width.min(shown_width / aspect).round() as i32
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fitted_short_side;
+
+    #[test]
+    fn upright_pictures_count_by_their_width() {
+        // A narrow tile: a wide picture is a small strip, a tall one fills it.
+        assert_eq!(fitted_short_side(360, 640, 16.0 / 9.0), 203);
+        assert_eq!(fitted_short_side(360, 640, 9.0 / 16.0), 360);
+        assert_eq!(fitted_short_side(1920, 1080, 16.0 / 9.0), 1080);
+        assert_eq!(fitted_short_side(0, 0, 16.0 / 9.0), 0);
+    }
 }

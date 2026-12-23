@@ -292,6 +292,7 @@ private struct TileView: View {
                 HStack(spacing: 4) {
                     if tile.muted, !tile.screen { Image(systemName: "mic.slash.fill").accessibilityLabel("Muted") }
                     Text(tile.name).lineLimit(1)
+                    if let trouble = tile.trouble, !small { Text(trouble).foregroundStyle(.yellow).lineLimit(1) }
                 }
                 .font(.caption)
                 .padding(.horizontal, 6)
