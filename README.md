@@ -45,6 +45,14 @@ See the [privacy policy](PRIVACY.md) for what the server keeps.
 - **On the device**, everything is kept in a SQLCipher database whose key lives
   in the platform's key store.
 - **Push notifications** carry ids only.
+- **Finding your way**: the box over the chats finds them by name or by who's
+  in them, and starts a chat with a username you haven't talked to yet. What
+  you were writing stays in its chat (on iPhones even after the app was
+  closed), lines mark each day and what's new, and a chat's name at the top
+  opens its details: who's in it, safety numbers, leaving and blocking.
+  On Android, drag a message to the right to answer it. On the desktop,
+  point at a message for its buttons, drop files on a chat to send them, and
+  press Ctrl+? for the keyboard shortcuts.
 - **Formatting**: messages are sent as typed, and shown with the part of
   Markdown that suits chat (`**bold**`, `*italic*`, `~~struck~~`, `` `code` ``,
   code blocks, `> ` quotes and lists). The core works it out

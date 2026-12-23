@@ -2,37 +2,46 @@ package xyz.t3500000.tether.ui
 
 import android.Manifest
 import android.content.ClipData
+import android.content.Intent
 import android.os.Build
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import android.content.Intent
-import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.consumeWindowInsets
-import androidx.compose.foundation.layout.statusBars
-import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Call
-import androidx.compose.material3.Icon
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.style.TextOverflow
-import xyz.t3500000.tether.calls.Call
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Call
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -46,25 +55,32 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
+import xyz.t3500000.tether.R
 import xyz.t3500000.tether.Tether
+import xyz.t3500000.tether.calls.Call
 import xyz.t3500000.tether.core.PendingLink
 import xyz.t3500000.tether.core.TetherClient
 
@@ -195,14 +211,30 @@ private fun Signedin(
         requested?.let { open = it }
         tether.openRequest.value = null
     }
-    val conversation = open
-    if (conversation == null) {
-        Conversations(tether, client, onOpen = { open = it })
-    } else {
-        BackHandler { open = null }
-        Chat(tether, client, conversation, onBack = { open = null }, onCall = { video -> onCall(conversation, video) },
-            onJoin = { call, video -> onJoin(conversation, call, video) },
-        )
+    // The list is where you left it when you come back.
+    val places = rememberSaveableStateHolder()
+    AnimatedContent(
+        open,
+        transitionSpec = {
+            // A chat comes in from the side, and goes back there.
+            val way = if (targetState == null) -1 else 1
+            (fadeIn(tween(180)) + slideInHorizontally(tween(220)) { way * it / 8 }) togetherWith
+                (fadeOut(tween(120)) + slideOutHorizontally(tween(220)) { -way * it / 8 })
+        },
+        label = "chat",
+    ) { conversation ->
+        if (conversation == null) {
+            places.SaveableStateProvider("list") { Conversations(tether, client, onOpen = { open = it }) }
+        } else {
+            BackHandler(open == conversation) { open = null }
+            Chat(
+                tether, client, conversation,
+                onBack = { open = null },
+                onOpen = { open = it },
+                onCall = { video -> onCall(conversation, video) },
+                onJoin = { call, video -> onJoin(conversation, call, video) },
+            )
+        }
     }
 }
 
@@ -230,6 +262,10 @@ private fun Onboarding(tether: Tether) {
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Column(Modifier.widthIn(max = 420.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            Box(
+                Modifier.padding(bottom = 16.dp).size(88.dp).clip(RoundedCornerShape(24.dp)).background(Color(0xFF2B4C7E)),
+                contentAlignment = Alignment.Center,
+            ) { Image(painterResource(R.drawable.ic_launcher_foreground), null, Modifier.requiredSize(132.dp)) }
             Text("Tether", style = MaterialTheme.typography.displaySmall)
             Text(
                 "Messages and calls only the people in them can read.",

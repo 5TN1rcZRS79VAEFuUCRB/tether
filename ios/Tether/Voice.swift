@@ -181,15 +181,13 @@ struct VoiceMessageView: View {
                 voice.toggle(client, attachment)
             }
             .labelStyle(.iconOnly)
-            .buttonStyle(.bordered)
+            .buttonStyle(.borderedProminent)
             .buttonBorderShape(.circle)
             .disabled(voice.loading == attachment.fileId)
             TimelineView(.periodic(from: .now, by: playing ? 0.25 : 60)) { _ in
                 let _ = voice.moved
                 let length = (mine ? voice.length : nil) ?? attachment.durationMs.map { Double($0) / 1000 } ?? 1
                 let at = min(dragging ?? (mine ? voice.position ?? 0 : 0), length)
-                // A recording, or any other sound file.
-                let icon = attachment.voice ? "🎤" : "🎵"
                 VStack(alignment: .leading, spacing: 0) {
                     Slider(value: Binding(get: { at }, set: { dragging = $0 }), in: 0...max(length, 0.1)) { editing in
                         guard !editing, let to = dragging else { return }
@@ -200,12 +198,14 @@ struct VoiceMessageView: View {
                     .frame(maxWidth: 240)
                     Text(voice.failed == attachment.fileId
                         ? "Couldn't play it"
-                        : "\(icon) " + (mine || dragging != nil ? "\(clock(at)) / \(clock(length))" : clock(length)))
+                        : mine || dragging != nil ? "\(clock(at)) / \(clock(length))" : clock(length))
                         .monospacedDigit()
-                        .font(.footnote)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
             }
         }
+        .messageCard()
     }
 }
 

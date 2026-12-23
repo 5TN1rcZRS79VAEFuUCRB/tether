@@ -8,31 +8,53 @@ struct ConversationsView: View {
     @State private var open: String?
     @State private var columns = NavigationSplitViewVisibility.all
     @State private var sheet: Sheet?
+    @State private var search = ""
+    @State private var typing: [String: [String]] = [:]
+    /// False until the chats were read, so it doesn't say there are none first.
+    @State private var loaded = false
+    @State private var starting = false
+    @State private var startError: String?
 
     private enum Sheet: String, Identifiable {
-        case new, link, account
+        case new, group, link, account
         var id: String { rawValue }
     }
 
     var body: some View {
         NavigationSplitView(columnVisibility: $columns) {
-            List(conversations, id: \.id, selection: $open) { conversation in
-                NavigationLink(value: conversation.id) { ConversationRow(conversation: conversation, isOpen: open == conversation.id) }
+            List(selection: $open) {
+                ForEach(found, id: \.id) { conversation in
+                    NavigationLink(value: conversation.id) {
+                        ConversationRow(
+                            conversation: conversation, isOpen: open == conversation.id, typing: typing[conversation.id] ?? []
+                        )
+                    }
+                }
+                if let username = searchedUsername { startRow(username) }
             }
             .listStyle(.plain)
+            .searchable(text: $search, prompt: "Search or type a username")
+            .textInputAutocapitalization(.never)
+            .autocorrectionDisabled()
+            .onChange(of: search) { startError = nil }
             .overlay {
-                if conversations.isEmpty {
-                    ContentUnavailableView(
-                        "No Conversations",
-                        systemImage: "bubble.left.and.bubble.right",
-                        description: Text("Start one with the New Chat button.")
-                    )
+                if loaded, conversations.isEmpty, search.isEmpty {
+                    ContentUnavailableView {
+                        Label("No Chats Yet", systemImage: "bubble.left.and.bubble.right")
+                    } description: {
+                        Text("All you need is someone's username.")
+                    } actions: {
+                        Button("Start a Chat") { sheet = .new }.buttonStyle(.borderedProminent)
+                    }
+                } else if found.isEmpty, !search.isEmpty, searchedUsername == nil {
+                    ContentUnavailableView.search(text: search)
                 }
             }
             .navigationTitle("Tether")
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     Menu {
+                        Button("New Group", systemImage: "person.2") { sheet = .group }
                         Button("Link a Device", systemImage: "laptopcomputer.and.iphone") { sheet = .link }
                         Button("Account", systemImage: "person.crop.circle") { sheet = .account }
                     } label: {
@@ -54,7 +76,13 @@ struct ConversationsView: View {
         }
         .navigationSplitViewStyle(.balanced)
         .task { await reload() }
-        .onReceive(model.events) { _ in Task { await reload() } }
+        .onReceive(model.events) { event in
+            if case .typing(let conversation) = event {
+                typing[conversation] = client.typing(conversationId: conversation)
+            } else {
+                Task { await reload() }
+            }
+        }
         // Back from a chat: what was read there isn't unread here. (The list
         // may have counted a message that came in before the chat marked it read.)
         .onChange(of: open) { Task { await reload() } }
@@ -69,6 +97,10 @@ struct ConversationsView: View {
         .sheet(item: $sheet) { sheet in
             switch sheet {
             case .new: NewChatView(client: client) { open = $0 }
+            case .group:
+                PeopleSheet(client: client, title: "New Group", action: "Create", named: true) { name, people in
+                    open = try await client.createGroup(name: name, usernames: people)
+                }
             case .link: LinkDeviceView(client: client)
             case .account: AccountView(client: client)
             }
@@ -77,7 +109,60 @@ struct ConversationsView: View {
 
     private func reload() async {
         let client = client
-        if let loaded = try? await offMain({ try client.conversations() }) { conversations = loaded }
+        if let read = try? await offMain({ try client.conversations() }) { conversations = read }
+        loaded = true
+    }
+
+    /// The chats whose name, or someone in them, has what's searched for: the best matches first.
+    private var found: [Conversation] {
+        let wanted = tidySearch
+        guard !wanted.isEmpty else { return conversations }
+        let names = conversations.filter { $0.title.lowercased().contains(wanted) }
+        let members = conversations.filter { chat in
+            !chat.title.lowercased().contains(wanted) && chat.members.contains { $0.username.contains(wanted) }
+        }
+        return names.filter { $0.title.lowercased().hasPrefix(wanted) } + names.filter { !$0.title.lowercased().hasPrefix(wanted) } + members
+    }
+
+    private var tidySearch: String {
+        String(search.trimmingCharacters(in: .whitespaces).lowercased().drop { $0 == "@" })
+    }
+
+    /// What's searched for, if it could be the username of someone you have no chat with.
+    private var searchedUsername: String? {
+        let name = tidySearch
+        guard name.range(of: "^[a-z][a-z0-9_.]{2,31}$", options: .regularExpression) != nil,
+              !conversations.contains(where: { $0.kind == .dm && $0.title == name }) else { return nil }
+        return name
+    }
+
+    private func startRow(_ username: String) -> some View {
+        Button {
+            starting = true
+            startError = nil
+            Task {
+                do {
+                    let id = try await client.startDm(username: username)
+                    search = ""
+                    open = id
+                } catch {
+                    startError = error.text
+                }
+                starting = false
+            }
+        } label: {
+            HStack(spacing: 12) {
+                Avatar(name: username, size: 52, picture: nil)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Message @\(username)").font(.body.weight(.medium))
+                    Text(startError ?? (starting ? "Looking…" : "Start a new chat"))
+                        .font(.subheadline)
+                        .foregroundStyle(startError == nil ? AnyShapeStyle(.secondary) : AnyShapeStyle(.red))
+                }
+            }
+        }
+        .buttonStyle(.plain)
+        .disabled(starting)
     }
 }
 
@@ -85,37 +170,56 @@ private struct ConversationRow: View {
     let conversation: Conversation
     /// Beside the list, on an iPad.
     let isOpen: Bool
+    let typing: [String]
     @Environment(AppModel.self) private var model
 
     private var unread: UInt32 { isOpen && model.active ? 0 : conversation.unread }
 
-    private var subtitle: String {
+    /// What's written here but not sent.
+    private var draft: String { isOpen ? "" : Drafts[conversation.id].trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    private var subtitle: Text {
         switch conversation.state {
-        case .request: "Wants to message you"
-        case .left: "You left"
-        case .active: conversation.lastMessage ?? ""
+        case .request: return Text("Wants to message you").foregroundStyle(.tint)
+        case .left: return Text("You left")
+        case .active: break
         }
+        if let someone = typing.first {
+            return Text(conversation.kind == .group ? "\(someone) is typing…" : "typing…").foregroundStyle(.tint)
+        }
+        if !draft.isEmpty { return Text("Draft: ").foregroundStyle(.red) + Text(verbatim: draft) }
+        guard let last = conversation.lastMessage else { return Text("No messages yet") }
+        return Text(verbatim: conversation.lastSender.map { "\($0): \(last)" } ?? last)
     }
 
     var body: some View {
         HStack(spacing: 12) {
-            Avatar(name: conversation.title, size: 48, picture: model.picture(conversation.pictureId))
-            VStack(alignment: .leading) {
-                Text(conversation.title).font(.headline.weight(unread > 0 ? .bold : .medium))
-                if !subtitle.isEmpty { Text(subtitle).font(.subheadline).foregroundStyle(.secondary) }
+            Avatar(name: conversation.title, size: 52, picture: model.picture(conversation.pictureId))
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(alignment: .firstTextBaseline) {
+                    Text(conversation.title).font(.body.weight(unread > 0 ? .semibold : .medium))
+                    Spacer(minLength: 8)
+                    Text(Date(timeIntervalSince1970: Double(conversation.lastActivity) / 1000).brief)
+                        .font(.footnote)
+                        .foregroundStyle(unread > 0 ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
+                }
+                HStack {
+                    subtitle.font(.subheadline).foregroundStyle(unread > 0 ? .primary : .secondary)
+                    Spacer(minLength: 8)
+                    if unread > 0 {
+                        Text(unread > 99 ? "99+" : "\(unread)")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(.tint, in: .capsule)
+                            .accessibilityLabel("\(unread) unread")
+                    }
+                }
             }
             .lineLimit(1)
-            Spacer()
-            if unread > 0 {
-                Text("\(unread)")
-                    .font(.caption.bold())
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
-                    .background(.tint, in: .capsule)
-                    .accessibilityLabel("\(unread) unread")
-            }
         }
+        .padding(.vertical, 2)
     }
 }
 

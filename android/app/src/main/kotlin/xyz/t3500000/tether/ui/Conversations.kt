@@ -8,6 +8,7 @@ import android.graphics.ImageDecoder
 import android.net.Uri
 import android.os.Build
 import android.os.PersistableBundle
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -17,6 +18,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -24,15 +26,24 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.outlined.AccountCircle
+import androidx.compose.material.icons.outlined.Devices
+import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.Forum
+import androidx.compose.material.icons.outlined.GroupAdd
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Badge
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -47,6 +58,8 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TextField
+import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -54,24 +67,32 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -83,13 +104,19 @@ import xyz.t3500000.tether.Tether
 import xyz.t3500000.tether.core.Conversation
 import xyz.t3500000.tether.core.ConversationKind
 import xyz.t3500000.tether.core.ConversationState
+import xyz.t3500000.tether.core.Event
 import xyz.t3500000.tether.core.Release
 import xyz.t3500000.tether.core.TetherClient
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun Conversations(tether: Tether, client: TetherClient, onOpen: (String) -> Unit) {
-    var conversations by remember { mutableStateOf<List<Conversation>>(emptyList()) }
+    // Null until they've been read.
+    var conversations by remember { mutableStateOf(tether.listed) }
+    var typing by remember { mutableStateOf<Map<String, List<String>>>(emptyMap()) }
+    val drafts by tether.drafts.collectAsStateWithLifecycle()
+    var search by rememberSaveable { mutableStateOf("") }
+    val list = rememberLazyListState()
     var dialog by remember { mutableStateOf<String?>(null) }
     var menu by remember { mutableStateOf(false) }
     var update by remember { mutableStateOf<Release?>(null) }
@@ -103,9 +130,16 @@ fun Conversations(tether: Tether, client: TetherClient, onOpen: (String) -> Unit
     LaunchedEffect(client) {
         suspend fun reload() {
             conversations = withContext(Dispatchers.IO) { runCatching { client.conversations() }.getOrDefault(conversations) }
+            tether.listed = conversations
         }
         reload()
-        tether.events.collect { reload() }
+        tether.events.collect { event ->
+            if (event is Event.Typing) {
+                typing = typing + (event.conversationId to client.typing(event.conversationId))
+            } else {
+                reload()
+            }
+        }
     }
     Scaffold(
         topBar = {
@@ -114,8 +148,18 @@ fun Conversations(tether: Tether, client: TetherClient, onOpen: (String) -> Unit
                 actions = {
                     IconButton({ menu = true }) { Icon(Icons.Default.MoreVert, "Menu") }
                     DropdownMenu(menu, { menu = false }) {
-                        DropdownMenuItem({ Text("Link a Device") }, { menu = false; dialog = "link" })
-                        DropdownMenuItem({ Text("Account") }, { menu = false; dialog = "account" })
+                        DropdownMenuItem(
+                            { Text("New Group") }, { menu = false; dialog = "group" },
+                            leadingIcon = { Icon(Icons.Outlined.GroupAdd, null) },
+                        )
+                        DropdownMenuItem(
+                            { Text("Link a Device") }, { menu = false; dialog = "link" },
+                            leadingIcon = { Icon(Icons.Outlined.Devices, null) },
+                        )
+                        DropdownMenuItem(
+                            { Text("Account") }, { menu = false; dialog = "account" },
+                            leadingIcon = { Icon(Icons.Outlined.AccountCircle, null) },
+                        )
                     }
                 },
             )
@@ -123,31 +167,142 @@ fun Conversations(tether: Tether, client: TetherClient, onOpen: (String) -> Unit
         floatingActionButton = {
             ExtendedFloatingActionButton(
                 onClick = { dialog = "new" },
-                icon = { Icon(Icons.Default.Add, null) },
+                icon = { Icon(Icons.Outlined.Edit, null) },
                 text = { Text("New Chat") },
+                // Out of the way once you're looking further down.
+                expanded = !list.canScrollBackward,
             )
         },
     ) { padding ->
         Column(Modifier.fillMaxSize().padding(padding)) {
             update?.let { release -> UpdateBanner(release) { update = null } }
-            if (conversations.isEmpty()) {
-                Box(Modifier.fillMaxWidth().weight(1f).padding(32.dp), contentAlignment = Alignment.Center) {
-                    Text("No conversations yet. Start one with New Chat.", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
+            val all = conversations
+            if (all == null) {
+                // Read in a moment.
+            } else if (all.isEmpty()) {
+                NoConversations(Modifier.fillMaxWidth().weight(1f))
             } else {
-                LazyColumn(Modifier.fillMaxWidth().weight(1f)) {
-                    items(conversations, key = { it.id }) { conversation ->
+                SearchBox(search) { search = it }
+                val found = remember(all, search) { matching(all, search) }
+                LazyColumn(
+                    Modifier.fillMaxWidth().weight(1f),
+                    state = list,
+                    // The last one can come out from under the button.
+                    contentPadding = PaddingValues(bottom = 88.dp),
+                ) {
+                    items(found, key = { it.id }) { conversation ->
                         val picture = rememberPicture(tether, pictureId(conversation))
-                        ConversationRow(conversation, picture) { onOpen(conversation.id) }
+                        ConversationRow(
+                            conversation, picture,
+                            typing = typing[conversation.id].orEmpty(),
+                            draft = drafts[conversation.id],
+                            modifier = Modifier.animateItem(),
+                        ) { onOpen(conversation.id) }
+                    }
+                    val username = searchedUsername(search)
+                    if (username != null && all.none { it.kind == ConversationKind.DM && it.title == username }) {
+                        item(key = "start") { StartWith(client, username) { search = ""; onOpen(it) } }
+                    } else if (found.isEmpty()) {
+                        item(key = "nothing") {
+                            Text(
+                                "No chats found.",
+                                Modifier.fillMaxWidth().padding(32.dp),
+                                textAlign = TextAlign.Center,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                     }
                 }
             }
         }
     }
     when (dialog) {
-        "new" -> NewChat(client, onDone = { id -> dialog = null; id?.let(onOpen) })
+        "new" -> NewChat(client, onGroup = { dialog = "group" }, onDone = { id -> dialog = null; id?.let(onOpen) })
+        "group" -> NewGroup(tether, client, onDone = { id -> dialog = null; id?.let(onOpen) })
         "link" -> LinkDevice(client, onDone = { dialog = null })
         "account" -> AccountDialog(tether, client, onDone = { dialog = null })
+    }
+}
+
+@Composable
+private fun NoConversations(modifier: Modifier) {
+    Column(modifier.padding(32.dp), Arrangement.Center, Alignment.CenterHorizontally) {
+        Icon(Icons.Outlined.Forum, null, Modifier.size(64.dp), tint = MaterialTheme.colorScheme.primary)
+        Text("No chats yet", Modifier.padding(top = 16.dp), style = MaterialTheme.typography.titleLarge)
+        Text(
+            "Start one with New Chat. All you need is someone's username.",
+            Modifier.padding(top = 8.dp),
+            textAlign = TextAlign.Center,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+@Composable
+private fun SearchBox(text: String, onText: (String) -> Unit) {
+    val focus = LocalFocusManager.current
+    TextField(
+        value = text,
+        onValueChange = onText,
+        placeholder = { Text("Search or type a username") },
+        leadingIcon = { Icon(Icons.Default.Search, null) },
+        trailingIcon = if (text.isEmpty()) null else {
+            { IconButton({ onText(""); focus.clearFocus() }) { Icon(Icons.Default.Close, "Clear") } }
+        },
+        singleLine = true,
+        shape = CircleShape,
+        colors = TextFieldDefaults.colors(focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent),
+        keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Search),
+        keyboardActions = KeyboardActions(onSearch = { focus.clearFocus() }),
+        modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 8.dp),
+    )
+    // Back clears the search before it leaves.
+    BackHandler(text.isNotEmpty()) { onText(""); focus.clearFocus() }
+}
+
+/** The chats whose name, or someone in them, has what's searched for: the best matches first. */
+private fun matching(all: List<Conversation>, search: String): List<Conversation> {
+    val wanted = search.trim().removePrefix("@").lowercase()
+    if (wanted.isEmpty()) return all
+    fun rank(conversation: Conversation) = when {
+        conversation.title.lowercase().startsWith(wanted) -> 0
+        conversation.title.lowercase().contains(wanted) -> 1
+        conversation.members.any { it.username.contains(wanted) } -> 2
+        else -> 3
+    }
+    return all.filter { rank(it) < 3 }.sortedBy(::rank)
+}
+
+/** What's searched for, if it could be someone's username. */
+private fun searchedUsername(search: String): String? =
+    search.trim().removePrefix("@").lowercase().takeIf { Regex("[a-z][a-z0-9_.]{2,31}").matches(it) }
+
+/** Nobody you've talked to by that name: offer to. */
+@Composable
+private fun StartWith(client: TetherClient, username: String, onStarted: (String) -> Unit) {
+    val scope = rememberCoroutineScope()
+    var busy by remember(username) { mutableStateOf(false) }
+    var error by remember(username) { mutableStateOf<String?>(null) }
+    Row(
+        Modifier.fillMaxWidth().clickable(enabled = !busy) {
+            busy = true
+            error = null
+            scope.launch {
+                runCatching { client.startDm(username) }.onSuccess(onStarted).onFailure { error = it.message }
+                busy = false
+            }
+        }.padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Avatar(username, 52.dp)
+        Column(Modifier.padding(start = 16.dp)) {
+            Text("Message @$username", style = MaterialTheme.typography.bodyLarge)
+            Text(
+                error ?: if (busy) "Looking…" else "Start a new chat",
+                style = MaterialTheme.typography.bodyMedium,
+                color = if (error != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
     }
 }
 
@@ -171,45 +326,70 @@ private fun UpdateBanner(release: Release, onDone: () -> Unit) {
 }
 
 @Composable
-private fun ConversationRow(conversation: Conversation, picture: ImageBitmap?, onClick: () -> Unit) {
+private fun ConversationRow(
+    conversation: Conversation,
+    picture: ImageBitmap?,
+    typing: List<String>,
+    draft: String?,
+    modifier: Modifier,
+    onClick: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    val unread = conversation.unread > 0u
     Row(
-        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 12.dp),
+        modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Avatar(conversation.title, 48.dp, picture)
-        Column(Modifier.weight(1f).padding(start = 16.dp)) {
-            Text(
-                conversation.title,
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = if (conversation.unread > 0u) FontWeight.Bold else FontWeight.Normal,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            val subtitle = when (conversation.state) {
-                ConversationState.REQUEST -> "Wants to message you"
-                ConversationState.LEFT -> "You left"
-                ConversationState.ACTIVE -> conversation.lastMessage ?: ""
-            }
-            if (subtitle.isNotEmpty()) {
+        Avatar(conversation.title, 52.dp, picture)
+        Column(Modifier.weight(1f).padding(start = 16.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    subtitle,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    conversation.title,
+                    Modifier.weight(1f),
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = if (unread) FontWeight.SemiBold else FontWeight.Medium,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-            }
-        }
-        if (conversation.unread > 0u) {
-            Box(
-                Modifier.padding(start = 8.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary)
-                    .padding(horizontal = 8.dp, vertical = 2.dp),
-            ) {
                 Text(
-                    conversation.unread.toString(),
-                    color = MaterialTheme.colorScheme.onPrimary,
+                    briefTime(LocalContext.current, conversation.lastActivity),
+                    Modifier.padding(start = 8.dp),
                     style = MaterialTheme.typography.labelMedium,
+                    color = if (unread) colors.primary else colors.onSurfaceVariant,
                 )
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                val active = conversation.state == ConversationState.ACTIVE
+                val last = conversation.lastMessage
+                val text = buildAnnotatedString {
+                    when {
+                        conversation.state == ConversationState.REQUEST -> withStyle(SpanStyle(colors.primary)) { append("Wants to message you") }
+                        !active -> append("You left")
+                        typing.isNotEmpty() -> withStyle(SpanStyle(colors.primary)) {
+                            append(if (conversation.kind == ConversationKind.GROUP) "${typing.first()} is typing…" else "typing…")
+                        }
+                        draft != null -> {
+                            withStyle(SpanStyle(colors.error)) { append("Draft: ") }
+                            append(draft.replace('\n', ' '))
+                        }
+                        last == null -> append("No messages yet")
+                        else -> append(conversation.lastSender?.let { "$it: $last" } ?: last)
+                    }
+                }
+                Text(
+                    text,
+                    Modifier.weight(1f),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = if (unread) colors.onSurface else colors.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (unread) {
+                    Badge(Modifier.padding(start = 8.dp), containerColor = colors.primary, contentColor = colors.onPrimary) {
+                        val count = if (conversation.unread > 99u) "99+" else conversation.unread.toString()
+                        Text(count, Modifier.semantics { contentDescription = "$count unread" }.padding(horizontal = 2.dp))
+                    }
+                }
             }
         }
     }
@@ -492,11 +672,27 @@ fun Avatar(name: String, size: Dp, picture: ImageBitmap? = null) {
 }
 
 @Composable
-private fun NewChat(client: TetherClient, onDone: (String?) -> Unit) {
+private fun NewChat(client: TetherClient, onGroup: () -> Unit, onDone: (String?) -> Unit) {
     val scope = rememberCoroutineScope()
     var username by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
+    val start = {
+        if (!busy && username.isNotBlank()) {
+            busy = true
+            error = null
+            scope.launch {
+                try {
+                    onDone(client.startDm(username.removePrefix("@")))
+                } catch (failure: Exception) {
+                    error = failure.message
+                    busy = false
+                }
+            }
+        }
+    }
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
     AlertDialog(
         onDismissRequest = { if (!busy) onDone(null) },
         title = { Text("New Chat") },
@@ -510,7 +706,40 @@ private fun NewChat(client: TetherClient, onDone: (String?) -> Unit) {
                     isError = error != null,
                     supportingText = error?.let { { Text(it) } },
                     enabled = !busy,
+                    keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Go),
+                    keyboardActions = KeyboardActions(onGo = { start() }),
+                    modifier = Modifier.focusRequester(focus),
                 )
+                TextButton(onGroup, enabled = !busy) {
+                    Icon(Icons.Outlined.GroupAdd, null, Modifier.padding(end = 8.dp).size(20.dp))
+                    Text("New Group Instead")
+                }
+            }
+        },
+        confirmButton = {
+            TextButton({ start() }, enabled = !busy && username.isNotBlank()) { Text("Start") }
+        },
+        dismissButton = { TextButton({ onDone(null) }, enabled = !busy) { Text("Cancel") } },
+    )
+}
+
+/** A group: its name, and who's in it. */
+@Composable
+private fun NewGroup(tether: Tether, client: TetherClient, onDone: (String?) -> Unit) {
+    val scope = rememberCoroutineScope()
+    val known = remember { knownPeople(client) }
+    var name by remember { mutableStateOf("") }
+    var people by remember { mutableStateOf<List<String>>(emptyList()) }
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    AlertDialog(
+        onDismissRequest = { if (!busy) onDone(null) },
+        title = { Text("New Group") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(name, { name = it }, label = { Text("Name") }, singleLine = true, enabled = !busy)
+                PeoplePicker(tether, known) { people = it }
+                error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             }
         },
         confirmButton = {
@@ -520,15 +749,15 @@ private fun NewChat(client: TetherClient, onDone: (String?) -> Unit) {
                     error = null
                     scope.launch {
                         try {
-                            onDone(client.startDm(username))
+                            onDone(client.createGroup(name.trim(), people))
                         } catch (failure: Exception) {
                             error = failure.message
                             busy = false
                         }
                     }
                 },
-                enabled = !busy && username.isNotBlank(),
-            ) { Text("Start") }
+                enabled = !busy && name.isNotBlank() && people.isNotEmpty(),
+            ) { Text("Create") }
         },
         dismissButton = { TextButton({ onDone(null) }, enabled = !busy) { Text("Cancel") } },
     )

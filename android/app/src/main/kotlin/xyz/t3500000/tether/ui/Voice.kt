@@ -10,14 +10,17 @@ import android.os.SystemClock
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material3.FilledTonalIconButton
+import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -209,8 +212,6 @@ fun VoiceMessage(client: TetherClient, attachment: Attachment) {
     val playing = mine && Playback.voicePlaying
     val length = if (mine && Playback.voiceLength > 0) Playback.voiceLength else attachment.durationMs?.toInt() ?: 0
     val position = if (mine) Playback.voicePosition else 0
-    // A recording, or any other sound file.
-    val icon = if (attachment.voice) "🎤" else "🎵"
     LaunchedEffect(playing) {
         while (playing) {
             Playback.tick()
@@ -245,8 +246,9 @@ fun VoiceMessage(client: TetherClient, attachment: Attachment) {
         }
     }
 
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        FilledTonalIconButton(onClick = { if (mine) Playback.toggleVoice() else play(null) }) {
+    Surface(Modifier.padding(vertical = 2.dp), RoundedCornerShape(16.dp), MaterialTheme.colorScheme.surfaceContainerHigh) {
+    Row(Modifier.padding(start = 8.dp, end = 12.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        FilledIconButton(onClick = { if (mine) Playback.toggleVoice() else play(null) }) {
             Icon(if (playing) Icons.Default.Pause else Icons.Default.PlayArrow, if (playing) "Pause" else "Play")
         }
         Column(Modifier.padding(start = 4.dp).width(220.dp)) {
@@ -264,9 +266,12 @@ fun VoiceMessage(client: TetherClient, attachment: Attachment) {
             )
             val at = dragging?.toLong() ?: position.toLong()
             Text(
-                if (mine || dragging != null) "$icon ${formatDuration(at)} / ${formatDuration(length.toLong())}" else "$icon ${formatDuration(length.toLong())}",
+                if (mine || dragging != null) "${formatDuration(at)} / ${formatDuration(length.toLong())}" else formatDuration(length.toLong()),
                 Modifier.padding(start = 8.dp),
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
+    }
     }
 }

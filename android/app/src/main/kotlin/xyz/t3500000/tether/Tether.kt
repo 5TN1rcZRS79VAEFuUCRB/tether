@@ -2,10 +2,13 @@ package xyz.t3500000.tether
 
 import android.app.Application
 import android.os.Build
+import android.util.Log
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
+import com.google.firebase.FirebaseApp
+import com.google.firebase.messaging.FirebaseMessaging
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -15,14 +18,12 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.tasks.await
-import android.util.Log
-import com.google.firebase.FirebaseApp
-import com.google.firebase.messaging.FirebaseMessaging
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 import xyz.t3500000.tether.calls.Calls
 import xyz.t3500000.tether.core.ClientConfig
+import xyz.t3500000.tether.core.Conversation
 import xyz.t3500000.tether.core.Event
 import xyz.t3500000.tether.core.EventListener
 import xyz.t3500000.tether.core.PendingLink
@@ -73,6 +74,19 @@ class Tether(private val app: Application) {
 
     /** The conversation on screen, which needs no notifications. */
     val visibleConversation = MutableStateFlow<String?>(null)
+
+    /** The chats as last listed, to show at once while they're read again. */
+    var listed: List<Conversation>? = null
+
+    /** What's written in each chat but not sent, kept while the app runs. */
+    val drafts = MutableStateFlow<Map<String, String>>(emptyMap())
+
+    /** Left a chat: keep what was being written, and stop saying you're typing. */
+    fun leaveChat(conversationId: String, draft: String) {
+        drafts.value = if (draft.isBlank()) drafts.value - conversationId else drafts.value + (conversationId to draft)
+        if (draft.isEmpty()) return
+        scope.launch { runCatching { clientState.value?.setTyping(conversationId, false) } }
+    }
 
     /** A notification asked to open this conversation. */
     val openRequest = MutableStateFlow<String?>(null)

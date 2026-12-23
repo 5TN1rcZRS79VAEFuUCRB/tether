@@ -38,7 +38,7 @@ struct VideoMessageView: View {
                 .background(.black.opacity(0.6), in: .circle)
                 .foregroundStyle(.white)
             }
-            .clipShape(.rect(cornerRadius: 8))
+            .clipShape(.rect(cornerRadius: 12))
         }
         .buttonStyle(.plain)
         .disabled(loading)
@@ -215,7 +215,7 @@ struct LinkCard: View {
             if let media = link.media, media.size < inlineLimit { AttachmentView(client: client, attachment: media) }
         }
         .padding(link.title == nil ? 0 : 10)
-        .background(link.title == nil ? AnyShapeStyle(.clear) : AnyShapeStyle(.quaternary), in: .rect(cornerRadius: 10))
+        .background(link.title == nil ? AnyShapeStyle(.clear) : AnyShapeStyle(.quaternary), in: .rect(cornerRadius: 12))
         .frame(maxWidth: 320, alignment: .leading)
         .padding(.vertical, 4)
     }

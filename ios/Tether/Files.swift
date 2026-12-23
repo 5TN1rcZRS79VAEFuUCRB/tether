@@ -115,7 +115,7 @@ struct AttachmentView: View {
                 Image(uiImage: image)
                     .resizable()
                     .chatSize(pixels)
-                    .clipShape(.rect(cornerRadius: 8))
+                    .clipShape(.rect(cornerRadius: 12))
                     .accessibilityLabel(attachment.caption ?? attachment.name)
                     .accessibilityAddTraits(.isButton)
                     .accessibilityHint("Shows it larger")
@@ -124,7 +124,7 @@ struct AttachmentView: View {
                         PictureScreen(client: client, attachment: attachment, small: image) { enlarged = false }
                     }
             } else if attachment.mime.hasPrefix("image/"), attachment.size < inlineLimit, !failed, let pixels = attachment.pixels(nil) {
-                Rectangle().fill(.quaternary).chatSize(pixels).clipShape(.rect(cornerRadius: 8)).accessibilityHidden(true)
+                Rectangle().fill(.quaternary).chatSize(pixels).clipShape(.rect(cornerRadius: 12)).accessibilityHidden(true)
             } else if attachment.mime.hasPrefix("video/") {
                 VideoMessageView(client: client, attachment: attachment)
             } else if attachment.mime.hasPrefix("audio/"), onSave != nil {
@@ -132,12 +132,18 @@ struct AttachmentView: View {
                 VoiceMessageView(client: client, attachment: attachment)
             } else if let onSave {
                 Button(action: onSave) {
-                    Label(
-                        "\(attachment.name) (\(Int64(attachment.size).formatted(.byteCount(style: .file))))",
-                        systemImage: attachment.mime.hasPrefix("image/") ? "photo" : "paperclip"
-                    )
+                    HStack(spacing: 12) {
+                        Image(systemName: attachment.mime.hasPrefix("image/") ? "photo" : "doc.fill").font(.title2).foregroundStyle(.tint)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(attachment.name).lineLimit(1).truncationMode(.middle)
+                            Text(Int64(attachment.size).formatted(.byteCount(style: .file))).font(.caption).foregroundStyle(.secondary)
+                        }
+                        Image(systemName: "square.and.arrow.down").foregroundStyle(.secondary)
+                    }
+                    .messageCard()
                 }
-                .buttonStyle(.borderless)
+                .buttonStyle(.plain)
+                .accessibilityHint("Saves or shares it")
             }
             if let caption = attachment.caption { Text(caption) }
         }
@@ -158,6 +164,16 @@ struct AttachmentView: View {
             Self.cache.setObject(small, forKey: id)
             loaded = small
         }
+    }
+}
+
+extension View {
+    /// What's in a message that isn't text: a call, a file, a recording.
+    func messageCard() -> some View {
+        padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .background(.quaternary.opacity(0.6), in: .rect(cornerRadius: 14))
+            .padding(.vertical, 2)
     }
 }
 
@@ -309,7 +325,7 @@ struct AlbumView: View {
                 .tabViewStyle(.page(indexDisplayMode: pictures.count > 1 ? .always : .never))
                 .indexViewStyle(.page(backgroundDisplayMode: .always))
                 .frame(width: side, height: side)
-                .clipShape(.rect(cornerRadius: 4))
+                .clipShape(.rect(cornerRadius: 12))
                 .fullScreenCover(isPresented: Binding(get: { enlarged != nil }, set: { if !$0 { enlarged = nil } })) {
                     if let enlarged {
                         PictureScreen(client: client, attachment: enlarged.0, small: enlarged.1) { self.enlarged = nil }
@@ -367,7 +383,7 @@ private struct AlbumSquare: View {
             }
         }
         .frame(width: side, height: side)
-        .clipShape(.rect(cornerRadius: 4))
+        .clipShape(.rect(cornerRadius: 12))
         .contentShape(.rect)
         .accessibilityLabel(attachment.name)
         .accessibilityAddTraits(.isButton)

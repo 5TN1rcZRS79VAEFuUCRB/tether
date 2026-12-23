@@ -194,7 +194,7 @@ fun Picture(
         failed = value == null
     }
     val room = (if (square != null) Modifier.size(square) else Modifier.chatSize(attachment, image))
-        ?.clip(RoundedCornerShape(if (square != null) 4.dp else 8.dp))
+        ?.clip(RoundedCornerShape(12.dp))
     val loaded = image
     if (loaded != null && room != null) {
         Image(
@@ -304,7 +304,7 @@ fun VideoMessage(client: TetherClient, attachment: Attachment) {
     }
     Box(
         Modifier
-            .clip(RoundedCornerShape(8.dp))
+            .clip(RoundedCornerShape(12.dp))
             .background(Color(0xFF262626))
             .clickable(enabled = !loading, onClickLabel = "Play") {
                 scope.launch {
@@ -474,13 +474,13 @@ fun LinkCard(client: TetherClient, link: LinkPreview) {
             val site = link.site?.takeIf { !it.equals(host, ignoreCase = true) }
             Surface(
                 onClick = { runCatching { uris.openUri(link.url) } },
-                shape = RoundedCornerShape(8.dp),
-                color = MaterialTheme.colorScheme.surfaceVariant,
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
                 modifier = Modifier.padding(bottom = 4.dp),
             ) {
-                Column(Modifier.padding(10.dp)) {
+                Column(Modifier.padding(12.dp)) {
                     Text(listOfNotNull(site, host).joinToString(" · "), style = MaterialTheme.typography.labelSmall, color = dim, maxLines = 1)
-                    Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Text(title, style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     link.description?.let {
                         Text(it, style = MaterialTheme.typography.bodySmall, color = dim, maxLines = 3, overflow = TextOverflow.Ellipsis)
                     }
@@ -537,7 +537,7 @@ fun PickedRow(picked: List<Outgoing>, onLook: (Outgoing) -> Unit, onRemove: (Out
                 } else {
                     Surface(color = MaterialTheme.colorScheme.surfaceVariant, modifier = Modifier.fillMaxSize()) {
                         Text(
-                            "📎 ${item.name}",
+                            item.name,
                             Modifier.padding(4.dp),
                             style = MaterialTheme.typography.labelSmall,
                             maxLines = 3,
@@ -583,7 +583,7 @@ fun PickedPreview(item: Outgoing, onDone: () -> Unit) {
                         }
                     }
                 } else {
-                    Text("📎 ${item.name}", color = Color.White, modifier = Modifier.padding(24.dp))
+                    Text(item.name, color = Color.White, modifier = Modifier.padding(24.dp))
                 }
             }
         }

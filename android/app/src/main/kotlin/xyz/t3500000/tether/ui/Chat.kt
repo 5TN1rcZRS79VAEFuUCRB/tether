@@ -4,28 +4,36 @@ import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
 import android.net.Uri
-import android.provider.OpenableColumns
 import android.provider.DocumentsContract
+import android.provider.OpenableColumns
 import android.view.ContextThemeWrapper
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -35,53 +43,69 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.pager.HorizontalPager
-import androidx.compose.foundation.pager.rememberPagerState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Reply
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.automirrored.outlined.InsertDriveFile
 import androidx.compose.material.icons.filled.AddReaction
 import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.Call
+import androidx.compose.material.icons.filled.CallEnd
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Mic
-import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material.icons.filled.Videocam
+import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.EmojiEmotions
+import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -92,6 +116,12 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.isAltPressed
@@ -100,20 +130,19 @@ import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -143,18 +172,31 @@ import xyz.t3500000.tether.core.TetherClient
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun Chat(tether: Tether, client: TetherClient, conversationId: String, onBack: () -> Unit, onCall: (Boolean) -> Unit, onJoin: (String, Boolean) -> Unit) {
+fun Chat(
+    tether: Tether,
+    client: TetherClient,
+    conversationId: String,
+    onBack: () -> Unit,
+    onOpen: (String) -> Unit,
+    onCall: (Boolean) -> Unit,
+    onJoin: (String, Boolean) -> Unit,
+) {
     var conversation by remember { mutableStateOf<Conversation?>(null) }
     var messages by remember { mutableStateOf<List<Message>>(emptyList()) }
     /** How many messages to show: more load as you scroll up to the oldest. */
     var limit by remember(conversationId) { mutableStateOf(PAGE) }
-    var draft by rememberSaveable(conversationId) { mutableStateOf("") }
+    var draft by rememberSaveable(conversationId) { mutableStateOf(tether.drafts.value[conversationId] ?: "") }
     var error by remember { mutableStateOf<String?>(null) }
     var typing by remember { mutableStateOf<List<String>>(emptyList()) }
     var replyingTo by remember(conversationId) { mutableStateOf<Message?>(null) }
     /** The message being changed, where it is in the chat. */
     var editing by remember(conversationId) { mutableStateOf<Message?>(null) }
     var deleting by remember(conversationId) { mutableStateOf<Message?>(null) }
+    var details by remember(conversationId) { mutableStateOf(false) }
+    /** The first message you hadn't read when you came in: the line over it stays while you're here. */
+    var newFrom by remember(conversationId) { mutableStateOf<String?>(null) }
+    /** The newest message when you were last at the bottom: what came after it is counted on the way down. */
+    var lastSeen by remember(conversationId) { mutableStateOf<String?>(null) }
     var recorder by remember { mutableStateOf<VoiceRecorder?>(null) }
     var recordedMs by remember { mutableStateOf(0L) }
     val scope = rememberCoroutineScope()
@@ -261,14 +303,18 @@ fun Chat(tether: Tether, client: TetherClient, conversationId: String, onBack: (
         tether.notifications.clearMessages(conversationId)
         onDispose {
             if (tether.visibleConversation.value == conversationId) tether.visibleConversation.value = null
+            tether.leaveChat(conversationId, draft)
         }
     }
     LaunchedEffect(conversationId, limit) {
         suspend fun reload() {
             withContext(Dispatchers.IO) {
                 runCatching {
-                    conversation = client.conversation(conversationId)
-                    messages = client.messages(conversationId, null, limit).asReversed()
+                    val loaded = client.conversation(conversationId)
+                    val newest = client.messages(conversationId, null, limit).asReversed()
+                    if (conversation == null) newFrom = firstUnread(newest, loaded.unread.toInt())
+                    conversation = loaded
+                    messages = newest
                     client.markRead(conversationId)
                 }
             }
@@ -298,11 +344,19 @@ fun Chat(tether: Tether, client: TetherClient, conversationId: String, onBack: (
     }
     // Pictures and videos further up are here before you scroll to them.
     LaunchedEffect(conversationId) { runCatching { client.fetchMedia(conversationId) } }
+    // Well up from the newest message: past a few of them, or half a screen into a tall one.
+    val away by remember {
+        derivedStateOf {
+            list.firstVisibleItemIndex > 2 || list.firstVisibleItemScrollOffset > list.layoutInfo.viewportSize.height / 2
+        }
+    }
     LaunchedEffect(messages.firstOrNull()?.id) {
         val newest = messages.firstOrNull() ?: return@LaunchedEffect
         // Not while reading further up, unless you sent it.
-        if (newest.outgoing || list.firstVisibleItemIndex <= 2) list.animateScrollToItem(0)
+        if (newest.outgoing) newFrom = null
+        if (newest.outgoing || !away) list.animateScrollToItem(0)
     }
+    LaunchedEffect(away, messages.firstOrNull()?.id) { if (!away) lastSeen = messages.firstOrNull()?.id }
     // The message being changed comes into view, so its box can take the cursor.
     LaunchedEffect(editing?.id) {
         val index = messages.indexOfFirst { it.id == editing?.id }
@@ -318,6 +372,19 @@ fun Chat(tether: Tether, client: TetherClient, conversationId: String, onBack: (
         scope.launch {
             runCatching { client.editMessage(conversationId, message.id, changed) }.onFailure { error = it.message }
         }
+    }
+    if (details) conversation?.let { shown ->
+        Details(
+            tether, client, shown,
+            onOpen = onOpen,
+            onChanged = {
+                scope.launch {
+                    withContext(Dispatchers.IO) { runCatching { client.conversation(conversationId) } }.onSuccess { conversation = it }
+                }
+            },
+            onGone = { details = false; onBack() },
+            onDone = { details = false },
+        )
     }
     looking?.let { item -> PickedPreview(item) { looking = null } }
     deleting?.let { message ->
@@ -348,16 +415,42 @@ fun Chat(tether: Tether, client: TetherClient, conversationId: String, onBack: (
                     IconButton(onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
                 },
                 title = {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Avatar(current?.title ?: "", 36.dp, rememberPicture(tether, current?.let(::pictureId)))
-                        Text(current?.title ?: "", Modifier.padding(start = 12.dp), maxLines = 1)
+                    Row(
+                        Modifier.clip(RoundedCornerShape(12.dp))
+                            .clickable(enabled = current != null, onClickLabel = "Details") { details = true }
+                            .fillMaxWidth()
+                            .padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Avatar(current?.title ?: "", 40.dp, rememberPicture(tether, current?.let(::pictureId)))
+                        Column(Modifier.padding(start = 12.dp)) {
+                            Text(
+                                current?.title ?: "",
+                                style = MaterialTheme.typography.titleMedium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            val under = when {
+                                typing.isNotEmpty() -> typingText(typing, group)
+                                group -> "${current!!.members.size + 1} people"
+                                else -> null
+                            }
+                            under?.let {
+                                Text(
+                                    it,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (typing.isEmpty()) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.primary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
                     }
                 },
                 actions = {
                     if (current?.state == ConversationState.ACTIVE) {
                         IconButton({ onCall(false) }) { Icon(Icons.Default.Call, "Call") }
                         IconButton({ onCall(true) }) { Icon(Icons.Default.Videocam, "Video Call") }
-                        if (group) GroupMenu(tether, client, conversationId) { error = it }
                     }
                 },
             )
@@ -385,7 +478,7 @@ fun Chat(tether: Tether, client: TetherClient, conversationId: String, onBack: (
                     onLook = { looking = it },
                     onRemove = { item -> outgoing = outgoing.filter { it !== item } },
                     enabled = current != null,
-                    typing = typing,
+                    to = current?.title,
                     replyingTo = replyingTo,
                     onCancelReply = { replyingTo = null },
                     onEditLast = {
@@ -449,13 +542,15 @@ fun Chat(tether: Tether, client: TetherClient, conversationId: String, onBack: (
             }
         },
     ) { padding ->
+        Column(Modifier.fillMaxSize().padding(padding)) {
         current?.warning?.let { warning ->
-            Surface(color = MaterialTheme.colorScheme.errorContainer, modifier = Modifier.padding(padding).fillMaxWidth()) {
+            Surface(color = MaterialTheme.colorScheme.errorContainer, modifier = Modifier.fillMaxWidth()) {
                 Text(warning, Modifier.padding(12.dp), color = MaterialTheme.colorScheme.onErrorContainer)
             }
         }
+        Box(Modifier.fillMaxWidth().weight(1f)) {
         LazyColumn(
-            Modifier.fillMaxSize().padding(padding),
+            Modifier.fillMaxSize(),
             state = list,
             reverseLayout = true,
             contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 4.dp, vertical = 12.dp),
@@ -468,15 +563,20 @@ fun Chat(tether: Tether, client: TetherClient, conversationId: String, onBack: (
                 // Shown with the first of its album.
                 if (album != null && album.isEmpty()) return@itemsIndexed
                 val previous = messages.getOrNull(index + 1)
-                val continues = previous != null &&
+                val new = newFrom != null && (message.id == newFrom || album?.any { it.id == newFrom } == true)
+                // Over the oldest one only once there's nothing before it to load.
+                val day = if (previous == null) messages.size < limit.toInt() else !sameDay(previous.sentAt, message.sentAt)
+                val continues = previous != null && !new &&
                     previous.senderUserId == message.senderUserId &&
                     previous.body !is MessageBody.Notice &&
                     message.sentAt - previous.sentAt < RUN_GAP_MS &&
                     sameDay(previous.sentAt, message.sentAt)
+                Column(Modifier.animateItem()) {
+                if (day || new) ChatDivider(if (day) dayName(context, message.sentAt) else null, new)
                 MessageItem(
                     client, message, group,
                     album = album,
-                    modifier = Modifier.animateItem(),
+                    modifier = Modifier,
                     heading = !continues,
                     showSeen = index == newestMine,
                     picture = rememberPicture(tether, message.senderUserId.takeIf { !continues }),
@@ -530,40 +630,121 @@ fun Chat(tether: Tether, client: TetherClient, conversationId: String, onBack: (
                         }
                     },
                 )
+                }
             }
+        }
+        if (messages.isEmpty() && current?.state == ConversationState.ACTIVE) {
+            Column(Modifier.align(Alignment.Center).padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                Avatar(current.title, 80.dp, rememberPicture(tether, pictureId(current)))
+                Text(current.title, Modifier.padding(top = 12.dp), style = MaterialTheme.typography.titleLarge)
+                Text(
+                    "Say hello. Only the people in this chat can read it.",
+                    Modifier.padding(top = 4.dp),
+                    textAlign = TextAlign.Center,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+        val missed = if (away) messages.takeWhile { it.id != lastSeen }.count { !it.outgoing } else 0
+        // Not the column's own version, which this is inside too.
+        androidx.compose.animation.AnimatedVisibility(
+            away,
+            Modifier.align(Alignment.BottomEnd).padding(16.dp),
+            enter = fadeIn() + scaleIn(),
+            exit = fadeOut() + scaleOut(),
+        ) {
+            BadgedBox({
+                if (missed > 0) {
+                    Badge(containerColor = MaterialTheme.colorScheme.primary, contentColor = MaterialTheme.colorScheme.onPrimary) {
+                        Text(if (missed > 99) "99+" else missed.toString())
+                    }
+                }
+            }) {
+                SmallFloatingActionButton(
+                    onClick = {
+                        scope.launch {
+                            // From far up, most of the way at once.
+                            if (list.firstVisibleItemIndex > 30) list.scrollToItem(15)
+                            list.animateScrollToItem(0)
+                        }
+                    },
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    contentColor = MaterialTheme.colorScheme.onSurface,
+                ) { Icon(Icons.Default.KeyboardArrowDown, "Go to the Newest Message") }
+            }
+        }
+        }
         }
     }
 }
 
-/** A group's own menu: its picture. */
+/** The oldest of the last [unread] messages from others (newest first), if they're all here. */
+private fun firstUnread(messages: List<Message>, unread: Int): String? {
+    if (unread <= 0) return null
+    return messages.filter { !it.outgoing && it.body !is MessageBody.Notice }.getOrNull(unread - 1)?.id
+}
+
+private fun typingText(typing: List<String>, group: Boolean): String = when {
+    !group -> "typing…"
+    typing.size == 1 -> "${typing[0]} is typing…"
+    typing.size == 2 -> "${typing[0]} and ${typing[1]} are typing…"
+    else -> "Several people are typing…"
+}
+
+/** The day over its first message, and the line over what's new. */
 @Composable
-private fun GroupMenu(tether: Tether, client: TetherClient, conversationId: String, onError: (String) -> Unit) {
+private fun ChatDivider(day: String?, new: Boolean) {
+    val color = if (new) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+    val line = if (new) color else MaterialTheme.colorScheme.outlineVariant
+    Row(
+        Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        HorizontalDivider(Modifier.weight(1f), color = line)
+        Text(listOfNotNull(day, "New".takeIf { new }).joinToString(" · "), style = MaterialTheme.typography.labelMedium, color = color)
+        HorizontalDivider(Modifier.weight(1f), color = line)
+    }
+}
+
+/** Drag a message to the right to answer it. */
+@Composable
+private fun SwipeToReply(enabled: Boolean, onReply: () -> Unit, content: @Composable () -> Unit) {
+    if (!enabled) return content()
     val scope = rememberCoroutineScope()
-    val context = LocalContext.current
-    var open by remember { mutableStateOf(false) }
-    val picture = rememberPicture(tether, conversationId)
-    fun apply(image: Pair<ByteArray, String>?) {
-        scope.launch {
-            runCatching { client.setGroupPicture(conversationId, image?.first, image?.second ?: "") }
-                .onFailure { onError("Couldn't change the group's picture: ${it.message}") }
-        }
+    val haptics = LocalHapticFeedback.current
+    val far = with(LocalDensity.current) { 56.dp.toPx() }
+    val moved = remember { Animatable(0f) }
+    var ready by remember { mutableStateOf(false) }
+    val drag = rememberDraggableState { delta ->
+        // Harder to pull the further it goes.
+        val next = (moved.value + delta * (1f - moved.value / (far * 2f))).coerceIn(0f, far * 1.5f)
+        val now = next >= far
+        if (now && !ready) haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+        ready = now
+        scope.launch { moved.snapTo(next) }
     }
-    val pick = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
-        scope.launch {
-            val image = withContext(Dispatchers.Default) { runCatching { squarePicture(context, uri) }.getOrNull() }
-            if (image == null) onError("Couldn't read that picture.") else apply(image)
-        }
-    }
-    IconButton({ open = true }) { Icon(Icons.Default.MoreVert, "Group Menu") }
-    DropdownMenu(open, { open = false }) {
-        DropdownMenuItem({ Text("Change Picture") }, {
-            open = false
-            pick.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-        })
-        if (picture != null) {
-            DropdownMenuItem({ Text("Remove Picture") }, { open = false; apply(null) })
-        }
+    Box(
+        Modifier.draggable(
+            drag, Orientation.Horizontal,
+            onDragStopped = {
+                if (ready) onReply()
+                ready = false
+                scope.launch { moved.animateTo(0f) }
+            },
+        ),
+    ) {
+        Icon(
+            Icons.AutoMirrored.Filled.Reply, null,
+            Modifier.align(Alignment.CenterStart).padding(start = 16.dp).graphicsLayer {
+                val part = (moved.value / far).coerceIn(0f, 1f)
+                alpha = part
+                scaleX = 0.6f + 0.4f * part
+                scaleY = scaleX
+            },
+            tint = if (ready) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Box(Modifier.graphicsLayer { translationX = moved.value }) { content() }
     }
 }
 
@@ -661,9 +842,11 @@ private fun MessageItem(
         }
     }
     val clipboard = LocalClipboardManager.current
+    val haptics = LocalHapticFeedback.current
     val dim = MaterialTheme.colorScheme.onSurfaceVariant
     val name = message.senderUsername.ifEmpty { if (outgoing) "You" else "Someone" }
     Box(modifier.fillMaxWidth().padding(top = if (heading) 12.dp else 0.dp)) {
+        SwipeToReply(answerable && !editing, onReply) {
         Row(
             Modifier
                 .fillMaxWidth()
@@ -671,7 +854,14 @@ private fun MessageItem(
                     if (highlighted) MaterialTheme.colorScheme.primary.copy(alpha = 0.18f) else Color.Transparent,
                     RoundedCornerShape(8.dp),
                 )
-                .combinedClickable(onClick = {}, onLongClick = { menu = true })
+                .combinedClickable(
+                    // Nothing happens on a tap, so nothing should look like it does.
+                    interactionSource = null,
+                    indication = null,
+                    onClick = {},
+                    onLongClickLabel = "Message Menu",
+                    onLongClick = { haptics.performHapticFeedback(HapticFeedbackType.LongPress); menu = true },
+                )
                 .padding(horizontal = 12.dp, vertical = 2.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
@@ -682,11 +872,11 @@ private fun MessageItem(
                     Text(
                         name,
                         style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold,
+                        fontWeight = FontWeight.SemiBold,
                         color = if (outgoing) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                     )
                     Text(
-                        DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(message.sentAt)),
+                        clockTime(message.sentAt),
                         Modifier.padding(start = 8.dp, bottom = 1.dp),
                         style = MaterialTheme.typography.labelSmall,
                         color = dim,
@@ -701,10 +891,10 @@ private fun MessageItem(
                         .semantics { contentDescription = "Show the message" }
                         .height(IntrinsicSize.Min),
                 ) {
-                    Box(Modifier.width(3.dp).fillMaxHeight().background(dim.copy(alpha = 0.5f)))
+                    Box(Modifier.width(3.dp).fillMaxHeight().background(MaterialTheme.colorScheme.primary.copy(alpha = 0.6f), CircleShape))
                     Column(Modifier.padding(start = 8.dp)) {
                         if (quote.senderUsername.isNotEmpty()) {
-                            Text(quote.senderUsername, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = dim)
+                            Text(quote.senderUsername, style = MaterialTheme.typography.labelMedium, color = dim)
                         }
                         Text(quote.preview, style = MaterialTheme.typography.bodySmall, color = dim, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     }
@@ -727,19 +917,20 @@ private fun MessageItem(
                             onMenu = { menu = true },
                         )
                     }
-                is MessageBody.Call -> {
-                    Text(
+                is MessageBody.Call -> Card {
+                    Icon(
                         when {
-                            body.ended -> if (body.video) "📹 Video call ended" else "📞 Call ended"
-                            body.video -> "📹 Video call"
-                            else -> "📞 Call"
+                            body.video -> Icons.Default.Videocam
+                            body.ended -> Icons.Default.CallEnd
+                            else -> Icons.Default.Call
                         },
+                        null,
+                        tint = if (body.ended) dim else MaterialTheme.colorScheme.primary,
                     )
-                    if (!body.ended) {
-                        Button({ onJoin(body.callId, body.video) }, Modifier.padding(top = 4.dp)) { Text("Join") }
-                    }
+                    Text((if (body.video) "Video call" else "Call") + if (body.ended) " ended" else "", Modifier.weight(1f, fill = false))
+                    if (!body.ended) Button({ onJoin(body.callId, body.video) }) { Text("Join") }
                 }
-                is MessageBody.Deleted -> Text("Message deleted", color = dim)
+                is MessageBody.Deleted -> Text("Message deleted", color = dim, fontStyle = FontStyle.Italic)
                 is MessageBody.Notice -> Unit
             }
             // Sending usually takes a moment; only say so when it takes longer.
@@ -789,22 +980,28 @@ private fun MessageItem(
                 }
             }
             if (message.reactions.isNotEmpty()) {
-                Row(Modifier.padding(vertical = 2.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                FlowRow(
+                    Modifier.padding(vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
                     message.reactions.forEach { reaction ->
                         Surface(
                             onClick = { if (canAnswer) onReact(if (reaction.mine) null else reaction.emoji) },
-                            shape = RoundedCornerShape(8.dp),
-                            color = if (reaction.mine) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceVariant,
+                            shape = CircleShape,
+                            color = if (reaction.mine) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
+                            border = if (reaction.mine) BorderStroke(1.dp, MaterialTheme.colorScheme.primary) else null,
                         ) {
                             Text(
                                 if (reaction.count > 1u) "${reaction.emoji} ${reaction.count}" else reaction.emoji,
-                                Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                             )
                         }
                     }
                 }
             }
             }
+        }
         }
         DropdownMenu(menu, { menu = false }) {
             Text(
@@ -814,10 +1011,14 @@ private fun MessageItem(
                 color = dim,
             )
             if (unsent.isNotEmpty()) {
-                if (canAnswer) DropdownMenuItem({ Text("Try Again") }, { menu = false; onResend(unsent) })
+                if (canAnswer) DropdownMenuItem(
+                    { Text("Try Again") }, { menu = false; onResend(unsent) },
+                    leadingIcon = { Icon(Icons.Default.Refresh, null) },
+                )
                 DropdownMenuItem(
                     { Text("Delete", color = MaterialTheme.colorScheme.error) },
                     { menu = false; onDiscard(unsent) },
+                    leadingIcon = { Icon(Icons.Outlined.DeleteOutline, null, tint = MaterialTheme.colorScheme.error) },
                 )
             }
             if (answerable) {
@@ -826,18 +1027,36 @@ private fun MessageItem(
                     { menu = false; picker = true },
                     leadingIcon = { Icon(Icons.Default.AddReaction, null) },
                 )
-                DropdownMenuItem({ Text("Reply") }, { menu = false; onReply() })
+                DropdownMenuItem(
+                    { Text("Reply") }, { menu = false; onReply() },
+                    leadingIcon = { Icon(Icons.AutoMirrored.Filled.Reply, null) },
+                )
             }
             if (body is MessageBody.Text) {
-                DropdownMenuItem({ Text("Copy Text") }, { menu = false; clipboard.setText(AnnotatedString(body.text)) })
-                DropdownMenuItem({ Text("Select Text") }, { menu = false; selecting = true })
+                DropdownMenuItem(
+                    { Text("Copy Text") }, { menu = false; clipboard.setText(AnnotatedString(body.text)) },
+                    leadingIcon = { Icon(Icons.Default.ContentCopy, null) },
+                )
+                DropdownMenuItem(
+                    { Text("Select Text") }, { menu = false; selecting = true },
+                    leadingIcon = { Icon(Icons.Default.TextFields, null) },
+                )
             }
             if (body is MessageBody.Attachment && !body.attachment.voice) {
-                DropdownMenuItem({ Text("Save") }, { menu = false; save.launch(body.attachment.name) })
+                DropdownMenuItem(
+                    { Text("Save") }, { menu = false; save.launch(body.attachment.name) },
+                    leadingIcon = { Icon(Icons.Default.Download, null) },
+                )
             }
             if (answerable && outgoing) {
-                if (editable(message)) DropdownMenuItem({ Text("Edit") }, { menu = false; onEdit() })
-                DropdownMenuItem({ Text("Delete", color = MaterialTheme.colorScheme.error) }, { menu = false; onDelete() })
+                if (editable(message)) DropdownMenuItem(
+                    { Text("Edit") }, { menu = false; onEdit() },
+                    leadingIcon = { Icon(Icons.Outlined.Edit, null) },
+                )
+                DropdownMenuItem(
+                    { Text("Delete", color = MaterialTheme.colorScheme.error) }, { menu = false; onDelete() },
+                    leadingIcon = { Icon(Icons.Outlined.DeleteOutline, null, tint = MaterialTheme.colorScheme.error) },
+                )
             }
         }
         if (picker) {
@@ -912,7 +1131,7 @@ private fun AlbumView(client: TetherClient, members: List<Message>, onMenu: () -
             HorizontalPager(pager, Modifier.size(ALBUM_PAGE), pageSpacing = 8.dp) { page ->
                 val shown = pictures[page]
                 if (shown.mime.startsWith("video/")) {
-                    Box(Modifier.size(ALBUM_PAGE).clip(RoundedCornerShape(4.dp)), contentAlignment = Alignment.Center) {
+                    Box(Modifier.size(ALBUM_PAGE).clip(RoundedCornerShape(12.dp)), contentAlignment = Alignment.Center) {
                         AttachmentView(client, shown.copy(caption = null), onSave = {}, onMenu = onMenu)
                     }
                 } else {
@@ -989,7 +1208,7 @@ private fun sameDay(a: Long, b: Long): Boolean {
 private fun AttachmentView(client: TetherClient, attachment: Attachment, onSave: () -> Unit, onMenu: () -> Unit) {
     val video = attachment.mime.startsWith("video/")
     if (attachment.mime.startsWith("image/") && attachment.size < INLINE_LIMIT) {
-        Picture(client, attachment, onSave = onSave, onLongPress = onMenu) { Text("🖼 ${attachment.name}") }
+        Picture(client, attachment, onSave = onSave, onLongPress = onMenu) { FileCard(attachment, onSave) }
     } else if (video && attachment.size < PLAY_LIMIT) {
         VideoMessage(client, attachment)
     } else if (attachment.mime.startsWith("audio/") && attachment.size < PLAY_LIMIT) {
@@ -997,13 +1216,39 @@ private fun AttachmentView(client: TetherClient, attachment: Attachment, onSave:
         VoiceMessage(client, attachment)
     } else {
         // Tap a file to save it.
-        Text(
-            "📎 ${attachment.name} (${size(attachment.size)})",
-            Modifier.clickable(onClickLabel = "Save", onClick = onSave),
-            textDecoration = TextDecoration.Underline,
-        )
+        FileCard(attachment, onSave)
     }
     attachment.caption?.let { Text(it, Modifier.padding(top = 4.dp)) }
+}
+
+/** What's in a message that isn't text: a call, a file. */
+@Composable
+private fun Card(onClick: (() -> Unit)? = null, label: String? = null, content: @Composable RowScope.() -> Unit) {
+    Surface(
+        Modifier.padding(vertical = 2.dp).widthIn(max = 300.dp).clip(RoundedCornerShape(12.dp))
+            .then(if (onClick != null) Modifier.clickable(onClickLabel = label, onClick = onClick) else Modifier),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+    ) {
+        Row(
+            Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            content = content,
+        )
+    }
+}
+
+/** A file to save. */
+@Composable
+private fun FileCard(attachment: Attachment, onSave: () -> Unit) {
+    Card(onSave, "Save") {
+        Icon(Icons.AutoMirrored.Outlined.InsertDriveFile, null, tint = MaterialTheme.colorScheme.primary)
+        Column(Modifier.weight(1f, fill = false)) {
+            Text(attachment.name, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
+            Text(size(attachment.size), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Icon(Icons.Default.Download, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
 }
 
 /** The picked file's name and contents; refuses ones too big to send. */
@@ -1041,7 +1286,8 @@ private fun Composer(
     onLook: (Outgoing) -> Unit,
     onRemove: (Outgoing) -> Unit,
     enabled: Boolean,
-    typing: List<String>,
+    /** Who it goes to. */
+    to: String?,
     replyingTo: Message?,
     onCancelReply: () -> Unit,
     /** Up on a keyboard, in an empty box: change your last message. */
@@ -1065,27 +1311,26 @@ private fun Composer(
         if (replyingTo != null) runCatching { focus.requestFocus() }
     }
     Column(Modifier.fillMaxWidth().navigationBarsPadding().imePadding()) {
-        if (typing.isNotEmpty()) {
-            Text(
-                when (typing.size) {
-                    1 -> "${typing[0]} is typing…"
-                    2 -> "${typing[0]} and ${typing[1]} are typing…"
-                    else -> "Several people are typing…"
-                },
-                Modifier.padding(horizontal = 20.dp, vertical = 2.dp),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
         replyingTo?.let { message ->
-            Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    "Replying to ${if (message.outgoing) "yourself" else message.senderUsername}: ${message.preview}",
-                    Modifier.weight(1f),
-                    style = MaterialTheme.typography.bodySmall,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+            Row(
+                Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp, top = 4.dp).height(IntrinsicSize.Min),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(Modifier.width(3.dp).fillMaxHeight().padding(vertical = 4.dp).background(MaterialTheme.colorScheme.primary, CircleShape))
+                Column(Modifier.weight(1f).padding(start = 10.dp)) {
+                    Text(
+                        "Replying to ${if (message.outgoing) "yourself" else message.senderUsername}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    Text(
+                        message.preview,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
                 IconButton(onCancelReply) { Icon(Icons.Default.Close, "Cancel Reply") }
             }
         }
@@ -1102,14 +1347,24 @@ private fun Composer(
             return@Column
         }
         if (picked.isNotEmpty()) PickedRow(picked, onLook, onRemove)
-        Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box {
+        // The buttons stay at the bottom as the text grows.
+        Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.Bottom) {
+            Box(Modifier.padding(bottom = 4.dp)) {
                 var attaching by remember { mutableStateOf(false) }
                 IconButton({ attaching = true }, enabled = enabled) { Icon(Icons.Default.AttachFile, "Send a File") }
                 DropdownMenu(attaching, { attaching = false }) {
-                    DropdownMenuItem({ Text("Take Photo") }, { attaching = false; onCamera() })
-                    DropdownMenuItem({ Text("Photo or Video") }, { attaching = false; onMedia() })
-                    DropdownMenuItem({ Text("File") }, { attaching = false; onFile() })
+                    DropdownMenuItem(
+                        { Text("Take Photo") }, { attaching = false; onCamera() },
+                        leadingIcon = { Icon(Icons.Outlined.PhotoCamera, null) },
+                    )
+                    DropdownMenuItem(
+                        { Text("Photo or Video") }, { attaching = false; onMedia() },
+                        leadingIcon = { Icon(Icons.Outlined.Image, null) },
+                    )
+                    DropdownMenuItem(
+                        { Text("File") }, { attaching = false; onFile() },
+                        leadingIcon = { Icon(Icons.AutoMirrored.Outlined.InsertDriveFile, null) },
+                    )
                 }
             }
             TextField(
@@ -1118,7 +1373,7 @@ private fun Composer(
                     field = it
                     if (it.text != draft) onDraft(it.text)
                 },
-                placeholder = { Text("Message") },
+                placeholder = { Text(to?.let { "Message $it" } ?: "Message", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 trailingIcon = {
                     Row {
                         IconButton({ emojis = true }, enabled = enabled) { Icon(Icons.Outlined.EmojiEmotions, "Insert an Emoji") }
@@ -1128,6 +1383,7 @@ private fun Composer(
                     }
                 },
                 enabled = enabled,
+                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
                 maxLines = 6,
                 shape = RoundedCornerShape(24.dp),
                 colors = TextFieldDefaults.colors(
@@ -1158,11 +1414,11 @@ private fun Composer(
                 }
             }
             if (draft.isBlank() && picked.isEmpty()) {
-                FilledIconButton(onRecord, Modifier.padding(start = 8.dp), enabled = enabled) {
+                FilledIconButton(onRecord, Modifier.padding(start = 8.dp, bottom = 4.dp).size(48.dp), enabled = enabled) {
                     Icon(Icons.Default.Mic, "Record a Voice Message")
                 }
             } else {
-                FilledIconButton(onSend, Modifier.padding(start = 8.dp), enabled = enabled) {
+                FilledIconButton(onSend, Modifier.padding(start = 8.dp, bottom = 4.dp).size(48.dp), enabled = enabled) {
                     Icon(Icons.AutoMirrored.Filled.Send, "Send")
                 }
             }

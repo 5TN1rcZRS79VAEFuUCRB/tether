@@ -1231,7 +1231,8 @@ impl Client {
                 // Not a new chat that didn't get anywhere: starting it again picks it up.
                 "SELECT group_id FROM conversations WHERE merged_into IS NULL AND (dm_peer IS NULL OR EXISTS
                  (SELECT 1 FROM messages WHERE messages.group_id = conversations.group_id))
-                 ORDER BY last_activity DESC",
+                 ORDER BY COALESCE((SELECT MAX(received_at) FROM messages
+                     WHERE messages.group_id = conversations.group_id), last_activity) DESC",
             )?
             .query_map([], |row| row.get(0))?
             .collect::<std::result::Result<_, _>>()?;
@@ -1292,12 +1293,15 @@ impl Client {
         };
         let last_message = connection
             .query_row(
-                "SELECT body, sender_user_id FROM messages WHERE group_id = ?1 ORDER BY received_at DESC LIMIT 1",
+                "SELECT body, sender_user_id, received_at FROM messages WHERE group_id = ?1 ORDER BY received_at DESC LIMIT 1",
                 params![conversation_id],
-                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, i64>(2)?)),
             )
-            .optional()?
-            .and_then(|(body, sender)| Some((serde_json::from_str::<MessageBody>(&body).ok()?, sender)));
+            .optional()?;
+        // A device joining or a change of keys isn't activity anyone would see.
+        let last_activity = last_message.as_ref().map_or(last_activity, |(.., received_at)| *received_at);
+        let last_message =
+            last_message.and_then(|(body, sender, _)| Some((serde_json::from_str::<MessageBody>(&body).ok()?, sender)));
         let last_sender = last_message.as_ref().and_then(|(body, sender)| match body {
             MessageBody::Notice { .. } => None,
             _ if *sender == self.account().user_id => Some("You".to_owned()),

@@ -22,8 +22,12 @@ struct ChatView: View {
     /// The message just jumped to from a reply, lit up for a moment.
     @State private var highlighted: String?
     @State private var reporting: ReportView.Subject?
-    @State private var choosingPicture = false
-    @State private var groupPicture: PhotosPickerItem?
+    @State private var showingDetails = false
+    /// The first message you hadn't read when you came in: the line over it stays while you're here.
+    @State private var newFrom: String?
+    /// Well up from the newest message, and what was newest when you left it.
+    @State private var away = false
+    @State private var lastSeen: String?
     /// How many messages to show: more load as you scroll up to the oldest.
     @State private var limit: UInt32 = Self.page
     @State private var loadingOlder = false
@@ -57,7 +61,11 @@ struct ChatView: View {
             }
             .defaultScrollAnchor(.bottom)
             .scrollDismissesKeyboard(.interactively)
-            .modifier(FollowNewest(newest: messages.last, scroll: scroll))
+            .modifier(FollowNewest(newest: messages.last, scroll: scroll, away: $away))
+            .overlay(alignment: .bottomTrailing) { if away { downButton(scroll) } }
+            .animation(.snappy(duration: 0.2), value: away)
+            .onChange(of: away, initial: true) { lastSeen = messages.last?.id }
+            .overlay { if messages.isEmpty, conversation?.state == .active { hello } }
             // The message being changed comes into view, so its box can take the cursor.
             .onChange(of: editing?.id) {
                 if let id = editing?.id { withAnimation { scroll.scrollTo(id, anchor: .center) } }
@@ -72,10 +80,24 @@ struct ChatView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .principal) {
-                HStack {
-                    Avatar(name: conversation?.title ?? "", size: 30, picture: model.picture(conversation?.pictureId))
-                    Text(conversation?.title ?? "").font(.headline).lineLimit(1)
+                Button { showingDetails = true } label: {
+                    HStack {
+                        Avatar(name: conversation?.title ?? "", size: 32, picture: model.picture(conversation?.pictureId))
+                        VStack(alignment: .leading, spacing: 0) {
+                            Text(conversation?.title ?? "").font(.headline)
+                            if let under {
+                                Text(under)
+                                    .font(.caption)
+                                    .foregroundStyle(typing.isEmpty ? AnyShapeStyle(.secondary) : AnyShapeStyle(.tint))
+                            }
+                        }
+                        .lineLimit(1)
+                    }
+                    .contentShape(.rect)
                 }
+                .buttonStyle(.plain)
+                .disabled(conversation == nil)
+                .accessibilityHint("Shows details")
             }
             if let conversation, conversation.state == .active {
                 ToolbarItemGroup(placement: .topBarTrailing) {
@@ -83,27 +105,25 @@ struct ChatView: View {
                     Button("Video Call", systemImage: "video") { model.calls.start(conversation, video: true) }
                 }
             }
-            if conversation?.kind == .group, conversation?.state == .active {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Menu("Group Menu", systemImage: "ellipsis.circle") {
-                        Button("Change Picture", systemImage: "photo") { choosingPicture = true }
-                        if model.picture(id) != nil {
-                            Button("Remove Picture", systemImage: "trash", role: .destructive) { setGroupPicture(nil) }
+        }
+        .sheet(isPresented: $showingDetails) {
+            if let conversation {
+                DetailsView(
+                    client: client, conversation: conversation,
+                    onChanged: { Task { await reload() } },
+                    onGone: onClose,
+                    onReport: { person in
+                        // Once this one is out of the way.
+                        Task {
+                            try? await Task.sleep(for: .milliseconds(600))
+                            reporting = .init(person: person)
                         }
                     }
-                }
+                )
             }
         }
-        .toolbar {
-            if let person, conversation?.state != .request {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Menu("More", systemImage: "ellipsis.circle") {
-                        Button(person.blocked ? "Unblock" : "Block", systemImage: "hand.raised") { setBlocked(person) }
-                        Button("Report…", systemImage: "exclamationmark.bubble") { reporting = .init(person: person) }
-                    }
-                }
-            }
-        }
+        // It would cover the call.
+        .onChange(of: model.calls.active?.uuid) { showingDetails = false }
         .sheet(item: $reporting) { subject in
             ReportView(client: client, subject: subject) {
                 if conversation?.kind == .dm { onClose() }
@@ -123,18 +143,6 @@ struct ChatView: View {
         }
         .onReceive(model.events, perform: heard)
         .onChange(of: model.active) { if model.active { Task { await reload() } } }
-        .photosPicker(isPresented: $choosingPicture, selection: $groupPicture, matching: .images)
-        .onChange(of: groupPicture) {
-            guard let picked = groupPicture else { return }
-            groupPicture = nil
-            Task {
-                if let data = try? await picked.loadTransferable(type: Data.self), let square = squarePicture(data) {
-                    setGroupPicture(square)
-                } else {
-                    error = "Couldn't read that picture."
-                }
-            }
-        }
         .sheet(item: $reactingTo) { message in
             let mine = message.reactions.first { $0.mine }?.emoji
             // Choosing your current reaction again takes it back.
@@ -154,22 +162,55 @@ struct ChatView: View {
         .sheet(item: $sharing, onDismiss: { lastShared?.delete() }) { ShareSheet(file: $0) }
     }
 
-    /// The other person, in a DM.
-    private var person: Person? { conversation?.kind == .dm ? conversation?.members.first : nil }
-
-    private func setBlocked(_ person: Person) {
-        Task {
-            do {
-                if person.blocked {
-                    try await client.unblock(userId: person.userId)
-                } else {
-                    try await client.block(userId: person.userId)
-                }
-            } catch {
-                self.error = error.text
-            }
-            await reload()
+    /// Under the name: who's typing, or how many are in it.
+    private var under: String? {
+        let group = conversation?.kind == .group
+        switch typing.count {
+        case 0: return group ? "\((conversation?.members.count ?? 0) + 1) people" : nil
+        case 1: return group ? "\(typing[0]) is typing…" : "typing…"
+        case 2: return "\(typing[0]) and \(typing[1]) are typing…"
+        default: return "Several people are typing…"
         }
+    }
+
+    /// Nothing here yet.
+    private var hello: some View {
+        VStack(spacing: 8) {
+            Avatar(name: conversation?.title ?? "", size: 80, picture: model.picture(conversation?.pictureId))
+            Text(conversation?.title ?? "").font(.title3.weight(.semibold))
+            Text("Say hello. Only the people in this chat can read it.")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+        }
+        .padding(32)
+        .accessibilityElement(children: .combine)
+    }
+
+    /// Back to the newest message, with how many came while you were away from it.
+    private func downButton(_ scroll: ScrollViewProxy) -> some View {
+        let missed = messages.reversed().prefix { $0.id != lastSeen }.filter { !$0.outgoing }.count
+        return Button("Go to the Newest Message", systemImage: "chevron.down") {
+            withAnimation(.snappy(duration: 0.25)) { scroll.scrollTo(FollowNewest.end, anchor: .bottom) }
+        }
+        .labelStyle(.iconOnly)
+        .font(.body.weight(.semibold))
+        .frame(width: 40, height: 40)
+        .background(.regularMaterial, in: .circle)
+        .overlay(alignment: .top) {
+            if missed > 0 {
+                Text(missed > 99 ? "99+" : "\(missed)")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 1)
+                    .background(.tint, in: .capsule)
+                    .offset(y: -8)
+            }
+        }
+        .shadow(color: .black.opacity(0.15), radius: 4, y: 1)
+        .padding(12)
+        .transition(.scale.combined(with: .opacity))
     }
 
     @ViewBuilder
@@ -182,7 +223,7 @@ struct ChatView: View {
         case .left:
             Text("You're no longer in this conversation.").foregroundStyle(.secondary).padding().frame(maxWidth: .infinity)
         default:
-            Composer(client: client, id: id, typing: typing, replyingTo: $replyingTo, error: $error) {
+            Composer(client: client, id: id, to: conversation?.title, replyingTo: $replyingTo, error: $error) {
                 if let last = messages.last(where: \.editable) {
                     replyingTo = nil
                     editing = last
@@ -194,7 +235,11 @@ struct ChatView: View {
 
     @ViewBuilder
     private func row(_ message: Message, after previous: Message?, newestMine: String?, album: [Message]?, scroll: ScrollViewProxy) -> some View {
-        let heading = !message.continues(previous)
+        let new = newFrom != nil && (message.id == newFrom || album?.contains { $0.id == newFrom } == true)
+        // Over the oldest one only once there's nothing before it to load.
+        let day = previous.map { !Calendar.current.isDate($0.date, inSameDayAs: message.date) } ?? (messages.count < Int(limit))
+        if day || new { ChatDivider(day: day ? message.date.dayName : nil, new: new) }
+        let heading = new || !message.continues(previous)
         MessageRow(
             client: client,
             message: message,
@@ -334,16 +379,6 @@ struct ChatView: View {
         }
     }
 
-    private func setGroupPicture(_ image: Data?) {
-        Task {
-            do {
-                try await client.setGroupPicture(conversationId: id, image: image, mime: image == nil ? "" : "image/jpeg")
-            } catch {
-                self.error = "Couldn't change the group's picture: \(error.text)"
-            }
-        }
-    }
-
     private func heard(_ event: Event) {
         switch event {
         case .message(let message, _) where message.conversationId == id: Task { await reload() }
@@ -384,6 +419,14 @@ struct ChatView: View {
             // to them is the movement, and the two animated together made
             // the chat drop and spring back when you sent one.
             let arrived = loaded.1.last?.id != messages.last?.id || loaded.1.count != messages.count
+            if conversation == nil {
+                // What you hadn't read, as far as it's here.
+                let theirs = loaded.1.filter { if case .notice = $0.body { false } else { !$0.outgoing } }
+                let unread = Int(loaded.0.unread)
+                newFrom = unread > 0 && unread <= theirs.count ? theirs[theirs.count - unread].id : nil
+            } else if arrived, loaded.1.last?.outgoing == true {
+                newFrom = nil
+            }
             withAnimation(arrived ? nil : .snappy(duration: 0.25)) { (conversation, messages) = loaded }
         }
         if reading { try? await client.sendReadReceipt(conversationId: id) }
@@ -396,6 +439,8 @@ private struct FollowNewest: ViewModifier {
     static let end = "end of the chat"
     let newest: Message?
     let scroll: ScrollViewProxy
+    /// Well up from the newest message.
+    @Binding var away: Bool
     @State private var following = true
     /// The chat opens at the newest message without gliding there.
     @State private var opened = Date.now
@@ -450,6 +495,11 @@ private struct FollowNewest: ViewModifier {
                         try? await Task.sleep(for: .milliseconds(400))
                         if following { toNewest(animated: false) }
                     }
+                }
+                .onScrollGeometryChange(for: Bool.self) {
+                    $0.contentSize.height + $0.contentInsets.bottom - $0.visibleRect.maxY > $0.containerSize.height / 2
+                } action: { _, now in
+                    away = now
                 }
                 // Left below its end, as when the keyboard went away with the
                 // app in the background: blank space under the newest message.
@@ -573,7 +623,7 @@ struct MessageRow: View {
                 VStack(alignment: .leading, spacing: 2) {
                     if heading {
                         HStack(alignment: .firstTextBaseline) {
-                            Text(name).font(.subheadline.bold()).foregroundStyle(message.outgoing ? AnyShapeStyle(.tint) : AnyShapeStyle(.primary))
+                            Text(name).font(.subheadline.weight(.semibold)).foregroundStyle(message.outgoing ? AnyShapeStyle(.tint) : AnyShapeStyle(.primary))
                             Text(message.date, style: .time).font(.caption2).foregroundStyle(.secondary)
                         }
                     }
@@ -625,10 +675,14 @@ struct MessageRow: View {
                 AttachmentView(client: client, attachment: attachment) { onAction(.save) }
             }
         case .call(_, let video, let ended):
-            Label((video ? "Video call" : "Call") + (ended ? " ended" : ""), systemImage: video ? "video.fill" : "phone.fill")
-            if !ended, canAnswer { Button("Join") { onAction(.join) }.buttonStyle(.bordered) }
+            HStack(spacing: 12) {
+                Label((video ? "Video call" : "Call") + (ended ? " ended" : ""), systemImage: video ? "video.fill" : ended ? "phone.down.fill" : "phone.fill")
+                    .foregroundStyle(ended ? .secondary : .primary)
+                if !ended, canAnswer { Button("Join") { onAction(.join) }.buttonStyle(.borderedProminent).controlSize(.small) }
+            }
+            .messageCard()
         case .deleted:
-            Text("Message deleted").foregroundStyle(.secondary)
+            Text("Message deleted").italic().foregroundStyle(.secondary)
         case .notice:
             EmptyView()
         }
@@ -676,9 +730,10 @@ struct MessageRow: View {
                     onReact(reaction.mine ? nil : reaction.emoji)
                 }
                 .buttonStyle(.plain)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 2)
-                .background(reaction.mine ? AnyShapeStyle(.tint.opacity(0.3)) : AnyShapeStyle(.quaternary), in: .rect(cornerRadius: 8))
+                .padding(.horizontal, 10)
+                .padding(.vertical, 4)
+                .background(reaction.mine ? AnyShapeStyle(.tint.opacity(0.2)) : AnyShapeStyle(.quaternary), in: .capsule)
+                .overlay { if reaction.mine { Capsule().strokeBorder(.tint, lineWidth: 1) } }
                 .disabled(!canAnswer)
             }
         }
@@ -737,11 +792,11 @@ private struct QuoteView: View {
     var body: some View {
         Button(action: onTap) {
             VStack(alignment: .leading) {
-                if !quote.senderUsername.isEmpty { Text(quote.senderUsername).font(.caption.bold()) }
+                if !quote.senderUsername.isEmpty { Text(quote.senderUsername).font(.caption.weight(.semibold)) }
                 Text(quote.preview).font(.caption).lineLimit(2).multilineTextAlignment(.leading)
             }
             .padding(.leading, 10)
-            .overlay(alignment: .leading) { Capsule().frame(width: 3).opacity(0.5) }
+            .overlay(alignment: .leading) { Capsule().fill(.tint).frame(width: 3).opacity(0.6) }
             .foregroundStyle(.secondary)
         }
         .buttonStyle(.plain)
@@ -807,7 +862,8 @@ private struct RequestBar: View {
 private struct Composer: View {
     let client: TetherClient
     let id: String
-    let typing: [String]
+    /// Who it goes to.
+    let to: String?
     @Binding var replyingTo: Message?
     @Binding var error: String?
     /// Up on a keyboard, in an empty box: change your last message.
@@ -829,17 +885,17 @@ private struct Composer: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            if !typing.isEmpty {
-                Text(typing.count > 2 ? "Several people are typing…"
-                    : typing.joined(separator: " and ") + (typing.count == 1 ? " is typing…" : " are typing…"))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
             if let message = replyingTo {
                 HStack {
-                    Text("Replying to \(message.outgoing ? "yourself" : message.senderUsername): \(message.preview)")
-                        .font(.caption)
-                        .lineLimit(1)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("Replying to \(message.outgoing ? "yourself" : message.senderUsername)")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.tint)
+                        Text(message.preview).font(.caption).foregroundStyle(.secondary)
+                    }
+                    .lineLimit(1)
+                    .padding(.leading, 10)
+                    .overlay(alignment: .leading) { Capsule().fill(.tint).frame(width: 3) }
                     Spacer()
                     Button("Cancel Reply", systemImage: "xmark") { replyingTo = nil }.labelStyle(.iconOnly)
                 }
@@ -858,6 +914,7 @@ private struct Composer: View {
         .onDisappear {
             recorder?.cancel()
             Drafts[id] = draft.text
+            if !draft.empty { Task { try? await client.setTyping(conversationId: id, typing: false) } }
         }
         .fullScreenCover(isPresented: $takingPhoto) {
             CameraView { photo in prepare([{ try await offMain { try Outgoing(photo: photo) } }]) }.ignoresSafeArea()
@@ -897,8 +954,11 @@ private struct Composer: View {
             MessageField(draft: draft, onEdit: edited, onUp: onEditLast)
                 .overlay(alignment: .topLeading) {
                     if draft.empty {
-                        Text("Message")
+                        Text(to.map { "Message \($0)" } ?? "Message")
                             .foregroundStyle(.tertiary)
+                            .lineLimit(1)
+                            // Not under the camera.
+                            .padding(.trailing, 32)
                             .padding(.horizontal, 12)
                             .padding(.vertical, 8)
                             .allowsHitTesting(false)
@@ -1145,7 +1205,7 @@ private struct PickedView: View {
                         }
                         .accessibilityLabel(item.file.name)
                 } else {
-                    Label(item.file.name, systemImage: "paperclip").padding()
+                    Label(item.file.name, systemImage: "doc").padding()
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
