@@ -172,6 +172,17 @@ pub fn shortcuts(parent: &impl IsA<gtk::Widget>) {
                 ("Select all messages", "Ctrl+A"),
             ],
         ),
+        (
+            "Calls",
+            &[
+                ("Mute or unmute", "Ctrl+M"),
+                ("Deafen or undeafen", "Ctrl+Shift+M"),
+                ("Camera on or off", "Ctrl+E"),
+                ("Share your screen", "Ctrl+Shift+E"),
+                ("Full screen", "F11"),
+                ("Leave the call", "Ctrl+Shift+H"),
+            ],
+        ),
         ("Tether", &[("Your account", "Ctrl+,"), ("Close the window", "Ctrl+W"), ("Quit", "Ctrl+Q")]),
     ] {
         let group = adw::PreferencesGroup::builder().title(title).build();

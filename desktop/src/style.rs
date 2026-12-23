@@ -258,9 +258,23 @@ button.reaction.mine {
 .recording-dot {
     color: var(--error-color);
 }
-.call-banner > revealer > widget {
-    background-color: var(--success-bg-color);
-    color: var(--success-fg-color);
+/* Over the chat while a call goes on. */
+.call-bar {
+    margin: 6px 8px 0 8px;
+    padding: 4px;
+    border-radius: 999px;
+    background-color: #26a269;
+    color: white;
+}
+.call-bar button {
+    min-height: 32px;
+    min-width: 32px;
+    padding: 0;
+    color: white;
+}
+.call-bar > button:first-child {
+    padding: 0 12px;
+    border-radius: 999px;
 }
 .typing {
     font-size: 0.85em;
@@ -323,21 +337,86 @@ button.reaction.mine {
 .mirrored {
     transform: scaleX(-1);
 }
+/* Dark whatever the rest is, as pictures look best. */
+.call-window {
+    background-color: #131417;
+    color: white;
+}
+.call-window headerbar {
+    background: none;
+    box-shadow: none;
+    color: white;
+}
+.call-window > .bottom-bar,
+.call-window > .top-bar {
+    background: none;
+    box-shadow: none;
+}
+.call-stage {
+    margin: 0 8px;
+}
 .call-tile {
-    border-radius: 12px;
-    background-color: alpha(currentColor, 0.08);
+    border-radius: 14px;
+    background-color: #23252b;
+    color: white;
+    transition: outline-color 150ms;
+    outline: 3px solid transparent;
+    outline-offset: -3px;
+}
+/* The one in the corner stands out from the one it's on. */
+.call-tile.floating {
+    background-color: #363942;
+    box-shadow: 0 2px 10px rgba(0, 0, 0, 0.5);
+}
+.call-tile.speaking {
+    outline-color: #33d17a;
+}
+/* A frame round nearly the whole window would be a bit much. */
+.call-tile.large.speaking {
+    outline-color: transparent;
+}
+.call-tile.large.speaking .call-name {
+    background-color: #26a269;
+}
+.call-picture.video {
+    background-color: #0a0b0c;
+}
+.call-window:focus {
+    outline: none;
+}
+.call-tile avatar {
+    transition: box-shadow 150ms;
+}
+.call-tile.speaking avatar {
+    box-shadow: 0 0 0 5px alpha(#33d17a, 0.45);
 }
 /* One person's camera or screen on the whole window. */
 .call-full {
     background-color: black;
 }
+.call-full .call-stage {
+    margin: 0;
+}
 .call-full .call-tile {
     border-radius: 0;
     background-color: black;
+    outline-color: transparent;
 }
-.call-tile.speaking {
-    outline: 3px solid var(--accent-color);
-    outline-offset: -3px;
+.call-ringing {
+    border-radius: 9999px;
+    animation: call-ringing 2s ease-out infinite;
+}
+@keyframes call-ringing {
+    from { box-shadow: 0 0 0 0 alpha(#33d17a, 0.55); }
+    70% { box-shadow: 0 0 0 26px alpha(#33d17a, 0); }
+    to { box-shadow: 0 0 0 26px alpha(#33d17a, 0); }
+}
+.call-status {
+    margin: 12px;
+    padding: 6px 14px;
+    border-radius: 999px;
+    background-color: rgba(0, 0, 0, 0.7);
+    color: #f8e45c;
 }
 .call-name {
     margin: 8px;
@@ -345,6 +424,11 @@ button.reaction.mine {
     border-radius: 6px;
     background-color: rgba(0, 0, 0, 0.55);
     color: white;
+}
+.call-tile.small .call-name {
+    margin: 5px;
+    padding: 1px 6px;
+    font-size: 0.85em;
 }
 .call-connection {
     color: #f8e45c;
@@ -356,21 +440,92 @@ button.reaction.mine {
     background-color: var(--error-bg-color);
     color: var(--error-fg-color);
 }
+.call-tools {
+    opacity: 0;
+    transition: opacity 150ms;
+}
+.call-tile:hover .call-tools,
+.call-tools:focus-within {
+    opacity: 1;
+}
+.idle .call-tile .call-tools {
+    opacity: 0;
+}
+.call-tool,
 .call-volume > button {
-    min-width: 32px;
-    min-height: 32px;
+    min-width: 34px;
+    min-height: 34px;
     padding: 0;
     border-radius: 9999px;
-    background-color: rgba(0, 0, 0, 0.55);
+    background: none;
+    background-color: rgba(0, 0, 0, 0.6);
     color: white;
 }
+.call-tool:hover,
 .call-volume > button:hover,
 .call-volume > button:checked {
-    background-color: rgba(0, 0, 0, 0.75);
+    background-color: rgba(0, 0, 0, 0.85);
+}
+.call-tile.small .call-tool,
+.call-tile.small .call-volume > button {
+    min-width: 28px;
+    min-height: 28px;
+}
+.call-controls.osd {
+    padding: 10px 18px;
+    border-radius: 24px;
+    background-color: rgba(20, 21, 24, 0.85);
 }
 .call-control {
-    min-width: 52px;
-    min-height: 52px;
+    min-width: 50px;
+    min-height: 50px;
+    padding: 0;
+    background-color: rgba(255, 255, 255, 0.13);
+    color: white;
+}
+.call-control:hover {
+    background-color: rgba(255, 255, 255, 0.2);
+}
+/* What others can see of you: lit while they can. */
+.call-control.shows:checked {
+    background-color: white;
+    color: #131417;
+}
+/* Nobody hears you, or you hear nobody: not to be missed. */
+.call-control.hears:not(:checked),
+.call-control.deafen:checked {
+    background-color: #f66151;
+    color: #2b0906;
+}
+.call-more {
+    min-width: 22px;
+    min-height: 28px;
+    padding: 0;
+    margin-bottom: 20px;
+    color: white;
+}
+.call-caption {
+    font-size: 0.8em;
+    opacity: 0.75;
+}
+button.hang-up {
+    background-color: #e01b24;
+    color: white;
+}
+button.hang-up:hover {
+    background-color: #ed333b;
+}
+button.answer {
+    background-color: #26a269;
+    color: white;
+}
+button.answer:hover {
+    background-color: #2ec27e;
+}
+.call-answer {
+    min-width: 64px;
+    min-height: 64px;
+    -gtk-icon-size: 26px;
 }
 button.small {
     padding: 2px 12px;

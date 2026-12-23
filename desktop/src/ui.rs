@@ -18,7 +18,7 @@ use tether_core::{
 
 use crate::{
     DEFAULT_SERVER, autostart,
-    call::Calls,
+    call::{CallPage, Calls, Press},
     clock,
     conversation::{ConversationView, Draft},
     dialogs, keystore, microphone, onboarding, pictures, rt, tray,
@@ -118,9 +118,8 @@ pub struct Ui {
     /// What the content side shows: a conversation, the call, or nothing.
     content_slot: adw::Bin,
     /// "Back to Call", while a call runs out of sight.
-    call_banner: adw::Banner,
-    /// The running call's page, and the conversation's title.
-    call: RefCell<Option<(gtk::Widget, String)>>,
+    call_bar: gtk::Revealer,
+    call: RefCell<Option<CallPage>>,
     showing_call: Cell<bool>,
     toasts: adw::ToastOverlay,
     clock_banner: adw::Banner,
@@ -271,10 +270,9 @@ impl Ui {
         let sidebar = adw::NavigationPage::builder().title("Tether").child(&sidebar_toolbar).build();
 
         let content_slot = adw::Bin::builder().child(&empty_page()).vexpand(true).build();
-        let call_banner = adw::Banner::builder().button_label("Back to Call").build();
-        call_banner.add_css_class("call-banner");
+        let call_bar = gtk::Revealer::new();
         let content_box = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        content_box.append(&call_banner);
+        content_box.append(&call_bar);
         content_box.append(&content_slot);
         let content = adw::NavigationPage::builder().title("Tether").child(&content_box).build();
 
@@ -306,7 +304,7 @@ impl Ui {
             drafts: RefCell::default(),
             content,
             content_slot,
-            call_banner,
+            call_bar,
             call: RefCell::default(),
             showing_call: Cell::new(false),
             toasts,
@@ -323,11 +321,6 @@ impl Ui {
             touched: Rc::new(Cell::new(Instant::now())),
             pictures: pictures::Pictures::default(),
         });
-        ui.call_banner.connect_button_clicked(clone!(
-            #[weak]
-            ui,
-            move |_| ui.show_call()
-        ));
         ui.list.connect_row_selected(clone!(
             #[weak]
             ui,
@@ -1089,30 +1082,33 @@ impl Ui {
         self.content_slot.set_child(Some(page));
         self.content.set_title(title);
         self.showing_call.set(false);
-        self.update_call_banner();
+        self.update_call_bar();
     }
 
-    /// A call started (with its page and the conversation's title) or ended.
-    pub fn set_call(&self, call: Option<(gtk::Widget, String)>) {
+    /// A call started or ended.
+    pub fn set_call(&self, call: Option<CallPage>) {
         let started = call.is_some();
+        if let Some(call) = &call {
+            self.call_bar.set_child(Some(&call.bar));
+        }
         *self.call.borrow_mut() = call;
         if started {
             self.show_call();
         } else if self.showing_call.get() {
             self.show_chat();
         } else {
-            self.update_call_banner();
+            self.update_call_bar();
         }
     }
 
     /// Show the running call.
     pub fn show_call(&self) {
-        let Some((page, title)) = self.call.borrow().clone() else { return };
+        let Some(CallPage { root: page, title, .. }) = self.call.borrow().clone() else { return };
         self.content_slot.set_child(Some(&page));
         self.content.set_title(&format!("Call · {title}"));
         self.showing_call.set(true);
         self.split.set_show_content(true);
-        self.update_call_banner();
+        self.update_call_bar();
     }
 
     /// Back to the conversation (or the empty page), the call going on.
@@ -1127,15 +1123,8 @@ impl Ui {
         }
     }
 
-    fn update_call_banner(&self) {
-        let call = self.call.borrow();
-        match call.as_ref() {
-            Some((_, title)) if !self.showing_call.get() => {
-                self.call_banner.set_title(&format!("In a call with {title}"));
-                self.call_banner.set_revealed(true);
-            }
-            _ => self.call_banner.set_revealed(false),
-        }
+    fn update_call_bar(&self) {
+        self.call_bar.set_reveal_child(self.call.borrow().is_some() && !self.showing_call.get());
     }
 
     fn add_actions(self: &Rc<Self>) {
@@ -1189,8 +1178,20 @@ impl Ui {
         action("next-chat", Box::new(|ui| ui.step(1)));
         action("previous-chat", Box::new(|ui| ui.step(-1)));
         action("close-window", Box::new(|ui| ui.window.close()));
+        action("call-mute", Box::new(|ui| ui.calls.press(Press::Mute)));
+        action("call-deafen", Box::new(|ui| ui.calls.press(Press::Deafen)));
+        action("call-camera", Box::new(|ui| ui.calls.press(Press::Camera)));
+        action("call-share", Box::new(|ui| ui.calls.press(Press::Share)));
+        action("call-leave", Box::new(|ui| ui.calls.press(Press::Leave)));
+        action("call-full-screen", Box::new(|ui| ui.calls.press(Press::FullScreen)));
         for (action, keys) in [
-            ("app.quit", ["<Primary>q"].as_slice()),
+            ("app.call-mute", ["<Primary>m"].as_slice()),
+            ("app.call-deafen", &["<Primary><Shift>m"]),
+            ("app.call-camera", &["<Primary>e"]),
+            ("app.call-share", &["<Primary><Shift>e"]),
+            ("app.call-leave", &["<Primary><Shift>h"]),
+            ("app.call-full-screen", &["F11"]),
+            ("app.quit", &["<Primary>q"]),
             ("app.new-dm", &["<Primary>n"]),
             ("app.new-group", &["<Primary><Shift>n"]),
             ("app.search", &["<Primary>k", "<Primary>f"]),

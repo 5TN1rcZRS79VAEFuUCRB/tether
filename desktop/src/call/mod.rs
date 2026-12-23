@@ -7,6 +7,7 @@ mod capture;
 pub mod engine;
 mod ring;
 mod screen;
+mod stage;
 mod view;
 mod volume;
 
@@ -57,6 +58,27 @@ pub struct Calls {
     ringing: RefCell<Option<Ringing>>,
 }
 
+/// What the main window shows of a call.
+#[derive(Clone)]
+pub struct CallPage {
+    pub root: gtk::Widget,
+    /// The conversation's.
+    pub title: String,
+    /// Goes over the chat while the call is out of sight.
+    pub bar: gtk::Widget,
+}
+
+/// The call's buttons, for the keyboard.
+#[derive(Clone, Copy)]
+pub enum Press {
+    Mute,
+    Deafen,
+    Camera,
+    Share,
+    Leave,
+    FullScreen,
+}
+
 struct Active {
     conversation_id: String,
     dm: bool,
@@ -90,7 +112,7 @@ struct Ringing {
     call_id: String,
     caller: String,
     video: bool,
-    dialog: adw::AlertDialog,
+    dialog: adw::Dialog,
     _ringer: Option<Ringer>,
     timeout: Option<glib::SourceId>,
 }
@@ -124,6 +146,10 @@ impl Calls {
     /// Join a call someone started. Answering a video call turns your camera on.
     pub fn join(self: &Rc<Self>, conversation_id: &str, call_id: &str) {
         let video = self.ringing.borrow().as_ref().is_some_and(|ringing| ringing.call_id == call_id && ringing.video);
+        self.join_with(conversation_id, call_id, video);
+    }
+
+    fn join_with(self: &Rc<Self>, conversation_id: &str, call_id: &str, video: bool) {
         self.stop_ringing(false);
         self.open(conversation_id, Some(call_id.to_owned()), video);
     }
@@ -142,7 +168,12 @@ impl Calls {
             Err(error) => return ui.toast(&error.to_string()),
         };
         let me = ui.client.account();
-        let window = CallWindow::new(&conversation.title, &me.username, ui.picture(&me.user_id).as_ref());
+        let window = CallWindow::new(
+            &conversation.title,
+            ui.picture_of(&conversation).as_ref(),
+            &me.username,
+            ui.picture(&me.user_id).as_ref(),
+        );
         let active = Rc::new(Active {
             conversation_id: conversation_id.to_owned(),
             dm: conversation.kind == ConversationKind::Dm,
@@ -166,6 +197,11 @@ impl Calls {
             #[weak]
             ui,
             move |_| ui.show_chat()
+        ));
+        active.window.back.connect_clicked(clone!(
+            #[weak]
+            ui,
+            move |_| ui.show_call()
         ));
         active.window.connect_volume(clone!(
             #[weak]
@@ -228,7 +264,11 @@ impl Calls {
             active,
             move |button| calls.screen_toggled(&active, button.is_active())
         ));
-        ui.set_call(Some((active.window.root.clone().upcast(), conversation.title.clone())));
+        ui.set_call(Some(CallPage {
+            root: active.window.root.clone().upcast(),
+            title: conversation.title.clone(),
+            bar: active.window.bar.clone().upcast(),
+        }));
         *self.active.borrow_mut() = Some(active.clone());
 
         let calls = self.clone();
@@ -441,7 +481,7 @@ impl Calls {
         }
         if active.ended.get() {
             if let Some(ui) = self.ui() {
-                ui.toast("Call ended.");
+                ui.toast(&ended_text(active));
             }
             return self.hang_up(None);
         }
@@ -461,7 +501,11 @@ impl Calls {
                         return;
                     }
                     if let Some(ui) = calls.ui() {
-                        ui.toast(if hung_up { "Call ended." } else { "Call ended: they didn't come back." });
+                        if hung_up {
+                            ui.toast(&ended_text(&active));
+                        } else {
+                            ui.toast("Call ended: they didn't come back.");
+                        }
                     }
                     calls.hang_up(None);
                 }
@@ -710,32 +754,41 @@ impl Calls {
         }
         self.stop_ringing(false);
         let kind = if video { "video call" } else { "call" };
-        let dialog = adw::AlertDialog::new(Some(&heading), Some(&format!("Incoming {kind}")));
-        dialog.add_responses(&[("decline", "Decline"), ("answer", "Answer")]);
-        dialog.set_response_appearance("decline", adw::ResponseAppearance::Destructive);
-        dialog.set_response_appearance("answer", adw::ResponseAppearance::Suggested);
-        dialog.set_default_response(Some("answer"));
-        dialog.set_close_response("decline");
-        let (conversation, call) = (conversation_id.to_owned(), call_id.to_owned());
-        dialog.connect_response(
-            None,
-            clone!(
+        let picture = ui.picture(from_user_id);
+        let (dialog, buttons) = ringing_dialog(&heading, &caller, picture.as_ref(), video);
+        for (button, with_camera) in buttons.answer {
+            button.connect_clicked(clone!(
                 #[weak(rename_to = calls)]
                 self,
-                move |_, response| {
-                    // Ignore the response of a dialog closed because ringing stopped.
-                    let current = calls.ringing.borrow().as_ref().is_some_and(|ringing| ringing.call_id == call);
-                    if !current {
-                        return;
-                    }
-                    if response == "answer" {
-                        calls.join(&conversation, &call);
-                    } else {
-                        calls.decline(&conversation, &call);
-                    }
+                #[to_owned]
+                conversation_id,
+                #[to_owned]
+                call_id,
+                move |_| calls.join_with(&conversation_id, &call_id, with_camera)
+            ));
+        }
+        buttons.decline.connect_clicked(clone!(
+            #[weak]
+            dialog,
+            move |_| {
+                dialog.close();
+            }
+        ));
+        dialog.connect_closed(clone!(
+            #[weak(rename_to = calls)]
+            self,
+            #[to_owned]
+            conversation_id,
+            #[to_owned]
+            call_id,
+            move |_| {
+                // Not when it closed because the ringing stopped.
+                let ringing = calls.ringing.borrow().as_ref().is_some_and(|ringing| ringing.call_id == call_id);
+                if ringing {
+                    calls.decline(&conversation_id, &call_id);
                 }
-            ),
-        );
+            }
+        ));
         ui.window.present();
         dialog.present(Some(&ui.window));
 
@@ -778,7 +831,7 @@ impl Calls {
         if let Some(timeout) = ringing.timeout {
             timeout.remove();
         }
-        ringing.dialog.close();
+        ringing.dialog.force_close();
         if let Some(ui) = self.ui() {
             ui.application.withdraw_notification("call");
             if missed {
@@ -810,6 +863,7 @@ impl Calls {
         if rang {
             self.stop_ringing(true);
         }
+        let text = self.active.borrow().as_ref().map(|active| ended_text(active)).unwrap_or_default();
         let empty = self.active.borrow().as_ref().is_some_and(|active| {
             let this = active.conversation_id == conversation_id && active.call_id.borrow().as_deref() == Some(call_id);
             if this {
@@ -819,7 +873,7 @@ impl Calls {
         });
         if empty {
             if let Some(ui) = self.ui() {
-                ui.toast(if declined { "Declined." } else { "Call ended." });
+                ui.toast(if declined { "Declined." } else { &text });
             }
             self.hang_up(None);
         }
@@ -829,6 +883,26 @@ impl Calls {
     pub fn handled(&self, call_id: &str) {
         if self.ringing.borrow().as_ref().is_some_and(|ringing| ringing.call_id == call_id) {
             self.stop_ringing(false);
+        }
+    }
+
+    /// A keyboard shortcut; does nothing without a call.
+    pub fn press(self: &Rc<Self>, press: Press) {
+        let Some(active) = self.active.borrow().clone() else { return };
+        let window = &active.window;
+        let toggle = |button: &gtk::ToggleButton| {
+            if button.is_sensitive() {
+                button.set_active(!button.is_active());
+            }
+        };
+        match press {
+            Press::Mute => toggle(&window.microphone),
+            Press::Deafen => toggle(&window.deafen),
+            Press::Camera => toggle(&window.camera),
+            Press::Share => toggle(&window.screen),
+            Press::Leave => self.hang_up(None),
+            Press::FullScreen if window.root.is_mapped() => window.full_screen_pressed(),
+            Press::FullScreen => {}
         }
     }
 
@@ -849,4 +923,77 @@ impl Calls {
             Err(error) => tracing::warn!("couldn't update the call key: {error}"),
         }
     }
+}
+
+/// "Call ended", and how long it was if anyone came.
+fn ended_text(active: &Active) -> String {
+    match active.window.clock().filter(|_| active.someone_came.get()) {
+        Some(clock) => format!("Call ended · {clock}"),
+        None => "Call ended.".to_owned(),
+    }
+}
+
+struct RingingButtons {
+    decline: gtk::Button,
+    /// And whether each turns the camera on.
+    answer: Vec<(gtk::Button, bool)>,
+}
+
+/// Who's calling, with the buttons to answer or decline.
+fn ringing_dialog(
+    heading: &str,
+    caller: &str,
+    picture: Option<&gtk::gdk::Texture>,
+    video: bool,
+) -> (adw::Dialog, RingingButtons) {
+    let avatar = crate::pictures::avatar(112, caller, picture);
+    avatar.add_css_class("call-ringing");
+    avatar.set_halign(gtk::Align::Center);
+    avatar.set_margin_bottom(20);
+    let name = gtk::Label::builder().label(heading).wrap(true).justify(gtk::Justification::Center).build();
+    name.add_css_class("title-1");
+    let kind = gtk::Label::new(Some(if video { "Incoming video call" } else { "Incoming call" }));
+    kind.add_css_class("dim-label");
+    let round = |icon: &str, label: &str, class: &str| {
+        let button = gtk::Button::builder().icon_name(icon).halign(gtk::Align::Center).build();
+        for class in ["circular", "call-answer", class] {
+            button.add_css_class(class);
+        }
+        button.update_property(&[gtk::accessible::Property::Label(label)]);
+        let both = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        both.append(&button);
+        both.append(&gtk::Label::new(Some(label)));
+        (button, both)
+    };
+    let (decline, decline_box) = round("call-stop-symbolic", "Decline", "hang-up");
+    let answer_icon = if video { "camera-web-symbolic" } else { "call-start-symbolic" };
+    let (accept, accept_box) = round(answer_icon, "Answer", "answer");
+    let row = gtk::Box::builder().spacing(72).halign(gtk::Align::Center).margin_top(32).build();
+    row.append(&decline_box);
+    row.append(&accept_box);
+    let content = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(4)
+        .margin_top(40)
+        .margin_bottom(28)
+        .margin_start(24)
+        .margin_end(24)
+        .build();
+    content.append(&avatar);
+    content.append(&name);
+    content.append(&kind);
+    content.append(&row);
+    let mut answer = vec![(accept.clone(), video)];
+    if video {
+        let without = gtk::Button::builder().label("Answer Without Camera").halign(gtk::Align::Center).build();
+        without.add_css_class("flat");
+        without.set_margin_top(16);
+        content.append(&without);
+        answer.push((without, false));
+    }
+    let title = format!("{heading} is calling");
+    let dialog = adw::Dialog::builder().title(title).content_width(360).child(&content).build();
+    dialog.set_default_widget(Some(&accept));
+    dialog.set_focus(Some(&accept));
+    (dialog, RingingButtons { decline, answer })
 }

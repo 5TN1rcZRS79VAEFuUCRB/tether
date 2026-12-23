@@ -15,6 +15,7 @@ use gtk::{
 
 use super::{
     engine::{Connection, Frame, FrameSlot},
+    stage::{Layout, Stage},
     volume,
 };
 
@@ -23,9 +24,17 @@ type VolumeChanged = Rc<RefCell<Option<Box<dyn Fn(&str, bool, f64)>>>>;
 
 /// The tile key for the local person.
 pub const ME: &str = "";
+/// The tile that stands in for the others until someone's there.
+const NOBODY: &str = "?";
+/// In full screen the buttons get out of the way after this long.
+const IDLE_SECONDS: u32 = 3;
+/// Avatars on the small tiles, on the others, and while waiting.
+const SMALL_AVATAR: i32 = 48;
+const AVATAR: i32 = 112;
 
 struct Tile {
     child: gtk::Overlay,
+    avatar: adw::Avatar,
     stack: gtk::Stack,
     picture: gtk::Picture,
     muted: gtk::Image,
@@ -47,10 +56,23 @@ pub struct CallWindow {
     pub root: adw::ToolbarView,
     /// Back to the conversations, leaving the call running.
     pub chat: gtk::Button,
+    /// Over the chat while the call is out of sight.
+    pub bar: gtk::Box,
+    /// The bar's way back to the call.
+    pub back: gtk::Button,
+    bar_time: gtk::Label,
     title: adw::WindowTitle,
-    grid: gtk::Grid,
+    stage: Stage,
+    /// Shown until someone else is there: who's being called.
+    waiting: gtk::Box,
+    waiting_status: gtk::Label,
     /// Tile keys in display order; you come last.
     order: RefCell<Vec<String>>,
+    /// The tile that was clicked to have it large.
+    pinned: RefCell<Option<String>>,
+    /// A shared screen is large by itself, unless it was clicked away.
+    screen_large: Cell<bool>,
+    /// What's up with the call, over the tiles.
     status: gtk::Label,
     pub microphone: gtk::ToggleButton,
     /// On: hearing nobody.
@@ -59,13 +81,20 @@ pub struct CallWindow {
     pub screen: gtk::ToggleButton,
     pub hang_up: gtk::Button,
     tiles: RefCell<HashMap<String, Tile>>,
+    /// Since when someone else has been there.
     started: Cell<Option<Instant>>,
+    connected: Cell<bool>,
     encrypted: Cell<bool>,
     volume_changed: VolumeChanged,
     /// Identities whose shared screen has its own sound.
     screen_sound: RefCell<HashSet<String>>,
     /// The tile on the whole window, if any.
     full: RefCell<Option<Full>>,
+    controls: gtk::Box,
+    over_controls: gtk::EventControllerMotion,
+    /// Where the pointer last was, and hides the buttons once it rests.
+    pointer: Cell<(f64, f64)>,
+    idle: RefCell<Option<glib::SourceId>>,
 }
 
 /// A tile on the whole window, and how the window was before.
@@ -77,62 +106,64 @@ struct Full {
 }
 
 impl CallWindow {
-    pub fn new(conversation_title: &str, my_name: &str, my_picture: Option<&gdk::Texture>) -> Rc<Self> {
-        let title = adw::WindowTitle::new(conversation_title, "Connecting…");
+    /// `picture` is the conversation's, for as long as nobody's there.
+    pub fn new(
+        conversation: &str,
+        picture: Option<&gdk::Texture>,
+        my_name: &str,
+        my_picture: Option<&gdk::Texture>,
+    ) -> Rc<Self> {
+        let title = adw::WindowTitle::new(conversation, "Connecting…");
         let header = adw::HeaderBar::new();
         header.set_title_widget(Some(&title));
         let chat_content = adw::ButtonContent::builder().icon_name("mail-unread-symbolic").label("Chat").build();
         let chat = gtk::Button::builder().child(&chat_content).tooltip_text("Show the Chat; the Call Goes On").build();
         header.pack_end(&chat);
 
-        let grid = gtk::Grid::builder()
-            .row_homogeneous(true)
-            .column_homogeneous(true)
-            .row_spacing(8)
-            .column_spacing(8)
-            .margin_top(8)
-            .margin_bottom(8)
-            .margin_start(8)
-            .margin_end(8)
-            .valign(gtk::Align::Fill)
+        let waiting_avatar = crate::pictures::avatar(128, conversation, picture);
+        waiting_avatar.add_css_class("call-ringing");
+        waiting_avatar.set_halign(gtk::Align::Center);
+        waiting_avatar.set_margin_bottom(28);
+        let waiting_name = gtk::Label::builder().label(conversation).ellipsize(gtk::pango::EllipsizeMode::End).build();
+        waiting_name.add_css_class("title-1");
+        let waiting_status = gtk::Label::builder().wrap(true).justify(gtk::Justification::Center).build();
+        waiting_status.add_css_class("dim-label");
+        let waiting = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(6)
+            .valign(gtk::Align::Center)
             .vexpand(true)
             .build();
-        let status = gtk::Label::builder().visible(false).margin_bottom(4).build();
-        status.add_css_class("dim-label");
-        let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        content.append(&grid);
-        content.append(&status);
+        waiting.append(&waiting_avatar);
+        waiting.append(&waiting_name);
+        waiting.append(&waiting_status);
+        let waiting_page = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        waiting_page.append(&waiting);
 
-        let microphone = gtk::ToggleButton::builder()
-            .icon_name("audio-input-microphone-symbolic")
-            .tooltip_text("Mute")
-            .active(true)
-            .build();
-        microphone.add_css_class("circular");
-        microphone.add_css_class("call-control");
-        let deafen = gtk::ToggleButton::builder().icon_name("audio-headphones-symbolic").tooltip_text("Deafen").build();
-        deafen.update_property(&[gtk::accessible::Property::Label("Deafen")]);
-        deafen.add_css_class("circular");
-        deafen.add_css_class("call-control");
-        let camera =
-            gtk::ToggleButton::builder().icon_name("camera-disabled-symbolic").tooltip_text("Turn Camera On").build();
-        camera.add_css_class("circular");
-        camera.add_css_class("call-control");
-        let screen =
-            gtk::ToggleButton::builder().icon_name("video-display-symbolic").tooltip_text("Share Screen").build();
-        screen.add_css_class("circular");
-        screen.add_css_class("call-control");
-        let hang_up = gtk::Button::builder().icon_name("call-stop-symbolic").tooltip_text("Leave Call").build();
-        hang_up.add_css_class("circular");
-        hang_up.add_css_class("destructive-action");
-        hang_up.add_css_class("call-control");
-        let controls = gtk::Box::builder()
-            .orientation(gtk::Orientation::Horizontal)
-            .spacing(18)
-            .halign(gtk::Align::Center)
-            .margin_top(10)
-            .margin_bottom(14)
-            .build();
+        let stage = Stage::new();
+        stage.add_css_class("call-stage");
+        let status = gtk::Label::builder().visible(false).halign(gtk::Align::Center).valign(gtk::Align::Start).build();
+        status.add_css_class("call-status");
+        let content = gtk::Overlay::builder().child(&stage).build();
+        content.add_overlay(&status);
+
+        let toggle = |icon: &str, class: &str| {
+            let button = gtk::ToggleButton::builder().icon_name(icon).halign(gtk::Align::Center).build();
+            button.add_css_class("circular");
+            button.add_css_class("call-control");
+            button.add_css_class(class);
+            button
+        };
+        let microphone = toggle("audio-input-microphone-symbolic", "hears");
+        microphone.set_active(true);
+        let deafen = toggle("audio-headphones-symbolic", "deafen");
+        let camera = toggle("camera-disabled-symbolic", "shows");
+        let screen = toggle("video-display-symbolic", "shows");
+        let hang_up = gtk::Button::builder().icon_name("call-stop-symbolic").halign(gtk::Align::Center).build();
+        hang_up.set_tooltip_text(Some("Leave Call (Ctrl+Shift+H)"));
+        for class in ["circular", "call-control", "hang-up"] {
+            hang_up.add_css_class(class);
+        }
         let settings = gtk::Button::builder()
             .icon_name("pan-up-symbolic")
             .tooltip_text("Microphone Settings")
@@ -141,27 +172,50 @@ impl CallWindow {
             .build();
         settings.add_css_class("circular");
         settings.add_css_class("flat");
-        let sound = gtk::Box::new(gtk::Orientation::Horizontal, 2);
-        sound.append(&microphone);
+        settings.add_css_class("call-more");
+        let sound = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        sound.append(&captioned(&microphone, microphone_words));
         sound.append(&settings);
+        let controls = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(10)
+            .halign(gtk::Align::Center)
+            .margin_top(8)
+            .margin_bottom(12)
+            .build();
+        controls.add_css_class("call-controls");
         controls.append(&sound);
-        controls.append(&deafen);
-        controls.append(&camera);
-        controls.append(&screen);
-        controls.append(&hang_up);
+        controls.append(&captioned(&deafen, deafen_words));
+        controls.append(&captioned(&camera, camera_words));
+        controls.append(&captioned(&screen, screen_words));
+        let leave = gtk::Box::new(gtk::Orientation::Vertical, 4);
+        leave.append(&hang_up);
+        leave.append(&caption("Leave"));
+        controls.append(&leave);
+        let over_controls = gtk::EventControllerMotion::new();
+        controls.add_controller(over_controls.clone());
 
         let toolbar = adw::ToolbarView::new();
         toolbar.add_top_bar(&header);
         toolbar.set_content(Some(&content));
         toolbar.add_bottom_bar(&controls);
         toolbar.add_css_class("call-window");
+        toolbar.set_focusable(true);
 
+        let (bar, back, bar_time) = call_bar(conversation, &microphone, &hang_up);
         let view = Rc::new(Self {
             root: toolbar,
             chat,
+            bar,
+            back,
+            bar_time,
             title,
-            grid,
+            stage,
+            waiting: waiting_page,
+            waiting_status,
             order: RefCell::default(),
+            pinned: RefCell::default(),
+            screen_large: Cell::new(true),
             status,
             microphone,
             deafen,
@@ -170,20 +224,35 @@ impl CallWindow {
             hang_up,
             tiles: RefCell::default(),
             started: Cell::new(None),
+            connected: Cell::new(false),
             encrypted: Cell::new(true),
             volume_changed: VolumeChanged::default(),
             screen_sound: RefCell::default(),
             full: RefCell::default(),
+            controls,
+            over_controls,
+            pointer: Cell::new((0.0, 0.0)),
+            idle: RefCell::default(),
         });
+        let motion = gtk::EventControllerMotion::new();
+        motion.connect_motion(clone!(
+            #[weak]
+            view,
+            move |_, x, y| {
+                // Things moving under a resting pointer count as motion too.
+                if view.pointer.replace((x, y)) != (x, y) && view.full.borrow().is_some() {
+                    view.show_controls();
+                }
+            }
+        ));
+        view.root.add_controller(motion);
         let actions = gio::SimpleActionGroup::new();
         let full_screen = gio::SimpleAction::new("full-screen", Some(glib::VariantTy::STRING));
         full_screen.connect_activate(clone!(
             #[weak]
             view,
             move |_, key| {
-                let key = key.and_then(|key| key.get::<String>()).unwrap_or_default();
-                let showing = view.full.borrow().as_ref().is_some_and(|full| full.key == key);
-                view.set_full(if showing { None } else { Some(&key) });
+                view.toggle_full(&key.and_then(|key| key.get::<String>()).unwrap_or_default());
             }
         ));
         actions.add_action(&full_screen);
@@ -204,28 +273,15 @@ impl CallWindow {
         ));
         view.root.add_controller(keys);
         view.add_person(ME, &format!("{my_name} (you)"), my_picture);
-        view.microphone.connect_toggled(|button| {
-            let on = button.is_active();
-            button.set_icon_name(if on { "audio-input-microphone-symbolic" } else { "microphone-disabled-symbolic" });
-            button.set_tooltip_text(Some(if on { "Mute" } else { "Unmute" }));
-        });
-        view.deafen.connect_toggled(|button| {
-            let on = button.is_active();
-            button.set_icon_name(if on { "headphones-disabled-symbolic" } else { "audio-headphones-symbolic" });
-            let label = if on { "Undeafen" } else { "Deafen" };
-            button.set_tooltip_text(Some(label));
-            button.update_property(&[gtk::accessible::Property::Label(label)]);
-        });
-        view.camera.connect_toggled(|button| {
-            let on = button.is_active();
-            button.set_icon_name(if on { "camera-web-symbolic" } else { "camera-disabled-symbolic" });
-            button.set_tooltip_text(Some(if on { "Turn Camera Off" } else { "Turn Camera On" }));
-        });
-        view.screen.connect_toggled(|button| {
-            let on = button.is_active();
-            button.set_icon_name(if on { "screen-shared-symbolic" } else { "video-display-symbolic" });
-            button.set_tooltip_text(Some(if on { "Stop Sharing" } else { "Share Screen" }));
-        });
+        for (button, words) in [
+            (&view.microphone, microphone_words as Words),
+            (&view.deafen, deafen_words),
+            (&view.camera, camera_words),
+            (&view.screen, screen_words),
+        ] {
+            describe(button, words);
+            button.connect_toggled(move |button| describe(button, words));
+        }
         glib::timeout_add_seconds_local(
             1,
             clone!(
@@ -243,28 +299,42 @@ impl CallWindow {
     }
 
     pub fn set_status(&self, text: Option<&str>) {
-        self.status.set_label(text.unwrap_or(""));
-        self.status.set_visible(text.is_some());
+        let text = text.unwrap_or("");
+        self.waiting_status.set_label(text);
+        self.status.set_label(text);
+        // While waiting it's under their name already.
+        self.status.set_visible(!text.is_empty() && self.people() > 0);
     }
 
-    /// The call is up: start the clock.
+    /// The call is up.
     pub fn connected(&self) {
-        if self.started.get().is_none() {
-            self.started.set(Some(Instant::now()));
-        }
+        self.connected.set(true);
         self.update_subtitle();
     }
 
     fn update_subtitle(&self) {
-        let Some(started) = self.started.get() else { return };
-        let seconds = started.elapsed().as_secs();
-        let clock = if seconds >= 3600 {
+        if !self.connected.get() {
+            return;
+        }
+        let clock = self.clock();
+        let people = match self.people() {
+            0 | 1 => None,
+            others => Some(format!("{} people", others + 1)),
+        };
+        let lock = if self.encrypted.get() { "End-to-end encrypted" } else { "Encryption problem" };
+        let parts: Vec<&str> = [clock.as_deref(), people.as_deref(), Some(lock)].into_iter().flatten().collect();
+        self.title.set_subtitle(&parts.join(" · "));
+        self.bar_time.set_label(clock.as_deref().unwrap_or("Calling…"));
+    }
+
+    /// How long the call has been going.
+    pub fn clock(&self) -> Option<String> {
+        let seconds = self.started.get()?.elapsed().as_secs();
+        Some(if seconds >= 3600 {
             format!("{}:{:02}:{:02}", seconds / 3600, seconds / 60 % 60, seconds % 60)
         } else {
             format!("{}:{:02}", seconds / 60, seconds % 60)
-        };
-        let lock = if self.encrypted.get() { "End-to-end encrypted" } else { "Encryption problem" };
-        self.title.set_subtitle(&format!("{lock} · {clock}"));
+        })
     }
 
     pub fn people(&self) -> usize {
@@ -272,11 +342,11 @@ impl CallWindow {
     }
 
     /// A tile for someone; their picture (if any) shows while their camera's off.
-    pub fn add_person(&self, key: &str, name: &str, picture: Option<&gdk::Texture>) {
+    pub fn add_person(self: &Rc<Self>, key: &str, name: &str, picture: Option<&gdk::Texture>) {
         if self.tiles.borrow().contains_key(key) {
             return;
         }
-        let avatar = crate::pictures::avatar(96, name.trim_end_matches(" (you)"), picture);
+        let avatar = crate::pictures::avatar(AVATAR, name.trim_end_matches(" (you)"), picture);
         avatar.set_valign(gtk::Align::Center);
         avatar.set_halign(gtk::Align::Center);
         let picture = gtk::Picture::builder().content_fit(gtk::ContentFit::Contain).can_shrink(true).build();
@@ -289,8 +359,10 @@ impl CallWindow {
         stack.add_named(&avatar, Some("avatar"));
         stack.add_named(&picture, Some("video"));
         stack.set_visible_child_name("avatar");
+        stack.add_css_class("call-picture");
+        stack.connect_visible_child_name_notify(|stack| set_class(stack, "video", showing_video(stack)));
 
-        let label = gtk::Label::new(Some(name));
+        let label = gtk::Label::builder().label(name).ellipsize(gtk::pango::EllipsizeMode::End).build();
         let muted = gtk::Image::from_icon_name("microphone-disabled-symbolic");
         muted.set_visible(false);
         let name_box = gtk::Box::new(gtk::Orientation::Horizontal, 6);
@@ -307,7 +379,7 @@ impl CallWindow {
             .tooltip_text(
                 "Their audio and video can't be decrypted. Their device may be out of date with this conversation.",
             )
-            .halign(gtk::Align::End)
+            .halign(gtk::Align::Start)
             .valign(gtk::Align::Start)
             .visible(false)
             .build();
@@ -317,11 +389,20 @@ impl CallWindow {
         overlay.set_child(Some(&stack));
         overlay.add_overlay(&name_box);
         overlay.add_overlay(&warning);
+        // Out of the way until the pointer is on the tile.
+        let tools = gtk::Box::builder()
+            .spacing(6)
+            .halign(gtk::Align::End)
+            .valign(gtk::Align::Start)
+            .margin_top(8)
+            .margin_end(8)
+            .build();
+        tools.add_css_class("call-tools");
         let (identity, screen) = key.strip_suffix("#screen").map_or((key, false), |identity| (identity, true));
         let volume = (identity != ME).then(|| {
             let button = self.volume_button(identity, screen);
             button.set_visible(!screen || self.screen_sound.borrow().contains(identity));
-            overlay.add_overlay(&button);
+            tools.append(&button);
             button
         });
         // Someone's camera or screen can have the whole window.
@@ -331,15 +412,10 @@ impl CallWindow {
                 .tooltip_text("Full Screen")
                 .action_name("call.full-screen")
                 .action_target(&key.to_variant())
-                .halign(gtk::Align::End)
-                .valign(gtk::Align::End)
-                .margin_end(8)
-                .margin_bottom(8)
                 .build();
-            button.add_css_class("circular");
-            button.add_css_class("osd");
+            button.add_css_class("call-tool");
             button.update_property(&[gtk::accessible::Property::Label(&format!("Full Screen for {name}"))]);
-            overlay.add_overlay(&button);
+            tools.append(&button);
             // Only with a picture to fill the screen (or to get back out).
             button.set_visible(false);
             stack.connect_visible_child_name_notify(clone!(
@@ -349,11 +425,15 @@ impl CallWindow {
             ));
             button
         });
+        overlay.add_overlay(&tools);
         overlay.add_css_class("call-tile");
         overlay.set_overflow(gtk::Overflow::Hidden);
-        overlay.set_size_request(240, 160);
-        overlay.set_hexpand(true);
-        overlay.set_vexpand(true);
+        self.add_click(&overlay, key);
+        if screen && identity != ME {
+            // Someone new is sharing: that's what everyone looks at.
+            self.screen_large.set(true);
+            self.pinned.take();
+        }
         // You go last; others in the order they joined.
         {
             let mut order = self.order.borrow_mut();
@@ -365,6 +445,7 @@ impl CallWindow {
             key.to_owned(),
             Tile {
                 child: overlay,
+                avatar,
                 stack,
                 picture,
                 muted,
@@ -377,6 +458,10 @@ impl CallWindow {
                 name: name.to_owned(),
             },
         );
+        if self.started.get().is_none() && self.people() > 0 {
+            self.started.set(Some(Instant::now()));
+        }
+        self.update_subtitle();
         self.relayout();
     }
 
@@ -409,15 +494,8 @@ impl CallWindow {
         content.append(&top);
         content.append(&scale);
         let popover = gtk::Popover::builder().child(&content).build();
-        let button = gtk::MenuButton::builder()
-            .icon_name(volume_icon(level))
-            .tooltip_text(title)
-            .popover(&popover)
-            .halign(gtk::Align::Start)
-            .valign(gtk::Align::Start)
-            .margin_start(6)
-            .margin_top(6)
-            .build();
+        let button =
+            gtk::MenuButton::builder().icon_name(volume_icon(level)).tooltip_text(title).popover(&popover).build();
         button.add_css_class("call-volume");
         reset.connect_clicked(clone!(
             #[weak]
@@ -440,24 +518,162 @@ impl CallWindow {
         button
     }
 
-    /// Lay the tiles out in a near-square grid that fills the window.
-    fn relayout(&self) {
-        while let Some(child) = self.grid.first_child() {
-            self.grid.remove(&child);
-        }
-        let order = self.order.borrow();
-        let tiles = self.tiles.borrow();
-        if let Some(tile) = self.full.borrow().as_ref().and_then(|full| tiles.get(&full.key)) {
-            self.grid.attach(&tile.child, 0, 0, 1, 1);
-            return;
-        }
-        let count = order.len().max(1);
-        let columns = (count as f64).sqrt().ceil() as usize;
-        for (index, key) in order.iter().enumerate() {
-            if let Some(tile) = tiles.get(key) {
-                self.grid.attach(&tile.child, (index % columns) as i32, (index / columns) as i32, 1, 1);
+    /// A click makes a tile large, or everyone the same size again; a double
+    /// click puts it on the whole window.
+    fn add_click(self: &Rc<Self>, tile: &gtk::Overlay, key: &str) {
+        let click = gtk::GestureClick::new();
+        let key = key.to_owned();
+        // What was large before the first click of two.
+        let before = RefCell::new((None, true));
+        click.connect_released(clone!(
+            #[weak(rename_to = view)]
+            self,
+            move |_, presses, _, _| {
+                if presses == 2 {
+                    // The first click had already changed something.
+                    let (pinned, screen_large) = before.borrow().clone();
+                    *view.pinned.borrow_mut() = pinned;
+                    view.screen_large.set(screen_large);
+                    view.relayout();
+                    view.toggle_full(&key);
+                } else if presses == 1 && view.full.borrow().is_none() {
+                    before.replace((view.pinned.borrow().clone(), view.screen_large.get()));
+                    view.clicked(&key);
+                }
             }
+        ));
+        tile.add_controller(click);
+    }
+
+    fn clicked(&self, key: &str) {
+        let shown = self.shown();
+        let large = match self.layout(&shown) {
+            Layout::Spotlight(large) | Layout::Duo { large, .. } => Some(shown[large].as_str()),
+            _ => None,
+        };
+        if large != Some(key) {
+            *self.pinned.borrow_mut() = Some(key.to_owned());
+        } else if shown.len() > 2 {
+            self.pinned.take();
+            self.screen_large.set(false);
         }
+        self.relayout();
+    }
+
+    /// The keys of the tiles there are now, in order.
+    fn shown(&self) -> Vec<String> {
+        let mut shown = self.order.borrow().clone();
+        if self.people() == 0 {
+            shown.insert(0, NOBODY.to_owned());
+        }
+        shown
+    }
+
+    fn layout(&self, shown: &[String]) -> Layout {
+        let place = |key: &str| shown.iter().position(|shown| shown == key);
+        if let Some(only) = self.full.borrow().as_ref().and_then(|full| place(&full.key)) {
+            return Layout::Only(only);
+        }
+        let pinned = self.pinned.borrow().as_deref().and_then(place);
+        if shown.len() == 2 {
+            let large = pinned.unwrap_or(0);
+            return Layout::Duo { large, small: 1 - large };
+        }
+        let screen = || {
+            let theirs = |key: &String| key.ends_with("#screen") && !key.starts_with('#');
+            shown.iter().rposition(theirs).filter(|_| self.screen_large.get())
+        };
+        // Nobody there yet: whoever is being called stays the main thing.
+        match pinned.or_else(screen).or_else(|| place(NOBODY)) {
+            Some(large) => Layout::Spotlight(large),
+            None => Layout::Grid,
+        }
+    }
+
+    fn relayout(&self) {
+        let shown = self.shown();
+        let layout = self.layout(&shown);
+        let tiles = self.tiles.borrow();
+        let mut widgets: Vec<gtk::Widget> = Vec::with_capacity(shown.len());
+        for (index, key) in shown.iter().enumerate() {
+            let Some(tile) = tiles.get(key) else {
+                widgets.push(self.waiting.clone().upcast());
+                continue;
+            };
+            let small = match layout {
+                Layout::Duo { small, .. } => small == index,
+                Layout::Spotlight(large) => large != index,
+                _ => false,
+            };
+            tile.avatar.set_size(if small { SMALL_AVATAR } else { AVATAR });
+            // A camera fills the small tiles; large, and for screens, all of it shows.
+            let fill = small && !key.ends_with("#screen");
+            tile.picture.set_content_fit(if fill { gtk::ContentFit::Cover } else { gtk::ContentFit::Contain });
+            set_class(&tile.child, "small", small);
+            set_class(&tile.child, "large", !small && layout != Layout::Grid);
+            set_class(&tile.child, "floating", small && matches!(layout, Layout::Duo { .. }));
+            widgets.push(tile.child.clone().upcast());
+        }
+        self.stage.arrange(widgets, layout);
+    }
+
+    /// Full screen for what's large, or back out of it.
+    pub fn full_screen_pressed(&self) {
+        let full = self.full.borrow().as_ref().map(|full| full.key.clone());
+        let shown = self.shown();
+        let key = full.or_else(|| match self.layout(&shown) {
+            Layout::Spotlight(large) | Layout::Duo { large, .. } => Some(shown[large].clone()),
+            _ => None,
+        });
+        if let Some(key) = key {
+            self.toggle_full(&key);
+        }
+    }
+
+    fn toggle_full(&self, key: &str) {
+        if self.full.borrow().as_ref().is_some_and(|full| full.key == key) {
+            return self.set_full(None);
+        }
+        // Only what has a picture, and not your own.
+        let fits = self.tiles.borrow().get(key).is_some_and(|tile| tile.full.is_some() && showing_video(&tile.stack));
+        if fits {
+            self.set_full(Some(key));
+        }
+    }
+
+    /// In full screen: show the buttons (and the pointer) for a moment.
+    fn show_controls(self: &Rc<Self>) {
+        self.set_idle(false);
+        let hide = glib::timeout_add_seconds_local(
+            IDLE_SECONDS,
+            clone!(
+                #[weak(rename_to = view)]
+                self,
+                #[upgrade_or]
+                glib::ControlFlow::Break,
+                move || {
+                    // About to press something.
+                    if view.over_controls.contains_pointer() {
+                        return glib::ControlFlow::Continue;
+                    }
+                    view.idle.take();
+                    if view.full.borrow().is_some() {
+                        view.set_idle(true);
+                    }
+                    glib::ControlFlow::Break
+                }
+            ),
+        );
+        self.idle.replace(Some(hide));
+    }
+
+    fn set_idle(&self, idle: bool) {
+        if let Some(before) = self.idle.take() {
+            before.remove();
+        }
+        self.root.set_reveal_bottom_bars(!idle);
+        set_class(&self.root, "idle", idle);
+        self.root.set_cursor_from_name(idle.then_some("none"));
     }
 
     /// Put `key`'s tile on the whole window (full screen), or with `None`
@@ -490,12 +706,15 @@ impl CallWindow {
             }
         }
         self.root.set_reveal_top_bars(full.is_none());
-        self.root.set_reveal_bottom_bars(full.is_none());
+        // The controls lie over the picture then, while the pointer moves.
+        self.root.set_extend_content_to_bottom_edge(full.is_some());
+        set_class(&self.controls, "osd", full.is_some());
+        self.set_idle(full.is_some());
         if full.is_some() {
-            self.root.add_css_class("call-full");
-        } else {
-            self.root.remove_css_class("call-full");
+            // Escape has to get here.
+            self.root.grab_focus();
         }
+        set_class(&self.root, "call-full", full.is_some());
         if let Some(split) = split {
             match (full.is_some(), was_collapsed) {
                 (true, _) => {
@@ -524,6 +743,7 @@ impl CallWindow {
         }
         if self.tiles.borrow_mut().remove(key).is_some() {
             self.order.borrow_mut().retain(|k| k != key);
+            self.pinned.borrow_mut().take_if(|pinned| pinned == key);
             self.relayout();
         }
     }
@@ -593,6 +813,9 @@ impl CallWindow {
         let aspect = tile.picture.paintable().map(|picture| picture.intrinsic_aspect_ratio());
         // Until the first one is here it could be any shape: rather too big.
         let size = match aspect.filter(|aspect| *aspect > 0.0) {
+            Some(aspect) if tile.picture.content_fit() == gtk::ContentFit::Cover => {
+                filled_short_side(width, height, aspect)
+            }
             Some(aspect) => fitted_short_side(width, height, aspect),
             None => width.min(height),
         };
@@ -601,12 +824,7 @@ impl CallWindow {
 
     pub fn set_speaking(&self, keys: &[String]) {
         for (key, tile) in self.tiles.borrow().iter() {
-            let speaking = keys.iter().any(|speaker| speaker == key);
-            if speaking {
-                tile.child.add_css_class("speaking");
-            } else {
-                tile.child.remove_css_class("speaking");
-            }
+            set_class(&tile.child, "speaking", keys.iter().any(|speaker| speaker == key));
         }
     }
 
@@ -620,7 +838,7 @@ impl CallWindow {
     }
 
     /// A video started: a screen gets its own tile, a camera replaces the avatar.
-    pub fn video_started(&self, key: &str, name: &str, screen: bool, slot: FrameSlot) {
+    pub fn video_started(self: &Rc<Self>, key: &str, name: &str, screen: bool, slot: FrameSlot) {
         let tile_key = if screen { format!("{key}#screen") } else { key.to_owned() };
         if screen {
             let label = if key == ME { "Your screen".to_owned() } else { format!("{name}'s screen") };
@@ -673,6 +891,124 @@ impl CallWindow {
     }
 }
 
+fn set_class(widget: &impl IsA<gtk::Widget>, class: &str, on: bool) {
+    if on {
+        widget.add_css_class(class);
+    } else {
+        widget.remove_css_class(class);
+    }
+}
+
+/// A control's icon, the word under it, and what its tooltip says.
+type Words = fn(bool) -> (&'static str, &'static str, &'static str);
+
+fn microphone_words(on: bool) -> (&'static str, &'static str, &'static str) {
+    if on {
+        ("audio-input-microphone-symbolic", "Mute", "Mute (Ctrl+M)")
+    } else {
+        ("microphone-disabled-symbolic", "Unmute", "Unmute (Ctrl+M)")
+    }
+}
+
+fn deafen_words(on: bool) -> (&'static str, &'static str, &'static str) {
+    if on {
+        ("headphones-disabled-symbolic", "Undeafen", "Undeafen (Ctrl+Shift+M)")
+    } else {
+        ("audio-headphones-symbolic", "Deafen", "Deafen: Hear Nobody (Ctrl+Shift+M)")
+    }
+}
+
+fn camera_words(on: bool) -> (&'static str, &'static str, &'static str) {
+    if on {
+        ("camera-web-symbolic", "Camera", "Turn Camera Off (Ctrl+E)")
+    } else {
+        ("camera-disabled-symbolic", "Camera", "Turn Camera On (Ctrl+E)")
+    }
+}
+
+fn screen_words(on: bool) -> (&'static str, &'static str, &'static str) {
+    if on {
+        ("screen-shared-symbolic", "Stop", "Stop Sharing (Ctrl+Shift+E)")
+    } else {
+        ("video-display-symbolic", "Share", "Share Screen (Ctrl+Shift+E)")
+    }
+}
+
+fn describe(button: &gtk::ToggleButton, words: Words) {
+    let (icon, _, tooltip) = words(button.is_active());
+    button.set_icon_name(icon);
+    button.set_tooltip_text(Some(tooltip));
+    let label = tooltip.split_once(" (").map_or(tooltip, |(label, _)| label);
+    button.update_property(&[gtk::accessible::Property::Label(label)]);
+}
+
+fn caption(text: &str) -> gtk::Label {
+    let caption = gtk::Label::new(Some(text));
+    caption.add_css_class("call-caption");
+    caption
+}
+
+/// A control with a word under it that says what pressing it does.
+fn captioned(button: &gtk::ToggleButton, words: Words) -> gtk::Box {
+    let caption = caption(words(button.is_active()).1);
+    button.connect_toggled(clone!(
+        #[weak]
+        caption,
+        move |button| caption.set_label(words(button.is_active()).1)
+    ));
+    let both = gtk::Box::new(gtk::Orientation::Vertical, 4);
+    both.append(button);
+    both.append(&caption);
+    both
+}
+
+/// The bar over a chat while the call goes on: back to it, or mute and leave
+/// from there. Its buttons are the call's own, once more.
+fn call_bar(
+    conversation: &str,
+    microphone: &gtk::ToggleButton,
+    hang_up: &gtk::Button,
+) -> (gtk::Box, gtk::Button, gtk::Label) {
+    let name = gtk::Label::builder()
+        .label(conversation)
+        .ellipsize(gtk::pango::EllipsizeMode::End)
+        .xalign(0.0)
+        .hexpand(true)
+        .build();
+    name.add_css_class("heading");
+    let time = gtk::Label::new(None);
+    time.add_css_class("numeric");
+    let inside = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+    inside.append(&gtk::Image::from_icon_name("call-start-symbolic"));
+    inside.append(&name);
+    inside.append(&time);
+    let back = gtk::Button::builder().child(&inside).tooltip_text("Back to Call").hexpand(true).build();
+    back.add_css_class("flat");
+    back.update_property(&[gtk::accessible::Property::Label("Back to Call")]);
+    let mute = gtk::ToggleButton::new();
+    mute.add_css_class("circular");
+    mute.add_css_class("flat");
+    microphone.bind_property("active", &mute, "active").bidirectional().sync_create().build();
+    microphone.bind_property("sensitive", &mute, "sensitive").sync_create().build();
+    describe(&mute, microphone_words);
+    mute.connect_toggled(|button| describe(button, microphone_words));
+    let leave =
+        gtk::Button::builder().icon_name("call-stop-symbolic").tooltip_text("Leave Call (Ctrl+Shift+H)").build();
+    leave.add_css_class("circular");
+    leave.add_css_class("hang-up");
+    leave.connect_clicked(clone!(
+        #[weak]
+        hang_up,
+        move |_| hang_up.emit_clicked()
+    ));
+    let bar = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    bar.add_css_class("call-bar");
+    bar.append(&back);
+    bar.append(&mute);
+    bar.append(&leave);
+    (bar, back, time)
+}
+
 fn showing_video(stack: &gtk::Stack) -> bool {
     stack.visible_child_name().as_deref() == Some("video")
 }
@@ -708,9 +1044,21 @@ fn fitted_short_side(width: i32, height: i32, aspect: f64) -> i32 {
     shown_width.min(shown_width / aspect).round() as i32
 }
 
+/// The shorter side of a picture that fills a tile, cut off where it's too long.
+fn filled_short_side(width: i32, height: i32, aspect: f64) -> i32 {
+    let shown_width = f64::from(width).max(f64::from(height) * aspect);
+    shown_width.min(shown_width / aspect).round() as i32
+}
+
 #[cfg(test)]
 mod tests {
-    use super::fitted_short_side;
+    use super::{filled_short_side, fitted_short_side};
+
+    #[test]
+    fn a_picture_that_fills_its_tile_counts_what_is_cut_off() {
+        assert_eq!(filled_short_side(160, 90, 9.0 / 16.0), 160);
+        assert_eq!(filled_short_side(160, 90, 16.0 / 9.0), 90);
+    }
 
     #[test]
     fn upright_pictures_count_by_their_width() {
