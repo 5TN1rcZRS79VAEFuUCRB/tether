@@ -1517,8 +1517,15 @@ async fn register_push(
     state
         .db
         .call(move |connection| {
+            // iOS hands out the message and call tokens one at a time, so an
+            // iPhone may register with only one of them. That mustn't erase
+            // the other: no messages would be announced until the app is next
+            // opened. One that stops working is forgotten when Apple says so.
             connection.execute(
-                "UPDATE devices SET push_service = ?2, push_token = ?3, voip_token = ?4 WHERE device_id = ?1",
+                "UPDATE devices SET push_service = ?2,
+                     push_token = CASE WHEN ?2 LIKE 'apns%' THEN COALESCE(?3, push_token) ELSE ?3 END,
+                     voip_token = CASE WHEN ?2 LIKE 'apns%' THEN COALESCE(?4, voip_token) ELSE ?4 END
+                 WHERE device_id = ?1",
                 params![caller.device_id, request.service, request.token, request.voip_token],
             )?;
             Ok(())

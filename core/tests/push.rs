@@ -78,7 +78,9 @@ async fn iphones_announce_messages_ring_for_calls_and_stay_quiet_otherwise() {
     }
 
     assert!(alice.register_push("apns", Some("../elsewhere".into()), None).await.is_err(), "tokens are hex");
-    alice.register_push("apns", Some("aa".into()), Some("bb".into())).await.unwrap();
+    // iOS gives the two tokens one at a time: registering with one keeps the other.
+    alice.register_push("apns", Some("aa".into()), None).await.unwrap();
+    alice.register_push("apns", None, Some("bb".into())).await.unwrap();
 
     let message = bob.send_text(&chat, "a secret").await.unwrap();
     let push = next(&mut pushes).await;

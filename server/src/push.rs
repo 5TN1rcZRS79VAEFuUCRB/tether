@@ -110,7 +110,14 @@ impl Pusher {
                 let (token, voip) = match (wake, target.voip_token, target.token) {
                     (Wake::Ring, Some(token), _) => (token, true),
                     (_, _, Some(token)) => (token, false),
-                    _ => return,
+                    _ => {
+                        tracing::warn!(
+                            device = crate::ds::short(&delivery.device_id),
+                            ?wake,
+                            "push not sent: no token"
+                        );
+                        return;
+                    }
                 };
                 let (apns, db, device) = (apns.clone(), db.clone(), delivery.device_id.clone());
                 tokio::spawn(async move {
