@@ -55,6 +55,9 @@ pub struct Conversation {
     pub unread: u32,
     pub last_activity: i64,
     pub last_message: Option<String>,
+    /// Who the last message is from, where a list should say: "You", or in
+    /// a group the person's username.
+    pub last_sender: Option<String>,
     /// Shown above the conversation when something looks wrong.
     pub warning: Option<String>,
 }

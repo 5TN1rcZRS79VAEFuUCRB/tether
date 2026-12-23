@@ -48,7 +48,9 @@ pub struct ConversationView {
     pub id: String,
     ui: Weak<Ui>,
     root: adw::ToolbarView,
-    title: adw::WindowTitle,
+    title: gtk::Label,
+    subtitle: gtk::Label,
+    face: adw::Avatar,
     menu: gtk::MenuButton,
     call: gtk::Button,
     video_call: gtk::Button,
@@ -65,6 +67,22 @@ pub struct ConversationView {
     scroller: gtk::ScrolledWindow,
     composer: gtk::Box,
     input: gtk::TextView,
+    /// "Message Alice", while the box is empty.
+    hint: gtk::Label,
+    send: gtk::Button,
+    /// Down to the newest message, and how many came since you went up.
+    down: gtk::Revealer,
+    down_count: gtk::Label,
+    missed: Cell<u32>,
+    /// The buttons that float over the message under the pointer.
+    tools: gtk::Box,
+    tool_buttons: [(gtk::Button, &'static str); 4],
+    hovered: RefCell<Option<String>>,
+    /// Where on its message a menu opens.
+    menu_at: Cell<Option<(i32, i32)>>,
+    /// The first message that was new when the conversation opened.
+    new_from: RefCell<Option<String>>,
+    actions: RefCell<Option<gio::SimpleActionGroup>>,
     stick_to_bottom: Cell<bool>,
     /// The adjustment's height and page as last laid out.
     laid_out: Cell<(f64, f64)>,
@@ -79,8 +97,7 @@ pub struct ConversationView {
     reply_bar: gtk::Revealer,
     reply_label: gtk::Label,
     /// The message the next one answers.
-    replying_to: RefCell<Option<String>>,
-    attach: gtk::Button,
+    replying_to: RefCell<Option<Message>>,
     frame: gtk::Box,
     mic: gtk::Button,
     recording: gtk::Box,
@@ -89,6 +106,8 @@ pub struct ConversationView {
     playing: RefCell<Option<Rc<Playing>>>,
     /// The bubble of each message on screen, to jump to from a reply.
     bubbles: RefCell<HashMap<String, gtk::Box>>,
+    /// What each message's menu can do.
+    offered: RefCell<HashMap<String, Vec<glib::GString>>>,
     /// How many messages to draw, and whether there are older ones.
     limit: Cell<u32>,
     more: Cell<bool>,
@@ -115,6 +134,14 @@ pub struct ConversationView {
     picked: RefCell<Vec<Pending>>,
     picked_row: gtk::Box,
     picked_bar: gtk::ScrolledWindow,
+}
+
+/// What was being written when a conversation was left, for coming back to.
+#[derive(Default)]
+pub struct Draft {
+    pub text: String,
+    reply: Option<Message>,
+    picked: Vec<Pending>,
 }
 
 /// A file waiting above the box to be sent.
@@ -168,6 +195,10 @@ struct Shown {
     part: Part,
     /// When it was sent, as shown: yesterday's reads differently from today's.
     time: String,
+    /// The day it's from, over the first message of each.
+    day: Option<String>,
+    /// The first of what's new.
+    new: bool,
     heading: bool,
     /// What's under it: edited, not sent yet, seen.
     notes: String,
@@ -235,7 +266,6 @@ struct Playing {
     label: RefCell<gtk::Label>,
     slider: RefCell<gtk::Scale>,
     total: String,
-    icon: &'static str,
     /// Where to go once the player knows the length (it can't seek before).
     pending: Cell<Option<Duration>>,
     /// The slider was just moved: don't move it back to where the sound was.
@@ -245,10 +275,31 @@ struct Playing {
 impl ConversationView {
     pub fn new(ui: &Rc<Ui>, id: &str) -> tether_core::Result<Rc<Self>> {
         let conversation = ui.client.conversation(id)?;
-        let title = adw::WindowTitle::new(&conversation.title, "");
+        let line = |class: &str| {
+            let label = gtk::Label::builder().xalign(0.0).ellipsize(gtk::pango::EllipsizeMode::End).build();
+            label.add_css_class(class);
+            label
+        };
+        let (title, subtitle) = (line("name"), line("detail"));
         let menu = gtk::MenuButton::builder().icon_name("view-more-symbolic").tooltip_text("Conversation Menu").build();
         let header = adw::HeaderBar::new();
-        header.set_title_widget(Some(&title));
+        // Their picture and name: a click shows who's in it.
+        let face = pictures::avatar(32, &conversation.title, None);
+        let heading = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+        heading.append(&face);
+        let words = gtk::Box::builder().orientation(gtk::Orientation::Vertical).valign(gtk::Align::Center).build();
+        words.append(&title);
+        words.append(&subtitle);
+        heading.append(&words);
+        let details = gtk::Button::builder()
+            .child(&heading)
+            .tooltip_text("Conversation Details")
+            .action_name("conv.details")
+            .valign(gtk::Align::Center)
+            .build();
+        details.add_css_class("flat");
+        details.add_css_class("title-button");
+        header.set_title_widget(Some(&details));
         header.pack_end(&menu);
         let call = gtk::Button::builder().icon_name("call-start-symbolic").tooltip_text("Call").build();
         header.pack_end(&call);
@@ -275,22 +326,37 @@ impl ConversationView {
             .wrap_mode(gtk::WrapMode::WordChar)
             .accepts_tab(false)
             .hexpand(true)
-            .top_margin(2)
-            .bottom_margin(2)
+            .top_margin(8)
+            .bottom_margin(8)
             .build();
         input.update_property(&[gtk::accessible::Property::Label("Message")]);
-        let frame = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-        frame.add_css_class("composer-frame");
-        frame.set_hexpand(true);
-        frame.append(&input);
-        let emoji = gtk::Button::builder()
-            .icon_name("face-smile-symbolic")
-            .tooltip_text("Insert an Emoji")
-            .valign(gtk::Align::End)
+        // Grows with what's written, up to a point; then it scrolls.
+        let writing = gtk::ScrolledWindow::builder()
+            .child(&input)
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            // A scrollbar would make it taller than one line.
+            .vscrollbar_policy(gtk::PolicyType::External)
+            .propagate_natural_height(true)
+            .min_content_height(36)
+            .max_content_height(220)
+            .hexpand(true)
             .build();
-        emoji.add_css_class("circular");
+        let hint = gtk::Label::builder()
+            .xalign(0.0)
+            .yalign(0.5)
+            .ellipsize(gtk::pango::EllipsizeMode::End)
+            .can_target(false)
+            .build();
+        hint.add_css_class("composer-hint");
+        let writing = gtk::Overlay::builder().child(&writing).valign(gtk::Align::Center).build();
+        writing.add_overlay(&hint);
+        let round = |icon: &str, label: &str| {
+            let button = gtk::Button::builder().icon_name(icon).tooltip_text(label).valign(gtk::Align::End).build();
+            button.add_css_class("circular");
+            button
+        };
+        let emoji = round("face-smile-symbolic", "Insert an Emoji");
         emoji.add_css_class("flat");
-        emoji.add_css_class("composer-emoji");
         // GTK's own emoji chooser, which types into the message at the cursor.
         emoji.connect_clicked(clone!(
             #[weak]
@@ -300,45 +366,38 @@ impl ConversationView {
                 input.emit_insert_emoji();
             }
         ));
-        frame.append(&emoji);
-        let attach = gtk::Button::builder()
-            .icon_name("mail-attachment-symbolic")
-            .tooltip_text("Send a File")
-            .valign(gtk::Align::End)
-            .build();
-        attach.add_css_class("circular");
+        let attach = round("mail-attachment-symbolic", "Send a File");
         attach.add_css_class("flat");
-        let mic = gtk::Button::builder()
-            .icon_name("audio-input-microphone-symbolic")
-            .tooltip_text("Record a Voice Message")
-            .valign(gtk::Align::End)
-            .build();
-        mic.add_css_class("circular");
+        let mic = round("audio-input-microphone-symbolic", "Record a Voice Message");
         mic.add_css_class("flat");
-        let cancel_recording =
-            gtk::Button::builder().icon_name("user-trash-symbolic").tooltip_text("Throw Away the Recording").build();
-        cancel_recording.add_css_class("circular");
+        let cancel_recording = round("user-trash-symbolic", "Throw Away the Recording");
         cancel_recording.add_css_class("flat");
         let dot = gtk::Label::new(Some("●"));
         dot.add_css_class("recording-dot");
         let record_label = gtk::Label::builder().label("Recording 0:00").xalign(0.0).hexpand(true).build();
+        record_label.add_css_class("numeric");
         let recording = gtk::Box::builder().spacing(8).hexpand(true).visible(false).build();
         recording.append(&cancel_recording);
         recording.append(&dot);
         recording.append(&record_label);
-        let send =
-            gtk::Button::builder().icon_name("mail-send-symbolic").tooltip_text("Send").valign(gtk::Align::End).build();
-        send.add_css_class("circular");
+        // In the microphone's place once there's something to send.
+        let send = round("send-message-symbolic", "Send");
         send.add_css_class("suggested-action");
+        send.set_visible(false);
+        let frame = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+        frame.set_hexpand(true);
+        frame.append(&attach);
+        frame.append(&writing);
+        frame.append(&emoji);
         let composer = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
-            .spacing(6)
+            .spacing(4)
             .margin_top(6)
-            .margin_bottom(8)
-            .margin_start(8)
-            .margin_end(8)
+            .margin_bottom(12)
+            .margin_start(12)
+            .margin_end(12)
             .build();
-        composer.append(&attach);
+        composer.add_css_class("composer");
         composer.append(&frame);
         composer.append(&recording);
         composer.append(&mic);
@@ -353,7 +412,7 @@ impl ConversationView {
             gtk::Button::builder().icon_name("window-close-symbolic").tooltip_text("Cancel Reply").build();
         cancel_reply.add_css_class("flat");
         cancel_reply.add_css_class("circular");
-        let reply_line = gtk::Box::builder().spacing(6).margin_start(16).margin_end(8).margin_top(6).build();
+        let reply_line = gtk::Box::builder().spacing(6).margin_start(12).margin_end(12).margin_top(6).build();
         reply_line.add_css_class("replying");
         reply_line.append(&reply_label);
         reply_line.append(&cancel_reply);
@@ -379,7 +438,50 @@ impl ConversationView {
         root.add_top_bar(&request);
         root.add_top_bar(&warning);
         root.add_top_bar(&left);
-        root.set_content(Some(&scroller));
+        let over = gtk::Overlay::builder().child(&scroller).build();
+        let down_count = gtk::Label::builder().visible(false).valign(gtk::Align::Center).build();
+        down_count.add_css_class("unread-badge");
+        let down_content = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        down_content.append(&down_count);
+        down_content.append(&gtk::Image::from_icon_name("go-bottom-symbolic"));
+        let to_newest = gtk::Button::builder().child(&down_content).tooltip_text("Newest Messages").build();
+        to_newest.add_css_class("to-newest");
+        let down = gtk::Revealer::builder()
+            .child(&to_newest)
+            .transition_type(gtk::RevealerTransitionType::Crossfade)
+            .halign(gtk::Align::End)
+            .valign(gtk::Align::End)
+            .margin_end(20)
+            .margin_bottom(12)
+            .can_target(false)
+            .build();
+        over.add_overlay(&down);
+        // One set of buttons, moved to whichever message the pointer is on.
+        let tools = gtk::Box::builder().halign(gtk::Align::End).valign(gtk::Align::Start).visible(false).build();
+        tools.add_css_class("message-tools");
+        let tool = |icon: &str, label: &str| {
+            let button = gtk::Button::builder().icon_name(icon).tooltip_text(label).focus_on_click(false).build();
+            button.add_css_class("flat");
+            tools.append(&button);
+            button
+        };
+        let tool_buttons = [
+            (tool("reaction-add-symbolic", "React"), "react"),
+            (tool("mail-reply-sender-symbolic", "Reply"), "reply"),
+            (tool("document-save-symbolic", "Save"), "save"),
+            (tool("view-more-horizontal-symbolic", "More"), "menu"),
+        ];
+        over.add_overlay(&tools);
+        // Files dropped anywhere on the conversation wait above the box.
+        let dropping = adw::StatusPage::builder()
+            .icon_name("mail-attachment-symbolic")
+            .title("Drop to Attach")
+            .can_target(false)
+            .visible(false)
+            .build();
+        dropping.add_css_class("dropping");
+        over.add_overlay(&dropping);
+        root.set_content(Some(&over));
         root.add_bottom_bar(&composer_clamp);
 
         let view = Rc::new(Self {
@@ -387,6 +489,8 @@ impl ConversationView {
             ui: Rc::downgrade(ui),
             root,
             title,
+            subtitle,
+            face,
             menu,
             call,
             video_call,
@@ -399,6 +503,17 @@ impl ConversationView {
             scroller,
             composer,
             input,
+            hint,
+            send: send.clone(),
+            down,
+            down_count,
+            missed: Cell::new(0),
+            tools,
+            tool_buttons,
+            hovered: RefCell::default(),
+            menu_at: Cell::new(None),
+            new_from: RefCell::default(),
+            actions: RefCell::default(),
             stick_to_bottom: Cell::new(true),
             laid_out: Cell::new((0.0, 0.0)),
             gliding: Cell::new(Glide::No),
@@ -409,7 +524,6 @@ impl ConversationView {
             reply_bar,
             reply_label,
             replying_to: RefCell::default(),
-            attach: attach.clone(),
             frame,
             mic,
             recording,
@@ -417,6 +531,7 @@ impl ConversationView {
             recorder: RefCell::default(),
             playing: RefCell::default(),
             bubbles: RefCell::default(),
+            offered: RefCell::default(),
             limit: Cell::new(PAGE),
             more: Cell::new(false),
             flung: Cell::new(false),
@@ -433,6 +548,27 @@ impl ConversationView {
             picked_bar,
         });
         view.add_selecting();
+        view.add_tools(&over);
+        view.add_dropping(&dropping);
+        to_newest.connect_clicked(clone!(
+            #[weak]
+            view,
+            move |_| view.go_to_newest()
+        ));
+        // Back to what was being written here, before anyone's told of typing.
+        if let Some(draft) = ui.drafts.borrow_mut().remove(id) {
+            view.input.buffer().set_text(&draft.text);
+            *view.picked.borrow_mut() = draft.picked;
+            view.show_picked();
+            view.set_reply(draft.reply.as_ref());
+        }
+        view.input.connect_preedit_changed(clone!(
+            #[weak]
+            view,
+            move |_, preedit| {
+                view.hint.set_visible(preedit.is_empty() && view.input.buffer().char_count() == 0);
+            }
+        ));
         view.mic.connect_clicked(clone!(
             #[weak]
             view,
@@ -455,6 +591,7 @@ impl ConversationView {
             move |buffer| {
                 let Some(ui) = view.ui.upgrade() else { return };
                 let typing = buffer.char_count() > 0;
+                view.show_send();
                 let (client, id) = (ui.client.clone(), view.id.clone());
                 rt::runtime().spawn(async move {
                     let _ = client.set_typing(&id, typing).await;
@@ -531,15 +668,22 @@ impl ConversationView {
                     // A little ahead, so they're there before the top is.
                     if view.more.get() && !view.loading.get() && adjustment.value() < adjustment.page_size() * 3.0 {
                         view.more.set(false);
+                        let view = view.clone();
                         glib::idle_add_local_once(move || view.load_older());
                     }
                 }
+                // They belong to what was under the pointer.
+                view.hide_tools();
+                view.show_down();
             }
         ));
         adjustment.connect_changed(clone!(
             #[weak]
             view,
-            move |adjustment| view.laid_out.set((adjustment.upper(), adjustment.page_size()))
+            move |adjustment| {
+                view.laid_out.set((adjustment.upper(), adjustment.page_size()));
+                view.show_down();
+            }
         ));
         // Right after each layout, before anything is drawn. Scrolling from
         // here makes GTK lay out once more for the same frame, so the
@@ -667,6 +811,8 @@ impl ConversationView {
         ));
         view.add_actions(&conversation);
         view.refresh_header();
+        view.show_send();
+        view.mark_new(ui, conversation.unread);
         view.reload();
         view.refresh_typing();
         Ok(view)
@@ -702,15 +848,15 @@ impl ConversationView {
 
     /// Stop recording and throw it away (or hand it back).
     fn stop_recording(&self) -> Option<voice::Recorder> {
+        let recorder = self.recorder.borrow_mut().take();
         self.show_recording(false);
-        self.recorder.borrow_mut().take()
+        recorder
     }
 
     fn show_recording(&self, recording: bool) {
-        self.attach.set_visible(!recording);
         self.frame.set_visible(!recording);
-        self.mic.set_visible(!recording);
         self.recording.set_visible(recording);
+        self.show_send();
     }
 
     fn send_recording(self: &Rc<Self>, recorder: voice::Recorder) {
@@ -740,11 +886,11 @@ impl ConversationView {
         let total = attachment.duration_ms.map(tether_core::format_duration).unwrap_or_default();
         let button = gtk::Button::builder().icon_name("media-playback-start-symbolic").tooltip_text("Play").build();
         button.add_css_class("circular");
+        button.add_css_class("voice-play");
         button.set_valign(gtk::Align::Center);
-        // A recording, or any other sound file.
-        let icon = if attachment.voice { "🎤" } else { "🎵" };
-        let label = gtk::Label::builder().label(format!("{icon} {total}")).xalign(0.0).build();
+        let label = gtk::Label::builder().label(&total).xalign(0.0).build();
         label.add_css_class("numeric");
+        label.add_css_class("meta");
         let length = attachment.duration_ms.filter(|ms| *ms > 0).unwrap_or(1000) as f64;
         let slider = gtk::Scale::with_range(gtk::Orientation::Horizontal, 0.0, length, 100.0);
         slider.set_draw_value(false);
@@ -756,6 +902,8 @@ impl ConversationView {
         column.append(&label);
         label.set_margin_start(10);
         let line = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+        line.add_css_class("card-line");
+        line.set_halign(gtk::Align::Start);
         line.append(&button);
         line.append(&column);
         // Redrawn while playing: take over the new controls.
@@ -798,7 +946,7 @@ impl ConversationView {
                 // From where the slider is, unless that's the very end.
                 let from = Duration::from_millis(slider.value() as u64);
                 let from = (slider.value() < slider.adjustment().upper() - 500.0).then_some(from);
-                view.start_playing(&ui, &attachment, button, &label, &slider, icon, from);
+                view.start_playing(&ui, &attachment, button, &label, &slider, from);
             }
         ));
         slider.connect_change_value(clone!(
@@ -827,7 +975,7 @@ impl ConversationView {
                         }
                     }
                     // Moving it plays from there.
-                    None => view.start_playing(&ui, &attachment, &button, &label, slider, icon, Some(to)),
+                    None => view.start_playing(&ui, &attachment, &button, &label, slider, Some(to)),
                 }
                 glib::Propagation::Proceed
             }
@@ -836,7 +984,6 @@ impl ConversationView {
     }
 
     /// Fetch a voice message and play it, from `from` if given.
-    #[allow(clippy::too_many_arguments)]
     fn start_playing(
         self: &Rc<Self>,
         ui: &Rc<Ui>,
@@ -844,7 +991,6 @@ impl ConversationView {
         button: &gtk::Button,
         label: &gtk::Label,
         slider: &gtk::Scale,
-        icon: &'static str,
         from: Option<Duration>,
     ) {
         self.stop_playing();
@@ -880,7 +1026,6 @@ impl ConversationView {
                     label: RefCell::new(label),
                     slider: RefCell::new(slider),
                     total,
-                    icon,
                     pending: Cell::new(from),
                     moved_at: Cell::new(from.map(|_| std::time::Instant::now())),
                 });
@@ -910,7 +1055,7 @@ impl ConversationView {
                         }
                         _ => playing.total.clone(),
                     };
-                    playing.label.borrow().set_label(&format!("{} {at} / {total}", playing.icon));
+                    playing.label.borrow().set_label(&format!("{at} / {total}"));
                     glib::ControlFlow::Continue
                 });
             }
@@ -921,7 +1066,7 @@ impl ConversationView {
     fn stop_playing(&self) {
         if let Some(playing) = self.playing.borrow_mut().take() {
             playing.button.borrow().set_icon_name("media-playback-start-symbolic");
-            playing.label.borrow().set_label(&format!("{} {}", playing.icon, playing.total));
+            playing.label.borrow().set_label(&playing.total);
             playing.slider.borrow().set_value(0.0);
             // It may be the player saying it's done: don't drop it from inside that.
             glib::idle_add_local_once(move || drop(playing));
@@ -948,11 +1093,11 @@ impl ConversationView {
             Some(message) => {
                 let who = if message.outgoing { "yourself".to_owned() } else { message.sender_username.clone() };
                 self.reply_label.set_markup(&format!(
-                    "Replying to <b>{}</b>: {}",
+                    "<span fgalpha=\"65%\">Replying to</span> {}\n<span fgalpha=\"65%\">{}</span>",
                     glib::markup_escape_text(&who),
                     glib::markup_escape_text(&message.body.preview())
                 ));
-                *self.replying_to.borrow_mut() = Some(message.id.clone());
+                *self.replying_to.borrow_mut() = Some(message.clone());
                 self.reply_bar.set_reveal_child(true);
                 self.input.grab_focus();
             }
@@ -968,7 +1113,7 @@ impl ConversationView {
     }
 
     pub fn title(&self) -> String {
-        self.title.title().to_string()
+        self.title.label().to_string()
     }
 
     pub fn focus_composer(&self) {
@@ -983,15 +1128,28 @@ impl ConversationView {
         let Some(conversation) = self.conversation() else {
             return;
         };
-        self.title.set_title(&conversation.title);
+        self.title.set_label(&conversation.title);
+        self.face.set_text(Some(&conversation.title));
+        self.face.set_custom_image(self.ui.upgrade().and_then(|ui| ui.picture_of(&conversation)).as_ref());
+        self.hint.set_label(&match conversation.state {
+            ConversationState::Active => format!("Message {}", conversation.title),
+            ConversationState::Request => "Accept to reply".to_owned(),
+            ConversationState::Left => "You can't write here any more".to_owned(),
+        });
         let subtitle = match conversation.kind {
+            // Who's there, while they fit; the rest are in the details.
+            ConversationKind::Group if (1..=3).contains(&conversation.members.len()) => {
+                let names: Vec<&str> = conversation.members.iter().map(|member| member.username.as_str()).collect();
+                format!("{} and you", names.join(", "))
+            }
             ConversationKind::Group => format!("{} people", conversation.members.len() + 1),
             _ if conversation.members.iter().all(|member| member.verified) && !conversation.members.is_empty() => {
                 "Safety number verified".into()
             }
             _ => String::new(),
         };
-        self.title.set_subtitle(&subtitle);
+        self.subtitle.set_label(&subtitle);
+        self.subtitle.set_visible(!subtitle.is_empty());
         let names: Vec<&str> = conversation.members.iter().map(|member| member.username.as_str()).collect();
         self.request.set_title(&format!(
             "{} {} in your contacts. Accept to reply, or block from the menu.",
@@ -1357,7 +1515,8 @@ impl ConversationView {
         let parts = parts(&messages);
         for (index, message) in messages.iter().enumerate() {
             slow |= message.status == MessageStatus::Sending && !sending_slowly(message);
-            let shown = shown(&ui, message, previous, newest_mine == Some(index), group, parts[index].clone());
+            let mut shown = shown(&ui, message, previous, newest_mine == Some(index), group, parts[index].clone());
+            shown.new = self.new_from.borrow().as_ref() == Some(&message.id);
             let row = match old.remove(&message.id) {
                 Some(row) if row.shown == shown => row,
                 before => {
@@ -1384,6 +1543,15 @@ impl ConversationView {
             self.remove_row(&row.widget, None);
             self.bubbles.borrow_mut().remove(&id);
             self.videos.borrow_mut().remove(&id);
+        }
+        if !first && !self.stick_to_bottom.get() && last.is_some() {
+            let known = rows.iter().rposition(|row| Some(&row.shown.message.id) == last.as_ref());
+            let came = rows.iter().skip(known.map_or(rows.len(), |at| at + 1));
+            let came = came.filter(|row| {
+                !row.shown.message.outgoing && !matches!(row.shown.message.body, MessageBody::Notice { .. })
+            });
+            self.missed.set(self.missed.get() + came.count() as u32);
+            self.show_down();
         }
         if !first && self.gliding.get() == Glide::No && rows.last().map(|row| &row.shown.message.id) != last.as_ref() {
             self.gliding.set(Glide::Wanted);
@@ -1444,7 +1612,8 @@ impl ConversationView {
         let mut previous: Option<&Message> = None;
         let parts = parts(&older);
         for (index, message) in older.iter().enumerate() {
-            let shown = shown(&ui, message, previous, newest_mine == Some(index), group, parts[index].clone());
+            let mut shown = shown(&ui, message, previous, newest_mine == Some(index), group, parts[index].clone());
+            shown.new = self.new_from.borrow().as_ref() == Some(&message.id);
             let (widget, label) = self.message_widget(&ui, &shown, false);
             block.append(&widget);
             rows.push(Row { shown, widget, label, received_at: message.received_at });
@@ -1453,13 +1622,17 @@ impl ConversationView {
         // What was first may now carry on from the one before it.
         let joined = self.rows.borrow().first().and_then(|first| {
             let previous = older.last()?;
-            (first.shown.heading && continues(previous, &first.shown.message)).then(|| Shown {
+            let joins = first.shown.heading && continues(previous, &first.shown.message);
+            let day = first.shown.day.clone().filter(|_| !same_day(previous.sent_at, first.shown.message.sent_at));
+            (joins || day != first.shown.day).then(|| Shown {
                 message: first.shown.message.clone(),
                 part: first.shown.part.clone(),
                 time: first.shown.time.clone(),
-                heading: false,
+                day,
+                new: first.shown.new,
+                heading: first.shown.heading && !joins,
                 notes: first.shown.notes.clone(),
-                picture: None,
+                picture: first.shown.picture.clone().filter(|_| !joins),
                 seen: first.shown.seen.clone(),
             })
         });
@@ -1848,7 +2021,7 @@ impl ConversationView {
         // The line under it is new, so it fades in.
         noted: bool,
     ) -> (gtk::Widget, Option<gtk::Label>) {
-        let Shown { message, part, time, heading, notes, picture, seen } = shown;
+        let Shown { message, part, time, day, new, heading, notes, picture, seen } = shown;
         if *part == Part::Follows {
             // Shown with the first of its album.
             return (gtk::Box::new(gtk::Orientation::Vertical, 0).upcast(), None);
@@ -1863,18 +2036,21 @@ impl ConversationView {
                 .build();
             label.add_css_class("dim-label");
             label.add_css_class("notice");
-            return (label.upcast(), None);
+            let row = gtk::Box::new(gtk::Orientation::Vertical, 0);
+            add_dividers(&row, day.as_deref(), *new);
+            row.append(&label);
+            return (row.upcast(), None);
         }
         let row = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        if *heading {
-            row.set_margin_top(12);
-        }
+        add_dividers(&row, day.as_deref(), *new);
 
         // The message itself: the part that's highlighted, focused and right-clicked.
         // The first of a run from one person starts with their picture, name and time.
         let bubble = gtk::Box::new(gtk::Orientation::Horizontal, 12);
         bubble.add_css_class("message");
-        bubble.set_tooltip_text(Some(time));
+        if *heading {
+            bubble.set_margin_top(if day.is_some() || *new { 2 } else { 14 });
+        }
         let name = if message.sender_username.is_empty() { "You" } else { &message.sender_username };
         if *heading {
             let avatar = pictures::avatar(AVATAR, name, picture.as_ref());
@@ -1882,7 +2058,12 @@ impl ConversationView {
             avatar.set_margin_top(2);
             bubble.append(&avatar);
         } else {
-            bubble.append(&gtk::Box::builder().width_request(AVATAR).build());
+            // When it was sent, where the pointer is.
+            let time = gtk::Label::builder().label(short_time(message.sent_at)).width_request(AVATAR).build();
+            time.set_valign(gtk::Align::Start);
+            time.add_css_class("gutter-time");
+            time.set_tooltip_text(Some(&full_time(message.sent_at)));
+            bubble.append(&time);
         }
         let content = gtk::Box::new(gtk::Orientation::Vertical, 2);
         content.set_hexpand(true);
@@ -1898,6 +2079,7 @@ impl ConversationView {
             line.append(&sender);
             let time = gtk::Label::builder().label(time).valign(gtk::Align::Baseline).build();
             time.add_css_class("meta");
+            time.set_tooltip_text(Some(&full_time(message.sent_at)));
             line.append(&time);
             content.append(&line);
         }
@@ -1976,26 +2158,40 @@ impl ConversationView {
             MessageBody::Attachment(attachment) => {
                 content.append(&self.attachment_widget(ui, &message.id, attachment));
             }
-            MessageBody::Call { video, ended: true, .. } => {
-                let label = text_label(if *video { "📹 Video call ended" } else { "📞 Call ended" });
-                label.add_css_class("dim-label");
-                content.append(&label);
-            }
-            MessageBody::Call { call_id, video, ended: false } => {
+            MessageBody::Call { call_id, video, ended } => {
                 let line = gtk::Box::new(gtk::Orientation::Horizontal, 10);
-                let label = text_label(if *video { "📹 Video call" } else { "📞 Call" });
+                line.add_css_class("card-line");
+                line.set_halign(gtk::Align::Start);
+                let icon = if *ended {
+                    "call-stop-symbolic"
+                } else if *video {
+                    "camera-web-symbolic"
+                } else {
+                    "call-start-symbolic"
+                };
+                line.append(&gtk::Image::from_icon_name(icon));
+                let label = text_label(match (video, ended) {
+                    (true, true) => "Video call ended",
+                    (true, false) => "Video call",
+                    (false, true) => "Call ended",
+                    (false, false) => "Call",
+                });
                 label.set_hexpand(false);
                 line.append(&label);
-                let join = gtk::Button::builder().label("Join").valign(gtk::Align::Center).build();
-                join.add_css_class("pill");
-                join.add_css_class("small");
-                let (conversation_id, call_id) = (self.id.clone(), call_id.clone());
-                join.connect_clicked(clone!(
-                    #[weak]
-                    ui,
-                    move |_| ui.calls.join(&conversation_id, &call_id)
-                ));
-                line.append(&join);
+                if *ended {
+                    line.add_css_class("dim-label");
+                } else {
+                    let join = gtk::Button::builder().label("Join").valign(gtk::Align::Center).build();
+                    join.add_css_class("suggested-action");
+                    join.add_css_class("small");
+                    let (conversation_id, call_id) = (self.id.clone(), call_id.clone());
+                    join.connect_clicked(clone!(
+                        #[weak]
+                        ui,
+                        move |_| ui.calls.join(&conversation_id, &call_id)
+                    ));
+                    line.append(&join);
+                }
                 content.append(&line);
             }
             MessageBody::Deleted => {
@@ -2093,6 +2289,8 @@ impl ConversationView {
             .build();
         // A click shows it on the whole screen, sharp.
         picture.set_cursor_from_name(Some("zoom-in"));
+        picture.add_css_class("photo");
+        picture.set_overflow(gtk::Overflow::Hidden);
         let click = gtk::GestureClick::new();
         let shown = attachment.clone();
         click.connect_released(clone!(
@@ -2312,6 +2510,8 @@ impl ConversationView {
     fn picture_cell(&self, ui: &Rc<Ui>, attachment: &Attachment, sized: Rc<dyn Fn()>) -> gtk::Widget {
         let picture = gtk::Picture::builder().content_fit(gtk::ContentFit::Contain).can_shrink(true).build();
         picture.set_cursor_from_name(Some("zoom-in"));
+        picture.add_css_class("photo");
+        picture.set_overflow(gtk::Overflow::Hidden);
         let click = gtk::GestureClick::new();
         let shown = attachment.clone();
         click.connect_released(clone!(
@@ -2484,36 +2684,319 @@ impl ConversationView {
         } else if mime.starts_with("audio/") {
             column.append(&self.voice_widget(ui, attachment));
         }
-        let icon =
-            gtk::Image::from_icon_name(if image { "image-x-generic-symbolic" } else { "text-x-generic-symbolic" });
-        let name = gtk::Label::builder()
-            .label(format!("{} ({})", attachment.name, glib::format_size(attachment.size)))
-            .ellipsize(gtk::pango::EllipsizeMode::Middle)
-            .max_width_chars(40)
-            .xalign(0.0)
-            .hexpand(true)
-            .build();
-        let save = gtk::Button::builder().icon_name("document-save-symbolic").tooltip_text("Save").build();
-        save.add_css_class("flat");
-        save.add_css_class("circular");
-        let line = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-        line.append(&icon);
-        line.append(&name);
-        line.append(&save);
-        column.append(&line);
+        // A picture or video speaks for itself; saving is on its buttons.
+        let shown = (image && attachment.size <= INLINE_LIMIT) || mime.starts_with("video/");
+        if !shown {
+            column.append(&file_card(ui, attachment));
+        }
         if let Some(caption) = &attachment.caption {
             column.append(&gtk::Label::builder().label(caption).wrap(true).xalign(0.0).build());
         }
-        let attachment = attachment.clone();
-        save.connect_clicked(clone!(
-            #[weak]
-            ui,
-            move |_| {
-                let attachment = attachment.clone();
-                glib::spawn_future_local(async move { save_attachment(ui, attachment).await });
+        column.upcast()
+    }
+
+    /// The microphone in an empty box, Send once there's something to send.
+    fn show_send(&self) {
+        let written = self.input.buffer().char_count() > 0;
+        let recording = self.recorder.borrow().is_some();
+        let ready = written || recording || !self.picked.borrow().is_empty();
+        self.send.set_visible(ready);
+        self.mic.set_visible(!ready);
+        self.hint.set_visible(!written);
+    }
+
+    /// Leaving this conversation: keep what was being written for next time.
+    pub fn stash(&self) {
+        let Some(ui) = self.ui.upgrade() else { return };
+        let buffer = self.input.buffer();
+        let (start, end) = buffer.bounds();
+        let text = buffer.text(&start, &end, false).to_string();
+        let draft = Draft { text, reply: self.replying_to.take(), picked: self.picked.take() };
+        if !draft.text.is_empty() {
+            // Nobody's typing here any more.
+            let (client, id) = (ui.client.clone(), self.id.clone());
+            rt::runtime().spawn(async move {
+                let _ = client.set_typing(&id, false).await;
+            });
+        }
+        if !draft.text.trim().is_empty() || !draft.picked.is_empty() {
+            ui.drafts.borrow_mut().insert(self.id.clone(), draft);
+        }
+    }
+
+    /// Remember where what's new starts: `unread` messages from others back.
+    fn mark_new(&self, ui: &Rc<Ui>, unread: u32) {
+        if unread == 0 || unread >= PAGE {
+            return;
+        }
+        let Ok(messages) = ui.client.messages(&self.id, None, PAGE) else { return };
+        let theirs = messages
+            .iter()
+            .rev()
+            .filter(|message| !message.outgoing && !matches!(message.body, MessageBody::Notice { .. }));
+        *self.new_from.borrow_mut() = theirs.take(unread as usize).last().map(|message| message.id.clone());
+    }
+
+    /// Offer the way down once the newest message is well out of sight.
+    fn show_down(&self) {
+        let adjustment = self.scroller.vadjustment();
+        let away = adjustment.upper() - adjustment.page_size() - adjustment.value();
+        if self.stick_to_bottom.get() {
+            self.missed.set(0);
+        }
+        let missed = self.missed.get();
+        let show = !self.stick_to_bottom.get() && (away > adjustment.page_size() / 2.0 || missed > 0);
+        self.down_count.set_label(&missed.min(99).to_string());
+        self.down_count.set_visible(missed > 0);
+        self.down.set_reveal_child(show);
+        self.down.set_can_target(show);
+    }
+
+    fn go_to_newest(&self) {
+        self.momentum.set(false);
+        self.stick_to_bottom.set(true);
+        self.gliding.set(Glide::Wanted);
+        self.scroller.queue_allocate();
+        self.show_down();
+        self.input.grab_focus();
+    }
+
+    /// React, reply, save and more, over the message under the pointer.
+    fn add_tools(self: &Rc<Self>, over: &gtk::Overlay) {
+        let motion = gtk::EventControllerMotion::new();
+        motion.connect_motion(clone!(
+            #[weak(rename_to = view)]
+            self,
+            move |motion, x, y| {
+                // A finger has nowhere to hover; it presses and holds.
+                let touch = motion
+                    .current_event_device()
+                    .is_some_and(|device| device.source() == gdk::InputSource::Touchscreen);
+                if !touch {
+                    view.hover(x, y);
+                }
             }
         ));
-        column.upcast()
+        motion.connect_leave(clone!(
+            #[weak(rename_to = view)]
+            self,
+            move |_| view.hide_tools()
+        ));
+        over.add_controller(motion);
+        for (button, action) in &self.tool_buttons {
+            let action = format!("msg.{action}");
+            button.connect_clicked(clone!(
+                #[weak(rename_to = view)]
+                self,
+                move |_| {
+                    let id = view.hovered.borrow().clone();
+                    let bubble = id.and_then(|id| view.bubbles.borrow().get(&id).cloned());
+                    if let Some(bubble) = bubble {
+                        view.menu_at.set(Some((bubble.width() - 48, 16)));
+                        let _ = bubble.activate_action(&action, None);
+                    }
+                }
+            ));
+        }
+    }
+
+    fn hide_tools(&self) {
+        if self.hovered.take().is_some() {
+            self.tools.set_visible(false);
+        }
+    }
+
+    /// Put the buttons on the message at that height in the view.
+    fn hover(&self, x: f64, y: f64) {
+        if self.dragging.get().is_some() {
+            return self.hide_tools();
+        }
+        // On the buttons themselves, which reach over the message above.
+        if self.tools.is_visible() {
+            let top = f64::from(self.tools.margin_top());
+            if x >= f64::from(self.scroller.width() - self.tools.margin_end() - self.tools.width())
+                && (top..=top + f64::from(self.tools.height())).contains(&y)
+            {
+                return;
+            }
+        }
+        let found = {
+            let rows = self.rows.borrow();
+            let at = rows.partition_point(|row| self.top_of(&row.widget).is_some_and(|top| top <= y));
+            let message = at.checked_sub(1).map(|at| rows[at].shown.message.id.clone());
+            message.and_then(|id| Some((self.bubbles.borrow().get(&id).cloned()?, id)))
+        };
+        let Some((bubble, id)) = found else { return self.hide_tools() };
+        let Some(bounds) = bubble.compute_bounds(&self.scroller) else { return self.hide_tools() };
+        let (top, bottom) = (f64::from(bounds.y()), f64::from(bounds.y() + bounds.height()));
+        if y < top || y > bottom {
+            return self.hide_tools();
+        }
+        if self.hovered.borrow().as_ref() == Some(&id) && self.tools.is_visible() {
+            return;
+        }
+        let offered = self.offered.borrow().get(&id).cloned().unwrap_or_default();
+        if offered.is_empty() {
+            return self.hide_tools();
+        }
+        for (button, action) in &self.tool_buttons {
+            button.set_visible(offered.iter().any(|name| name == action));
+        }
+        let right = f64::from(self.scroller.width()) - f64::from(bounds.x() + bounds.width());
+        self.tools.set_margin_end(right.max(0.0) as i32 + 16);
+        self.tools.set_margin_top((top - 16.0).max(4.0) as i32);
+        *self.hovered.borrow_mut() = Some(id);
+        self.tools.set_visible(true);
+    }
+
+    fn add_dropping(self: &Rc<Self>, dropping: &adw::StatusPage) {
+        let target = gtk::DropTarget::new(gdk::FileList::static_type(), gdk::DragAction::COPY);
+        target.connect_enter(clone!(
+            #[weak(rename_to = view)]
+            self,
+            #[weak]
+            dropping,
+            #[upgrade_or]
+            gdk::DragAction::empty(),
+            move |_, _, _| {
+                if !view.composer.is_sensitive() {
+                    return gdk::DragAction::empty();
+                }
+                dropping.set_visible(true);
+                gdk::DragAction::COPY
+            }
+        ));
+        target.connect_leave(clone!(
+            #[weak]
+            dropping,
+            move |_| dropping.set_visible(false)
+        ));
+        target.connect_drop(clone!(
+            #[weak(rename_to = view)]
+            self,
+            #[weak]
+            dropping,
+            #[upgrade_or]
+            false,
+            move |_, value, _, _| {
+                dropping.set_visible(false);
+                let (Some(ui), Ok(files)) = (view.ui.upgrade(), value.get::<gdk::FileList>()) else { return false };
+                if !view.composer.is_sensitive() {
+                    return false;
+                }
+                let paths: Vec<_> = files.files().iter().filter_map(|file| file.path()).collect();
+                glib::spawn_future_local(async move { view.add_files(&ui, paths).await });
+                true
+            }
+        ));
+        self.root.add_controller(target);
+    }
+
+    /// Who's in the conversation, and what can be done with it.
+    fn show_details(self: &Rc<Self>, ui: &Rc<Ui>) {
+        let Some(conversation) = self.conversation() else { return };
+        let group = conversation.kind == ConversationKind::Group;
+        let dialog = adw::Dialog::builder().title("Details").content_width(400).build();
+        if let Some(actions) = self.actions.borrow().as_ref() {
+            dialog.insert_action_group("conv", Some(actions));
+        }
+        let column = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(18)
+            .margin_top(6)
+            .margin_bottom(24)
+            .margin_start(18)
+            .margin_end(18)
+            .build();
+        let face = pictures::avatar(96, &conversation.title, ui.picture_of(&conversation).as_ref());
+        face.set_halign(gtk::Align::Center);
+        column.append(&face);
+        let name = gtk::Label::builder()
+            .label(&conversation.title)
+            .wrap(true)
+            .wrap_mode(gtk::pango::WrapMode::WordChar)
+            .justify(gtk::Justification::Center)
+            .build();
+        name.add_css_class("details-name");
+        column.append(&name);
+        // A row that does one of the conversation's actions, and closes this.
+        let act = |title: &str, icon: &str, action: &'static str| {
+            let row = adw::ButtonRow::builder().title(title).start_icon_name(icon).build();
+            row.connect_activated(clone!(
+                #[weak]
+                dialog,
+                #[weak(rename_to = view)]
+                self,
+                move |_| {
+                    dialog.close();
+                    if let Some(actions) = view.actions.borrow().as_ref() {
+                        actions.activate_action(action, None);
+                    }
+                }
+            ));
+            row
+        };
+        let active = conversation.state == ConversationState::Active;
+        if group {
+            let people = adw::PreferencesGroup::builder().title("People").build();
+            let me = ui.client.account();
+            let row = adw::ActionRow::builder().title("You").build();
+            row.add_prefix(&pictures::avatar(32, &me.username, ui.picture(&me.user_id).as_ref()));
+            people.add(&row);
+            for person in &conversation.members {
+                let row = adw::ActionRow::builder()
+                    .title(glib::markup_escape_text(&person.username))
+                    .activatable(true)
+                    .tooltip_text(format!("Message {}", person.username))
+                    .build();
+                if person.verified {
+                    row.set_subtitle("Safety number verified");
+                }
+                row.add_prefix(&pictures::avatar(32, &person.username, ui.picture(&person.user_id).as_ref()));
+                row.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
+                let username = person.username.clone();
+                row.connect_activated(clone!(
+                    #[weak]
+                    dialog,
+                    #[weak]
+                    ui,
+                    move |_| {
+                        dialog.close();
+                        glib::spawn_future_local(ui.start_dm(username.clone()));
+                    }
+                ));
+                people.add(&row);
+            }
+            column.append(&people);
+        }
+        let more = adw::PreferencesGroup::new();
+        if group && active {
+            more.add(&act("Add People…", "contact-new-symbolic", "add-people"));
+            more.add(&act("Rename…", "document-edit-symbolic", "rename"));
+            more.add(&act("Change Picture…", "image-x-generic-symbolic", "picture"));
+        }
+        let numbers = if group { "Safety Numbers" } else { "Safety Number" };
+        more.add(&act(numbers, "security-high-symbolic", "safety"));
+        if !group || active {
+            let end = if group {
+                act("Leave Group…", "system-log-out-symbolic", "leave")
+            } else {
+                act("Block…", "action-unavailable-symbolic", "block")
+            };
+            end.add_css_class("destructive-action");
+            more.add(&end);
+        }
+        column.append(&more);
+        let scroller = gtk::ScrolledWindow::builder()
+            .child(&column)
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .propagate_natural_height(true)
+            .build();
+        let toolbar = adw::ToolbarView::new();
+        toolbar.add_top_bar(&adw::HeaderBar::builder().show_title(false).build());
+        toolbar.set_content(Some(&scroller));
+        dialog.set_child(Some(&toolbar));
+        dialog.present(Some(&ui.window));
     }
 
     /// Scroll to a message and flash it, as when following a reply.
@@ -2599,6 +3082,9 @@ impl ConversationView {
                 move |_, _| {
                     let chooser = gtk::EmojiChooser::new();
                     chooser.set_parent(&bubble);
+                    if let Some((x, y)) = view.menu_at.get() {
+                        chooser.set_pointing_to(Some(&gdk::Rectangle::new(x, y, 1, 1)));
+                    }
                     let (id, mine) = (id.clone(), mine.clone());
                     chooser.connect_emoji_picked(clone!(
                         #[weak]
@@ -2656,6 +3142,23 @@ impl ConversationView {
                 menu.append(Some("Edit"), Some("msg.edit"));
             }
         }
+        if let MessageBody::Attachment(attachment) = &message.body
+            && !attachment.voice
+        {
+            let save = gio::SimpleAction::new("save", None);
+            let attachment = attachment.clone();
+            save.connect_activate(clone!(
+                #[weak(rename_to = view)]
+                self,
+                move |_, _| {
+                    if let Some(ui) = view.ui.upgrade() {
+                        glib::spawn_future_local(save_attachment(ui, attachment.clone()));
+                    }
+                }
+            ));
+            actions.add_action(&save);
+            menu.append(Some("Save…"), Some("msg.save"));
+        }
         if message.outgoing && message.body != MessageBody::Deleted && message.status != MessageStatus::Failed {
             let delete = gio::SimpleAction::new("delete", None);
             let id = message.id.clone();
@@ -2674,7 +3177,11 @@ impl ConversationView {
             return;
         }
         bubble.insert_action_group("msg", Some(&actions));
+        let view = Rc::downgrade(self);
         let popup = Rc::new(move |bubble: &gtk::Box, x: i32, y: i32| {
+            if let Some(view) = view.upgrade() {
+                view.menu_at.set(Some((x, y)));
+            }
             let popover = gtk::PopoverMenu::from_model(Some(&menu));
             popover.set_parent(bubble);
             popover.set_has_arrow(false);
@@ -2689,6 +3196,17 @@ impl ConversationView {
             });
             popover.popup();
         });
+        // From the buttons over the message, at its right end.
+        let open = gio::SimpleAction::new("menu", None);
+        open.connect_activate(clone!(
+            #[weak]
+            bubble,
+            #[strong]
+            popup,
+            move |_, _| popup(&bubble, bubble.width() - 48, 16)
+        ));
+        actions.add_action(&open);
+        self.offered.borrow_mut().insert(message.id.clone(), actions.list_actions());
         // Ahead of the text's own copy menu, which this one includes.
         let click = gtk::GestureClick::builder()
             .button(gdk::BUTTON_SECONDARY)
@@ -2908,11 +3426,12 @@ impl ConversationView {
             return;
         }
         buffer.set_text("");
+        self.new_from.take();
         self.stick_to_bottom.set(true);
         // Down to it, also from further up.
         self.gliding.set(Glide::Wanted);
         self.scroller.queue_allocate();
-        let reply_to = self.replying_to.borrow().clone();
+        let reply_to = self.replying_to.borrow().as_ref().map(|message| message.id.clone());
         self.set_reply(None);
         let (client, id) = (ui.client.clone(), self.id.clone());
         glib::spawn_future_local(async move {
@@ -3007,6 +3526,8 @@ impl ConversationView {
         }
         let picked = self.picked.borrow();
         self.picked_bar.set_visible(!picked.is_empty());
+        self.send.set_visible(!picked.is_empty() || self.input.buffer().char_count() > 0);
+        self.mic.set_visible(!self.send.is_visible());
         for (at, pending) in picked.iter().enumerate() {
             let shown: gtk::Widget = match &pending.picture {
                 Some(picture) => gtk::Picture::builder()
@@ -3136,22 +3657,17 @@ impl ConversationView {
             actions.add_action(&action);
         };
         add("safety", |view, ui| view.show_safety(&ui));
+        add("details", |view, ui| view.show_details(&ui));
         add("add-people", |view, ui| {
             glib::spawn_future_local(async move {
-                let Some(names) = dialogs::ask_text(
-                    &ui.window,
-                    "Add People",
-                    "Usernames, separated by spaces.",
-                    "Usernames",
-                    "",
-                    "Add",
-                )
-                .await
-                else {
+                let there: HashSet<String> = view
+                    .conversation()
+                    .map(|conversation| conversation.members.into_iter().map(|member| member.user_id).collect())
+                    .unwrap_or_default();
+                let known = ui.people().into_iter().filter(|person| !there.contains(&person.user_id)).collect();
+                let Some(names) = dialogs::ask_people(&ui, known).await else {
                     return;
                 };
-                let names: Vec<String> =
-                    names.split_whitespace().map(|name| name.trim_start_matches('@').to_owned()).collect();
                 let (client, id) = (ui.client.clone(), view.id.clone());
                 if let Err(error) = rt::run(async move { client.add_members(&id, &names).await }).await {
                     ui.toast(&error.to_string());
@@ -3224,6 +3740,7 @@ impl ConversationView {
         });
         let _ = conversation;
         self.root.insert_action_group("conv", Some(&actions));
+        *self.actions.borrow_mut() = Some(actions);
     }
 
     fn show_safety(&self, ui: &Rc<Ui>) {
@@ -3379,7 +3896,11 @@ fn shown(ui: &Ui, message: &Message, previous: Option<&Message>, newest_mine: bo
     };
     Shown {
         message: Message { received_at: 0, seen_by: 0, readers: Vec::new(), status, ..message.clone() },
-        time: format_time(message.sent_at),
+        time: clock_time(message.sent_at),
+        day: previous
+            .is_none_or(|previous| !same_day(previous.sent_at, message.sent_at))
+            .then(|| day_name(message.sent_at)),
+        new: false,
         heading: !continues,
         notes: match &part {
             Part::Leads(_) if message.status != MessageStatus::Failed && !unsent(message, &part).is_empty() => {
@@ -3454,17 +3975,100 @@ fn formatted(text: &str) -> Option<String> {
     Some(lines.join("\n"))
 }
 
-fn format_time(milliseconds: i64) -> String {
-    let Ok(time) = glib::DateTime::from_unix_local(milliseconds / 1000) else {
+/// "3:45 PM", or "15:45".
+fn clock_time(milliseconds: i64) -> String {
+    glib::DateTime::from_unix_local(milliseconds / 1000).map(|time| crate::clock::time(&time)).unwrap_or_default()
+}
+
+/// The same without AM or PM, for the narrow space beside a message.
+fn short_time(milliseconds: i64) -> String {
+    clock_time(milliseconds).split(' ').next().unwrap_or_default().to_owned()
+}
+
+/// "Monday, December 21, 3:45 PM".
+fn full_time(milliseconds: i64) -> String {
+    let Ok(time) = glib::DateTime::from_unix_local(milliseconds / 1000) else { return String::new() };
+    let day = time.format("%A, %B %-e").map(|day| day.to_string()).unwrap_or_default();
+    format!("{day}, {}", crate::clock::time(&time))
+}
+
+/// "Today", "Yesterday", "Monday, December 21", with the year when it's another.
+fn day_name(milliseconds: i64) -> String {
+    let (Ok(time), Ok(now)) = (glib::DateTime::from_unix_local(milliseconds / 1000), glib::DateTime::now_local())
+    else {
         return String::new();
     };
-    let today = glib::DateTime::now_local().ok().map(|now| (now.year(), now.day_of_year()));
-    let clock = crate::clock::time(&time);
-    if today == Some((time.year(), time.day_of_year())) {
-        clock
-    } else {
-        format!("{}, {clock}", time.format("%b %-e").map(|day| day.to_string()).unwrap_or_default())
+    match crate::clock::days_ago(&time, &now) {
+        0 => "Today".into(),
+        1 => "Yesterday".into(),
+        _ => {
+            let format = if time.year() == now.year() { "%A, %B %-e" } else { "%A, %B %-e, %Y" };
+            time.format(format).map(|day| day.to_string()).unwrap_or_default()
+        }
     }
+}
+
+/// The day over its first message, and the line over what's new.
+fn add_dividers(row: &gtk::Box, day: Option<&str>, new: bool) {
+    let divider = |text: &str, class: &str| {
+        let line = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+        line.add_css_class("divider");
+        line.add_css_class(class);
+        let rule = || gtk::Separator::builder().hexpand(true).valign(gtk::Align::Center).build();
+        line.append(&rule());
+        line.append(&gtk::Label::new(Some(text)));
+        line.append(&rule());
+        line
+    };
+    match (day, new) {
+        (Some(day), true) => row.append(&divider(&format!("{day} · New"), "new")),
+        (Some(day), false) => row.append(&divider(day, "day")),
+        (None, true) => row.append(&divider("New", "new")),
+        (None, false) => {}
+    }
+}
+
+/// A file: what it is, how big, and a button to save it.
+fn file_card(ui: &Rc<Ui>, attachment: &Attachment) -> gtk::Widget {
+    let mime = mime_of(attachment);
+    let icon = match mime.split('/').next() {
+        Some("image") => "image-x-generic-symbolic",
+        Some("audio") => "audio-x-generic-symbolic",
+        _ => "text-x-generic-symbolic",
+    };
+    let icon = gtk::Image::from_icon_name(icon);
+    icon.add_css_class("file-icon");
+    let name = gtk::Label::builder()
+        .label(&attachment.name)
+        .ellipsize(gtk::pango::EllipsizeMode::Middle)
+        .max_width_chars(36)
+        .xalign(0.0)
+        .build();
+    let size = gtk::Label::builder().label(glib::format_size(attachment.size)).xalign(0.0).build();
+    size.add_css_class("meta");
+    let words = gtk::Box::builder().orientation(gtk::Orientation::Vertical).valign(gtk::Align::Center).build();
+    words.append(&name);
+    words.append(&size);
+    let save = gtk::Button::builder()
+        .icon_name("document-save-symbolic")
+        .tooltip_text("Save")
+        .valign(gtk::Align::Center)
+        .margin_start(8)
+        .build();
+    save.add_css_class("flat");
+    save.add_css_class("circular");
+    let attachment = attachment.clone();
+    save.connect_clicked(clone!(
+        #[weak]
+        ui,
+        move |_| drop(glib::spawn_future_local(save_attachment(ui, attachment.clone())))
+    ));
+    let card = gtk::Box::builder().spacing(10).halign(gtk::Align::Start).build();
+    card.add_css_class("card-line");
+    card.append(&icon);
+    card.append(&words);
+    card.append(&save);
+    card.upcast()
 }
 
 /// The decrypted bytes of an attachment, from the cache or the server.

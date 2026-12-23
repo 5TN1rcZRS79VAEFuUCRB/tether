@@ -127,6 +127,8 @@ pub struct Conversation {
     pub unread: u32,
     pub last_activity: i64,
     pub last_message: Option<String>,
+    /// Who it's from, where a list should say: "You", or in a group a username.
+    pub last_sender: Option<String>,
     /// Shown above the conversation when something looks wrong.
     pub warning: Option<String>,
 }
@@ -150,6 +152,7 @@ impl From<core::Conversation> for Conversation {
             unread: conversation.unread,
             last_activity: conversation.last_activity,
             last_message: conversation.last_message,
+            last_sender: conversation.last_sender,
             warning: conversation.warning,
         }
     }

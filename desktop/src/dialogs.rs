@@ -1,6 +1,12 @@
 //! Small dialogs: questions, confirmations, about.
 
+use std::{cell::RefCell, collections::BTreeSet, rc::Rc};
+
 use adw::prelude::*;
+use gtk::glib::{self, clone};
+use tether_core::Person;
+
+use crate::{pictures, ui::Ui};
 
 /// Ask for one line of text. `None` if cancelled or empty.
 pub async fn ask_text(
@@ -28,31 +34,166 @@ pub async fn ask_text(
     (response == "ok" && !text.is_empty()).then_some(text)
 }
 
+/// People to tick, and a box for usernames that aren't among them.
+struct Picker {
+    root: gtk::Box,
+    others: gtk::Entry,
+    ticked: Rc<RefCell<BTreeSet<String>>>,
+}
+
+impl Picker {
+    fn new(ui: &Rc<Ui>, known: Vec<Person>) -> Self {
+        let ticked: Rc<RefCell<BTreeSet<String>>> = Rc::default();
+        let root = gtk::Box::new(gtk::Orientation::Vertical, 12);
+        if !known.is_empty() {
+            let list = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::None).build();
+            list.add_css_class("boxed-list");
+            for person in known {
+                let tick = gtk::CheckButton::builder().valign(gtk::Align::Center).build();
+                tick.add_css_class("selection-mode");
+                let row = adw::ActionRow::builder()
+                    .title(glib::markup_escape_text(&person.username))
+                    .activatable_widget(&tick)
+                    .build();
+                row.add_prefix(&pictures::avatar(32, &person.username, ui.picture(&person.user_id).as_ref()));
+                row.add_suffix(&tick);
+                tick.connect_toggled(clone!(
+                    #[strong]
+                    ticked,
+                    move |tick| {
+                        if tick.is_active() {
+                            ticked.borrow_mut().insert(person.username.clone());
+                        } else {
+                            ticked.borrow_mut().remove(&person.username);
+                        }
+                    }
+                ));
+                list.append(&row);
+            }
+            let scroller = gtk::ScrolledWindow::builder()
+                .child(&list)
+                .hscrollbar_policy(gtk::PolicyType::Never)
+                .propagate_natural_height(true)
+                .max_content_height(260)
+                .build();
+            scroller.add_css_class("people-picker");
+            root.append(&scroller);
+        }
+        let others = gtk::Entry::builder().placeholder_text("Other usernames").activates_default(true).build();
+        others.update_property(&[gtk::accessible::Property::Label("Other usernames, separated by spaces")]);
+        root.append(&others);
+        Self { root, others, ticked }
+    }
+
+    fn chosen(&self) -> Vec<String> {
+        let mut names = self.ticked.borrow().clone();
+        let text = self.others.text().to_lowercase();
+        let typed = text.split(|c: char| c.is_whitespace() || c == ',').map(|name| name.trim_start_matches('@'));
+        names.extend(typed.filter(|name| !name.is_empty()).map(str::to_owned));
+        names.into_iter().collect()
+    }
+}
+
 /// Ask for a group's name and members.
-pub async fn ask_group(parent: &impl IsA<gtk::Widget>) -> Option<(String, Vec<String>)> {
+pub async fn ask_group(ui: &Rc<Ui>, known: Vec<Person>) -> Option<(String, Vec<String>)> {
     let name = gtk::Entry::builder().placeholder_text("Group name").activates_default(true).build();
-    let people =
-        gtk::Entry::builder().placeholder_text("Usernames, separated by spaces").activates_default(true).build();
     name.update_property(&[gtk::accessible::Property::Label("Group name")]);
-    people.update_property(&[gtk::accessible::Property::Label("Usernames")]);
-    let fields = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    let picker = Picker::new(ui, known);
+    let fields = gtk::Box::new(gtk::Orientation::Vertical, 12);
     fields.append(&name);
-    fields.append(&people);
+    fields.append(&picker.root);
     let dialog = adw::AlertDialog::new(Some("New Group"), None);
     dialog.add_responses(&[("cancel", "Cancel"), ("ok", "Create")]);
     dialog.set_response_appearance("ok", adw::ResponseAppearance::Suggested);
     dialog.set_default_response(Some("ok"));
     dialog.set_close_response("cancel");
     dialog.set_extra_child(Some(&fields));
-    let response = dialog.choose_future(Some(parent)).await;
-    let usernames: Vec<String> = people
-        .text()
-        .split(|c: char| c.is_whitespace() || c == ',')
-        .filter(|name| !name.is_empty())
-        .map(|name| name.trim_start_matches('@').to_owned())
-        .collect();
+    // A group needs a name before it can be made.
+    dialog.set_response_enabled("ok", false);
+    name.connect_changed(clone!(
+        #[weak]
+        dialog,
+        move |name| dialog.set_response_enabled("ok", !name.text().trim().is_empty())
+    ));
+    name.connect_map(|name| {
+        name.grab_focus();
+    });
+    let response = dialog.choose_future(Some(&ui.window)).await;
     let name = name.text().trim().to_owned();
-    (response == "ok" && !name.is_empty()).then_some((name, usernames))
+    (response == "ok" && !name.is_empty()).then(|| (name, picker.chosen()))
+}
+
+/// Ask who to add to a group. `None` if cancelled or nobody.
+pub async fn ask_people(ui: &Rc<Ui>, known: Vec<Person>) -> Option<Vec<String>> {
+    let picker = Picker::new(ui, known);
+    let dialog = adw::AlertDialog::new(Some("Add People"), None);
+    dialog.add_responses(&[("cancel", "Cancel"), ("ok", "Add")]);
+    dialog.set_response_appearance("ok", adw::ResponseAppearance::Suggested);
+    dialog.set_default_response(Some("ok"));
+    dialog.set_close_response("cancel");
+    dialog.set_extra_child(Some(&picker.root));
+    let response = dialog.choose_future(Some(&ui.window)).await;
+    let names = picker.chosen();
+    (response == "ok" && !names.is_empty()).then_some(names)
+}
+
+/// A shortcut drawn as its keys: "Ctrl+K".
+pub fn keys(shortcut: &str) -> gtk::Box {
+    let line = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+    for key in shortcut.split('+') {
+        let cap = gtk::Label::new(Some(key));
+        cap.add_css_class("keycap");
+        line.append(&cap);
+    }
+    line
+}
+
+pub fn shortcuts(parent: &impl IsA<gtk::Widget>) {
+    let page = adw::PreferencesPage::new();
+    for (title, rows) in [
+        (
+            "Chats",
+            [
+                ("Search", "Ctrl+K"),
+                ("New chat", "Ctrl+N"),
+                ("New group", "Ctrl+Shift+N"),
+                ("Next chat", "Alt+↓"),
+                ("Previous chat", "Alt+↑"),
+            ]
+            .as_slice(),
+        ),
+        (
+            "Messages",
+            &[
+                ("Send", "Enter"),
+                ("New line", "Shift+Enter"),
+                ("Edit your last message", "↑"),
+                ("Paste a picture or file", "Ctrl+V"),
+                ("Select all messages", "Ctrl+A"),
+            ],
+        ),
+        ("Tether", &[("Your account", "Ctrl+,"), ("Close the window", "Ctrl+W"), ("Quit", "Ctrl+Q")]),
+    ] {
+        let group = adw::PreferencesGroup::builder().title(title).build();
+        for (what, shortcut) in rows {
+            let row = adw::ActionRow::builder().title(*what).build();
+            let keys = keys(shortcut);
+            keys.set_valign(gtk::Align::Center);
+            row.add_suffix(&keys);
+            group.add(&row);
+        }
+        page.add(&group);
+    }
+    let toolbar = adw::ToolbarView::new();
+    toolbar.add_top_bar(&adw::HeaderBar::new());
+    toolbar.set_content(Some(&page));
+    let dialog = adw::Dialog::builder()
+        .title("Keyboard Shortcuts")
+        .content_width(460)
+        .content_height(620)
+        .child(&toolbar)
+        .build();
+    dialog.present(Some(parent));
 }
 
 /// Ask before doing something. `true` to go ahead.
@@ -101,7 +242,7 @@ pub async fn show_recovery_key(parent: &impl IsA<gtk::Widget>, key: &str) {
 pub fn about(parent: &impl IsA<gtk::Widget>) {
     let dialog = adw::AboutDialog::builder()
         .application_name("Tether")
-        .application_icon("security-high-symbolic")
+        .application_icon("tether-logo")
         .version(env!("CARGO_PKG_VERSION"))
         .comments("Private messages and calls, encrypted end to end.")
         .website("https://github.com/5TN1rcZRS79VAEFuUCRB/tether")

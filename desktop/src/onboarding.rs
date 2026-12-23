@@ -25,6 +25,16 @@ fn group(title: &str, rows: &[&adw::EntryRow]) -> adw::PreferencesGroup {
     group
 }
 
+/// Things most people leave as they are, folded away.
+fn options(device: &adw::EntryRow, server: &adw::EntryRow) -> adw::PreferencesGroup {
+    let more = adw::ExpanderRow::builder().title("More Options").subtitle("Device name and server").build();
+    more.add_row(device);
+    more.add_row(server);
+    let group = adw::PreferencesGroup::new();
+    group.add(&more);
+    group
+}
+
 fn page(title: &str, content: &impl IsA<gtk::Widget>) -> adw::NavigationPage {
     let toolbar = adw::ToolbarView::new();
     toolbar.add_top_bar(&adw::HeaderBar::new());
@@ -65,7 +75,7 @@ pub fn show(window: &adw::ApplicationWindow, config: ClientConfig, done: impl Fn
     let navigation = adw::NavigationView::new();
 
     let welcome = adw::StatusPage::builder()
-        .icon_name("security-high-symbolic")
+        .icon_name("tether-logo")
         .title("Welcome to Tether")
         .description("Private messages and calls, encrypted end to end.")
         .build();
@@ -114,8 +124,7 @@ fn create_page(config: ClientConfig, done: Done) -> adw::NavigationPage {
         "3 to 32 lowercase letters, digits, _ or ., starting with a letter. People find you by it.",
     ));
     content.append(&account);
-    content.append(&group("This device", &[&device]));
-    content.append(&group("Server", &[&server]));
+    content.append(&options(&device, &server));
     let error = error_label();
     content.append(&error);
     let terms = gtk::Label::builder()
@@ -131,6 +140,15 @@ fn create_page(config: ClientConfig, done: Done) -> adw::NavigationPage {
     content.append(&terms);
     let button = pill("Agree and Create Account", true);
     content.append(&button);
+    // Enter does it too, and the box is ready to type in.
+    username.connect_entry_activated(clone!(
+        #[weak]
+        button,
+        move |_| button.emit_clicked()
+    ));
+    username.connect_map(|username| {
+        username.grab_focus();
+    });
     button.connect_clicked(clone!(
         #[weak]
         username,
@@ -191,12 +209,16 @@ fn restore_page(config: ClientConfig, done: Done) -> adw::NavigationPage {
     account.add(&username);
     account.add(&key);
     content.append(&account);
-    content.append(&group("This device", &[&device]));
-    content.append(&group("Server", &[&server]));
+    content.append(&options(&device, &server));
     let error = error_label();
     content.append(&error);
     let button = pill("Restore Account", true);
     content.append(&button);
+    key.connect_entry_activated(clone!(
+        #[weak]
+        button,
+        move |_| button.emit_clicked()
+    ));
     button.connect_clicked(clone!(
         #[weak]
         username,
@@ -254,8 +276,7 @@ fn link_page(config: ClientConfig, done: Done) -> adw::NavigationPage {
     // The form hides while the code shows, so the code is never below the fold.
     let form = gtk::Box::new(gtk::Orientation::Vertical, 24);
     form.append(&explain);
-    form.append(&group("This device", &[&device]));
-    form.append(&group("Server", &[&server]));
+    form.append(&options(&device, &server));
     let button = pill("Get Link Code", true);
     form.append(&button);
     content.append(&form);

@@ -3,9 +3,166 @@ use gtk::{gdk, glib};
 const CSS: &str = r#"
 .message {
     padding: 2px 16px;
+    margin-left: 8px;
+    margin-right: 8px;
+    border-radius: 10px;
 }
 .message:hover {
-    background-color: alpha(currentColor, 0.04);
+    background-color: alpha(currentColor, 0.045);
+}
+.message-text {
+    line-height: 1.35;
+}
+.gutter-time {
+    font-size: 0.72em;
+    margin-top: 4px;
+    opacity: 0;
+}
+.message:hover .gutter-time {
+    opacity: 0.55;
+}
+/* Floats over the message under the pointer. */
+.message-tools {
+    padding: 2px;
+    border-radius: 10px;
+    background-color: var(--popover-bg-color);
+    color: var(--popover-fg-color);
+    box-shadow: 0 0 0 1px alpha(currentColor, 0.1), 0 2px 6px rgba(0, 0, 0, 0.18);
+}
+.message-tools button {
+    min-width: 28px;
+    min-height: 28px;
+    padding: 0;
+    border-radius: 8px;
+}
+.to-newest {
+    min-height: 40px;
+    min-width: 16px;
+    padding: 0 12px;
+    border-radius: 999px;
+    background-color: var(--popover-bg-color);
+    color: var(--popover-fg-color);
+    box-shadow: 0 0 0 1px alpha(currentColor, 0.1), 0 2px 8px rgba(0, 0, 0, 0.22);
+}
+.to-newest:hover {
+    background-color: mix(var(--popover-bg-color), var(--popover-fg-color), 0.07);
+}
+.divider {
+    margin: 18px 24px 6px 24px;
+    font-size: 0.82em;
+}
+.divider.day > label {
+    opacity: 0.6;
+}
+.divider.new {
+    color: var(--accent-color);
+    margin-top: 12px;
+}
+.divider.new separator {
+    background-color: alpha(var(--accent-color), 0.5);
+}
+.dropping {
+    background-color: alpha(var(--window-bg-color), 0.92);
+}
+/* The conversation list. */
+.chat-row {
+    padding: 8px 10px;
+    border-radius: 12px;
+}
+.chat-title {
+    font-weight: 500;
+}
+.chat-time {
+    font-size: 0.8em;
+    opacity: 0.55;
+}
+.chat-preview {
+    font-size: 0.9em;
+    opacity: 0.62;
+}
+.chat-preview.accent {
+    color: var(--accent-color);
+    opacity: 1;
+}
+.chat-preview.draft {
+    opacity: 0.9;
+}
+.unread .chat-title {
+    font-weight: 600;
+}
+.unread .chat-preview {
+    opacity: 0.9;
+}
+.unread .chat-time {
+    color: var(--accent-color);
+    opacity: 1;
+}
+button.title-button {
+    padding: 4px 12px;
+    border-radius: 10px;
+    font-weight: normal;
+}
+.title-button .name {
+    font-weight: 600;
+}
+.title-button .detail {
+    font-size: 0.82em;
+    opacity: 0.6;
+}
+row.button label {
+    font-weight: 500;
+}
+.composer undershoot,
+.composer overshoot {
+    background: none;
+    box-shadow: none;
+}
+.details-name {
+    font-size: 1.4em;
+    font-weight: 600;
+}
+.people-picker {
+    border-radius: 12px;
+}
+.empty-page > scrolledwindow > viewport > box > clamp > box > .icon {
+    -gtk-icon-size: 96px;
+}
+.empty-page .title,
+.compact .title {
+    font-weight: 600;
+}
+.keycap {
+    min-width: 14px;
+    padding: 2px 7px;
+    border-radius: 6px;
+    font-size: 0.85em;
+    background-color: alpha(currentColor, 0.08);
+    box-shadow: inset 0 -1px alpha(currentColor, 0.18);
+}
+/* Voice messages, files and calls: a quiet box around what belongs together. */
+.card-line {
+    padding: 8px 12px;
+    margin: 3px 0;
+    border-radius: 12px;
+    background-color: alpha(currentColor, 0.06);
+}
+.file-icon {
+    min-width: 36px;
+    min-height: 36px;
+    border-radius: 9px;
+    background-color: alpha(var(--accent-bg-color), 0.18);
+    color: var(--accent-color);
+}
+.voice-play {
+    background-color: var(--accent-bg-color);
+    color: var(--accent-fg-color);
+}
+.photo {
+    border-radius: 12px;
+}
+.album {
+    border-radius: 12px;
+    background-color: alpha(currentColor, 0.05);
 }
 .message:focus-visible {
     outline: 2px solid var(--accent-color);
@@ -30,16 +187,15 @@ const CSS: &str = r#"
     background-color: alpha(var(--accent-bg-color), 0.25);
 }
 .link-card {
-    border-left: 3px solid var(--accent-color);
-    border-radius: 6px;
+    border-radius: 12px;
     background-color: alpha(currentColor, 0.06);
-    padding: 8px 12px;
+    padding: 10px 12px;
 }
 .link-card .title {
-    font-weight: bold;
+    font-weight: 600;
 }
 .video {
-    border-radius: 8px;
+    border-radius: 12px;
     background-color: black;
 }
 button.video-start {
@@ -53,7 +209,7 @@ button.video-start {
     padding-bottom: 2px;
 }
 .message-heading .sender {
-    font-weight: bold;
+    font-weight: 600;
 }
 .message-heading .sender.mine {
     color: var(--accent-color);
@@ -75,23 +231,29 @@ button.quote-button {
     font-weight: normal;
 }
 .message .quote {
-    border-left: 3px solid alpha(currentColor, 0.4);
-    padding: 1px 0 1px 8px;
+    border-left: 3px solid alpha(var(--accent-color), 0.7);
+    border-radius: 3px;
+    padding: 1px 0 1px 10px;
     margin: 2px 0 2px 0;
     opacity: 0.8;
     font-size: 0.9em;
 }
 .message .quote .sender {
-    font-weight: bold;
+    font-weight: 600;
 }
 button.reaction {
-    padding: 0 8px;
-    min-height: 22px;
-    border-radius: 8px;
-    background-color: alpha(currentColor, 0.08);
+    padding: 1px 9px;
+    min-height: 24px;
+    border-radius: 999px;
+    font-weight: normal;
+    background-color: alpha(currentColor, 0.07);
+}
+button.reaction:hover {
+    background-color: alpha(currentColor, 0.13);
 }
 button.reaction.mine {
-    background-color: alpha(var(--accent-bg-color), 0.35);
+    background-color: alpha(var(--accent-bg-color), 0.25);
+    box-shadow: inset 0 0 0 1px alpha(var(--accent-color), 0.6);
 }
 .recording-dot {
     color: var(--error-color);
@@ -105,23 +267,42 @@ button.reaction.mine {
 }
 .replying {
     font-size: 0.9em;
+    padding: 6px 6px 6px 14px;
+    border-radius: 14px;
+    background-color: alpha(currentColor, 0.06);
 }
 .unread-badge {
     background-color: var(--accent-bg-color);
     color: var(--accent-fg-color);
     border-radius: 999px;
-    padding: 0 7px;
-    font-size: 0.8em;
-    font-weight: bold;
+    padding: 1px 6px;
+    min-width: 8px;
+    font-size: 0.78em;
+    font-weight: 600;
 }
-.request-pill {
-    background-color: alpha(var(--warning-color), 0.2);
-    border-radius: 999px;
-    padding: 0 7px;
-    font-size: 0.8em;
+/* Everything you write with, in one box. */
+.composer {
+    border-radius: 22px;
+    background-color: alpha(currentColor, 0.08);
+    padding: 4px;
 }
+.composer:focus-within {
+    box-shadow: inset 0 0 0 1px alpha(var(--accent-color), 0.5);
+}
+.composer button {
+    min-width: 36px;
+    min-height: 36px;
+    padding: 0;
+}
+.composer textview {
+    background: none;
+}
+.composer-hint {
+    opacity: 0.5;
+}
+/* Around the box a message is edited in. */
 .composer-frame {
-    border-radius: 18px;
+    border-radius: 14px;
     background-color: alpha(currentColor, 0.1);
     padding: 7px 12px;
 }
@@ -134,12 +315,6 @@ button.reaction.mine {
 }
 .composer-frame textview {
     background: none;
-}
-.composer-frame .composer-emoji {
-    margin: -6px -8px -6px 4px;
-    min-width: 32px;
-    min-height: 32px;
-    padding: 0;
 }
 .share-preview {
     border-radius: 8px;
@@ -214,8 +389,12 @@ pub fn load() {
 
 /// Icons the theme lacks, kept in the program and written out where GTK
 /// looks for them, so they take the theme's colours like its own.
-const ICONS: &[(&str, &str)] =
-    &[("headphones-disabled-symbolic.svg", include_str!("../data/icons/headphones-disabled-symbolic.svg"))];
+const ICONS: &[(&str, &str)] = &[
+    ("headphones-disabled-symbolic.svg", include_str!("../data/icons/headphones-disabled-symbolic.svg")),
+    ("send-message-symbolic.svg", include_str!("../data/icons/send-message-symbolic.svg")),
+    ("reaction-add-symbolic.svg", include_str!("../data/icons/reaction-add-symbolic.svg")),
+    ("tether-logo.svg", include_str!("../data/tether.svg")),
+];
 
 fn icons(display: &gdk::Display) {
     // The program is drawn for Adwaita's icons. Another desktop's own (KDE's

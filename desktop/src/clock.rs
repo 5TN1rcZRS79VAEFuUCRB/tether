@@ -54,3 +54,40 @@ fn windows_time_format() -> Option<String> {
         unsafe { GetLocaleInfoEx(std::ptr::null(), LOCALE_STIMEFORMAT, buffer.as_mut_ptr(), buffer.len() as i32) };
     (written > 0).then(|| String::from_utf16_lossy(&buffer[..written as usize - 1]))
 }
+
+/// How many midnights lie between the two (0: the same day).
+pub fn days_ago(time: &gtk::glib::DateTime, now: &gtk::glib::DateTime) -> i64 {
+    let midnight = |at: &glib::DateTime| {
+        glib::DateTime::from_utc(at.year(), at.month(), at.day_of_month(), 0, 0, 0.0).map_or(0, |day| day.to_unix())
+    };
+    (midnight(now) - midnight(time)) / 86_400
+}
+
+/// When something happened, as briefly as a list has room for: the time
+/// today, then "Yesterday", "Mon", "Dec 3", "3/12/25".
+pub fn brief(milliseconds: i64) -> String {
+    let (Ok(at), Ok(now)) = (glib::DateTime::from_unix_local(milliseconds / 1000), glib::DateTime::now_local()) else {
+        return String::new();
+    };
+    let format = match days_ago(&at, &now) {
+        ..=0 => return time(&at),
+        1 => return "Yesterday".into(),
+        2..=6 => "%a",
+        _ if at.year() == now.year() => "%b %-e",
+        _ => "%x",
+    };
+    at.format(format).map(|text| text.to_string()).unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn days_are_counted_by_midnights() {
+        let at = |day, hour, minute| glib::DateTime::from_utc(2026, 12, day, hour, minute, 0.0).unwrap();
+        assert_eq!(days_ago(&at(23, 0, 1), &at(23, 23, 59)), 0);
+        assert_eq!(days_ago(&at(22, 23, 59), &at(23, 0, 1)), 1);
+        assert_eq!(days_ago(&at(16, 12, 0), &at(23, 1, 0)), 7);
+    }
+}

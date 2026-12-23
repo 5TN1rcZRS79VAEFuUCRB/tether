@@ -1292,13 +1292,21 @@ impl Client {
         };
         let last_message = connection
             .query_row(
-                "SELECT body FROM messages WHERE group_id = ?1 ORDER BY received_at DESC LIMIT 1",
+                "SELECT body, sender_user_id FROM messages WHERE group_id = ?1 ORDER BY received_at DESC LIMIT 1",
                 params![conversation_id],
-                |row| row.get::<_, String>(0),
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
             )
             .optional()?
-            .and_then(|body| serde_json::from_str::<MessageBody>(&body).ok())
-            .map(|body| body.preview());
+            .and_then(|(body, sender)| Some((serde_json::from_str::<MessageBody>(&body).ok()?, sender)));
+        let last_sender = last_message.as_ref().and_then(|(body, sender)| match body {
+            MessageBody::Notice { .. } => None,
+            _ if *sender == self.account().user_id => Some("You".to_owned()),
+            _ if kind == ConversationKind::Group => {
+                members.iter().find(|member| member.user_id == *sender).map(|member| member.username.clone())
+            }
+            _ => None,
+        });
+        let last_message = last_message.map(|(body, _)| body.preview());
         let mut warning = warning;
         if members.iter().any(|member| member.key_changed) {
             warning.get_or_insert_with(|| "Someone's safety number changed. Compare it again.".into());
@@ -1312,6 +1320,7 @@ impl Client {
             unread: unread as u32,
             last_activity,
             last_message,
+            last_sender,
             warning,
         })
     }
