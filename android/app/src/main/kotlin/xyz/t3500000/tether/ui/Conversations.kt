@@ -94,7 +94,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import java.io.ByteArrayOutputStream
 import kotlinx.coroutines.Dispatchers
@@ -666,6 +668,7 @@ fun Avatar(name: String, size: Dp, picture: ImageBitmap? = null) {
         Text(
             name.firstOrNull()?.uppercase() ?: "?",
             color = Color.White,
+            fontSize = if (size > 64.dp) (size.value * 0.42f).sp else TextUnit.Unspecified,
             style = if (size > 40.dp) MaterialTheme.typography.titleLarge else MaterialTheme.typography.labelLarge,
         )
     }

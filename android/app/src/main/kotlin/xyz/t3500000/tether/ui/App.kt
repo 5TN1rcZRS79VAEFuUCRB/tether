@@ -39,9 +39,15 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Call
+import androidx.compose.material.icons.filled.CallEnd
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.MicOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -81,6 +87,7 @@ import kotlinx.coroutines.launch
 import xyz.t3500000.tether.R
 import xyz.t3500000.tether.Tether
 import xyz.t3500000.tether.calls.Call
+import xyz.t3500000.tether.calls.Calls
 import xyz.t3500000.tether.core.PendingLink
 import xyz.t3500000.tether.core.TetherClient
 
@@ -108,7 +115,7 @@ fun App(tether: Tether) {
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         val signedIn = client
         Column(Modifier.fillMaxSize()) {
-            if (bar && current != null) CallBar(current, onReturn = { current.hidden.value = false })
+            if (bar && current != null) CallBar(current, tether.calls, onReturn = { current.hidden.value = false })
             // The bar already keeps clear of the status bar.
             Box(Modifier.weight(1f).then(if (bar) Modifier.consumeWindowInsets(WindowInsets.statusBars) else Modifier)) {
                 when {
@@ -146,34 +153,44 @@ fun App(tether: Tether) {
                 current.hidden.value = true
             })
         } else if (incoming != null) {
-            IncomingCall(incoming, tether.calls) { askForCall(incoming.video) { tether.calls.answer() } }
+            IncomingCall(incoming, tether.calls) { video -> askForCall(video) { tether.calls.answer(video) } }
         }
     }
 }
 
-/** The bar over the app while a call goes on behind it. */
+/** The bar over the app while a call goes on behind it: back to it, or mute and hang up from here. */
 @Composable
-private fun CallBar(call: Call, onReturn: () -> Unit) {
+private fun CallBar(call: Call, calls: Calls, onReturn: () -> Unit) {
+    val microphone by call.microphone.collectAsStateWithLifecycle()
+    val status by call.status.collectAsStateWithLifecycle()
     Surface(
         Modifier.fillMaxWidth().clickable(onClickLabel = "Return to Call", onClick = onReturn),
-        color = Color(0xFF2E7D32),
+        color = Color(0xFF1E7B4A),
         contentColor = Color.White,
         shadowElevation = 4.dp,
     ) {
         Row(
-            Modifier.windowInsetsPadding(WindowInsets.statusBars).padding(horizontal = 16.dp, vertical = 10.dp),
+            Modifier.windowInsetsPadding(WindowInsets.statusBars).padding(start = 16.dp, end = 8.dp, top = 4.dp, bottom = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Icon(Icons.Default.Call, null)
-            Text(
-                "On a call with ${call.title}",
-                Modifier.weight(1f),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                style = MaterialTheme.typography.titleSmall,
-            )
-            Text("Return to Call", style = MaterialTheme.typography.labelLarge)
+            Icon(Icons.Default.Call, null, Modifier.size(20.dp))
+            Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                Text(call.title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall)
+                Text(
+                    status ?: callClock(call) ?: "On a call",
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+            IconButton({ calls.setMicrophone(!microphone) }) {
+                Icon(if (microphone) Icons.Default.Mic else Icons.Default.MicOff, if (microphone) "Mute" else "Unmute")
+            }
+            FilledIconButton(
+                { calls.hangUp() },
+                Modifier.size(40.dp),
+                colors = IconButtonDefaults.filledIconButtonColors(containerColor = Color(0xFFD93F3F), contentColor = Color.White),
+            ) { Icon(Icons.Default.CallEnd, "Hang Up", Modifier.size(20.dp)) }
         }
     }
 }

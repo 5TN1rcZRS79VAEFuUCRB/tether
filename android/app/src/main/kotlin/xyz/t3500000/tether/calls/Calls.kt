@@ -1,6 +1,7 @@
 package xyz.t3500000.tether.calls
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.app.Application
 import android.content.Context
 import android.content.Intent
@@ -10,6 +11,7 @@ import android.media.Ringtone
 import android.media.RingtoneManager
 import android.media.ToneGenerator
 import android.os.Build
+import android.os.PowerManager
 import android.os.SystemClock
 import android.os.VibrationEffect
 import android.os.Vibrator
@@ -83,6 +85,13 @@ private class ScreenSound(private val screen: ScreenAudioCapturer, private val v
     }
 }
 
+/** 1:05, or 1:02:05. */
+fun clock(milliseconds: Long): String {
+    val seconds = milliseconds / 1000
+    val (hours, minutes) = seconds / 3600 to seconds / 60 % 60
+    return if (hours > 0) "%d:%02d:%02d".format(hours, minutes, seconds % 60) else "%d:%02d".format(minutes, seconds % 60)
+}
+
 /** Someone is calling this phone. */
 data class Ringing(
     val conversationId: String,
@@ -123,10 +132,12 @@ class Calls(private val app: Application, val tether: Tether, private val scope:
         open(conversationId, callId, video)
     }
 
-    fun answer() {
+    fun answer(video: Boolean = ringingState.value?.video == true) {
         val ringing = ringingState.value ?: return
         stopRinging()
-        open(ringing.conversationId, ringing.callId, ringing.video)
+        open(ringing.conversationId, ringing.callId, video)
+        // There's something to look at, camera or not: not one for the ear.
+        if (ringing.video) activeState.value?.speaker?.value = true
     }
 
     fun decline() {
@@ -236,9 +247,20 @@ class Calls(private val app: Application, val tether: Tether, private val scope:
         scope.launch { watchDecryption(call, room) }
     }
 
+    /** Whose picture stands for the call's conversation. */
+    fun pictureId(call: Call): String? {
+        if (!call.dm) return call.conversationId
+        return runCatching { client?.conversation(call.conversationId)?.members?.firstOrNull()?.userId }.getOrNull()
+    }
+
     private fun someoneCame(call: Call) {
         call.someoneCame = true
         call.comings++
+        if (call.since.value == null) {
+            call.since.value = SystemClock.elapsedRealtime()
+            // The notification counts along.
+            CallService.show(app)
+        }
         stopRingback()
         showStatus(call)
     }
@@ -262,7 +284,7 @@ class Calls(private val app: Application, val tether: Tether, private val scope:
         call.comings++
         if (!call.dm) return showStatus(call)
         if (call.ended) {
-            toast("Call ended.")
+            toast(endedText(call))
             return hangUp(sendEnd = false)
         }
         val coming = call.comings
@@ -501,6 +523,8 @@ class Calls(private val app: Application, val tether: Tether, private val scope:
         val call = activeState.value ?: return
         val room = call.room ?: return
         call.camera.value = on
+        // Looking at the phone now, not holding it to the ear.
+        if (on && !call.speaker.value) setSpeaker(true)
         scope.launch {
             runCatching { room.localParticipant.setCameraEnabled(on) }
                 .onFailure { toast("The camera didn't start.") ; call.camera.value = false }
@@ -584,13 +608,34 @@ class Calls(private val app: Application, val tether: Tether, private val scope:
     }
 
     private fun applySpeaker(call: Call) {
-        val handler = call.room?.audioHandler as? AudioSwitchHandler ?: return
+        val handler = call.room?.audioHandler as? AudioSwitchHandler ?: return darkenAtEar(false)
         val devices = handler.availableAudioDevices
         // A headset wins over both; otherwise speaker or earpiece as asked.
         val wanted = devices.firstOrNull { it is AudioDevice.BluetoothHeadset || it is AudioDevice.WiredHeadset }
             ?: devices.firstOrNull { if (call.speaker.value) it is AudioDevice.Speakerphone else it is AudioDevice.Earpiece }
-            ?: return
+            ?: return darkenAtEar(false)
         handler.selectDevice(wanted)
+        darkenAtEar(wanted is AudioDevice.Earpiece)
+    }
+
+    private val earLock by lazy {
+        val power = app.getSystemService(PowerManager::class.java)
+        if (!power.isWakeLockLevelSupported(PowerManager.PROXIMITY_SCREEN_OFF_WAKE_LOCK)) return@lazy null
+        power.newWakeLock(PowerManager.PROXIMITY_SCREEN_OFF_WAKE_LOCK, "tether:call").apply { setReferenceCounted(false) }
+    }
+
+    /** Turn the screen off while the phone is at the ear, so the cheek presses nothing. */
+    @SuppressLint("WakelockTimeout") // Until the call ends, however long.
+    private fun darkenAtEar(on: Boolean) {
+        val lock = earLock ?: return
+        if (on) lock.acquire() else if (lock.isHeld) lock.release(PowerManager.RELEASE_FLAG_WAIT_FOR_NO_PROXIMITY)
+    }
+
+    /** Someone's picture has the whole display, or no longer. */
+    fun setFullScreen(call: Call, on: Boolean) {
+        if (call.fullScreen == on) return
+        call.fullScreen = on
+        if (active.value === call) CallService.show(app)
     }
 
     /** Leave; in a DM, or as the last one out, tell the others it's over. */
@@ -600,6 +645,7 @@ class Calls(private val app: Application, val tether: Tether, private val scope:
         call.over = true
         stopRingback()
         activeState.value = null
+        darkenAtEar(false)
         Volumes.deafened.value = false
         micBeforeDeafen = false
         CallService.stop(app)
@@ -651,7 +697,7 @@ class Calls(private val app: Application, val tether: Tether, private val scope:
         if (call.conversationId != conversationId || call.callId != callId) return
         call.ended = true
         if (call.alone || (call.dm && call.rejoining)) {
-            toast(if (declined) "Declined." else "Call ended.")
+            toast(if (declined) "Declined." else endedText(call))
             hangUp(sendEnd = false)
         }
     }
@@ -710,6 +756,9 @@ class Calls(private val app: Application, val tether: Tether, private val scope:
 
     private fun granted(permission: String) =
         ContextCompat.checkSelfPermission(app, permission) == PackageManager.PERMISSION_GRANTED
+
+    private fun endedText(call: Call) =
+        call.since.value?.let { "Call ended · ${clock(SystemClock.elapsedRealtime() - it)}" } ?: "Call ended."
 
     private fun toast(text: String) = Toast.makeText(app, text, Toast.LENGTH_SHORT).show()
 }

@@ -12,7 +12,9 @@ import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.os.SystemClock
 import androidx.core.app.NotificationCompat
+import androidx.core.app.Person
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import xyz.t3500000.tether.MainActivity
@@ -64,7 +66,19 @@ class CallService : Service() {
             .setCategory(Notification.CATEGORY_CALL)
             .setOngoing(true)
             .setContentIntent(open)
-            .addAction(0, "Hang Up", hangUp)
+            .apply {
+                // Android keeps the status bar up for calls in this style, even in full screen.
+                if (call.fullScreen) {
+                    addAction(0, "Hang Up", hangUp)
+                } else {
+                    val person = Person.Builder().setName(call.title).setImportant(true).build()
+                    setStyle(NotificationCompat.CallStyle.forOngoingCall(person, hangUp))
+                }
+                val since = call.since.value ?: return@apply
+                setWhen(System.currentTimeMillis() - (SystemClock.elapsedRealtime() - since))
+                setShowWhen(true)
+                setUsesChronometer(true)
+            }
             .build()
         var types = 0
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {

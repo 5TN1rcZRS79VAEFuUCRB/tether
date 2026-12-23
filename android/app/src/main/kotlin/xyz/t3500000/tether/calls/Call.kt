@@ -24,6 +24,7 @@ data class Tile(
     val mirrored: Boolean = false,
     /** What's wrong with their connection to the call, if anything. */
     val trouble: String? = null,
+    val speaking: Boolean = false,
 )
 
 /** A call this phone is in. */
@@ -58,6 +59,10 @@ class Call(
 
     val tiles = MutableStateFlow<List<Tile>>(emptyList())
     val status = MutableStateFlow<String?>("Connecting…")
+    /** Since when someone else has been there, by the phone's own clock (elapsedRealtime). */
+    val since = MutableStateFlow<Long?>(null)
+    /** Someone's picture has the whole display. */
+    var fullScreen = false
     /** Tucked away behind the chat ("Back to Chat"), still going. */
     val hidden = MutableStateFlow(false)
     val microphone = MutableStateFlow(true)
@@ -104,6 +109,7 @@ class Call(
                     ConnectionQuality.LOST -> "Connection lost"
                     else -> null
                 },
+                speaking = participant.isSpeaking,
             )
             val screenSound = participant.getTrackPublication(Track.Source.SCREEN_SHARE_AUDIO)?.track != null
             (screen?.track as? VideoTrack)?.let { track ->
