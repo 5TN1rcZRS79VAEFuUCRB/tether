@@ -62,7 +62,7 @@ final class VoicePlayer: NSObject, AVAudioPlayerDelegate {
     static let shared = VoicePlayer()
     @ObservationIgnored private var player: AVAudioPlayer?
     /// The voice message playing or paused, by its blob id.
-    private(set) var blobId: String?
+    private(set) var fileId: String?
     private(set) var playing = false
     private(set) var loading: String?
     private(set) var failed: String?
@@ -83,7 +83,7 @@ final class VoicePlayer: NSObject, AVAudioPlayerDelegate {
     }
 
     func toggle(_ client: TetherClient, _ attachment: Attachment) {
-        if let player, blobId == attachment.blobId {
+        if let player, fileId == attachment.fileId {
             if playing { player.pause() } else { play(player) }
             playing = player.isPlaying
             return
@@ -93,7 +93,7 @@ final class VoicePlayer: NSObject, AVAudioPlayerDelegate {
 
     /// Go to a place in it; one that isn't playing starts from there.
     func seek(_ client: TetherClient, _ attachment: Attachment, to seconds: TimeInterval) {
-        if let player, blobId == attachment.blobId {
+        if let player, fileId == attachment.fileId {
             player.currentTime = seconds
             moved += 1
             return
@@ -102,10 +102,10 @@ final class VoicePlayer: NSObject, AVAudioPlayerDelegate {
     }
 
     private func load(_ client: TetherClient, _ attachment: Attachment, from: TimeInterval?) {
-        if loading == attachment.blobId { return }
+        if loading == attachment.fileId { return }
         stop()
-        let id = attachment.blobId
-        blobId = id
+        let id = attachment.fileId
+        fileId = id
         loading = id
         failed = nil
         Task {
@@ -114,16 +114,16 @@ final class VoicePlayer: NSObject, AVAudioPlayerDelegate {
                 let sound = try await client.downloadAttachment(attachment: attachment)
                 let player = try Self.player(for: sound, mime: attachment.mime)
                 // Another was started meanwhile.
-                guard blobId == id else { return }
+                guard fileId == id else { return }
                 player.delegate = self
                 if let from { player.currentTime = from }
                 self.player = player
                 play(player)
                 playing = player.isPlaying
             } catch {
-                if blobId == id {
+                if fileId == id {
                     failed = id
-                    blobId = nil
+                    fileId = nil
                 }
             }
         }
@@ -153,7 +153,7 @@ final class VoicePlayer: NSObject, AVAudioPlayerDelegate {
     }
 
     func stop() {
-        blobId = nil
+        fileId = nil
         guard player != nil else { return }
         player?.stop()
         player = nil
@@ -174,7 +174,7 @@ struct VoiceMessageView: View {
     private var voice: VoicePlayer { .shared }
 
     var body: some View {
-        let mine = voice.blobId == attachment.blobId
+        let mine = voice.fileId == attachment.fileId
         let playing = mine && voice.playing
         HStack {
             Button(playing ? "Pause" : "Play", systemImage: playing ? "pause.fill" : "play.fill") {
@@ -183,7 +183,7 @@ struct VoiceMessageView: View {
             .labelStyle(.iconOnly)
             .buttonStyle(.bordered)
             .buttonBorderShape(.circle)
-            .disabled(voice.loading == attachment.blobId)
+            .disabled(voice.loading == attachment.fileId)
             TimelineView(.periodic(from: .now, by: playing ? 0.25 : 60)) { _ in
                 let _ = voice.moved
                 let length = (mine ? voice.length : nil) ?? attachment.durationMs.map { Double($0) / 1000 } ?? 1
@@ -198,7 +198,7 @@ struct VoiceMessageView: View {
                     }
                     .accessibilityLabel("Where it's at")
                     .frame(maxWidth: 240)
-                    Text(voice.failed == attachment.blobId
+                    Text(voice.failed == attachment.fileId
                         ? "Couldn't play it"
                         : "\(icon) " + (mine || dragging != nil ? "\(clock(at)) / \(clock(length))" : clock(length)))
                         .monospacedDigit()

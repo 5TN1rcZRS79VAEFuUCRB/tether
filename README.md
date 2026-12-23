@@ -34,6 +34,9 @@ See the [privacy policy](PRIVACY.md) for what the server keeps.
 - **Group changes** are signed but not encrypted, so the server can check them
   and keep one order: the first change for each epoch wins, and the other
   device catches up and tries again.
+- **No connection?** Messages and files wait on the device and go by
+  themselves, in order, once the server can be reached, for up to a day.
+  Any that still weren't sent can be tried again from their menu.
 - **Files** are encrypted on the device before upload; the key travels inside
   the encrypted message.
 - **Calls** run through [LiveKit](https://livekit.io) with end-to-end

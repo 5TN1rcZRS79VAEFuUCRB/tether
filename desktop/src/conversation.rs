@@ -227,7 +227,7 @@ fn parts(messages: &[Message]) -> Vec<Part> {
 
 /// The voice message being played.
 struct Playing {
-    blob_id: String,
+    file_id: String,
     player: media::Player,
     paused: Cell<bool>,
     /// The bubble's controls; replaced when the messages are redrawn.
@@ -759,7 +759,8 @@ impl ConversationView {
         line.append(&button);
         line.append(&column);
         // Redrawn while playing: take over the new controls.
-        if let Some(playing) = self.playing.borrow().as_ref().filter(|playing| playing.blob_id == attachment.blob_id) {
+        if let Some(playing) = self.playing.borrow().as_ref().filter(|playing| playing.file_id == attachment.file_id())
+        {
             *playing.button.borrow_mut() = button.clone();
             *playing.label.borrow_mut() = label.clone();
             *playing.slider.borrow_mut() = slider.clone();
@@ -784,7 +785,7 @@ impl ConversationView {
             attachment,
             move |button| {
                 let current = view.playing.borrow().clone();
-                if let Some(playing) = current.filter(|playing| playing.blob_id == attachment.blob_id) {
+                if let Some(playing) = current.filter(|playing| playing.file_id == attachment.file_id()) {
                     if playing.paused.replace(!playing.paused.get()) {
                         playing.player.play();
                         button.set_icon_name("media-playback-pause-symbolic");
@@ -816,7 +817,7 @@ impl ConversationView {
             move |slider, _, value| {
                 let to = Duration::from_millis(value.clamp(0.0, slider.adjustment().upper()) as u64);
                 let current = view.playing.borrow().clone();
-                match current.filter(|playing| playing.blob_id == attachment.blob_id) {
+                match current.filter(|playing| playing.file_id == attachment.file_id()) {
                     Some(playing) => {
                         playing.moved_at.set(Some(std::time::Instant::now()));
                         if playing.player.duration().is_some() {
@@ -872,7 +873,7 @@ impl ConversationView {
                 player.play();
                 button.set_icon_name("media-playback-pause-symbolic");
                 let playing = Rc::new(Playing {
-                    blob_id: attachment.blob_id.clone(),
+                    file_id: attachment.file_id(),
                     player,
                     paused: Cell::new(false),
                     button: RefCell::new(button),
@@ -2064,7 +2065,7 @@ impl ConversationView {
             }
             content.append(&pills);
         }
-        self.add_message_menu(&bubble, message);
+        self.add_message_menu(&bubble, message, unsent(message, part));
         row.append(&bubble);
         self.bubbles.borrow_mut().insert(message.id.clone(), bubble);
         (row.upcast(), words)
@@ -2125,7 +2126,7 @@ impl ConversationView {
         picture.add_controller(click);
         let tall =
             adw::Clamp::builder().orientation(gtk::Orientation::Vertical).maximum_size(320).child(&picture).build();
-        if let Some(texture) = ui.thumbnails.get(&attachment.blob_id) {
+        if let Some(texture) = ui.thumbnails.get(&attachment.file_id()) {
             picture.set_size_request(-1, -1);
             picture.set_paintable(Some(&texture));
         } else {
@@ -2342,7 +2343,7 @@ impl ConversationView {
             }
         ));
         picture.add_controller(click);
-        if let Some(texture) = ui.thumbnails.get(&attachment.blob_id) {
+        if let Some(texture) = ui.thumbnails.get(&attachment.file_id()) {
             picture.set_paintable(Some(&texture));
         } else {
             let attachment = attachment.clone();
@@ -2394,7 +2395,7 @@ impl ConversationView {
         if let Some((width, height)) = ui.client.media_size(attachment) {
             video.reserve(width as i32, height as i32);
         }
-        if let Some(texture) = ui.thumbnails.get(&attachment.blob_id) {
+        if let Some(texture) = ui.thumbnails.get(&attachment.file_id()) {
             video.show(&texture);
         } else if attachment.size <= INLINE_LIMIT {
             let attachment = attachment.clone();
@@ -2560,11 +2561,29 @@ impl ConversationView {
         );
     }
 
-    fn add_message_menu(self: &Rc<Self>, bubble: &gtk::Box, message: &Message) {
+    fn add_message_menu(self: &Rc<Self>, bubble: &gtk::Box, message: &Message, unsent: Vec<String>) {
         let actions = gio::SimpleActionGroup::new();
         let menu = gio::Menu::new();
         let active = self.composer.is_sensitive();
         let answerable = matches!(message.body, MessageBody::Text { .. } | MessageBody::Attachment(_));
+        if !unsent.is_empty() {
+            for (name, label, again) in [("resend", "Try Again", true), ("discard", "Delete", false)] {
+                if again && !active {
+                    continue;
+                }
+                let action = gio::SimpleAction::new(name, None);
+                let ids = unsent.clone();
+                action.connect_activate(clone!(
+                    #[weak(rename_to = view)]
+                    self,
+                    move |_, _| {
+                        glib::spawn_future_local(view.handle_unsent(ids.clone(), again));
+                    }
+                ));
+                actions.add_action(&action);
+                menu.append(Some(label), Some(&format!("msg.{name}")));
+            }
+        }
         if active && answerable && message.status != MessageStatus::Failed {
             // Any emoji, from GTK's picker.
             let react = gio::SimpleAction::new("react", None);
@@ -2830,6 +2849,25 @@ impl ConversationView {
                 ui.toast(&format!("Not saved: {error}"));
             }
         });
+    }
+
+    /// Try messages that weren't sent again, or delete them.
+    async fn handle_unsent(self: Rc<Self>, message_ids: Vec<String>, again: bool) {
+        let Some(ui) = self.ui.upgrade() else { return };
+        for message_id in message_ids {
+            let (client, id) = (ui.client.clone(), self.id.clone());
+            let result = rt::run(async move {
+                if again {
+                    client.resend(&id, &message_id).await
+                } else {
+                    client.delete_message(&id, &message_id).await
+                }
+            })
+            .await;
+            if let Err(error) = result {
+                ui.toast(&if again { format!("Not sent: {error}") } else { error.to_string() });
+            }
+        }
     }
 
     async fn delete(self: Rc<Self>, message_id: String) {
@@ -3257,6 +3295,19 @@ fn menu_for(conversation: &Conversation, has_picture: bool) -> gio::Menu {
 /// Sending usually takes a moment; only say so when it takes longer.
 const SLOW_SEND: Duration = Duration::from_millis(1500);
 
+/// The ones that weren't sent, of a message and what's shown with it.
+fn unsent(message: &Message, part: &Part) -> Vec<String> {
+    let members = match part {
+        Part::Leads(members) => members.as_slice(),
+        Part::Alone | Part::Follows => std::slice::from_ref(message),
+    };
+    let failed = |member: &&Message| {
+        member.status == MessageStatus::Failed
+            && matches!(member.body, MessageBody::Text { .. } | MessageBody::Attachment(_))
+    };
+    members.iter().filter(failed).map(|member| member.id.clone()).collect()
+}
+
 /// Yours, text, and sent (or on its way).
 fn editable(message: &Message) -> bool {
     message.outgoing && matches!(message.body, MessageBody::Text { .. }) && message.status != MessageStatus::Failed
@@ -3328,10 +3379,15 @@ fn shown(ui: &Ui, message: &Message, previous: Option<&Message>, newest_mine: bo
     };
     Shown {
         message: Message { received_at: 0, seen_by: 0, readers: Vec::new(), status, ..message.clone() },
-        part,
         time: format_time(message.sent_at),
         heading: !continues,
-        notes: notes(message, newest_mine, group),
+        notes: match &part {
+            Part::Leads(_) if message.status != MessageStatus::Failed && !unsent(message, &part).is_empty() => {
+                "some not sent".to_owned()
+            }
+            _ => notes(message, newest_mine, group),
+        },
+        part,
         picture: if continues { None } else { ui.picture(&message.sender_user_id) },
         seen: if newest_mine && group && message.status == MessageStatus::Sent {
             message.readers.iter().map(|reader| (reader.username.clone(), ui.picture(&reader.user_id))).collect()
@@ -3413,14 +3469,14 @@ fn format_time(milliseconds: i64) -> String {
 
 /// The decrypted bytes of an attachment, from the cache or the server.
 async fn fetch(ui: &Rc<Ui>, attachment: &Attachment) -> Option<glib::Bytes> {
-    if let Some(bytes) = ui.files.borrow().get(&attachment.blob_id) {
+    if let Some(bytes) = ui.files.borrow().get(&attachment.file_id()) {
         return Some(bytes.clone());
     }
     let (client, wanted) = (ui.client.clone(), attachment.clone());
     match rt::run(async move { client.download_attachment(&wanted).await }).await {
         Ok(bytes) => {
             let bytes = glib::Bytes::from_owned(bytes);
-            ui.files.borrow_mut().insert(attachment.blob_id.clone(), bytes.clone());
+            ui.files.borrow_mut().insert(attachment.file_id(), bytes.clone());
             Some(bytes)
         }
         Err(error) => {
@@ -3432,7 +3488,7 @@ async fn fetch(ui: &Rc<Ui>, attachment: &Attachment) -> Option<glib::Bytes> {
 
 /// Keep what's shown of a picture or video, and its size for next time.
 fn remember(ui: &Ui, attachment: &Attachment, texture: &gdk::Texture) {
-    ui.thumbnails.put(&attachment.blob_id, texture);
+    ui.thumbnails.put(&attachment.file_id(), texture);
     // Most are known already, from the file itself.
     if ui.client.media_size(attachment).is_none()
         && let Err(error) =

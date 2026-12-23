@@ -119,8 +119,8 @@ private object Fetched {
     }
 
     suspend fun get(client: TetherClient, attachment: Attachment): ByteArray =
-        files.get(attachment.blobId)
-            ?: client.downloadAttachment(attachment).also { files.put(attachment.blobId, it) }
+        files.get(attachment.fileId)
+            ?: client.downloadAttachment(attachment).also { files.put(attachment.fileId, it) }
 }
 
 /** Pictures and videos' first frames as the chat shows them, so scrolling back to one draws it at once. */
@@ -184,13 +184,13 @@ fun Picture(
     square: Dp? = null,
     otherwise: @Composable () -> Unit = {},
 ) {
-    var open by remember(attachment.blobId) { mutableStateOf(false) }
-    var failed by remember(attachment.blobId) { mutableStateOf(false) }
-    val image by produceState(shown.get(attachment.blobId), attachment.blobId) {
-        value = shown.get(attachment.blobId) ?: runCatching {
+    var open by remember(attachment.fileId) { mutableStateOf(false) }
+    var failed by remember(attachment.fileId) { mutableStateOf(false) }
+    val image by produceState(shown.get(attachment.fileId), attachment.fileId) {
+        value = shown.get(attachment.fileId) ?: runCatching {
             val bytes = client.downloadAttachment(attachment)
             withContext(Dispatchers.Default) { decode(bytes)?.asImageBitmap() }
-        }.getOrNull()?.also { shown.put(attachment.blobId, it) }
+        }.getOrNull()?.also { shown.put(attachment.fileId, it) }
         failed = value == null
     }
     val room = (if (square != null) Modifier.size(square) else Modifier.chatSize(attachment, image))
@@ -224,7 +224,7 @@ private fun PictureScreen(
     onSave: (() -> Unit)?,
     onClose: () -> Unit,
 ) {
-    val large by produceState<ImageBitmap?>(null, attachment.blobId) {
+    val large by produceState<ImageBitmap?>(null, attachment.fileId) {
         value = runCatching {
             val bytes = Fetched.get(client, attachment)
             withContext(Dispatchers.Default) { decode(bytes, 4096)?.asImageBitmap() }
@@ -282,9 +282,9 @@ fun VideoMessage(client: TetherClient, attachment: Attachment) {
     var loading by remember { mutableStateOf(false) }
     var failed by remember { mutableStateOf(false) }
     var playing by remember { mutableStateOf<ByteArray?>(null) }
-    val poster by produceState(shown.get(attachment.blobId), attachment.blobId) {
+    val poster by produceState(shown.get(attachment.fileId), attachment.fileId) {
         if (attachment.size >= INLINE_LIMIT) return@produceState
-        value = shown.get(attachment.blobId) ?: runCatching {
+        value = shown.get(attachment.fileId) ?: runCatching {
             val bytes = Fetched.get(client, attachment)
             withContext(Dispatchers.IO) {
                 val reader = MediaMetadataRetriever()
@@ -300,7 +300,7 @@ fun VideoMessage(client: TetherClient, attachment: Attachment) {
                     reader.release()
                 }
             }
-        }.getOrNull()?.also { shown.put(attachment.blobId, it) }
+        }.getOrNull()?.also { shown.put(attachment.fileId, it) }
     }
     Box(
         Modifier
@@ -589,3 +589,6 @@ fun PickedPreview(item: Outgoing, onDone: () -> Unit) {
         }
     }
 }
+
+/** Names the file on this phone: the same before and after it's uploaded, unlike its blobId. */
+internal val Attachment.fileId: String get() = sha256.joinToString("") { "%02x".format(it) }

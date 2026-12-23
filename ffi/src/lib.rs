@@ -382,6 +382,11 @@ impl TetherClient {
         Ok(call!(self, |client| client.send_reply(&conversation_id, &text, reply_to.as_deref()))?.into())
     }
 
+    /// Try a message that wasn't sent once more.
+    pub async fn resend(&self, conversation_id: String, message_id: String) -> Result<(), TetherError> {
+        call!(self, |client| client.resend(&conversation_id, &message_id))
+    }
+
     /// React with `emoji`, replacing your earlier reaction; null takes it away.
     pub async fn react(
         &self,

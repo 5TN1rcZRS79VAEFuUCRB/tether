@@ -207,7 +207,11 @@ struct ChatView: View {
             onQuote: { show($0, scroll) },
             onReact: { react(message, $0) },
             onAction: { action in
-                if action == .saveAll, let album { saveAll(album) } else { act(action, on: message) }
+                switch action {
+                case .saveAll: if let album { saveAll(album) }
+                case .resend, .discard: handleUnsent((album ?? [message]).filter(\.unsent), again: action == .resend)
+                default: act(action, on: message)
+                }
             },
             editing: editing?.id == message.id,
             onSaveEdit: { save(message, $0) },
@@ -231,8 +235,8 @@ struct ChatView: View {
                 model.calls.start(conversation, callId: callId, video: video)
             }
         case .select: selecting = message
-        // Needs the whole album: the row's caller handles it.
-        case .saveAll: break
+        // Need the whole album: the row's caller handles them.
+        case .saveAll, .resend, .discard: break
         case .report:
             if let person = try? client.person(userId: message.senderUserId) {
                 reporting = .init(person: person, message: message)
@@ -301,6 +305,23 @@ struct ChatView: View {
         Task {
             do { try await client.deleteMessage(conversationId: id, messageId: message.id) } catch {
                 self.error = error.text
+            }
+        }
+    }
+
+    /// Try messages that weren't sent again, or delete them.
+    private func handleUnsent(_ messages: [Message], again: Bool) {
+        Task {
+            for message in messages {
+                do {
+                    if again {
+                        try await client.resend(conversationId: id, messageId: message.id)
+                    } else {
+                        try await client.deleteMessage(conversationId: id, messageId: message.id)
+                    }
+                } catch {
+                    self.error = error.text
+                }
             }
         }
     }
@@ -464,6 +485,15 @@ extension Message: Identifiable {
 
     var date: Date { Date(timeIntervalSince1970: Double(sentAt) / 1000) }
 
+    /// Wasn't sent, and can be tried again.
+    var unsent: Bool {
+        guard status == .failed else { return false }
+        switch body {
+        case .text, .attachment: return true
+        default: return false
+        }
+    }
+
     /// Yours, text, and sent (or on its way).
     var editable: Bool {
         guard outgoing, status != .failed, case .text = body else { return false }
@@ -498,7 +528,7 @@ func albumsOf(_ messages: [Message]) -> [String: [Message]] {
 }
 
 struct MessageRow: View {
-    enum Action { case react, reply, edit, delete, select, save, saveAll, join, report }
+    enum Action { case react, reply, edit, delete, select, save, saveAll, join, report, resend, discard }
 
     let client: TetherClient
     let message: Message
@@ -552,7 +582,7 @@ struct MessageRow: View {
                     if !notes.isEmpty || !seen.isEmpty {
                         HStack(spacing: 6) {
                             if !notes.isEmpty {
-                                Text(notes).font(.caption2).foregroundStyle(message.status == .failed ? AnyShapeStyle(.red) : AnyShapeStyle(.secondary))
+                                Text(notes).font(.caption2).foregroundStyle(message.status == .failed || anyUnsent ? AnyShapeStyle(.red) : AnyShapeStyle(.secondary))
                             }
                             if !seen.isEmpty { seenFaces }
                         }
@@ -604,12 +634,16 @@ struct MessageRow: View {
         }
     }
 
+    /// Something shown here wasn't sent.
+    private var anyUnsent: Bool { (album ?? [message]).contains(where: \.unsent) }
+
     /// Only when there's something to say.
     private var notes: String {
         var notes = message.edited ? ["Edited"] : []
         switch message.status {
         case .sending: if slow { notes.append("Sending…") }
         case .failed: notes.append("Not sent")
+        case _ where anyUnsent: notes.append("Some not sent")
         // A group shows who instead, with their pictures.
         default: if showSeen, message.seenBy > 0, !group { notes.append("Seen") }
         }
@@ -653,6 +687,10 @@ struct MessageRow: View {
     @ViewBuilder
     private var menu: some View {
         Section(message.date.formatted(date: .abbreviated, time: .shortened)) {
+            if anyUnsent {
+                if canAnswer { Button("Try Again", systemImage: "arrow.clockwise") { onAction(.resend) } }
+                Button("Delete", systemImage: "trash", role: .destructive) { onAction(.discard) }
+            }
             switch message.body {
             case .text(let text, _):
                 answers
@@ -969,8 +1007,8 @@ private struct Composer: View {
         replyingTo = nil
         Task {
             do { _ = try await client.sendReply(conversationId: id, text: text, replyTo: reply) } catch {
+                // It's in the chat as "Not sent", to try again there.
                 self.error = error.text
-                if draft.empty { draft.put(text) }
             }
         }
     }

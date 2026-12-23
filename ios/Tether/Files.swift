@@ -107,7 +107,7 @@ struct AttachmentView: View {
 
     static let cache = NSCache<NSString, UIImage>()
     /// At once when it was shown before, so scrolling back doesn't flicker.
-    private var image: UIImage? { loaded ?? Self.cache.object(forKey: attachment.blobId as NSString) }
+    private var image: UIImage? { loaded ?? Self.cache.object(forKey: attachment.fileId as NSString) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -141,9 +141,9 @@ struct AttachmentView: View {
             }
             if let caption = attachment.caption { Text(caption) }
         }
-        .task(id: attachment.blobId) {
+        .task(id: attachment.fileId) {
             guard attachment.mime.hasPrefix("image/"), attachment.size < inlineLimit else { return }
-            let id = attachment.blobId as NSString
+            let id = attachment.fileId as NSString
             if let known = Self.cache.object(forKey: id) {
                 loaded = known
                 return
@@ -293,7 +293,7 @@ struct AlbumView: View {
             if !pictures.isEmpty {
                 // One at a time: swipe sideways for the next.
                 TabView(selection: $page) {
-                    ForEach(Array(pictures.enumerated()), id: \.element.blobId) { index, picture in
+                    ForEach(Array(pictures.enumerated()), id: \.element.fileId) { index, picture in
                         Group {
                             if picture.mime.hasPrefix("video/") {
                                 VideoMessageView(client: client, attachment: picture)
@@ -316,7 +316,7 @@ struct AlbumView: View {
                     }
                 }
             }
-            ForEach(others, id: \.blobId) { other in
+            ForEach(others, id: \.fileId) { other in
                 AttachmentView(client: client, attachment: Attachment(
                     blobId: other.blobId, key: other.key, sha256: other.sha256, size: other.size, mime: other.mime,
                     name: other.name, caption: nil, voice: other.voice, durationMs: other.durationMs,
@@ -356,7 +356,7 @@ private struct AlbumSquare: View {
     let onTap: (UIImage) -> Void
     @State private var loaded: UIImage?
 
-    private var image: UIImage? { loaded ?? AttachmentView.cache.object(forKey: attachment.blobId as NSString) }
+    private var image: UIImage? { loaded ?? AttachmentView.cache.object(forKey: attachment.fileId as NSString) }
 
     var body: some View {
         Group {
@@ -373,8 +373,8 @@ private struct AlbumSquare: View {
         .accessibilityAddTraits(.isButton)
         .accessibilityHint("Shows it larger")
         .onTapGesture { if let image { onTap(image) } }
-        .task(id: attachment.blobId) {
-            let id = attachment.blobId as NSString
+        .task(id: attachment.fileId) {
+            let id = attachment.fileId as NSString
             if let known = AttachmentView.cache.object(forKey: id) {
                 loaded = known
                 return
@@ -386,4 +386,10 @@ private struct AlbumSquare: View {
             loaded = small
         }
     }
+}
+
+extension Attachment {
+    /// Names the file on this device: the same before and after it's
+    /// uploaded, unlike its blobId.
+    var fileId: String { sha256.base64EncodedString() }
 }

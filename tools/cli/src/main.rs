@@ -286,6 +286,13 @@ fn resolve_message(client: &Client, conversation_id: &str, prefix: &str) -> Resu
         .ok_or_else(|| anyhow::anyhow!("no message starting with {prefix}"))
 }
 
+/// Say so when the server couldn't be reached.
+fn note_waiting(message: &Message) {
+    if message.status == tether_core::MessageStatus::Sending {
+        eprintln!("the server can't be reached; it goes with the next sync");
+    }
+}
+
 fn print_call(call: &CallJoin) {
     println!("call_id    {}", call.call_id);
     println!("url        {}", call.url);
@@ -402,12 +409,12 @@ async fn main() -> Result<()> {
         }
         Command::Send { conversation, text } => {
             let id = resolve(&client, &conversation)?;
-            client.send_text(&id, &text.join(" ")).await?;
+            note_waiting(&client.send_text(&id, &text.join(" ")).await?);
         }
         Command::Reply { conversation, message, text } => {
             let id = resolve(&client, &conversation)?;
             let target = resolve_message(&client, &id, &message)?;
-            client.send_reply(&id, &text.join(" "), Some(&target)).await?;
+            note_waiting(&client.send_reply(&id, &text.join(" "), Some(&target)).await?);
         }
         Command::React { conversation, message, emoji } => {
             let id = resolve(&client, &conversation)?;
@@ -428,7 +435,7 @@ async fn main() -> Result<()> {
             let bytes = std::fs::read(&path)?;
             let mime =
                 if path.extension().is_some_and(|extension| extension == "m4a") { "audio/mp4" } else { "audio/ogg" };
-            client.send_voice(&id, &bytes, mime, ms).await?;
+            note_waiting(&client.send_voice(&id, &bytes, mime, ms).await?);
         }
         Command::SendFile { conversation, paths, caption } => {
             let id = resolve(&client, &conversation)?;
@@ -441,7 +448,7 @@ async fn main() -> Result<()> {
                 let album =
                     (count > 1).then(|| tether_core::Album { id: album_id.clone(), index: index as u32, count });
                 let caption = caption.as_deref().filter(|_| last);
-                client.send_album_item(&id, &bytes, mime_for(name), name, caption, album).await?;
+                note_waiting(&client.send_album_item(&id, &bytes, mime_for(name), name, caption, album).await?);
             }
         }
         Command::Picture { path, remove } => match (path, remove) {
@@ -484,7 +491,10 @@ async fn main() -> Result<()> {
             std::fs::write(&output, client.download_attachment(&attachment).await?)?;
             println!("Saved {}.", output.display());
         }
-        Command::Sync => client.sync().await?,
+        Command::Sync => {
+            client.sync().await?;
+            client.send_waiting().await?;
+        }
         Command::Rpc => rpc::serve(client).await?,
         Command::Listen => {
             let mut events = client.events();

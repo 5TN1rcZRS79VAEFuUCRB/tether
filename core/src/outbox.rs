@@ -1,0 +1,381 @@
+//! Messages on their way out. One that can't be sent right now stays in the
+//! database as "sending" and goes by itself, in order, once the server can be
+//! reached, also after a restart. Trying again is safe when only the
+//! server's answer got lost: a message keeps its id, and devices that have
+//! it already ignore the second copy.
+
+use std::time::Duration;
+
+use rusqlite::{Connection, OptionalExtension, params};
+
+use crate::{
+    client::Client,
+    error::{Error, Result},
+    payload::{Attachment, Body, Envelope},
+    views::{Event, Message, MessageBody, MessageStatus},
+};
+
+/// One that couldn't be sent for this long isn't sent out of the blue any
+/// more; it says "not sent", and trying again is up to its writer.
+const GIVE_UP_AFTER_MS: i64 = 24 * 60 * 60 * 1000;
+/// Calls ring now or not at all: one still "sending" is from a crash.
+const CALL_GIVE_UP_AFTER_MS: i64 = 10 * 60 * 1000;
+
+/// Stands in for the server's id of a file that isn't uploaded yet.
+const NOT_UPLOADED: &str = "waiting-";
+
+pub(crate) fn placeholder_blob_id() -> String {
+    format!("{NOT_UPLOADED}{}", uuid::Uuid::new_v4().simple())
+}
+
+fn needs_upload(body: &MessageBody) -> Option<&Attachment> {
+    match body {
+        MessageBody::Attachment(attachment) if attachment.blob_id.starts_with(NOT_UPLOADED) => Some(attachment),
+        _ => None,
+    }
+}
+
+/// Something waiting, as it's stored.
+struct Waiting {
+    conversation_id: String,
+    message_id: String,
+    sent_at: i64,
+    body: MessageBody,
+    deleted: bool,
+    edited: bool,
+}
+
+fn status_of(connection: &Connection, conversation_id: &str, message_id: &str) -> Result<Option<String>> {
+    Ok(connection
+        .query_row(
+            "SELECT status FROM messages WHERE group_id = ?1 AND id = ?2",
+            params![conversation_id, message_id],
+            |row| row.get(0),
+        )
+        .optional()?)
+}
+
+/// What's waiting, oldest first; in one conversation when given.
+fn waiting(connection: &Connection, conversation_id: Option<&str>) -> Result<Vec<Waiting>> {
+    let rows: Vec<(String, String, i64, String, bool, bool)> = connection
+        .prepare_cached(
+            "SELECT group_id, id, sent_at, body, deleted, edited_at IS NOT NULL FROM messages
+             WHERE status = 'sending' AND (?1 IS NULL OR group_id = ?1) ORDER BY sent_at, rowid",
+        )?
+        .query_map(params![conversation_id], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?))
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|(conversation_id, message_id, sent_at, body, deleted, edited)| {
+            let body: MessageBody = serde_json::from_str(&body).ok()?;
+            matches!(body, MessageBody::Text { .. } | MessageBody::Attachment(_) | MessageBody::Deleted)
+                .then_some(Waiting { conversation_id, message_id, sent_at, body, deleted, edited })
+        })
+        .collect())
+}
+
+impl Client {
+    fn changed(&self, conversation_id: &str, message_id: &str) {
+        self.emit(Event::MessageChanged {
+            conversation_id: conversation_id.to_owned(),
+            message_id: message_id.to_owned(),
+        });
+    }
+
+    fn give_up_on_old_ones(&self) -> Result<()> {
+        let now = crate::now_ms();
+        let old: Vec<(String, String)> = self
+            .db()
+            .prepare_cached(
+                "UPDATE messages SET status = 'failed' WHERE status = 'sending' AND sent_at <
+                 CASE json_extract(body, '$.type') WHEN 'call' THEN ?1 ELSE ?2 END RETURNING group_id, id",
+            )?
+            .query_map(params![now - CALL_GIVE_UP_AFTER_MS, now - GIVE_UP_AFTER_MS], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        for (conversation_id, message_id) in old {
+            self.changed(&conversation_id, &message_id);
+        }
+        Ok(())
+    }
+
+    /// Send everything that's waiting, uploading files first where that's
+    /// still to be done. An error means some of it is waiting still.
+    pub async fn send_waiting(&self) -> Result<()> {
+        self.send_ready(None).await?;
+        let files: Vec<Waiting> =
+            waiting(&self.db(), None)?.into_iter().filter(|message| needs_upload(&message.body).is_some()).collect();
+        for file in files {
+            if self.upload_waiting(&file.conversation_id, &file.message_id).await? {
+                self.send_ready(Some(&file.conversation_id)).await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Send what's waiting and needs no upload, oldest first. Stops when the
+    /// server can't be reached; one it refuses is marked as not sent, and the
+    /// rest go on.
+    pub(crate) async fn send_ready(&self, conversation_id: Option<&str>) -> Result<()> {
+        self.give_up_on_old_ones()?;
+        let ready = waiting(&self.db(), conversation_id)?;
+        for message in ready.iter().filter(|message| needs_upload(&message.body).is_none()) {
+            if let Err(error) = self.send_one(&message.conversation_id, &message.message_id).await {
+                if error.is_temporary() {
+                    return Err(error);
+                }
+                tracing::warn!("a waiting message wasn't sent: {error}");
+            }
+        }
+        Ok(())
+    }
+
+    /// Send a message that was just stored, after any still waiting before
+    /// it. `Ok` also when it has to wait: its status says so.
+    pub(crate) async fn send_stored(&self, conversation_id: &str, message_id: &str) -> Result<()> {
+        let result = self.try_stored(conversation_id, message_id).await;
+        match result {
+            Err(error) if error.is_temporary() => {
+                tracing::info!("a message has to wait: {error}");
+                self.inner.outbox.notify_one();
+                Ok(())
+            }
+            result => result,
+        }
+    }
+
+    async fn try_stored(&self, conversation_id: &str, message_id: &str) -> Result<()> {
+        self.upload_waiting(conversation_id, message_id).await?;
+        let before: Vec<Waiting> = waiting(&self.db(), Some(conversation_id))?;
+        for message in before.iter().take_while(|message| message.message_id != message_id) {
+            // Files go when they're uploaded; nothing waits for them.
+            if needs_upload(&message.body).is_some() {
+                continue;
+            }
+            if let Err(error) = self.send_one(conversation_id, &message.message_id).await
+                && error.is_temporary()
+            {
+                return Err(error);
+            }
+        }
+        self.send_one(conversation_id, message_id).await
+    }
+
+    /// Send one waiting message, unless someone else just did.
+    async fn send_one(&self, conversation_id: &str, message_id: &str) -> Result<()> {
+        let _op = self.inner.op.lock().await;
+        // As it is now: it may have been sent, changed or deleted meanwhile.
+        let Some(message) =
+            waiting(&self.db(), Some(conversation_id))?.into_iter().find(|message| message.message_id == message_id)
+        else {
+            return Ok(());
+        };
+        if needs_upload(&message.body).is_some() {
+            return Ok(());
+        }
+        let text = match &message.body {
+            MessageBody::Text { text, .. } => Some(text.clone()),
+            _ => None,
+        };
+        let result = self.send_envelopes(&message).await;
+        let status = match &result {
+            Ok(_) => "sent",
+            Err(error) if error.is_temporary() => return result.map(drop),
+            Err(_) => "failed",
+        };
+        self.db().execute(
+            // By the server's clock, like everything received.
+            "UPDATE messages SET status = ?3, received_at = COALESCE(?4, received_at) WHERE group_id = ?1 AND id = ?2",
+            params![conversation_id, message_id, status, result.as_ref().ok()],
+        )?;
+        self.changed(conversation_id, message_id);
+        if result.is_ok()
+            && let Some(text) = text
+        {
+            self.preview_link(conversation_id, message_id, &text);
+        }
+        result.map(drop)
+    }
+
+    async fn send_envelopes(&self, message: &Waiting) -> Result<i64> {
+        let id = &message.conversation_id;
+        self.finish_dm(id).await?;
+        let target = message.message_id.clone();
+        // An earlier try may have got through without this device hearing of
+        // it, so what was changed or deleted since is said separately too.
+        if message.deleted {
+            return self.send_envelope(id, &Envelope::new(Body::Delete { target }), false).await;
+        }
+        let body = match &message.body {
+            MessageBody::Text { text, reply_to, .. } => Body::Text { text: text.clone(), reply_to: reply_to.clone() },
+            MessageBody::Attachment(attachment) => Body::Attachment(attachment.clone()),
+            _ => return Err(Error::Invalid("That can't be sent again.".into())),
+        };
+        let mut envelope = Envelope::new(body);
+        envelope.id = target.clone();
+        envelope.sent_at = message.sent_at;
+        let time = self.send_envelope(id, &envelope, false).await?;
+        if message.edited
+            && let MessageBody::Text { text, .. } = &message.body
+        {
+            self.send_envelope(id, &Envelope::new(Body::Edit { target, text: text.clone() }), false).await?;
+        }
+        Ok(time)
+    }
+
+    /// Upload a waiting message's file, if that's still to be done. Returns
+    /// whether the message can go now.
+    async fn upload_waiting(&self, conversation_id: &str, message_id: &str) -> Result<bool> {
+        let find = || -> Result<Option<Waiting>> {
+            Ok(waiting(&self.db(), Some(conversation_id))?.into_iter().find(|message| message.message_id == message_id))
+        };
+        // Nothing to wait for, whatever else is uploading.
+        match find()? {
+            None => return Ok(false),
+            Some(message) if needs_upload(&message.body).is_none() => return Ok(true),
+            Some(_) => {}
+        }
+        // Once at a time, however many are trying.
+        let _uploading = self.inner.uploading.lock().await;
+        let Some(message) = find()? else { return Ok(false) };
+        let Some(attachment) = needs_upload(&message.body) else { return Ok(true) };
+        let uploaded = match self.kept_ciphertext(&attachment.sha256).await {
+            Some(ciphertext) => self.upload_blob(ciphertext).await,
+            None => Err(Error::Invalid("The file isn't on this device any more.".into())),
+        };
+        let blob_id = match uploaded {
+            Ok(blob_id) => blob_id,
+            Err(error) => {
+                if !error.is_temporary() {
+                    self.db().execute(
+                        "UPDATE messages SET status = 'failed' WHERE group_id = ?1 AND id = ?2 AND status = 'sending'",
+                        params![conversation_id, message_id],
+                    )?;
+                    self.changed(conversation_id, message_id);
+                }
+                return Err(error);
+            }
+        };
+        // Unless it was deleted during the upload.
+        let updated = self.db().execute(
+            "UPDATE messages SET body = json_set(body, '$.blob_id', ?3)
+             WHERE group_id = ?1 AND id = ?2 AND status = 'sending' AND deleted = 0",
+            params![conversation_id, message_id, blob_id],
+        )?;
+        Ok(updated > 0)
+    }
+
+    /// Try a message that wasn't sent once more. It moves to the end.
+    pub async fn resend(&self, conversation_id: &str, message_id: &str) -> Result<()> {
+        let body: Option<String> = self
+            .db()
+            .query_row(
+                "SELECT body FROM messages WHERE group_id = ?1 AND id = ?2 AND status = 'failed' AND deleted = 0",
+                params![conversation_id, message_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let Some(mut body) = body.and_then(|body| serde_json::from_str::<MessageBody>(&body).ok()) else {
+            return Ok(());
+        };
+        match &mut body {
+            MessageBody::Text { .. } => {}
+            // The server may have dropped its copy by now.
+            MessageBody::Attachment(attachment) => {
+                if self.kept_ciphertext(&attachment.sha256).await.is_some() {
+                    attachment.blob_id = placeholder_blob_id();
+                }
+            }
+            _ => return Err(Error::Invalid("That can't be sent again.".into())),
+        }
+        let body = serde_json::to_string(&body).map_err(|error| Error::Invalid(error.to_string()))?;
+        self.db().execute(
+            "UPDATE messages SET status = 'sending', sent_at = ?3, received_at = ?3, body = ?4
+             WHERE group_id = ?1 AND id = ?2 AND status = 'failed'",
+            params![conversation_id, message_id, crate::now_ms(), body],
+        )?;
+        self.changed(conversation_id, message_id);
+        self.send_stored(conversation_id, message_id).await
+    }
+
+    /// Change a message that hasn't gone yet. `false` if it has. Caller holds
+    /// the op lock.
+    pub(crate) fn edit_unsent(&self, conversation_id: &str, message_id: &str, text: &str) -> Result<bool> {
+        let connection = self.db();
+        let unsent =
+            matches!(status_of(&connection, conversation_id, message_id)?.as_deref(), Some("sending" | "failed"));
+        if unsent {
+            crate::sync::apply_edit(&connection, conversation_id, message_id, &self.inner.account.user_id, text)?;
+        }
+        Ok(unsent)
+    }
+
+    /// Delete a message that hasn't gone yet. `false` if it has. Caller holds
+    /// the op lock.
+    pub(crate) fn delete_unsent(&self, conversation_id: &str, message_id: &str) -> Result<bool> {
+        let connection = self.db();
+        let status = status_of(&connection, conversation_id, message_id)?;
+        let file = crate::attachments::file_of(&connection, conversation_id, message_id)?;
+        match status.as_deref() {
+            // The others hear it's deleted once they can, in case it did
+            // get through.
+            Some("sending") => {
+                crate::sync::apply_delete(&connection, conversation_id, message_id, &self.inner.account.user_id)?;
+            }
+            Some("failed") => {
+                connection.execute(
+                    "DELETE FROM messages WHERE group_id = ?1 AND id = ?2 AND status = 'failed'",
+                    params![conversation_id, message_id],
+                )?;
+            }
+            _ => return Ok(false),
+        }
+        if let Some(file) = file {
+            self.forget_file(&file);
+        }
+        self.inner.outbox.notify_one();
+        Ok(true)
+    }
+
+    /// Keep sending what's waiting for as long as the app is connected.
+    pub(crate) async fn keep_sending(&self) {
+        loop {
+            let mut backoff = Duration::from_secs(1);
+            while let Err(error) = self.send_waiting().await {
+                if !error.is_temporary() {
+                    tracing::warn!("couldn't send what's waiting: {error}");
+                    break;
+                }
+                tokio::select! {
+                    _ = tokio::time::sleep(backoff) => {}
+                    _ = self.inner.outbox.notified() => {}
+                }
+                backoff = (backoff * 2).min(Duration::from_secs(30));
+            }
+            self.inner.outbox.notified().await;
+        }
+    }
+
+    /// A message as it's stored now.
+    pub(crate) fn stored_status(&self, message: &mut Message) -> Result<()> {
+        let row: Option<(String, i64, String)> = self
+            .db()
+            .query_row(
+                "SELECT status, received_at, body FROM messages WHERE group_id = ?1 AND id = ?2",
+                params![message.conversation_id, message.id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()?;
+        if let Some((status, received_at, body)) = row {
+            message.status = serde_json::from_value(status.into()).unwrap_or(MessageStatus::Failed);
+            message.received_at = received_at;
+            if let Ok(body) = serde_json::from_str(&body) {
+                message.body = body;
+            }
+        }
+        Ok(())
+    }
+}

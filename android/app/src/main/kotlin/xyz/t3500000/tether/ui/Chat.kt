@@ -439,8 +439,8 @@ fun Chat(tether: Tether, client: TetherClient, conversationId: String, onBack: (
                                 try {
                                     client.sendReply(conversationId, text, reply)
                                 } catch (failure: Exception) {
+                                    // It's in the chat as "Not sent", to try again there.
                                     error = failure.message
-                                    if (draft.isEmpty()) draft = text
                                 }
                             }
                         }
@@ -515,6 +515,20 @@ fun Chat(tether: Tether, client: TetherClient, conversationId: String, onBack: (
                     onSaveEdit = { saveEdit(message, it) },
                     onCancelEdit = ::stopEditing,
                     onDelete = { deleting = message },
+                    onResend = { ids ->
+                        scope.launch {
+                            ids.forEach { id ->
+                                runCatching { client.resend(conversationId, id) }.onFailure { error = it.message }
+                            }
+                        }
+                    },
+                    onDiscard = { ids ->
+                        scope.launch {
+                            ids.forEach { id ->
+                                runCatching { client.deleteMessage(conversationId, id) }.onFailure { error = it.message }
+                            }
+                        }
+                    },
                 )
             }
         }
@@ -603,8 +617,14 @@ private fun MessageItem(
     onSaveEdit: (String) -> Unit,
     onCancelEdit: () -> Unit,
     onDelete: () -> Unit,
+    onResend: (List<String>) -> Unit,
+    onDiscard: (List<String>) -> Unit,
 ) {
     val body = message.body
+    // Of everything shown here, what wasn't sent.
+    val unsent = (album ?: listOf(message)).filter {
+        it.status == MessageStatus.FAILED && (it.body is MessageBody.Text || it.body is MessageBody.Attachment)
+    }.map { it.id }
     if (body is MessageBody.Notice) {
         Text(
             body.text,
@@ -737,6 +757,7 @@ private fun MessageItem(
                 when {
                     message.status == MessageStatus.SENDING -> "Sending…".takeIf { slow }
                     message.status == MessageStatus.FAILED -> "Not sent"
+                    unsent.isNotEmpty() -> "Some not sent"
                     // A group shows who instead, with their pictures.
                     showSeen && message.seenBy > 0u && !group -> "Seen"
                     else -> null
@@ -749,7 +770,7 @@ private fun MessageItem(
                 Text(
                     said,
                     style = MaterialTheme.typography.labelSmall,
-                    color = if (message.status == MessageStatus.FAILED) MaterialTheme.colorScheme.error else dim,
+                    color = if (message.status == MessageStatus.FAILED || unsent.isNotEmpty()) MaterialTheme.colorScheme.error else dim,
                 )
             }
             // In a group, who has read your newest message, as little pictures.
@@ -792,6 +813,13 @@ private fun MessageItem(
                 style = MaterialTheme.typography.labelMedium,
                 color = dim,
             )
+            if (unsent.isNotEmpty()) {
+                if (canAnswer) DropdownMenuItem({ Text("Try Again") }, { menu = false; onResend(unsent) })
+                DropdownMenuItem(
+                    { Text("Delete", color = MaterialTheme.colorScheme.error) },
+                    { menu = false; onDiscard(unsent) },
+                )
+            }
             if (answerable) {
                 DropdownMenuItem(
                     { Text("React") },

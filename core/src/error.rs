@@ -52,6 +52,13 @@ impl Error {
         }
     }
 
+    /// Whether trying again later may well work: the server couldn't be
+    /// reached or is in trouble. It may also have done what was asked, with
+    /// only its answer lost.
+    pub fn is_temporary(&self) -> bool {
+        matches!(self, Self::Network(_) | Self::Server { status: 500.., .. })
+    }
+
     pub(crate) fn crypto(error: impl std::fmt::Display) -> Self {
         Self::Crypto(error.to_string())
     }

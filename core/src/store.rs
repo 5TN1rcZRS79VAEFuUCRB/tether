@@ -157,6 +157,13 @@ CREATE TABLE media_sizes (
     height INTEGER NOT NULL
 );
 "#,
+    r#"
+-- Messages still to be sent (see outbox.rs).
+CREATE INDEX messages_waiting ON messages(sent_at) WHERE status = 'sending';
+-- A direct conversation that isn't set up yet: whom it's with, until they've
+-- been added and told what it is.
+ALTER TABLE conversations ADD COLUMN dm_peer TEXT;
+"#,
 ];
 
 /// Open (or create) the database at `path`, unlocked with `key`.

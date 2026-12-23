@@ -61,6 +61,10 @@ pub(crate) struct FollowUps {
     pub renamed: BTreeSet<String>,
     /// People (this account too) whose username should be looked up again.
     pub names: BTreeSet<String>,
+    /// Groups with a change of this device's whose answer never came.
+    pub unsettled: BTreeSet<String>,
+    /// Conversations whose new members haven't heard what it is.
+    pub meta: BTreeSet<String>,
 }
 
 pub(crate) fn apply_edit(
@@ -250,6 +254,10 @@ impl Client {
             self.merge_duplicates();
             result
         };
+        if let Err(error) = self.send_ready(None).await {
+            tracing::info!("messages are still waiting: {error}");
+            self.inner.outbox.notify_one();
+        }
         // Outside the lock: sending goes on meanwhile.
         self.share_history(false).await;
         result
@@ -305,7 +313,7 @@ impl Client {
                 if item.seq <= self.inbox_seq()? {
                     continue;
                 }
-                let events = self.apply_item(item);
+                let events = self.apply_item(item)?;
                 for mut event in events {
                     if let Event::Message { silent, .. } = &mut event {
                         *silent = item.silent;
@@ -328,7 +336,9 @@ impl Client {
 
     /// Apply one item and record that it's done, all or nothing. An item that
     /// can't be applied is logged and skipped, so it can't block the inbox.
-    fn apply_item(&self, item: &InboxItem) -> Vec<Event> {
+    /// Fails only if not even that can be recorded (a full disk, say): then
+    /// the item stays on the server, for later.
+    fn apply_item(&self, item: &InboxItem) -> Result<Vec<Event>> {
         let mut events = Vec::new();
         let mut connection = self.db();
         let result = (|| -> Result<()> {
@@ -341,13 +351,9 @@ impl Client {
         if let Err(error) = result {
             tracing::warn!(seq = item.seq, kind = ?item.kind, group = %item.group_id, "skipping an inbox item: {error}");
             events.clear();
-            if let Err(error) =
-                connection.execute("UPDATE account SET inbox_seq = ?1 WHERE id = 1", params![item.seq as i64])
-            {
-                tracing::error!("couldn't record the inbox position: {error}");
-            }
+            connection.execute("UPDATE account SET inbox_seq = ?1 WHERE id = 1", params![item.seq as i64])?;
         }
-        events
+        Ok(events)
     }
 
     fn apply_item_in(&self, connection: &Connection, item: &InboxItem, events: &mut Vec<Event>) -> Result<()> {
@@ -452,6 +458,11 @@ impl Client {
         let mut group = load_group(&provider, &item.group_id)?;
         if !group.is_active() {
             return Ok(());
+        }
+        // The group moved past a change of this device's whose answer never
+        // came, and nobody else's came instead: so it was made.
+        if group.pending_commit().is_some() && message.epoch() > group.epoch() {
+            self.merge_late(connection, &mut group, &item.group_id, events)?;
         }
         let processed = group.process_message(&provider, message).map_err(Error::crypto)?;
         let (sender_user, _sender_device) =
@@ -784,6 +795,23 @@ impl Client {
                 result = Err(error);
             }
         };
+        for id in &work.unsettled {
+            if let Err(error) = self.settle_pending_commit(id).await {
+                self.follow_ups().unsettled.insert(id.clone());
+                keep(error);
+            }
+        }
+        // With what settling just found.
+        let meta: BTreeSet<String> =
+            work.meta.iter().cloned().chain(std::mem::take(&mut self.follow_ups().meta)).collect();
+        for id in &meta {
+            if let Err(error) = self.send_meta(id).await {
+                if error.is_temporary() {
+                    self.follow_ups().meta.insert(id.clone());
+                }
+                keep(error);
+            }
+        }
         if work.own_devices
             && let Err(error) = self.add_own_devices().await
         {
@@ -949,7 +977,7 @@ impl Client {
     async fn add_own_devices(&self) -> Result<()> {
         let ids: Vec<String> = self
             .db()
-            .prepare("SELECT group_id FROM conversations WHERE state != 'left'")?
+            .prepare("SELECT group_id FROM conversations WHERE state != 'left' AND dm_peer IS NULL")?
             .query_map([], |row| row.get(0))?
             .collect::<std::result::Result<_, _>>()?;
         let me = self.account().user_id.clone();
@@ -1053,7 +1081,7 @@ impl Client {
                     backoff = (backoff * 2).min(Duration::from_secs(30));
                 }
             };
-            tokio::join!(stream, client.fetch_news(&news));
+            tokio::join!(stream, client.fetch_news(&news), client.keep_sending());
         })
     }
 
@@ -1086,6 +1114,8 @@ impl Client {
             }
             Err(error) => return Err(Error::Network(error.to_string())),
         };
+        // The server can be reached (again): so can whoever has mail waiting.
+        self.inner.outbox.notify_one();
         let (mut sink, mut stream) = socket.split();
         // A connection can die without either end hearing about it (the
         // computer slept, the network changed, the server restarted behind

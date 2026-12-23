@@ -25,6 +25,9 @@ use crate::{
 /// How often to retry when the group moved on while we were sending.
 const ATTEMPTS: usize = 4;
 
+/// How long the server gets to answer a message.
+const SEND_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
 pub(crate) fn create_config() -> MlsGroupCreateConfig {
     MlsGroupCreateConfig::builder()
         .ciphersuite(CIPHERSUITE)
@@ -213,16 +216,72 @@ impl Client {
         if peer.user_id == self.account().user_id {
             return Err(Error::Invalid("That's you.".into()));
         }
-        if let Some(existing) = self.dm_with(&peer.user_id)? {
-            return Ok(existing);
-        }
         let _op = self.inner.op.lock().await;
-        let id = self.new_group(ConversationKind::Dm, None).await?;
+        // One that an earlier try didn't get to the end of, first.
+        let unfinished: Option<String> = self
+            .db()
+            .query_row(
+                "SELECT group_id FROM conversations WHERE dm_peer = ?1 AND state != 'left' ORDER BY created_at",
+                params![peer.user_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let id = match unfinished {
+            Some(id) => id,
+            None => {
+                if let Some(existing) = self.dm_with(&peer.user_id)? {
+                    return Ok(existing);
+                }
+                let id = self.new_group(ConversationKind::Dm, None).await?;
+                self.db()
+                    .execute("UPDATE conversations SET dm_peer = ?2 WHERE group_id = ?1", params![id, peer.user_id])?;
+                id
+            }
+        };
         self.mark_contacts(std::slice::from_ref(&peer.user_id))?;
-        self.add_devices(&id, &[self.account().user_id.clone(), peer.user_id.clone()]).await?;
-        self.send_meta(&id).await?;
+        self.finish_dm(&id).await?;
         self.emit(Event::ConversationsChanged);
         Ok(id)
+    }
+
+    /// Get a new direct conversation to the point where both are in it and
+    /// know what it is; nothing to do for any other. Caller holds the op lock.
+    pub(crate) async fn finish_dm(&self, id: &str) -> Result<()> {
+        let peer: Option<String> = self
+            .db()
+            .query_row("SELECT dm_peer FROM conversations WHERE group_id = ?1", params![id], |row| row.get(0))
+            .optional()?
+            .flatten();
+        let Some(peer) = peer else { return Ok(()) };
+        self.settle_pending_commit(id).await?;
+        if !self.in_group(id, &peer)? {
+            self.add_devices(id, &[self.account().user_id.clone(), peer.clone()]).await?;
+            // The server had no keys for any of their devices: writing here
+            // would look sent and reach nobody.
+            if !self.in_group(id, &peer)? {
+                return Err(cant_be_reached(&username(&self.db(), &peer)));
+            }
+        }
+        self.send_meta(id).await?;
+        self.db().execute("UPDATE conversations SET dm_peer = NULL WHERE group_id = ?1", params![id])?;
+        Ok(())
+    }
+
+    fn in_group(&self, conversation_id: &str, user_id: &str) -> Result<bool> {
+        let connection = self.db();
+        let provider = Provider::new(self.crypto(), &connection);
+        Ok(group_devices(&load_group(&provider, conversation_id)?).iter().any(|(user, _)| user == user_id))
+    }
+
+    /// Those of `user_ids` who aren't in the group, by name.
+    fn missing(&self, conversation_id: &str, user_ids: &[String]) -> Result<Vec<String>> {
+        let mut names = Vec::new();
+        for user in user_ids {
+            if !self.in_group(conversation_id, user)? {
+                names.push(username(&self.db(), user));
+            }
+        }
+        Ok(names)
     }
 
     /// Start a group conversation with these people.
@@ -242,9 +301,17 @@ impl Client {
         let id = self.new_group(ConversationKind::Group, Some(name)).await?;
         self.mark_contacts(&people)?;
         let mut users = vec![self.account().user_id.clone()];
-        users.extend(people);
+        users.extend(people.iter().cloned());
         self.add_devices(&id, &users).await?;
         self.send_meta(&id).await?;
+        // The group's there without them; say so rather than leave them out quietly.
+        let missing = self.missing(&id, &people)?;
+        if !missing.is_empty() {
+            let mut events = Vec::new();
+            let text = format!("{} couldn't be added. Try again later.", missing.join(", "));
+            crate::sync::add_notice(&self.db(), &id, text, &mut events)?;
+            events.into_iter().for_each(|event| self.emit(event));
+        }
         self.emit(Event::ConversationsChanged);
         Ok(id)
     }
@@ -264,7 +331,10 @@ impl Client {
         self.add_devices(conversation_id, &people).await?;
         self.send_meta(conversation_id).await?;
         self.emit(Event::ConversationsChanged);
-        Ok(())
+        match self.missing(conversation_id, &people)?.as_slice() {
+            [] => Ok(()),
+            missing => Err(cant_be_reached(&missing.join(", "))),
+        }
     }
 
     /// Rename a group.
@@ -458,6 +528,7 @@ impl Client {
             &openmls_basic_credential::SignatureKeyPair,
         ) -> Result<Option<(MlsMessageOut, Option<MlsMessageOut>)>>,
     {
+        self.settle_pending_commit(conversation_id).await?;
         for _ in 0..ATTEMPTS {
             let built = {
                 let connection = self.db();
@@ -478,32 +549,22 @@ impl Client {
                     &SendCommit { commit: built.0, welcome: built.1 },
                 )
                 .await;
-            let accepted = result.is_ok();
+            if let Err(error) = &result
+                && error.is_temporary()
+            {
+                // The server may have made the change all the same. Keep it
+                // until that's known: dropping one that was made would leave
+                // this device behind the others for good.
+                self.follow_ups().unsettled.insert(conversation_id.to_owned());
+                return result.map(|_| true);
+            }
             let mut events = Vec::new();
             let epoch = {
                 let connection = self.db();
                 let provider = Provider::new(self.crypto(), &connection);
                 let mut group = load_group(&provider, conversation_id)?;
-                let users = |group: &MlsGroup| -> BTreeSet<String> {
-                    group_devices(group).into_iter().map(|(user, _)| user).collect()
-                };
-                let before = users(&group);
-                if accepted {
-                    group.merge_pending_commit(&provider).map_err(Error::crypto)?;
-                    let after = users(&group);
-                    let me = &self.account().user_id;
-                    // Not for the people added to a brand-new conversation.
-                    if before.iter().any(|user| user != me) {
-                        for (changed, joined) in after
-                            .difference(&before)
-                            .map(|user| (user, true))
-                            .chain(before.difference(&after).map(|user| (user, false)))
-                        {
-                            let name = crate::sync::username_or(&connection, changed, "Someone");
-                            let text = if joined { format!("{name} joined.") } else { format!("{name} left.") };
-                            crate::sync::add_notice(&connection, conversation_id, text, &mut events)?;
-                        }
-                    }
+                if result.is_ok() {
+                    self.merge_own_commit(&connection, &mut group, conversation_id, &mut events)?;
                 } else {
                     group.clear_pending_commit(provider.storage()).map_err(Error::crypto)?;
                 }
@@ -524,9 +585,105 @@ impl Client {
         Err(Error::Invalid("The conversation kept changing. Try again.".into()))
     }
 
+    /// Apply this device's own change, which the server has made.
+    fn merge_own_commit(
+        &self,
+        connection: &Connection,
+        group: &mut MlsGroup,
+        conversation_id: &str,
+        events: &mut Vec<Event>,
+    ) -> Result<()> {
+        let provider = Provider::new(self.crypto(), connection);
+        let users =
+            |group: &MlsGroup| -> BTreeSet<String> { group_devices(group).into_iter().map(|(user, _)| user).collect() };
+        let before = users(group);
+        group.merge_pending_commit(&provider).map_err(Error::crypto)?;
+        let after = users(group);
+        let me = &self.account().user_id;
+        // Not for the people added to a brand-new conversation.
+        if before.iter().any(|user| user != me) {
+            for (changed, joined) in after
+                .difference(&before)
+                .map(|user| (user, true))
+                .chain(before.difference(&after).map(|user| (user, false)))
+            {
+                let name = crate::sync::username_or(connection, changed, "Someone");
+                let text = if joined { format!("{name} joined.") } else { format!("{name} left.") };
+                crate::sync::add_notice(connection, conversation_id, text, events)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Like `merge_own_commit`, for a change whose answer never came and
+    /// that turns out to have been made.
+    pub(crate) fn merge_late(
+        &self,
+        connection: &Connection,
+        group: &mut MlsGroup,
+        conversation_id: &str,
+        events: &mut Vec<Event>,
+    ) -> Result<()> {
+        self.merge_own_commit(connection, group, conversation_id, events)?;
+        // Anyone it added still has to hear what this conversation is.
+        self.follow_ups().meta.insert(conversation_id.to_owned());
+        events.push(Event::EpochChanged {
+            conversation_id: crate::merge::shown_in(connection, conversation_id)?,
+            epoch: group.epoch().as_u64(),
+        });
+        events.push(Event::ConversationsChanged);
+        Ok(())
+    }
+
+    /// The epoch of a change of this device's that it doesn't know the
+    /// outcome of.
+    fn pending_epoch(&self, conversation_id: &str) -> Result<Option<u64>> {
+        let connection = self.db();
+        let provider = Provider::new(self.crypto(), &connection);
+        Ok(match load_group(&provider, conversation_id) {
+            Ok(group) if group.pending_commit().is_some() => Some(group.epoch().as_u64()),
+            Ok(_) | Err(Error::NotFound(_)) => None,
+            Err(error) => return Err(error),
+        })
+    }
+
+    /// After a change whose answer never came (or a crash before it did):
+    /// find out whether the server made it, and apply or drop it. Caller
+    /// holds the op lock.
+    pub(crate) async fn settle_pending_commit(&self, conversation_id: &str) -> Result<()> {
+        if self.pending_epoch(conversation_id)?.is_none() {
+            return Ok(());
+        }
+        // The server's epoch first, then the inbox: had someone else's change
+        // been the one to get in, it's in the inbox by now, and applying it
+        // drops this one.
+        let status: Option<GroupStatus> = match self.api().get(&format!("/v1/groups/{conversation_id}")).await {
+            Ok(status) => Some(status),
+            // Not in the group any more.
+            Err(Error::Server { status: 403 | 404, .. }) => None,
+            Err(error) => return Err(error),
+        };
+        self.sync_inbox_locked().await?;
+        let Some(epoch) = self.pending_epoch(conversation_id)? else { return Ok(()) };
+        let mut events = Vec::new();
+        {
+            let connection = self.db();
+            let provider = Provider::new(self.crypto(), &connection);
+            let mut group = load_group(&provider, conversation_id)?;
+            if status.is_some_and(|status| status.epoch > epoch) {
+                self.merge_late(&connection, &mut group, conversation_id, &mut events)?;
+            } else {
+                group.clear_pending_commit(provider.storage()).map_err(Error::crypto)?;
+            }
+        }
+        events.into_iter().for_each(|event| self.emit(event));
+        Ok(())
+    }
+
     /// Add every device of `user_ids` that isn't in the group yet. Caller
     /// holds the op lock. Returns whether anything was added.
     pub(crate) async fn add_devices(&self, conversation_id: &str, user_ids: &[String]) -> Result<bool> {
+        self.settle_pending_commit(conversation_id).await?;
         for user_id in user_ids {
             self.refresh_user(user_id).await?;
         }
@@ -661,6 +818,7 @@ impl Client {
             envelope.encode()
         };
         let background = !ring && !matches!(envelope.body, Body::Text { .. } | Body::Attachment { .. });
+        self.settle_pending_commit(conversation_id).await?;
         for _ in 0..ATTEMPTS {
             let message = {
                 let connection = self.db();
@@ -679,13 +837,15 @@ impl Client {
                     .tls_serialize_detached()
                     .map_err(Error::crypto)?
             };
-            let result: Result<MessageAccepted> = self
-                .api()
-                .post(
-                    &format!("/v1/groups/{conversation_id}/messages"),
-                    &SendMessage { message, ring, quiet, background },
-                )
-                .await;
+            // A connection that died unnoticed would otherwise hold up
+            // everything else for minutes.
+            let path = format!("/v1/groups/{conversation_id}/messages");
+            let request = SendMessage { message, ring, quiet, background };
+            let result: Result<MessageAccepted> =
+                match tokio::time::timeout(SEND_TIMEOUT, self.api().post(&path, &request)).await {
+                    Ok(result) => result,
+                    Err(_) => Err(Error::Network("no answer".into())),
+                };
             match result {
                 Ok(accepted) => return Ok(accepted.server_time),
                 Err(error) if is_stale(&error) => self.sync_inbox_locked().await?,
@@ -695,7 +855,9 @@ impl Client {
         Err(Error::Invalid("The conversation kept changing. Try again.".into()))
     }
 
-    /// Store an outgoing message, send it, and record how it went.
+    /// Store an outgoing message and send it. One that can't go right now
+    /// waits (see outbox.rs) and comes back as "sending"; except a call,
+    /// which rings now or not at all.
     async fn send_body(&self, conversation_id: &str, body: Body, shown: MessageBody, ring: bool) -> Result<Message> {
         {
             let connection = self.db();
@@ -729,6 +891,11 @@ impl Client {
         store_message(&self.db(), &message)?;
         decorate(&self.db(), &self.account().user_id, &mut message)?;
         self.emit(Event::Message { message: message.clone(), silent: false });
+        if !ring {
+            let result = self.send_stored(conversation_id, &message.id).await;
+            self.stored_status(&mut message)?;
+            return result.map(|()| message);
+        }
         let _op = self.inner.op.lock().await;
         let result = self.send_envelope(conversation_id, &envelope, ring).await;
         message.status = if result.is_ok() { MessageStatus::Sent } else { MessageStatus::Failed };
@@ -758,10 +925,12 @@ impl Client {
         let reply_to = reply_to.map(str::to_owned);
         let body = Body::Text { text: text.to_owned(), reply_to: reply_to.clone() };
         let shown = MessageBody::Text { text: text.to_owned(), reply_to, link: None };
-        let _ = self.set_typing(conversation_id, false).await;
-        let message = self.send_body(conversation_id, body, shown, false).await?;
-        self.preview_link(conversation_id, &message.id, text);
-        Ok(message)
+        // Not worth holding up the message for.
+        let (client, id) = (self.clone(), conversation_id.to_owned());
+        tokio::spawn(async move {
+            let _ = client.set_typing(&id, false).await;
+        });
+        self.send_body(conversation_id, body, shown, false).await
     }
 
     /// React to a message with `emoji`, replacing your earlier reaction to
@@ -858,7 +1027,7 @@ impl Client {
         caption: Option<&str>,
         album: Option<Album>,
     ) -> Result<Message> {
-        let mut attachment = self.upload_attachment(bytes, mime, name).await?;
+        let mut attachment = self.prepare_attachment(bytes, mime, name).await?;
         attachment.caption = caption.map(str::to_owned);
         attachment.album = album;
         self.send_attached(conversation_id, attachment).await
@@ -874,24 +1043,33 @@ impl Client {
         duration_ms: u64,
     ) -> Result<Message> {
         let extension = if mime.contains("mp4") { "m4a" } else { "ogg" };
-        let mut attachment = self.upload_attachment(bytes, mime, &format!("Voice message.{extension}")).await?;
+        let mut attachment = self.prepare_attachment(bytes, mime, &format!("Voice message.{extension}")).await?;
         attachment.voice = true;
         attachment.duration_ms = Some(duration_ms);
         self.send_attached(conversation_id, attachment).await
     }
 
     pub(crate) async fn upload_attachment(&self, bytes: &[u8], mime: &str, name: &str) -> Result<Attachment> {
-        if bytes.len() + 12 + 16 > proto::MAX_BLOB_SIZE {
-            return Err(Error::Invalid("Files can be at most 100 MB.".into()));
-        }
-        let (ciphertext, key, sha256) = seal::encrypt_attachment(bytes)?;
-        let uploaded: BlobUploaded = self.api().upload("/v1/blobs", ciphertext.clone()).await?.json().await?;
-        self.keep_file(&sha256, ciphertext).await;
-        let mut attachment = Attachment::file(uploaded.blob_id, key, sha256, bytes.len() as u64, mime, name);
-        if crate::attachments::has_size(&attachment) {
-            (attachment.width, attachment.height) = crate::shape::size_of(bytes).unzip();
+        let (mut attachment, ciphertext) = encrypt_file(bytes, mime, name)?;
+        attachment.blob_id = self.upload_blob(ciphertext.clone()).await?;
+        self.keep_file(&attachment.sha256, ciphertext).await;
+        Ok(attachment)
+    }
+
+    /// Encrypt a file and keep it here, to be uploaded as its message is
+    /// sent: the message shows at once, and waits if it has to.
+    async fn prepare_attachment(&self, bytes: &[u8], mime: &str, name: &str) -> Result<Attachment> {
+        let (mut attachment, ciphertext) = encrypt_file(bytes, mime, name)?;
+        if !self.keep_file(&attachment.sha256, ciphertext.clone()).await {
+            // No room for it here: upload it right away then.
+            attachment.blob_id = self.upload_blob(ciphertext).await?;
         }
         Ok(attachment)
+    }
+
+    pub(crate) async fn upload_blob(&self, ciphertext: Vec<u8>) -> Result<String> {
+        let uploaded: BlobUploaded = self.api().upload("/v1/blobs", ciphertext).await?.json().await?;
+        Ok(uploaded.blob_id)
     }
 
     async fn send_attached(&self, conversation_id: &str, attachment: Attachment) -> Result<Message> {
@@ -908,6 +1086,13 @@ impl Client {
     pub async fn edit_message(&self, conversation_id: &str, message_id: &str, text: &str) -> Result<()> {
         let text = checked_text(text)?;
         let _op = self.inner.op.lock().await;
+        if self.edit_unsent(conversation_id, message_id, text)? {
+            self.emit(Event::MessageChanged {
+                conversation_id: conversation_id.to_owned(),
+                message_id: message_id.to_owned(),
+            });
+            return Ok(());
+        }
         self.send_envelope(
             conversation_id,
             &Envelope::new(Body::Edit { target: message_id.to_owned(), text: text.to_owned() }),
@@ -923,9 +1108,18 @@ impl Client {
         Ok(())
     }
 
-    /// Delete a message you sent, for everyone.
+    /// Delete a message you sent, for everyone; one that was never sent
+    /// just goes.
     pub async fn delete_message(&self, conversation_id: &str, message_id: &str) -> Result<()> {
         let _op = self.inner.op.lock().await;
+        if self.delete_unsent(conversation_id, message_id)? {
+            self.emit(Event::MessageChanged {
+                conversation_id: conversation_id.to_owned(),
+                message_id: message_id.to_owned(),
+            });
+            self.emit(Event::ConversationsChanged);
+            return Ok(());
+        }
         self.send_envelope(conversation_id, &Envelope::new(Body::Delete { target: message_id.to_owned() }), false)
             .await?;
         let file = crate::attachments::file_of(&self.db(), conversation_id, message_id)?;
@@ -1033,7 +1227,12 @@ impl Client {
     pub fn conversations(&self) -> Result<Vec<Conversation>> {
         let ids: Vec<String> = self
             .db()
-            .prepare("SELECT group_id FROM conversations WHERE merged_into IS NULL ORDER BY last_activity DESC")?
+            .prepare(
+                // Not a new chat that didn't get anywhere: starting it again picks it up.
+                "SELECT group_id FROM conversations WHERE merged_into IS NULL AND (dm_peer IS NULL OR EXISTS
+                 (SELECT 1 FROM messages WHERE messages.group_id = conversations.group_id))
+                 ORDER BY last_activity DESC",
+            )?
             .query_map([], |row| row.get(0))?
             .collect::<std::result::Result<_, _>>()?;
         let mut conversations = Vec::new();
@@ -1170,43 +1369,6 @@ impl Client {
         self.db().execute("UPDATE conversations SET unread = 0 WHERE group_id = ?1", params![conversation_id])?;
         Ok(())
     }
-
-    /// After a crash between the server accepting a commit and this device
-    /// applying it: apply it if the server has it, drop it otherwise.
-    pub(crate) async fn recover_pending_commits(&self) -> Result<()> {
-        let ids: Vec<String> = self
-            .db()
-            .prepare("SELECT group_id FROM conversations WHERE state != 'left'")?
-            .query_map([], |row| row.get(0))?
-            .collect::<std::result::Result<_, _>>()?;
-        for id in ids {
-            let pending_epoch = {
-                let connection = self.db();
-                let provider = Provider::new(self.crypto(), &connection);
-                match load_group(&provider, &id) {
-                    Ok(group) if group.pending_commit().is_some() => Some(group.epoch().as_u64()),
-                    _ => None,
-                }
-            };
-            let Some(epoch) = pending_epoch else { continue };
-            let status: GroupStatus = match self.api().get(&format!("/v1/groups/{id}")).await {
-                Ok(status) => status,
-                Err(error) => {
-                    tracing::warn!(group = %id, "couldn't check a pending commit: {error}");
-                    continue;
-                }
-            };
-            let connection = self.db();
-            let provider = Provider::new(self.crypto(), &connection);
-            let mut group = load_group(&provider, &id)?;
-            if status.epoch == epoch + 1 {
-                group.merge_pending_commit(&provider).map_err(Error::crypto)?;
-            } else {
-                group.clear_pending_commit(provider.storage()).map_err(Error::crypto)?;
-            }
-        }
-        Ok(())
-    }
 }
 
 /// Everyone in a conversation (user ids, this account's included): from its
@@ -1232,4 +1394,23 @@ fn not_joined() -> Error {
     Error::Invalid(
         "This device isn't in this conversation yet. Your other device adds it as soon as it's online.".into(),
     )
+}
+
+/// The server had no keys for any of someone's devices.
+fn cant_be_reached(names: &str) -> Error {
+    Error::Invalid(format!("{names} can't be reached right now. Try again later."))
+}
+
+/// Encrypt a file. Its message can't go until it has a real `blob_id`.
+fn encrypt_file(bytes: &[u8], mime: &str, name: &str) -> Result<(Attachment, Vec<u8>)> {
+    if bytes.len() + 12 + 16 > proto::MAX_BLOB_SIZE {
+        return Err(Error::Invalid("Files can be at most 100 MB.".into()));
+    }
+    let (ciphertext, key, sha256) = seal::encrypt_attachment(bytes)?;
+    let blob_id = crate::outbox::placeholder_blob_id();
+    let mut attachment = Attachment::file(blob_id, key, sha256, bytes.len() as u64, mime, name);
+    if crate::attachments::has_size(&attachment) {
+        (attachment.width, attachment.height) = crate::shape::size_of(bytes).unzip();
+    }
+    Ok((attachment, ciphertext))
 }

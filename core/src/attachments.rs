@@ -183,11 +183,23 @@ impl Client {
     }
 
     /// Keep a file as it is on the server. Without it, it's fetched again.
-    pub(crate) async fn keep_file(&self, sha256: &[u8], ciphertext: Vec<u8>) {
+    /// Returns whether it's kept.
+    pub(crate) async fn keep_file(&self, sha256: &[u8], ciphertext: Vec<u8>) -> bool {
         let path = self.inner.kept.path(sha256);
-        if let Ok(Err(error)) = tokio::task::spawn_blocking(move || save(&path, &ciphertext, KEEP)).await {
-            tracing::warn!("couldn't keep a file: {error}");
+        match tokio::task::spawn_blocking(move || save(&path, &ciphertext, KEEP).map(|()| path.exists())).await {
+            Ok(Ok(kept)) => kept,
+            Ok(Err(error)) => {
+                tracing::warn!("couldn't keep a file: {error}");
+                false
+            }
+            Err(_) => false,
         }
+    }
+
+    /// This device's copy of a file, still encrypted.
+    pub(crate) async fn kept_ciphertext(&self, sha256: &[u8]) -> Option<Vec<u8>> {
+        let path = self.inner.kept.path(sha256);
+        tokio::task::spawn_blocking(move || fs::read(path).ok()).await.ok().flatten()
     }
 
     /// Its message was deleted: this device's copy goes too.

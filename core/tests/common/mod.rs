@@ -164,3 +164,138 @@ pub async fn sync_all(clients: &[&Client]) {
         }
     }
 }
+
+/// What goes wrong with a request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Lost {
+    /// It never gets to the server.
+    Request,
+    /// The server does it, but the answer never comes back.
+    Reply,
+}
+
+/// A bad connection: passes requests on to the server, except those told to
+/// go missing.
+#[derive(Clone)]
+pub struct BadConnection {
+    pub url: String,
+    offline: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    lose: std::sync::Arc<std::sync::Mutex<Vec<(String, Lost)>>>,
+}
+
+impl BadConnection {
+    pub async fn to(server: &TestServer) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let connection = Self {
+            url: format!("http://{}", listener.local_addr().unwrap()),
+            offline: Default::default(),
+            lose: Default::default(),
+        };
+        let (this, upstream) = (connection.clone(), server.url.trim_start_matches("http://").to_owned());
+        tokio::spawn(async move {
+            while let Ok((socket, _)) = listener.accept().await {
+                let (this, upstream) = (this.clone(), upstream.clone());
+                tokio::spawn(async move { this.pass_on(socket, &upstream).await });
+            }
+        });
+        connection
+    }
+
+    pub fn set_offline(&self, offline: bool) {
+        self.offline.store(offline, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Lose the next request whose path ends with `path`.
+    pub fn lose_next(&self, path: &str, what: Lost) {
+        self.lose.lock().unwrap().push((path.to_owned(), what));
+    }
+
+    /// Whether everything that was to go missing has.
+    pub fn all_lost(&self) -> bool {
+        self.lose.lock().unwrap().is_empty()
+    }
+
+    fn fate(&self, path: &str) -> Option<Lost> {
+        if self.offline.load(std::sync::atomic::Ordering::SeqCst) {
+            return Some(Lost::Request);
+        }
+        let mut lose = self.lose.lock().unwrap();
+        let at = lose.iter().position(|(ending, _)| path.ends_with(ending.as_str()))?;
+        Some(lose.remove(at).1)
+    }
+
+    /// One request per connection, so none is quietly tried again.
+    async fn pass_on(&self, mut socket: tokio::net::TcpStream, upstream: &str) -> Option<()> {
+        let mut request = Vec::new();
+        let head_end = loop {
+            if let Some(end) = request.windows(4).position(|bytes| bytes == b"\r\n\r\n") {
+                break end + 4;
+            }
+            if socket.read_buf(&mut request).await.ok()? == 0 {
+                return None;
+            }
+        };
+        let head = String::from_utf8_lossy(&request[..head_end]).into_owned();
+        let header = |name: &str| {
+            head.lines().skip(1).find_map(|line| {
+                let (key, value) = line.split_once(':')?;
+                key.eq_ignore_ascii_case(name).then(|| value.trim().to_owned())
+            })
+        };
+        let fate = self.fate(head.split_whitespace().nth(1)?);
+        if fate == Some(Lost::Request) {
+            return None;
+        }
+        let mut server = tokio::net::TcpStream::connect(upstream).await.ok()?;
+        if header("upgrade").is_some() {
+            server.write_all(&request).await.ok()?;
+            let gone = async {
+                while !self.offline.load(std::sync::atomic::Ordering::SeqCst) {
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                }
+            };
+            tokio::select! {
+                _ = tokio::io::copy_bidirectional(&mut socket, &mut server) => {}
+                () = gone => {}
+            }
+            return None;
+        }
+        let length: usize = header("content-length").and_then(|value| value.parse().ok()).unwrap_or(0);
+        while request.len() < head_end + length {
+            if socket.read_buf(&mut request).await.ok()? == 0 {
+                return None;
+            }
+        }
+        server.write_all(&request[..head_end - 2]).await.ok()?;
+        server.write_all(b"Connection: close\r\n\r\n").await.ok()?;
+        server.write_all(&request[head_end..]).await.ok()?;
+        let mut reply = Vec::new();
+        server.read_to_end(&mut reply).await.ok()?;
+        if fate.is_none() {
+            socket.write_all(&reply).await.ok()?;
+            socket.shutdown().await.ok()?;
+        }
+        Some(())
+    }
+}
+
+impl TestServer {
+    /// Like `register`, over a bad connection.
+    pub async fn register_over(&self, connection: &BadConnection, username: &str, device: &str) -> Client {
+        let config =
+            ClientConfig { server_url: connection.url.clone(), ..self.client_config(&format!("{username}-{device}")) };
+        Client::register(config, username, device, "cli").await.unwrap()
+    }
+
+    /// The server's own database.
+    pub fn database(&self) -> rusqlite::Connection {
+        let path = std::fs::read_dir(self.data_dir())
+            .unwrap()
+            .filter_map(|entry| Some(entry.ok()?.path()))
+            .find(|path| path.extension().is_some_and(|extension| extension == "db" || extension == "sqlite"))
+            .expect("the server's database");
+        let database = rusqlite::Connection::open(path).unwrap();
+        database.busy_timeout(std::time::Duration::from_secs(5)).unwrap();
+        database
+    }
+}

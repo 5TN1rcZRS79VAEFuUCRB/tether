@@ -13,7 +13,7 @@ struct VideoMessageView: View {
     @State private var playing: SharedFile?
 
     private static let posters = NSCache<NSString, UIImage>()
-    private var poster: UIImage? { loaded ?? Self.posters.object(forKey: attachment.blobId as NSString) }
+    private var poster: UIImage? { loaded ?? Self.posters.object(forKey: attachment.fileId as NSString) }
     /// Videos already fetched, still only in memory.
     private static let videos = {
         let cache = NSCache<NSString, NSData>()
@@ -43,7 +43,7 @@ struct VideoMessageView: View {
         .buttonStyle(.plain)
         .disabled(loading)
         .accessibilityLabel("Play Video")
-        .task(id: attachment.blobId) { await loadPoster() }
+        .task(id: attachment.fileId) { await loadPoster() }
         .fullScreenCover(item: $playing) { file in
             VideoScreen(url: file.url) { playing = nil }.onDisappear { file.delete() }
         }
@@ -53,7 +53,7 @@ struct VideoMessageView: View {
     }
 
     private func fetch() async throws -> Data {
-        let id = attachment.blobId as NSString
+        let id = attachment.fileId as NSString
         if let known = Self.videos.object(forKey: id) { return known as Data }
         let data = try await client.downloadAttachment(attachment: attachment)
         Self.videos.setObject(data as NSData, forKey: id, cost: data.count)
@@ -67,7 +67,7 @@ struct VideoMessageView: View {
     }
 
     private func loadPoster() async {
-        let id = attachment.blobId as NSString
+        let id = attachment.fileId as NSString
         if let known = Self.posters.object(forKey: id) {
             loaded = known
             return

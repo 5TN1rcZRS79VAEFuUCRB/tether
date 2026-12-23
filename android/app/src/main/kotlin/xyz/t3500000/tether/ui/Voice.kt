@@ -205,7 +205,7 @@ fun VoiceMessage(client: TetherClient, attachment: Attachment) {
     var loading by remember { mutableStateOf(false) }
     // Where the slider is while you drag it.
     var dragging by remember { mutableStateOf<Float?>(null) }
-    val mine = Playback.voiceId == attachment.blobId
+    val mine = Playback.voiceId == attachment.fileId
     val playing = mine && Playback.voicePlaying
     val length = if (mine && Playback.voiceLength > 0) Playback.voiceLength else attachment.durationMs?.toInt() ?: 0
     val position = if (mine) Playback.voicePosition else 0
@@ -236,7 +236,7 @@ fun VoiceMessage(client: TetherClient, attachment: Attachment) {
                         prepare()
                     }
                 }
-                Playback.startVoice(created, attachment.blobId, from)
+                Playback.startVoice(created, attachment.fileId, from)
             } catch (_: Exception) {
                 // Couldn't fetch or read it; the button stays as it was.
             } finally {

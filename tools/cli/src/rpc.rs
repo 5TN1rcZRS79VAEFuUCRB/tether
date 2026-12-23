@@ -9,8 +9,9 @@
 //! - `whoami` → `{username, user_id, device_id, server}`
 //! - `chats.list` → `[{id, kind, title, state, members, unread}]`
 //! - `watch.subscribe` / `watch.unsubscribe`
-//! - `send {conversation_id, text, reply_to?}` → `{message_id}`
-//! - `send_file {conversation_id, path, caption?}` → `{message_id}`
+//! - `send {conversation_id, text, reply_to?}` → `{message_id, status}`; "sending"
+//!   means it waits for the connection
+//! - `send_file {conversation_id, path, caption?}` → `{message_id, status}`
 //! - `get_file {conversation_id, message_id, output}` → `{path, size, mime}`
 //! - `react {conversation_id, message_id, emoji?}`
 //! - `typing {conversation_id, typing}`
@@ -209,7 +210,7 @@ async fn handle(client: &Client, watching: &AtomicBool, method: &str, params: Va
             let SendParams { conversation_id, text, reply_to } = parse(params)?;
             known(client, &conversation_id)?;
             let message = client.send_reply(&conversation_id, &text, reply_to.as_deref()).await?;
-            Ok(json!({"message_id": message.id}))
+            Ok(json!({"message_id": message.id, "status": message.status}))
         }
         "send_file" => {
             let SendFileParams { conversation_id, path, caption } = parse(params)?;
@@ -219,7 +220,7 @@ async fn handle(client: &Client, watching: &AtomicBool, method: &str, params: Va
             let message = client
                 .send_album_item(&conversation_id, &bytes, crate::mime_for(&name), &name, caption.as_deref(), None)
                 .await?;
-            Ok(json!({"message_id": message.id}))
+            Ok(json!({"message_id": message.id, "status": message.status}))
         }
         "get_file" => {
             let GetFileParams { conversation_id, message_id, output } = parse(params)?;

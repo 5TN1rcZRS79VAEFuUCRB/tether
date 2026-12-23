@@ -145,7 +145,7 @@ pub(crate) fn export(connection: &Connection, members: &dyn Fn(&str) -> Vec<Stri
         conversations: rows(
             connection,
             "SELECT group_id, kind, name, state, created_at, last_activity, unread, warning, read_sent
-             FROM conversations WHERE merged_into IS NULL",
+             FROM conversations WHERE merged_into IS NULL AND dm_peer IS NULL",
             |row| {
                 Ok(ConversationRow {
                     group_id: row.get(0)?,
@@ -168,7 +168,7 @@ pub(crate) fn export(connection: &Connection, members: &dyn Fn(&str) -> Vec<Stri
             connection,
             "SELECT id, group_id, sender_user_id, sender_device_id, sent_at, received_at, body, status, edited_at,
                     deleted
-             FROM messages",
+             FROM messages WHERE status NOT IN ('sending', 'failed')",
             |row| {
                 Ok(MessageRow {
                     id: row.get(0)?,
@@ -277,7 +277,8 @@ pub(crate) fn import(connection: &mut Connection, bytes: &[u8]) -> Result<()> {
     // A conversation this device folded into another (see merge.rs): what
     // was in it shows in the one it was folded into.
     let shown = |group_id: &str| crate::merge::shown_in(&transaction, group_id);
-    for message in &history.messages {
+    // What another device hasn't sent is that device's to send.
+    for message in history.messages.iter().filter(|message| !["sending", "failed"].contains(&message.status.as_str())) {
         let group_id = shown(&message.group_id)?;
         if group_id != message.group_id
             && let Ok(body) = serde_json::from_str::<serde_json::Value>(&message.body)

@@ -1,0 +1,271 @@
+//! Nothing gets lost, doubled or stuck when requests or their answers do.
+
+mod common;
+
+use std::time::Duration;
+
+use common::{BadConnection, Lost, TestServer, server, sync_all, texts};
+use tether_core::{Client, ClientConfig, Message, MessageBody, MessageStatus};
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_change_whose_answer_got_lost_still_counts() {
+    let server = server("").await;
+    let line = BadConnection::to(&server).await;
+    let alice = server.register_over(&line, "alice", "laptop").await;
+    let bob = server.register("bob", "phone").await;
+    let carol = server.register("carol", "phone").await;
+    let group = alice.create_group("Friends", &["bob".into()]).await.unwrap();
+    sync_all(&[&bob, &alice]).await;
+
+    // The server adds Carol, but Alice never hears that it did.
+    line.lose_next("/commit", Lost::Reply);
+    let added = alice.add_members(&group, &["carol".into()]).await;
+    assert!(line.all_lost(), "{added:?}");
+    alice.send_text(&group, "still here").await.unwrap();
+    sync_all(&[&bob, &carol, &alice]).await;
+    assert_eq!(texts(&bob, &group), ["alice: still here"]);
+    assert_eq!(texts(&carol, &group), ["alice: still here"]);
+    bob.send_text(&group, "so am I").await.unwrap();
+    carol.send_text(&group, "me too").await.unwrap();
+    sync_all(&[&alice]).await;
+    assert_eq!(texts(&alice, &group), ["alice: still here", "bob: so am I", "carol: me too"]);
+    assert_eq!(carol.conversation(&group).unwrap().title, "Friends");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn others_may_change_the_group_before_the_answer_is_missed() {
+    let server = server("").await;
+    let line = BadConnection::to(&server).await;
+    let alice = server.register_over(&line, "alice", "laptop").await;
+    let bob = server.register("bob", "phone").await;
+    let carol = server.register("carol", "phone").await;
+    let dave = server.register("dave", "phone").await;
+    let group = alice.create_group("Friends", &["bob".into()]).await.unwrap();
+    sync_all(&[&bob, &alice]).await;
+
+    line.lose_next("/commit", Lost::Reply);
+    let _ = alice.add_members(&group, &["carol".into()]).await;
+    assert!(line.all_lost());
+    // Bob's change comes on top of Alice's, which she doesn't know went through.
+    bob.add_members(&group, &["dave".into()]).await.unwrap();
+    bob.send_text(&group, "welcome dave").await.unwrap();
+    sync_all(&[&alice, &carol, &dave]).await;
+    assert_eq!(texts(&alice, &group), ["bob: welcome dave"]);
+    alice.send_text(&group, "hi all").await.unwrap();
+    sync_all(&[&bob, &carol, &dave]).await;
+    for client in [&bob, &carol, &dave] {
+        assert_eq!(texts(client, &group), ["bob: welcome dave", "alice: hi all"]);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_first_message_isnt_split_over_two_conversations() {
+    let server = server("[signup]\nper_ip_per_day = 100\n").await;
+    for (path, what) in [
+        ("/v1/groups", Lost::Reply),
+        ("/claim", Lost::Request),
+        ("/commit", Lost::Request),
+        ("/commit", Lost::Reply),
+        ("/messages", Lost::Request),
+        ("/messages", Lost::Reply),
+    ] {
+        let line = BadConnection::to(&server).await;
+        let tag = format!("{}{}", path.rsplit('/').next().unwrap(), if what == Lost::Reply { 1 } else { 2 });
+        let (ann, ben) = (format!("ann.{tag}"), format!("ben.{tag}"));
+        let alice = server.register_over(&line, &ann, "laptop").await;
+        let bob = server.register(&ben, "phone").await;
+        line.lose_next(path, what);
+        let first = alice.start_dm(&ben).await;
+        assert!(line.all_lost(), "{path} {what:?}: {first:?}");
+        let dm = alice.start_dm(&ben).await.unwrap();
+        alice.send_text(&dm, "hi").await.unwrap();
+        bob.sync().await.unwrap();
+        let there: Vec<String> = bob.conversations().unwrap().into_iter().map(|chat| chat.title).collect();
+        assert_eq!(there, std::slice::from_ref(&ann), "{path} {what:?}");
+        assert_eq!(texts(&bob, &dm), [format!("{ann}: hi")], "{path} {what:?}");
+        let here: Vec<String> = alice.conversations().unwrap().into_iter().map(|chat| chat.title).collect();
+        assert_eq!(here, [ben], "{path} {what:?}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_nobody_could_get_isnt_shown_as_sent() {
+    let server = server("").await;
+    let alice = server.register("alice", "laptop").await;
+    let bob = server.register("bob", "phone").await;
+    // Bob's keys haven't reached the server yet.
+    server.database().execute("DELETE FROM key_packages", []).unwrap();
+    let first = alice.start_dm("bob").await;
+    assert!(first.is_err(), "{first:?}");
+    // They come with his next sync, and Alice's next try gets through.
+    let bob = {
+        let config = server.client_config("bob-phone");
+        drop(bob);
+        tether_core::Client::open(config).await.unwrap()
+    };
+    bob.sync().await.unwrap();
+    let dm = alice.start_dm("bob").await.unwrap();
+    alice.send_text(&dm, "hi bob").await.unwrap();
+    bob.sync().await.unwrap();
+    assert_eq!(texts(&bob, &dm), ["alice: hi bob"]);
+    assert_eq!(alice.conversations().unwrap().len(), 1);
+}
+
+/// Alice on a bad connection, Bob on a good one, and their conversation.
+async fn alice_and_bob(server: &TestServer) -> (BadConnection, Client, Client, String) {
+    let line = BadConnection::to(server).await;
+    let alice = server.register_over(&line, "alice", "laptop").await;
+    let bob = server.register("bob", "phone").await;
+    let dm = alice.start_dm("bob").await.unwrap();
+    bob.sync().await.unwrap();
+    bob.accept_request(&dm).unwrap();
+    sync_all(&[&bob, &alice]).await;
+    (line, alice, bob, dm)
+}
+
+fn newest(client: &Client, conversation: &str) -> Message {
+    client.messages(conversation, None, 1).unwrap().pop().unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn messages_wait_for_the_connection() {
+    let server = server("").await;
+    let (line, alice, bob, dm) = alice_and_bob(&server).await;
+    line.set_offline(true);
+    let first = alice.send_text(&dm, "one").await.unwrap();
+    assert_eq!(first.status, MessageStatus::Sending);
+    let picture =
+        alice.send_attachment(&dm, b"not really a picture", "image/png", "a.png", Some("look")).await.unwrap();
+    assert_eq!(picture.status, MessageStatus::Sending);
+    let MessageBody::Attachment(file) = &picture.body else { panic!("{picture:?}") };
+    assert_eq!(alice.download_attachment(file).await.unwrap(), b"not really a picture", "it shows meanwhile");
+    alice.send_text(&dm, "two").await.unwrap();
+    assert!(alice.send_waiting().await.is_err());
+    assert!(alice.start_call(&dm, false).await.is_err(), "a call doesn't ring later");
+
+    line.set_offline(false);
+    alice.send_waiting().await.unwrap();
+    bob.sync().await.unwrap();
+    assert_eq!(texts(&bob, &dm), ["alice: one", "alice: two"]);
+    assert_eq!(texts(&alice, &dm), ["alice: one", "alice: two"]);
+    let got = newest(&bob, &dm);
+    let MessageBody::Attachment(file) = &got.body else { panic!("{got:?}") };
+    assert_eq!(file.caption.as_deref(), Some("look"));
+    assert_eq!(bob.download_attachment(file).await.unwrap(), b"not really a picture");
+    let waiting = |message: &Message| message.status == MessageStatus::Sending;
+    assert!(!alice.messages(&dm, None, 10).unwrap().iter().any(waiting));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lost_answer_doesnt_send_twice() {
+    let server = server("").await;
+    let (line, alice, bob, dm) = alice_and_bob(&server).await;
+    line.lose_next("/messages", Lost::Reply);
+    assert_eq!(alice.send_text(&dm, "just once").await.unwrap().status, MessageStatus::Sending);
+    // The next message takes the one before it along, in order.
+    assert_eq!(alice.send_text(&dm, "then this").await.unwrap().status, MessageStatus::Sent);
+    bob.sync().await.unwrap();
+    assert_eq!(texts(&bob, &dm), ["alice: just once", "alice: then this"]);
+    assert_eq!(bob.conversation(&dm).unwrap().unread, 2);
+    assert_eq!(texts(&alice, &dm), ["alice: just once", "alice: then this"]);
+
+    line.lose_next("/v1/blobs", Lost::Reply);
+    alice.send_attachment(&dm, b"abc", "text/plain", "a.txt", None).await.unwrap();
+    alice.send_waiting().await.unwrap();
+    bob.sync().await.unwrap();
+    let MessageBody::Attachment(file) = newest(&bob, &dm).body else { panic!() };
+    assert_eq!(bob.download_attachment(&file).await.unwrap(), b"abc");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn waiting_messages_go_by_themselves_also_after_a_restart() {
+    let server = server("").await;
+    let (line, alice, bob, dm) = alice_and_bob(&server).await;
+    let config = ClientConfig { server_url: line.url.clone(), ..server.client_config("alice-laptop") };
+    line.set_offline(true);
+    alice.send_text(&dm, "before the restart").await.unwrap();
+    drop(alice);
+    let alice = Client::open(config).await.unwrap();
+    let stream = alice.spawn_stream();
+    alice.send_text(&dm, "after it").await.unwrap();
+    line.set_offline(false);
+    let arrived = tokio::time::timeout(Duration::from_secs(20), async {
+        while texts(&bob, &dm).len() < 2 {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            bob.sync().await.unwrap();
+        }
+    })
+    .await;
+    stream.abort();
+    assert!(arrived.is_ok());
+    assert_eq!(texts(&bob, &dm), ["alice: before the restart", "alice: after it"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_waiting_message_can_be_changed_or_deleted() {
+    let server = server("").await;
+    let (line, alice, bob, dm) = alice_and_bob(&server).await;
+    // These two got through, though Alice's device doesn't know.
+    line.lose_next("/messages", Lost::Reply);
+    let typo = alice.send_text(&dm, "helo").await.unwrap();
+    line.set_offline(true);
+    alice.edit_message(&dm, &typo.id, "hello").await.unwrap();
+    let regret = alice.send_text(&dm, "never mind this").await.unwrap();
+    alice.delete_message(&dm, &regret.id).await.unwrap();
+    line.set_offline(false);
+    line.lose_next("/messages", Lost::Reply);
+    let _ = alice.send_waiting().await;
+    let gone = alice.send_text(&dm, "bye").await.unwrap();
+    assert_eq!(gone.status, MessageStatus::Sent);
+    bob.sync().await.unwrap();
+    assert_eq!(texts(&bob, &dm), ["alice: hello", "alice: bye"]);
+    assert_eq!(texts(&alice, &dm), ["alice: hello", "alice: bye"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_message_can_be_tried_again() {
+    let server = server("").await;
+    let (_line, alice, bob, dm) = alice_and_bob(&server).await;
+    // The server refuses while it thinks Alice isn't in the conversation.
+    let database = server.database();
+    let device = alice.account().device_id;
+    database.execute("DELETE FROM group_members WHERE group_id = ?1 AND device_id = ?2", [&dm, &device]).unwrap();
+    assert!(alice.send_text(&dm, "first").await.is_err());
+    assert!(alice.send_attachment(&dm, b"file", "text/plain", "f.txt", None).await.is_err());
+    assert!(alice.send_text(&dm, "unwanted").await.is_err());
+    let refused = alice.messages(&dm, None, 3).unwrap();
+    assert!(refused.iter().all(|message| message.status == MessageStatus::Failed), "{refused:?}");
+    // Refused ones don't go by themselves.
+    database.execute("INSERT INTO group_members (group_id, device_id) VALUES (?1, ?2)", [&dm, &device]).unwrap();
+    alice.send_waiting().await.unwrap();
+    bob.sync().await.unwrap();
+    assert!(texts(&bob, &dm).is_empty());
+
+    alice.resend(&dm, &refused[0].id).await.unwrap();
+    alice.resend(&dm, &refused[1].id).await.unwrap();
+    alice.delete_message(&dm, &refused[2].id).await.unwrap();
+    bob.sync().await.unwrap();
+    assert_eq!(texts(&bob, &dm), ["alice: first"]);
+    let MessageBody::Attachment(file) = newest(&bob, &dm).body else { panic!() };
+    assert_eq!(bob.download_attachment(&file).await.unwrap(), b"file");
+    assert_eq!(texts(&alice, &dm), ["alice: first"]);
+    assert_eq!(newest(&alice, &dm).status, MessageStatus::Sent);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn another_device_doesnt_send_whats_waiting_here() {
+    let server = server("").await;
+    let (line, alice, bob, dm) = alice_and_bob(&server).await;
+    alice.send_text(&dm, "sent").await.unwrap();
+    line.lose_next("/messages", Lost::Request);
+    alice.send_text(&dm, "waiting").await.unwrap();
+    let phone = server.link(&alice, "phone").await;
+    phone.sync().await.unwrap();
+    phone.send_waiting().await.unwrap();
+    sync_all(&[&alice, &phone, &bob]).await;
+    alice.send_waiting().await.unwrap();
+    sync_all(&[&phone, &bob]).await;
+    for client in [&alice, &bob, &phone] {
+        assert_eq!(texts(client, &dm), ["alice: sent", "alice: waiting"]);
+    }
+}

@@ -24,7 +24,21 @@ cli=target/debug/tether-cli
 for _ in $(seq 30); do "$cli" register bob && break; sleep 1; done
 
 bob() {
-    until "$cli" accept alice; do sleep 2; done
+    tries=0
+    until "$cli" accept alice; do
+        sleep 2
+        tries=$((tries + 1))
+        # The app says it sent something by now: where did it get to?
+        if [ $((tries % 30)) = 0 ]; then
+            echo "still nothing from alice; bob has:"
+            "$cli" list || true
+            sqlite3 -readonly "$work/server/tether.db" "SELECT 'group', g.group_id, g.epoch, d.device_id, u.username
+                FROM groups g LEFT JOIN group_members m USING (group_id) LEFT JOIN devices d USING (device_id)
+                LEFT JOIN users u USING (user_id);
+                SELECT 'keys', device_id, last_resort, COUNT(*) FROM key_packages GROUP BY 2, 3;
+                SELECT 'inbox', device_id, kind, COUNT(*) FROM inbox GROUP BY 2, 3" || true
+        fi
+    done
     until "$cli" read alice | grep -q "hello from the iPhone"; do sleep 1; done
     id=$("$cli" read alice | awk '/hello from the iPhone/ { print $2; exit }')
     "$cli" send alice hi from bob

@@ -180,6 +180,12 @@ pub struct Album {
 }
 
 impl Attachment {
+    /// Names the file on this device. Unlike `blob_id`, it's the same before
+    /// and after the upload.
+    pub fn file_id(&self) -> String {
+        hex::encode(&self.sha256)
+    }
+
     /// A file, as opposed to a voice message.
     pub fn file(blob_id: String, key: Vec<u8>, sha256: Vec<u8>, size: u64, mime: &str, name: &str) -> Self {
         Self {

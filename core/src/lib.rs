@@ -14,6 +14,7 @@ mod history;
 mod link;
 pub mod markup;
 mod merge;
+mod outbox;
 pub mod payload;
 mod profile;
 mod provider;
