@@ -244,6 +244,10 @@ pub struct Engine {
     captures: AtomicU64,
     updates: async_channel::Sender<Update>,
     tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
+    /// Who takes in whose camera or screen (true). WebRTC gives someone who
+    /// comes back the same track again, so the one before has to go: it
+    /// would do everything twice, and blank the new video when it ends.
+    receiving: Mutex<HashMap<(String, bool), tokio::task::JoinHandle<()>>>,
     /// Everyone's sound coming in: their identity, whether it's a shared
     /// screen's, and the track (for its volume).
     sounds: Mutex<Vec<(String, bool, RemoteAudioTrack)>>,
@@ -335,6 +339,7 @@ impl Engine {
             captures: AtomicU64::default(),
             updates: sender.clone(),
             tasks: Mutex::default(),
+            receiving: Mutex::default(),
             sounds: Mutex::default(),
             deafened: AtomicBool::new(false),
             asked: Mutex::default(),
@@ -397,12 +402,14 @@ impl Engine {
                         RemoteTrack::Video(video) => {
                             let screen = publication.source() == TrackSource::Screenshare;
                             let slot = FrameSlot::default();
+                            self.stop_receiving(&identity, screen);
                             send(Update::VideoStarted { identity: identity.clone(), screen, slot: slot.clone() }).await;
                             if publication.is_muted() {
                                 send(Update::VideoPaused { identity: identity.clone(), screen, paused: true }).await;
                             }
-                            let handle = tokio::spawn(receive_video(video, identity, screen, slot, sender.clone()));
-                            self.tasks.lock().unwrap().push(handle);
+                            let handle =
+                                tokio::spawn(receive_video(video, identity.clone(), screen, slot, sender.clone()));
+                            self.receiving.lock().unwrap().insert((identity, screen), handle);
                         }
                         RemoteTrack::Audio(audio) => {
                             let screen = publication.source() == TrackSource::ScreenshareAudio;
@@ -428,7 +435,9 @@ impl Engine {
                 }
                 RoomEvent::TrackUnsubscribed { track: RemoteTrack::Video(_), publication, participant } => {
                     let screen = publication.source() == TrackSource::Screenshare;
-                    send(Update::VideoStopped { identity: participant.identity().to_string(), screen }).await;
+                    let identity = participant.identity().to_string();
+                    self.stop_receiving(&identity, screen);
+                    send(Update::VideoStopped { identity, screen }).await;
                 }
                 RoomEvent::TrackMuted { participant, publication } if publication.kind() == TrackKind::Audio => {
                     send(Update::Muted { identity: participant.identity().to_string(), muted: true }).await;
@@ -879,6 +888,12 @@ impl Engine {
         self.microphone.is_some()
     }
 
+    fn stop_receiving(&self, identity: &str, screen: bool) {
+        if let Some(before) = self.receiving.lock().unwrap().remove(&(identity.to_owned(), screen)) {
+            before.abort();
+        }
+    }
+
     /// Everyone else in the room.
     pub fn identities(&self) -> HashSet<String> {
         self.room.remote_participants().keys().map(ToString::to_string).collect()
@@ -904,6 +919,7 @@ impl Engine {
                 && publication.simulcasted()
                 && self.asked.lock().unwrap().insert(sid, quality) != Some(quality)
             {
+                tracing::info!(identity, size, ?quality, "asking for video");
                 publication.set_video_quality(quality);
             }
         }
@@ -915,6 +931,9 @@ impl Engine {
             share.stop(&self.room).await;
         }
         for handle in self.tasks.lock().unwrap().drain(..) {
+            handle.abort();
+        }
+        for (_, handle) in self.receiving.lock().unwrap().drain() {
             handle.abort();
         }
         // Without a connection there may be nobody to say goodbye to.
@@ -934,14 +953,15 @@ async fn receive_video(
     sender: async_channel::Sender<Update>,
 ) {
     let mut stream = NativeVideoStream::new(track.rtc_track());
-    let mut first = true;
+    let mut size = (0, 0);
     while let Some(frame) = stream.next().await {
         let buffer = &frame.buffer;
         let (width, height) = (buffer.width(), buffer.height());
         if width == 0 || height == 0 {
             continue;
         }
-        if std::mem::take(&mut first) {
+        // Again whenever it changes: with how it's shown, or how well it gets here.
+        if std::mem::replace(&mut size, (width, height)) != (width, height) {
             tracing::info!(%identity, screen, width, height, "receiving video");
         }
         let mut rgba = vec![0u8; (width * height * 4) as usize];

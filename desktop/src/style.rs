@@ -347,7 +347,7 @@ button.reaction.mine {
     color: white;
 }
 .call-connection {
-    color: var(--warning-color);
+    color: #f8e45c;
 }
 .call-warning {
     margin: 8px;

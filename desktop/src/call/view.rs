@@ -589,13 +589,14 @@ impl CallWindow {
     pub fn shown_size(&self, identity: &str) -> i32 {
         let tiles = self.tiles.borrow();
         let Some(tile) = tiles.get(identity).filter(|tile| tile.child.is_mapped()) else { return 0 };
-        let aspect = tile
-            .picture
-            .paintable()
-            .map(|picture| picture.intrinsic_aspect_ratio())
-            .filter(|aspect| *aspect > 0.0)
-            .unwrap_or(16.0 / 9.0);
-        fitted_short_side(tile.child.width(), tile.child.height(), aspect) * tile.child.scale_factor()
+        let (width, height) = (tile.child.width(), tile.child.height());
+        let aspect = tile.picture.paintable().map(|picture| picture.intrinsic_aspect_ratio());
+        // Until the first one is here it could be any shape: rather too big.
+        let size = match aspect.filter(|aspect| *aspect > 0.0) {
+            Some(aspect) => fitted_short_side(width, height, aspect),
+            None => width.min(height),
+        };
+        size * tile.child.scale_factor()
     }
 
     pub fn set_speaking(&self, keys: &[String]) {
