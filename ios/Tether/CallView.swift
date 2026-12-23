@@ -1,14 +1,26 @@
 import LiveKit
 import SwiftUI
 
+private let callGray = Color(red: 0.23, green: 0.24, blue: 0.28)
+private let speakingGreen = Color(red: 0.2, green: 0.82, blue: 0.48)
+/// Nobody hears you, or you hear nobody: not to be missed.
+private let offRed = Color(red: 0.96, green: 0.38, blue: 0.32)
+
 struct CallView: View {
     let call: Call
     @Environment(AppModel.self) private var model
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
     @State private var controls = true
     /// The shared screen or camera on the whole display, if any.
     @State private var fullID: String?
     /// Where the full-screen exit is, on the display.
     @State private var exitFrame = CGRect.null
+    /// In a call of two with both cameras on: you large, them in the corner.
+    @State private var swapped = false
+    /// The corner of the small picture.
+    @State private var corner = Corner()
+    @State private var headerHeight: CGFloat = 0
+    @State private var buttonsHeight: CGFloat = 0
 
     private var full: Tile? { fullID.flatMap { id in call.tiles.first { $0.id == id } } }
     private var fullScreen: Bool { full != nil }
@@ -16,26 +28,50 @@ struct CallView: View {
     private var calls: Calls { model.calls }
     private var iPad: Bool { UIDevice.current.userInterfaceIdiom == .pad }
 
+    private var others: [Tile] { call.tiles.filter { !$0.local } }
+    private var me: Tile? { call.tiles.first { $0.local && !$0.screen } }
+    /// The other person, when it's just the two of you and no shared screen.
+    private var duo: Tile? { others.count == 1 && !others[0].screen ? others[0] : nil }
+    private var duoVideo: Bool { duo?.video != nil }
+
+    /// With a picture to look at, the buttons get out of the way after a
+    /// moment; not for someone who has them read out.
+    private var hideable: Bool { (fullScreen || duoVideo) && !voiceOver }
+    private var shown: Bool { controls || !hideable }
+
+    /// Using a button, or bringing them back, starts the moment over.
+    private struct Moment: Equatable {
+        let hideable, fullScreen, controls, microphone, camera, speaker, deafened: Bool
+    }
+
+    private var moment: Moment {
+        Moment(
+            hideable: hideable, fullScreen: fullScreen, controls: controls, microphone: call.microphone,
+            camera: call.camera, speaker: call.speaker, deafened: call.deafened
+        )
+    }
+
     var body: some View {
-        let screen = call.tiles.first { $0.screen && !$0.local }
         ZStack {
-            Color.black.ignoresSafeArea()
+            background.ignoresSafeArea()
             if let full {
                 // The picture fills the display; its buttons keep clear of the edges.
                 zoomable(full).ignoresSafeArea().overlay { fullScreenButtons(full) }
+            } else if others.isEmpty || duo != nil {
+                few
             } else {
                 VStack(spacing: 8) {
                     header
-                    if let screen {
+                    if let screen = others.first(where: \.screen) {
                         // Someone's sharing their screen: it gets the room.
                         sharedScreen(screen)
                         others(than: screen)
                     } else {
-                        people
+                        grid
                     }
-                    buttons
+                    buttons(captions: true)
                 }
-                .padding(8)
+                .padding(.horizontal, 8)
             }
         }
         .environment(\.colorScheme, .dark)
@@ -43,9 +79,8 @@ struct CallView: View {
         .persistentSystemOverlays(fullScreen ? .hidden : .automatic)
         // Whoever was on the whole display left, or stopped sharing.
         .onChange(of: fullID != nil && full == nil) { _, gone in if gone { setFullScreen(nil) } }
-        // In full screen the buttons get out of the way after a moment.
-        .task(id: fullScreen && controls) {
-            guard fullScreen, controls, (try? await Task.sleep(for: .seconds(3))) != nil else { return }
+        .task(id: moment) {
+            guard hideable, controls, (try? await Task.sleep(for: .seconds(fullScreen ? 3 : 5))) != nil else { return }
             withAnimation { controls = false }
         }
         // Typing when the call came up, or on the way back from the chat.
@@ -62,23 +97,164 @@ struct CallView: View {
         }
     }
 
-    private var header: some View {
+    @ViewBuilder
+    private var background: some View {
+        if fullScreen || duoVideo {
+            Color.black
+        } else {
+            LinearGradient(
+                colors: [Color(red: 0.11, green: 0.17, blue: 0.27), Color(red: 0.06, green: 0.07, blue: 0.08)],
+                startPoint: .top, endPoint: .center
+            )
+        }
+    }
+
+    // MARK: Just the two of you, or nobody else yet
+
+    private var few: some View {
         ZStack {
-            VStack {
-                Text(call.title).font(.headline).lineLimit(1)
-                if let status = call.status { Text(status).font(.subheadline).foregroundStyle(.secondary) }
-            }
-            .padding(.horizontal, 56)
-            HStack {
-                // Only what's in the label takes taps, so the room around the icon is too.
-                Button { call.hidden = true } label: {
-                    Image(systemName: "chevron.down").font(.title2).frame(width: 44, height: 44).contentShape(.rect)
+            large
+            if let small = swapped && duoVideo && me?.video != nil ? duo : me, small.video != nil {
+                Floating(
+                    corner: $corner, top: shown ? headerHeight : 0, bottom: shown ? buttonsHeight : 0,
+                    label: duoVideo ? "Swap Pictures" : small.name
+                ) {
+                    TileView(tile: small, small: true)
+                } onTap: {
+                    if duoVideo { swapped.toggle() }
                 }
-                .accessibilityLabel("Back to Chat")
-                Spacer()
+            }
+            if shown {
+                VStack(spacing: 0) {
+                    header
+                        .padding(.horizontal, 8)
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { headerHeight = $0 }
+                        .padding(.bottom, duoVideo ? 32 : 0)
+                        .background { if duoVideo { shade(from: .top, to: .bottom) } }
+                    Spacer(minLength: 0)
+                    VStack(spacing: 4) {
+                        if let duo {
+                            HStack {
+                                VolumeButton(tile: duo).padding(8)
+                                Spacer()
+                                if duoVideo { fullScreenButton(duo) }
+                            }
+                        }
+                        buttons(captions: true)
+                    }
+                    .padding(.horizontal, 8)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { buttonsHeight = $0 }
+                    .padding(.top, duoVideo ? 32 : 0)
+                    .background { if duoVideo { shade(from: .bottom, to: .top) } }
+                }
+                .transition(.opacity)
             }
         }
+    }
+
+    /// Behind white text over a picture, which may be white too.
+    private func shade(from start: UnitPoint, to end: UnitPoint) -> some View {
+        LinearGradient(
+            stops: [
+                .init(color: .black.opacity(0.7), location: 0), .init(color: .black.opacity(0.55), location: 0.7),
+                .init(color: .clear, location: 1),
+            ],
+            startPoint: start, endPoint: end
+        )
+        .ignoresSafeArea()
+        .allowsHitTesting(false)
+    }
+
+    @ViewBuilder
+    private var large: some View {
+        if let duo {
+            let tile = swapped && duoVideo && me?.video != nil ? me ?? duo : duo
+            if tile.video != nil {
+                // The video would keep the touches to itself.
+                TileView(tile: tile, fit: true, bare: true)
+                    .allowsHitTesting(false)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .contentShape(.rect)
+                    .onTapGesture { withAnimation { controls.toggle() } }
+                    .ignoresSafeArea()
+            } else {
+                VStack(spacing: 20) {
+                    Avatar(name: duo.name, size: 144, picture: model.picture(duo.userId))
+                        .padding(8)
+                        .overlay { Circle().strokeBorder(speakingGreen, lineWidth: 4).opacity(duo.speaking ? 1 : 0) }
+                        .animation(.easeOut(duration: 0.2), value: duo.speaking)
+                    Text(duo.name).font(.title.weight(.semibold)).lineLimit(1)
+                }
+                .foregroundStyle(.white)
+                .padding(.horizontal, 32)
+            }
+        } else {
+            VStack(spacing: 8) {
+                Pulsing { Avatar(name: call.title, size: 128, picture: model.picture(call.pictureId)) }
+                    .padding(.bottom, 32)
+                Text(call.title).font(.title.weight(.semibold)).multilineTextAlignment(.center)
+                Text(call.status ?? " ").foregroundStyle(.white.opacity(0.7)).multilineTextAlignment(.center)
+            }
+            .foregroundStyle(.white)
+            .padding(.horizontal, 32)
+        }
+    }
+
+    // MARK: Around the pictures
+
+    private var header: some View {
+        VStack(spacing: 6) {
+            ZStack {
+                VStack(spacing: 2) {
+                    Text(call.title).font(.headline).lineLimit(1)
+                    HStack(spacing: 4) {
+                        Image(systemName: "lock.fill").font(.caption2).accessibilityLabel("End-to-end encrypted")
+                        let people = call.tiles.filter { !$0.screen }.count
+                        if let since = call.since {
+                            Text(since, style: .timer).monospacedDigit().fixedSize()
+                            if people > 2 { Text("·") }
+                        }
+                        if people > 2 { Text("\(people) people") } else if call.since == nil { Text("Encrypted") }
+                    }
+                    .font(.subheadline)
+                    .foregroundStyle(.white.opacity(0.75))
+                }
+                .padding(.horizontal, 56)
+                HStack {
+                    // Only what's in the label takes taps, so the room around the icon is too.
+                    Button { call.hidden = true } label: {
+                        Image(systemName: "chevron.down").font(.title2).frame(width: 44, height: 44).contentShape(.rect)
+                    }
+                    .accessibilityLabel("Back to Chat")
+                    Spacer()
+                    if call.camera {
+                        Button(action: calls.switchCamera) {
+                            Image(systemName: "arrow.triangle.2.circlepath.camera").font(.title3).frame(width: 44, height: 44).contentShape(.rect)
+                        }
+                        .accessibilityLabel("Switch Camera")
+                    }
+                }
+            }
+            // What's worth knowing right now.
+            if let status = call.status, !others.isEmpty { note(status, .yellow) }
+            if let duo {
+                if duo.undecryptable { note("Can't decrypt \(duo.name)", offRed) }
+                if let trouble = duo.trouble { note("\(duo.name): \(trouble)", .yellow) }
+                if duo.muted { note("\(duo.name) is muted", .white) }
+            }
+            if call.deafened { note("You can't hear anyone", offRed) }
+        }
         .foregroundStyle(.white)
+        .padding(.top, 4)
+    }
+
+    private func note(_ text: String, _ color: Color) -> some View {
+        Text(text)
+            .font(.subheadline.weight(.medium))
+            .foregroundStyle(color)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+            .background(callGray.opacity(0.95), in: .capsule)
     }
 
     private func sharedScreen(_ screen: Tile) -> some View {
@@ -144,6 +320,7 @@ struct CallView: View {
                 .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { exitFrame = $0 }
             }
             Spacer()
+            if controls { buttons(captions: false) }
         }
         .padding(16)
     }
@@ -163,25 +340,15 @@ struct CallView: View {
         .frame(height: 110)
     }
 
-    @ViewBuilder
-    private var people: some View {
-        let others = call.tiles.filter { !$0.local }
-        let me = call.tiles.first { $0.local }
-        if let me, others.count == 1 {
-            // Just the two of you: them on the whole screen, you in the corner.
-            TileView(tile: others[0], fit: true)
-                .overlay(alignment: .topLeading) { VolumeButton(tile: others[0]).padding(8) }
-                .overlay(alignment: .bottomTrailing) {
-                    if others[0].video != nil { fullScreenButton(others[0]) }
-                }
-                .overlay(alignment: .topTrailing) {
-                    TileView(tile: me, small: true).frame(width: 100, height: 150).padding(12)
-                }
-        } else {
-            let columns = max(1, Int(Double(call.tiles.count).squareRoot().rounded(.up)))
-            Grid {
+    /// Everyone the same size, in as many columns as make them largest; a
+    /// short last row fills up.
+    private var grid: some View {
+        GeometryReader { area in
+            let count = max(1, call.tiles.count)
+            let columns = (1...count).max { side(area.size, $0, count) < side(area.size, $1, count) } ?? 1
+            VStack(spacing: 8) {
                 ForEach(Array(stride(from: 0, to: call.tiles.count, by: columns)), id: \.self) { start in
-                    GridRow {
+                    HStack(spacing: 8) {
                         ForEach(call.tiles[start..<min(start + columns, call.tiles.count)]) { tile in
                             TileView(tile: tile)
                                 .overlay(alignment: .topLeading) { VolumeButton(tile: tile).padding(8) }
@@ -192,43 +359,67 @@ struct CallView: View {
                     }
                 }
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 
-    private var buttons: some View {
-        HStack {
-            button(call.microphone ? "Mute" : "Unmute", call.microphone ? "mic.fill" : "mic.slash.fill", on: call.microphone, calls.toggleMicrophone)
-            button(call.deafened ? "Undeafen" : "Deafen", "headphones", on: !call.deafened, slashed: call.deafened, calls.toggleDeafened)
-            button(call.camera ? "Turn Camera Off" : "Turn Camera On", call.camera ? "video.fill" : "video.slash.fill", on: call.camera, calls.toggleCamera)
-            if call.camera { button("Switch Camera", "arrow.triangle.2.circlepath.camera.fill", on: false, calls.switchCamera) }
+    /// The shorter side of a tile, with this many columns.
+    private func side(_ size: CGSize, _ columns: Int, _ count: Int) -> CGFloat {
+        min(size.width / CGFloat(columns), size.height / CGFloat((count + columns - 1) / columns))
+    }
+
+    private func buttons(captions: Bool) -> some View {
+        HStack(alignment: .top) {
+            button(
+                call.microphone ? "Mute" : "Unmute", call.microphone ? "mic.fill" : "mic.slash.fill",
+                fill: call.microphone ? nil : offRed, caption: captions ? (call.microphone ? "Mute" : "Unmute") : nil, calls.toggleMicrophone
+            )
+            button(
+                call.deafened ? "Undeafen" : "Deafen", "headphones",
+                fill: call.deafened ? offRed : nil, slashed: call.deafened,
+                caption: captions ? (call.deafened ? "Undeafen" : "Deafen") : nil, calls.toggleDeafened
+            )
+            button(
+                call.camera ? "Turn Camera Off" : "Turn Camera On", call.camera ? "video.fill" : "video.slash.fill",
+                fill: call.camera ? .white : nil, caption: captions ? "Camera" : nil, calls.toggleCamera
+            )
             // An iPad has no earpiece.
-            if !iPad { button(call.speaker ? "Use Earpiece" : "Use Speaker", call.speaker ? "speaker.wave.3.fill" : "speaker.fill", on: call.speaker, calls.toggleSpeaker) }
-            button("Hang Up", "phone.down.fill", on: true, color: .red, calls.hangUp)
+            if !iPad {
+                button(
+                    call.speaker ? "Use Earpiece" : "Use Speaker", call.speaker ? "speaker.wave.3.fill" : "speaker.fill",
+                    fill: call.speaker ? .white : nil, caption: captions ? "Speaker" : nil, calls.toggleSpeaker
+                )
+            }
+            button("Hang Up", "phone.down.fill", fill: .red, caption: captions ? "Hang Up" : nil, calls.hangUp)
         }
         .frame(maxWidth: 480)
         .padding(.vertical, 12)
     }
 
-    private var crowded: Bool { call.camera && !iPad }
-
-    /// `slashed` crosses the icon out, for symbols with no crossed-out form.
-    private func button(_ label: String, _ icon: String, on: Bool, color: Color? = nil, slashed: Bool = false, _ action: @escaping () -> Void) -> some View {
+    /// `fill` when it stands out; `slashed` crosses the icon out, for symbols
+    /// with no crossed-out form.
+    private func button(
+        _ label: String, _ icon: String, fill: Color?, slashed: Bool = false, caption: String?, _ action: @escaping () -> Void
+    ) -> some View {
         Button(action: action) {
-            Image(systemName: icon)
-                .font(.title2)
-                .overlay {
-                    // A gap cut either side of the line, as the system's slashed symbols have.
-                    if slashed { Capsule().frame(width: 6, height: 32).rotationEffect(.degrees(-45)).blendMode(.destinationOut) }
+            VStack(spacing: 6) {
+                Image(systemName: icon)
+                    .font(.title2)
+                    .overlay {
+                        // A gap cut either side of the line, as the system's slashed symbols have.
+                        if slashed { Capsule().frame(width: 6, height: 32).rotationEffect(.degrees(-45)).blendMode(.destinationOut) }
+                    }
+                    .compositingGroup()
+                    .overlay {
+                        if slashed { Capsule().frame(width: 2.2, height: 30).rotationEffect(.degrees(-45)) }
+                    }
+                    .frame(width: 58, height: 58)
+                    .foregroundStyle(fill == nil || fill == .red ? .white : .black)
+                    .background(fill ?? callGray, in: .circle)
+                if let caption {
+                    Text(caption).font(.caption).lineLimit(1).minimumScaleFactor(0.7).foregroundStyle(.white.opacity(0.85))
                 }
-                .compositingGroup()
-                .overlay {
-                    if slashed { Capsule().frame(width: 2.2, height: 30).rotationEffect(.degrees(-45)) }
-                }
-                // Six buttons don't fit the smaller iPhones at full size.
-                .frame(width: crowded ? 50 : 58, height: crowded ? 50 : 58)
-                .background(color ?? (on ? .white : .white.opacity(0.2)), in: .circle)
-                .foregroundStyle(color != nil || !on ? .white : .black)
+            }
+            .contentShape(.rect)
         }
         .accessibilityLabel(label)
         .frame(maxWidth: .infinity)
@@ -251,22 +442,127 @@ struct CallView: View {
 /// The bar over the app while a call goes on behind it.
 struct CallBar: View {
     let call: Call
+    @Environment(AppModel.self) private var model
 
     var body: some View {
-        Button { call.hidden = false } label: {
-            HStack {
-                Image(systemName: "phone.fill")
-                Text("On a call with \(call.title)").lineLimit(1)
-                Spacer()
-                Text("Return").bold()
+        HStack(spacing: 4) {
+            Button { call.hidden = false } label: {
+                HStack(spacing: 10) {
+                    Image(systemName: "phone.fill")
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(call.title).fontWeight(.semibold).lineLimit(1)
+                        Group {
+                            if let status = call.status {
+                                Text(status)
+                            } else if let since = call.since {
+                                Text(since, style: .timer).monospacedDigit()
+                            } else {
+                                Text("On a call")
+                            }
+                        }
+                        .font(.caption)
+                        .lineLimit(1)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .frame(maxHeight: .infinity)
+                .contentShape(.rect)
             }
-            .font(.subheadline)
-            .padding(.horizontal)
-            .padding(.vertical, 10)
-            .background(Color(red: 0.1, green: 0.45, blue: 0.2))
-            .foregroundStyle(.white)
+            .accessibilityLabel("Return to Call")
+            Button(action: model.calls.toggleMicrophone) {
+                Image(systemName: call.microphone ? "mic.fill" : "mic.slash.fill").frame(width: 44, height: 44).contentShape(.rect)
+            }
+            .accessibilityLabel(call.microphone ? "Mute" : "Unmute")
+            Button(action: model.calls.hangUp) {
+                Image(systemName: "phone.down.fill")
+                    .frame(width: 38, height: 38)
+                    .background(.red, in: .circle)
+                    .frame(width: 44, height: 44)
+                    .contentShape(.rect)
+            }
+            .accessibilityLabel("Hang Up")
         }
-        .accessibilityLabel("Return to Call")
+        .buttonStyle(.plain)
+        .font(.subheadline)
+        .padding(.leading)
+        .padding(.trailing, 8)
+        .frame(height: 52)
+        .background(Color(red: 0.12, green: 0.48, blue: 0.28))
+        .foregroundStyle(.white)
+    }
+}
+
+/// Rings going out from what's inside: it's ringing.
+private struct Pulsing<Content: View>: View {
+    @ViewBuilder let content: Content
+    @Environment(\.accessibilityReduceMotion) private var still
+    @State private var out = false
+
+    var body: some View {
+        content.background {
+            if !still {
+                ForEach(0..<2, id: \.self) { ring in
+                    Circle()
+                        .fill(speakingGreen)
+                        .scaleEffect(out ? 1.55 : 1)
+                        .opacity(out ? 0 : 0.35)
+                        .animation(.linear(duration: 2).repeatForever(autoreverses: false).delay(Double(ring)), value: out)
+                }
+            }
+        }
+        .onAppear { out = true }
+    }
+}
+
+/// Where the small picture sits.
+private struct Corner {
+    var right = true
+    var low = false
+}
+
+/// A small tile over the rest, which can be dragged to any corner.
+private struct Floating<Content: View>: View {
+    @Binding var corner: Corner
+    /// Kept clear for the title and the buttons.
+    let top: CGFloat
+    let bottom: CGFloat
+    let label: String
+    @ViewBuilder let content: Content
+    let onTap: () -> Void
+    @State private var drag = CGSize.zero
+
+    var body: some View {
+        GeometryReader { area in
+            let wide = area.size.width > area.size.height
+            let size = wide ? CGSize(width: 160, height: 108) : CGSize(width: 108, height: 156)
+            let x = corner.right ? area.size.width - size.width : 0
+            let y = corner.low ? area.size.height - size.height - bottom : top
+            content
+                // The video would keep the touches to itself.
+                .allowsHitTesting(false)
+                .frame(width: size.width, height: size.height)
+                .shadow(radius: 8)
+                .contentShape(.rect)
+                .onTapGesture(perform: onTap)
+                .gesture(
+                    DragGesture(coordinateSpace: .global)
+                        .onChanged { drag = $0.translation }
+                        .onEnded { value in
+                            withAnimation(.spring(duration: 0.35)) {
+                                corner.right = x + value.translation.width > (area.size.width - size.width) / 2
+                                corner.low = y + value.translation.height > (area.size.height - size.height) / 2
+                                drag = .zero
+                            }
+                        }
+                )
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(label)
+                .accessibilityAddTraits(.isButton)
+                .offset(x: x + drag.width, y: y + drag.height)
+                .animation(.spring(duration: 0.35), value: top)
+                .animation(.spring(duration: 0.35), value: bottom)
+        }
+        .padding(12)
     }
 }
 
@@ -275,12 +571,14 @@ private struct TileView: View {
     var fit = false
     var small = false
     var label = true
+    /// Only the picture, edge to edge; what else there is to say is said elsewhere.
+    var bare = false
     @Environment(AppModel.self) private var model
 
     var body: some View {
         ZStack {
             // The little one stands out from the one it sits on.
-            Color(white: small ? 0.28 : 0.15)
+            Color(white: bare ? 0 : small ? 0.28 : 0.15)
             if let video = tile.video, !tile.undecryptable {
                 SwiftUIVideoView(video, layoutMode: fit ? .fit : .fill, mirrorMode: tile.local && !tile.screen ? .auto : .off)
             } else {
@@ -288,7 +586,7 @@ private struct TileView: View {
             }
         }
         .overlay(alignment: .bottomLeading) {
-            if label {
+            if label, !bare {
                 HStack(spacing: 4) {
                     if tile.muted, !tile.screen { Image(systemName: "mic.slash.fill").accessibilityLabel("Muted") }
                     Text(tile.name).lineLimit(1)
@@ -303,11 +601,20 @@ private struct TileView: View {
             }
         }
         .overlay(alignment: .top) {
-            if tile.undecryptable {
+            if tile.undecryptable, !bare {
                 Text("Can't decrypt").font(.caption).padding(6).background(.red, in: .rect(cornerRadius: 6)).padding(8)
             }
         }
-        .clipShape(.rect(cornerRadius: 12))
+        .clipShape(.rect(cornerRadius: bare ? 0 : 16))
+        .overlay {
+            if !bare {
+                RoundedRectangle(cornerRadius: 16)
+                    .strokeBorder(speakingGreen, lineWidth: 3)
+                    .opacity(tile.speaking ? 1 : 0)
+                    .animation(.easeOut(duration: 0.2), value: tile.speaking)
+                    .allowsHitTesting(false)
+            }
+        }
     }
 }
 

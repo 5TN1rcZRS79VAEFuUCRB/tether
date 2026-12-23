@@ -42,6 +42,9 @@ See the [privacy policy](PRIVACY.md) for what the server keeps.
 - **Calls** run through [LiveKit](https://livekit.io) with end-to-end
   encryption. The media key comes from the conversation's MLS state, and
   changes whenever members do. The server only hands call tokens to members.
+  Your own picture sits in a corner you can drag it to, a shared screen gets
+  the room by itself, and whoever is talking has a green ring. On Android,
+  someone's picture stays in a small window when you go to another app.
 - **On the device**, everything is kept in a SQLCipher database whose key lives
   in the platform's key store.
 - **Push notifications** carry ids only.
@@ -141,7 +144,9 @@ their caption. The phone apps work the same way.
 Calls use the microphone and speakers through PulseAudio or PipeWire. Each
 call's media is encrypted with a key only the conversation's devices can
 derive; a person whose device can't decrypt shows as "Can't decrypt" in the
-call window.
+call window. Click someone to make them large, or double-click for full
+screen, where the buttons hide until the mouse moves. The shortcuts, such as
+Ctrl+M to mute, are listed under Keyboard Shortcuts.
 
 Screen sharing goes through the desktop's screen-cast portal, so the system
 asks which screen or window to share. The sound of every app on the computer

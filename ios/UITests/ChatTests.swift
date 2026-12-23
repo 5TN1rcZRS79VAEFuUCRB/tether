@@ -370,6 +370,16 @@ final class ChatTests: XCTestCase {
         let header = app.navigationBars.buttons["Video Call"]
         XCTAssert(header.isHittable, "the bar isn't over the chat's buttons")
         XCTAssertGreaterThanOrEqual(header.frame.minY, bar.frame.maxY - 1)
+        // Hanging up from the bar; then just the two of you.
+        app.buttons["Hang Up"].tap()
+        XCTAssert(bar.waitForNonExistence(timeout: 10), "the bar goes with the call")
+        header.tap()
+        wait(app.buttons["Back to Chat"])
+        XCTAssertFalse(app.buttons["Full Screen"].exists, "nobody shares a screen")
+        sleep(1)
+        shot("3-call-of-two")
+        app.buttons["Hang Up"].tap()
+        wait(message)
 
         // The account is still there after a restart.
         app.terminate()

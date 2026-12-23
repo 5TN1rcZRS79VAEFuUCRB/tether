@@ -20,6 +20,7 @@ struct Tile: Identifiable {
     let sound: Bool
     /// What's wrong with their connection to the call, if anything.
     var trouble: String?
+    var speaking = false
 
     var userId: String { String(identity.prefix { $0 != ":" }) }
 }
@@ -30,12 +31,16 @@ final class Call {
     let uuid: UUID
     let conversationId: String
     let title: String
+    /// Whose picture to show while nobody else is there.
+    let pictureId: String?
     let dm: Bool
     let video: Bool
     /// Joined someone else's call, rather than started one.
     let joined: Bool
     fileprivate(set) var tiles: [Tile] = []
     fileprivate(set) var status: String?
+    /// When someone else was first there: the clock counts from here.
+    fileprivate(set) var since: Date?
     /// Tucked away behind the chat, still going.
     var hidden = false
     fileprivate(set) var microphone = true
@@ -67,6 +72,7 @@ final class Call {
         self.uuid = uuid
         conversationId = conversation.id
         title = conversation.title
+        pictureId = conversation.pictureId
         dm = conversation.kind == .dm
         self.video = video
         self.callId = callId
@@ -90,6 +96,7 @@ final class Call {
             tiles = tiles.filter { !$0.screen }.map { tile in
                 var tile = tile
                 if !tile.local || rejoining { tile.video = nil }
+                tile.speaking = false
                 return tile
             }
             return
@@ -115,7 +122,7 @@ final class Call {
                 id: identity, identity: identity, name: name, local: local, screen: false,
                 video: camera?.isMuted == false ? camera?.track as? VideoTrack : nil,
                 muted: voice == nil || voice?.isMuted == true, undecryptable: broken, sound: !local,
-                trouble: trouble
+                trouble: trouble, speaking: participant.isSpeaking && voice?.isMuted == false
             ))
             if let screen = publication(.screenShareVideo)?.track as? VideoTrack {
                 tiles.append(Tile(
@@ -196,6 +203,10 @@ final class Calls: NSObject {
         provider.setDelegate(self, queue: .main)
         registry.delegate = self
         registry.desiredPushTypes = [.voIP]
+        // A headset came or went, or the speaker was chosen on the iPhone's own call screen.
+        NotificationCenter.default.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor [weak self] in self?.watchEar() }
+        }
     }
 
     // MARK: Starting and joining
@@ -208,13 +219,17 @@ final class Calls: NSObject {
             return
         }
         #if DEBUG
-        // UI tests: the call screen, with a shared screen but nothing behind it.
+        // UI tests: the call screen, with a shared screen (or for a video call,
+        // just the other person) but nothing behind it.
         if ProcessInfo.processInfo.environment["TETHER_TEST_CALL"] != nil {
             let call = Call(uuid: UUID(), conversation: conversation, callId: nil, video: false)
-            call.tiles = [("bob", false, false), ("bob", false, true), ("you", true, false)].map { name, local, screen in
+            call.status = nil
+            call.since = .now.addingTimeInterval(-83)
+            let people = [("bob", false, false), ("bob", false, true), ("you", true, false)].filter { !video || !$0.2 }
+            call.tiles = people.map { name, local, screen in
                 Tile(
                     id: "\(name)\(screen)", identity: name, name: name, local: local, screen: screen, video: nil,
-                    muted: false, undecryptable: false, sound: !local
+                    muted: false, undecryptable: false, sound: !local, speaking: !local && !screen
                 )
             }
             active = call
@@ -355,7 +370,7 @@ final class Calls: NSObject {
         call.comings += 1
         guard call.dm else { return showStatus(call) }
         if call.ended {
-            notice = "Call ended."
+            notice = Self.ended(call)
             return finish(call, reason: .remoteEnded, sendEnd: false)
         }
         let coming = call.comings
@@ -408,6 +423,7 @@ final class Calls: NSObject {
     private func someoneCame(_ call: Call) {
         call.comings += 1
         showStatus(call)
+        if call.since == nil { call.since = .now }
         if call.someoneCame { return }
         call.someoneCame = true
         // Starts the clock on the iPhone's call screen.
@@ -464,6 +480,8 @@ final class Calls: NSObject {
         Task {
             if !active.camera { _ = await AVCaptureDevice.requestAccess(for: .video) }
             await setCamera(active, on: !active.camera)
+            // Nobody holds a video call to their ear.
+            if active.camera, !active.speaker { toggleSpeaker() }
         }
     }
 
@@ -502,6 +520,17 @@ final class Calls: NSObject {
         let phone: [AVAudioSession.Port] = [.builtInSpeaker, .builtInReceiver]
         guard session.currentRoute.outputs.allSatisfy({ phone.contains($0.portType) }) else { return }
         try? session.overrideOutputAudioPort(call.speaker ? .speaker : .none)
+        watchEar()
+    }
+
+    /// While the sound comes from the earpiece, the screen goes dark at the
+    /// ear, so the cheek presses nothing.
+    private func watchEar() {
+        let outputs = AVAudioSession.sharedInstance().currentRoute.outputs
+        let earpiece = active?.speaker == false && outputs.contains { $0.portType == .builtInReceiver }
+        if UIDevice.current.isProximityMonitoringEnabled != earpiece {
+            UIDevice.current.isProximityMonitoringEnabled = earpiece
+        }
     }
 
     func volume(_ tile: Tile) -> Double {
@@ -570,6 +599,14 @@ final class Calls: NSObject {
         }
     }
 
+    /// With how long it went on, if it got going.
+    private static func ended(_ call: Call) -> String {
+        guard let since = call.since else { return "Call ended." }
+        let seconds = max(0, Int(Date.now.timeIntervalSince(since)))
+        let long = Duration.seconds(seconds)
+        return "Call ended · " + long.formatted(.time(pattern: seconds < 3600 ? .minuteSecond : .hourMinuteSecond))
+    }
+
     /// Leave; in a DM, or as the last one out, tell the others it's over.
     /// With a `reason`, it wasn't the person hanging up, so CallKit hears it.
     private func finish(_ call: Call, reason: CXCallEndedReason?, sendEnd: Bool = true) {
@@ -577,6 +614,7 @@ final class Calls: NSObject {
         let alone = call.alone
         call.over = true
         if active === call { active = nil }
+        watchEar()
         if let reason { provider.reportCall(with: call.uuid, endedAt: nil, reason: reason) }
         let room = call.room
         let client = model.client
@@ -610,7 +648,7 @@ final class Calls: NSObject {
             if let active, active.callId == callId {
                 active.ended = true
                 if active.alone || (active.dm && active.rejoining) {
-                    notice = declined ? "Declined." : "Call ended."
+                    notice = declined ? "Declined." : Self.ended(active)
                     finish(active, reason: .remoteEnded, sendEnd: false)
                 }
             }
@@ -860,6 +898,10 @@ extension Calls: RoomDelegate {
     }
 
     nonisolated func room(_ room: Room, participant: Participant, didUpdateConnectionQuality quality: ConnectionQuality) {
+        changed(room)
+    }
+
+    nonisolated func room(_ room: Room, didUpdateSpeakingParticipants participants: [Participant]) {
         changed(room)
     }
 
