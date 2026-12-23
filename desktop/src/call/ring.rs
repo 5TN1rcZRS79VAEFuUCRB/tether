@@ -47,7 +47,7 @@ impl Ringer {
 pub fn play(sound: Sound) {
     let Some(ringer) = Ringer::start(sound) else { return };
     // The repeat comes after this.
-    gst::glib::timeout_add_local_once(std::time::Duration::from_millis(500), move || drop(ringer));
+    gst::glib::timeout_add_local_once(std::time::Duration::from_millis(900), move || drop(ringer));
 }
 
 fn player(sound: Sound) -> Option<gst::Element> {
