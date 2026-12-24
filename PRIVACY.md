@@ -1,7 +1,7 @@
 # Privacy policy
 
 This covers the Tether apps and the Tether server at t.3500000.xyz.
-Last changed: December 6, 2026.
+Last changed: December 24, 2026.
 
 **In short:** your messages, files, pictures and calls are end-to-end
 encrypted, so the server can't read, see or hear them. Tether has no ads,

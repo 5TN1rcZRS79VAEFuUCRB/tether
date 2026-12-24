@@ -1,76 +1,5 @@
-import PhotosUI
 import SwiftUI
 import UniformTypeIdentifiers
-
-/// Something picked to send.
-struct Outgoing {
-    let data: Data
-    let mime: String
-    let name: String
-
-    struct Failure: LocalizedError {
-        let errorDescription: String?
-        static let tooBig = Failure(errorDescription: "That file is too big to send (100 MB at most).")
-        static let unreadable = Failure(errorDescription: "Couldn't read that file.")
-    }
-
-    /// What the server takes (the proto crate's MAX_BLOB_SIZE), less room for encryption.
-    private static let limit = 100 * 1024 * 1024 - 1024
-
-    private init(data: Data, mime: String, name: String) throws {
-        guard data.count <= Self.limit else { throw Failure.tooBig }
-        self.data = data
-        self.mime = mime
-        self.name = name
-    }
-
-    /// One just taken.
-    init(photo: UIImage) throws {
-        guard let jpeg = photo.upright().jpegData(compressionQuality: 0.9) else { throw Failure.unreadable }
-        try self.init(data: jpeg, mime: "image/jpeg", name: "Photo.jpg")
-    }
-
-    /// One that was copied.
-    init(gif data: Data) throws {
-        try self.init(data: data, mime: "image/gif", name: "Picture.gif")
-    }
-
-    init(photo item: PhotosPickerItem) async throws {
-        guard let data = try await item.loadTransferable(type: Data.self) else { throw Failure.unreadable }
-        let type = item.supportedContentTypes.first ?? .data
-        if type.conforms(to: .image), !moves(data), !(type.conforms(to: .png) && seeThrough(data)) {
-            // iPhone photos are HEIC, which other devices often can't show,
-            // and say where they were taken. A fresh JPEG does neither.
-            guard let jpeg = UIImage(data: data)?.upright().jpegData(compressionQuality: 0.9) else { throw Failure.unreadable }
-            try self.init(data: jpeg, mime: "image/jpeg", name: "Photo.jpg")
-        } else {
-            let name = type.conforms(to: .movie) ? "Video" : type.conforms(to: .image) ? "Picture" : "File"
-            try self.init(
-                data: data,
-                mime: type.preferredMIMEType ?? "application/octet-stream",
-                name: "\(name).\(type.preferredFilenameExtension ?? "bin")"
-            )
-        }
-    }
-
-    init(file url: URL) throws {
-        let scoped = url.startAccessingSecurityScopedResource()
-        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-        if let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize, size > Self.limit { throw Failure.tooBig }
-        let type = UTType(filenameExtension: url.pathExtension)
-        try self.init(
-            data: Data(contentsOf: url),
-            mime: type?.preferredMIMEType ?? "application/octet-stream",
-            name: url.lastPathComponent
-        )
-    }
-}
-
-/// Whether parts of a picture may be see-through, which a JPEG can't be.
-private func seeThrough(_ data: Data) -> Bool {
-    guard let kind = UIImage(data: data)?.cgImage?.alphaInfo else { return false }
-    return ![.none, .noneSkipFirst, .noneSkipLast].contains(kind)
-}
 
 extension UIImage {
     /// Drawn the right way up. Photos are saved sideways with a note saying
@@ -155,9 +84,9 @@ enum Thumbnails {
     /// Nil if it can't be had, or is too big to fetch without being asked to.
     static func load(_ client: TetherClient, _ attachment: Attachment) async -> UIImage? {
         if let known = known(attachment) { return known }
-        guard attachment.size < inlineLimit else { return nil }
+        guard attachment.size < inlineLimit || client.isHere(attachment: attachment) else { return nil }
         let image: UIImage? = await keepTrying {
-            if attachment.isVideo { return try await Videos.firstFrame(client, attachment) }
+            if attachment.isVideo { return try await Videos.poster(client, attachment) }
             let data = try await client.downloadAttachment(attachment: attachment)
             return try await offMain { thumbnail(data) }
         }
@@ -297,6 +226,14 @@ struct SharedFile: Identifiable {
 
     init(_ data: Data, name: String) throws {
         try self.init([(data, name)])
+    }
+
+    /// One that may be big, a piece at a time.
+    init(_ file: OpenFile, name: String) throws {
+        try self.init([(Data(), name)])
+        let out = try FileHandle(forWritingTo: url)
+        defer { try? out.close() }
+        while case let part = file.read(at: try out.offset(), most: 1_000_000), !part.isEmpty { try out.write(contentsOf: part) }
     }
 
     init(_ files: [(Data, String)]) throws {

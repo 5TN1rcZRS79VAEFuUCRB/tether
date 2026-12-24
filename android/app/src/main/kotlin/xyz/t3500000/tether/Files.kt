@@ -20,6 +20,7 @@ import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import xyz.t3500000.tether.core.Attachment
+import xyz.t3500000.tether.core.OpenFile
 import xyz.t3500000.tether.core.TetherClient
 
 /**
@@ -33,7 +34,7 @@ object Files {
 
     /** Save it, and say in which folder. */
     @RequiresApi(29)
-    fun save(context: Context, attachment: Attachment, bytes: ByteArray): String {
+    fun save(context: Context, attachment: Attachment, file: OpenFile): String {
         val mime = mime(attachment)
         val own = when {
             mime.startsWith("image/") -> Triple(
@@ -49,13 +50,13 @@ object Files {
         )
         // A kind of picture Android doesn't take for one goes with the files.
         for ((where, folder, name) in listOfNotNull(own, downloads)) {
-            if (runCatching { write(context, where, folder, attachment, mime, bytes) }.isSuccess) return name
+            if (runCatching { write(context, where, folder, attachment, mime, file) }.isSuccess) return name
         }
         throw IOException("Couldn't save it.")
     }
 
     @RequiresApi(29)
-    private fun write(context: Context, where: Uri, folder: String, attachment: Attachment, mime: String, bytes: ByteArray) {
+    private fun write(context: Context, where: Uri, folder: String, attachment: Attachment, mime: String, file: OpenFile) {
         val resolver = context.contentResolver
         val values = ContentValues().apply {
             // Android numbers it if the name is taken.
@@ -66,7 +67,7 @@ object Files {
         }
         val uri = resolver.insert(where, values) ?: throw IOException("no place for it")
         try {
-            resolver.openOutputStream(uri)?.use { it.write(bytes) } ?: throw IOException("couldn't write it")
+            resolver.openOutputStream(uri)?.use(file::writeTo) ?: throw IOException("couldn't write it")
             resolver.update(uri, ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }, null, null)
         } catch (failure: Exception) {
             resolver.delete(uri, null, null)
@@ -107,11 +108,11 @@ object Files {
 
     /** A decrypted copy another app may read, until Tether next starts. */
     private suspend fun hand(context: Context, client: TetherClient, attachment: Attachment): Uri {
-        val bytes = client.downloadAttachment(attachment)
+        val from = client.openAttachment(attachment)
         return withContext(Dispatchers.IO) {
             val file = File(File(folder(context), UUID.randomUUID().toString()), plainName(attachment))
             file.parentFile?.mkdirs()
-            file.writeBytes(bytes)
+            from.use { file.outputStream().use(from::writeTo) }
             FileProvider.getUriForFile(context, "${context.packageName}.camera", file)
         }
     }

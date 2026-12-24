@@ -1,6 +1,7 @@
 package xyz.t3500000.tether.ui
 
 import android.graphics.SurfaceTexture
+import android.media.MediaDataSource
 import android.media.MediaPlayer
 import android.view.Surface
 import android.view.TextureView
@@ -93,6 +94,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import xyz.t3500000.tether.CoreSource
 import xyz.t3500000.tether.Files
 import xyz.t3500000.tether.core.Attachment
 import xyz.t3500000.tether.core.Message
@@ -107,7 +109,7 @@ val LocalViewer = staticCompositionLocalOf<(Sight) -> Unit> { {} }
 
 /** Small enough to be shown here, rather than only saved. */
 internal val Attachment.viewable: Boolean
-    get() = mime.startsWith("image/") && size < INLINE_LIMIT || mime.startsWith("video/") && size < PLAY_LIMIT
+    get() = mime.startsWith("image/") && size < INLINE_LIMIT || mime.startsWith("video/")
 
 /** What screen readers call a picture or video: its own name is seldom one. */
 internal val Attachment.spoken: String
@@ -336,16 +338,16 @@ private fun PicturePage(client: TetherClient, attachment: Attachment, current: B
 private fun VideoPage(client: TetherClient, attachment: Attachment, current: Boolean, atOnce: Boolean, bars: Boolean, onTap: () -> Unit) {
     var wanted by remember { mutableStateOf(atOnce) }
     var failed by remember { mutableStateOf(false) }
-    var bytes by remember { mutableStateOf<ByteArray?>(null) }
+    var film by remember { mutableStateOf<MediaDataSource?>(null) }
     val poster = rememberPoster(client, attachment)
     LaunchedEffect(current, wanted) {
         if (!current) {
-            bytes = null
+            film = null
             if (!atOnce) wanted = false
-        } else if (wanted && bytes == null) {
+        } else if (wanted && film == null) {
             failed = false
             try {
-                bytes = Fetched.get(client, attachment)
+                film = CoreSource(client.openAttachment(attachment))
             } catch (cancelled: CancellationException) {
                 // Swiped on before it was here.
                 throw cancelled
@@ -357,9 +359,9 @@ private fun VideoPage(client: TetherClient, attachment: Attachment, current: Boo
     }
     // Come back to later, it waits for a tap.
     DisposableEffect(current) { onDispose { if (current) wanted = false } }
-    val ready = bytes
+    val ready = film
     if (ready != null) {
-        VideoPlayer(ready, bars, attachment.caption, onTap) { bytes = null; wanted = false; failed = true }
+        VideoPlayer(ready, bars, attachment.caption, onTap) { film = null; wanted = false; failed = true }
         return
     }
     Box(
@@ -380,12 +382,12 @@ private fun VideoPage(client: TetherClient, attachment: Attachment, current: Boo
 
 /** A video on the whole screen, by itself: one that's about to be sent. */
 @Composable
-internal fun VideoScreen(bytes: ByteArray, onError: () -> Unit, onClose: () -> Unit) {
+internal fun VideoScreen(film: MediaDataSource, onError: () -> Unit, onClose: () -> Unit) {
     Dialog(onClose, DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         var bars by remember { mutableStateOf(true) }
         SystemBars(bars)
         Box(Modifier.fillMaxSize().background(Color.Black)) {
-            VideoPlayer(bytes, bars, null, { bars = !bars }, onError)
+            VideoPlayer(film, bars, null, { bars = !bars }, onError)
             if (bars) IconButton(onClose, Modifier.safeDrawingPadding().padding(4.dp)) {
                 Icon(Icons.AutoMirrored.Filled.ArrowBack, "Close", tint = Color.White)
             }
@@ -393,9 +395,9 @@ internal fun VideoScreen(bytes: ByteArray, onError: () -> Unit, onClose: () -> U
     }
 }
 
-/** Plays from memory, with what it needs at the bottom. */
+/** Plays [film] and closes it after, with what it needs at the bottom. */
 @Composable
-private fun VideoPlayer(bytes: ByteArray, bars: Boolean, caption: String?, onTap: () -> Unit, onError: () -> Unit) {
+private fun VideoPlayer(film: MediaDataSource, bars: Boolean, caption: String?, onTap: () -> Unit, onError: () -> Unit) {
     val player = remember { MediaPlayer() }
     var ready by remember { mutableStateOf(false) }
     var playing by remember { mutableStateOf(false) }
@@ -430,7 +432,7 @@ private fun VideoPlayer(bytes: ByteArray, bars: Boolean, caption: String?, onTap
             position = player.duration.coerceAtLeast(0)
         }
         player.setOnErrorListener { _, _, _ -> failed(); true }
-        runCatching { player.setDataSource(BytesSource(bytes)); player.prepareAsync() }.onFailure { failed() }
+        runCatching { player.setDataSource(film); player.prepareAsync() }.onFailure { failed() }
         onDispose {
             setPlaying(false)
             ready = false

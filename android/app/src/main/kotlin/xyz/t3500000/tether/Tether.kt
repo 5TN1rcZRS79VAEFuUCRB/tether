@@ -67,6 +67,7 @@ class Tether(private val app: Application) {
     private val startingState = MutableStateFlow(true)
     private val problemState = MutableStateFlow<String?>(null)
     private val eventFlow = MutableSharedFlow<Event>(extraBufferCapacity = 256)
+    private val picks = mutableMapOf<String, Picks>()
 
     val client: StateFlow<TetherClient?> = clientState
     /** Still opening the account on this phone. */
@@ -193,9 +194,12 @@ class Tether(private val app: Application) {
         })
         scope.launch { eventFlow.collect(calls::onEvent) }
         // Copies of files that were opened in other apps last time.
-        scope.launch(Dispatchers.IO) { Files.clear(app) }
+        scope.launch(Dispatchers.IO) { Files.clear(app); Picked.clear(app) }
         scope.launch { eventFlow.collect { if (it is Event.PictureChanged) pictures.changed(it.id) } }
     }
+
+    /** What's picked to send in a chat. */
+    fun picks(conversationId: String): Picks = picks.getOrPut(conversationId) { Picks(app, scope) }
 
     /** Offer the chats at the top of the list where other apps share things, unless notifications may not name anyone. */
     private fun suggestChats() {
@@ -371,11 +375,14 @@ class Tether(private val app: Application) {
         signedOut.value = false
         listed = null
         drafts.value = emptyMap()
+        picks.values.forEach(Picks::clear)
+        picks.clear()
         notifications.forget()
         withContext(Dispatchers.IO) {
             File(app.filesDir, "account").deleteRecursively()
             DbKey.delete(app)
             Files.clear(app)
+            Picked.clear(app)
         }
     }
 

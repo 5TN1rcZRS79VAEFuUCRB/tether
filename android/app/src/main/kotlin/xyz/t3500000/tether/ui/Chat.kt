@@ -5,10 +5,8 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.net.Uri
-import android.provider.OpenableColumns
 import android.view.ContextThemeWrapper
 import android.view.MotionEvent
-import android.webkit.MimeTypeMap
 import android.widget.FrameLayout
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -179,7 +177,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import xyz.t3500000.tether.Files
+import xyz.t3500000.tether.Outgoing
 import xyz.t3500000.tether.Photos
+import xyz.t3500000.tether.Picks
 import xyz.t3500000.tether.Tether
 import xyz.t3500000.tether.core.Attachment
 import xyz.t3500000.tether.core.Conversation
@@ -189,7 +189,6 @@ import xyz.t3500000.tether.core.Event
 import xyz.t3500000.tether.core.Message
 import xyz.t3500000.tether.core.MessageBody
 import xyz.t3500000.tether.core.MessageStatus
-import xyz.t3500000.tether.core.NewFile
 import xyz.t3500000.tether.core.Person
 import xyz.t3500000.tether.core.TetherClient
 import xyz.t3500000.tether.toast
@@ -238,32 +237,9 @@ fun Chat(
     var recordedMs by remember { mutableStateOf(0L) }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
-    /** Picked to send: shown above the box until sent, with what's written there as their caption. */
-    var outgoing by remember(conversationId) { mutableStateOf<List<Outgoing>>(emptyList()) }
+    val picks = remember(conversationId) { tether.picks(conversationId) }
     /** Shown big, from the row of picked ones. */
     var looking by remember(conversationId) { mutableStateOf<Outgoing?>(null) }
-    // Pictures or files from the gallery or the phone's files, waiting above the box.
-    fun sendPicked(uris: List<Uri>) {
-        if (uris.isEmpty()) return
-        scope.launch {
-            val picked = uris.mapNotNull { uri ->
-                try {
-                    withContext(Dispatchers.IO) {
-                        val (name, bytes) = readPicked(context, uri)
-                        val mime = context.contentResolver.getType(uri) ?: "application/octet-stream"
-                        Outgoing(name, mime, bytes, previewOf(mime, bytes))
-                    }
-                } catch (failure: SecurityException) {
-                    error = "The other app didn't let Tether read that file."
-                    null
-                } catch (failure: Exception) {
-                    error = failure.message ?: "Couldn't read the file."
-                    null
-                }
-            }
-            outgoing = outgoing + picked
-        }
-    }
     // Shared from another app: here to look over and send.
     val sharing by tether.sharing.collectAsStateWithLifecycle()
     LaunchedEffect(conversationId, sharing) {
@@ -273,7 +249,7 @@ fun Chat(
         if (shared.text.isNotBlank()) {
             field.setTextAndPlaceCursorAtEnd(listOf(field.text, shared.text).filter { it.isNotBlank() }.joinToString("\n"))
         }
-        sendPicked(shared.files)
+        picks.add(shared.files)
     }
     /** The message that what's being sent answers; the next one doesn't. */
     fun answered(): String? = replyingTo?.id.also { replyingTo = null }
@@ -283,8 +259,7 @@ fun Chat(
     fun sendOutgoing(picked: List<Outgoing>, caption: String, reply: String?) {
         scope.launch {
             try {
-                val files = picked.map { NewFile(it.name, it.mime, it.bytes) }
-                client.sendFiles(conversationId, files, caption.takeIf { it.isNotEmpty() }, reply)
+                client.sendFiles(conversationId, picked.map(Outgoing::toSend), caption.takeIf { it.isNotEmpty() }, reply)
             } catch (stopped: CancellationException) {
                 // They go on without this screen.
                 throw stopped
@@ -293,23 +268,14 @@ fun Chat(
             }
         }
     }
-    val pickFile = rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents(), ::sendPicked)
-    val pickMedia = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(MAX_PICKED), ::sendPicked)
+    val pickFile = rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents(), picks::add)
+    val pickMedia = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(MAX_PICKED), picks::add)
     val camera = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { taken ->
         if (!taken) {
             Photos.discard(context)
             return@rememberLauncherForActivityResult
         }
-        scope.launch {
-            try {
-                outgoing = outgoing + withContext(Dispatchers.IO) {
-                    val photo = Photos.take(context)
-                    Outgoing("Photo.jpg", "image/jpeg", photo, previewOf("image/jpeg", photo))
-                }
-            } catch (failure: Exception) {
-                error = failure.message ?: "Couldn't read the photo."
-            }
-        }
+        picks.addPhoto()
     }
     fun openCamera() {
         try {
@@ -380,7 +346,7 @@ fun Chat(
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) { keepDraft() }
     LaunchedEffect(conversationId) {
         snapshotFlow { field.text.toString() }.drop(1).collect {
-            if (it.isNotEmpty()) error = null
+            if (it.isNotEmpty()) { error = null; picks.error = null }
             launch { runCatching { client.setTyping(conversationId, it.isNotEmpty()) } }
         }
     }
@@ -606,11 +572,9 @@ fun Chat(
                 else -> Composer(
                     client = client,
                     field = field,
-                    error = error,
-                    picked = outgoing,
+                    error = picks.error ?: error,
+                    picks = picks,
                     onLook = { looking = it },
-                    onRemove = { item -> outgoing = outgoing.filter { it !== item } },
-                    onPasted = ::sendPicked,
                     enabled = current != null,
                     to = current?.title,
                     people = if (group) current!!.members else emptyList(),
@@ -657,10 +621,9 @@ fun Chat(
                     onFile = { pickFile.launch("*/*") },
                     onSend = {
                         val text = field.text.trim().toString()
-                        if (outgoing.isNotEmpty()) {
+                        if (picks.ready.isNotEmpty()) {
                             // What's written goes with them, as their caption.
-                            val picked = outgoing
-                            outgoing = emptyList()
+                            val picked = picks.take()
                             field.clearText()
                             val reply = answered()
                             keepDraft()
@@ -1429,7 +1392,7 @@ private fun AttachmentView(client: TetherClient, message: Message, attachment: A
         VideoMessage(client, attachment, { open(Sight(attachment, message)) }, onMenu)
     } else if (attachment.viewable) {
         Picture(client, attachment, { open(Sight(attachment, message)) }, onMenu) { card() }
-    } else if (attachment.mime.startsWith("audio/") && attachment.size < PLAY_LIMIT) {
+    } else if (attachment.mime.startsWith("audio/")) {
         Text(attachment.name, style = MaterialTheme.typography.bodySmall)
         VoiceMessage(client, attachment)
     } else {
@@ -1486,28 +1449,6 @@ private fun FileCard(client: TetherClient, attachment: Attachment, onOpen: () ->
     }
 }
 
-/** The picked file's name and contents; refuses ones too big to send. */
-private fun readPicked(context: Context, uri: Uri): Pair<String, ByteArray> {
-    val resolver = context.contentResolver
-    // Keyboards don't name their GIFs.
-    val kind = MimeTypeMap.getSingleton().getExtensionFromMimeType(resolver.getType(uri))
-    var name = if (kind == null) "File" else if (resolver.getType(uri)?.startsWith("image/") == true) "Picture.$kind" else "File.$kind"
-    var length = -1L
-    resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { cursor ->
-        if (cursor.moveToFirst()) {
-            cursor.getString(0)?.let { name = it }
-            if (!cursor.isNull(1)) length = cursor.getLong(1)
-        }
-    }
-    if (length > MAX_FILE_BYTES) throw IllegalArgumentException("That file is too big to send (100 MB at most).")
-    val bytes = resolver.openInputStream(uri)?.use { it.readBytes() } ?: throw IllegalStateException("Couldn't read that file.")
-    if (bytes.size > MAX_FILE_BYTES) throw IllegalArgumentException("That file is too big to send (100 MB at most).")
-    return name to bytes
-}
-
-/** What the server takes (the proto crate's MAX_BLOB_SIZE), less room for encryption. */
-private const val MAX_FILE_BYTES = 100L * 1024 * 1024 - 1024
-
 internal fun size(bytes: ULong): String = when {
     bytes >= 1_000_000u -> "%.1f MB".format(bytes.toDouble() / 1_000_000)
     bytes >= 1_000u -> "${bytes / 1_000u} KB"
@@ -1520,11 +1461,9 @@ private fun Composer(
     client: TetherClient,
     field: TextFieldState,
     error: String?,
-    picked: List<Outgoing>,
+    /** Pictures and files pasted, dropped here, or from the keyboard, as GIFs are, go there too. */
+    picks: Picks,
     onLook: (Outgoing) -> Unit,
-    onRemove: (Outgoing) -> Unit,
-    /** Pictures and files pasted, dropped here, or from the keyboard, as GIFs are. */
-    onPasted: (List<Uri>) -> Unit,
     enabled: Boolean,
     /** Who it goes to. */
     to: String?,
@@ -1548,7 +1487,7 @@ private fun Composer(
 ) {
     val focus = remember { FocusRequester() }
     val draft = field.text.toString()
-    val take by rememberUpdatedState(onPasted)
+    val take by rememberUpdatedState(picks::add)
     val pasted = remember {
         ReceiveContentListener { content ->
             val files = mutableListOf<Uri>()
@@ -1630,7 +1569,7 @@ private fun Composer(
                 }
             }
         }
-        if (picked.isNotEmpty()) PickedRow(picked, onLook, onRemove)
+        if (picks.any) PickedRow(picks, onLook)
         // The buttons stay at the bottom as the text grows.
         Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.Bottom) {
             var attaching by remember { mutableStateOf(false) }
@@ -1666,12 +1605,13 @@ private fun Composer(
                     }
                 },
             )
-            if (draft.isBlank() && picked.isEmpty()) {
+            if (draft.isBlank() && !picks.any) {
                 FilledIconButton(onRecord, Modifier.padding(start = 8.dp, bottom = 4.dp).size(48.dp), enabled = enabled) {
                     Icon(Icons.Default.Mic, "Record a Voice Message")
                 }
             } else {
-                FilledIconButton(onSend, Modifier.padding(start = 8.dp, bottom = 4.dp).size(48.dp), enabled = enabled) {
+                // Once everything that's meant to go is ready.
+                FilledIconButton(onSend, Modifier.padding(start = 8.dp, bottom = 4.dp).size(48.dp), enabled = enabled && picks.preparing.isEmpty()) {
                     Icon(Icons.AutoMirrored.Filled.Send, "Send")
                 }
             }

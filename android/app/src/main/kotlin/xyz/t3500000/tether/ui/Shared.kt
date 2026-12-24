@@ -95,11 +95,13 @@ import xyz.t3500000.tether.core.ConversationState
 import xyz.t3500000.tether.core.Hit
 import xyz.t3500000.tether.core.Message
 import xyz.t3500000.tether.core.MessageBody
+import xyz.t3500000.tether.core.OpenFile
 import xyz.t3500000.tether.core.Piece
 import xyz.t3500000.tether.core.SharedKind
 import xyz.t3500000.tether.core.SharedLink
 import xyz.t3500000.tether.core.TetherClient
 import xyz.t3500000.tether.toast
+import xyz.t3500000.tether.writeTo
 
 /**
  * Saves files where the phone keeps such things, and says where. Before
@@ -110,13 +112,12 @@ fun rememberSaver(client: TetherClient): (List<Attachment>) -> Unit {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var waiting by remember { mutableStateOf<List<Attachment>>(emptyList()) }
-    fun save(attachments: List<Attachment>, write: (Attachment, ByteArray) -> String) = scope.launch {
+    fun save(attachments: List<Attachment>, write: (Attachment, OpenFile) -> String) = scope.launch {
         // Fetching a big one takes a while.
         val slow = launch { delay(700); toast(context, "Saving…") }
         val places = attachments.mapNotNull { attachment ->
             runCatching {
-                val bytes = client.downloadAttachment(attachment)
-                withContext(Dispatchers.IO) { write(attachment, bytes) }
+                client.openAttachment(attachment).use { withContext(Dispatchers.IO) { write(attachment, it) } }
             }.getOrNull()
         }
         slow.cancel()
@@ -132,11 +133,11 @@ fun rememberSaver(client: TetherClient): (List<Attachment>) -> Unit {
         )
     }
     val folder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { picked ->
-        if (picked != null) save(waiting) { attachment, bytes -> saveInto(context, picked, attachment, bytes); "that folder" }
+        if (picked != null) save(waiting) { attachment, file -> saveInto(context, picked, attachment, file); "that folder" }
     }
     return { attachments ->
         if (Files.savesByItself) {
-            save(attachments) { attachment, bytes -> Files.save(context, attachment, bytes) }
+            save(attachments) { attachment, file -> Files.save(context, attachment, file) }
         } else {
             waiting = attachments
             // Opens in Pictures: Android won't hand out the top folder or Download itself.
@@ -149,12 +150,12 @@ private val PICTURES_FOLDER: Uri =
     DocumentsContract.buildDocumentUri("com.android.externalstorage.documents", "primary:Pictures")
 
 /** Write an attachment into a folder the person picked, under its own name. */
-private fun saveInto(context: Context, folder: Uri, attachment: Attachment, bytes: ByteArray) {
+private fun saveInto(context: Context, folder: Uri, attachment: Attachment, from: OpenFile) {
     val resolver = context.contentResolver
     val parent = DocumentsContract.buildDocumentUriUsingTree(folder, DocumentsContract.getTreeDocumentId(folder))
     // The folder's provider numbers it if the name is taken.
     val file = DocumentsContract.createDocument(resolver, parent, attachment.mime, Files.plainName(attachment)) ?: throw IOException("couldn't create it")
-    resolver.openOutputStream(file)?.use { it.write(bytes) } ?: throw IOException("couldn't write it")
+    resolver.openOutputStream(file)?.use(from::writeTo) ?: throw IOException("couldn't write it")
 }
 
 /** A found message's words, with those that were searched for standing out. */

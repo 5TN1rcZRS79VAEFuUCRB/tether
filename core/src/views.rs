@@ -178,7 +178,16 @@ pub struct Message {
 pub struct NewFile {
     pub name: String,
     pub mime: String,
-    pub bytes: Vec<u8>,
+    pub content: Content,
+}
+
+/// What's in a file to send.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Content {
+    Bytes(Vec<u8>),
+    /// In a copy made for this, as several videos may not fit into memory
+    /// together. It's deleted once it's been read.
+    Copy(std::path::PathBuf),
 }
 
 /// A message that was searched for.

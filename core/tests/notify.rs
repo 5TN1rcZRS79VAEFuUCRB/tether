@@ -4,7 +4,7 @@ mod common;
 
 use common::{TestServer, fake_livekit, server};
 use tether_core::{
-    Album, Announcement, AnnouncementKind, Client, Event, NewFile, NotificationContent, NotificationSettings,
+    Album, Announcement, AnnouncementKind, Client, Content, Event, NewFile, NotificationContent, NotificationSettings,
 };
 use tokio::sync::broadcast::Receiver;
 
@@ -89,8 +89,10 @@ async fn messages_say_all_there_is() {
 #[tokio::test(flavor = "multi_thread")]
 async fn photos_sent_together_are_one_piece_of_news() {
     let People { alice, bob, dm, .. } = alice_and_bob("").await;
-    let photo = |name: &str| NewFile { name: name.into(), mime: "image/jpeg".into(), bytes: name.into() };
-    let video = NewFile { name: "clip.mp4".into(), mime: "video/mp4".into(), bytes: b"clip".to_vec() };
+    let photo =
+        |name: &str| NewFile { name: name.into(), mime: "image/jpeg".into(), content: Content::Bytes(name.into()) };
+    let video =
+        NewFile { name: "clip.mp4".into(), mime: "video/mp4".into(), content: Content::Bytes(b"clip".to_vec()) };
     let preview = |client: &Client| client.conversation(&dm).unwrap().last_message.unwrap();
 
     // All at once.
@@ -221,7 +223,8 @@ async fn muted_groups_only_speak_up_when_its_for_you() {
     bob.send_text(&group, "or not").await.unwrap();
     bob.send_text(&group, "what does @Alice say").await.unwrap();
     bob.send_reply(&group, "the lake!", Some(&hers.id)).await.unwrap();
-    let photo = |name: &str| NewFile { name: name.into(), mime: "image/jpeg".into(), bytes: name.into() };
+    let photo =
+        |name: &str| NewFile { name: name.into(), mime: "image/jpeg".into(), content: Content::Bytes(name.into()) };
     bob.send_files(&group, vec![photo("a"), photo("b")], None, Some(&hers.id)).await.unwrap();
     bob.react(&group, &hers.id, Some("👍")).await.unwrap();
     let told = news(&alice).await;

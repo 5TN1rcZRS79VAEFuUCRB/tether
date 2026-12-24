@@ -18,8 +18,8 @@ use crate::{
     seal,
     todo::{self, Task},
     views::{
-        CallJoin, Conversation, ConversationKind, ConversationState, Event, Message, MessageBody, MessageStatus,
-        NewFile, Person, Quote, Reaction, Reader,
+        CallJoin, Content, Conversation, ConversationKind, ConversationState, Event, Message, MessageBody,
+        MessageStatus, NewFile, Person, Quote, Reaction, Reader,
     },
 };
 
@@ -1177,11 +1177,13 @@ impl Client {
         reply_to: Option<&str>,
     ) -> Result<()> {
         self.check_joined(conversation_id)?;
-        let (files, too_big): (Vec<_>, Vec<_>) = files.into_iter().partition(|file| fits(&file.bytes));
+        let (files, too_big): (Vec<_>, Vec<_>) = files.into_iter().partition(|file| file.content.fits());
         let album = (files.len() > 1).then(|| uuid::Uuid::new_v4().simple().to_string());
         let count = files.len() as u32;
         let mut unsent = Vec::new();
-        for (index, NewFile { name, mime, bytes }) in (0..count).zip(files) {
+        for (index, NewFile { name, mime, content }) in (0..count).zip(files) {
+            let bytes =
+                content.take().await.map_err(|error| Error::Invalid(format!("Couldn't read {name}: {error}")))?;
             let mut attachment = self.prepare_attachment(&bytes, &mime, &name).await?;
             drop(bytes);
             attachment.caption = caption.filter(|_| index + 1 == count).map(str::to_owned);
@@ -1194,6 +1196,11 @@ impl Client {
         for message_id in unsent {
             let sent = self.send_stored(conversation_id, &message_id).await;
             result = result.and(sent);
+        }
+        for file in &too_big {
+            if let Content::Copy(path) = &file.content {
+                let _ = tokio::fs::remove_file(path).await;
+            }
         }
         match too_big.as_slice() {
             [] => result,
@@ -1884,14 +1891,31 @@ fn cant_be_reached(names: &str) -> Error {
 /// The longest file the server takes, once it's encrypted.
 pub const MAX_FILE_SIZE: usize = proto::MAX_BLOB_SIZE - 12 - 16;
 
-fn fits(bytes: &[u8]) -> bool {
-    bytes.len() <= MAX_FILE_SIZE
+impl Content {
+    fn fits(&self) -> bool {
+        match self {
+            Self::Bytes(bytes) => bytes.len() <= MAX_FILE_SIZE,
+            // One that isn't there is for `take` to say.
+            Self::Copy(path) => path.metadata().map_or(true, |about| about.len() <= MAX_FILE_SIZE as u64),
+        }
+    }
+
+    async fn take(self) -> std::io::Result<Vec<u8>> {
+        match self {
+            Self::Bytes(bytes) => Ok(bytes),
+            Self::Copy(path) => {
+                let bytes = tokio::fs::read(&path).await;
+                let _ = tokio::fs::remove_file(&path).await;
+                bytes
+            }
+        }
+    }
 }
 
 /// Encrypt a file, without the place a photo or video was taken at. Its
 /// message can't go until it has a real `blob_id`.
 fn encrypt_file(bytes: &[u8], mime: &str, name: &str) -> Result<(Attachment, Vec<u8>)> {
-    if !fits(bytes) {
+    if bytes.len() > MAX_FILE_SIZE {
         return Err(Error::Invalid("Files can be at most 100 MB.".into()));
     }
     let bytes = &*crate::place::without_place(bytes);

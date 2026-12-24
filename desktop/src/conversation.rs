@@ -13,8 +13,8 @@ use gtk::{
     glib::{self, clone},
 };
 use tether_core::{
-    Attachment, Conversation, ConversationKind, ConversationState, LinkPreview, MAX_FILE_SIZE, Message, MessageBody,
-    MessageStatus, NewFile, Person,
+    Attachment, Content, Conversation, ConversationKind, ConversationState, LinkPreview, MAX_FILE_SIZE, Message,
+    MessageBody, MessageStatus, NewFile, Person,
 };
 
 use crate::{
@@ -4076,7 +4076,7 @@ impl ConversationView {
     async fn send_picked(self: Rc<Self>, ui: Rc<Ui>, picked: Vec<Pending>, caption: String, reply_to: Option<String>) {
         let files = picked
             .into_iter()
-            .map(|Pending { name, mime, bytes, .. }| NewFile { name, mime, bytes: bytes.to_vec() })
+            .map(|Pending { name, mime, bytes, .. }| NewFile { name, mime, content: Content::Bytes(bytes.to_vec()) })
             .collect();
         let caption = (!caption.is_empty()).then_some(caption);
         let (client, id) = (ui.client.clone(), self.id.clone());

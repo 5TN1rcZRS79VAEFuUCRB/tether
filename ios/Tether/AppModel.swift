@@ -34,6 +34,10 @@ final class AppModel {
     /// Goes up when someone's picture changes, so what shows pictures redraws.
     private var pictureVersion = 0
     @ObservationIgnored private var pictures: [String: UIImage?] = [:]
+    /// What's picked to send, by chat.
+    @ObservationIgnored private var picked: [String: Picks] = [:]
+    /// How often Tether was left: iOS stops some work then.
+    @ObservationIgnored private(set) var timesLeft = 0
     /// Tells the notification extension the app is fetching messages itself.
     @ObservationIgnored private let live = Shared.LiveMark()
 
@@ -50,6 +54,14 @@ final class AppModel {
             DispatchQueue.main.async { MainActor.assumeIsolated { if self?.online != online { self?.online = online } } }
         }
         network.start(queue: .main)
+        Outgoing.clear()
+    }
+
+    func picks(_ conversation: String) -> Picks {
+        if let known = picked[conversation] { return known }
+        let new = Picks(model: self)
+        picked[conversation] = new
+        return new
     }
 
     private var deviceName: String { UIDevice.current.model }
@@ -156,6 +168,7 @@ final class AppModel {
     /// Live while Tether is open.
     func phaseChanged(_ phase: ScenePhase) {
         active = phase == .active
+        if phase == .background { timesLeft += 1 }
         useChanged()
         switch phase {
         case .active:
@@ -227,6 +240,9 @@ final class AppModel {
         client = nil
         signedOut = false
         Drafts.open(nil)
+        picked.values.forEach { $0.clear() }
+        picked = [:]
+        Outgoing.clear()
         pictures = [:]
         DatabaseKey.delete()
         try? FileManager.default.removeItem(at: Self.folder)

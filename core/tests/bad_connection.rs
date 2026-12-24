@@ -5,7 +5,9 @@ mod common;
 use std::time::Duration;
 
 use common::{BadConnection, Lost, TestServer, fake_livekit, notices, server, sync_all, texts};
-use tether_core::{AnnouncementKind, Client, ClientConfig, Event, Message, MessageBody, MessageStatus, NewFile};
+use tether_core::{
+    AnnouncementKind, Client, ClientConfig, Content, Event, Message, MessageBody, MessageStatus, NewFile,
+};
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_change_whose_answer_got_lost_still_counts() {
@@ -614,7 +616,8 @@ async fn files_sent_together_all_wait_and_all_go() {
     let server = server("").await;
     let (line, alice, bob, dm) = alice_and_bob(&server).await;
     let config = ClientConfig { server_url: line.url.clone(), ..server.client_config("alice-laptop") };
-    let file = |name: &str| NewFile { name: name.into(), mime: "image/png".into(), bytes: name.into() };
+    let file =
+        |name: &str| NewFile { name: name.into(), mime: "image/png".into(), content: Content::Bytes(name.into()) };
     line.set_offline(true);
     alice.send_files(&dm, vec![file("1.png"), file("2.png"), file("3.png")], Some("The lake"), None).await.unwrap();
     // All of them are there, and still are when the app was closed meanwhile.
@@ -648,12 +651,26 @@ async fn files_sent_together_all_wait_and_all_go() {
     assert_eq!(shown(&bob), expected(MessageStatus::Received));
 
     // One that's too big doesn't keep the others from going.
-    let big = NewFile { bytes: vec![0; 101 * 1024 * 1024], ..file("big.png") };
+    let big = NewFile { content: Content::Bytes(vec![0; 101 * 1024 * 1024]), ..file("big.png") };
     let refused = alice.send_files(&dm, vec![file("4.png"), big], None, None).await.unwrap_err();
     assert!(refused.to_string().contains("big.png is too big"), "{refused}");
     bob.sync().await.unwrap();
     let MessageBody::Attachment(last) = newest(&bob, &dm).body else { panic!() };
     assert_eq!((last.name.as_str(), last.album), ("4.png", None));
+
+    // Copies made for this are gone after, sent or not.
+    let copy = |name: &str, size: u64| {
+        let path = server.data_dir().join(name);
+        std::fs::File::create(&path).unwrap().set_len(size).unwrap();
+        NewFile { content: Content::Copy(path), ..file(name) }
+    };
+    let files = vec![copy("5.mp4", 5_000), copy("film.mp4", 101 * 1024 * 1024)];
+    let refused = alice.send_files(&dm, files, None, None).await.unwrap_err();
+    assert!(refused.to_string().contains("film.mp4 is too big"), "{refused}");
+    assert!(["5.mp4", "film.mp4"].iter().all(|name| !server.data_dir().join(name).exists()));
+    bob.sync().await.unwrap();
+    let MessageBody::Attachment(last) = newest(&bob, &dm).body else { panic!() };
+    assert_eq!((last.name.as_str(), last.size), ("5.mp4", 5_000));
 }
 
 #[tokio::test(flavor = "multi_thread")]

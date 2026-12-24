@@ -46,7 +46,9 @@ See the [privacy policy](PRIVACY.md) for what the server keeps.
 - **Files** are encrypted on the device before upload; the key travels inside
   the encrypted message. The app says how far a transfer is, and a download that
   broke off goes on from where it was. Photos and videos go without the place
-  they were taken at, and otherwise as they are.
+  they were taken at, and otherwise as they are. A file can be 100 MB; phones
+  make a longer video just small enough, in the ordinary colours if it was
+  filmed in HDR. What you picked stays with its chat until you send it.
 - **Calls** run through [LiveKit](https://livekit.io) with end-to-end
   encryption. The media key comes from the conversation's MLS state, and
   changes whenever members do. The server only hands call tokens to members.

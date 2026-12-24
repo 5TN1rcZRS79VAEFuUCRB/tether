@@ -7,7 +7,6 @@ import android.icu.lang.UCharacter
 import android.icu.lang.UProperty
 import android.icu.text.BreakIterator
 import android.media.ExifInterface
-import android.media.MediaMetadataRetriever
 import android.os.Build
 import android.util.LruCache
 import androidx.compose.animation.core.animateFloatAsState
@@ -87,6 +86,10 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import xyz.t3500000.tether.CoreSource
+import xyz.t3500000.tether.Outgoing
+import xyz.t3500000.tether.Picks
+import xyz.t3500000.tether.StoredSource
 import xyz.t3500000.tether.core.Attachment
 import xyz.t3500000.tether.core.LinkPreview
 import xyz.t3500000.tether.core.TetherClient
@@ -94,12 +97,10 @@ import xyz.t3500000.tether.core.TetherException
 import xyz.t3500000.tether.core.TextBlock
 import xyz.t3500000.tether.core.TextSpan
 import xyz.t3500000.tether.core.formatText
+import xyz.t3500000.tether.firstFrame
 
 /** Files up to this size are fetched without asking. */
 val INLINE_LIMIT = 20_000_000uL
-
-/** Bigger ones would fill the phone's memory: those are saved instead. */
-val PLAY_LIMIT = 60_000_000uL
 
 /**
  * Get something for as long as it's wanted: when there's no connection, it's
@@ -142,7 +143,7 @@ internal fun FetchRing(part: Float?, modifier: Modifier = Modifier, color: Color
     else CircularProgressIndicator({ smooth }, modifier, color, trackColor = color.copy(alpha = 0.25f))
 }
 
-/** Opened files, still only in memory, so playing one doesn't fetch it again. */
+/** Opened pictures, still only in memory. */
 internal object Fetched {
     private val files = object : LruCache<String, ByteArray>(40_000_000) {
         override fun sizeOf(key: String, value: ByteArray) = value.size
@@ -275,28 +276,12 @@ private val small = object : LruCache<String, ImageBitmap>(24_000_000) {
 @Composable
 internal fun rememberPoster(client: TetherClient, attachment: Attachment): ImageBitmap? {
     val poster by produceState(shown.get(attachment.fileId), attachment.fileId) {
-        if (value != null || attachment.size >= INLINE_LIMIT) return@produceState
+        if (value != null || attachment.size >= INLINE_LIMIT && !client.isHere(attachment)) return@produceState
         value = keepTrying {
-            val bytes = Fetched.get(client, attachment)
-            withContext(Dispatchers.IO) { firstFrame(bytes, 960) }
+            client.openAttachment(attachment).use { withContext(Dispatchers.IO) { firstFrame(CoreSource(it), 960) } }
         }?.also { shown.put(attachment.fileId, it) }
     }
     return poster
-}
-
-private fun firstFrame(bytes: ByteArray, longest: Int): ImageBitmap? {
-    val reader = MediaMetadataRetriever()
-    return try {
-        reader.setDataSource(BytesSource(bytes))
-        val frame = if (Build.VERSION.SDK_INT >= 27) {
-            reader.getScaledFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, longest, longest)
-        } else {
-            reader.getFrameAtTime(0)
-        }
-        frame?.asImageBitmap()
-    } finally {
-        reader.release()
-    }
 }
 
 /** A video in the chat: its first frame, and a tap plays it on the whole screen. */
@@ -316,9 +301,12 @@ fun VideoMessage(client: TetherClient, attachment: Attachment, onOpen: () -> Uni
         poster?.let { Image(it, null, room, contentScale = if (square != null) ContentScale.Crop else ContentScale.Fit) } ?: Box(room)
         PlayMark()
         if (poster == null) rememberFetched(client, attachment)?.let { FetchRing(it, Modifier.size(54.dp)) }
-        attachment.durationMs?.let { length ->
+        // One that waits for a tap says how much there is to fetch.
+        val note = attachment.durationMs?.let { formatDuration(it.toLong()) }
+            ?: if (attachment.size >= INLINE_LIMIT && poster == null) size(attachment.size) else null
+        note?.let {
             Text(
-                formatDuration(length.toLong()),
+                it,
                 Modifier.align(Alignment.BottomStart).padding(8.dp)
                     .background(Color.Black.copy(alpha = 0.6f), CircleShape).padding(horizontal = 8.dp, vertical = 2.dp),
                 color = Color.White,
@@ -462,27 +450,15 @@ fun LinkCard(client: TetherClient, link: LinkPreview) {
     }
 }
 
-/** Something picked to send, read and ready, with what the check before sending shows of it. */
-class Outgoing(val name: String, val mime: String, val bytes: ByteArray, val preview: ImageBitmap?)
-
-/** A small picture of a picture or a video's first frame, for the check before sending. */
-fun previewOf(mime: String, bytes: ByteArray): ImageBitmap? = runCatching {
-    when {
-        mime.startsWith("image/") -> decode(bytes, 1200)?.asImageBitmap()
-        mime.startsWith("video/") -> firstFrame(bytes, 1200)
-        else -> null
-    }
-}.getOrNull()
-
 /** What's picked to send, waiting above the box: tap one to see it, or × to take it out. */
 @Composable
-fun PickedRow(picked: List<Outgoing>, onLook: (Outgoing) -> Unit, onRemove: (Outgoing) -> Unit) {
+fun PickedRow(picks: Picks, onLook: (Outgoing) -> Unit) {
     LazyRow(
         Modifier.fillMaxWidth().padding(top = 8.dp),
         contentPadding = PaddingValues(horizontal = 16.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        items(picked) { item ->
+        items(picks.ready) { item ->
             Box(Modifier.size(72.dp).clip(RoundedCornerShape(10.dp)).clickable { onLook(item) }) {
                 val preview = item.preview
                 if (preview != null) {
@@ -501,16 +477,28 @@ fun PickedRow(picked: List<Outgoing>, onLook: (Outgoing) -> Unit, onRemove: (Out
                         )
                     }
                 }
-                Box(
-                    Modifier.align(Alignment.TopEnd).padding(2.dp).size(24.dp)
-                        .background(Color.Black.copy(alpha = 0.6f), CircleShape)
-                        .clickable { onRemove(item) },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(Icons.Default.Close, "Remove ${item.name}", Modifier.size(16.dp), tint = Color.White)
-                }
+                TakeOut("Remove ${item.name}", Modifier.align(Alignment.TopEnd)) { picks.remove(item) }
             }
         }
+        items(picks.preparing) { item ->
+            Box(
+                Modifier.size(72.dp).clip(RoundedCornerShape(10.dp)).background(MaterialTheme.colorScheme.surfaceVariant),
+                contentAlignment = Alignment.Center,
+            ) {
+                FetchRing(item.part, Modifier.size(36.dp), MaterialTheme.colorScheme.onSurfaceVariant)
+                TakeOut("Stop", Modifier.align(Alignment.TopEnd)) { item.stop() }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TakeOut(label: String, modifier: Modifier, onClick: () -> Unit) {
+    Box(
+        modifier.padding(2.dp).size(24.dp).background(Color.Black.copy(alpha = 0.6f), CircleShape).clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(Icons.Default.Close, label, Modifier.size(16.dp), tint = Color.White)
     }
 }
 
@@ -520,7 +508,7 @@ fun PickedPreview(item: Outgoing, onDone: () -> Unit) {
     // A video plays, as it will once sent; one that won't shows its first frame.
     var unplayable by remember(item) { mutableStateOf(false) }
     if (item.mime.startsWith("video/") && !unplayable) {
-        VideoScreen(item.bytes, onError = { unplayable = true }, onClose = onDone)
+        VideoScreen(remember(item) { StoredSource(item.file) }, onError = { unplayable = true }, onClose = onDone)
         return
     }
     Dialog(onDone, DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {

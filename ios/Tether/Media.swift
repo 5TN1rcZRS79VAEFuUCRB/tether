@@ -11,6 +11,11 @@ struct VideoMessageView: View {
 
     private var attachment: Attachment { sight.attachment }
     private var poster: UIImage? { loaded ?? Thumbnails.known(attachment) }
+    /// How long it is. One that waits for a tap says how much there is to fetch.
+    private var note: String? {
+        if let length = attachment.durationMs { return clock(Double(length) / 1000) }
+        return attachment.size >= inlineLimit && poster == nil ? Int64(attachment.size).formatted(.byteCount(style: .file)) : nil
+    }
 
     var body: some View {
         Button { look?.show(sight) } label: {
@@ -34,8 +39,8 @@ struct VideoMessageView: View {
                 }
             }
             .overlay(alignment: .bottomTrailing) {
-                if let length = attachment.durationMs {
-                    Text(clock(Double(length) / 1000))
+                if let note {
+                    Text(note)
                         .font(.caption2.monospacedDigit())
                         .foregroundStyle(.white)
                         .padding(.horizontal, 6)
@@ -52,37 +57,19 @@ struct VideoMessageView: View {
     }
 }
 
-/// Videos already fetched, still only in memory.
-@MainActor
 enum Videos {
-    private static let fetched = {
-        let cache = NSCache<NSString, NSData>()
-        cache.totalCostLimit = 60_000_000
-        return cache
-    }()
-
     /// A decrypted copy to play from, for whoever asked to delete.
     static func file(_ client: TetherClient, _ attachment: Attachment) async throws -> SharedFile {
         // AVFoundation picks its reader by the file's ending.
         let ending = UTType(mimeType: attachment.mime)?.preferredFilenameExtension ?? "mp4"
-        return try SharedFile(try await data(client, attachment), name: "video.\(ending)")
+        let video = try await client.openAttachment(attachment: attachment)
+        return try await offMain { try SharedFile(video, name: "video.\(ending)") }
     }
 
-    static func firstFrame(_ client: TetherClient, _ attachment: Attachment) async throws -> UIImage? {
+    static func poster(_ client: TetherClient, _ attachment: Attachment) async throws -> UIImage? {
         let file = try await file(client, attachment)
         defer { file.delete() }
-        let generator = AVAssetImageGenerator(asset: AVURLAsset(url: file.url))
-        generator.appliesPreferredTrackTransform = true
-        generator.maximumSize = CGSize(width: 1200, height: 1200)
-        return (try? await generator.image(at: .zero).image).map { UIImage(cgImage: $0, scale: 2, orientation: .up) }
-    }
-
-    private static func data(_ client: TetherClient, _ attachment: Attachment) async throws -> Data {
-        let id = attachment.fileId as NSString
-        if let known = fetched.object(forKey: id) { return known as Data }
-        let data = try await client.downloadAttachment(attachment: attachment)
-        fetched.setObject(data as NSData, forKey: id, cost: data.count)
-        return data
+        return await firstFrame(file.url, longest: 1200)
     }
 }
 

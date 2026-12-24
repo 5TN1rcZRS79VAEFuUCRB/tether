@@ -92,10 +92,10 @@ struct CallView: View {
         }
         // Watching someone doesn't count as using the iPhone.
         .onChange(of: call.tiles.contains { !$0.local && $0.video != nil }, initial: true) { _, watching in
-            UIApplication.shared.isIdleTimerDisabled = watching
+            Awake.stay(watching, for: ObjectIdentifier(call))
         }
         .onDisappear {
-            UIApplication.shared.isIdleTimerDisabled = false
+            Awake.stay(false, for: ObjectIdentifier(call))
             if fullScreen { setFullScreen(nil) }
         }
     }

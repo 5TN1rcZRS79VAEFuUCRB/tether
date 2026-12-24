@@ -1326,12 +1326,11 @@ private struct Composer: View {
     @State private var choosingPhoto = false
     @State private var choosingFile = false
     @State private var photos: [PhotosPickerItem] = []
-    @State private var preparing = 0
     /// Picked to send: shown above the box until sent, with what's written
     /// there as their caption.
-    @State private var picked: [Picked] = []
+    private var picks: Picks { model.picks(id) }
     /// Shown big, from the row of picked ones.
-    @State private var looking: Picked?
+    @State private var looking: Picks.Ready?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -1355,9 +1354,8 @@ private struct Composer: View {
                     Button("Cancel Reply", systemImage: "xmark") { replyingTo = nil }.labelStyle(.iconOnly)
                 }
             }
-            if preparing > 0 { Text("Getting it ready…").font(.caption).foregroundStyle(.secondary) }
-            if let error { ErrorText(error).font(.caption) }
-            if recorder == nil, !picked.isEmpty { pickedRow }
+            if let error = picks.error ?? error { ErrorText(error).font(.caption) }
+            if recorder == nil, picks.any { pickedRow }
             if recorder == nil, !meant.isEmpty { mentions }
             if let recorder { recording(recorder) } else { entry }
         }
@@ -1381,7 +1379,7 @@ private struct Composer: View {
             if !draft.empty { Task { try? await client.setTyping(conversationId: id, typing: false) } }
         }
         .fullScreenCover(isPresented: $takingPhoto) {
-            CameraView { photo in prepare([{ try await offMain { try Outgoing(photo: photo) } }]) }.ignoresSafeArea()
+            CameraView { photo in picks.add(made: [{ try Outgoing(photo: photo) }]) }.ignoresSafeArea()
         }
         .fullScreenCover(item: $looking) { item in
             PickedView(item: item) { looking = nil }
@@ -1394,13 +1392,12 @@ private struct Composer: View {
         )
         .onChange(of: photos) {
             guard !photos.isEmpty else { return }
-            let picked = photos
+            picks.add(photos: photos)
             photos = []
-            prepare(picked.map { item in { try await Outgoing(photo: item) } })
         }
         .fileImporter(isPresented: $choosingFile, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
             switch result {
-            case .success(let urls): prepare(urls.map { url in { try await offMain { try Outgoing(file: url) } } })
+            case .success(let urls): picks.add(files: urls)
             case .failure(let failure): error = failure.localizedDescription
             }
         }
@@ -1435,9 +1432,7 @@ private struct Composer: View {
             }
             .labelStyle(.iconOnly)
             .font(.title)
-            MessageField(draft: draft, onEdit: edited, onUp: onEditLast) { pasted in
-                prepare(pasted.map { read in { try await offMain(read) } })
-            }
+            MessageField(draft: draft, onEdit: edited, onUp: onEditLast) { picks.add(made: $0) }
                 .overlay(alignment: .topLeading) {
                     if draft.empty {
                         Text(to.map { "Message \($0)" } ?? "Message")
@@ -1459,10 +1454,14 @@ private struct Composer: View {
                     }
                 }
                 .background(.quaternary, in: .rect(cornerRadius: 20))
-            if draft.blank, picked.isEmpty {
+            if draft.blank, !picks.any {
                 Button("Record a Voice Message", systemImage: "mic.circle.fill", action: record).labelStyle(.iconOnly).font(.title)
             } else {
-                Button("Send", systemImage: "arrow.up.circle.fill", action: sendText).labelStyle(.iconOnly).font(.title)
+                Button("Send", systemImage: "arrow.up.circle.fill", action: sendText)
+                    .labelStyle(.iconOnly)
+                    .font(.title)
+                    // Once everything that's meant to go is ready.
+                    .disabled(!picks.preparing.isEmpty)
             }
         }
     }
@@ -1471,28 +1470,35 @@ private struct Composer: View {
     private var pickedRow: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
-                ForEach(picked) { item in
+                ForEach(picks.ready) { item in
                     Button { looking = item } label: { thumbnail(item) }
                         .buttonStyle(.plain)
                         .accessibilityLabel(item.file.name)
                         .accessibilityIdentifier("picked")
-                        .overlay(alignment: .topTrailing) {
-                            Button("Remove \(item.file.name)", systemImage: "xmark.circle.fill") {
-                                picked.removeAll { $0.id == item.id }
-                            }
-                            .labelStyle(.iconOnly)
-                            .symbolRenderingMode(.palette)
-                            .foregroundStyle(.white, .black.opacity(0.6))
-                            .font(.title3)
-                            .padding(2)
-                        }
+                        .overlay(alignment: .topTrailing) { takeOut("Remove \(item.file.name)") { picks.remove(item) } }
+                }
+                ForEach(picks.preparing) { item in
+                    Group { if item.part > 0 { ProgressView(value: item.part).padding(10) } else { ProgressView() } }
+                        .frame(width: 72, height: 72)
+                        .background(.quaternary, in: .rect(cornerRadius: 10))
+                        .accessibilityLabel("Getting it ready")
+                        .overlay(alignment: .topTrailing) { takeOut("Stop") { picks.stop(item) } }
                 }
             }
             .padding(.vertical, 2)
         }
     }
 
-    private func thumbnail(_ item: Picked) -> some View {
+    private func takeOut(_ label: String, action: @escaping () -> Void) -> some View {
+        Button(label, systemImage: "xmark.circle.fill", action: action)
+            .labelStyle(.iconOnly)
+            .symbolRenderingMode(.palette)
+            .foregroundStyle(.white, .black.opacity(0.6))
+            .font(.title3)
+            .padding(2)
+    }
+
+    private func thumbnail(_ item: Picks.Ready) -> some View {
         Group {
             if let preview = item.preview {
                 Image(uiImage: preview).resizable().scaledToFill()
@@ -1533,7 +1539,7 @@ private struct Composer: View {
     }
 
     private func edited() {
-        if !draft.empty { error = nil }
+        if !draft.empty { (error, picks.error) = (nil, nil) }
         keepDraft()
         let typing = !draft.empty
         Task { try? await client.setTyping(conversationId: id, typing: typing) }
@@ -1558,10 +1564,9 @@ private struct Composer: View {
             keepDraft()
             Drafts.save()
         }
-        if !picked.isEmpty {
+        if !picks.ready.isEmpty {
             // What's written goes with them, as their caption.
-            let files = picked.map(\.file)
-            picked = []
+            let files = picks.take()
             return send(files, caption: text, answering: answeredNow())
         }
         guard !text.isEmpty else { return }
@@ -1580,23 +1585,6 @@ private struct Composer: View {
         return replyingTo?.id
     }
 
-    /// Read what was picked, to show it before it goes.
-    private func prepare(_ loads: [() async throws -> Outgoing]) {
-        preparing += 1
-        error = nil
-        Task {
-            for load in loads {
-                do {
-                    let file = try await load()
-                    picked.append(Picked(file: file, preview: await preview(file)))
-                } catch {
-                    self.error = error.text
-                }
-            }
-            preparing -= 1
-        }
-    }
-
     /// Send files in the order they were picked, shown together; the caption
     /// goes with the last, right under them all.
     private func send(_ files: [Outgoing], caption: String, answering reply: String?) {
@@ -1604,7 +1592,7 @@ private struct Composer: View {
             do {
                 try await client.sendFiles(
                     conversationId: id,
-                    files: files.map { NewFile(name: $0.name, mime: $0.mime, bytes: $0.data) },
+                    files: files.map(\.toSend),
                     caption: caption.isEmpty ? nil : caption,
                     replyTo: reply
                 )
@@ -1647,41 +1635,12 @@ private struct Composer: View {
     }
 }
 
-/// Something picked to send, before it goes.
-private struct Picked: Identifiable {
-    let id = UUID()
-    let file: Outgoing
-    let preview: UIImage?
-}
-
-/// A small picture of a picture or a video's first frame, for the check before sending.
-private func preview(_ file: Outgoing) async -> UIImage? {
-    if file.mime.hasPrefix("image/") {
-        let data = file.data
-        return (try? await offMain { () -> UIImage? in
-            guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
-            let options: [CFString: Any] = [
-                kCGImageSourceCreateThumbnailFromImageAlways: true,
-                kCGImageSourceCreateThumbnailWithTransform: true,
-                kCGImageSourceThumbnailMaxPixelSize: 1600,
-            ]
-            return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary).map { UIImage(cgImage: $0) }
-        }) ?? nil
-    }
-    guard file.mime.hasPrefix("video/"), let copy = try? SharedFile(file.data, name: file.name) else { return nil }
-    defer { copy.delete() }
-    let generator = AVAssetImageGenerator(asset: AVURLAsset(url: copy.url))
-    generator.appliesPreferredTrackTransform = true
-    generator.maximumSize = CGSize(width: 1600, height: 1600)
-    return (try? await generator.image(at: .zero).image).map { UIImage(cgImage: $0) }
-}
-
 /// One picked thing, big, before it's sent.
 private struct PickedView: View {
-    let item: Picked
+    let item: Picks.Ready
     let onDone: () -> Void
-    /// A video plays, as it will once sent, from a copy kept while it's shown.
-    @State private var video: (file: SharedFile, player: AVPlayer)?
+    /// A video plays, as it will once sent.
+    @State private var player: AVPlayer?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -1692,8 +1651,8 @@ private struct PickedView: View {
             }
             .padding()
             Group {
-                if let video {
-                    VideoPlayer(player: video.player)
+                if let player {
+                    VideoPlayer(player: player)
                 } else if let preview = item.preview {
                     Image(uiImage: preview)
                         .resizable()
@@ -1717,19 +1676,17 @@ private struct PickedView: View {
         .background(.black)
         .environment(\.colorScheme, .dark)
         .onAppear {
-            guard item.file.mime.hasPrefix("video/"), video == nil,
-                  let file = try? SharedFile(item.file.data, name: item.file.name) else { return }
-            let player = AVPlayer(url: file.url)
-            video = (file, player)
+            guard item.file.mime.hasPrefix("video/"), player == nil else { return }
+            let player = AVPlayer(url: item.file.url)
+            self.player = player
             VoicePlayer.stopCurrent()
             VoicePlayer.useSpeaker()
             player.play()
         }
         .onDisappear {
-            guard let video else { return }
-            video.player.pause()
-            video.file.delete()
-            self.video = nil
+            guard let player else { return }
+            player.pause()
+            self.player = nil
             VoicePlayer.doneWithSpeaker()
         }
     }

@@ -385,12 +385,47 @@ pub struct Message {
 pub struct NewFile {
     pub name: String,
     pub mime: String,
-    pub bytes: Vec<u8>,
+    pub content: Content,
+}
+
+/// What's in a file to send.
+#[derive(uniffi::Enum)]
+pub enum Content {
+    Bytes {
+        bytes: Vec<u8>,
+    },
+    /// In a copy made for this, as several videos may not fit into the
+    /// app's memory together. It's deleted once it's been read.
+    Copy {
+        path: String,
+    },
 }
 
 impl From<NewFile> for core::NewFile {
-    fn from(NewFile { name, mime, bytes }: NewFile) -> Self {
-        Self { name, mime, bytes }
+    fn from(NewFile { name, mime, content }: NewFile) -> Self {
+        let content = match content {
+            Content::Bytes { bytes } => core::Content::Bytes(bytes),
+            Content::Copy { path } => core::Content::Copy(path.into()),
+        };
+        Self { name, mime, content }
+    }
+}
+
+/// A file from a conversation, held by the core: Android gives an app far
+/// less memory than a long video takes.
+#[derive(uniffi::Object)]
+pub struct OpenFile(pub(crate) Vec<u8>);
+
+#[uniffi::export]
+impl OpenFile {
+    pub fn size(&self) -> u64 {
+        self.0.len() as u64
+    }
+
+    /// Up to `most` bytes from `at` on; none at the end.
+    pub fn read(&self, at: u64, most: u32) -> Vec<u8> {
+        let rest = usize::try_from(at).ok().and_then(|at| self.0.get(at..)).unwrap_or_default();
+        rest[..rest.len().min(most as usize)].to_vec()
     }
 }
 

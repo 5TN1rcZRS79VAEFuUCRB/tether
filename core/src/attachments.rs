@@ -219,6 +219,11 @@ impl Client {
         result
     }
 
+    /// Whether this device has a file already, so opening it takes no download.
+    pub fn is_here(&self, attachment: &Attachment) -> bool {
+        self.inner.kept.path(&attachment.sha256).exists()
+    }
+
     /// How many percent of a file are here, while it's being downloaded.
     pub fn downloaded(&self, attachment: &Attachment) -> Option<u8> {
         let path = self.inner.kept.path(&attachment.sha256);

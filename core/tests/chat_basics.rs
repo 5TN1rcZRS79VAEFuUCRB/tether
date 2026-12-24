@@ -5,7 +5,7 @@ mod common;
 use std::time::Duration;
 
 use common::{server, sync_all};
-use tether_core::{Client, ConversationState, Event, MessageBody, NewFile, Reaction};
+use tether_core::{Client, Content, ConversationState, Event, MessageBody, NewFile, Reaction};
 
 async fn wait_for(client: &Client, mut test: impl FnMut(&Event) -> bool) {
     let mut events = client.events();
@@ -163,7 +163,8 @@ async fn pictures_and_recordings_answer_messages_too() {
     ben.sync().await.unwrap();
     ben.accept_request(&dm).unwrap();
 
-    let photo = |name: &str| NewFile { name: name.into(), mime: "image/jpeg".into(), bytes: name.into() };
+    let photo =
+        |name: &str| NewFile { name: name.into(), mime: "image/jpeg".into(), content: Content::Bytes(name.into()) };
     ben.send_files(&dm, vec![photo("a"), photo("b")], Some("this"), Some(&question.id)).await.unwrap();
     sync_all(&[&ana, &ben]).await;
     let [first, second] = ana.messages(&dm, None, 2).unwrap().try_into().unwrap();

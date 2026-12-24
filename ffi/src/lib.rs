@@ -652,6 +652,16 @@ impl TetherClient {
         call!(self, |client| client.download_attachment(&attachment))
     }
 
+    /// Like `download_attachment`, for one that may be big.
+    pub async fn open_attachment(&self, attachment: Attachment) -> Result<Arc<OpenFile>, TetherError> {
+        Ok(Arc::new(OpenFile(self.download_attachment(attachment).await?)))
+    }
+
+    /// Whether this device has a file already, so opening it takes no download.
+    pub fn is_here(&self, attachment: Attachment) -> bool {
+        self.client.is_here(&attachment.into())
+    }
+
     /// How many percent of a file are here, while it's being downloaded.
     pub fn downloaded(&self, attachment: Attachment) -> Option<u8> {
         self.client.downloaded(&attachment.into())

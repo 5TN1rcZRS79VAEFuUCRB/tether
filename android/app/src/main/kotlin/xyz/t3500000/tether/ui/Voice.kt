@@ -7,7 +7,6 @@ import android.content.IntentFilter
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
-import android.media.MediaDataSource
 import android.media.MediaPlayer
 import android.media.MediaRecorder
 import android.os.Build
@@ -57,6 +56,7 @@ import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import xyz.t3500000.tether.CoreSource
 import xyz.t3500000.tether.core.Attachment
 import xyz.t3500000.tether.core.TetherClient
 
@@ -125,19 +125,6 @@ class VoiceRecorder(context: Context) {
         recorder.release()
         file.delete()
     }
-}
-
-/** Plays from memory, so decrypted voice messages never touch the disk. */
-internal class BytesSource(private val bytes: ByteArray) : MediaDataSource() {
-    override fun readAt(position: Long, buffer: ByteArray, offset: Int, size: Int): Int {
-        if (position >= bytes.size) return -1
-        val count = minOf(size.toLong(), bytes.size - position).toInt()
-        System.arraycopy(bytes, position.toInt(), buffer, offset, count)
-        return count
-    }
-
-    override fun getSize(): Long = bytes.size.toLong()
-    override fun close() {}
 }
 
 /**
@@ -265,11 +252,11 @@ internal object Playback {
         scope.launch {
             // It stays as it was if it couldn't be fetched or read.
             val player = runCatching {
-                val bytes = client.downloadAttachment(attachment)
+                val sound = CoreSource(client.openAttachment(attachment))
                 withContext(Dispatchers.IO) {
                     MediaPlayer().apply {
                         setAudioAttributes(Sound.speech)
-                        setDataSource(BytesSource(bytes))
+                        setDataSource(sound)
                         prepare()
                     }
                 }
