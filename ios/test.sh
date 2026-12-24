@@ -86,7 +86,8 @@ bob() {
     "$cli" send alice "$verdict"
     # A message taller than the screen, last in the chat, sent while the
     # iPhone has left the app with the chat open.
-    sleep 25
+    until "$cli" read alice | grep -q "back in a minute"; do sleep 1; done
+    sleep 20
     "$cli" send alice "A very long message. $(printf 'It goes on and on, line after line, more than a screen of it. %.0s' $(seq 40))the very end"
     # A long voice message keeps playing while new messages push it away.
     until "$cli" read alice | grep -q "play it"; do sleep 1; done

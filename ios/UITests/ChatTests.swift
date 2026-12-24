@@ -206,6 +206,11 @@ final class ChatTests: XCTestCase {
         let message = app.textViews["message"]
         let atTheEnd = { long.frame.maxY <= message.frame.minY + 2 && long.frame.maxY >= message.frame.minY - 120 }
         // It comes while you're away with the chat open, as on a phone.
+        message.tap()
+        message.typeText("back in a minute")
+        app.buttons["Send"].tap()
+        wait(app.scrollViews.staticTexts["back in a minute"], 10)
+        sleep(2)
         XCUIDevice.shared.press(.home)
         sleep(45)
         app.activate()
@@ -631,8 +636,14 @@ final class ChatTests: XCTestCase {
         group()
         pinAndMute()
         tapTop(app.buttons["Account"])
-        wait(app.buttons["Set Up Recovery Key"])
-        app.buttons["Set Up Recovery Key"].tap()
+        wait(app.navigationBars["Account"], 10)
+        let recovery = app.buttons["Set Up Recovery Key"]
+        for _ in 1...4 where !recovery.isHittable {
+            app.swipeUp(velocity: .slow)
+            sleep(1)
+        }
+        wait(recovery)
+        recovery.tap()
         wait(app.buttons["I've Saved It"])
         // It stays until it's been saved.
         sleep(3)

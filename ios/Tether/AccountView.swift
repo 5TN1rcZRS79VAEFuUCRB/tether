@@ -33,8 +33,6 @@ struct AccountView: View {
                     NavigationLink("Change Username") {
                         ChangeUsernameView(client: client, current: account.username) { renamed += 1 }
                     }
-                }
-                Section {
                     PhotosPicker("Choose Picture", selection: $picked, matching: .images)
                     if picture != nil { Button("Remove Picture", role: .destructive) { apply(nil) } }
                 } footer: {
