@@ -159,12 +159,19 @@ fn square_pixels(pipeline: &gst::Pipeline) {
 /// many times a second (LibreWolf moves a hidden helper surface back and
 /// forth), so restart only when frames really stopped after a change, and
 /// at most once a second; a portal that copes gets no restarts at all.
+///
+/// On Plasma (6.8) a few frames do come at the new size, and then hardly any
+/// until the capture starts over. A window that's merely still looks the
+/// same, so there every change of size gets one restart (see
+/// [`Watch::starves`]).
 /// Only the Linux screen source is named "screen".
 fn watch_resizes(pipeline: &gst::Pipeline, trim: Option<gst::Element>) -> Option<Arc<Mutex<Watch>>> {
     let source = pipeline.by_name("screen")?.static_pad("src")?;
     // With a trim, what reaches it: by then it's in a format that can be measured.
     let pad = trim.as_ref().and_then(|trim| trim.static_pad("sink")).unwrap_or(source);
-    let watch = Arc::new(Mutex::new(Watch::default()));
+    let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
+    let starves = desktop.split(':').any(|name| name == "KDE");
+    let watch = Arc::new(Mutex::new(Watch { starves, ..Default::default() }));
     pad.add_probe(gst::PadProbeType::EVENT_DOWNSTREAM | gst::PadProbeType::BUFFER, {
         let watch = watch.clone();
         move |_, info| {
@@ -176,8 +183,7 @@ fn watch_resizes(pipeline: &gst::Pipeline, trim: Option<gst::Element>) -> Option
                     {
                         let size = (video.width(), video.height());
                         if watch.info.as_ref().is_some_and(|old| (old.width(), old.height()) != size) {
-                            watch.resized = Some(Instant::now());
-                            watch.since_resize = 0;
+                            watch.size_changed();
                         }
                         watch.info = Some(video);
                         // A new size: the window's own area within it may have moved.
@@ -186,18 +192,11 @@ fn watch_resizes(pipeline: &gst::Pipeline, trim: Option<gst::Element>) -> Option
                     }
                 }
                 Some(gst::PadProbeData::Buffer(buffer)) => {
-                    watch.last_frame = Some(Instant::now());
-                    if watch.resized.is_some() {
-                        watch.since_resize += 1;
-                        // Frames keep coming at the new size: no restart needed.
-                        if watch.since_resize >= 3 {
-                            watch.resized = None;
-                        }
-                    }
+                    watch.frame_came();
                     if let Some(trim) = &trim {
                         let measured = watch.measured;
                         watch.measured += 1;
-                        if measured < TRIM_MEASURE_FRAMES || measured % TRIM_RECHECK_EVERY == 0 {
+                        if measured < TRIM_MEASURE_FRAMES || measured.is_multiple_of(TRIM_RECHECK_EVERY) {
                             watch.trim(trim, buffer);
                         }
                     }
@@ -220,13 +219,19 @@ const TRIM_RECHECK_EVERY: u32 = 10;
 const TRIM_FORMATS: &str = "{BGRx,RGBx,xRGB,xBGR,BGRA,RGBA,ARGB,ABGR,RGB,BGR}";
 /// Frames stopped after a size change for this long: start over.
 const STALLED_AFTER: Duration = Duration::from_millis(400);
+/// A window that kept its size for this long is done changing it.
+const SETTLED_AFTER: Duration = Duration::from_millis(300);
 /// Never start over more often than this.
 const RESTART_AT_MOST_EVERY: Duration = Duration::from_secs(1);
 
 #[derive(Default)]
 struct Watch {
     info: Option<gst_video::VideoInfo>,
-    /// The size changed then and hasn't been followed by frames yet.
+    /// The desktop all but stops sending frames once the size changes, even
+    /// if the first few still come.
+    starves: bool,
+    /// The size changed then and hasn't been followed by frames yet (or, on
+    /// a desktop that starves, by a restart).
     resized: Option<Instant>,
     since_resize: u32,
     last_frame: Option<Instant>,
@@ -240,12 +245,29 @@ struct Watch {
 }
 
 impl Watch {
+    fn size_changed(&mut self) {
+        self.resized = Some(Instant::now());
+        self.since_resize = 0;
+    }
+
+    fn frame_came(&mut self) {
+        self.last_frame = Some(Instant::now());
+        if self.resized.is_some() {
+            self.since_resize += 1;
+            // Frames keep coming at the new size: no restart needed.
+            if self.since_resize >= 3 && !self.starves {
+                self.resized = None;
+            }
+        }
+    }
+
     /// Whether frames stopped after a size change and it's time to start over.
     fn should_restart(&mut self) -> bool {
         let Some(resized) = self.resized else { return false };
         let stalled =
             self.last_frame.is_none_or(|last| last.elapsed() >= STALLED_AFTER) && resized.elapsed() >= STALLED_AFTER;
-        if !stalled || self.last_restart.is_some_and(|last| last.elapsed() < RESTART_AT_MOST_EVERY) {
+        let settled = self.starves && resized.elapsed() >= SETTLED_AFTER;
+        if !(stalled || settled) || self.last_restart.is_some_and(|last| last.elapsed() < RESTART_AT_MOST_EVERY) {
             return false;
         }
         self.resized = None;
@@ -570,7 +592,7 @@ impl Capture {
                         && watch.lock().unwrap().should_restart()
                         && let Some(pipeline) = pipeline.upgrade()
                     {
-                        tracing::info!("the shared window changed size and stopped; capturing it afresh");
+                        tracing::info!("the shared window changed size; capturing it afresh");
                         if let Some(on_stall) = &on_stall {
                             // Still connected, so the desktop sees a capture
                             // all along, but at rest: one that runs on can
@@ -676,7 +698,37 @@ mod tests {
 
     use livekit::webrtc::{prelude::VideoResolution, video_source::native::NativeVideoSource};
 
-    use super::{Capture, FrameSlot, Latest, Outputs, drawn_area, empty_edges};
+    use super::{Capture, FrameSlot, Latest, Outputs, SETTLED_AFTER, STALLED_AFTER, Watch, drawn_area, empty_edges};
+
+    /// Shared windows that keep moving while they change size: a desktop
+    /// that copes is left alone, and one that starves the capture isn't
+    /// believed just because a few frames came.
+    #[test]
+    fn a_resized_window_is_captured_afresh_where_it_starves() {
+        for starves in [false, true] {
+            let mut watch = Watch { starves, ..Default::default() };
+            watch.frame_came();
+            assert!(!watch.should_restart(), "nothing changed");
+            watch.size_changed();
+            for _ in 0..5 {
+                watch.frame_came();
+            }
+            assert!(!watch.should_restart(), "it may still be changing");
+            std::thread::sleep(SETTLED_AFTER.max(STALLED_AFTER) + Duration::from_millis(20));
+            assert_eq!(watch.should_restart(), starves);
+            assert!(!watch.should_restart(), "once is enough");
+        }
+    }
+
+    /// No frames at all at the new size: start over anywhere.
+    #[test]
+    fn a_window_that_stops_when_resized_is_captured_afresh() {
+        let mut watch = Watch::default();
+        watch.frame_came();
+        watch.size_changed();
+        std::thread::sleep(STALLED_AFTER + Duration::from_millis(20));
+        assert!(watch.should_restart());
+    }
 
     /// A window shared from `source`: the size it's sent in, once it settles.
     fn shared_size(source: &str) -> (u32, u32) {
@@ -697,6 +749,52 @@ mod tests {
         std::thread::sleep(Duration::from_millis(1500));
         let frame = preview.take().expect("a frame");
         (frame.width, frame.height)
+    }
+
+    /// What a real window under a real desktop gives, for a rig to run:
+    /// captures PipeWire's `NODE` for `SECONDS` and tells how many different
+    /// pictures came in each.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "needs a desktop casting a window"]
+    fn rig_counts_pictures() {
+        use std::{
+            hash::{DefaultHasher, Hash, Hasher},
+            os::fd::AsRawFd,
+            os::unix::net::UnixStream,
+        };
+        tracing_subscriber::fmt().init();
+        let runtime = std::env::var("XDG_RUNTIME_DIR").unwrap();
+        let remote = UnixStream::connect(format!("{runtime}/pipewire-0")).unwrap();
+        let _runtime = crate::rt::runtime().enter();
+        let latest = Latest::default();
+        let wanted = Arc::new(());
+        let outputs = Outputs {
+            video: NativeVideoSource::new(VideoResolution { width: 640, height: 480 }, true),
+            preview: FrameSlot::default(),
+            latest: latest.clone(),
+            on_preview: Box::new(|| ()),
+            on_end: Box::new(|| println!("ENDED")),
+            on_stall: None,
+            wanted: Arc::downgrade(&wanted),
+        };
+        let number = |name: &str| std::env::var(name).unwrap().parse::<u32>().unwrap();
+        let _capture = Capture::screen(remote.as_raw_fd(), number("NODE"), true, outputs).unwrap();
+        for _ in 0..number("SECONDS") {
+            let (second, mut last, mut pictures, mut size) = (std::time::Instant::now(), 0, 0, None);
+            while second.elapsed() < Duration::from_secs(1) {
+                std::thread::sleep(Duration::from_millis(8));
+                let Some(sample) = latest.lock().unwrap().as_ref().map(|(sample, _)| sample.clone()) else { continue };
+                let mut hasher = DefaultHasher::new();
+                sample.buffer().unwrap().map_readable().unwrap().as_slice().hash(&mut hasher);
+                let hash = hasher.finish();
+                pictures += u32::from(hash != last);
+                last = hash;
+                let caps = sample.caps().unwrap().structure(0).unwrap().to_owned();
+                size = Some((caps.get::<i32>("width").unwrap(), caps.get::<i32>("height").unwrap()));
+            }
+            println!("PICTURES {pictures} {size:?}");
+        }
     }
 
     #[test]
