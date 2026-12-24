@@ -13,7 +13,7 @@ struct VideoMessageView: View {
     private var poster: UIImage? { loaded ?? Thumbnails.known(attachment) }
 
     var body: some View {
-        Button { look(sight) } label: {
+        Button { look?.show(sight) } label: {
             ZStack {
                 if let poster, let pixels = attachment.pixels(poster) {
                     Image(uiImage: poster).resizable().chatSize(pixels)

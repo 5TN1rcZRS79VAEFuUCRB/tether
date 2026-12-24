@@ -11,7 +11,14 @@ struct Sight: Identifiable {
 
 extension EnvironmentValues {
     /// Shows a picture or video on the whole screen, from anywhere in a chat.
-    @Entry var look: (Sight) -> Void = { _ in }
+    @Entry var look: Looker?
+}
+
+/// The same one all along: a closure would count as new each time, and
+/// everything that uses it be drawn again.
+@MainActor
+final class Looker {
+    var show: (Sight) -> Void = { _ in }
 }
 
 extension Attachment {

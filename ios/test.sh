@@ -143,4 +143,12 @@ pids+=($!)
 which=(-skip-testing:TetherUITests/StoreScreenshots -skip-testing:TetherUITests/ChatTests/testQuickly)
 if [ -n "${ONLY:-}" ]; then which=(); for name in $ONLY; do which+=("-only-testing:$name"); done; fi
 xcodebuild test-without-building "${test[@]}" -resultBundlePath "ios/build/$kind.xcresult" \
-    "${which[@]}" -parallel-testing-enabled NO -quiet
+    "${which[@]}" -parallel-testing-enabled NO -quiet || {
+    status=$?
+    # With -quiet it names the tests that failed, but not what went wrong.
+    xcrun xcresulttool get test-results summary --path "ios/build/$kind.xcresult" | python3 -c '
+import json, sys
+for failure in json.load(sys.stdin).get("testFailures", []):
+    print("failed:", failure.get("testName"), "-", failure.get("failureText"))' || true
+    exit $status
+}

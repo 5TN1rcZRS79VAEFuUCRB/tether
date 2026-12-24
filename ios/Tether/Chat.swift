@@ -12,6 +12,13 @@ struct ChatView: View {
     @Environment(AppModel.self) private var model
     @State private var conversation: Conversation?
     @State private var messages: [Message] = []
+    /// How they're shown; kept, as working it out takes a while in a long chat.
+    @State private var rows: [ShownMessage] = []
+    @State private var actions = RowActions()
+    @State private var looker = Looker()
+    /// Loading them, and whether something changed since that began.
+    @State private var refreshing = false
+    @State private var stale = false
     @State private var typing: [String] = []
     @State private var error: String?
     @State private var replyingTo: Message?
@@ -46,6 +53,7 @@ struct ChatView: View {
 
     var body: some View {
         ScrollViewReader { scroll in
+            let _ = prepare(scroll)
             ScrollView {
                 VStack(spacing: 0) {
                     LazyVStack(alignment: .leading, spacing: 0) {
@@ -54,14 +62,22 @@ struct ChatView: View {
                                 .onAppear { loadOlder(scroll) }
                         }
                         let newestMine = messages.last { $0.outgoing }?.id
-                        let albums = albumsOf(messages)
-                        let deleted = deletedRuns(messages, newFrom: newFrom)
-                        ForEach(Array(messages.enumerated()), id: \.element.id) { index, message in
-                            // The rest of an album shows with its first. And of
-                            // several deleted in a row, one says so for all.
-                            if albums[message.id]?.isEmpty != true, deleted[message.id] != 0 {
-                                row(message, after: index > 0 ? messages[index - 1] : nil, newestMine: newestMine,
-                                    album: albums[message.id], deleted: deleted[message.id] ?? 1, scroll: scroll)
+                        // One view for each, whatever it has over it: SwiftUI
+                        // has to lay out all of them to count them otherwise,
+                        // at every change.
+                        ForEach(rows) { shown in
+                            VStack(alignment: .leading, spacing: 0) {
+                                if shown.day != nil || shown.new { ChatDivider(day: shown.day, new: shown.new) }
+                                MessageRow(
+                                    client: client,
+                                    shown: shown,
+                                    group: conversation?.kind == .group,
+                                    showSeen: shown.latest.id == newestMine,
+                                    canAnswer: conversation?.state == .active,
+                                    highlighted: highlighted == shown.id,
+                                    editing: editing?.id == shown.id,
+                                    actions: actions
+                                )
                             }
                         }
                     }
@@ -88,7 +104,7 @@ struct ChatView: View {
                 if !Task.isCancelled { goTo = nil }
             }
         }
-        .environment(\.look, { viewing = $0 })
+        .environment(\.look, looker)
         .environment(\.people, (conversation?.members.map(\.username) ?? []) + [client.account().username])
         .environment(opened)
         .opening(opened)
@@ -176,7 +192,7 @@ struct ChatView: View {
             VoicePlayer.stopCurrent()
         }
         .onReceive(model.events, perform: heard)
-        .onChange(of: model.active) { if model.active { Task { await reload() } } }
+        .onChange(of: model.active) { if model.active { refresh() } }
         .sheet(item: $reactingTo) { message in
             let mine = message.reactions.first { $0.mine }?.emoji
             // Choosing your current reaction again takes it back.
@@ -268,41 +284,26 @@ struct ChatView: View {
         }
     }
 
-    @ViewBuilder
-    private func row(_ message: Message, after previous: Message?, newestMine: String?, album: [Message]?, deleted: Int, scroll: ScrollViewProxy) -> some View {
-        let new = newFrom != nil && (message.id == newFrom || album?.contains { $0.id == newFrom } == true)
-        // Over the oldest one only once there's nothing before it to load.
-        let day = previous.map { !Calendar.current.isDate($0.date, inSameDayAs: message.date) } ?? (messages.count < Int(limit))
-        if day || new { ChatDivider(day: day ? message.date.dayName : nil, new: new) }
-        let heading = new || !message.continues(previous)
-        MessageRow(
-            client: client,
-            message: message,
-            album: album,
-            deleted: deleted,
-            group: conversation?.kind == .group,
-            heading: heading,
-            showSeen: message.id == newestMine,
-            canAnswer: conversation?.state == .active,
-            highlighted: highlighted == message.id,
-            onQuote: { quoted in Task { await show(quoted, scroll) } },
-            onReact: { react(message, $0) },
-            onAction: { action in
-                let all = album ?? [message]
-                switch action {
-                case .save: save(all)
-                case .share: share(all)
-                case .forward: forwarding = Forwarded(ids: all.map(\.id))
-                case .delete: deleting = all
-                case .resend, .discard: handleUnsent(all.filter(\.unsent), again: action == .resend)
-                default: act(action, on: message)
-                }
-            },
-            editing: editing?.id == message.id,
-            onSaveEdit: { save(message, $0) },
-            onCancelEdit: { editing = nil }
-        )
-        .id(message.id)
+    /// What messages call when they're tapped or held. They aren't handed
+    /// closures of their own: those would count as new each time, and every
+    /// message on screen be drawn again.
+    private func prepare(_ scroll: ScrollViewProxy) {
+        looker.show = { viewing = $0 }
+        actions.quote = { quoted in Task { await show(quoted, scroll) } }
+        actions.react = { react($0, $1) }
+        actions.save = { save($0, $1) }
+        actions.cancel = { editing = nil }
+        actions.act = { action, shown in
+            let all = shown.album ?? [shown.message]
+            switch action {
+            case .save: save(all)
+            case .share: share(all)
+            case .forward: forwarding = Forwarded(ids: all.map(\.id))
+            case .delete: deleting = all
+            case .resend, .discard: handleUnsent(all.filter(\.unsent), again: action == .resend)
+            default: act(action, on: shown.message)
+            }
+        }
     }
 
     private func act(_ action: MessageRow.Action, on message: Message) {
@@ -446,11 +447,11 @@ struct ChatView: View {
 
     private func heard(_ event: Event) {
         switch event {
-        case .message(let message, _) where message.conversationId == id: Task { await reload() }
-        case .messageChanged(let conversation, _) where conversation == id: Task { await reload() }
-        case .seen(let conversation) where conversation == id: Task { await reload() }
+        case .message(let message, _) where message.conversationId == id: refresh()
+        case .messageChanged(let conversation, _) where conversation == id: refresh()
+        case .seen(let conversation) where conversation == id: refresh()
         case .typing(let conversation) where conversation == id: typing = client.typing(conversationId: id)
-        case .conversationsChanged: Task { await reload() }
+        case .conversationsChanged: refresh()
         default: break
         }
     }
@@ -470,6 +471,21 @@ struct ChatView: View {
         }
     }
 
+    /// Something changed. While that's being loaded more may: that's one
+    /// more time in the end, however much it is.
+    private func refresh() {
+        stale = true
+        guard !refreshing else { return }
+        refreshing = true
+        Task {
+            while stale {
+                stale = false
+                await reload()
+            }
+            refreshing = false
+        }
+    }
+
     private func reload() async {
         let (client, id, limit) = (client, id, limit)
         // Only what's on screen counts as read.
@@ -480,7 +496,8 @@ struct ChatView: View {
             return loaded
         }
         if reading { model.notifications.count() }
-        if let loaded {
+        // More were asked for meanwhile: those are on their way.
+        if let loaded, limit == self.limit {
             // What's under messages eases in. New messages don't: scrolling
             // to them is the movement, and the two animated together made
             // the chat drop and spring back when you sent one.
@@ -493,7 +510,13 @@ struct ChatView: View {
             } else if arrived, loaded.1.last?.outgoing == true {
                 newFrom = nil
             }
-            withAnimation(arrived ? nil : .snappy(duration: 0.25)) { (conversation, messages) = loaded }
+            let rows = shownMessages(loaded.1, newFrom: newFrom, all: loaded.1.count < Int(limit))
+            if conversation != loaded.0 || messages != loaded.1 || self.rows != rows {
+                withAnimation(arrived ? nil : .snappy(duration: 0.25)) {
+                    (conversation, messages) = loaded
+                    self.rows = rows
+                }
+            }
         }
         if reading { try? await client.sendReadReceipt(conversationId: id) }
     }
@@ -676,28 +699,71 @@ func deletedRuns(_ messages: [Message], newFrom: String?) -> [String: Int] {
     return found
 }
 
+/// A message, and what's shown with it.
+struct ShownMessage: Identifiable, Equatable {
+    let message: Message
+    /// Everything sent together with it, when this one shows them all.
+    let album: [Message]?
+    /// How many deleted in a row it stands for, when it was.
+    let deleted: Int
+    /// The day over it, if it's the first of one.
+    let day: String?
+    /// The line over what's new is above it.
+    let new: Bool
+    /// Who it's from: not again for the next ones.
+    let heading: Bool
+
+    var id: String { message.id }
+    /// Whoever has seen this one has seen all that's shown with it.
+    var latest: Message { album?.max { $0.receivedAt < $1.receivedAt } ?? message }
+}
+
+/// `all`: there's nothing before them.
+func shownMessages(_ messages: [Message], newFrom: String?, all: Bool) -> [ShownMessage] {
+    let albums = albumsOf(messages)
+    let deleted = deletedRuns(messages, newFrom: newFrom)
+    var rows: [ShownMessage] = []
+    var previous: Message?
+    for message in messages {
+        defer { previous = message }
+        // The rest of an album shows with its first. And of several deleted
+        // in a row, one says so for all.
+        if albums[message.id]?.isEmpty == true || deleted[message.id] == 0 { continue }
+        let album = albums[message.id]
+        let new = newFrom != nil && (message.id == newFrom || album?.contains { $0.id == newFrom } == true)
+        // Over the oldest one only once there's nothing before it to load.
+        let day = previous.map { !Calendar.current.isDate($0.date, inSameDayAs: message.date) } ?? all
+        rows.append(ShownMessage(
+            message: message, album: album, deleted: deleted[message.id] ?? 1,
+            day: day ? message.date.dayName : nil, new: new, heading: new || !message.continues(previous)
+        ))
+    }
+    return rows
+}
+
+/// What a chat does for its messages.
+@MainActor
+final class RowActions {
+    var quote: (String) -> Void = { _ in }
+    var react: (Message, String?) -> Void = { _, _ in }
+    var act: (MessageRow.Action, ShownMessage) -> Void = { _, _ in }
+    var save: (Message, String) -> Void = { _, _ in }
+    var cancel: () -> Void = {}
+}
+
 struct MessageRow: View {
     enum Action { case react, reply, forward, edit, delete, select, save, share, join, callBack, report, resend, discard }
 
     let client: TetherClient
-    let message: Message
-    /// Everything sent together with it, when this one shows them all.
-    var album: [Message]? = nil
-    /// How many deleted in a row it stands for, when it was.
-    var deleted = 1
+    let shown: ShownMessage
     let group: Bool
-    let heading: Bool
     /// Your newest message: say whether it's been seen.
     let showSeen: Bool
     let canAnswer: Bool
     let highlighted: Bool
-    let onQuote: (String) -> Void
-    let onReact: (String?) -> Void
-    let onAction: (Action) -> Void
     /// Being changed, where it is: its text is a box.
-    var editing = false
-    var onSaveEdit: (String) -> Void = { _ in }
-    var onCancelEdit: () -> Void = {}
+    let editing: Bool
+    let actions: RowActions
     @Environment(AppModel.self) private var model
     /// Sending usually takes a moment; only say so when it takes longer.
     @State private var slow = false
@@ -705,6 +771,14 @@ struct MessageRow: View {
     @State private var timed = false
     /// How far it's been dragged aside, to answer it.
     @State private var pulled: CGFloat = 0
+
+    private var message: Message { shown.message }
+    private var album: [Message]? { shown.album }
+    private var deleted: Int { shown.deleted }
+    private var heading: Bool { shown.heading }
+
+    private func onAction(_ action: Action) { actions.act(action, shown) }
+    private func onReact(_ emoji: String?) { actions.react(message, emoji) }
 
     private var name: String {
         message.senderUsername.isEmpty ? (message.outgoing ? "You" : "Someone") : message.senderUsername
@@ -732,7 +806,7 @@ struct MessageRow: View {
                             Text(message.date, style: .time).font(.caption2).foregroundStyle(.secondary)
                         }
                     }
-                    if let quote = message.reply { QuoteView(quote: quote) { onQuote(quote.messageId) } }
+                    if let quote = message.reply { QuoteView(quote: quote) { actions.quote(quote.messageId) } }
                     content
                     if !notes.isEmpty || !seen.isEmpty {
                         HStack(spacing: 6) {
@@ -775,7 +849,7 @@ struct MessageRow: View {
     private var content: some View {
         switch message.body {
         case .text(let text, _) where editing:
-            EditBox(original: text, onSave: onSaveEdit, onCancel: onCancelEdit)
+            EditBox(original: text, onSave: { actions.save(message, $0) }, onCancel: { actions.cancel() })
         case .text(let text, _):
             if text.isFewEmoji { Text(text).font(.system(size: 44)) } else { FormattedText(text) }
             if let link = message.link { LinkCard(client: client, link: link) }
@@ -829,14 +903,14 @@ struct MessageRow: View {
         case _ where sending: if slow { notes.append(progress) }
         case _ where anyUnsent: notes.append("Some not sent")
         // A group shows who instead, with their pictures.
-        default: if showSeen, message.seenBy > 0, !group { notes.append("Seen") }
+        default: if showSeen, shown.latest.seenBy > 0, !group { notes.append("Seen") }
         }
         return notes.joined(separator: " · ")
     }
 
     /// In a group, who has read your newest message.
     private var seen: [Reader] {
-        showSeen && group && message.status == .sent ? message.readers : []
+        showSeen && group && shown.latest.status == .sent ? shown.latest.readers : []
     }
 
     private var seenFaces: some View {
@@ -908,8 +982,8 @@ struct MessageRow: View {
     /// Of your own: whether, and in a group by whom, it's been seen.
     private var seenNote: String? {
         guard message.outgoing, message.status == .sent, answerable else { return nil }
-        if message.seenBy == 0 { return "Sent" }
-        return group ? "Seen by " + message.readers.map(\.username).joined(separator: ", ") : "Seen"
+        if shown.latest.seenBy == 0 { return "Sent" }
+        return group ? "Seen by " + shown.latest.readers.map(\.username).joined(separator: ", ") : "Seen"
     }
 
     @ViewBuilder

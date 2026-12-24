@@ -178,7 +178,7 @@ struct AttachmentView: View {
                     .accessibilityLabel(attachment.caption ?? attachment.name)
                     .accessibilityAddTraits(.isButton)
                     .accessibilityHint("Shows it larger")
-                    .onTapGesture { look(sight) }
+                    .onTapGesture { look?.show(sight) }
             } else if picture, !failed, let pixels = attachment.pixels(nil) {
                 Rectangle()
                     .fill(.quaternary)
@@ -350,7 +350,7 @@ struct AlbumView: View {
                             if sight.attachment.isVideo {
                                 VideoMessageView(client: client, sight: sight).frame(width: side, height: side).clipped()
                             } else {
-                                AlbumSquare(client: client, attachment: sight.attachment, side: side) { look(sight) }
+                                AlbumSquare(client: client, attachment: sight.attachment, side: side) { look?.show(sight) }
                             }
                         }
                         .tag(index)
