@@ -6,7 +6,7 @@ use std::{
     path::PathBuf,
     process::Command,
     rc::Rc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use adw::prelude::*;
@@ -15,18 +15,24 @@ use gtk::{
     glib::{self, clone},
 };
 use tether_core::{Error, Release};
+use tokio::task::AbortHandle;
 
 use crate::{rt, ui::Ui};
 
 /// Whether this Tether can install a newer one itself.
 const INSTALLS: bool = cfg!(windows);
+/// A click this soon after the button became another one was a double click
+/// on the one before.
+const NOT_MEANT: Duration = Duration::from_millis(600);
 
 pub struct Updates {
     pub banner: adw::Banner,
     found: RefCell<Option<Release>>,
     /// Its installer, once that's here.
     installer: RefCell<Option<PathBuf>>,
-    getting: Cell<bool>,
+    /// Its download, to stop it.
+    getting: RefCell<Option<AbortHandle>>,
+    button_since: Cell<Option<Instant>>,
 }
 
 fn folder() -> PathBuf {
@@ -39,14 +45,23 @@ impl Updates {
             banner: adw::Banner::builder().use_markup(false).build(),
             found: RefCell::default(),
             installer: RefCell::default(),
-            getting: Cell::default(),
+            getting: RefCell::default(),
+            button_since: Cell::default(),
         }
     }
 
-    fn say(&self, text: &str, button: Option<&str>) {
+    /// There's always a button: one that comes back under a mouse that
+    /// hasn't moved doesn't take the first click.
+    fn say(&self, text: &str, button: &str) {
         self.banner.set_title(text);
-        self.banner.set_button_label(button);
+        self.banner.set_button_label(Some(button));
         self.banner.set_revealed(true);
+        self.button_since.set(Some(Instant::now()));
+    }
+
+    fn say_out(&self, release: &Release) {
+        let button = if INSTALLS && release.windows_url.is_some() { "Update" } else { "See What's New" };
+        self.say(&format!("Tether {} is out.", release.version), button);
     }
 }
 
@@ -56,7 +71,9 @@ pub fn watch(ui: &Rc<Ui>) {
         #[weak]
         ui,
         move |_| {
-            glib::spawn_future_local(go(ui));
+            if ui.updates.button_since.get().is_some_and(|since| since.elapsed() > NOT_MEANT) {
+                glib::spawn_future_local(go(ui));
+            }
         }
     ));
     let look = clone!(
@@ -75,14 +92,13 @@ pub fn watch(ui: &Rc<Ui>) {
 
 async fn check(ui: Rc<Ui>) {
     let updates = &ui.updates;
-    if updates.getting.get() || updates.installer.borrow().is_some() {
+    if updates.getting.borrow().is_some() || updates.installer.borrow().is_some() {
         return;
     }
     let client = ui.client.clone();
     match rt::run(async move { client.newer_release(env!("CARGO_PKG_VERSION")).await }).await {
         Ok(Some(release)) => {
-            let button = if INSTALLS && release.windows_url.is_some() { "Update" } else { "See What's New" };
-            updates.say(&format!("Tether {} is out.", release.version), Some(button));
+            updates.say_out(&release);
             *updates.found.borrow_mut() = Some(release);
         }
         // This is the newest: what it was installed from can go.
@@ -94,6 +110,9 @@ async fn check(ui: Rc<Ui>) {
 /// The banner's button.
 async fn go(ui: Rc<Ui>) {
     let updates = &ui.updates;
+    if let Some(getting) = &*updates.getting.borrow() {
+        return getting.abort();
+    }
     let installer = updates.installer.borrow().clone();
     if let Some(installer) = installer {
         return install(&ui, installer);
@@ -105,8 +124,7 @@ async fn go(ui: Rc<Ui>) {
         return open(&ui, &release.page_url);
     };
     let version = release.version.clone();
-    updates.getting.set(true);
-    updates.say(&format!("Getting Tether {version}…"), None);
+    updates.say(&format!("Getting Tether {version}…"), "Cancel");
     let watching = glib::timeout_add_local(
         Duration::from_millis(250),
         clone!(
@@ -123,24 +141,28 @@ async fn go(ui: Rc<Ui>) {
         ),
     );
     let client = ui.client.clone();
-    let from = url.clone();
-    let got = rt::run(async move { client.download_release(&release, &from, &folder()).await }).await;
+    let (wanted, from) = (release.clone(), url.clone());
+    let task = rt::runtime().spawn(async move { client.download_release(&wanted, &from, &folder()).await });
+    updates.getting.replace(Some(task.abort_handle()));
+    let got = task.await;
     watching.remove();
-    updates.getting.set(false);
+    updates.getting.take();
+    // Cancelled.
+    let Ok(got) = got else { return updates.say_out(&release) };
     match got {
         Ok(path) => {
             *updates.installer.borrow_mut() = Some(path);
-            updates.say(&format!("Tether {version} is ready."), Some("Restart to Update"));
+            updates.say(&format!("Tether {version} is ready."), "Restart to Update");
         }
         // Not signed for this: by hand, then.
         Err(Error::Server { .. } | Error::NotFound(_)) => {
             updates.banner.set_revealed(false);
             open(&ui, &url);
         }
-        Err(Error::Invalid(why)) => updates.say(&why, Some("Try Again")),
+        Err(Error::Invalid(why)) => updates.say(&why, "Try Again"),
         Err(error) => {
             tracing::warn!("couldn't get the new version: {error}");
-            updates.say(&format!("Couldn't get Tether {version}."), Some("Try Again"));
+            updates.say(&format!("Couldn't get Tether {version}."), "Try Again");
         }
     }
 }
@@ -155,7 +177,7 @@ fn install(ui: &Rc<Ui>, installer: PathBuf) {
         Err(error) => {
             tracing::warn!("couldn't start the installer: {error}");
             ui.updates.installer.take();
-            ui.updates.say("Couldn't start the installer.", Some("Try Again"));
+            ui.updates.say("Couldn't start the installer.", "Try Again");
         }
     }
 }
