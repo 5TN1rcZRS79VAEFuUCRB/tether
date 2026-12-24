@@ -235,6 +235,52 @@ final class ChatTests: XCTestCase {
         XCTAssert(first.exists, "scrolling up reaches the first message")
     }
 
+    /// Dragging a message to the left answers it, holding it has reactions a
+    /// tap away, and a tap says when it was sent.
+    private func answerAndReact() {
+        let theirs = app.scrollViews.staticTexts["see https://example.com"].firstMatch
+        wait(theirs, 60)
+        // Up to it, if the voice message under it pushed it away.
+        let from = app.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.3))
+        for _ in 1...4 where !theirs.isHittable {
+            from.press(forDuration: 0.01, thenDragTo: from.withOffset(CGVector(dx: 0, dy: 150)), withVelocity: .slow, thenHoldForDuration: 0.2)
+            sleep(1)
+        }
+        let start = theirs.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5))
+        start.press(forDuration: 0.01, thenDragTo: start.withOffset(CGVector(dx: -110, dy: 0)), withVelocity: .slow, thenHoldForDuration: 0.1)
+        wait(app.buttons["Cancel Reply"], 10)
+        shot("3-dragged-to-answer")
+        app.buttons["Cancel Reply"].tap()
+        let loves = app.buttons.matching(NSPredicate(format: "label == '❤️'"))
+        theirs.press(forDuration: 1)
+        wait(loves.firstMatch, 10)
+        sleep(1)
+        shot("3-quick-reactions")
+        loves.firstMatch.tap()
+        XCTAssert(app.buttons["Reply"].waitForNonExistence(timeout: 10), "the menu closes")
+        wait(app.scrollViews.buttons["❤️"], 10)
+        shot("3-reacted")
+    }
+
+    /// From the list: a chat pinned by swiping, muted by holding it.
+    private func pinAndMute() {
+        let row = app.staticTexts["bob"].firstMatch
+        row.press(forDuration: 1)
+        wait(app.buttons["Mute"], 10)
+        shot("4-held")
+        app.buttons["Mute"].tap()
+        wait(app.images["Muted"], 10)
+        row.swipeRight(velocity: .slow)
+        if app.buttons["Pin"].waitForExistence(timeout: 5) { app.buttons["Pin"].tap() }
+        wait(app.images["Pinned"], 10)
+        shot("4-pinned-and-muted")
+        app.buttons["New Chat"].tap()
+        wait(app.buttons["New Group"], 10)
+        shot("4-new-chat")
+        app.buttons["Cancel"].tap()
+        wait(app.buttons["Account"], 10)
+    }
+
     func testSignUpChatAndComeBack() {
         app.launch()
         wait(app.buttons["Create an Account"])
@@ -272,6 +318,7 @@ final class ChatTests: XCTestCase {
         let result = XCTWaiter().wait(for: [inView], timeout: 10)
         shot("3-chat")
         XCTAssertEqual(result, .completed, "the newest message is in view")
+        answerAndReact()
         // Change a message, then delete it.
         message.tap()
         message.typeText("my message")
@@ -394,6 +441,7 @@ final class ChatTests: XCTestCase {
         app.launch()
         wait(app.staticTexts["bob"])
         shot("4-list")
+        pinAndMute()
         app.buttons["Account"].tap()
         wait(app.buttons["Set Up Recovery Key"])
         app.buttons["Set Up Recovery Key"].tap()
