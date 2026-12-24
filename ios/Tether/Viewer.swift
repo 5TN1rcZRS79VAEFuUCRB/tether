@@ -101,7 +101,7 @@ struct Viewer: View {
             VStack(spacing: 0) {
                 if let message = sight.message {
                     Text(message.outgoing ? "You" : message.senderUsername).font(.subheadline.weight(.semibold))
-                    Text("\(message.date.dayName), \(message.date.formatted(date: .omitted, time: .shortened))")
+                    Text(message.date.moment)
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }

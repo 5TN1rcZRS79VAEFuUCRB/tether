@@ -56,7 +56,7 @@ struct ConversationsView: View {
                         if conversation.unread > 0, conversation.state == .active { readButton(conversation) }
                         pinButton(conversation)
                         if conversation.state == .left {
-                            deleteButton(conversation)
+                            deleteButton(conversation, role: .destructive)
                         } else if conversation.muted {
                             unmuteButton(conversation)
                         } else {
@@ -203,8 +203,8 @@ struct ConversationsView: View {
         Button("Mark as Read", systemImage: "checkmark.message") { Task { await model.read(chat.id) } }
     }
 
-    private func deleteButton(_ chat: Conversation) -> some View {
-        Button("Delete Chat", systemImage: "trash") { deleting = chat }
+    private func deleteButton(_ chat: Conversation, role: ButtonRole? = nil) -> some View {
+        Button("Delete Chat", systemImage: "trash", role: role) { deleting = chat }
     }
 
     private func reload() async {

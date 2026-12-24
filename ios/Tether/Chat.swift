@@ -854,7 +854,7 @@ struct MessageRow: View {
 
     @ViewBuilder
     private var menu: some View {
-        Section([message.date.formatted(date: .abbreviated, time: .shortened), seenNote].compactMap { $0 }.joined(separator: " · ")) {
+        Section([message.date.moment, seenNote].compactMap { $0 }.joined(separator: " · ")) {
             if anyUnsent {
                 if canAnswer { Button("Try Again", systemImage: "arrow.clockwise") { onAction(.resend) } }
                 Button("Delete", systemImage: "trash", role: .destructive) { onAction(.discard) }

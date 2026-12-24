@@ -22,6 +22,16 @@ extension Date {
         return formatted(calendar.isDate(self, equalTo: .now, toGranularity: .year) ? day : day.year())
     }
 
+    /// The day and the time, short: "Today, 12:07 PM", "Dec 3 at 12:07 PM".
+    var moment: String {
+        let calendar = Calendar.current
+        if calendar.isDateInToday(self) || calendar.isDateInYesterday(self) {
+            return "\(dayName), \(formatted(date: .omitted, time: .shortened))"
+        }
+        let day = Date.FormatStyle.dateTime.month(.abbreviated).day().hour().minute()
+        return formatted(calendar.isDate(self, equalTo: .now, toGranularity: .year) ? day : day.year())
+    }
+
     /// "December", or "December 2025".
     var monthName: String {
         let thisYear = Calendar.current.isDate(self, equalTo: .now, toGranularity: .year)

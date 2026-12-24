@@ -208,7 +208,7 @@ struct DetailsView: View {
         if group, active {
             Section {
                 Button("Leave Group", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive) { leaving = true }
-                    .tint(.red)
+                    .listItemTint(.red)
                     .confirmationDialog("Leave \(conversation.title)?", isPresented: $leaving, titleVisibility: .visible) {
                         Button("Leave", role: .destructive) {
                             act(then: gone) { try await client.leave(conversationId: conversation.id) }
@@ -221,7 +221,7 @@ struct DetailsView: View {
         if conversation.state == .left {
             Section {
                 Button("Delete Chat", systemImage: "trash", role: .destructive) { deleting = true }
-                    .tint(.red)
+                    .listItemTint(.red)
                     .deletingChat(conversation, $deleting) {
                         act(then: gone) { try client.forget(conversationId: conversation.id) }
                     }
@@ -233,7 +233,7 @@ struct DetailsView: View {
                     Button("Unblock", systemImage: "hand.raised.slash") { act { try await client.unblock(userId: person.userId) } }
                 } else {
                     Button("Block", systemImage: "hand.raised", role: .destructive) { blocking = true }
-                        .tint(.red)
+                        .listItemTint(.red)
                         .confirmationDialog("Block \(person.username)?", isPresented: $blocking, titleVisibility: .visible) {
                             Button("Block", role: .destructive) { act(then: gone) { try await client.block(userId: person.userId) } }
                         } message: {
@@ -244,7 +244,7 @@ struct DetailsView: View {
                     dismiss()
                     onReport(person)
                 }
-                .tint(.red)
+                .listItemTint(.red)
             }
         }
     }
