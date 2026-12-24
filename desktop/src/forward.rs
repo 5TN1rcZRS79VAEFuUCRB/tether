@@ -6,7 +6,7 @@ use adw::prelude::*;
 use gtk::glib::{self, clone};
 use tether_core::{Conversation, ConversationState};
 
-use crate::{people, rt, ui::Ui};
+use crate::{dialogs, people, rt, ui::Ui};
 
 /// Choose where to send these messages on to, and do.
 pub fn show(ui: &Rc<Ui>, from: &str, messages: Vec<String>) {
@@ -168,7 +168,7 @@ pub fn show(ui: &Rc<Ui>, from: &str, messages: Vec<String>) {
                 }
                 list.set_sensitive(true);
                 count();
-                toasts.add_toast(adw::Toast::new(&format!("Couldn't send it to {}.", failed.join(", "))));
+                toasts.add_toast(dialogs::toast(&format!("Couldn't send it to {}.", failed.join(", "))));
             });
         }
     ));

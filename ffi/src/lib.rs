@@ -463,6 +463,30 @@ impl TetherClient {
         call!(self, |client| client.delete_account(&username))
     }
 
+    /// This account's devices, this one first and the others by when they
+    /// were last used. None from a server too old to say.
+    pub async fn devices(&self) -> Result<Vec<Device>, TetherError> {
+        let devices = call!(self, |client| client.devices())?;
+        Ok(devices.into_iter().map(Into::into).collect())
+    }
+
+    /// Sign another of this account's devices out.
+    pub async fn remove_device(&self, device_id: String) -> Result<(), TetherError> {
+        call!(self, |client| client.remove_device(&device_id))
+    }
+
+    /// Take this device out of the account. Then delete what's on it. The
+    /// last device can only go when there's a recovery key.
+    pub async fn sign_out(&self) -> Result<(), TetherError> {
+        call!(self, |client| client.sign_out())
+    }
+
+    /// Whether this device isn't part of the account any more. `SignedOut`
+    /// says so when it happens (`ConversationsChanged` if it was a mistake).
+    pub fn signed_out(&self) -> bool {
+        self.client.signed_out()
+    }
+
     /// Approve a device that showed a link code.
     pub async fn approve_link(&self, code: String) -> Result<(), TetherError> {
         call!(self, |client| client.approve_link(&code))

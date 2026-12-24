@@ -2,7 +2,7 @@
 
 use std::{
     cell::{Cell, RefCell},
-    rc::Rc,
+    rc::{Rc, Weak},
 };
 
 use adw::prelude::*;
@@ -11,7 +11,10 @@ use gtk::{
     glib::{self, clone},
 };
 
-use crate::{autostart, dialogs, microphone, notify, people, pictures, rt, ui::Ui};
+use tether_core::{Device, Event};
+use tokio::sync::broadcast::error::RecvError;
+
+use crate::{autostart, clock, dialogs, microphone, notify, people, pictures, rt, ui::Ui};
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Page {
@@ -73,7 +76,7 @@ fn onward(row: &adw::ActionRow) {
 
 fn say(dialog: &adw::PreferencesDialog, text: &str) {
     tracing::info!(text, "toast");
-    dialog.add_toast(adw::Toast::new(text));
+    dialog.add_toast(dialogs::toast(text));
 }
 
 fn account(ui: &Rc<Ui>, dialog: &adw::PreferencesDialog) -> adw::PreferencesPage {
@@ -105,12 +108,13 @@ fn account(ui: &Rc<Ui>, dialog: &adw::PreferencesDialog) -> adw::PreferencesPage
 
     page.add(&recovery(ui, dialog));
 
-    let devices = adw::PreferencesGroup::builder().title("Devices").build();
-    let link = row("Link a Device", "phone-symbolic");
-    link.set_subtitle("Use Tether on your phone or another computer too");
-    link.set_action_name(Some("app.link-device"));
-    onward(&link);
-    devices.add(&link);
+    let sign_out = row("Sign Out…", "system-log-out-symbolic");
+    // Until it's known how many devices there are.
+    sign_out.set_visible(false);
+    let devices = Devices::new(ui, dialog, &sign_out);
+    page.add(&devices.group);
+
+    let computer = adw::PreferencesGroup::new();
     let start = adw::SwitchRow::builder()
         .title("Start When You Log In")
         .subtitle("In the background, so messages and calls reach you")
@@ -128,8 +132,8 @@ fn account(ui: &Rc<Ui>, dialog: &adw::PreferencesDialog) -> adw::PreferencesPage
             }
         }
     ));
-    devices.add(&start);
-    page.add(&devices);
+    computer.add(&start);
+    page.add(&computer);
 
     let privacy = adw::PreferencesGroup::builder().title("Privacy").build();
     let blocked = row("Blocked People", "action-unavailable-symbolic");
@@ -157,6 +161,10 @@ fn account(ui: &Rc<Ui>, dialog: &adw::PreferencesDialog) -> adw::PreferencesPage
     page.add(&privacy);
 
     let end = adw::PreferencesGroup::new();
+    end.add(&sign_out);
+    sign_out.connect_activated(move |row| {
+        glib::spawn_future_local(devices.clone().sign_out(row.clone()));
+    });
     let delete = row("Delete Account…", "user-trash-symbolic");
     delete.add_css_class("danger");
     delete.connect_activated(clone!(
@@ -193,6 +201,176 @@ fn account(ui: &Rc<Ui>, dialog: &adw::PreferencesDialog) -> adw::PreferencesPage
     end.add(&about);
     page.add(&end);
     page
+}
+
+/// Your devices, each of the others with a button to sign it out.
+struct Devices {
+    ui: Weak<Ui>,
+    dialog: glib::WeakRef<adw::PreferencesDialog>,
+    group: adw::PreferencesGroup,
+    link: adw::ActionRow,
+    sign_out: adw::ActionRow,
+    rows: RefCell<Vec<adw::ActionRow>>,
+    /// As shown.
+    devices: RefCell<Vec<Device>>,
+}
+
+impl Devices {
+    fn new(ui: &Rc<Ui>, dialog: &adw::PreferencesDialog, sign_out: &adw::ActionRow) -> Rc<Self> {
+        let group = adw::PreferencesGroup::builder().title("Devices").build();
+        let link = row("Link a Device", "list-add-symbolic");
+        link.set_subtitle("Use Tether on your phone or another computer too");
+        link.set_action_name(Some("app.link-device"));
+        onward(&link);
+        group.add(&link);
+        let devices = Rc::new(Self {
+            ui: Rc::downgrade(ui),
+            dialog: dialog.downgrade(),
+            group,
+            link,
+            sign_out: sign_out.clone(),
+            rows: RefCell::default(),
+            devices: RefCell::default(),
+        });
+        // One linked or removed meanwhile changes who's in the chats.
+        let mut events = ui.client.events();
+        let watching = glib::spawn_future_local(clone!(
+            #[strong]
+            devices,
+            async move {
+                loop {
+                    devices.load().await;
+                    loop {
+                        match events.recv().await {
+                            Ok(Event::ConversationsChanged) | Err(RecvError::Lagged(_)) => break,
+                            Ok(_) => {}
+                            Err(RecvError::Closed) => return,
+                        }
+                    }
+                }
+            }
+        ));
+        dialog.connect_closed(move |_| watching.abort());
+        devices
+    }
+
+    async fn load(self: &Rc<Self>) {
+        let Some(client) = self.ui.upgrade().map(|ui| ui.client.clone()) else { return };
+        match rt::run(async move { client.devices().await }).await {
+            Ok(devices) => self.show(devices),
+            // Without a connection the rest still works.
+            Err(error) => tracing::info!("couldn't list the account's devices: {error}"),
+        }
+    }
+
+    fn show(self: &Rc<Self>, devices: Vec<Device>) {
+        if *self.devices.borrow() == devices {
+            return;
+        }
+        self.sign_out.set_visible(!devices.is_empty());
+        for row in self.rows.take() {
+            self.group.remove(&row);
+        }
+        // Rows only go in at the end.
+        self.group.remove(&self.link);
+        let rows = devices.iter().map(|device| {
+            let phone = matches!(device.platform.as_str(), "ios" | "android");
+            let row = row("", if phone { "phone-symbolic" } else { "computer-symbolic" });
+            row.set_activatable(false);
+            row.set_use_markup(false);
+            row.set_title(&device.name);
+            row.set_subtitle(&if device.current {
+                "This computer".to_owned()
+            } else {
+                clock::last_used(device.last_used)
+            });
+            if !device.current {
+                let remove = gtk::Button::builder().label("Remove…").valign(gtk::Align::Center).build();
+                remove.update_property(&[gtk::accessible::Property::Label(&format!("Remove {}…", device.name))]);
+                let device = device.clone();
+                remove.connect_clicked(clone!(
+                    #[weak(rename_to = devices)]
+                    self,
+                    move |button| {
+                        glib::spawn_future_local(devices.remove(device.clone(), button.clone()));
+                    }
+                ));
+                row.add_suffix(&remove);
+            }
+            self.group.add(&row);
+            row
+        });
+        let rows = rows.collect();
+        self.group.add(&self.link);
+        *self.rows.borrow_mut() = rows;
+        *self.devices.borrow_mut() = devices;
+    }
+
+    async fn remove(self: Rc<Self>, device: Device, button: gtk::Button) {
+        let (Some(ui), Some(dialog)) = (self.ui.upgrade(), self.dialog.upgrade()) else { return };
+        let heading = format!("Remove {}?", device.name);
+        let sure = dialogs::confirm(
+            &dialog,
+            &heading,
+            "It's signed out at once, and no messages or calls reach it any more. If you still have it, you can link \
+             it again.",
+            "Remove",
+        );
+        if !sure.await {
+            return;
+        }
+        button.set_sensitive(false);
+        let (client, id) = (ui.client.clone(), device.id);
+        let result = rt::run(async move { client.remove_device(&id).await }).await;
+        button.set_sensitive(true);
+        match result {
+            Ok(()) => say(&dialog, &format!("{} was signed out.", device.name)),
+            Err(error) => say(&dialog, &format!("Couldn't remove it: {error}")),
+        }
+        self.load().await;
+    }
+
+    async fn sign_out(self: Rc<Self>, row: adw::ActionRow) {
+        let (Some(ui), Some(dialog)) = (self.ui.upgrade(), self.dialog.upgrade()) else { return };
+        let alone = self.devices.borrow().len() == 1;
+        if alone {
+            row.set_sensitive(false);
+            let client = ui.client.clone();
+            let recoverable = rt::run(async move { client.recovery_enabled().await }).await;
+            row.set_sensitive(true);
+            match recoverable {
+                Ok(true) => {}
+                Ok(false) => {
+                    return dialogs::tell(
+                        &dialog,
+                        "Set Up a Recovery Key First",
+                        "This is your only device. Without a recovery key, signing out would lose your account and \
+                         chats for good.",
+                    );
+                }
+                Err(error) => return say(&dialog, &format!("Couldn't sign out: {error}")),
+            }
+        }
+        let sure = dialogs::confirm(
+            &dialog,
+            "Sign Out of This Computer?",
+            if alone {
+                "Everything in Tether on this computer is erased. It's your only device: only your username and \
+                 recovery key bring your account and chats back, so make sure you have the key."
+            } else {
+                "Everything in Tether on this computer is erased. Your account and chats stay on your other devices."
+            },
+            "Sign Out",
+        );
+        if !sure.await {
+            return;
+        }
+        row.set_sensitive(false);
+        if let Err(error) = ui.sign_out().await {
+            row.set_sensitive(true);
+            say(&dialog, &format!("Couldn't sign out: {error}"));
+        }
+    }
 }
 
 /// Your picture, which a click changes.

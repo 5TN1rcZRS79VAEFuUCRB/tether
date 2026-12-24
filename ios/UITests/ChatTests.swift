@@ -518,6 +518,59 @@ final class ChatTests: XCTestCase {
         pinAndMute()
         findThings()
         group()
+        linkLaptop()
+        // Removed from there, this device says so and starts over.
+        tapTop(app.buttons["Done"])
+        app.staticTexts["bob"].firstMatch.tap()
+        let message = app.textViews["message"]
+        wait(message)
+        message.tap()
+        message.typeText("take this phone off")
+        app.buttons["Send"].tap()
+        wait(app.staticTexts["Signed Out"], 60)
+        sleep(1)
+        shot("11-signed-out")
+        app.buttons["Erase and Start Over"].tap()
+        wait(app.buttons["Erase"], 10)
+        app.buttons["Erase"].firstMatch.tap()
+        wait(app.buttons["Create an Account"])
+    }
+
+    /// Another device joins the account with the code it shows (which Bob
+    /// passes on here), and is in the list then.
+    private func linkLaptop() {
+        app.terminate()
+        app.launch()
+        wait(app.staticTexts["bob"])
+        app.staticTexts["bob"].firstMatch.tap()
+        let message = app.textViews["message"]
+        wait(message)
+        message.tap()
+        message.typeText("link my laptop")
+        app.buttons["Send"].tap()
+        let said = app.scrollViews.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'the code is'")).firstMatch
+        wait(said, 60)
+        let code = String(said.label.suffix(14))
+        app.terminate()
+        app.launch()
+        wait(app.staticTexts["bob"])
+        tapTop(app.buttons["Account"])
+        wait(app.navigationBars["Account"], 10)
+        let link = app.buttons["Link a Device"]
+        for _ in 1...4 where !link.isHittable {
+            app.swipeUp(velocity: .slow)
+            sleep(1)
+        }
+        link.tap()
+        let field = app.textFields["1234-5678-9012"]
+        wait(field, 10)
+        field.tap()
+        field.typeText(code)
+        shot("11-link")
+        app.buttons["Link"].tap()
+        wait(app.buttons["Remove Laptop"], 60)
+        sleep(1)
+        shot("11-devices")
     }
 
     /// A new account, and Bob's answers to its first message.
@@ -692,6 +745,13 @@ final class ChatTests: XCTestCase {
         shot("4-list")
         group()
         pinAndMute()
+        linkLaptop()
+        app.buttons["Remove Laptop"].tap()
+        wait(app.buttons["Remove Device"], 10)
+        shot("11-removing")
+        app.buttons["Remove Device"].firstMatch.tap()
+        XCTAssert(app.buttons["Remove Laptop"].waitForNonExistence(timeout: 20), "it's gone from the list")
+        tapTop(app.buttons["Done"])
         tapTop(app.buttons["Account"])
         wait(app.navigationBars["Account"], 10)
         let recovery = app.buttons["Set Up Recovery Key"]

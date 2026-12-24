@@ -449,7 +449,8 @@ struct LinkDeviceView: View {
                     .onSubmit(submit)
             } footer: {
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("On the new device, choose to link it to your account, then type the 12-digit code it shows.")
+                    Text("On the new device, choose “I Already Have One”, then type the 12-digit code it shows.")
+                    Text("Only do this for your own devices: they can read your messages.")
                     ErrorText(error)
                 }
             }

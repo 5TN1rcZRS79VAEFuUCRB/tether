@@ -28,6 +28,12 @@ impl AppError {
         Self::new(StatusCode::UNAUTHORIZED, "unauthorized", "Log in again.")
     }
 
+    /// This device can't log in again: it was removed from its account, or
+    /// the account is gone.
+    pub fn signed_out() -> Self {
+        Self::new(StatusCode::UNAUTHORIZED, "signed_out", "This device was signed out.")
+    }
+
     pub fn forbidden(code: &str, message: impl Into<String>) -> Self {
         Self::new(StatusCode::FORBIDDEN, code, message)
     }

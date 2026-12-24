@@ -42,6 +42,21 @@ pub struct Person {
     pub blocked: bool,
 }
 
+/// One of the account's devices.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Device {
+    pub id: String,
+    /// What it's called: the phone's model, or the computer's name.
+    pub name: String,
+    /// `ios`, `android`, `linux`, `windows` or `cli`.
+    pub platform: String,
+    /// The one this is.
+    pub current: bool,
+    pub added_at: i64,
+    /// When it was last connected to the server.
+    pub last_used: i64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Conversation {
     /// Hex MLS group id.
@@ -466,6 +481,8 @@ pub enum Event {
     Seen {
         conversation_id: String,
     },
+    /// This device was removed from the account: `Client::signed_out`.
+    SignedOut,
     /// Someone's profile picture, or a group's picture, changed (or arrived);
     /// ask `Client::picture` with this id (a user id or a conversation id).
     PictureChanged {

@@ -58,6 +58,11 @@ impl Notifier {
         true
     }
 
+    /// End `device_id`'s connections: it's signed out.
+    pub fn close(&self, device_id: &str) {
+        self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(device_id);
+    }
+
     /// Pass a signal to `device_id` if it's connected; otherwise it's lost.
     pub fn signal(&self, device_id: &str, event: StreamEvent) {
         let channels = self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner());

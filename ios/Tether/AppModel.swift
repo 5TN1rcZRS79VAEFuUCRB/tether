@@ -10,6 +10,9 @@ final class AppModel {
     private(set) var starting = true
     /// The account on this iPhone couldn't be opened.
     private(set) var problem: String?
+    /// This iPhone was removed from the account: what's on it is out of sight
+    /// until it's erased.
+    private(set) var signedOut = false
     /// Tether is on screen.
     private(set) var active = false
     /// The phone has a connection of some kind.
@@ -207,9 +210,22 @@ final class AppModel {
     func deleteAccount(username: String) async throws {
         guard let client else { return }
         try await client.deleteAccount(username: username)
+        erase()
+    }
+
+    /// Take this device out of the account, and erase it.
+    func signOut() async throws {
+        guard let client else { return }
+        try await client.signOut()
+        erase()
+    }
+
+    /// Everything of the account on this device goes.
+    func erase() {
         calls.hangUp()
-        client.disconnect()
-        self.client = nil
+        client?.disconnect()
+        client = nil
+        signedOut = false
         Drafts.open(nil)
         pictures = [:]
         DatabaseKey.delete()
@@ -223,6 +239,7 @@ final class AppModel {
             DispatchQueue.main.async { MainActor.assumeIsolated { self?.heard(event) } }
         })
         Drafts.open(client)
+        signedOut = client.signedOut()
         self.client = client
         useChanged()
         if active || calls.busy { client.connect() }
@@ -237,7 +254,14 @@ final class AppModel {
         }
         calls.heard(event)
         switch event {
-        case .conversationsChanged: clearRead()
+        case .conversationsChanged:
+            clearRead()
+            // The server can have been wrong about that.
+            if signedOut, let client { signedOut = client.signedOut() }
+        case .signedOut:
+            signedOut = true
+            calls.hangUp()
+            notifications.clearAll()
         case .message: notifications.count()
         case .announced(let announcement):
             if isNews(announcement) { notifications.announce(announcement, late: !isFresh(announcement)) }

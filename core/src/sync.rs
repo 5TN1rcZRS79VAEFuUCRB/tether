@@ -34,6 +34,8 @@ fn stream_timing() -> (Duration, Duration) {
         (Duration::from_secs(15), Duration::from_secs(35))
     }
 }
+/// How often a device that was signed out asks whether that's still so.
+const SIGNED_OUT_CHECK_EVERY: Duration = Duration::from_secs(600);
 /// How often the inbox is checked even without a notice.
 const STREAM_CHECK_EVERY: Duration = Duration::from_secs(300);
 /// How long a call has to join, before nobody being in it means it's over.
@@ -1137,11 +1139,18 @@ impl Client {
                     if started.elapsed() > Duration::from_secs(30) {
                         backoff = Duration::from_secs(1);
                     }
-                    tokio::time::sleep(backoff).await;
+                    // Signed out: only in case that was a mistake.
+                    tokio::time::sleep(if client.signed_out() { SIGNED_OUT_CHECK_EVERY } else { backoff }).await;
                     backoff = (backoff * 2).min(Duration::from_secs(30));
                 }
             };
-            tokio::join!(stream, client.fetch_news(), client.keep_sending(), client.watch_calls());
+            tokio::join!(
+                stream,
+                client.fetch_news(),
+                client.keep_sending(),
+                client.watch_calls(),
+                client.watch_sign_in()
+            );
         })
     }
 

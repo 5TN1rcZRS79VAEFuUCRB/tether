@@ -51,6 +51,9 @@ pub struct Api {
     clock_skew: AtomicI64,
     clock_known: AtomicBool,
     stalled: Duration,
+    /// Whether the server said, the last time this device logged in, that it
+    /// isn't part of the account any more.
+    pub signed_out: tokio::sync::watch::Sender<bool>,
 }
 
 fn stalled() -> Error {
@@ -74,6 +77,7 @@ impl Api {
             clock_skew: AtomicI64::new(0),
             clock_known: AtomicBool::new(false),
             stalled: STALLED,
+            signed_out: tokio::sync::watch::Sender::new(false),
         })
     }
 
@@ -340,14 +344,25 @@ impl Api {
         let challenge: ChallengeResponse =
             self.post_unauthenticated("/v1/auth/challenge", &ChallengeRequest { device_id: device_id.clone() }).await?;
         let signature = signing_key.sign(&login_message(&challenge.challenge)).to_bytes().to_vec();
-        let session: SessionResponse = self
+        let session: Result<SessionResponse> = self
             .post_unauthenticated(
                 "/v1/auth/login",
                 &LoginRequest { device_id, challenge: challenge.challenge, signature },
             )
-            .await?;
+            .await;
+        // Only the server's word for it counts, not that it couldn't be asked.
+        match &session {
+            Ok(_) => self.note_signed_out(false),
+            Err(error) if error.is_signed_out() => self.note_signed_out(true),
+            Err(_) => {}
+        }
+        let session = session?;
         self.set_token(Some(session.session_token.clone()));
         Ok(session)
+    }
+
+    fn note_signed_out(&self, signed_out: bool) {
+        self.signed_out.send_if_modified(|was| std::mem::replace(was, signed_out) != signed_out);
     }
 
     async fn post_unauthenticated<B: Serialize, T: DeserializeOwned>(&self, path: &str, body: &B) -> Result<T> {

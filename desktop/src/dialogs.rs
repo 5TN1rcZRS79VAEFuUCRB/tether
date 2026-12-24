@@ -275,6 +275,20 @@ pub fn shortcuts(parent: &impl IsA<gtk::Widget>) {
     dialog.present(Some(parent));
 }
 
+/// A toast with these words as they are: names can have a "<" or "&" in them.
+pub fn toast(text: &str) -> adw::Toast {
+    adw::Toast::builder().title(text).use_markup(false).build()
+}
+
+/// Something to know, with nothing to decide.
+pub fn tell(parent: &impl IsA<gtk::Widget>, heading: &str, body: &str) {
+    let dialog = adw::AlertDialog::new(Some(heading), Some(body));
+    dialog.add_response("ok", "OK");
+    dialog.set_default_response(Some("ok"));
+    dialog.set_close_response("ok");
+    dialog.present(Some(parent));
+}
+
 /// Ask before doing something. `true` to go ahead.
 pub async fn confirm(parent: &impl IsA<gtk::Widget>, heading: &str, body: &str, action: &str) -> bool {
     let dialog = adw::AlertDialog::new(Some(heading), Some(body));

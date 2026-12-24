@@ -22,6 +22,13 @@ extension Date {
         return formatted(calendar.isDate(self, equalTo: .now, toGranularity: .year) ? day : day.year())
     }
 
+    /// For the list of devices.
+    var lastUsed: String {
+        let calendar = Calendar.current
+        if calendar.isDateInToday(self) || self > .now { return "Last used today" }
+        return calendar.isDateInYesterday(self) ? "Last used yesterday" : "Last used \(brief)"
+    }
+
     /// The day and the time, short: "Today, 12:07 PM", "Dec 3 at 12:07 PM".
     var moment: String {
         let calendar = Calendar.current

@@ -29,7 +29,10 @@ See the [privacy policy](PRIVACY.md) for what the server keeps.
   A new device is linked by typing the 12-digit code it shows on one you
   already have. Half of the code never goes to the server: the two devices
   run a password check with it (SPAKE2), so the server can't step in
-  between. Compare safety
+  between. The account page lists your devices and when each was last used. One
+  you lost can be removed there: it's signed out at once, and everyone's
+  conversations go on without it. You can sign out a device itself too, which
+  erases what's on it. Compare safety
   numbers to be sure you're talking to the right person.
 - **Group changes** are signed but not encrypted, so the server can check them
   and keep one order: the first change for each epoch wins, and the other

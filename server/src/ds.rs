@@ -10,7 +10,7 @@ use std::collections::BTreeSet;
 use openmls::prelude::{tls_codec::Deserialize as _, *};
 use openmls_rust_crypto::RustCrypto;
 use rusqlite::{Connection, OptionalExtension, params};
-use tether_proto::{InboxKind, SendMessage, parse_credential_identity};
+use tether_proto::{InboxKind, SendMessage, credential_identity, parse_credential_identity};
 
 use crate::{
     db::{MlsStorage, now_ms},
@@ -190,6 +190,39 @@ pub fn enqueue_at(
     })
 }
 
+/// Take a device that's gone out of every conversation, and have the people
+/// in them do so too. Which ones those were, and whom to wake.
+pub fn take_out(connection: &Connection, device: &DeviceRef) -> AppResult<(Vec<String>, Vec<Delivery>)> {
+    let groups: Vec<String> = connection
+        .prepare("SELECT group_id FROM group_members WHERE device_id = ?1")?
+        .query_map(params![device.device_id], |row| row.get(0))?
+        .collect::<Result<_, _>>()?;
+    let payload = credential_identity(&device.user_id, &device.device_id);
+    let mut deliveries = Vec::new();
+    for group_id in &groups {
+        connection.execute(
+            "DELETE FROM group_members WHERE group_id = ?1 AND device_id = ?2",
+            params![group_id, device.device_id],
+        )?;
+        let others: Vec<String> = connection
+            .prepare("SELECT device_id FROM group_members WHERE group_id = ?1")?
+            .query_map(params![group_id], |row| row.get(0))?
+            .collect::<Result<_, _>>()?;
+        for other in others {
+            deliveries.push(enqueue(
+                connection,
+                &other,
+                InboxKind::DeviceRemoved,
+                group_id,
+                device,
+                payload.as_bytes(),
+                false,
+            )?);
+        }
+    }
+    Ok((groups, deliveries))
+}
+
 fn blocked_between(connection: &Connection, blocker: &str, blocked: &str) -> AppResult<bool> {
     Ok(connection
         .query_row(
@@ -321,7 +354,7 @@ pub fn commit(
     for device in &after {
         // Deleted accounts' devices stay in the tree until someone removes them.
         transaction.execute(
-            "INSERT INTO group_members (group_id, device_id) SELECT ?1, ?2 WHERE EXISTS (SELECT 1 FROM devices WHERE device_id = ?2)",
+            "INSERT INTO group_members (group_id, device_id) SELECT ?1, ?2 WHERE EXISTS (SELECT 1 FROM devices WHERE device_id = ?2 AND removed = 0)",
             params![group_id_hex, device.device_id],
         )?;
     }

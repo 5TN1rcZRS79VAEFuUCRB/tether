@@ -78,7 +78,9 @@ struct RootView: View {
 
     @ViewBuilder
     private var content: some View {
-        if let client = model.client {
+        if let client = model.client, model.signedOut {
+            SignedOutView(username: client.account().username)
+        } else if let client = model.client {
             ConversationsView(client: client)
         } else if let problem = model.problem {
             ContentUnavailableView(

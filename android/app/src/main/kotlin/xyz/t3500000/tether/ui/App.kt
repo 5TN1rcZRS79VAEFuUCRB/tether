@@ -47,6 +47,7 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.Logout
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.CallEnd
 import androidx.compose.material.icons.filled.Mic
@@ -122,6 +123,7 @@ fun App(tether: Tether) {
     val client by tether.client.collectAsStateWithLifecycle()
     val starting by tether.starting.collectAsStateWithLifecycle()
     val problem by tether.problem.collectAsStateWithLifecycle()
+    val signedOut by tether.signedOut.collectAsStateWithLifecycle()
     val call by tether.calls.active.collectAsStateWithLifecycle()
     val ringing by tether.calls.ringing.collectAsStateWithLifecycle()
     val askForCall = rememberCallPermissions()
@@ -157,6 +159,7 @@ fun App(tether: Tether) {
                     starting -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
                     problem != null -> Message("Tether couldn't open your account on this phone.", problem!!)
                     signedIn == null -> Onboarding(tether)
+                    signedOut -> SignedOut(tether, remember(signedIn) { signedIn.account().username })
                     else -> Signedin(
                         tether,
                         signedIn,
@@ -464,6 +467,38 @@ private fun Message(title: String, detail: String) {
     ) {
         Text(title, style = MaterialTheme.typography.titleLarge, textAlign = TextAlign.Center)
         Text(detail, Modifier.padding(top = 12.dp), textAlign = TextAlign.Center)
+    }
+}
+
+/** In place of the chats, which whoever has this phone now shouldn't get to read. */
+@Composable
+private fun SignedOut(tether: Tether, username: String) {
+    val scope = rememberCoroutineScope()
+    var erasing by remember { mutableStateOf(false) }
+    Column(
+        Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(32.dp),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Icon(Icons.AutoMirrored.Outlined.Logout, null, Modifier.size(56.dp), tint = MaterialTheme.colorScheme.primary)
+        Text(
+            "Signed Out",
+            Modifier.padding(top = 16.dp).semantics { heading() },
+            style = MaterialTheme.typography.headlineMedium,
+            textAlign = TextAlign.Center,
+        )
+        Text(
+            "This phone isn't part of $username's account any more: it was removed on another device, or the account was " +
+                "restored somewhere else or deleted. Messages and calls don't come in here.",
+            Modifier.padding(top = 12.dp, bottom = 32.dp).widthIn(max = 420.dp),
+            textAlign = TextAlign.Center,
+        )
+        Button({ erasing = true }, Modifier.widthIn(max = 420.dp).fillMaxWidth()) { Text("Erase and Start Over") }
+    }
+    if (erasing) {
+        Ask("Erase Tether on this phone?", "Erase", true, { erasing = false }, { scope.launch { tether.erase() } }, danger = true) {
+            Text("The chats on it are erased. Any on your other devices stay there.")
+        }
     }
 }
 

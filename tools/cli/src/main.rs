@@ -47,6 +47,12 @@ enum Command {
     },
     /// Show this device's account.
     Whoami,
+    /// List the account's devices.
+    Devices,
+    /// Sign one of the account's other devices out.
+    RemoveDevice {
+        device: String,
+    },
     /// List conversations.
     List,
     /// Show a conversation's messages.
@@ -358,6 +364,16 @@ async fn main() -> Result<()> {
         }
         Command::Whoami => {
             println!("@{}  user {}  device {}  server {}", me.username, me.user_id, me.device_id, me.server_url);
+        }
+        Command::Devices => {
+            for device in client.devices().await? {
+                let current = if device.current { "  (this one)" } else { "" };
+                println!("{}  {}  {}{current}", device.id, device.platform, device.name);
+            }
+        }
+        Command::RemoveDevice { device } => {
+            client.remove_device(&device).await?;
+            println!("Signed out.");
         }
         Command::List => {
             client.sync().await?;

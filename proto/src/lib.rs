@@ -162,6 +162,18 @@ pub struct DeviceInfo {
     pub certificate: Vec<u8>,
 }
 
+/// One of the caller's own devices, in `GET /v1/devices`. `DELETE
+/// /v1/devices/{device_id}` signs it out.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OwnDevice {
+    pub device_id: String,
+    pub name: String,
+    pub platform: String,
+    pub created_at: i64,
+    /// When it last asked the server for anything.
+    pub last_seen: i64,
+}
+
 /// `GET /v1/users/by-name/{username}` and `GET /v1/users/{user_id}`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UserInfo {

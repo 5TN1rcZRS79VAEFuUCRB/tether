@@ -313,6 +313,7 @@ impl Client {
                 device_secret: device_key.to_bytes().to_vec(),
                 session_token: Some(session.session_token.clone()),
                 inbox_seq: 0,
+                signed_out: false,
             },
         )?;
         let client = Self::assemble(connection, api, &config.data_dir)?;
@@ -400,6 +401,7 @@ impl Client {
         let signer = signer_for(&signing_key);
         api.set_token(row.session_token.clone());
         api.set_login(Login { device_id: row.device_id.clone(), signing_key });
+        api.signed_out.send_replace(row.signed_out);
         let (events, _) = broadcast::channel(256);
         Ok(Self {
             inner: Arc::new(Inner {

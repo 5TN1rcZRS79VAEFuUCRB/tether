@@ -63,6 +63,19 @@ pub fn days_ago(time: &gtk::glib::DateTime, now: &gtk::glib::DateTime) -> i64 {
     (midnight(now) - midnight(time)) / 86_400
 }
 
+/// For the list of devices: "Last used today", "Last used Mon".
+pub fn last_used(milliseconds: i64) -> String {
+    let days = match (glib::DateTime::from_unix_local(milliseconds / 1000), glib::DateTime::now_local()) {
+        (Ok(at), Ok(now)) => days_ago(&at, &now),
+        _ => 2,
+    };
+    match days {
+        ..=0 => "Last used today".into(),
+        1 => "Last used yesterday".into(),
+        _ => format!("Last used {}", brief(milliseconds)),
+    }
+}
+
 /// When something happened, as briefly as a list has room for: the time
 /// today, then "Yesterday", "Mon", "Dec 3", "3/12/25".
 pub fn brief(milliseconds: i64) -> String {

@@ -148,6 +148,34 @@ impl From<core::Person> for Person {
     }
 }
 
+/// One of the account's devices.
+#[derive(uniffi::Record)]
+pub struct Device {
+    pub id: String,
+    /// What it's called: the phone's model, or the computer's name.
+    pub name: String,
+    /// `ios`, `android`, `linux`, `windows` or `cli`.
+    pub platform: String,
+    /// The one this is.
+    pub current: bool,
+    pub added_at: i64,
+    /// When it was last connected to the server.
+    pub last_used: i64,
+}
+
+impl From<core::Device> for Device {
+    fn from(device: core::Device) -> Self {
+        Self {
+            id: device.id,
+            name: device.name,
+            platform: device.platform,
+            current: device.current,
+            added_at: device.added_at,
+            last_used: device.last_used,
+        }
+    }
+}
+
 #[derive(uniffi::Record)]
 pub struct Conversation {
     pub id: String,
@@ -776,12 +804,15 @@ pub enum Event {
     PictureChanged {
         id: String,
     },
+    /// This device isn't part of the account any more: `signed_out`.
+    SignedOut,
 }
 
 impl From<core::Event> for Event {
     fn from(event: core::Event) -> Self {
         match event {
             core::Event::ConversationsChanged => Self::ConversationsChanged,
+            core::Event::SignedOut => Self::SignedOut,
             core::Event::Message { message, silent } => Self::Message { message: message.into(), silent },
             core::Event::Announced { announcement } => Self::Announced { announcement: announcement.into() },
             core::Event::AnnouncementChanged { announcement } => {

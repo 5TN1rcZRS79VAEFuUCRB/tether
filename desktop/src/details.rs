@@ -166,7 +166,7 @@ impl Details {
     }
 
     fn say(&self, text: &str) {
-        self.toasts.add_toast(adw::Toast::builder().title(text).use_markup(false).build());
+        self.toasts.add_toast(dialogs::toast(text));
     }
 
     fn content(self: &Rc<Self>, conversation: &Conversation, picture: Option<&gdk::Texture>) -> gtk::Widget {

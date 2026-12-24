@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
@@ -33,10 +34,12 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.Logout
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.outlined.AlternateEmail
 import androidx.compose.material.icons.outlined.Block
 import androidx.compose.material.icons.outlined.CloudOff
+import androidx.compose.material.icons.outlined.Computer
 import androidx.compose.material.icons.outlined.DeleteForever
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Description
@@ -47,6 +50,8 @@ import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.PhotoCamera
+import androidx.compose.material.icons.outlined.Smartphone
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -77,6 +82,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
@@ -93,6 +99,8 @@ import kotlinx.coroutines.withContext
 import xyz.t3500000.tether.Tether
 import xyz.t3500000.tether.core.Conversation
 import xyz.t3500000.tether.core.ConversationState
+import xyz.t3500000.tether.core.Device
+import xyz.t3500000.tether.core.Event
 import xyz.t3500000.tether.core.Person
 import xyz.t3500000.tether.core.TetherClient
 
@@ -396,7 +404,8 @@ fun LinkDevicePage(client: TetherClient, onBack: () -> Unit) {
                 return@Column
             }
             Text(
-                "On the new device, choose “I Already Have One”, then type the 12-digit code it shows.",
+                "On the new device, choose “I Already Have One”, then type the 12-digit code it shows.\n\n" +
+                    "Only do this for your own devices: they can read your messages.",
                 textAlign = TextAlign.Center,
             )
             OutlinedTextField(
@@ -404,7 +413,9 @@ fun LinkDevicePage(client: TetherClient, onBack: () -> Unit) {
                 // As it's shown there: in groups of four.
                 onValueChange = { typed -> code = typed.filter { it.isDigit() || it == '-' || it == ' ' }.take(16); error = null },
                 label = { Text("Link code") },
-                placeholder = { Text("1234-5678-9012") },
+                placeholder = {
+                    Text("1234-5678-9012", Modifier.fillMaxWidth(), style = MaterialTheme.typography.headlineSmall, textAlign = TextAlign.Center)
+                },
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone, imeAction = ImeAction.Go),
                 keyboardActions = KeyboardActions(onGo = { link() }),
                 textStyle = MaterialTheme.typography.headlineSmall.copy(textAlign = TextAlign.Center),
@@ -432,6 +443,15 @@ fun AccountPage(
     var me by remember(client) { mutableStateOf(client.account()) }
     var renaming by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf(false) }
+    var signingOut by remember { mutableStateOf(false) }
+    // Empty until it's known, and with a server too old to say.
+    var devices by remember(client) { mutableStateOf<List<Device>>(emptyList()) }
+    suspend fun loadDevices() { runCatching { client.devices() }.onSuccess { devices = it } }
+    LaunchedEffect(client) {
+        loadDevices()
+        // One linked or removed meanwhile changes who's in the chats.
+        tether.events.collect { if (it is Event.ConversationsChanged) loadDevices() }
+    }
     val picture = rememberPicture(tether, me.userId)
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
@@ -487,6 +507,7 @@ fun AccountPage(
             SheetHeading("Privacy")
             SheetRow("Blocked People", Icons.Outlined.Block, more = true, onClick = onBlocked)
             SheetHeading("Devices")
+            for (device in devices) DeviceRow(client, device) { scope.launch { loadDevices() } }
             SheetRow("Link a Device", Icons.Outlined.Devices, detail = "Use Tether on a computer or another phone too", more = true, onClick = onLink)
             SheetHeading("Recovery key")
             RecoverySection(client, enabled = !busy)
@@ -494,6 +515,7 @@ fun AccountPage(
             SheetRow("Privacy Policy", Icons.Outlined.Lock) { runCatching { uris.openUri(PRIVACY) } }
             SheetRow("Terms of Use", Icons.Outlined.Description) { runCatching { uris.openUri(TERMS) } }
             HorizontalDivider(Modifier.padding(vertical = 8.dp))
+            if (devices.isNotEmpty()) SheetRow("Sign Out", Icons.AutoMirrored.Outlined.Logout) { signingOut = true }
             SheetRow("Delete Account", Icons.Outlined.DeleteForever, MaterialTheme.colorScheme.error) { deleting = true }
             Text(
                 listOfNotNull(version?.let { "Tether $it" }, tether.serverUrl.substringAfter("://")).joinToString(" · "),
@@ -504,7 +526,90 @@ fun AccountPage(
         }
     }
     if (deleting) DeleteAccount(tether, me.username) { deleting = false }
+    if (signingOut) SignOut(tether, client, alone = devices.size == 1) { signingOut = false }
     if (renaming) RenameSelf(client, me.username, onDone = { renaming = false }) { me = client.account(); renaming = false }
+}
+
+/** One of your devices; any but this phone can be signed out. */
+@Composable
+private fun DeviceRow(client: TetherClient, device: Device, onRemoved: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    var removing by remember(device.id) { mutableStateOf(false) }
+    var busy by remember(device.id) { mutableStateOf(false) }
+    var error by remember(device.id) { mutableStateOf<String?>(null) }
+    val phone = device.platform == "ios" || device.platform == "android"
+    Row(
+        Modifier.fillMaxWidth().padding(start = 24.dp, end = 12.dp).heightIn(min = 64.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(20.dp),
+    ) {
+        Icon(if (phone) Icons.Outlined.Smartphone else Icons.Outlined.Computer, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        Column(Modifier.weight(1f)) {
+            Text(device.name, style = MaterialTheme.typography.bodyLarge)
+            Text(
+                if (device.current) "This phone" else lastUsed(context, device.lastUsed),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        if (!device.current) {
+            TextButton({ removing = true }, Modifier.semantics { contentDescription = "Remove ${device.name}" }) { Text("Remove") }
+        }
+    }
+    if (removing) {
+        Ask("Remove ${device.name}?", if (busy) "Removing…" else "Remove", !busy, { if (!busy) removing = false }, {
+            busy = true
+            error = null
+            scope.launch {
+                runCatching { client.removeDevice(device.id) }
+                    .onSuccess { removing = false; onRemoved() }
+                    .onFailure { error = it.message ?: "Couldn't remove it." }
+                busy = false
+            }
+        }, danger = true) {
+            Text("It's signed out at once, and no messages or calls reach it any more. If you still have it, you can link it again.")
+            error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+        }
+    }
+}
+
+/** Only this phone leaves the account, unless there would be no way back into it. */
+@Composable
+private fun SignOut(tether: Tether, client: TetherClient, alone: Boolean, onDone: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    var recoverable by remember { mutableStateOf(if (alone) null else true) }
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(Unit) {
+        if (alone) runCatching { client.recoveryEnabled() }.onSuccess { recoverable = it }.onFailure { error = it.message }
+    }
+    if (recoverable == false) {
+        return AlertDialog(
+            onDismissRequest = onDone,
+            title = { Text("Set up a recovery key first") },
+            text = { Text("This is your only device. Without a recovery key, signing out would lose your account and chats for good.") },
+            confirmButton = { TextButton(onDone) { Text("OK") } },
+        )
+    }
+    Ask("Sign out of this phone?", if (busy) "Signing Out…" else "Sign Out", !busy && recoverable == true, { if (!busy) onDone() }, {
+        busy = true
+        error = null
+        scope.launch {
+            runCatching { tether.signOut() }.onFailure { error = it.message ?: "Couldn't sign out." }
+            busy = false
+        }
+    }, danger = true) {
+        Text(
+            if (alone) {
+                "Everything in Tether on this phone is erased. It's your only device: only your username and recovery key bring your " +
+                    "account and chats back, so make sure you have the key."
+            } else {
+                "Everything in Tether on this phone is erased. Your account and chats stay on your other devices."
+            },
+        )
+        error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+    }
 }
 
 /** Everyone you've blocked, to let back in. */

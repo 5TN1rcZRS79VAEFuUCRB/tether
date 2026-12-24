@@ -25,7 +25,8 @@ use crate::{
     update::Updates,
 };
 
-/// Says that the account here was deleted, until its files are gone too.
+/// Says that the account here was deleted or signed out, until its files are
+/// gone too.
 const DELETED: &str = "account-deleted";
 
 /// Open the window, or with `background` (started at login) get ready
@@ -67,7 +68,7 @@ pub fn activate(application: &adw::Application, profile: Option<String>, backgro
             if deleted.exists()
                 && let Err(error) = Client::erase(&config).and_then(|()| std::fs::remove_file(&deleted))
             {
-                return show_error(&window, "Couldn't erase your deleted account", &error.to_string());
+                return show_error(&window, "Couldn't erase your old account", &error.to_string());
             }
             if Client::exists(&config) {
                 match rt::run(Client::open(config)).await {
@@ -219,6 +220,8 @@ pub struct Ui {
     pub notifications: Notifications,
     /// When someone last moved or typed in the window (or came to it).
     touched: Rc<Cell<Instant>>,
+    /// "Signed Out" is there instead of the chats.
+    signed_out: Cell<bool>,
 }
 
 /// How long after the last touch a message in the open conversation counts
@@ -438,6 +441,7 @@ impl Ui {
             taskbar: crate::taskbar::Taskbar::new(window),
             notifications,
             touched: Rc::new(Cell::new(Instant::now())),
+            signed_out: Cell::new(false),
             pictures: pictures::Pictures::default(),
         });
         ui.list.connect_row_selected(clone!(
@@ -525,6 +529,9 @@ impl Ui {
         ui.watch_clock();
         ui.watch_use();
         crate::update::watch(&ui);
+        if ui.client.signed_out() {
+            ui.show_signed_out();
+        }
         // Handlers only hold weak references; the window keeps the UI alive until it closes.
         let keep = RefCell::new(Some(ui.clone()));
         window.connect_destroy(move |_| {
@@ -667,6 +674,12 @@ impl Ui {
                     view.reload();
                 }
                 self.queue_refresh();
+            }
+            Event::SignedOut => self.show_signed_out(),
+            // The server was wrong about that.
+            Event::ConversationsChanged if self.signed_out.get() && !self.client.signed_out() => {
+                crate::start_over();
+                self.application.quit();
             }
             Event::ConversationsChanged => {
                 self.notifications.read_elsewhere(self);
@@ -962,7 +975,7 @@ impl Ui {
         // In the log too: toasts are often the only sign something went wrong.
         tracing::info!(text, "toast");
         // Not markup: it may have a file's or someone's name in it.
-        self.toasts.add_toast(adw::Toast::builder().title(text).use_markup(false).build());
+        self.toasts.add_toast(dialogs::toast(text));
     }
 
     pub fn add_toast(&self, toast: adw::Toast) {
@@ -1482,16 +1495,86 @@ impl Ui {
         self.pictures.get(&self.client, user_id)
     }
 
-    /// Delete the account from the server, then start over: what's on this
-    /// computer goes once nothing uses it any more.
+    /// Delete the account from the server, then start over.
     pub async fn delete_account(&self, username: String) -> anyhow::Result<()> {
         let client = self.client.clone();
         rt::run(async move { client.delete_account(&username).await }).await?;
+        self.erase()
+    }
+
+    /// Take this computer out of the account, then start over.
+    pub async fn sign_out(&self) -> anyhow::Result<()> {
+        let client = self.client.clone();
+        rt::run(async move { client.sign_out().await }).await?;
+        self.erase()
+    }
+
+    /// Start over without what's on this computer: it goes once nothing uses
+    /// it any more.
+    fn erase(&self) -> anyhow::Result<()> {
         let profile = std::env::var("TETHER_PROFILE").ok().filter(|profile| !profile.is_empty());
         std::fs::write(keystore::data_dir(profile.as_deref()).join(DELETED), "")?;
         crate::start_over();
         self.application.quit();
         Ok(())
+    }
+
+    /// This computer was removed from the account: say so in place of the
+    /// chats, which whoever has it now shouldn't get to read.
+    fn show_signed_out(self: &Rc<Self>) {
+        if self.signed_out.replace(true) {
+            return;
+        }
+        self.calls.hang_up(None);
+        self.notifications.close_all();
+        while let Some(dialog) = self.window.visible_dialog() {
+            dialog.force_close();
+        }
+        for name in self.application.list_actions() {
+            let action = self.application.lookup_action(&name).and_downcast::<gio::SimpleAction>();
+            if let Some(action) = action.filter(|_| !["quit", "close-window", "about"].contains(&name.as_str())) {
+                action.set_enabled(false);
+            }
+        }
+        let erase = gtk::Button::builder()
+            .label("Erase and Start Over…")
+            .halign(gtk::Align::Center)
+            .css_classes(["pill", "suggested-action"])
+            .build();
+        let page = adw::StatusPage::builder()
+            .icon_name("system-log-out-symbolic")
+            .title("Signed Out")
+            .description(format!(
+                "This computer isn't part of {}'s account any more: it was removed on another device, or the account \
+                 was restored somewhere else or deleted. Messages and calls don't come in here.",
+                self.client.username()
+            ))
+            .child(&erase)
+            .build();
+        let toolbar = adw::ToolbarView::new();
+        toolbar.add_top_bar(&adw::HeaderBar::new());
+        toolbar.set_content(Some(&page));
+        self.window.set_content(Some(&toolbar));
+        erase.grab_focus();
+        erase.connect_clicked(clone!(
+            #[weak(rename_to = ui)]
+            self,
+            move |_| {
+                glib::spawn_future_local(async move {
+                    let sure = dialogs::confirm(
+                        &ui.window,
+                        "Erase Tether on This Computer?",
+                        "The chats on it are erased. Any on your other devices stay there.",
+                        "Erase",
+                    );
+                    if sure.await
+                        && let Err(error) = ui.erase()
+                    {
+                        show_error(&ui.window, "Couldn't erase your old account", &error.to_string());
+                    }
+                });
+            }
+        ));
     }
 }
 

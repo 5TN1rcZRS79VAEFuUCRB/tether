@@ -16,7 +16,7 @@ use axum::{
     },
     http::{HeaderMap, StatusCode, header, request::Parts},
     response::{IntoResponse, Response},
-    routing::{get, post, put},
+    routing::{delete, get, post, put},
 };
 use ed25519_dalek::{Signature, Verifier, VerifyingKey};
 use openmls::prelude::{tls_codec::Deserialize as _, *};
@@ -29,9 +29,9 @@ use tether_proto::{
     ChallengeResponse, ChangeUsername, ClaimKeyPackages, ClaimedKeyPackage, ClaimedKeyPackages, CommitAccepted,
     CreateGroup, DeleteAccount, DeviceEvent, DeviceInfo, GroupStatus, InboxItem, InboxKind, InboxPage, KeyPackageCount,
     LinkApproval, LinkComplete, LinkCreated, LinkInfo, LinkRequest, LoginRequest, MessageAccepted, NewDevice,
-    OngoingCall, OngoingCallRequest, RecoverInfo, RecoverRequest, RecoverStart, RegisterPush, RegisterRequest,
-    ReportRequest, SendCommit, SendMessage, SendProposal, SendSignal, SessionResponse, SetBackup, SetPicture,
-    SetRecovery, StreamEvent, UploadKeyPackages, UserInfo, cert::DeviceCertificate,
+    OngoingCall, OngoingCallRequest, OwnDevice, RecoverInfo, RecoverRequest, RecoverStart, RegisterPush,
+    RegisterRequest, ReportRequest, SendCommit, SendMessage, SendProposal, SendSignal, SessionResponse, SetBackup,
+    SetPicture, SetRecovery, StreamEvent, UploadKeyPackages, UserInfo, cert::DeviceCertificate,
 };
 use tower_http::services::ServeFile;
 
@@ -254,6 +254,8 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/unblock", post(unblock))
         .route("/v1/report", post(report))
         .route("/v1/account/delete", post(delete_account))
+        .route("/v1/devices", get(own_devices))
+        .route("/v1/devices/{device_id}", delete(remove_device))
         .with_state(state)
         .layer(axum::middleware::from_fn(note_refusals))
 }
@@ -493,20 +495,26 @@ async fn login(State(state): State<AppState>, Json(request): Json<LoginRequest>)
             if found == 0 {
                 return Err(AppError::unauthorized());
             }
-            let device: Option<(String, Vec<u8>)> = transaction
+            let device: Option<(String, Vec<u8>, bool, bool)> = transaction
                 .query_row(
-                    "SELECT d.user_id, d.signature_key FROM devices d JOIN users u ON u.user_id = d.user_id
-                     WHERE d.device_id = ?1 AND d.removed = 0 AND u.banned = 0",
+                    "SELECT d.user_id, d.signature_key, d.removed, u.banned FROM devices d
+                     JOIN users u ON u.user_id = d.user_id WHERE d.device_id = ?1",
                     params![request.device_id],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
                 )
                 .optional()?;
-            let (user_id, key) = device.ok_or_else(AppError::unauthorized)?;
+            let (user_id, key, removed, banned) = device.ok_or_else(AppError::signed_out)?;
             let key: [u8; 32] = key.try_into().map_err(|_| AppError::unauthorized())?;
             let signature = Signature::from_slice(&request.signature).map_err(|_| AppError::unauthorized())?;
             VerifyingKey::from_bytes(&key)
                 .and_then(|key| key.verify(&proto::login_message(&request.challenge), &signature))
                 .map_err(|_| AppError::unauthorized())?;
+            if removed {
+                return Err(AppError::signed_out());
+            }
+            if banned {
+                return Err(AppError::unauthorized());
+            }
             let session = new_session(&transaction, &DeviceRef { user_id, device_id: request.device_id })?;
             transaction.commit()?;
             Ok(session)
@@ -1411,7 +1419,7 @@ async fn recover(
     }
     check_uuid(&request.device_id)?;
     check_new_device(&request.device)?;
-    let (session, deliveries) = state
+    let (session, deliveries, old) = state
         .db
         .call(move |connection| {
             let transaction = connection.transaction()?;
@@ -1430,40 +1438,11 @@ async fn recover(
             let mut groups = std::collections::BTreeSet::new();
             let mut deliveries = Vec::new();
             for device in &old {
-                let theirs: Vec<String> = transaction
-                    .prepare("SELECT group_id FROM group_members WHERE device_id = ?1")?
-                    .query_map(params![device], |row| row.get(0))?
-                    .collect::<Result<_, _>>()?;
-                // The people in each conversation take the old device out of it.
-                let gone = DeviceRef { user_id: user_id.clone(), device_id: device.clone() };
-                let payload = proto::credential_identity(&user_id, device);
-                for group_id in &theirs {
-                    transaction.execute(
-                        "DELETE FROM group_members WHERE group_id = ?1 AND device_id = ?2",
-                        params![group_id, device],
-                    )?;
-                    let others: Vec<String> = transaction
-                        .prepare("SELECT device_id FROM group_members WHERE group_id = ?1")?
-                        .query_map(params![group_id], |row| row.get(0))?
-                        .collect::<Result<_, _>>()?;
-                    for other in others {
-                        deliveries.push(ds::enqueue(
-                            &transaction,
-                            &other,
-                            InboxKind::DeviceRemoved,
-                            group_id,
-                            &gone,
-                            payload.as_bytes(),
-                            false,
-                        )?);
-                    }
-                }
+                let device = DeviceRef { user_id: user_id.clone(), device_id: device.clone() };
+                let (theirs, told) = ds::take_out(&transaction, &device)?;
                 groups.extend(theirs);
-                // Signed out for good; nobody can add them anywhere again.
-                transaction.execute("UPDATE devices SET removed = 1 WHERE device_id = ?1", params![device])?;
-                transaction.execute("DELETE FROM sessions WHERE device_id = ?1", params![device])?;
-                transaction.execute("DELETE FROM key_packages WHERE device_id = ?1", params![device])?;
-                transaction.execute("DELETE FROM inbox WHERE device_id = ?1", params![device])?;
+                deliveries.extend(told);
+                sign_out(&transaction, &device.device_id)?;
             }
             insert_device(&transaction, &user_id, &request.device_id, &request.device, &request.certificate)?;
             transaction.execute("UPDATE devices SET announced = 0 WHERE device_id = ?1", params![request.device_id])?;
@@ -1476,11 +1455,84 @@ async fn recover(
             let device = DeviceRef { user_id, device_id: request.device_id.clone() };
             let session = new_session(&transaction, &device)?;
             transaction.commit()?;
-            Ok((session, deliveries))
+            Ok((session, deliveries, old))
         })
         .await?;
+    old.iter().for_each(|device| state.notifier.close(device));
     state.deliver(deliveries).await;
     Ok(Json(session))
+}
+
+/// Signed out for good; nobody can add it anywhere again.
+fn sign_out(connection: &Connection, device_id: &str) -> AppResult<()> {
+    connection.execute(
+        "UPDATE devices SET removed = 1, push_service = NULL, push_token = NULL, voip_token = NULL WHERE device_id = ?1",
+        params![device_id],
+    )?;
+    for table in ["sessions", "key_packages", "inbox", "rejoins"] {
+        connection.execute(&format!("DELETE FROM {table} WHERE device_id = ?1"), params![device_id])?;
+    }
+    Ok(())
+}
+
+/// The caller's devices, the oldest first.
+async fn own_devices(State(state): State<AppState>, Auth(caller): Auth) -> AppResult<Json<Vec<OwnDevice>>> {
+    let devices = state
+        .db
+        .call(move |connection| {
+            Ok(connection
+                .prepare(
+                    "SELECT device_id, name, platform, created_at, last_seen FROM devices
+                     WHERE user_id = ?1 AND removed = 0 ORDER BY created_at",
+                )?
+                .query_map(params![caller.user_id], |row| {
+                    Ok(OwnDevice {
+                        device_id: row.get(0)?,
+                        name: row.get(1)?,
+                        platform: row.get(2)?,
+                        created_at: row.get(3)?,
+                        last_seen: row.get(4)?,
+                    })
+                })?
+                .collect::<Result<_, _>>()?)
+        })
+        .await?;
+    Ok(Json(devices))
+}
+
+/// Sign one of the caller's devices out (this one, or one that was lost) and
+/// take it out of every conversation. Not the last: nothing could bring the
+/// account's conversations to a new device any more.
+async fn remove_device(
+    State(state): State<AppState>,
+    Auth(caller): Auth,
+    Path(device_id): Path<String>,
+) -> AppResult<StatusCode> {
+    let device = DeviceRef { user_id: caller.user_id, device_id };
+    let gone = device.device_id.clone();
+    let deliveries = state
+        .db
+        .call(move |connection| {
+            let transaction = connection.transaction()?;
+            let devices: Vec<String> = transaction
+                .prepare("SELECT device_id FROM devices WHERE user_id = ?1 AND removed = 0")?
+                .query_map(params![device.user_id], |row| row.get(0))?
+                .collect::<Result<_, _>>()?;
+            if !devices.contains(&device.device_id) {
+                return Err(AppError::not_found("unknown_device", "That device isn't in your account any more."));
+            }
+            if devices.len() == 1 {
+                return Err(AppError::conflict("last_device", "This is your only device."));
+            }
+            let (_, deliveries) = ds::take_out(&transaction, &device)?;
+            sign_out(&transaction, &device.device_id)?;
+            transaction.commit()?;
+            Ok(deliveries)
+        })
+        .await?;
+    state.notifier.close(&gone);
+    state.deliver(deliveries).await;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// Keep one of the caller's uploads as a group's picture (or none). Any

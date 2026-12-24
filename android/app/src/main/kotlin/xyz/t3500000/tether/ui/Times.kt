@@ -37,6 +37,13 @@ fun briefTime(context: Context, milliseconds: Long): String {
     }
 }
 
+/** For the list of devices. */
+fun lastUsed(context: Context, milliseconds: Long): String = when (daysAgo(milliseconds)) {
+    1 -> "Last used yesterday"
+    in 2..Int.MAX_VALUE -> "Last used ${briefTime(context, milliseconds)}"
+    else -> "Last used today"
+}
+
 /** For the line between days in a chat. */
 fun dayName(context: Context, milliseconds: Long): String {
     val days = daysAgo(milliseconds)

@@ -14,7 +14,7 @@ use gtk::{
 };
 use tether_core::Person;
 
-use crate::{pictures, rt, ui::Ui};
+use crate::{dialogs, pictures, rt, ui::Ui};
 
 /// Someone (or a chat) in a list, with their picture.
 pub fn row(name: &str, picture: Option<&gdk::Texture>) -> adw::ActionRow {
@@ -287,7 +287,7 @@ pub fn new_chat(ui: &Rc<Ui>) {
                     Err(error) => {
                         picker.root.set_sensitive(true);
                         picker.search.grab_focus();
-                        toasts.add_toast(adw::Toast::new(&error.to_string()));
+                        toasts.add_toast(dialogs::toast(&error.to_string()));
                     }
                 }
             });
@@ -386,7 +386,7 @@ pub fn new_group(ui: &Rc<Ui>) {
                         }
                         Err(error) => {
                             create.set_sensitive(true);
-                            toasts.add_toast(adw::Toast::new(&error.to_string()));
+                            toasts.add_toast(dialogs::toast(&error.to_string()));
                         }
                     }
                 }
@@ -450,7 +450,7 @@ pub fn add_to(ui: &Rc<Ui>, conversation_id: &str, done: impl Fn() + 'static) {
                         }
                         Err(error) => {
                             add.set_sensitive(true);
-                            toasts.add_toast(adw::Toast::new(&error.to_string()));
+                            toasts.add_toast(dialogs::toast(&error.to_string()));
                         }
                     }
                 }

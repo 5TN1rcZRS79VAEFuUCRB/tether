@@ -539,9 +539,10 @@ private struct FollowNewest: ViewModifier {
     @Binding var following: Bool
     /// Well up from the newest message.
     @Binding var away: Bool
-    /// The chat opens at the newest message without gliding there.
-    @State private var opened = Date.now
-    /// When a glide to the newest message was last asked for from here.
+    /// When the first messages came. The chat opens at the newest one
+    /// without gliding there.
+    @State private var opened: Date?
+    /// When going to the newest message was last asked for from here.
     @State private var asked = Date.distantPast
     /// One is going on, for as long as it takes: on a busy phone that can be seconds.
     @State private var gliding = false
@@ -556,6 +557,7 @@ private struct FollowNewest: ViewModifier {
             // Not while reading further up, unless you sent it.
             guard following || newest?.outgoing == true else { return }
             following = true
+            if old == nil { opened = .now }
             toNewest(animated: old != nil)
         }
         if #available(iOS 18, *) {
@@ -566,7 +568,9 @@ private struct FollowNewest: ViewModifier {
                     case .tracking:
                         break
                     case .animating:
-                        gliding = asked > .now - 1
+                        // What moves while the chat opens is SwiftUI making
+                        // room, even when nothing here asked for a glide.
+                        gliding = opening || asked > .now - 1
                         // To somewhere else in the chat.
                         if !gliding { following = false }
                     case .idle:
@@ -596,7 +600,7 @@ private struct FollowNewest: ViewModifier {
                         try? await Task.sleep(for: .milliseconds(20))
                         settling = false
                         guard following else { return }
-                        toNewest(animated: opened.timeIntervalSinceNow < -1)
+                        toNewest(animated: !opening)
                         // Heights that settled on the way can leave it short.
                         try? await Task.sleep(for: .milliseconds(400))
                         if following { toNewest(animated: false) }
@@ -624,9 +628,11 @@ private struct FollowNewest: ViewModifier {
         }
     }
 
+    private var opening: Bool { opened.map { $0 > .now - 1.5 } ?? true }
+
     private func toNewest(animated: Bool) {
         guard newest != nil else { return }
-        if animated { asked = .now }
+        asked = .now
         withAnimation(animated ? .snappy(duration: 0.25) : nil) { scroll.scrollTo(Self.end, anchor: .bottom) }
     }
 }

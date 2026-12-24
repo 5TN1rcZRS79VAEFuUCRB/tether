@@ -33,6 +33,23 @@ export TETHER_SERVER=http://127.0.0.1:18095 TETHER_DATA="$work/bob"
 cli=target/debug/tether-cli
 for _ in $(seq 30); do "$cli" register bob && break; sleep 1; done
 
+# Another device of alice's: the iPhone links it, and removes it or is
+# removed by it.
+laptop() {
+    until "$cli" read alice | grep -q "link my laptop"; do sleep 1; done
+    TETHER_DATA="$work/laptop" "$cli" link --device Laptop > "$work/link.txt" 2>&1 &
+    linking=$!
+    until code=$(grep -oE '[0-9]{4}-[0-9]{4}-[0-9]{4}' "$work/link.txt" | head -1) && [ -n "$code" ]; do sleep 1; done
+    "$cli" send alice "the code is $code"
+    wait "$linking"
+    until TETHER_DATA="$work/laptop" "$cli" read bob | grep -q "take this phone off"; do
+        # Removed itself.
+        TETHER_DATA="$work/laptop" "$cli" devices > "$work/devices.txt" || return 0
+        sleep 1
+    done
+    TETHER_DATA="$work/laptop" "$cli" remove-device "$(awk '$2 == "ios" { print $1 }' "$work/devices.txt")"
+}
+
 bob() {
     tries=0
     until "$cli" accept alice; do
@@ -59,7 +76,11 @@ bob() {
     "$cli" send alice see https://example.com
     "$cli" voice alice ios/Tests/tone.ogg --ms 3000
     # Something to scroll through: pictures of all shapes between short and long texts.
-    until "$cli" read alice | grep -q "send pictures"; do sleep 1; done
+    until "$cli" read alice | grep -q "send pictures"; do
+        # The quick test has none.
+        if "$cli" read alice | grep -q "link my laptop"; then laptop; return; fi
+        sleep 1
+    done
     icon=ios/Tether/Assets.xcassets/AppIcon.appiconset/icon.png
     shapes=("300 900" "900 300" "600 600" "80 700" "1000 420")
     for n in $(seq 1 30); do
@@ -102,6 +123,7 @@ bob() {
     "$cli" send alice "end of the filler"
     until "$cli" read alice | grep -q "send a gif"; do sleep 1; done
     "$cli" send-file alice ios/Tests/moving.gif
+    laptop
 }
 bob > "$work/bob.log" 2>&1 &
 pids+=($!)

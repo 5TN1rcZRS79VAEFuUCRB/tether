@@ -221,6 +221,10 @@ CREATE TABLE drafts (
 -- Marked as unread by hand, to come back to: this device's own say.
 ALTER TABLE conversations ADD COLUMN marked INTEGER NOT NULL DEFAULT 0;
 "#,
+    r#"
+-- The server said that this device isn't part of the account any more.
+ALTER TABLE account ADD COLUMN signed_out INTEGER NOT NULL DEFAULT 0;
+"#,
 ];
 
 /// Open (or create) the database at `path`, unlocked with `key`.
@@ -272,13 +276,15 @@ pub struct AccountRow {
     pub device_secret: Vec<u8>,
     pub session_token: Option<String>,
     pub inbox_seq: u64,
+    /// The server said this device isn't part of the account any more.
+    pub signed_out: bool,
 }
 
 pub fn load_account(connection: &Connection) -> Result<Option<AccountRow>> {
     Ok(connection
         .query_row(
-            "SELECT server_url, user_id, username, device_id, identity_secret, device_secret, session_token, inbox_seq
-             FROM account WHERE id = 1",
+            "SELECT server_url, user_id, username, device_id, identity_secret, device_secret, session_token, inbox_seq,
+                    signed_out FROM account WHERE id = 1",
             [],
             |row| {
                 Ok(AccountRow {
@@ -290,6 +296,7 @@ pub fn load_account(connection: &Connection) -> Result<Option<AccountRow>> {
                     device_secret: row.get(5)?,
                     session_token: row.get(6)?,
                     inbox_seq: row.get::<_, i64>(7)? as u64,
+                    signed_out: row.get(8)?,
                 })
             },
         )

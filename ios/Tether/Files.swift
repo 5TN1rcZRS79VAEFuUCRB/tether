@@ -186,7 +186,7 @@ struct AttachmentView: View {
                 Image(uiImage: image)
                     .resizable()
                     .chatSize(pixels)
-                    .overlay { if let moving { MovingPicture(data: moving).id(attachment.fileId).allowsHitTesting(false) } }
+                    .overlay { if let moving { MovingPicture(data: moving).id(attachment.fileId).allowsHitTesting(false).accessibilityHidden(true) } }
                     .clipShape(.rect(cornerRadius: 12))
                     .accessibilityLabel(attachment.spoken)
                     .accessibilityIdentifier(attachment.name)
@@ -410,7 +410,7 @@ private struct AlbumSquare: View {
         Group {
             if let image = loaded ?? Thumbnails.known(attachment) {
                 Image(uiImage: image).resizable().scaledToFill()
-                    .overlay { if let moving { MovingPicture(data: moving).id(attachment.fileId).allowsHitTesting(false) } }
+                    .overlay { if let moving { MovingPicture(data: moving).id(attachment.fileId).allowsHitTesting(false).accessibilityHidden(true) } }
             } else {
                 Rectangle().fill(.quaternary).overlay { Fetching(client: client, attachment: attachment, quiet: true) }
             }

@@ -12,6 +12,8 @@ struct AccountView: View {
     @State private var error: String?
     @State private var newKey: NewKey?
     @State private var linking = false
+    /// Empty until it's known, and with a server too old to say.
+    @State private var devices: [Device] = []
     /// Bumped after a username change, to show the new one.
     @State private var renamed = 0
 
@@ -46,9 +48,15 @@ struct AccountView: View {
                     NavigationLink { NotificationsView(client: client) } label: { Label("Notifications", systemImage: "bell.badge") }
                     NavigationLink { BlockedView(client: client) } label: { Label("Blocked People", systemImage: "hand.raised") }
                 }
-                Section { Button("Link a Device", systemImage: "laptopcomputer.and.iphone") { linking = true } }
+                Section("Devices") {
+                    ForEach(devices, id: \.id) { device in
+                        DeviceRow(client: client, device: device) { Task { await loadDevices() } }
+                    }
+                    Button("Link a Device", systemImage: "plus") { linking = true }
+                }
                 RecoverySection(client: client, key: $newKey)
                 Section {
+                    if !devices.isEmpty { SignOutButton(client: client, alone: devices.count == 1) }
                     NavigationLink("Delete Account") { DeleteAccountView(client: client) }.foregroundStyle(.red)
                 }
                 Section {
@@ -70,6 +78,11 @@ struct AccountView: View {
         // Out here because the recovery section's buttons come and go, and
         // would take the key along before it's been saved.
         .sheet(isPresented: $linking) { LinkDeviceView(client: client) }
+        .task { await loadDevices() }
+        // One linked or removed meanwhile changes who's in the chats.
+        .onReceive(model.events) { event in
+            if case .conversationsChanged = event { Task { await loadDevices() } }
+        }
         .sheet(item: $newKey) { RecoveryKeyView(key: $0.id) }
         .onChange(of: newKey == nil) { model.showingKey = newKey != nil }
         .onChange(of: picked) {
@@ -83,6 +96,10 @@ struct AccountView: View {
                 }
             }
         }
+    }
+
+    private func loadDevices() async {
+        if let loaded = try? await client.devices(), loaded != devices { devices = loaded }
     }
 
     private func apply(_ image: Data?) {

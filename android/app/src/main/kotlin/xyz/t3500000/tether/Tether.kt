@@ -73,6 +73,8 @@ class Tether(private val app: Application) {
     val starting: StateFlow<Boolean> = startingState
     /** The account on this phone couldn't be opened. */
     val problem: StateFlow<String?> = problemState
+    /** This phone was removed from the account: what's on it is out of sight until it's erased. */
+    val signedOut = MutableStateFlow(false)
     val events: SharedFlow<Event> = eventFlow
     val calls = Calls(app, this, scope)
     val updates = Updates(app, scope, this)
@@ -222,7 +224,16 @@ class Tether(private val app: Application) {
             }
             is Event.AnnouncementChanged -> notifications.change(event.announcement)
             is Event.AnnouncementGone -> notifications.withdraw(event.conversationId, event.id)
-            is Event.ConversationsChanged -> clientState.value?.let(::clearRead)
+            is Event.ConversationsChanged -> clientState.value?.let {
+                clearRead(it)
+                // The server can have been wrong about that.
+                if (signedOut.value) signedOut.value = it.signedOut()
+            }
+            is Event.SignedOut -> {
+                signedOut.value = true
+                calls.hangUp()
+                notifications.forget()
+            }
             else -> Unit
         }
     }
@@ -342,11 +353,22 @@ class Tether(private val app: Application) {
 
     /** Delete the account, everywhere, and everything of it on this phone. */
     suspend fun deleteAccount(username: String) {
-        val client = clientState.value ?: return
-        client.deleteAccount(username)
+        clientState.value?.deleteAccount(username)
+        erase()
+    }
+
+    /** Take this phone out of the account, and erase it. */
+    suspend fun signOut() {
+        clientState.value?.signOut()
+        erase()
+    }
+
+    /** Everything of the account on this phone goes. */
+    suspend fun erase() {
         calls.hangUp()
-        client.disconnect()
+        clientState.value?.disconnect()
         clientState.value = null
+        signedOut.value = false
         listed = null
         drafts.value = emptyMap()
         notifications.forget()
@@ -366,6 +388,7 @@ class Tether(private val app: Application) {
                 eventFlow.tryEmit(event)
             }
         })
+        signedOut.value = client.signedOut()
         clientState.value = client
         if (foreground) {
             client.setInUse(true)

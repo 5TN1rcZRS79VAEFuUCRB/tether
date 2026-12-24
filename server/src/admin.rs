@@ -5,7 +5,6 @@ use std::path::Path;
 use clap::Subcommand;
 use rand::RngCore;
 use rusqlite::{Connection, OptionalExtension, params};
-use tether_proto::InboxKind;
 
 use crate::{
     db::{Db, now_ms, set_setting, setting},
@@ -60,33 +59,8 @@ pub fn delete_account(connection: &mut Connection, username: &str) -> AppResult<
         .query_map(params![user_id], |row| row.get(0))?
         .collect::<Result<_, _>>()?;
     for device_id in &devices {
-        let groups: Vec<String> = transaction
-            .prepare("SELECT group_id FROM group_members WHERE device_id = ?1")?
-            .query_map(params![device_id], |row| row.get(0))?
-            .collect::<Result<_, _>>()?;
-        let gone = DeviceRef { user_id: user_id.clone(), device_id: device_id.clone() };
-        let payload = tether_proto::credential_identity(&user_id, device_id);
-        for group_id in groups {
-            transaction.execute(
-                "DELETE FROM group_members WHERE group_id = ?1 AND device_id = ?2",
-                params![group_id, device_id],
-            )?;
-            let others: Vec<String> = transaction
-                .prepare("SELECT device_id FROM group_members WHERE group_id = ?1")?
-                .query_map(params![group_id], |row| row.get(0))?
-                .collect::<Result<_, _>>()?;
-            for other in others {
-                deliveries.push(ds::enqueue(
-                    &transaction,
-                    &other,
-                    InboxKind::DeviceRemoved,
-                    &group_id,
-                    &gone,
-                    payload.as_bytes(),
-                    false,
-                )?);
-            }
-        }
+        let device = DeviceRef { user_id: user_id.clone(), device_id: device_id.clone() };
+        deliveries.extend(ds::take_out(&transaction, &device)?.1);
         transaction.execute("DELETE FROM inbox WHERE device_id = ?1", params![device_id])?;
     }
     let blobs: Vec<String> = transaction
