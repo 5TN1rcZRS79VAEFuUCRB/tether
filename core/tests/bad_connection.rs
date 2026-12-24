@@ -279,6 +279,8 @@ async fn someone_new_gets_their_name_also_after_a_restart() {
     let dm = alice.start_dm("bob").await.unwrap();
     alice.send_text(&dm, "hi").await.unwrap();
     // Her message comes, but not who she is, and then the app closes.
+    // For what the notification says, and again after.
+    line.lose_next(&format!("/v1/users/{}", alice.account().user_id), Lost::Request);
     line.lose_next(&format!("/v1/users/{}", alice.account().user_id), Lost::Request);
     let _ = bob.sync().await;
     assert!(line.all_lost());
