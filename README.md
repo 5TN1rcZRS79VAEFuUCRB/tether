@@ -47,16 +47,23 @@ See the [privacy policy](PRIVACY.md) for what the server keeps.
   someone's picture stays in a small window when you go to another app.
 - **On the device**, everything is kept in a SQLCipher database whose key lives
   in the platform's key store.
-- **Push notifications** carry ids only.
+- **Notifications** say what a message says, show its photo and who it's from,
+  and can be answered or marked as read where they are. They change when the
+  message is edited, and go when it's deleted or read on another device.
+  Reactions to your messages, and mentions in groups you muted, count too;
+  what they show is up to you, on each device: name and message, just the
+  name, or neither. A missed call offers to call back. Push notifications
+  only wake the app and carry nothing but ids.
 - **Finding your way**: the box over the chats finds them by name or by who's
   in them, and starts a chat with a username you haven't talked to yet. What
   you were writing stays in its chat (on iPhones even after the app was
   closed), lines mark each day and what's new, and a chat's name at the top
   opens its details: who's in it, safety numbers, leaving and blocking.
-  On the phones, hold a chat to pin or mute it, drag a message sideways to
-  answer it (to the right on Android, to the left on iPhones and iPads), hold
-  one to react, tap one for its time, and answer or mark as read straight from
-  a notification. Pinning and muting are kept on that phone alone. Other
+  A chat can be muted for an hour, eight hours, a week, or until you turn it
+  back on. On the phones, hold a chat to pin or mute it, drag a message
+  sideways to answer it (to the right on Android, to the left on iPhones and
+  iPads), hold one to react, and tap one for its time. Pinning and muting are
+  kept on that device alone. Other
   Android apps can share pictures, files and text into a chat. On the desktop,
   point at a message for its buttons, drop files on a chat to send them, and
   press Ctrl+? for the keyboard shortcuts.
@@ -140,7 +147,8 @@ To install it for your user, with a launcher entry and icon, run
 
 The local database key is kept in the system keyring (GNOME Keyring, KWallet
 or any Secret Service). To try several accounts on one machine, give each a
-profile: `TETHER_PROFILE=second cargo run -p tether-desktop`.
+profile: `TETHER_PROFILE=second cargo run -p tether-desktop`. To use a server
+of your own, start it with `TETHER_SERVER=http://127.0.0.1:8095`.
 
 Files picked with the paperclip, or pictures and files pasted with Ctrl+V,
 wait above the message box until you send; what you type goes with them as
@@ -184,7 +192,7 @@ every push and keeps the result as a download on the run.
 
 ```powershell
 desktop\windows\bundle.ps1
-iscc /DVersion=0.2.46 desktop\windows\tether.iss
+iscc /DVersion=0.2.47 desktop\windows\tether.iss
 ```
 
 It installs for the current user, without an administrator prompt, and
