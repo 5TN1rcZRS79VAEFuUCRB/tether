@@ -188,6 +188,7 @@ pub struct BadConnection {
     slow: std::sync::Arc<std::sync::atomic::AtomicBool>,
     lose: std::sync::Arc<std::sync::Mutex<Vec<(String, Lost)>>>,
     sent: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    asked: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
 }
 
 impl BadConnection {
@@ -199,6 +200,7 @@ impl BadConnection {
             slow: Default::default(),
             lose: Default::default(),
             sent: Default::default(),
+            asked: Default::default(),
         };
         let (this, upstream) = (connection.clone(), server.url.trim_start_matches("http://").to_owned());
         tokio::spawn(async move {
@@ -228,6 +230,11 @@ impl BadConnection {
     /// How many bytes of answers have come through.
     pub fn sent(&self) -> usize {
         self.sent.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// The paths asked for since the last time.
+    pub fn take_asked(&self) -> Vec<String> {
+        std::mem::take(&mut *self.asked.lock().unwrap())
     }
 
     /// Whether everything that was to go missing has.
@@ -264,7 +271,9 @@ impl BadConnection {
                 key.eq_ignore_ascii_case(name).then(|| value.trim().to_owned())
             })
         };
-        let fate = self.fate(head.split_whitespace().nth(1)?);
+        let path = head.split_whitespace().nth(1)?;
+        self.asked.lock().unwrap().push(path.to_owned());
+        let fate = self.fate(path);
         if fate == Some(Lost::Request) {
             return None;
         }

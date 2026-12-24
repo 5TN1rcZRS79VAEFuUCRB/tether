@@ -333,6 +333,127 @@ async fn what_news_calls_for_is_done_also_after_a_restart() {
     assert_eq!(texts(&alice, &dm), Vec::<String>::new());
 }
 
+fn reactions(client: &Client, conversation: &str, message: &str) -> Vec<String> {
+    let messages = client.messages(conversation, None, 50).unwrap();
+    let found = messages.iter().find(|found| found.id == message).unwrap();
+    found.reactions.iter().map(|reaction| reaction.emoji.clone()).collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_you_do_to_messages_shows_at_once_and_goes_later() {
+    let server = server("").await;
+    let (line, alice, bob, dm) = alice_and_bob(&server).await;
+    let config = ClientConfig { server_url: line.url.clone(), ..server.client_config("alice-laptop") };
+    let typo = alice.send_text(&dm, "helo").await.unwrap().id;
+    let regretted = alice.send_text(&dm, "never mind").await.unwrap().id;
+    let from_bob = bob.send_text(&dm, "a joke").await.unwrap().id;
+    sync_all(&[&bob, &alice]).await;
+
+    line.set_offline(true);
+    alice.react(&dm, &from_bob, Some("👍")).await.unwrap();
+    alice.react(&dm, &from_bob, Some("😂")).await.unwrap();
+    alice.edit_message(&dm, &typo, "hello").await.unwrap();
+    alice.react(&dm, &regretted, Some("👎")).await.unwrap();
+    alice.delete_message(&dm, &regretted).await.unwrap();
+    alice.send_read_receipt(&dm).await.unwrap();
+    assert_eq!(reactions(&alice, &dm, &from_bob), ["😂"]);
+    assert_eq!(texts(&alice, &dm), ["alice: hello", "bob: a joke"]);
+    // To one that hasn't gone itself, too.
+    let waiting = alice.send_text(&dm, "still here?").await.unwrap().id;
+    alice.react(&dm, &waiting, Some("🤔")).await.unwrap();
+
+    // The app is closed before there's a connection again, which then drops
+    // once more halfway.
+    drop(alice);
+    let alice = Client::open(config).await.unwrap();
+    line.set_offline(false);
+    line.lose_next(&format!("/v1/groups/{dm}/messages"), Lost::Request);
+    let _ = alice.sync().await;
+    assert!(line.all_lost());
+    sync_all(&[&alice, &bob, &alice]).await;
+    assert_eq!(reactions(&bob, &dm, &from_bob), ["😂"]);
+    assert_eq!(reactions(&bob, &dm, &waiting), ["🤔"]);
+    assert_eq!(texts(&bob, &dm), ["alice: hello", "bob: a joke", "alice: still here?"]);
+    let messages = bob.messages(&dm, None, 50).unwrap();
+    assert!(messages.iter().any(|message| message.id == regretted && message.body == MessageBody::Deleted));
+    assert_eq!(messages.iter().find(|message| message.id == from_bob).unwrap().seen_by, 1);
+
+    // It's all been said: nothing goes twice.
+    line.take_asked();
+    alice.sync().await.unwrap();
+    assert!(!line.take_asked().iter().any(|path| path.ends_with("/messages")));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn whats_done_to_a_message_goes_by_itself_once_theres_a_connection() {
+    let server = server("").await;
+    let (line, alice, bob, dm) = alice_and_bob(&server).await;
+    let from_bob = bob.send_text(&dm, "a joke").await.unwrap().id;
+    let stream = alice.spawn_stream();
+    alice.sync().await.unwrap();
+    // One request goes missing; the live connection never drops.
+    line.lose_next(&format!("/v1/groups/{dm}/messages"), Lost::Request);
+    alice.react(&dm, &from_bob, Some("👍")).await.unwrap();
+    let arrived = tokio::time::timeout(Duration::from_secs(10), async {
+        while reactions(&bob, &dm, &from_bob).is_empty() {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            bob.sync().await.unwrap();
+        }
+    })
+    .await;
+    stream.abort();
+    assert!(arrived.is_ok());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_group_made_on_a_bad_connection_gets_everyone_later() {
+    let server = server("").await;
+    let (line, alice, bob, _) = alice_and_bob(&server).await;
+    let carol = server.register("carol", "phone").await;
+
+    // The group is made, but nobody can be added to it yet.
+    line.lose_next("/v1/keypackages/claim", Lost::Request);
+    let group = alice.create_group("Friends", &["bob".into(), "carol".into()]).await.unwrap();
+    assert!(line.all_lost());
+    assert_eq!(notices(&alice, &group), ["bob, carol will be added once there's a connection."]);
+    // What's written meanwhile is for them too.
+    line.set_offline(true);
+    alice.send_text(&group, "welcome").await.unwrap();
+    alice.rename_group(&group, "Best friends").await.unwrap();
+    assert_eq!(alice.conversation(&group).unwrap().title, "Best friends");
+    line.set_offline(false);
+    sync_all(&[&alice, &bob, &carol]).await;
+    for client in [&bob, &carol] {
+        assert_eq!(texts(client, &group), ["alice: welcome"]);
+        assert_eq!(client.conversation(&group).unwrap().title, "Best friends");
+    }
+
+    // Dave is added, but what the group is gets lost on the way.
+    let dave = server.register("dave", "phone").await;
+    line.lose_next(&format!("/v1/groups/{group}/messages"), Lost::Request);
+    alice.add_members(&group, &["dave".into()]).await.unwrap();
+    assert!(line.all_lost());
+    sync_all(&[&alice, &dave]).await;
+    assert_eq!(dave.conversation(&group).unwrap().title, "Best friends");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn opening_the_app_doesnt_ask_about_every_conversation() {
+    let server = server("").await;
+    let (line, alice, _bob, _) = alice_and_bob(&server).await;
+    for number in 0..5 {
+        alice.create_group(&format!("Group {number}"), &["bob".into()]).await.unwrap();
+    }
+    alice.sync().await.unwrap();
+    drop(alice);
+    line.take_asked();
+    let config = ClientConfig { server_url: line.url.clone(), ..server.client_config("alice-laptop") };
+    let alice = Client::open(config).await.unwrap();
+    alice.sync().await.unwrap();
+    let asked = line.take_asked();
+    assert!(asked.iter().filter(|path| path.starts_with("/v1/users/")).count() <= 2, "{asked:?}");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_big_file_says_how_far_it_is_and_can_be_stopped() {
     let server = server("").await;

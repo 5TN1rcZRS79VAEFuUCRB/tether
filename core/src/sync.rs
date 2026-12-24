@@ -235,8 +235,9 @@ impl Client {
             self.inner.outbox.notify_one();
         }
         // Outside the lock: sending goes on meanwhile.
+        let looked = self.run_tasks(&[&[Task::Name], &[Task::Picture]], None).await;
         self.share_history(false).await;
-        result
+        result.and(looked)
     }
 
     /// Show a second direct conversation with the same person as one.
@@ -794,67 +795,118 @@ impl Client {
         Ok(())
     }
 
-    /// Do the network work that what arrived asked for (see todo.rs). Caller
-    /// holds the op lock.
-    pub(crate) async fn run_follow_ups(&self) -> Result<()> {
-        let mut result = Ok(());
-        // Joining and leaving are written in the order they happened. The
-        // rest is done kind by kind, with what earlier ones just found.
-        for kinds in [
-            &[Task::Settle][..],
-            &[Task::Meta],
-            &[Task::OwnDevices],
-            &[Task::GoneDevice],
-            &[Task::AddBack],
-            &[Task::Proposals],
-            &[Task::Verify],
-            &[Task::Joined, Task::Left],
-            &[Task::Picture],
-            &[Task::Profile],
-            &[Task::Renamed],
-            &[Task::Name],
-            &[Task::Accepted],
-            &[Task::KeyPackages],
-        ] {
-            let work = todo::list(&self.db(), kinds)?;
-            for (task, todo) in work {
-                match self.do_task(task, &todo).await {
-                    Ok(()) => todo::done(&self.db(), &todo)?,
-                    // It stays for the next time.
-                    Err(error) if error.is_temporary() => {
-                        tracing::info!("follow-up work has to wait: {error}");
-                        result = result.and(Err(error));
-                    }
-                    // Gone or damaged: wait for them to announce another.
-                    Err(error) if matches!(task, Task::Picture | Task::Name | Task::Renamed) => {
-                        tracing::warn!(?task, ?todo, "follow-up work failed: {error}");
-                        todo::done(&self.db(), &todo)?;
-                    }
-                    Err(error) => {
-                        tracing::warn!(?task, ?todo, "follow-up work failed: {error}");
-                        todo::failed(&self.db(), &todo)?;
-                        result = result.and(Err(error));
-                    }
-                }
-            }
-        }
+    /// Do what's left to do (see todo.rs). Caller holds the op lock.
+    async fn run_follow_ups(&self) -> Result<()> {
+        // Kind by kind, with what earlier ones just found. Joining and
+        // leaving are written in the order they happened.
+        let result = self
+            .run_tasks(
+                &[
+                    &[Task::Settle],
+                    &[Task::AddPerson],
+                    &[Task::OwnDevices],
+                    &[Task::GoneDevice],
+                    &[Task::AddBack],
+                    &[Task::Meta],
+                    &[Task::Say],
+                    &[Task::Read],
+                    &[Task::Proposals],
+                    &[Task::Verify],
+                    &[Task::Joined, Task::Left],
+                    &[Task::Profile],
+                    &[Task::Renamed],
+                    &[Task::Accepted],
+                    &[Task::KeyPackages],
+                ],
+                None,
+            )
+            .await;
         // Commits above may have let more items in.
         self.sync_inbox_locked().await?;
         result
     }
 
-    async fn do_task(&self, task: Task, todo: &Todo) -> Result<()> {
-        let (id, user) = (&todo.group_id, &todo.user_id);
-        match task {
+    /// Do one kind of thing for a conversation, just written down: now, or
+    /// once there's a connection. Caller holds the op lock.
+    pub(crate) async fn do_soon(&self, task: Task, conversation_id: &str) -> Result<()> {
+        match self.run_tasks(&[&[task]], Some(conversation_id)).await {
+            Err(error) if error.is_temporary() => {
+                self.inner.news.notify_one();
+                Ok(())
+            }
+            result => result,
+        }
+    }
+
+    /// Do what's written down of these kinds (for one conversation, if
+    /// given). What fails for want of a connection stays, for the next time.
+    pub(crate) async fn run_tasks(&self, all: &[&[Task]], conversation_id: Option<&str>) -> Result<()> {
+        let mut result = Ok(());
+        let mut unreachable = 0;
+        for kinds in all {
+            let work = todo::list(&self.db(), kinds, conversation_id)?;
+            for todo in work {
+                if todo.task == Task::Say && self.is_unsent(&todo.group_id, &todo.about)? {
+                    continue;
+                }
+                match self.do_task(&todo).await {
+                    Ok(()) => {
+                        unreachable = 0;
+                        todo::done(&self.db(), &todo)?;
+                    }
+                    Err(error) if error.is_temporary() => {
+                        tracing::info!(task = ?todo.task, "this has to wait: {error}");
+                        result = result.and(Err(error));
+                        unreachable += 1;
+                        // The rest would only fail the same way.
+                        if unreachable == 2 {
+                            return result;
+                        }
+                        // These go in order.
+                        if todo.task == Task::Say {
+                            break;
+                        }
+                    }
+                    // Gone or damaged: wait for them to announce another.
+                    Err(error) if matches!(todo.task, Task::Picture | Task::Name | Task::Renamed) => {
+                        tracing::warn!(?todo, "that failed: {error}");
+                        todo::done(&self.db(), &todo)?;
+                    }
+                    Err(error) => {
+                        tracing::warn!(task = ?todo.task, group = %todo.group_id, "that failed: {error}");
+                        if todo.task == Task::Say {
+                            todo::done(&self.db(), &todo)?;
+                        } else {
+                            todo::failed(&self.db(), &todo)?;
+                        }
+                        result = result.and(Err(error));
+                    }
+                }
+            }
+        }
+        result
+    }
+
+    async fn do_task(&self, todo: &Todo) -> Result<()> {
+        let (id, about) = (&todo.group_id, &todo.about);
+        match todo.task {
             Task::Settle => self.settle_pending_commit(id).await,
+            Task::AddPerson => self.finish_group(id).await,
             Task::Meta => self.send_meta(id).await,
+            Task::Say => {
+                let envelope: Envelope =
+                    serde_json::from_str(&todo.detail).map_err(|error| Error::Invalid(error.to_string()))?;
+                let quiet = matches!(envelope.body, Body::Preview { .. });
+                self.send_envelope_with(id, &envelope, false, quiet).await.map(drop)
+            }
+            Task::Read => self.send_read(id, todo.detail.parse().unwrap_or_default()).await,
             Task::OwnDevices => self.add_own_devices().await,
-            Task::GoneDevice => self.remove_gone_device(id, user, &todo.detail).await,
-            Task::AddBack => self.add_back(id, user).await,
+            Task::GoneDevice => self.remove_gone_device(id, about, &todo.detail).await,
+            Task::AddBack => self.add_back(id, about).await,
             Task::Proposals => self.commit_proposals(id).await,
             Task::Verify => self.verify_members(id).await,
-            Task::Joined | Task::Left => self.say_who_came_or_went(todo, task == Task::Joined).await,
-            Task::Picture => self.fetch_picture(user).await,
+            Task::Joined | Task::Left => self.say_who_came_or_went(todo).await,
+            Task::Picture => self.fetch_picture(about).await,
             Task::Profile => {
                 let active = self
                     .db()
@@ -865,17 +917,17 @@ impl Client {
                     .unwrap_or(false);
                 if active { self.send_profile(id).await } else { Ok(()) }
             }
-            Task::Renamed => self.send_envelope_with(id, &Envelope::new(Body::Profile), false, true).await.map(|_| ()),
-            Task::Name => self.look_up_name(user).await,
+            Task::Renamed => self.send_envelope_with(id, &Envelope::new(Body::Profile), false, true).await.map(drop),
+            Task::Name => self.look_up_name(about).await,
             Task::Accepted => self.send_accepted(id).await,
             Task::KeyPackages => self.replenish_key_packages().await,
         }
     }
 
     /// Write "bob joined." (or left) in a conversation, once.
-    async fn say_who_came_or_went(&self, todo: &Todo, joined: bool) -> Result<()> {
-        let known = crate::client::person(&self.db(), &todo.user_id)?.is_some();
-        if !known && let Err(error) = self.refresh_user(&todo.user_id).await {
+    async fn say_who_came_or_went(&self, todo: &Todo) -> Result<()> {
+        let known = crate::client::person(&self.db(), &todo.about)?.is_some();
+        if !known && let Err(error) = self.refresh_user(&todo.about).await {
             if error.is_temporary() {
                 return Err(error);
             }
@@ -885,8 +937,9 @@ impl Client {
         {
             let mut connection = self.db();
             let transaction = connection.transaction()?;
-            let name = username_or(&transaction, &todo.user_id, "Someone");
-            let text = if joined { format!("{name} joined.") } else { format!("{name} left.") };
+            let name = username_or(&transaction, &todo.about, "Someone");
+            let what = if todo.task == Task::Joined { "joined" } else { "left" };
+            let text = format!("{name} {what}.");
             add_notice(&transaction, &todo.group_id, text, &mut events)?;
             todo::done(&transaction, todo)?;
             transaction.commit()?;
@@ -932,7 +985,7 @@ impl Client {
     /// Add back someone who restored their account on a new device.
     async fn add_back(&self, conversation_id: &str, user_id: &str) -> Result<()> {
         if self.add_devices(conversation_id, &[user_id.to_owned()]).await? {
-            self.send_meta(conversation_id).await?;
+            todo::for_group(&self.db(), Task::Meta, conversation_id)?;
         }
         self.db()
             .execute("DELETE FROM rejoins WHERE group_id = ?1 AND user_id = ?2", params![conversation_id, user_id])?;
@@ -960,9 +1013,14 @@ impl Client {
             .query_map([], |row| row.get(0))?
             .collect::<std::result::Result<_, _>>()?;
         let me = self.account().user_id.clone();
+        // Once, rather than for every conversation.
+        self.refresh_user(&me).await?;
         for id in ids {
+            if self.not_in_group(&id, std::slice::from_ref(&me))?.is_empty() {
+                continue;
+            }
             if self.add_devices(&id, std::slice::from_ref(&me)).await? {
-                self.send_meta(&id).await?;
+                todo::for_group(&self.db(), Task::Meta, &id)?;
             }
         }
         Ok(())
@@ -1044,12 +1102,11 @@ impl Client {
     pub fn spawn_stream(&self) -> tokio::task::JoinHandle<()> {
         let client = self.clone();
         tokio::spawn(async move {
-            let news = tokio::sync::Notify::new();
             let stream = async {
                 let mut backoff = Duration::from_secs(1);
                 loop {
                     let started = tokio::time::Instant::now();
-                    if let Err(error) = client.stream_once(&news).await {
+                    if let Err(error) = client.stream_once().await {
                         tracing::info!("the live connection dropped: {error}");
                     }
                     // It worked for a while, so the server is probably fine.
@@ -1060,13 +1117,14 @@ impl Client {
                     backoff = (backoff * 2).min(Duration::from_secs(30));
                 }
             };
-            tokio::join!(stream, client.fetch_news(&news), client.keep_sending(), client.watch_calls());
+            tokio::join!(stream, client.fetch_news(), client.keep_sending(), client.watch_calls());
         })
     }
 
     /// Fetch what's waiting whenever there's news, and keep trying while the
     /// server can't be reached: the notice doesn't come twice.
-    async fn fetch_news(&self, news: &tokio::sync::Notify) {
+    async fn fetch_news(&self) {
+        let news = &self.inner.news;
         loop {
             news.notified().await;
             let mut backoff = Duration::from_secs(1);
@@ -1105,7 +1163,8 @@ impl Client {
         }
     }
 
-    async fn stream_once(&self, news: &tokio::sync::Notify) -> Result<()> {
+    async fn stream_once(&self) -> Result<()> {
+        let news = &self.inner.news;
         let socket = match self.connect_stream().await? {
             Ok(socket) => socket,
             Err(tungstenite::Error::Http(response)) if response.status() == 401 => {

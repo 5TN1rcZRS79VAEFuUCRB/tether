@@ -12,6 +12,7 @@ use crate::{
     client::Client,
     error::{Error, Result},
     payload::{Attachment, Body, Envelope},
+    todo,
     views::{Event, Message, MessageBody, MessageStatus},
 };
 
@@ -220,6 +221,10 @@ impl Client {
             stay_behind(&self.db(), conversation_id, *time)?;
         }
         self.changed(conversation_id, message_id);
+        // Reactions and the like can go after it.
+        if result.is_ok() && todo::anything_about(&self.db(), conversation_id, message_id)? {
+            self.inner.news.notify_one();
+        }
         if result.is_ok()
             && let Some(text) = text
         {
@@ -231,6 +236,7 @@ impl Client {
     async fn send_envelopes(&self, message: &Waiting) -> Result<i64> {
         let id = &message.conversation_id;
         self.finish_dm(id).await?;
+        self.finish_group(id).await?;
         let target = message.message_id.clone();
         // An earlier try may have got through without this device hearing of
         // it, so what was changed or deleted since is said separately too.
@@ -381,6 +387,12 @@ impl Client {
             crate::sync::apply_edit(&connection, conversation_id, message_id, &self.inner.account.user_id, text)?;
         }
         Ok(unsent)
+    }
+
+    /// Whether a message is still to go (or couldn't).
+    pub(crate) fn is_unsent(&self, conversation_id: &str, message_id: &str) -> Result<bool> {
+        let status = status_of(&self.db(), conversation_id, message_id)?;
+        Ok(matches!(status.as_deref(), Some("sending" | "failed")))
     }
 
     /// Delete a message that hasn't gone yet. `false` if it has. Caller holds

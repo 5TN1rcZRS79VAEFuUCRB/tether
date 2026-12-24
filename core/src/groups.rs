@@ -275,6 +275,25 @@ impl Client {
         Ok(group_devices(&load_group(&provider, conversation_id)?).iter().any(|(user, _)| user == user_id))
     }
 
+    /// Those of this account's devices, or someone else's, that aren't in a
+    /// group, going by what's known here.
+    pub(crate) fn not_in_group(&self, conversation_id: &str, user_ids: &[String]) -> Result<Vec<String>> {
+        let connection = self.db();
+        let present: BTreeSet<String> = {
+            let provider = Provider::new(self.crypto(), &connection);
+            group_devices(&load_group(&provider, conversation_id)?).into_iter().map(|(_, device)| device).collect()
+        };
+        let mut wanted = Vec::new();
+        for user_id in user_ids {
+            let devices: Vec<String> = connection
+                .prepare("SELECT device_id FROM devices WHERE user_id = ?1")?
+                .query_map(params![user_id], |row| row.get(0))?
+                .collect::<std::result::Result<_, _>>()?;
+            wanted.extend(devices.into_iter().filter(|device| !present.contains(device)));
+        }
+        Ok(wanted)
+    }
+
     /// Those of `user_ids` who aren't in the group, by name.
     fn missing(&self, conversation_id: &str, user_ids: &[String]) -> Result<Vec<String>> {
         let mut names = Vec::new();
@@ -302,20 +321,59 @@ impl Client {
         let _op = self.inner.op.lock().await;
         let id = self.new_group(ConversationKind::Group, Some(name)).await?;
         self.mark_contacts(&people)?;
-        let mut users = vec![self.account().user_id.clone()];
-        users.extend(people.iter().cloned());
-        self.add_devices(&id, &users).await?;
-        self.send_meta(&id).await?;
-        // The group's there without them; say so rather than leave them out quietly.
-        let missing = self.missing(&id, &people)?;
-        if !missing.is_empty() {
-            let mut events = Vec::new();
-            let text = format!("{} couldn't be added. Try again later.", missing.join(", "));
-            crate::sync::add_notice(&self.db(), &id, text, &mut events)?;
-            events.into_iter().for_each(|event| self.emit(event));
+        {
+            let mut connection = self.db();
+            let transaction = connection.transaction()?;
+            for user in std::iter::once(&self.account().user_id).chain(&people) {
+                todo::add(&transaction, Task::AddPerson, &id, user, "")?;
+            }
+            transaction.commit()?;
+        }
+        if let Err(error) = self.finish_group(&id).await {
+            if !error.is_temporary() {
+                return Err(error);
+            }
+            // It's there already, so they come later rather than it a second time.
+            self.inner.news.notify_one();
+            let missing = self.missing(&id, &people)?;
+            if !missing.is_empty() {
+                self.notice(&id, format!("{} will be added once there's a connection.", missing.join(", ")))?;
+            }
         }
         self.emit(Event::ConversationsChanged);
         Ok(id)
+    }
+
+    /// Get a new group to the point where everyone it was made with is in
+    /// it and knows what it is; nothing to do for any other. Caller holds the
+    /// op lock.
+    pub(crate) async fn finish_group(&self, id: &str) -> Result<()> {
+        let waiting = todo::list(&self.db(), &[Task::AddPerson], Some(id))?;
+        if waiting.is_empty() {
+            return Ok(());
+        }
+        let users: Vec<String> = waiting.iter().map(|todo| todo.about.clone()).collect();
+        match self.add_devices(id, &users).await {
+            Err(error) if error.is_temporary() => return Err(error),
+            Err(error) => tracing::warn!(conversation = %id, "couldn't add everyone: {error}"),
+            Ok(_) => {}
+        }
+        self.send_meta(id).await?;
+        // The group's there without them; say so rather than leave them out quietly.
+        let missing = self.missing(id, &users)?;
+        if !missing.is_empty() {
+            self.notice(id, format!("{} couldn't be added. Try again later.", missing.join(", ")))?;
+        }
+        let connection = self.db();
+        waiting.iter().try_for_each(|todo| todo::done(&connection, todo))
+    }
+
+    /// Write something in a conversation, only on this device.
+    fn notice(&self, conversation_id: &str, text: String) -> Result<()> {
+        let mut events = Vec::new();
+        crate::sync::add_notice(&self.db(), conversation_id, text, &mut events)?;
+        events.into_iter().for_each(|event| self.emit(event));
+        Ok(())
     }
 
     /// Add people to a group.
@@ -331,8 +389,9 @@ impl Client {
         }
         self.mark_contacts(&people)?;
         self.add_devices(conversation_id, &people).await?;
-        self.send_meta(conversation_id).await?;
+        todo::for_group(&self.db(), Task::Meta, conversation_id)?;
         self.emit(Event::ConversationsChanged);
+        self.do_soon(Task::Meta, conversation_id).await?;
         match self.missing(conversation_id, &people)?.as_slice() {
             [] => Ok(()),
             missing => Err(cant_be_reached(&missing.join(", "))),
@@ -345,14 +404,20 @@ impl Client {
         if name.is_empty() || name.chars().count() > 80 {
             return Err(Error::Invalid("Group names are 1 to 80 characters.".into()));
         }
-        let _op = self.inner.op.lock().await;
-        self.db().execute(
-            "UPDATE conversations SET name = ?2 WHERE group_id = ?1 AND kind = 'group'",
-            params![conversation_id, name],
-        )?;
-        self.send_meta(conversation_id).await?;
+        self.check_active(conversation_id)?;
+        {
+            let mut connection = self.db();
+            let transaction = connection.transaction()?;
+            transaction.execute(
+                "UPDATE conversations SET name = ?2 WHERE group_id = ?1 AND kind = 'group'",
+                params![conversation_id, name],
+            )?;
+            todo::for_group(&transaction, Task::Meta, conversation_id)?;
+            transaction.commit()?;
+        }
         self.emit(Event::ConversationsChanged);
-        Ok(())
+        let _op = self.inner.op.lock().await;
+        self.do_soon(Task::Meta, conversation_id).await
     }
 
     /// Remove someone (all their devices) from a group.
@@ -459,6 +524,7 @@ impl Client {
             todo::for_group(&transaction, Task::Accepted, conversation_id)?;
             transaction.commit()?;
         }
+        self.inner.news.notify_one();
         self.emit(Event::ConversationsChanged);
         Ok(())
     }
@@ -717,35 +783,22 @@ impl Client {
         for user_id in user_ids {
             self.refresh_user(user_id).await?;
         }
-        let present: BTreeSet<String> = {
-            let connection = self.db();
-            let provider = Provider::new(self.crypto(), &connection);
-            group_devices(&load_group(&provider, conversation_id)?).into_iter().map(|(_, device)| device).collect()
-        };
-        let wanted: Vec<String> = {
-            let connection = self.db();
-            let mut wanted = Vec::new();
-            for user_id in user_ids {
-                let devices: Vec<String> = connection
-                    .prepare("SELECT device_id FROM devices WHERE user_id = ?1")?
-                    .query_map(params![user_id], |row| row.get(0))?
-                    .collect::<std::result::Result<_, _>>()?;
-                wanted.extend(devices.into_iter().filter(|device| !present.contains(device)));
-            }
-            wanted
-        };
+        let wanted = self.not_in_group(conversation_id, user_ids)?;
         if wanted.is_empty() {
             return Ok(false);
         }
         let claimed: ClaimedKeyPackages = self
             .api()
-            .post("/v1/keypackages/claim", &ClaimKeyPackages { user_ids: user_ids.to_vec(), device_ids: wanted })
+            .post(
+                "/v1/keypackages/claim",
+                &ClaimKeyPackages { user_ids: user_ids.to_vec(), device_ids: wanted.clone() },
+            )
             .await?;
         let mut key_packages = Vec::new();
         {
             let connection = self.db();
             for claimed in claimed.key_packages {
-                if present.contains(&claimed.device_id) {
+                if !wanted.contains(&claimed.device_id) {
                     continue;
                 }
                 match self.check_key_package(&connection, &claimed.user_id, &claimed.device_id, &claimed.key_package) {
@@ -878,7 +931,7 @@ impl Client {
                     other => other,
                 })?;
                 if !group.is_active() {
-                    return Err(Error::Invalid("You're no longer in this conversation.".into()));
+                    return Err(left());
                 }
                 group
                     .create_message(&provider, self.signer(), &plaintext)
@@ -949,6 +1002,14 @@ impl Client {
         Ok(())
     }
 
+    /// Whether this device can say something in a conversation.
+    fn check_active(&self, conversation_id: &str) -> Result<()> {
+        self.check_joined(conversation_id)?;
+        let connection = self.db();
+        let provider = Provider::new(self.crypto(), &connection);
+        if load_group(&provider, conversation_id)?.is_active() { Ok(()) } else { Err(left()) }
+    }
+
     /// Put a new message in the conversation, to be sent.
     fn show_unsent(&self, conversation_id: &str, envelope: &Envelope, shown: MessageBody) -> Result<Message> {
         let mut message = Message {
@@ -993,7 +1054,8 @@ impl Client {
     }
 
     /// React to a message with `emoji`, replacing your earlier reaction to
-    /// it; `None` takes yours away.
+    /// it; `None` takes yours away. It shows at once, and the others hear of
+    /// it as soon as there's a connection (as with editing and deleting).
     pub async fn react(&self, conversation_id: &str, message_id: &str, emoji: Option<&str>) -> Result<()> {
         let me = self.account().user_id.clone();
         let current: Option<String> = self
@@ -1013,15 +1075,27 @@ impl Client {
             (None, Some(current)) => (current, true),
             (None, None) => return Ok(()),
         };
+        self.check_active(conversation_id)?;
+        {
+            let mut connection = self.db();
+            let transaction = connection.transaction()?;
+            if !crate::sync::apply_reaction(&transaction, conversation_id, message_id, &me, &emoji, remove)? {
+                return Ok(());
+            }
+            let body = Body::Reaction { target: message_id.to_owned(), emoji, remove };
+            todo::say(&transaction, conversation_id, message_id, body)?;
+            transaction.commit()?;
+        }
+        self.message_changed(conversation_id, message_id);
         let _op = self.inner.op.lock().await;
-        let body = Body::Reaction { target: message_id.to_owned(), emoji: emoji.clone(), remove };
-        self.send_envelope(conversation_id, &Envelope::new(body), false).await?;
-        crate::sync::apply_reaction(&self.db(), conversation_id, message_id, &me, &emoji, remove)?;
+        self.do_soon(Task::Say, conversation_id).await
+    }
+
+    fn message_changed(&self, conversation_id: &str, message_id: &str) {
         self.emit(Event::MessageChanged {
             conversation_id: conversation_id.to_owned(),
             message_id: message_id.to_owned(),
         });
-        Ok(())
     }
 
     /// Tell the others in the conversation (and your other devices) how far
@@ -1054,7 +1128,13 @@ impl Client {
         if state != "active" {
             return Ok(());
         }
+        todo::read(&self.db(), conversation_id, until)?;
         let _op = self.inner.op.lock().await;
+        self.do_soon(Task::Read, conversation_id).await
+    }
+
+    /// Caller holds the op lock.
+    pub(crate) async fn send_read(&self, conversation_id: &str, until: i64) -> Result<()> {
         self.send_envelope_with(conversation_id, &Envelope::new(Body::Read { until }), false, true).await?;
         self.db().execute(
             "UPDATE conversations SET read_sent = MAX(read_sent, ?2) WHERE group_id = ?1",
@@ -1202,55 +1282,65 @@ impl Client {
     /// Change the text of a message you sent.
     pub async fn edit_message(&self, conversation_id: &str, message_id: &str, text: &str) -> Result<()> {
         let text = checked_text(text)?;
-        let _op = self.inner.op.lock().await;
-        if self.edit_unsent(conversation_id, message_id, text)? {
-            self.emit(Event::MessageChanged {
-                conversation_id: conversation_id.to_owned(),
-                message_id: message_id.to_owned(),
-            });
-            return Ok(());
+        if self.is_unsent(conversation_id, message_id)? {
+            // It may be going right now, as it was.
+            let _op = self.inner.op.lock().await;
+            if self.edit_unsent(conversation_id, message_id, text)? {
+                self.message_changed(conversation_id, message_id);
+                return Ok(());
+            }
         }
-        self.send_envelope(
-            conversation_id,
-            &Envelope::new(Body::Edit { target: message_id.to_owned(), text: text.to_owned() }),
-            false,
-        )
-        .await?;
-        crate::sync::apply_edit(&self.db(), conversation_id, message_id, &self.account().user_id, text)?;
+        self.check_active(conversation_id)?;
+        {
+            let mut connection = self.db();
+            let transaction = connection.transaction()?;
+            let me = &self.account().user_id;
+            if !crate::sync::apply_edit(&transaction, conversation_id, message_id, me, text)? {
+                return Ok(());
+            }
+            let body = Body::Edit { target: message_id.to_owned(), text: text.to_owned() };
+            todo::say(&transaction, conversation_id, message_id, body)?;
+            transaction.commit()?;
+        }
+        self.message_changed(conversation_id, message_id);
+        {
+            let _op = self.inner.op.lock().await;
+            self.do_soon(Task::Say, conversation_id).await?;
+        }
         self.preview_link(conversation_id, message_id, text);
-        self.emit(Event::MessageChanged {
-            conversation_id: conversation_id.to_owned(),
-            message_id: message_id.to_owned(),
-        });
         Ok(())
     }
 
     /// Delete a message you sent, for everyone; one that was never sent
     /// just goes.
     pub async fn delete_message(&self, conversation_id: &str, message_id: &str) -> Result<()> {
-        let _op = self.inner.op.lock().await;
-        if self.delete_unsent(conversation_id, message_id)? {
-            self.emit(Event::MessageChanged {
-                conversation_id: conversation_id.to_owned(),
-                message_id: message_id.to_owned(),
-            });
-            self.emit(Event::ConversationsChanged);
-            return Ok(());
+        if self.is_unsent(conversation_id, message_id)? {
+            let _op = self.inner.op.lock().await;
+            if self.delete_unsent(conversation_id, message_id)? {
+                self.message_changed(conversation_id, message_id);
+                self.emit(Event::ConversationsChanged);
+                return Ok(());
+            }
         }
-        self.send_envelope(conversation_id, &Envelope::new(Body::Delete { target: message_id.to_owned() }), false)
-            .await?;
+        self.check_active(conversation_id)?;
         let file = crate::attachments::file_of(&self.db(), conversation_id, message_id)?;
-        let me = &self.account().user_id;
-        if crate::sync::apply_delete(&self.db(), me, conversation_id, message_id, me)?
-            && let Some(file) = file
         {
+            let mut connection = self.db();
+            let transaction = connection.transaction()?;
+            let me = &self.account().user_id;
+            if !crate::sync::apply_delete(&transaction, me, conversation_id, message_id, me)? {
+                return Ok(());
+            }
+            let body = Body::Delete { target: message_id.to_owned() };
+            todo::say(&transaction, conversation_id, message_id, body)?;
+            transaction.commit()?;
+        }
+        if let Some(file) = file {
             self.forget_file(&file);
         }
-        self.emit(Event::MessageChanged {
-            conversation_id: conversation_id.to_owned(),
-            message_id: message_id.to_owned(),
-        });
-        Ok(())
+        self.message_changed(conversation_id, message_id);
+        let _op = self.inner.op.lock().await;
+        self.do_soon(Task::Say, conversation_id).await
     }
 
     /// Start a call: rings everyone else in the conversation. If people are
@@ -1645,6 +1735,10 @@ pub(crate) fn member_ids(provider: &Provider, connection: &Connection, conversat
 
 /// Sending in a conversation from another device's history that this one
 /// hasn't been added to yet.
+fn left() -> Error {
+    Error::Invalid("You're no longer in this conversation.".into())
+}
+
 fn not_joined() -> Error {
     Error::Invalid(
         "This device isn't in this conversation yet. Your other device adds it as soon as it's online.".into(),

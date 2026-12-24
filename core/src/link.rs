@@ -23,7 +23,8 @@ use rusqlite::{Connection, OptionalExtension, params};
 use crate::{
     Client,
     error::{Error, Result},
-    payload::{Body, Envelope, LinkPreview},
+    payload::{Body, LinkPreview},
+    todo::{self, Task},
     views::{Event, MessageBody},
 };
 
@@ -494,18 +495,24 @@ impl Client {
             None => None,
         };
         let preview = LinkPreview { url, title: found.title, description: found.description, site: found.site, media };
-        let _op = self.inner.op.lock().await;
-        // Not if it was deleted or changed in the meantime.
         let me = self.account().user_id.clone();
-        if !apply_preview(&self.db(), conversation_id, message_id, &me, &preview)? {
-            return Ok(());
+        {
+            let mut connection = self.db();
+            let transaction = connection.transaction()?;
+            // Not if it was deleted or changed in the meantime.
+            if !apply_preview(&transaction, conversation_id, message_id, &me, &preview)? {
+                return Ok(());
+            }
+            let body = Body::Preview { target: message_id.to_owned(), preview };
+            todo::say(&transaction, conversation_id, message_id, body)?;
+            transaction.commit()?;
         }
         self.emit(Event::MessageChanged {
             conversation_id: conversation_id.to_owned(),
             message_id: message_id.to_owned(),
         });
-        let body = Body::Preview { target: message_id.to_owned(), preview };
-        self.send_envelope_with(conversation_id, &Envelope::new(body), false, true).await.map(drop)
+        let _op = self.inner.op.lock().await;
+        self.do_soon(Task::Say, conversation_id).await
     }
 
     /// For tests: look at links on this computer too.

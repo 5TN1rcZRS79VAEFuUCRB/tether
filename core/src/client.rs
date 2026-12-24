@@ -88,6 +88,8 @@ pub(crate) struct Inner {
     pub kept: crate::attachments::Kept,
     /// Something is waiting to be sent, or might go now.
     pub outbox: tokio::sync::Notify,
+    /// Something has arrived, or is to be told (see todo.rs).
+    pub news: tokio::sync::Notify,
     /// Held while uploading a waiting message's file.
     pub uploading: tokio::sync::Mutex<()>,
     /// The message whose file is being uploaded, and how many percent of it
@@ -417,6 +419,7 @@ impl Client {
                 // couldn't hear about it shows up here at the next start.
                 local_links: Default::default(),
                 kept: crate::attachments::Kept::new(data_dir),
+                news: tokio::sync::Notify::new(),
                 outbox: tokio::sync::Notify::new(),
                 uploading: tokio::sync::Mutex::default(),
                 uploaded: Mutex::default(),
@@ -570,8 +573,8 @@ impl Client {
     /// Write down what a previous run may have left: new devices of this
     /// account and used up key packages, groups with proposals to commit,
     /// those with a change of this device's that it doesn't know the outcome
-    /// of, and those with someone it hasn't looked up (their name would stay
-    /// "…").
+    /// of, those with someone it hasn't looked up (their name would stay
+    /// "…"), and announced pictures that never came.
     fn note_unfinished(&self) -> Result<()> {
         let mut connection = self.db();
         let transaction = connection.transaction()?;
@@ -581,6 +584,13 @@ impl Client {
             .prepare("SELECT group_id FROM conversations WHERE state != 'left'")?
             .query_map([], |row| row.get(0))?
             .collect::<std::result::Result<_, _>>()?;
+        let without_picture: Vec<String> = transaction
+            .prepare("SELECT user_id FROM pictures WHERE blob_id IS NOT NULL AND image IS NULL")?
+            .query_map([], |row| row.get(0))?
+            .collect::<std::result::Result<_, _>>()?;
+        for user in without_picture {
+            todo::add(&transaction, Task::Picture, "", &user, "")?;
+        }
         let provider = Provider::new(self.crypto(), &transaction);
         for id in ids {
             let Ok(group) = crate::groups::load_group(&provider, &id) else { continue };

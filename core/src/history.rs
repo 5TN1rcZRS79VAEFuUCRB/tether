@@ -24,6 +24,7 @@ use crate::{
     error::{Error, Result},
     payload::serde_bytes_compat,
     seal,
+    todo::{self, Task},
     views::Event,
 };
 
@@ -280,6 +281,9 @@ fn store_people(transaction: &Transaction, history: &History) -> Result<()> {
                 picture.image.as_ref().map(|image| &image.0)
             ],
         )?;
+        if picture.blob_id.is_some() && picture.image.is_none() {
+            todo::add(transaction, Task::Picture, "", &picture.user_id, "")?;
+        }
     }
     let mut known = readers(transaction)?;
     known.extend(history.readers.iter().cloned());
@@ -555,8 +559,14 @@ impl Client {
         let read_marks = rows(&self.db(), "SELECT group_id, user_id, until FROM read_marks", |row| {
             Ok(ReadMarkRow { group_id: row.get(0)?, user_id: row.get(1)?, until: row.get(2)? })
         })?;
-        let pictures =
-            rows(&self.db(), "SELECT user_id, changed_at, blob_id, key, sha256, mime, image FROM pictures", |row| {
+        // Someone's last picture, while their new one is on its way, isn't it.
+        let pictures = rows(
+            &self.db(),
+            "SELECT user_id, changed_at, blob_id, key, sha256, mime,
+                    CASE WHEN EXISTS (SELECT 1 FROM todo WHERE task = 'picture' AND about = pictures.user_id)
+                         THEN NULL ELSE image END
+             FROM pictures",
+            |row| {
                 Ok(PictureRow {
                     user_id: row.get(0)?,
                     changed_at: row.get(1)?,
@@ -566,7 +576,8 @@ impl Client {
                     mime: row.get(5)?,
                     image: row.get::<_, Option<Vec<u8>>>(6)?.map(Bytes),
                 })
-            })?;
+            },
+        )?;
         let mut readers = readers(&self.db())?;
         readers.push(self.account().device_id.clone());
         readers.sort();

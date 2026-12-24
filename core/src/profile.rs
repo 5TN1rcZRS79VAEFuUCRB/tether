@@ -18,6 +18,7 @@ use crate::{
     error::{Error, Result},
     payload::{Body, Envelope, Picture, Profile},
     seal,
+    todo::{self, Task},
     views::Event,
 };
 
@@ -35,24 +36,27 @@ impl Client {
         let me = self.account().user_id.clone();
         let profile = Profile { changed_at: crate::now_ms(), picture };
         {
-            let connection = self.db();
-            record_profile(&connection, &me, &profile)?;
+            let mut connection = self.db();
+            let transaction = connection.transaction()?;
+            record_profile(&transaction, &me, &profile)?;
             if let Some(bytes) = image {
-                store_image(&connection, &me, profile.changed_at, bytes)?;
+                store_image(&transaction, &me, profile.changed_at, bytes)?;
             }
+            let conversations: Vec<String> = transaction
+                .prepare("SELECT group_id FROM conversations WHERE state = 'active'")?
+                .query_map([], |row| row.get(0))?
+                .collect::<rusqlite::Result<_>>()?;
+            for id in conversations {
+                todo::for_group(&transaction, Task::Profile, &id)?;
+            }
+            transaction.commit()?;
         }
         self.emit(Event::PictureChanged { id: me });
 
         let _op = self.inner.op.lock().await;
-        let conversations: Vec<String> = {
-            let connection = self.db();
-            let mut statement = connection.prepare("SELECT group_id FROM conversations WHERE state = 'active'")?;
-            statement.query_map([], |row| row.get(0))?.collect::<rusqlite::Result<_>>()?
-        };
-        for id in conversations {
-            if let Err(error) = self.send_profile(&id).await {
-                tracing::warn!(conversation = %id, "couldn't send the new profile there: {error}");
-            }
+        if let Err(error) = self.run_tasks(&[&[Task::Profile]], None).await {
+            tracing::warn!("couldn't send the new profile everywhere: {error}");
+            self.inner.news.notify_one();
         }
         Ok(())
     }
@@ -73,15 +77,18 @@ impl Client {
         self.api().put_empty(&format!("/v1/groups/{conversation_id}/picture"), &SetPicture { blob_id }).await?;
         let profile = Profile { changed_at: crate::now_ms(), picture };
         {
-            let connection = self.db();
-            record_profile(&connection, conversation_id, &profile)?;
+            let mut connection = self.db();
+            let transaction = connection.transaction()?;
+            record_profile(&transaction, conversation_id, &profile)?;
             if let Some(bytes) = image {
-                store_image(&connection, conversation_id, profile.changed_at, bytes)?;
+                store_image(&transaction, conversation_id, profile.changed_at, bytes)?;
             }
+            todo::for_group(&transaction, Task::Meta, conversation_id)?;
+            transaction.commit()?;
         }
         self.emit(Event::PictureChanged { id: conversation_id.to_owned() });
         let _op = self.inner.op.lock().await;
-        self.send_meta(conversation_id).await?;
+        self.do_soon(Task::Meta, conversation_id).await?;
         self.emit(Event::ConversationsChanged);
         Ok(())
     }
@@ -151,7 +158,8 @@ pub(crate) enum Recorded {
     Removed,
 }
 
-/// Note someone's profile, if it's newer than the one known.
+/// Note someone's profile, if it's newer than the one known. Their last
+/// picture stays until the new one is here.
 pub(crate) fn record_profile(connection: &Connection, user_id: &str, profile: &Profile) -> Result<Recorded> {
     let known: Option<i64> = connection
         .query_row("SELECT changed_at FROM pictures WHERE user_id = ?1", params![user_id], |row| row.get(0))
@@ -164,7 +172,8 @@ pub(crate) fn record_profile(connection: &Connection, user_id: &str, profile: &P
         "INSERT INTO pictures (user_id, changed_at, blob_id, key, sha256, mime, image)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL)
          ON CONFLICT (user_id) DO UPDATE SET
-             changed_at = ?2, blob_id = ?3, key = ?4, sha256 = ?5, mime = ?6, image = NULL",
+             changed_at = ?2, blob_id = ?3, key = ?4, sha256 = ?5, mime = ?6,
+             image = CASE WHEN ?3 IS NULL THEN NULL ELSE image END",
         params![
             user_id,
             profile.changed_at,

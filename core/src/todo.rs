@@ -1,11 +1,15 @@
-//! Work that what arrived calls for and that needs the network, such as
-//! fetching someone's new picture. It's written down together with what
-//! called for it, so it still gets done when the app is ended first, which
-//! phones do all the time.
+//! Work that needs the network: what something that arrived calls for (such
+//! as fetching someone's new picture), and telling others what was changed
+//! here (such as a reaction). It's written down together with what calls for
+//! it, so it's done once there's a connection, even if the app is ended
+//! first, which phones do all the time. Messages have outbox.rs instead.
 
 use rusqlite::{Connection, params};
 
-use crate::error::Result;
+use crate::{
+    error::{Error, Result},
+    payload::{Body, Envelope},
+};
 
 /// How often something is tried again that didn't fail for want of a
 /// connection.
@@ -16,11 +20,17 @@ const TRIES: i64 = 5;
 pub(crate) enum Task {
     /// A group with a change of this device's whose answer never came.
     Settle,
-    /// A conversation whose new members haven't heard what it is.
+    /// Someone a new group was made with, to be added to it.
+    AddPerson,
+    /// A conversation whose members haven't heard what it is (now).
     Meta,
+    /// What this account did to a message: an envelope to send (`detail`).
+    Say,
+    /// How far this account has read a conversation (`detail`).
+    Read,
     /// This account got a new device: add it to every conversation.
     OwnDevices,
-    /// A device (`detail`) of `user` that the server says is gone from a group.
+    /// A device (`detail`) of someone that the server says is gone from a group.
     GoneDevice,
     /// Someone who restored their account, whose new device should be added
     /// back to a group.
@@ -52,7 +62,10 @@ impl Task {
     fn name(self) -> &'static str {
         match self {
             Self::Settle => "settle",
+            Self::AddPerson => "add_person",
             Self::Meta => "meta",
+            Self::Say => "say",
+            Self::Read => "read",
             Self::OwnDevices => "own_devices",
             Self::GoneDevice => "gone_device",
             Self::AddBack => "add_back",
@@ -71,20 +84,22 @@ impl Task {
 }
 
 /// One thing to do.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(crate) struct Todo {
     id: i64,
+    pub task: Task,
     pub group_id: String,
-    pub user_id: String,
+    /// The person or the message it's about.
+    pub about: String,
     pub detail: String,
 }
 
 /// Write down something to do. Something already there counts as new: it may
 /// be being done right now, for how things were before.
-pub(crate) fn add(connection: &Connection, task: Task, group_id: &str, user_id: &str, detail: &str) -> Result<()> {
+pub(crate) fn add(connection: &Connection, task: Task, group_id: &str, about: &str, detail: &str) -> Result<()> {
     connection.execute(
-        "INSERT OR REPLACE INTO todo (task, group_id, user_id, detail) VALUES (?1, ?2, ?3, ?4)",
-        params![task.name(), group_id, user_id, detail],
+        "INSERT OR REPLACE INTO todo (task, group_id, about, detail) VALUES (?1, ?2, ?3, ?4)",
+        params![task.name(), group_id, about, detail],
     )?;
     Ok(())
 }
@@ -94,21 +109,51 @@ pub(crate) fn for_group(connection: &Connection, task: Task, group_id: &str) -> 
     add(connection, task, group_id, "", "")
 }
 
-/// What there is to do of some kinds, the oldest first.
-pub(crate) fn list(connection: &Connection, tasks: &[Task]) -> Result<Vec<(Task, Todo)>> {
+/// Tell a conversation what changed about a message.
+pub(crate) fn say(connection: &Connection, group_id: &str, message_id: &str, body: Body) -> Result<()> {
+    if matches!(body, Body::Delete { .. }) {
+        // Nobody needs to hear anything else about it.
+        connection.execute(
+            "DELETE FROM todo WHERE task = ?1 AND group_id = ?2 AND about = ?3",
+            params![Task::Say.name(), group_id, message_id],
+        )?;
+    }
+    let envelope = serde_json::to_string(&Envelope::new(body)).map_err(|error| Error::Invalid(error.to_string()))?;
+    add(connection, Task::Say, group_id, message_id, &envelope)
+}
+
+/// Tell a conversation that you've read up to here.
+pub(crate) fn read(connection: &Connection, group_id: &str, until: i64) -> Result<()> {
+    connection.execute("DELETE FROM todo WHERE task = ?1 AND group_id = ?2", params![Task::Read.name(), group_id])?;
+    add(connection, Task::Read, group_id, "", &until.to_string())
+}
+
+/// What there is to do of some kinds (for one conversation, if given), the
+/// oldest first.
+pub(crate) fn list(connection: &Connection, tasks: &[Task], group_id: Option<&str>) -> Result<Vec<Todo>> {
     let mut found = Vec::new();
     for task in tasks {
-        let mut statement =
-            connection.prepare_cached("SELECT id, group_id, user_id, detail FROM todo WHERE task = ?1")?;
-        let rows = statement.query_map(params![task.name()], |row| {
-            Ok(Todo { id: row.get(0)?, group_id: row.get(1)?, user_id: row.get(2)?, detail: row.get(3)? })
+        let mut statement = connection.prepare_cached(
+            "SELECT id, group_id, about, detail FROM todo WHERE task = ?1 AND (?2 IS NULL OR group_id = ?2)",
+        )?;
+        let rows = statement.query_map(params![task.name(), group_id], |row| {
+            Ok(Todo { id: row.get(0)?, task: *task, group_id: row.get(1)?, about: row.get(2)?, detail: row.get(3)? })
         })?;
         for row in rows {
-            found.push((*task, row?));
+            found.push(row?);
         }
     }
-    found.sort_by_key(|(_, todo)| todo.id);
+    found.sort_by_key(|todo| todo.id);
     Ok(found)
+}
+
+/// Whether anything is to be told about a message.
+pub(crate) fn anything_about(connection: &Connection, group_id: &str, message_id: &str) -> Result<bool> {
+    Ok(connection.query_row(
+        "SELECT EXISTS (SELECT 1 FROM todo WHERE group_id = ?1 AND about = ?2)",
+        params![group_id, message_id],
+        |row| row.get(0),
+    )?)
 }
 
 /// It's done, or can't be. One written down again meanwhile stays.

@@ -36,7 +36,8 @@ See the [privacy policy](PRIVACY.md) for what the server keeps.
   device catches up and tries again.
 - **No connection?** Messages and files wait on the device and go by
   themselves, in order, once the server can be reached, for up to a day.
-  Any that still weren't sent can be tried again from their menu.
+  Any that still weren't sent can be tried again from their menu. Reactions,
+  edits and deletions show at once and reach the others the same way.
 - **Files** are encrypted on the device before upload; the key travels inside
   the encrypted message. The app says how far a transfer is, and a download that
   broke off goes on from where it was.
