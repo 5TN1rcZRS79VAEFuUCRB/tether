@@ -23,7 +23,13 @@ permissions:
   contents: read
 
 jobs:
+  # An iPhone and an iPad at the same time, on a Mac each.
   app:
+    strategy:
+      # One run then tells about both.
+      fail-fast: false
+      matrix:
+        kind: ${{ fromJSON(inputs.only && '["iPhone"]' || '["iPhone", "iPad"]') }}
     runs-on: macos-latest
     timeout-minutes: 60
     steps:
@@ -54,35 +60,34 @@ jobs:
           key: ${{ steps.core.outputs.cache-primary-key }}
       - run: brew install xcodegen
       - run: xcodegen --spec ios/project.yml
+      # With the iPad's tests, which are the shorter ones.
       - name: Build for iPhones, unsigned
+        if: matrix.kind == 'iPad'
         run: >
           xcodebuild build -project ios/Tether.xcodeproj -scheme Tether -configuration Release
           -destination generic/platform=iOS -derivedDataPath ios/build/derived CODE_SIGNING_ALLOWED=NO
           CURRENT_PROJECT_VERSION=${{ github.run_number }} -quiet
       # Signed and sent to TestFlight from our own machine.
-      - run: tar -czf ios/build/Tether-unsigned.tgz -C ios/build/derived/Build/Products/Release-iphoneos Tether.app
+      - if: matrix.kind == 'iPad'
+        run: tar -czf ios/build/Tether-unsigned.tgz -C ios/build/derived/Build/Products/Release-iphoneos Tether.app
       - uses: actions/upload-artifact@v5
+        if: matrix.kind == 'iPad'
         with:
           name: ios-unsigned
           path: ios/build/Tether-unsigned.tgz
-      - name: Test on an iPhone simulator
-        id: iphone
-        run: bash ios/test.sh iPhone
+      - name: Test on a simulator
+        run: bash ios/test.sh ${{ matrix.kind }}
         env:
           ONLY: ${{ inputs.only }}
-      - name: Test on an iPad simulator
-        # Also when the iPhone's failed: one run then tells about both.
-        if: ${{ !cancelled() && steps.iphone.outcome != 'skipped' && !inputs.only }}
-        run: bash ios/test.sh iPad
       - name: Collect the screenshots
         if: always()
         run: >
-          mkdir -p ios/build/screenshots; for kind in iPhone iPad; do
-          xcrun xcresulttool export attachments --path ios/build/$kind.xcresult --output-path ios/build/screenshots/$kind || true;
-          done
+          mkdir -p ios/build/screenshots;
+          xcrun xcresulttool export attachments --path ios/build/${{ matrix.kind }}.xcresult
+          --output-path ios/build/screenshots/${{ matrix.kind }} || true
       - uses: actions/upload-artifact@v5
         if: always()
         with:
-          name: ios-screenshots
+          name: ios-screenshots-${{ matrix.kind }}
           path: ios/build/screenshots
           if-no-files-found: ignore
