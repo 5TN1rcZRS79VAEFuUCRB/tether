@@ -62,7 +62,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ScreenShare
 import androidx.compose.material.icons.automirrored.filled.StopScreenShare
@@ -144,7 +143,6 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.app.PictureInPictureModeChangedInfo
 import androidx.core.util.Consumer
@@ -559,6 +557,8 @@ private fun Control(
 ) {
     val touch = LocalHapticFeedback.current
     val fill by animateColorAsState(color ?: Color(0xFF3A3D46), label = "control")
+    // However large the phone's letters are set, the word fits under it.
+    val size = with(LocalDensity.current) { minOf(MaterialTheme.typography.labelMedium.fontSize.toPx(), 14.dp.toPx()).toSp() }
     Column(Modifier.width(64.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         FilledIconButton(
             {
@@ -578,10 +578,8 @@ private fun Control(
                 Modifier.padding(top = 6.dp).clearAndSetSemantics {},
                 color = Color.White.copy(alpha = 0.8f),
                 style = MaterialTheme.typography.labelMedium,
-                // All of it, also when the phone is set to large letters.
-                autoSize = TextAutoSize.StepBased(6.sp, MaterialTheme.typography.labelMedium.fontSize, 0.5.sp),
+                fontSize = size,
                 maxLines = 1,
-                softWrap = false,
             )
         }
     }
