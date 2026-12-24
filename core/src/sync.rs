@@ -15,6 +15,7 @@ use crate::{
     notify::Waiting,
     payload::{self, Body, CallAction, Envelope},
     provider::Provider,
+    todo::{self, Task, Todo},
     views::{CallRecord, ConversationKind, Event, Message, MessageBody, MessageStatus},
 };
 
@@ -34,41 +35,6 @@ fn stream_timing() -> (Duration, Duration) {
 const STREAM_CHECK_EVERY: Duration = Duration::from_secs(300);
 /// How long a call has to join, before nobody being in it means it's over.
 const CALL_STARTS_WITHIN_MS: i64 = 2 * 60 * 1000;
-
-/// Work found while reading the inbox that needs the network, done after.
-#[derive(Default)]
-pub(crate) struct FollowUps {
-    /// Groups with someone's proposal (such as leaving) waiting to be committed.
-    pub proposals: BTreeSet<String>,
-    /// Groups whose new members should be checked against their certificates.
-    pub verify: BTreeSet<String>,
-    /// This account got a new device: add it to every conversation.
-    pub own_devices: bool,
-    /// A key package was used up.
-    pub key_packages: bool,
-    /// `(conversation, user, joined)`: written once the user's name is known.
-    pub membership: Vec<(String, String, bool)>,
-    /// `(conversation, user, device)`: devices the server says are gone.
-    pub gone_devices: Vec<(String, String, String)>,
-    /// `(conversation, user)`: someone who restored their account, whose new
-    /// device should be added back.
-    pub rejoins: BTreeSet<(String, String)>,
-    /// People whose new profile picture should be downloaded.
-    pub pictures: BTreeSet<String>,
-    /// Conversations that should get this account's profile (new people in them).
-    pub profiles: BTreeSet<String>,
-    /// Requests accepted here: a "read" tells this account's other devices
-    /// (and the people asking) so.
-    pub accepted: BTreeSet<String>,
-    /// Conversations to tell that this account's username changed.
-    pub renamed: BTreeSet<String>,
-    /// People (this account too) whose username should be looked up again.
-    pub names: BTreeSet<String>,
-    /// Groups with a change of this device's whose answer never came.
-    pub unsettled: BTreeSet<String>,
-    /// Conversations whose new members haven't heard what it is.
-    pub meta: BTreeSet<String>,
-}
 
 pub(crate) fn apply_edit(
     connection: &Connection,
@@ -371,7 +337,7 @@ impl Client {
             InboxKind::Commit | InboxKind::Message => self.apply_group_message(connection, item, events),
             InboxKind::DeviceAdded => {
                 if item.sender_user_id == self.account().user_id {
-                    self.follow_ups().own_devices = true;
+                    todo::add(connection, Task::OwnDevices, "", "", "")?;
                 } else if connection
                     .query_row(
                         "SELECT 1 FROM rejoins WHERE group_id = ?1 AND user_id = ?2",
@@ -384,7 +350,7 @@ impl Client {
                     // Someone who restored their account is back: add their
                     // new device, as only they can have (its certificate is
                     // checked against their identity key).
-                    self.follow_ups().rejoins.insert((item.group_id.clone(), item.sender_user_id.clone()));
+                    todo::add(connection, Task::AddBack, &item.group_id, &item.sender_user_id, "")?;
                 }
                 Ok(())
             }
@@ -401,7 +367,7 @@ impl Client {
                             params![item.group_id, user],
                         )?;
                     }
-                    self.follow_ups().gone_devices.push((item.group_id.clone(), user, device));
+                    todo::add(connection, Task::GoneDevice, &item.group_id, &user, &device)?;
                 }
                 Ok(())
             }
@@ -451,12 +417,11 @@ impl Client {
                  state = CASE WHEN ?4 AND state = 'request' THEN state ELSE ?2 END, last_activity = ?3",
             params![id, state, now, item.sender_user_id == *me],
         )?;
-        let mut follow_ups = self.follow_ups();
         if trusted && item.sender_user_id != *me {
-            follow_ups.profiles.insert(id.clone());
+            todo::for_group(connection, Task::Profile, &id)?;
         }
-        follow_ups.verify.insert(id);
-        follow_ups.key_packages = true;
+        todo::for_group(connection, Task::Verify, &id)?;
+        todo::add(connection, Task::KeyPackages, "", "", "")?;
         events.push(Event::ConversationsChanged);
         Ok(())
     }
@@ -493,7 +458,7 @@ impl Client {
             }
             ProcessedMessageContent::ProposalMessage(proposal) => {
                 group.store_pending_proposal(provider.storage(), *proposal).map_err(Error::crypto)?;
-                self.follow_ups().proposals.insert(item.group_id.clone());
+                todo::for_group(connection, Task::Proposals, &item.group_id)?;
                 Ok(())
             }
             ProcessedMessageContent::ExternalJoinProposalMessage(_)
@@ -513,16 +478,14 @@ impl Client {
                     return Ok(());
                 }
                 let after: BTreeSet<String> = group_devices(&group).into_iter().map(|(user, _)| user).collect();
-                let mut follow_ups = self.follow_ups();
                 for user in after.difference(&before) {
-                    follow_ups.membership.push((item.group_id.clone(), user.clone(), true));
-                    follow_ups.profiles.insert(item.group_id.clone());
+                    todo::add(connection, Task::Joined, &item.group_id, user, "")?;
+                    todo::for_group(connection, Task::Profile, &item.group_id)?;
                 }
                 for user in before.difference(&after) {
-                    follow_ups.membership.push((item.group_id.clone(), user.clone(), false));
+                    todo::add(connection, Task::Left, &item.group_id, user, "")?;
                 }
-                follow_ups.verify.insert(item.group_id.clone());
-                drop(follow_ups);
+                todo::for_group(connection, Task::Verify, &item.group_id)?;
                 events.push(Event::EpochChanged {
                     conversation_id: crate::merge::shown_in(connection, &item.group_id)?,
                     epoch: group.epoch().as_u64(),
@@ -593,7 +556,7 @@ impl Client {
         {
             match crate::profile::record_profile(connection, sender, profile)? {
                 crate::profile::Recorded::Download => {
-                    self.follow_ups().pictures.insert(sender.to_owned());
+                    todo::add(connection, Task::Picture, "", sender, "")?;
                 }
                 crate::profile::Recorded::Removed => events.push(Event::PictureChanged { id: sender.to_owned() }),
                 crate::profile::Recorded::Same => {}
@@ -722,7 +685,7 @@ impl Client {
                     {
                         let notice = match crate::profile::record_profile(connection, conversation_id, picture)? {
                             crate::profile::Recorded::Download => {
-                                self.follow_ups().pictures.insert(conversation_id.to_owned());
+                                todo::add(connection, Task::Picture, "", conversation_id, "")?;
                                 "changed the group picture"
                             }
                             crate::profile::Recorded::Removed => {
@@ -824,148 +787,114 @@ impl Client {
             }
             // Sent on joining and on a username change: look the name up again.
             Body::Profile => {
-                self.follow_ups().names.insert(sender.to_owned());
+                todo::add(connection, Task::Name, "", sender, "")?;
             }
             Body::Unknown => {}
         }
         Ok(())
     }
 
-    pub(crate) fn follow_ups(&self) -> std::sync::MutexGuard<'_, FollowUps> {
-        self.inner.follow_ups.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
-    }
-
-    /// Do the network work the inbox asked for. Caller holds the op lock.
+    /// Do the network work that what arrived asked for (see todo.rs). Caller
+    /// holds the op lock.
     pub(crate) async fn run_follow_ups(&self) -> Result<()> {
-        let work = std::mem::take(&mut *self.follow_ups());
         let mut result = Ok(());
-        let mut keep = |error: Error| {
-            tracing::warn!("follow-up work failed: {error}");
-            if result.is_ok() {
-                result = Err(error);
-            }
-        };
-        for id in &work.unsettled {
-            if let Err(error) = self.settle_pending_commit(id).await {
-                self.follow_ups().unsettled.insert(id.clone());
-                keep(error);
-            }
-        }
-        // With what settling just found.
-        let meta: BTreeSet<String> =
-            work.meta.iter().cloned().chain(std::mem::take(&mut self.follow_ups().meta)).collect();
-        for id in &meta {
-            if let Err(error) = self.send_meta(id).await {
-                if error.is_temporary() {
-                    self.follow_ups().meta.insert(id.clone());
+        // Joining and leaving are written in the order they happened. The
+        // rest is done kind by kind, with what earlier ones just found.
+        for kinds in [
+            &[Task::Settle][..],
+            &[Task::Meta],
+            &[Task::OwnDevices],
+            &[Task::GoneDevice],
+            &[Task::AddBack],
+            &[Task::Proposals],
+            &[Task::Verify],
+            &[Task::Joined, Task::Left],
+            &[Task::Picture],
+            &[Task::Profile],
+            &[Task::Renamed],
+            &[Task::Name],
+            &[Task::Accepted],
+            &[Task::KeyPackages],
+        ] {
+            let work = todo::list(&self.db(), kinds)?;
+            for (task, todo) in work {
+                match self.do_task(task, &todo).await {
+                    Ok(()) => todo::done(&self.db(), &todo)?,
+                    // It stays for the next time.
+                    Err(error) if error.is_temporary() => {
+                        tracing::info!("follow-up work has to wait: {error}");
+                        result = result.and(Err(error));
+                    }
+                    // Gone or damaged: wait for them to announce another.
+                    Err(error) if matches!(task, Task::Picture | Task::Name | Task::Renamed) => {
+                        tracing::warn!(?task, ?todo, "follow-up work failed: {error}");
+                        todo::done(&self.db(), &todo)?;
+                    }
+                    Err(error) => {
+                        tracing::warn!(?task, ?todo, "follow-up work failed: {error}");
+                        todo::failed(&self.db(), &todo)?;
+                        result = result.and(Err(error));
+                    }
                 }
-                keep(error);
             }
-        }
-        if work.own_devices
-            && let Err(error) = self.add_own_devices().await
-        {
-            self.follow_ups().own_devices = true;
-            keep(error);
-        }
-        for (id, user, device) in &work.gone_devices {
-            if let Err(error) = self.remove_gone_device(id, user, device).await {
-                self.follow_ups().gone_devices.push((id.clone(), user.clone(), device.clone()));
-                keep(error);
-            }
-        }
-        for (id, user) in &work.rejoins {
-            if let Err(error) = self.add_back(id, user).await {
-                self.follow_ups().rejoins.insert((id.clone(), user.clone()));
-                keep(error);
-            }
-        }
-        for id in &work.proposals {
-            if let Err(error) = self.commit_proposals(id).await {
-                self.follow_ups().proposals.insert(id.clone());
-                keep(error);
-            }
-        }
-        for id in &work.verify {
-            if let Err(error) = self.verify_members(id).await {
-                self.follow_ups().verify.insert(id.clone());
-                keep(error);
-            }
-        }
-        for (id, user, joined) in &work.membership {
-            let known = crate::client::person(&self.db(), user)?.is_some();
-            if !known && let Err(error) = self.refresh_user(user).await {
-                tracing::warn!("couldn't look up a member: {error}");
-            }
-            let mut events = Vec::new();
-            let connection = self.db();
-            let name = username_or(&connection, user, "Someone");
-            let text = if *joined { format!("{name} joined.") } else { format!("{name} left.") };
-            add_notice(&connection, id, text, &mut events)?;
-            drop(connection);
-            for event in events {
-                self.emit(event);
-            }
-        }
-        for user in &work.pictures {
-            match self.fetch_picture(user).await {
-                Ok(()) => {}
-                Err(error @ Error::Network(_)) => {
-                    self.follow_ups().pictures.insert(user.clone());
-                    keep(error);
-                }
-                // Gone or damaged: wait for them to announce another.
-                Err(error) => tracing::warn!(user = %user, "couldn't get a profile picture: {error}"),
-            }
-        }
-        for id in &work.profiles {
-            let active = self
-                .db()
-                .query_row("SELECT state = 'active' FROM conversations WHERE group_id = ?1", params![id], |row| {
-                    row.get::<_, bool>(0)
-                })
-                .optional()?
-                .unwrap_or(false);
-            if active && let Err(error) = self.send_profile(id).await {
-                self.follow_ups().profiles.insert(id.clone());
-                keep(error);
-            }
-        }
-        for id in &work.renamed {
-            match self.send_envelope_with(id, &Envelope::new(Body::Profile), false, true).await {
-                Ok(_) => {}
-                Err(error @ Error::Network(_)) => {
-                    self.follow_ups().renamed.insert(id.clone());
-                    keep(error);
-                }
-                Err(error) => tracing::warn!(conversation = %id, "couldn't announce the new username: {error}"),
-            }
-        }
-        for user in &work.names {
-            match self.look_up_name(user).await {
-                Ok(()) => {}
-                Err(error @ Error::Network(_)) => {
-                    self.follow_ups().names.insert(user.clone());
-                    keep(error);
-                }
-                Err(error) => tracing::warn!(user = %user, "couldn't look up a username: {error}"),
-            }
-        }
-        for id in &work.accepted {
-            if let Err(error) = self.send_accepted(id).await {
-                self.follow_ups().accepted.insert(id.clone());
-                keep(error);
-            }
-        }
-        if work.key_packages
-            && let Err(error) = self.replenish_key_packages().await
-        {
-            self.follow_ups().key_packages = true;
-            keep(error);
         }
         // Commits above may have let more items in.
         self.sync_inbox_locked().await?;
         result
+    }
+
+    async fn do_task(&self, task: Task, todo: &Todo) -> Result<()> {
+        let (id, user) = (&todo.group_id, &todo.user_id);
+        match task {
+            Task::Settle => self.settle_pending_commit(id).await,
+            Task::Meta => self.send_meta(id).await,
+            Task::OwnDevices => self.add_own_devices().await,
+            Task::GoneDevice => self.remove_gone_device(id, user, &todo.detail).await,
+            Task::AddBack => self.add_back(id, user).await,
+            Task::Proposals => self.commit_proposals(id).await,
+            Task::Verify => self.verify_members(id).await,
+            Task::Joined | Task::Left => self.say_who_came_or_went(todo, task == Task::Joined).await,
+            Task::Picture => self.fetch_picture(user).await,
+            Task::Profile => {
+                let active = self
+                    .db()
+                    .query_row("SELECT state = 'active' FROM conversations WHERE group_id = ?1", params![id], |row| {
+                        row.get::<_, bool>(0)
+                    })
+                    .optional()?
+                    .unwrap_or(false);
+                if active { self.send_profile(id).await } else { Ok(()) }
+            }
+            Task::Renamed => self.send_envelope_with(id, &Envelope::new(Body::Profile), false, true).await.map(|_| ()),
+            Task::Name => self.look_up_name(user).await,
+            Task::Accepted => self.send_accepted(id).await,
+            Task::KeyPackages => self.replenish_key_packages().await,
+        }
+    }
+
+    /// Write "bob joined." (or left) in a conversation, once.
+    async fn say_who_came_or_went(&self, todo: &Todo, joined: bool) -> Result<()> {
+        let known = crate::client::person(&self.db(), &todo.user_id)?.is_some();
+        if !known && let Err(error) = self.refresh_user(&todo.user_id).await {
+            if error.is_temporary() {
+                return Err(error);
+            }
+            tracing::warn!("couldn't look up a member: {error}");
+        }
+        let mut events = Vec::new();
+        {
+            let mut connection = self.db();
+            let transaction = connection.transaction()?;
+            let name = username_or(&transaction, &todo.user_id, "Someone");
+            let text = if joined { format!("{name} joined.") } else { format!("{name} left.") };
+            add_notice(&transaction, &todo.group_id, text, &mut events)?;
+            todo::done(&transaction, todo)?;
+            transaction.commit()?;
+        }
+        for event in events {
+            self.emit(event);
+        }
+        Ok(())
     }
 
     /// Remove a device the server says was deleted, after checking that its

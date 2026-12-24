@@ -1,7 +1,7 @@
 //! The client: one signed-in device.
 
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::HashMap,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
@@ -25,6 +25,7 @@ use crate::{
     provider::Provider,
     seal::{self, LinkKey},
     store::{self, AccountRow},
+    todo::{self, Task},
     views::{Account, Event, Person},
 };
 
@@ -77,7 +78,6 @@ pub(crate) struct Inner {
     /// Held while changing MLS state, so sending and syncing never interleave.
     pub op: OpLock,
     pub events: broadcast::Sender<Event>,
-    pub follow_ups: Mutex<crate::sync::FollowUps>,
     pub typing: Mutex<crate::signals::Typing>,
     /// When this device last looked for a newer history backup; held while
     /// sharing history.
@@ -318,7 +318,7 @@ impl Client {
         // set up a second time.
         if let Err(error) = client.replenish_key_packages().await {
             tracing::warn!("couldn't upload key packages yet: {error}");
-            client.follow_ups().key_packages = true;
+            todo::add(&client.db(), Task::KeyPackages, "", "", "")?;
         }
         Ok(client)
     }
@@ -354,13 +354,7 @@ impl Client {
             store::load_account(&connection)?.ok_or_else(|| Error::NotFound("The account".into()))?.server_url;
         let api = Api::new(&server_url)?;
         let client = Self::assemble(connection, api, &config.data_dir)?;
-        {
-            // Catch up on anything a previous run didn't finish.
-            let mut follow_ups = client.follow_ups();
-            follow_ups.own_devices = true;
-            follow_ups.key_packages = true;
-            (follow_ups.proposals, follow_ups.unsettled, follow_ups.verify) = client.unfinished_groups()?;
-        }
+        client.note_unfinished()?;
         Ok(client)
     }
 
@@ -386,6 +380,8 @@ impl Client {
 
     fn assemble(connection: Connection, api: Api, data_dir: &Path) -> Result<Self> {
         let row = store::load_account(&connection)?.ok_or_else(|| Error::NotFound("The account".into()))?;
+        // It may have been changed on another device.
+        todo::add(&connection, Task::Name, "", &row.user_id, "")?;
         let identity_secret: [u8; 32] = row
             .identity_secret
             .as_slice()
@@ -401,7 +397,6 @@ impl Client {
         api.set_token(row.session_token.clone());
         api.set_login(Login { device_id: row.device_id.clone(), signing_key });
         let (events, _) = broadcast::channel(256);
-        let me = row.user_id.clone();
         Ok(Self {
             inner: Arc::new(Inner {
                 db: parking_lot::Mutex::new(connection),
@@ -420,7 +415,6 @@ impl Client {
                 events,
                 // A username change made on another device while this one
                 // couldn't hear about it shows up here at the next start.
-                follow_ups: Mutex::new(crate::sync::FollowUps { names: [me].into(), ..Default::default() }),
                 local_links: Default::default(),
                 kept: crate::attachments::Kept::new(data_dir),
                 outbox: tokio::sync::Notify::new(),
@@ -573,34 +567,37 @@ impl Client {
         self.person(&info.user_id)
     }
 
-    /// Groups with proposals to commit, those with a change of this
-    /// device's that it doesn't know the outcome of, and those with someone
-    /// it hasn't looked up: their name would stay "…".
-    #[allow(clippy::type_complexity)]
-    fn unfinished_groups(&self) -> Result<(BTreeSet<String>, BTreeSet<String>, BTreeSet<String>)> {
-        let ids: Vec<String> = self
-            .db()
+    /// Write down what a previous run may have left: new devices of this
+    /// account and used up key packages, groups with proposals to commit,
+    /// those with a change of this device's that it doesn't know the outcome
+    /// of, and those with someone it hasn't looked up (their name would stay
+    /// "…").
+    fn note_unfinished(&self) -> Result<()> {
+        let mut connection = self.db();
+        let transaction = connection.transaction()?;
+        todo::add(&transaction, Task::OwnDevices, "", "", "")?;
+        todo::add(&transaction, Task::KeyPackages, "", "", "")?;
+        let ids: Vec<String> = transaction
             .prepare("SELECT group_id FROM conversations WHERE state != 'left'")?
             .query_map([], |row| row.get(0))?
             .collect::<std::result::Result<_, _>>()?;
-        let connection = self.db();
-        let provider = Provider::new(self.crypto(), &connection);
-        let (mut proposals, mut unsettled, mut unverified) = (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
+        let provider = Provider::new(self.crypto(), &transaction);
         for id in ids {
             let Ok(group) = crate::groups::load_group(&provider, &id) else { continue };
             if group.pending_proposals().next().is_some() {
-                proposals.insert(id.clone());
+                todo::for_group(&transaction, Task::Proposals, &id)?;
             }
             if group.pending_commit().is_some() {
-                unsettled.insert(id.clone());
+                todo::for_group(&transaction, Task::Settle, &id)?;
             }
-            for user in crate::groups::member_ids(&provider, &connection, &id) {
-                if user != self.account().user_id && person(&connection, &user)?.is_none() {
-                    unverified.insert(id.clone());
+            for user in crate::groups::member_ids(&provider, &transaction, &id) {
+                if user != self.account().user_id && person(&transaction, &user)?.is_none() {
+                    todo::for_group(&transaction, Task::Verify, &id)?;
                 }
             }
         }
-        Ok((proposals, unsettled, unverified))
+        transaction.commit()?;
+        Ok(())
     }
 
     /// Change this account's username. Everyone in your conversations (and
@@ -618,12 +615,18 @@ impl Client {
         }
         self.api().put_empty("/v1/account/username", &proto::ChangeUsername { username: username.clone() }).await?;
         self.set_own_username(&username)?;
-        let conversations: Vec<String> = {
-            let connection = self.db();
-            let mut statement = connection.prepare("SELECT group_id FROM conversations WHERE state = 'active'")?;
-            statement.query_map([], |row| row.get(0))?.collect::<std::result::Result<_, _>>()?
-        };
-        self.follow_ups().renamed.extend(conversations);
+        {
+            let mut connection = self.db();
+            let transaction = connection.transaction()?;
+            let conversations: Vec<String> = transaction
+                .prepare("SELECT group_id FROM conversations WHERE state = 'active'")?
+                .query_map([], |row| row.get(0))?
+                .collect::<std::result::Result<_, _>>()?;
+            for id in conversations {
+                todo::for_group(&transaction, Task::Renamed, &id)?;
+            }
+            transaction.commit()?;
+        }
         // The rename is done; telling everyone is retried with later syncs.
         if let Err(error) = self.sync().await {
             tracing::warn!("couldn't announce the new username yet: {error}");

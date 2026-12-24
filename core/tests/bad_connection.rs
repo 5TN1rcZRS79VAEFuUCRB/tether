@@ -4,7 +4,7 @@ mod common;
 
 use std::time::Duration;
 
-use common::{BadConnection, Lost, TestServer, server, sync_all, texts};
+use common::{BadConnection, Lost, TestServer, notices, server, sync_all, texts};
 use tether_core::{Client, ClientConfig, Message, MessageBody, MessageStatus, NewFile};
 
 #[tokio::test(flavor = "multi_thread")]
@@ -290,6 +290,47 @@ async fn someone_new_gets_their_name_also_after_a_restart() {
     let bob = Client::open(config).await.unwrap();
     bob.sync().await.unwrap();
     assert_eq!(bob.conversation(&dm).unwrap().title, "alice");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_news_calls_for_is_done_also_after_a_restart() {
+    let server = server("").await;
+    let (line, alice, bob, dm) = alice_and_bob(&server).await;
+    let carol = server.register("carol", "phone").await;
+    let group = bob.create_group("pals", &["alice".into()]).await.unwrap();
+    sync_all(&[&alice, &bob]).await;
+    alice.accept_request(&group).ok();
+    alice.set_picture(Some(b"alice's picture"), "image/png").await.unwrap();
+    sync_all(&[&alice, &bob]).await;
+
+    // Bob gets a picture and adds Carol. Alice hears of it, but her
+    // connection is gone before she has looked at either, and then the app
+    // closes.
+    bob.set_picture(Some(b"bob's picture"), "image/png").await.unwrap();
+    bob.add_members(&group, &["carol".into()]).await.unwrap();
+    line.lose_next("/v1/blobs/", Lost::Request);
+    for _ in 0..3 {
+        line.lose_next(&format!("/v1/users/{}", carol.account().user_id), Lost::Request);
+    }
+    let _ = alice.sync().await;
+    let bob_id = bob.account().user_id.clone();
+    assert_eq!(alice.picture(&bob_id).unwrap(), None);
+    let config = ClientConfig { server_url: line.url.clone(), ..server.client_config("alice-laptop") };
+    drop(alice);
+
+    let alice = Client::open(config).await.unwrap();
+    while !line.all_lost() {
+        let _ = alice.sync().await;
+    }
+    sync_all(&[&alice]).await;
+    assert_eq!(alice.picture(&bob_id).unwrap().as_deref(), Some(&b"bob's picture"[..]));
+    assert_eq!(notices(&alice, &group).iter().filter(|notice| *notice == "carol joined.").count(), 1);
+    // Carol, who is new there, gets Alice's picture though nobody writes.
+    carol.sync().await.unwrap();
+    carol.accept_request(&group).ok();
+    sync_all(&[&carol]).await;
+    assert_eq!(carol.picture(&alice.account().user_id).unwrap().as_deref(), Some(&b"alice's picture"[..]));
+    assert_eq!(texts(&alice, &dm), Vec::<String>::new());
 }
 
 #[tokio::test(flavor = "multi_thread")]

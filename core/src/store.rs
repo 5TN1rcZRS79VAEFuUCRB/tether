@@ -197,6 +197,18 @@ ALTER TABLE conversations ADD COLUMN forgotten_at INTEGER NOT NULL DEFAULT 0;
 -- What's in the account's backup (see History::contents).
 ALTER TABLE account ADD COLUMN backup_contents BLOB;
 "#,
+    r#"
+-- What's left to do for something that arrived (see todo.rs).
+CREATE TABLE todo (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    task TEXT NOT NULL,
+    group_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    detail TEXT NOT NULL,
+    tries INTEGER NOT NULL DEFAULT 0,
+    UNIQUE (task, group_id, user_id, detail)
+);
+"#,
 ];
 
 /// Open (or create) the database at `path`, unlocked with `key`.

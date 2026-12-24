@@ -26,6 +26,7 @@ pub mod shape;
 mod signals;
 mod store;
 mod sync;
+mod todo;
 mod views;
 
 pub use client::{Client, ClientConfig, PendingLink};

@@ -219,7 +219,8 @@ impl BadConnection {
         self.slow.store(slow, std::sync::atomic::Ordering::SeqCst);
     }
 
-    /// Lose the next request whose path ends with `path`.
+    /// Lose the next request whose path ends with `path`, or is under it if
+    /// that ends with a slash.
     pub fn lose_next(&self, path: &str, what: Lost) {
         self.lose.lock().unwrap().push((path.to_owned(), what));
     }
@@ -239,7 +240,9 @@ impl BadConnection {
             return Some(Lost::Request);
         }
         let mut lose = self.lose.lock().unwrap();
-        let at = lose.iter().position(|(ending, _)| path.ends_with(ending.as_str()))?;
+        let at = lose.iter().position(|(wanted, _)| {
+            path.ends_with(wanted.as_str()) || (wanted.ends_with('/') && path.starts_with(wanted.as_str()))
+        })?;
         Some(lose.remove(at).1)
     }
 

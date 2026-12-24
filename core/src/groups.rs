@@ -16,6 +16,7 @@ use crate::{
     payload::{self, Album, Attachment, Body, CallAction, Envelope},
     provider::Provider,
     seal,
+    todo::{self, Task},
     views::{
         CallJoin, Conversation, ConversationKind, ConversationState, Event, Message, MessageBody, MessageStatus,
         NewFile, Person, Quote, Reaction, Reader,
@@ -446,13 +447,18 @@ impl Client {
             group_devices(&group).into_iter().map(|(user, _)| user).collect()
         };
         self.mark_contacts(&users)?;
-        self.db().execute(
-            "UPDATE conversations SET state = 'active' WHERE group_id = ?1 AND state = 'request'",
-            params![conversation_id],
-        )?;
-        // They get this account's picture at the next sync (or with its first message).
-        self.follow_ups().profiles.insert(conversation_id.to_owned());
-        self.follow_ups().accepted.insert(conversation_id.to_owned());
+        {
+            let mut connection = self.db();
+            let transaction = connection.transaction()?;
+            transaction.execute(
+                "UPDATE conversations SET state = 'active' WHERE group_id = ?1 AND state = 'request'",
+                params![conversation_id],
+            )?;
+            // They get this account's picture at the next sync (or with its first message).
+            todo::for_group(&transaction, Task::Profile, conversation_id)?;
+            todo::for_group(&transaction, Task::Accepted, conversation_id)?;
+            transaction.commit()?;
+        }
         self.emit(Event::ConversationsChanged);
         Ok(())
     }
@@ -579,7 +585,7 @@ impl Client {
                 // The server may have made the change all the same. Keep it
                 // until that's known: dropping one that was made would leave
                 // this device behind the others for good.
-                self.follow_ups().unsettled.insert(conversation_id.to_owned());
+                todo::for_group(&self.db(), Task::Settle, conversation_id)?;
                 return result.map(|_| true);
             }
             let mut events = Vec::new();
@@ -650,7 +656,7 @@ impl Client {
     ) -> Result<()> {
         self.merge_own_commit(connection, group, conversation_id, events)?;
         // Anyone it added still has to hear what this conversation is.
-        self.follow_ups().meta.insert(conversation_id.to_owned());
+        todo::for_group(connection, Task::Meta, conversation_id)?;
         events.push(Event::EpochChanged {
             conversation_id: crate::merge::shown_in(connection, conversation_id)?,
             epoch: group.epoch().as_u64(),
