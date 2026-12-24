@@ -236,9 +236,11 @@ xcodegen --spec ios/project.yml     # then open ios/Tether.xcodeproj
 bash ios/test.sh iPhone             # UI tests against a local server
 ```
 
-CI builds it on every push to main (unsigned) and runs the tests on an
-iPhone and an iPad simulator. `ios/testflight.py RUN_ID --upload` signs that
-build and sends it to TestFlight, with keys that stay off GitHub, and
+CI builds it on every push to main and checks signing up and chatting on an
+iPhone simulator. Before a release, `gh workflow run ios.yml -f full=true` runs
+every test on an iPhone and an iPad and builds the app for real devices
+(unsigned); `ios/testflight.py RUN_ID --upload` signs that build and sends it to
+TestFlight, with keys that stay off GitHub, and
 `ios/appstore.py VERSION NOTES.md` sends it on to App Store review. Calls ring
 through CallKit, and notifications come through Apple's push service, which
 carries ids only. A notification service extension (`ios/NotificationService`)

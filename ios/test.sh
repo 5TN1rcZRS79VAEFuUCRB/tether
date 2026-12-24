@@ -2,12 +2,22 @@
 # Run the app's tests in a simulator against a throwaway local server, with
 # tether-cli as Bob, the other person. Needs ios/core.sh first.
 #   ios/test.sh [iPhone|iPad]
+#   ONLY=TetherUITests/ChatTests/testQuickly ios/test.sh
 set -euo pipefail
 kind=${1:-iPhone}
 cd "$(dirname "$0")/.."
 work=$(mktemp -d)
 pids=()
 trap 'kill "${pids[@]}" 2>/dev/null || true; echo "--- bob"; cat "$work/bob.log" || true; mkdir -p ios/build/screenshots; cp "$work/server.log" "ios/build/screenshots/$kind-server.log" || true; rm -rf "$work"' EXIT
+
+device=$(xcrun simctl list devices available -j | KIND=$kind python3 -c '
+import json, os, sys
+found = [d for r, ds in sorted(json.load(sys.stdin)["devices"].items()) if "iOS" in r for d in ds if d["name"].startswith(os.environ["KIND"])]
+print(found[-1]["udid"])')
+# One at a time. Starting takes minutes, so everything is built meanwhile.
+xcrun simctl shutdown all || true
+xcrun simctl bootstatus "$device" -b > /dev/null &
+booting=$!
 
 cargo build --locked -p tether-server -p tether-cli
 cat > "$work/tether.toml" <<TOML
@@ -91,13 +101,14 @@ bob() {
 bob > "$work/bob.log" 2>&1 &
 pids+=($!)
 
-device=$(xcrun simctl list devices available -j | KIND=$kind python3 -c '
-import json, os, sys
-found = [d for r, ds in sorted(json.load(sys.stdin)["devices"].items()) if "iOS" in r for d in ds if d["name"].startswith(os.environ["KIND"])]
-print(found[-1]["udid"])')
-# One at a time, and fully started: on a busy machine the app wouldn't open.
-xcrun simctl shutdown all || true
-xcrun simctl bootstatus "$device" -b > /dev/null
+test=(-project ios/Tether.xcodeproj -scheme Tether -destination "id=$device"
+    -derivedDataPath ios/build/derived CODE_SIGN_IDENTITY=-)
+echo "$(date +%T) building the app"
+xcodebuild build-for-testing "${test[@]}" -quiet
+# Fully started before the tests: on a busy machine the app wouldn't open.
+echo "$(date +%T) waiting for the simulator"
+wait "$booting"
+echo "$(date +%T) testing"
 # Calls turn the microphone back on after Deafen; without the permission the
 # app (rightly) refuses and says to allow it in Settings.
 xcrun simctl privacy "$device" grant microphone xyz.t3500000.tether
@@ -127,6 +138,8 @@ frozen() {
 }
 frozen > /dev/null 2>&1 &
 pids+=($!)
-xcodebuild test -project ios/Tether.xcodeproj -scheme Tether -destination "id=$device" \
-    -derivedDataPath ios/build/derived -resultBundlePath "ios/build/$kind.xcresult" \
-    -skip-testing:TetherUITests/StoreScreenshots ${ONLY:+-only-testing:$ONLY} -parallel-testing-enabled NO CODE_SIGN_IDENTITY=- -quiet
+# Everything, unless told which (then as many as named).
+which=(-skip-testing:TetherUITests/StoreScreenshots -skip-testing:TetherUITests/ChatTests/testQuickly)
+if [ -n "${ONLY:-}" ]; then which=(); for name in $ONLY; do which+=("-only-testing:$name"); done; fi
+xcodebuild test-without-building "${test[@]}" -resultBundlePath "ios/build/$kind.xcresult" \
+    "${which[@]}" -parallel-testing-enabled NO -quiet

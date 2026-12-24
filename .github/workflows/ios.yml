@@ -1,5 +1,8 @@
 name: iOS
 
+# Every push: does it build, and can someone sign up and chat? The full tests
+# take half an hour, so they run by hand before a release to TestFlight:
+#   gh workflow run ios.yml --ref main -f full=true
 on:
   push:
     branches: [main]
@@ -11,25 +14,34 @@ on:
       - ios/Tests/store/**
       - .github/workflows/ios-screenshots.yml
   pull_request:
-  # By hand, for when GitHub had no Mac free, or to run one test again.
   workflow_dispatch:
     inputs:
+      full:
+        description: "Every test, on an iPhone and an iPad, and the build for TestFlight"
+        type: boolean
+        default: false
       only:
         description: "Just this test, on an iPhone (like TetherUITests/ChatTests/testSignUpChatAndComeBack)"
         default: ""
+
+# A newer push makes the check of the one before it pointless.
+concurrency:
+  group: ios-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.ref }}
+  cancel-in-progress: true
 
 # No signing here: Apple keys never go to GitHub.
 permissions:
   contents: read
 
 jobs:
-  # An iPhone and an iPad at the same time, on a Mac each.
+  # Each on a Mac of its own, at the same time.
   app:
     strategy:
-      # One run then tells about both.
+      # One run then tells about them all.
       fail-fast: false
       matrix:
-        kind: ${{ fromJSON(inputs.only && '["iPhone"]' || '["iPhone", "iPad"]') }}
+        part: ${{ fromJSON(inputs.full && '["iPhone", "iPad", "release"]' || '["quick"]') }}
+    name: ${{ matrix.part }}
     runs-on: macos-latest
     timeout-minutes: 60
     steps:
@@ -60,34 +72,49 @@ jobs:
           key: ${{ steps.core.outputs.cache-primary-key }}
       - run: brew install xcodegen
       - run: xcodegen --spec ios/project.yml
-      # With the iPad's tests, which are the shorter ones.
       - name: Build for iPhones, unsigned
-        if: matrix.kind == 'iPad'
+        if: matrix.part == 'release'
         run: >
           xcodebuild build -project ios/Tether.xcodeproj -scheme Tether -configuration Release
           -destination generic/platform=iOS -derivedDataPath ios/build/derived CODE_SIGNING_ALLOWED=NO
           CURRENT_PROJECT_VERSION=${{ github.run_number }} -quiet
       # Signed and sent to TestFlight from our own machine.
-      - if: matrix.kind == 'iPad'
+      - if: matrix.part == 'release'
         run: tar -czf ios/build/Tether-unsigned.tgz -C ios/build/derived/Build/Products/Release-iphoneos Tether.app
       - uses: actions/upload-artifact@v5
-        if: matrix.kind == 'iPad'
+        if: matrix.part == 'release'
         with:
           name: ios-unsigned
           path: ios/build/Tether-unsigned.tgz
+      # The packages (LiveKit), built once. Not for the full tests: those
+      # build everything afresh.
+      - uses: actions/cache/restore@v4
+        id: packages
+        if: matrix.part == 'quick'
+        with:
+          path: ios/build/derived
+          key: ios-packages-${{ hashFiles('ios/project.yml') }}
+          restore-keys: ios-packages-
       - name: Test on a simulator
-        run: bash ios/test.sh ${{ matrix.kind }}
+        if: matrix.part != 'release'
+        run: bash ios/test.sh ${{ matrix.part == 'iPad' && 'iPad' || 'iPhone' }}
         env:
-          ONLY: ${{ inputs.only }}
+          ONLY: ${{ inputs.only || matrix.part == 'quick' && 'TetherTests TetherUITests/ChatTests/testQuickly' || '' }}
+      - uses: actions/cache/save@v4
+        if: matrix.part == 'quick' && steps.packages.outputs.cache-hit != 'true'
+        with:
+          path: ios/build/derived
+          key: ${{ steps.packages.outputs.cache-primary-key }}
       - name: Collect the screenshots
-        if: always()
+        if: always() && matrix.part != 'release'
         run: >
           mkdir -p ios/build/screenshots;
-          xcrun xcresulttool export attachments --path ios/build/${{ matrix.kind }}.xcresult
-          --output-path ios/build/screenshots/${{ matrix.kind }} || true
+          for result in ios/build/*.xcresult; do
+          xcrun xcresulttool export attachments --path "$result" --output-path ios/build/screenshots/$(basename "$result" .xcresult) || true;
+          done
       - uses: actions/upload-artifact@v5
-        if: always()
+        if: always() && matrix.part != 'release'
         with:
-          name: ios-screenshots-${{ matrix.kind }}
+          name: ios-screenshots-${{ matrix.part }}
           path: ios/build/screenshots
           if-no-files-found: ignore

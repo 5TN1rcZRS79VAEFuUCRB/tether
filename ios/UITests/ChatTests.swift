@@ -281,7 +281,18 @@ final class ChatTests: XCTestCase {
         wait(app.buttons["Account"], 10)
     }
 
-    func testSignUpChatAndComeBack() {
+    /// What every push is checked with: a new account chats with Bob.
+    func testQuickly() {
+        signUpAndChat()
+        answerAndReact()
+        app.terminate()
+        app.launch()
+        wait(app.staticTexts["bob"])
+        pinAndMute()
+    }
+
+    /// A new account, and Bob's answers to its first message.
+    private func signUpAndChat() {
         app.launch()
         wait(app.buttons["Create an Account"])
         shot("1-welcome")
@@ -318,6 +329,11 @@ final class ChatTests: XCTestCase {
         let result = XCTWaiter().wait(for: [inView], timeout: 10)
         shot("3-chat")
         XCTAssertEqual(result, .completed, "the newest message is in view")
+    }
+
+    func testSignUpChatAndComeBack() {
+        signUpAndChat()
+        let message = app.textViews["message"]
         answerAndReact()
         // Change a message, then delete it.
         message.tap()

@@ -800,6 +800,8 @@ struct MessageRow: View {
                 }
             }
             .controlGroupStyle(.palette)
+            // A row like this otherwise leaves the menu open.
+            .menuActionDismissBehavior(.enabled)
             Button("More Reactions…", systemImage: "face.smiling") { onAction(.react) }
             Button("Reply", systemImage: "arrowshape.turn.up.left") { onAction(.reply) }
         }
@@ -829,12 +831,14 @@ private struct PullToReply: ViewModifier {
             content
                 .offset(x: -pulled)
                 .background(alignment: .trailing) {
-                    Image(systemName: "arrowshape.turn.up.left.fill")
-                        .foregroundStyle(pulled >= Self.far ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
-                        .scaleEffect(min(1, pulled / Self.far))
-                        .opacity(min(1, pulled / Self.far))
-                        .padding(.trailing, 20)
-                        .accessibilityHidden(true)
+                    if pulled > 0 {
+                        Image(systemName: "arrowshape.turn.up.left.fill")
+                            .foregroundStyle(pulled >= Self.far ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
+                            .scaleEffect(min(1, pulled / Self.far))
+                            .opacity(min(1, pulled / Self.far))
+                            .padding(.trailing, 20)
+                            .accessibilityHidden(true)
+                    }
                 }
                 .sensoryFeedback(.impact, trigger: pulled >= Self.far) { _, now in now }
                 .gesture(SidewaysPan(enabled: enabled) { distance in
