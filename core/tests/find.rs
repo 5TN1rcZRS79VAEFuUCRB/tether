@@ -52,6 +52,19 @@ async fn messages_are_found_by_their_words() {
     assert!(bob.search("  ", None, 100).unwrap().is_empty());
     assert!(bob.search("voice", None, 100).unwrap().is_empty(), "a voice message's file name is nobody's words");
 
+    // Where you left off: your own and the notices in between don't count.
+    let unread = |client: &Client, conversation: &str| {
+        let messages = client.messages(conversation, None, 100).unwrap();
+        let left = client.first_unread(conversation).unwrap()?;
+        Some(messages.iter().find(|message| message.id == left).unwrap().body.preview())
+    };
+    assert_eq!(
+        unread(&bob, &group).as_deref(),
+        Some("Lake or pool? https://example.com/pool and https://example.com/lake")
+    );
+    bob.mark_read(&group).unwrap();
+    assert_eq!(unread(&bob, &group), None);
+
     // As far back as it has to be loaded to show it.
     let depth = bob.depth(&dm, &first.id).unwrap().unwrap();
     assert_eq!(bob.messages(&dm, None, depth).unwrap()[0].id, first.id);

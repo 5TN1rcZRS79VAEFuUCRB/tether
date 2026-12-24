@@ -358,11 +358,19 @@ fun Chat(
     val density = LocalDensity.current
     LaunchedEffect(conversationId, limit) {
         suspend fun reload() {
+            val opening = conversation == null
             val (loaded, newest) = withContext(Dispatchers.IO) {
-                runCatching { client.conversation(conversationId) to client.messages(conversationId, null, limit).asReversed() }.getOrNull()
+                runCatching {
+                    // From where you left off, unless that's very far.
+                    if (opening) {
+                        newFrom = client.firstUnread(conversationId)
+                        val depth = newFrom?.let { client.depth(conversationId, it) } ?: 0u
+                        if (depth in limit..MOST_UNREAD) limit = depth + 50u
+                    }
+                    client.conversation(conversationId) to client.messages(conversationId, null, limit).asReversed()
+                }.getOrNull()
             } ?: return
-            if (conversation == null) {
-                newFrom = firstUnread(newest, loaded.unread.toInt())
+            if (opening) {
                 val first = newest.indexOfFirst { it.id == newFrom }
                 // Where you left off, with what's new under it. When that all
                 // fits on the screen, the list is at its end all the same.
@@ -778,12 +786,6 @@ fun Chat(
         }
     }
     }
-}
-
-/** The oldest of the last [unread] messages from others (newest first), if they're all here. */
-private fun firstUnread(messages: List<Message>, unread: Int): String? {
-    if (unread <= 0) return null
-    return messages.filter { !it.outgoing && it.body !is MessageBody.Notice }.getOrNull(unread - 1)?.id
 }
 
 private fun typingText(typing: List<String>, group: Boolean): String = when {
@@ -1357,6 +1359,9 @@ private const val RUN_GAP_MS = 5 * 60 * 1000L
 
 /** Messages loaded at a time. */
 private const val PAGE = 300u
+
+/** Opening a chat, at most this many are loaded to show where you left off. */
+private const val MOST_UNREAD = 2000u
 
 /** At most this many photos and videos in one go. */
 private const val MAX_PICKED = 20

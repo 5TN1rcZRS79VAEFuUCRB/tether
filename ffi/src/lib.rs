@@ -358,6 +358,11 @@ impl TetherClient {
         Ok(self.client.depth(&conversation_id, &message_id)?)
     }
 
+    /// The oldest message you haven't read, if any: where you left off.
+    pub fn first_unread(&self, conversation_id: String) -> Result<Option<String>, TetherError> {
+        Ok(self.client.first_unread(&conversation_id)?)
+    }
+
     /// A conversation's photos and videos, or its other files: the newest
     /// first, `limit` of them; `before` is a received_at to page back from.
     pub fn shared(

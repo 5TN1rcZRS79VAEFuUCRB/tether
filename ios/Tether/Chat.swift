@@ -490,10 +490,12 @@ struct ChatView: View {
         let (client, id, limit) = (client, id, limit)
         // Only what's on screen counts as read.
         let reading = model.active
+        let opening = conversation == nil
         let loaded = try? await offMain {
+            let left = try opening ? client.firstUnread(conversationId: id) : nil
             let loaded = (try client.conversation(conversationId: id), try client.messages(conversationId: id, before: nil, limit: limit))
             if reading { try client.markRead(conversationId: id) }
-            return loaded
+            return (loaded.0, loaded.1, left)
         }
         if reading { model.notifications.count() }
         // More were asked for meanwhile: those are on their way.
@@ -502,18 +504,15 @@ struct ChatView: View {
             // to them is the movement, and the two animated together made
             // the chat drop and spring back when you sent one.
             let arrived = loaded.1.last?.id != messages.last?.id || loaded.1.count != messages.count
-            if conversation == nil {
-                // What you hadn't read, as far as it's here.
-                let theirs = loaded.1.filter { if case .notice = $0.body { false } else { !$0.outgoing } }
-                let unread = Int(loaded.0.unread)
-                newFrom = unread > 0 && unread <= theirs.count ? theirs[theirs.count - unread].id : nil
+            if opening {
+                newFrom = loaded.2
             } else if arrived, loaded.1.last?.outgoing == true {
                 newFrom = nil
             }
             let rows = shownMessages(loaded.1, newFrom: newFrom, all: loaded.1.count < Int(limit))
             if conversation != loaded.0 || messages != loaded.1 || self.rows != rows {
                 withAnimation(arrived ? nil : .snappy(duration: 0.25)) {
-                    (conversation, messages) = loaded
+                    (conversation, messages) = (loaded.0, loaded.1)
                     self.rows = rows
                 }
             }

@@ -944,8 +944,9 @@ impl ConversationView {
         *view.actions.borrow_mut() = Some(actions);
         view.refresh_header();
         view.show_send();
-        view.mark_new(ui, conversation.unread);
+        *view.new_from.borrow_mut() = ui.client.first_unread(id).ok().flatten();
         view.reload();
+        view.open_at_new(ui, conversation.unread);
         view.refresh_typing();
         Ok(view)
     }
@@ -1397,6 +1398,13 @@ impl ConversationView {
             let value = (adjustment.value() + moved).clamp(0.0, bottom);
             if jumped && self.until.get().is_none() && value >= bottom - 1.0 {
                 self.stick_to_bottom.set(true);
+                // Not from inside a layout.
+                let view = Rc::downgrade(self);
+                glib::idle_add_local_once(move || {
+                    if let Some(view) = view.upgrade() {
+                        view.show_down();
+                    }
+                });
             }
             if (value - adjustment.value()).abs() >= 1.0 {
                 // Looked at again after the layout this causes.
@@ -2978,20 +2986,6 @@ impl ConversationView {
         );
     }
 
-    /// Remember where what's new starts: `unread` messages from others back.
-    fn mark_new(&self, ui: &Rc<Ui>, unread: u32) {
-        if unread == 0 {
-            return;
-        }
-        // Your own (from another device) may be among them.
-        let Ok(messages) = ui.client.messages(&self.id, None, unread.min(1000) + PAGE) else { return };
-        let theirs = messages
-            .iter()
-            .rev()
-            .filter(|message| !message.outgoing && !matches!(message.body, MessageBody::Notice { .. }));
-        *self.new_from.borrow_mut() = theirs.take(unread as usize).last().map(|message| message.id.clone());
-    }
-
     /// A new message came. Far back in the conversation it isn't drawn, only
     /// counted on the way down.
     pub fn arrived(self: &Rc<Self>, message: &Message) {
@@ -3014,7 +3008,7 @@ impl ConversationView {
         let missed = self.missed.get();
         let far = away > adjustment.page_size() / 2.0 || missed > 0 || self.until.get().is_some();
         let show = !self.stick_to_bottom.get() && far;
-        self.down_count.set_label(&missed.min(99).to_string());
+        self.down_count.set_label(&if missed > 99 { "99+".to_owned() } else { missed.to_string() });
         self.down_count.set_visible(missed > 0);
         self.down.set_reveal_child(show);
         self.down.set_can_target(show);
@@ -3210,37 +3204,23 @@ impl ConversationView {
         self.root.add_controller(target);
     }
 
+    /// Where you left off, with what's new under it. When that all fits, the
+    /// newest message is at the bottom all the same.
+    fn open_at_new(self: &Rc<Self>, ui: &Rc<Ui>, unread: u32) {
+        let Some(id) = self.new_from.borrow().clone() else { return };
+        // The end of what you had read shows too.
+        if self.go_to(ui, &id, 72.0).is_some() {
+            self.missed.set(unread);
+        }
+    }
+
     /// Scroll to a message and flash it, as when following a reply.
     pub fn show_message(self: &Rc<Self>, id: &str) {
         let Some(ui) = self.ui.upgrade() else { return };
-        if self.row_of(id).is_none() {
-            let Ok(Some(depth)) = ui.client.depth(&self.id, id) else {
-                return ui.toast("That message isn't here any more.");
-            };
-            if self.until.get().is_none() && depth <= self.rows.borrow().len() as u32 + NEAR {
-                while self.more.get() && self.row_of(id).is_none() {
-                    self.more.set(false);
-                    self.load_older();
-                }
-            }
-            if self.row_of(id).is_none() {
-                self.draw_around(&ui, id);
-            }
-        }
-        let Some((row, id)) = self.row_of(id) else { return };
-        let Some(bubble) = self.bubbles.borrow().get(&id).cloned() else { return };
-        self.momentum.set(false);
-        let page = self.scroller.vadjustment().page_size();
-        let height = f64::from(row.height());
-        let in_view = height > 0.0 && self.top_of(&row).is_some_and(|top| top >= 0.0 && top + height <= page);
-        if !in_view {
-            self.stick_to_bottom.set(false);
-            // A little below the top, so what led up to it shows too.
-            let value = self.scroller.vadjustment().value();
-            *self.anchor.borrow_mut() = Some(Anchor { id, y: page / 4.0, value });
-            self.jumping.set(true);
-            self.scroller.queue_allocate();
-        }
+        // A little below the top, so what led up to it shows too.
+        let Some(bubble) = self.go_to(&ui, id, self.scroller.vadjustment().page_size() / 4.0) else {
+            return ui.toast("That message isn't here any more.");
+        };
         bubble.remove_css_class("found");
         bubble.add_css_class("found");
         glib::timeout_add_local_once(
@@ -3251,6 +3231,37 @@ impl ConversationView {
                 move || bubble.remove_css_class("found")
             ),
         );
+    }
+
+    /// Bring a message into view, `y` down from the top unless it's in view
+    /// already. What's around it is drawn first, however far back that is.
+    fn go_to(self: &Rc<Self>, ui: &Rc<Ui>, id: &str, y: f64) -> Option<gtk::Box> {
+        if self.row_of(id).is_none() {
+            let depth = ui.client.depth(&self.id, id).ok().flatten()?;
+            if self.until.get().is_none() && depth <= self.rows.borrow().len() as u32 + NEAR {
+                while self.more.get() && self.row_of(id).is_none() {
+                    self.more.set(false);
+                    self.load_older();
+                }
+            }
+            if self.row_of(id).is_none() {
+                self.draw_around(ui, id);
+            }
+        }
+        let (row, id) = self.row_of(id)?;
+        let bubble = self.bubbles.borrow().get(&id).cloned()?;
+        self.momentum.set(false);
+        let page = self.scroller.vadjustment().page_size();
+        let height = f64::from(row.height());
+        let in_view = height > 0.0 && self.top_of(&row).is_some_and(|top| top >= 0.0 && top + height <= page);
+        if !in_view {
+            self.stick_to_bottom.set(false);
+            let value = self.scroller.vadjustment().value();
+            *self.anchor.borrow_mut() = Some(Anchor { id, y, value });
+            self.jumping.set(true);
+            self.scroller.queue_allocate();
+        }
+        Some(bubble)
     }
 
     fn add_message_menu(self: &Rc<Self>, bubble: &gtk::Box, message: &Message, part: &Part) {

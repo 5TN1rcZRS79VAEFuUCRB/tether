@@ -236,6 +236,23 @@ impl Client {
             .optional()?)
     }
 
+    /// The oldest message you haven't read, if any: where you left off.
+    pub fn first_unread(&self, conversation_id: &str) -> Result<Option<String>> {
+        let me = self.account().user_id.clone();
+        // Your own (from another device) may be among them.
+        Ok(self
+            .db()
+            .query_row(
+                "SELECT m.id FROM messages m, conversations c
+                 WHERE c.group_id = ?1 AND c.unread > 0 AND m.group_id = ?1 AND m.sender_user_id NOT IN (?2, '')
+                 ORDER BY m.received_at DESC
+                 LIMIT 1 OFFSET (SELECT MAX(unread - 1, 0) FROM conversations WHERE group_id = ?1)",
+                params![conversation_id, me],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
     /// A conversation's photos and videos, or its other files: the newest
     /// first, `limit` of them, from before `before` when given.
     pub fn shared(

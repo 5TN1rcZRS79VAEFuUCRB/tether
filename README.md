@@ -62,7 +62,8 @@ See the [privacy policy](PRIVACY.md) for what the server keeps.
   in them, finds messages in all of them by their words, and starts a chat
   with a username you haven't talked to yet. What
   you were writing stays in its chat, also after the app was closed (in the
-  same encrypted database), lines mark each day and what's new, and a chat's name at the top
+  same encrypted database), lines mark each day and what's new, a chat with a lot
+  unread opens where you left off (on an iPhone, at its end), and a chat's name at the top
   opens its details: who's in it, a search of just that chat, every photo,
   file and link in it, safety numbers, leaving and blocking.
   A chat can be muted for an hour, eight hours, a week, or until you turn it
