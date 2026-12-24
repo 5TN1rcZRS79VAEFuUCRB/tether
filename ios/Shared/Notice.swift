@@ -20,9 +20,11 @@ enum Notice {
     /// The chat a notification is about.
     static func conversation(_ content: UNNotificationContent) -> String? { content.userInfo["conversation"] as? String }
 
-    /// It's gone once there's nothing unread in the chat. Not for reactions,
-    /// which don't count.
-    static func isUnread(_ content: UNNotificationContent) -> Bool { content.userInfo["reaction"] == nil }
+    /// It's gone once there's nothing unread in the chat. Not for reactions
+    /// and what you wrote, which don't count.
+    static func isUnread(_ content: UNNotificationContent) -> Bool {
+        content.userInfo["reaction"] == nil && content.userInfo["unsent"] == nil
+    }
 
     /// The same as `identifier`, also for those that came as a push, which
     /// iOS gave names of its own.
@@ -50,6 +52,8 @@ enum Notice {
             if !announcement.group, !hidden { content.categoryIdentifier = missed }
         } else if announcement.kind == .reaction {
             info["reaction"] = true
+        } else if announcement.kind == .notSent {
+            info["unsent"] = true
         } else if announcement.canReply {
             content.categoryIdentifier = chat
         }

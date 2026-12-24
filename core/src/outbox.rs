@@ -4,7 +4,7 @@
 //! server's answer got lost: a message keeps its id, and devices that have
 //! it already ignore the second copy.
 
-use std::time::Duration;
+use std::{collections::BTreeSet, time::Duration};
 
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -122,8 +122,11 @@ impl Client {
                 Ok((row.get(0)?, row.get(1)?))
             })?
             .collect::<rusqlite::Result<_>>()?;
-        for (conversation_id, message_id) in old {
-            self.changed(&conversation_id, &message_id);
+        for (conversation_id, message_id) in &old {
+            self.changed(conversation_id, message_id);
+        }
+        for conversation_id in old.into_iter().map(|(conversation_id, _)| conversation_id).collect::<BTreeSet<_>>() {
+            self.tell_not_sent(&conversation_id);
         }
         Ok(())
     }
@@ -135,11 +138,28 @@ impl Client {
         let files: Vec<Waiting> =
             waiting(&self.db(), None)?.into_iter().filter(|message| needs_upload(&message.body).is_some()).collect();
         for file in files {
-            if self.upload_waiting(&file.conversation_id, &file.message_id).await? {
-                self.send_ready(Some(&file.conversation_id)).await?;
+            match self.upload_waiting(&file.conversation_id, &file.message_id).await {
+                Ok(true) => self.send_ready(Some(&file.conversation_id)).await?,
+                Ok(false) => {}
+                Err(error) if error.is_temporary() => return Err(error),
+                // The others don't wait for that one.
+                Err(error) => {
+                    tracing::warn!("a waiting file wasn't sent: {error}");
+                    self.tell_not_sent(&file.conversation_id);
+                }
             }
         }
         Ok(())
+    }
+
+    /// Something that waited wasn't sent after all, which its writer may
+    /// long have stopped looking at.
+    fn tell_not_sent(&self, conversation_id: &str) {
+        let Ok(conversation) = self.conversation(conversation_id) else { return };
+        let announcement = crate::notify::of_unsent(&self.db(), conversation_id, &conversation.title);
+        if let Some(announcement) = announcement {
+            self.emit(Event::Announced { announcement });
+        }
     }
 
     /// Whether something said here (or done to a message) still has to reach
@@ -169,6 +189,7 @@ impl Client {
                     return Err(error);
                 }
                 tracing::warn!("a waiting message wasn't sent: {error}");
+                self.tell_not_sent(&message.conversation_id);
             }
         }
         Ok(())

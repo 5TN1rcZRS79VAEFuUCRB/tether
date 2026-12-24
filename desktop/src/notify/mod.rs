@@ -212,6 +212,7 @@ impl Notifications {
                 self.missed_call(ui, &announcement.conversation_id, &announcement.text, video)
             }
             AnnouncementKind::Reaction if !hidden => self.reaction(ui, &announcement),
+            AnnouncementKind::NotSent => self.not_sent(ui, &announcement),
             _ => self.message(ui, announcement, hidden),
         }
     }
@@ -411,6 +412,26 @@ impl Notifications {
             reply: None,
             news: true,
             // Another emoji instead makes no second sound.
+            sound: !again && self.may_sound(ui),
+        });
+    }
+
+    /// It goes like one of a reaction: when the chat is opened, not when it's
+    /// read elsewhere.
+    fn not_sent(&self, ui: &Ui, announcement: &Announcement) {
+        let tag = reaction_tag(&announcement.conversation_id, &announcement.id);
+        let again = self.reactions.borrow_mut().insert(tag.clone(), announcement.conversation_id.clone()).is_some();
+        self.show(Card {
+            tag,
+            kind: Kind::Tether,
+            title: announcement.title.clone(),
+            lines: vec![(None, cut(&announcement.text))],
+            face: None,
+            photo: None,
+            open: Press::Open(announcement.conversation_id.clone()),
+            buttons: Vec::new(),
+            reply: None,
+            news: true,
             sound: !again && self.may_sound(ui),
         });
     }

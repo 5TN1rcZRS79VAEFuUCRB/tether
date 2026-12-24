@@ -119,6 +119,7 @@ impl Details {
             last_activity: 0,
             last_message: None,
             last_sender: None,
+            last_unsent: false,
             pinned: false,
             ..conversation.clone()
         };

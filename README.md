@@ -37,8 +37,9 @@ See the [privacy policy](PRIVACY.md) for what the server keeps.
 - **No connection?** Messages and files wait on the device and go by
   themselves, in order, once the server can be reached, for up to a day. A
   phone does that with the app closed, too (an iPhone when it sees fit).
-  Any that still weren't sent can be tried again from their menu. Reactions,
-  edits and deletions show at once and reach the others the same way.
+  Any that still weren't sent say so, also in the chat list and with a
+  notification, and one tap tries them again. Reactions, edits and deletions
+  show at once and reach the others the same way.
 - **Files** are encrypted on the device before upload; the key travels inside
   the encrypted message. The app says how far a transfer is, and a download that
   broke off goes on from where it was.
@@ -231,7 +232,7 @@ on the way. The database key is sealed by a key in the Android Keystore, so
 it never leaves the phone.
 
 APKs come out one per CPU type (`arm64-v8a` for phones, `x86_64` for the
-emulator). `./gradlew assembleRelease` signs with the key described in
+emulator); `-PforEmulator` builds only the latter, in a third of the time. `./gradlew assembleRelease` signs with the key described in
 `~/.config/tether-release/signing.properties` (`storeFile`, `storePassword`,
 `keyAlias`, `keyPassword`); keep that key safe, since updates must be signed
 with the same one.

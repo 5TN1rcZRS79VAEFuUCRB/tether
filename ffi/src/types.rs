@@ -129,6 +129,8 @@ pub struct Conversation {
     pub last_message: Option<String>,
     /// Who it's from, where a list should say: "You", or in a group a username.
     pub last_sender: Option<String>,
+    /// The last message is yours, and wasn't sent.
+    pub last_unsent: bool,
     /// Shown above the conversation when something looks wrong.
     pub warning: Option<String>,
     /// Kept at the top of the list, on this device.
@@ -159,6 +161,7 @@ impl From<core::Conversation> for Conversation {
             last_activity: conversation.last_activity,
             last_message: conversation.last_message,
             last_sender: conversation.last_sender,
+            last_unsent: conversation.last_unsent,
             warning: conversation.warning,
             pinned: conversation.pinned,
             muted: conversation.muted,
@@ -529,6 +532,8 @@ pub enum AnnouncementKind {
     MissedCall {
         video: bool,
     },
+    /// What you wrote waited for a connection, but wasn't sent after all.
+    NotSent,
 }
 
 /// What to put in a notification. It follows the settings, so all of it may
@@ -570,6 +575,7 @@ impl From<core::Announcement> for Announcement {
                 core::AnnouncementKind::Request => AnnouncementKind::Request,
                 core::AnnouncementKind::Reaction => AnnouncementKind::Reaction,
                 core::AnnouncementKind::MissedCall { video } => AnnouncementKind::MissedCall { video },
+                core::AnnouncementKind::NotSent => AnnouncementKind::NotSent,
             },
             message_id: announcement.message_id,
             sender_user_id: announcement.sender_user_id,

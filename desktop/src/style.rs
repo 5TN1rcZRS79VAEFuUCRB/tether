@@ -87,6 +87,10 @@ const CSS: &str = r#"
 .chat-preview.draft {
     opacity: 0.9;
 }
+.chat-before {
+    font-size: 0.9em;
+    color: var(--error-color);
+}
 .unread .chat-title {
     font-weight: 600;
 }
@@ -236,6 +240,12 @@ button.video-start {
 .meta {
     font-size: 0.8em;
     opacity: 0.65;
+}
+button.again {
+    min-height: 0;
+    padding: 1px 6px;
+    font-size: 0.8em;
+    color: var(--accent-color);
 }
 .meta.error {
     color: var(--error-color);

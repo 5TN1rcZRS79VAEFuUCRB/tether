@@ -58,6 +58,8 @@ pub struct Conversation {
     /// Who the last message is from, where a list should say: "You", or in
     /// a group the person's username.
     pub last_sender: Option<String>,
+    /// The last message is yours, and wasn't sent.
+    pub last_unsent: bool,
     /// Shown above the conversation when something looks wrong.
     pub warning: Option<String>,
     /// Kept at the top of the list, on this device.
@@ -250,6 +252,9 @@ pub enum AnnouncementKind {
     MissedCall {
         video: bool,
     },
+    /// What you wrote waited for a connection, but wasn't sent after all.
+    /// From nobody: `title` says who it was for.
+    NotSent,
 }
 
 /// How much a notification gives away.

@@ -1081,11 +1081,24 @@ private fun MessageItem(
             var said by remember { mutableStateOf("") }
             if (notes.isNotEmpty()) said = notes.joinToString(" · ")
             AnimatedVisibility(notes.isNotEmpty(), enter = fadeIn() + expandVertically(), exit = fadeOut() + shrinkVertically()) {
-                Text(
-                    said,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (message.status == MessageStatus.FAILED || unsent.isNotEmpty()) MaterialTheme.colorScheme.error else dim,
-                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        said,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (message.status == MessageStatus.FAILED || unsent.isNotEmpty()) MaterialTheme.colorScheme.error else dim,
+                    )
+                    if (unsent.isNotEmpty() && canAnswer) {
+                        Text(
+                            "Try Again",
+                            Modifier
+                                .clip(MaterialTheme.shapes.small)
+                                .clickable(role = Role.Button) { onResend(unsent) }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                }
             }
             // In a group, who has read your newest message, as little pictures.
             val seen = if (showSeen && group && message.status == MessageStatus.SENT) message.readers else emptyList()

@@ -2453,6 +2453,16 @@ impl ConversationView {
                 }
                 line.append(&meta);
                 under = Some(meta);
+                let unsent = unsent(message, part);
+                if !unsent.is_empty() && self.active.get() {
+                    let again = gtk::Button::builder().label("Try Again").css_classes(["flat", "again"]).build();
+                    again.connect_clicked(clone!(
+                        #[weak(rename_to = view)]
+                        self,
+                        move |_| drop(glib::spawn_future_local(view.handle_unsent(unsent.clone(), true)))
+                    ));
+                    line.append(&again);
+                }
             }
             // Who's seen it, as little pictures; their names on hover.
             if !seen.is_empty() {

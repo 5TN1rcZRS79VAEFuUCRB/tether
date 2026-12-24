@@ -739,6 +739,13 @@ struct MessageRow: View {
                             if !notes.isEmpty {
                                 Text(notes).font(.caption2).foregroundStyle(message.status == .failed || anyUnsent ? AnyShapeStyle(.red) : AnyShapeStyle(.secondary))
                             }
+                            if anyUnsent, canAnswer {
+                                Button { onAction(.resend) } label: {
+                                    Text("Try Again").font(.caption.weight(.medium)).padding(.horizontal, 8).padding(.vertical, 8).contentShape(.rect)
+                                }
+                                .buttonStyle(.plain)
+                                .foregroundStyle(.tint)
+                            }
                             if !seen.isEmpty { seenFaces }
                         }
                         .transition(.opacity)

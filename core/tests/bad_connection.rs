@@ -5,7 +5,7 @@ mod common;
 use std::time::Duration;
 
 use common::{BadConnection, Lost, TestServer, notices, server, sync_all, texts};
-use tether_core::{Client, ClientConfig, Message, MessageBody, MessageStatus, NewFile};
+use tether_core::{AnnouncementKind, Client, ClientConfig, Event, Message, MessageBody, MessageStatus, NewFile};
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_change_whose_answer_got_lost_still_counts() {
@@ -235,6 +235,7 @@ async fn a_refused_message_can_be_tried_again() {
     assert!(alice.send_text(&dm, "unwanted").await.is_err());
     let refused = alice.messages(&dm, None, 3).unwrap();
     assert!(refused.iter().all(|message| message.status == MessageStatus::Failed), "{refused:?}");
+    assert!(alice.conversation(&dm).unwrap().last_unsent);
     // Refused ones don't go by themselves.
     database.execute("INSERT INTO group_members (group_id, device_id) VALUES (?1, ?2)", [&dm, &device]).unwrap();
     alice.send_waiting().await.unwrap();
@@ -250,6 +251,45 @@ async fn a_refused_message_can_be_tried_again() {
     assert_eq!(bob.download_attachment(&file).await.unwrap(), b"file");
     assert_eq!(texts(&alice, &dm), ["alice: first"]);
     assert_eq!(newest(&alice, &dm).status, MessageStatus::Sent);
+}
+
+/// What's announced of messages that weren't sent.
+fn unsent(events: &mut tokio::sync::broadcast::Receiver<Event>) -> Vec<(String, String)> {
+    std::iter::from_fn(|| events.try_recv().ok())
+        .filter_map(|event| match event {
+            Event::Announced { announcement } if announcement.kind == AnnouncementKind::NotSent => {
+                Some((announcement.title, announcement.text))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn whoever_wrote_it_hears_that_a_waiting_message_wasnt_sent() {
+    let server = server("").await;
+    let (line, alice, bob, dm) = alice_and_bob(&server).await;
+    let mut events = alice.events();
+    line.set_offline(true);
+    alice.send_text(&dm, "see you at eight").await.unwrap();
+    alice.send_attachment(&dm, b"gone", "text/plain", "gone.txt", None).await.unwrap();
+    alice.send_attachment(&dm, b"here", "text/plain", "here.txt", None).await.unwrap();
+    let waiting = alice.messages(&dm, None, 3).unwrap();
+    assert!(!alice.conversation(&dm).unwrap().last_unsent);
+    assert!(alice.send_waiting().await.is_err());
+    assert_eq!(unsent(&mut events), []);
+
+    // One of the files is gone, which doesn't keep the other from going.
+    let MessageBody::Attachment(gone) = &waiting[1].body else { panic!() };
+    let name: String = gone.sha256.iter().map(|byte| format!("{byte:02x}")).collect();
+    std::fs::remove_file(server.client_config("alice-laptop").data_dir.join("attachments").join(name)).unwrap();
+    line.set_offline(false);
+    alice.send_waiting().await.unwrap();
+    assert_eq!(unsent(&mut events), [("Not sent to bob".to_owned(), "📎 gone.txt".to_owned())]);
+    bob.sync().await.unwrap();
+    assert_eq!(texts(&bob, &dm), ["alice: see you at eight"]);
+    let MessageBody::Attachment(here) = newest(&bob, &dm).body else { panic!() };
+    assert_eq!(here.name, "here.txt");
 }
 
 #[tokio::test(flavor = "multi_thread")]

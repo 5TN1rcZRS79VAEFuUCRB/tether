@@ -164,6 +164,7 @@ class Notifications(
             )
             AnnouncementKind.Reaction -> if (announcement.senderUserId.isEmpty()) message(announcement) else reaction(announcement)
             AnnouncementKind.Message, AnnouncementKind.Request -> message(announcement)
+            AnnouncementKind.NotSent -> notSent(announcement)
         }
     }
 
@@ -486,6 +487,19 @@ class Notifications(
             .setContentIntent(open(announcement.conversationId))
             .setWhen(announcement.at)
             // Another emoji instead makes no second sound.
+            .setOnlyAlertOnce(true)
+            .build()
+        post(reactionTag(announcement.conversationId, announcement.id), REACTION_ID, notification)
+    }
+
+    /** Something you wrote. It goes like a reaction: when the chat is opened, not when it's read elsewhere. */
+    private fun notSent(announcement: Announcement) = later {
+        val notification = builder(MESSAGES, alert = true)
+            .setContentTitle(announcement.title)
+            .setContentText(announcement.text)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(announcement.text))
+            .setCategory(NotificationCompat.CATEGORY_ERROR)
+            .setContentIntent(open(announcement.conversationId))
             .setOnlyAlertOnce(true)
             .build()
         post(reactionTag(announcement.conversationId, announcement.id), REACTION_ID, notification)

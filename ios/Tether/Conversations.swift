@@ -277,6 +277,7 @@ private struct ConversationRow: View {
         }
         if !draft.isEmpty { return Text("Draft: ").foregroundStyle(.red) + Text(verbatim: draft) }
         guard let last = conversation.lastMessage else { return Text("No messages yet") }
+        if conversation.lastUnsent { return Text("Not sent: ").foregroundStyle(.red) + Text(verbatim: last) }
         return Text(verbatim: conversation.lastSender.map { "\($0): \(last)" } ?? last)
     }
 

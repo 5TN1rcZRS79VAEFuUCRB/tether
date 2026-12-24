@@ -337,6 +337,48 @@ pub(crate) fn of_reaction(
     Some(discreet(announcement, settings.content))
 }
 
+/// The announcement of messages of yours that waited for a connection and
+/// weren't sent after all: one for all of them in a conversation, muted or
+/// not. `to`: what it's called.
+pub(crate) fn of_unsent(connection: &Connection, conversation_id: &str, to: &str) -> Option<Announcement> {
+    let bodies: Vec<String> = connection
+        .prepare_cached(
+            "SELECT body FROM messages WHERE group_id = ?1 AND status = 'failed' AND deleted = 0
+             AND json_extract(body, '$.type') IN ('text', 'attachment') ORDER BY received_at DESC",
+        )
+        .and_then(|mut found| found.query_map(params![conversation_id], |row| row.get(0))?.collect())
+        .ok()?;
+    let text = match bodies.as_slice() {
+        [] => return None,
+        [body] => serde_json::from_str::<MessageBody>(body).ok()?.preview(),
+        several => format!("{} messages", several.len()),
+    };
+    let (title, text) = match settings(connection).content {
+        NotificationContent::Nothing => ("Tether".to_owned(), "A message wasn't sent.".to_owned()),
+        content => {
+            let text =
+                if content == NotificationContent::Everything { text } else { "Open the chat to try again.".into() };
+            (format!("Not sent to {to}"), text)
+        }
+    };
+    Some(Announcement {
+        conversation_id: conversation_id.to_owned(),
+        id: "unsent".into(),
+        kind: AnnouncementKind::NotSent,
+        message_id: String::new(),
+        // From nobody.
+        sender_user_id: String::new(),
+        sender_username: title.clone(),
+        title,
+        group: false,
+        text,
+        picture: None,
+        can_reply: false,
+        mention: false,
+        at: crate::now_ms(),
+    })
+}
+
 pub(crate) fn reaction_id(message_id: &str, user_id: &str) -> String {
     format!("{message_id}:{user_id}")
 }
@@ -388,6 +430,7 @@ fn discreet(announcement: Announcement, content: NotificationContent) -> Announc
         AnnouncementKind::Request => "Message request",
         AnnouncementKind::Reaction => "New reaction",
         AnnouncementKind::MissedCall { .. } => "Missed call",
+        AnnouncementKind::NotSent => "Not sent",
     };
     let shown = Announcement { text: text.into(), picture: None, ..announcement };
     if content == NotificationContent::Sender {

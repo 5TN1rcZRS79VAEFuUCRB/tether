@@ -1566,15 +1566,26 @@ impl Client {
         };
         let last_message = connection
             .query_row(
-                "SELECT body, sender_user_id, received_at FROM messages WHERE group_id = ?1 ORDER BY received_at DESC LIMIT 1",
+                "SELECT body, sender_user_id, status = 'failed', received_at FROM messages
+                 WHERE group_id = ?1 ORDER BY received_at DESC LIMIT 1",
                 params![conversation_id],
-                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, i64>(2)?)),
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, bool>(2)?,
+                        row.get::<_, i64>(3)?,
+                    ))
+                },
             )
             .optional()?;
         // A device joining or a change of keys isn't activity anyone would see.
         let last_activity = last_message.as_ref().map_or(last_activity, |(.., received_at)| *received_at);
-        let last_message =
-            last_message.and_then(|(body, sender, _)| Some((serde_json::from_str::<MessageBody>(&body).ok()?, sender)));
+        let failed = last_message.as_ref().is_some_and(|(_, _, failed, _)| *failed);
+        let last_message = last_message
+            .and_then(|(body, sender, ..)| Some((serde_json::from_str::<MessageBody>(&body).ok()?, sender)));
+        let last_unsent =
+            failed && matches!(last_message, Some((MessageBody::Text { .. } | MessageBody::Attachment(_), _)));
         let last_sender = last_message.as_ref().and_then(|(body, sender)| match body {
             // These say it themselves.
             MessageBody::Notice { .. } | MessageBody::Call { .. } => None,
@@ -1605,6 +1616,7 @@ impl Client {
             last_activity,
             last_message,
             last_sender,
+            last_unsent,
             warning,
             pinned,
             muted,

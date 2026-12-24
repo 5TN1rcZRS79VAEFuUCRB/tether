@@ -1575,6 +1575,14 @@ fn conversation_row(ui: &Rc<Ui>, shown: &Listed) -> gtk::ListBoxRow {
     let subtitle = one_line();
     subtitle.add_css_class("chat-preview");
     let last = conversation.last_message.as_deref().unwrap_or("");
+    // What's said of it, in red.
+    let before = gtk::Label::builder().css_classes(["chat-before"]).visible(false).build();
+    let say = |what: &str, text: &str| {
+        before.set_label(what);
+        before.set_visible(true);
+        subtitle.add_css_class("draft");
+        subtitle.set_label(text);
+    };
     match (conversation.state, draft) {
         (ConversationState::Request, _) => {
             let group = conversation.kind == ConversationKind::Group;
@@ -1586,12 +1594,8 @@ fn conversation_row(ui: &Rc<Ui>, shown: &Listed) -> gtk::ListBoxRow {
             subtitle.set_label("Typing…");
             subtitle.add_css_class("accent");
         }
-        (_, Some(draft)) => {
-            subtitle.add_css_class("draft");
-            let text = if draft.is_empty() { "Attachment" } else { draft };
-            subtitle
-                .set_markup(&format!("<span foreground=\"#e5534b\">Draft:</span> {}", glib::markup_escape_text(text)));
-        }
+        (_, Some(draft)) => say("Draft:", if draft.is_empty() { "Attachment" } else { draft }),
+        _ if conversation.last_unsent => say("Not sent:", last),
         _ => match &conversation.last_sender {
             Some(sender) if !last.is_empty() => subtitle.set_label(&format!("{sender}: {last}")),
             _ if last.is_empty() => subtitle.set_label("No messages yet"),
@@ -1599,7 +1603,10 @@ fn conversation_row(ui: &Rc<Ui>, shown: &Listed) -> gtk::ListBoxRow {
         },
     }
     let bottom = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    bottom.append(&subtitle);
+    let preview = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+    preview.append(&before);
+    preview.append(&subtitle);
+    bottom.append(&preview);
     if conversation.pinned {
         let pinned = gtk::Image::from_icon_name("view-pin-symbolic");
         pinned.set_tooltip_text(Some("Pinned"));

@@ -519,6 +519,10 @@ private fun ConversationRow(
                             append(draft.replace('\n', ' '))
                         }
                         last == null -> append("No messages yet")
+                        conversation.lastUnsent -> {
+                            withStyle(SpanStyle(colors.error)) { append("Not sent: ") }
+                            append(last)
+                        }
                         else -> append(conversation.lastSender?.let { "$it: $last" } ?: last)
                     }
                 }

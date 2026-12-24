@@ -11,6 +11,7 @@ val ndk = "28.2.13676358"
 val repo = rootDir.parentFile
 val jniOut = layout.buildDirectory.dir("generated/jniLibs")
 val bindingsOut = layout.buildDirectory.dir("generated/uniffi")
+val forEmulator = providers.gradleProperty("forEmulator").isPresent
 
 // The release key stays outside the repo. Without it, release builds are unsigned.
 val signing = Properties().apply {
@@ -89,7 +90,7 @@ android {
         abi {
             isEnable = true
             reset()
-            include("arm64-v8a", "x86_64")
+            if (forEmulator) include("x86_64") else include("arm64-v8a", "x86_64")
             isUniversalApk = false
         }
     }
@@ -99,16 +100,21 @@ android {
 }
 
 // The Rust core: build it for the phone's CPUs, then write its Kotlin bindings.
+// With -PforEmulator only for the emulator, which takes far less time.
 val buildCore by tasks.registering(Exec::class) {
     workingDir = repo
     val ndkDirectory = androidComponents.sdkComponents.ndkDirectory
     doFirst { environment("ANDROID_NDK_HOME", ndkDirectory.get().asFile.path) }
     // Smaller and faster on phones; the desktop builds keep their own settings.
-    environment("CARGO_PROFILE_RELEASE_LTO", "fat")
-    environment("CARGO_PROFILE_RELEASE_CODEGEN_UNITS", "1")
+    if (!forEmulator) {
+        environment("CARGO_PROFILE_RELEASE_LTO", "fat")
+        environment("CARGO_PROFILE_RELEASE_CODEGEN_UNITS", "1")
+    }
+    val cpus = if (forEmulator) listOf("-t", "x86_64") else listOf("-t", "arm64-v8a", "-t", "x86_64")
     commandLine(
-        "cargo", "ndk", "-t", "arm64-v8a", "-t", "x86_64", "--platform", "26",
-        "-o", jniOut.get().asFile.path, "build", "-p", "tether-ffi", "--release",
+        listOf("cargo", "ndk") + cpus + listOf(
+            "--platform", "26", "-o", jniOut.get().asFile.path, "build", "-p", "tether-ffi", "--release",
+        ),
     )
 }
 
