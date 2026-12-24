@@ -274,6 +274,19 @@ button.reaction.mine {
     background-color: alpha(var(--accent-bg-color), 0.25);
     box-shadow: inset 0 0 0 1px alpha(var(--accent-color), 0.6);
 }
+.common-reactions button {
+    min-width: 36px;
+    min-height: 36px;
+    padding: 0;
+    border-radius: 999px;
+}
+.common-reactions button label {
+    font-size: 1.5em;
+    font-weight: normal;
+}
+.common-reactions button.mine {
+    background-color: alpha(var(--accent-bg-color), 0.25);
+}
 .recording-dot {
     color: var(--error-color);
 }

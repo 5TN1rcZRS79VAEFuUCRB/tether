@@ -38,6 +38,8 @@ use mentions::Mentions;
 
 /// How wide and tall an album's pages are at most.
 const ALBUM_PAGE: u32 = 320;
+/// The same as on phones.
+const COMMON_REACTIONS: [&str; 6] = ["👍", "❤️", "😂", "😮", "😢", "🙏"];
 
 /// How many messages are drawn at first: enough to fill a window, few enough
 /// that a conversation opens at once.
@@ -101,6 +103,11 @@ pub struct ConversationView {
     tools: gtk::Box,
     tool_buttons: [(gtk::Button, &'static str); 4],
     hovered: RefCell<Option<String>>,
+    /// Where the pointer is over the messages, how often they've moved under
+    /// it, and whether they still do.
+    pointer: Cell<Option<(f64, f64)>>,
+    moves: Cell<u32>,
+    moving: Cell<bool>,
     /// Where on its message a menu opens.
     menu_at: Cell<Option<(i32, i32)>>,
     /// The first message that was new when the conversation opened.
@@ -614,6 +621,9 @@ impl ConversationView {
             tools,
             tool_buttons,
             hovered: RefCell::default(),
+            pointer: Cell::default(),
+            moves: Cell::default(),
+            moving: Cell::default(),
             menu_at: Cell::new(None),
             new_from: RefCell::default(),
             actions: RefCell::default(),
@@ -2955,16 +2965,55 @@ impl ConversationView {
                     .current_event_device()
                     .is_some_and(|device| device.source() == gdk::InputSource::Touchscreen);
                 if !touch {
-                    view.hover(x, y);
+                    view.pointer.set(Some((x, y)));
+                    if !view.moving.get() {
+                        view.hover(x, y);
+                    }
                 }
             }
         ));
         motion.connect_leave(clone!(
             #[weak(rename_to = view)]
             self,
-            move |_| view.hide_tools()
+            move |_| {
+                view.pointer.set(None);
+                view.hide_tools();
+            }
         ));
         over.add_controller(motion);
+        // Another message is under the pointer after scrolling, or when one
+        // comes in: the buttons go to it once it holds still.
+        self.scroller.vadjustment().connect_value_changed(clone!(
+            #[weak(rename_to = view)]
+            self,
+            move |_| {
+                if view.pointer.get().is_none() {
+                    return;
+                }
+                view.point_at_hovered(false);
+                view.hide_tools();
+                let moves = view.moves.get().wrapping_add(1);
+                view.moves.set(moves);
+                view.moving.set(true);
+                glib::timeout_add_local_once(
+                    Duration::from_millis(120),
+                    clone!(
+                        #[weak]
+                        view,
+                        move || {
+                            if view.moves.get() != moves {
+                                return;
+                            }
+                            view.moving.set(false);
+                            if let Some((x, y)) = view.pointer.get() {
+                                view.hover(x, y);
+                                view.point_at_hovered(true);
+                            }
+                        }
+                    ),
+                );
+            }
+        ));
         for (button, action) in &self.tool_buttons {
             let action = format!("msg.{action}");
             button.connect_clicked(clone!(
@@ -2985,6 +3034,16 @@ impl ConversationView {
     fn hide_tools(&self) {
         if self.hovered.take().is_some() {
             self.tools.set_visible(false);
+        }
+    }
+
+    /// GTK takes the pointer to be over the same message until it moves.
+    fn point_at_hovered(&self, over: bool) {
+        let bubble = self.hovered.borrow().as_ref().and_then(|id| self.bubbles.borrow().get(id).cloned());
+        match bubble {
+            Some(bubble) if over => bubble.set_state_flags(gtk::StateFlags::PRELIGHT, false),
+            Some(bubble) => bubble.unset_state_flags(gtk::StateFlags::PRELIGHT),
+            None => {}
         }
     }
 
@@ -3138,6 +3197,7 @@ impl ConversationView {
         let unsent = unsent(message, part);
         let sent = message.status != MessageStatus::Failed;
         let answerable = matches!(message.body, MessageBody::Text { .. } | MessageBody::Attachment(_));
+        let mine = message.reactions.iter().find(|reaction| reaction.mine).map(|reaction| reaction.emoji.clone());
         let add = |section: &gio::Menu, name: &str, label: &str, run: Box<dyn Fn(Rc<Self>, Rc<Ui>)>| {
             let action = gio::SimpleAction::new(name, None);
             action.connect_activate(clone!(
@@ -3174,22 +3234,25 @@ impl ConversationView {
             end(&mut section);
         }
         if active && answerable && sent {
-            // Any emoji, from GTK's picker.
-            let (id, mine) = (
-                message.id.clone(),
-                message.reactions.iter().find(|reaction| reaction.mine).map(|reaction| reaction.emoji.clone()),
-            );
-            let over = bubble.downgrade();
-            add(
-                &section,
-                "react",
-                "React…",
-                Box::new(move |view, _| {
-                    if let Some(bubble) = over.upgrade() {
-                        view.choose_reaction(&bubble, &id, mine.clone());
-                    }
-                }),
-            );
+            // In the menu itself, the common ones (see `popup` below).
+            let common = gio::MenuItem::new(None, None);
+            common.set_attribute_value("custom", Some(&"reactions".to_variant()));
+            section.append_item(&common);
+            end(&mut section);
+            let (id, mine, over) = (message.id.clone(), mine.clone(), bubble.downgrade());
+            // For the button over the message.
+            let react = gio::SimpleAction::new("react", None);
+            react.connect_activate(clone!(
+                #[weak(rename_to = view)]
+                self,
+                move |_, _| {
+                    let Some(bubble) = over.upgrade() else { return };
+                    let popover = gtk::Popover::new();
+                    popover.set_child(Some(&view.common_reactions(&bubble, &id, mine.clone(), &popover)));
+                    view.pop_up(&popover, &bubble);
+                }
+            ));
+            actions.add_action(&react);
             let message = message.clone();
             add(&section, "reply", "Reply", Box::new(move |view, _| view.set_reply(Some(&message))));
         }
@@ -3279,24 +3342,15 @@ impl ConversationView {
             return;
         }
         bubble.insert_action_group("msg", Some(&actions));
-        let view = Rc::downgrade(self);
+        let (view, id) = (Rc::downgrade(self), message.id.clone());
         let popup = Rc::new(move |bubble: &gtk::Box, x: i32, y: i32| {
-            if let Some(view) = view.upgrade() {
-                view.menu_at.set(Some((x, y)));
-            }
+            let Some(view) = view.upgrade() else { return };
+            view.menu_at.set(Some((x, y)));
             let popover = gtk::PopoverMenu::from_model(Some(&menu));
-            popover.set_parent(bubble);
+            // Goes nowhere when the menu has no place for it.
+            popover.add_child(&view.common_reactions(bubble, &id, mine.clone(), popover.upcast_ref()), "reactions");
             popover.set_has_arrow(false);
-            popover.set_pointing_to(Some(&gdk::Rectangle::new(x, y, 1, 1)));
-            popover.connect_closed(|popover| {
-                // Unparent after any chosen action has run.
-                glib::idle_add_local_once(clone!(
-                    #[weak]
-                    popover,
-                    move || popover.unparent()
-                ));
-            });
-            popover.popup();
+            view.pop_up(popover.upcast_ref(), bubble);
         });
         // From the buttons over the message, at its right end.
         let open = gio::SimpleAction::new("menu", None);
@@ -3354,6 +3408,81 @@ impl ConversationView {
             }
         ));
         bubble.add_controller(keys);
+    }
+
+    /// Open a popover on a message, where the menu was asked for.
+    fn pop_up(&self, popover: &gtk::Popover, bubble: &gtk::Box) {
+        popover.set_parent(bubble);
+        if let Some((x, y)) = self.menu_at.get() {
+            popover.set_pointing_to(Some(&gdk::Rectangle::new(x, y, 1, 1)));
+        }
+        popover.connect_closed(|popover| {
+            // Unparent after any chosen action has run.
+            glib::idle_add_local_once(clone!(
+                #[weak]
+                popover,
+                move || popover.unparent()
+            ));
+        });
+        popover.popup();
+    }
+
+    /// A row with the usual reactions, and a way to any other, as on phones.
+    /// `mine` is there already.
+    fn common_reactions(
+        self: &Rc<Self>,
+        bubble: &gtk::Box,
+        id: &str,
+        mine: Option<String>,
+        popover: &gtk::Popover,
+    ) -> gtk::Box {
+        let row = gtk::Box::builder().spacing(2).build();
+        row.add_css_class("common-reactions");
+        let mut shown = COMMON_REACTIONS.map(str::to_owned);
+        // Yours is among them even when it's another, to take it back.
+        if let Some(mine) = &mine
+            && !shown.contains(mine)
+        {
+            shown.rotate_right(1);
+            shown[0] = mine.clone();
+        }
+        for emoji in shown {
+            let is_mine = mine.as_ref() == Some(&emoji);
+            let button = gtk::Button::builder().label(&emoji).build();
+            if is_mine {
+                button.set_tooltip_text(Some("Take Back"));
+                button.add_css_class("mine");
+            }
+            button.add_css_class("flat");
+            let id = id.to_owned();
+            button.connect_clicked(clone!(
+                #[weak(rename_to = view)]
+                self,
+                #[weak]
+                popover,
+                move |_| {
+                    popover.popdown();
+                    view.react(&id, (!is_mine).then(|| emoji.clone()));
+                }
+            ));
+            row.append(&button);
+        }
+        let more = gtk::Button::builder().icon_name("list-add-symbolic").tooltip_text("More Reactions").build();
+        let id = id.to_owned();
+        more.connect_clicked(clone!(
+            #[weak(rename_to = view)]
+            self,
+            #[weak]
+            popover,
+            #[weak]
+            bubble,
+            move |_| {
+                popover.popdown();
+                view.choose_reaction(&bubble, &id, mine.clone());
+            }
+        ));
+        row.append(&more);
+        row
     }
 
     /// Any emoji, for a reaction to that message. `mine` is there already.
