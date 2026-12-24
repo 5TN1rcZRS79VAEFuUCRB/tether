@@ -385,12 +385,12 @@ pub struct Message {
 pub struct NewFile {
     pub name: String,
     pub mime: String,
-    pub content: Content,
+    pub content: FileContent,
 }
 
 /// What's in a file to send.
 #[derive(uniffi::Enum)]
-pub enum Content {
+pub enum FileContent {
     Bytes {
         bytes: Vec<u8>,
     },
@@ -404,8 +404,8 @@ pub enum Content {
 impl From<NewFile> for core::NewFile {
     fn from(NewFile { name, mime, content }: NewFile) -> Self {
         let content = match content {
-            Content::Bytes { bytes } => core::Content::Bytes(bytes),
-            Content::Copy { path } => core::Content::Copy(path.into()),
+            FileContent::Bytes { bytes } => core::Content::Bytes(bytes),
+            FileContent::Copy { path } => core::Content::Copy(path.into()),
         };
         Self { name, mime, content }
     }

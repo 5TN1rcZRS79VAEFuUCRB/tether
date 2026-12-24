@@ -52,7 +52,7 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import xyz.t3500000.tether.core.Content
+import xyz.t3500000.tether.core.FileContent
 import xyz.t3500000.tether.core.NewFile
 import xyz.t3500000.tether.core.OpenFile
 import xyz.t3500000.tether.ui.decode
@@ -60,7 +60,7 @@ import xyz.t3500000.tether.ui.decode
 /** Something picked to send, ready to go, with what the row above the box shows of it. */
 class Outgoing(val name: String, val mime: String, val file: File, val preview: ImageBitmap?) {
     /** The core deletes the copy once it has read it. */
-    fun toSend() = NewFile(name, mime, Content.Copy(file.path))
+    fun toSend() = NewFile(name, mime, FileContent.Copy(file.path))
 }
 
 /** Picked to send, but still being read or made small enough. */
