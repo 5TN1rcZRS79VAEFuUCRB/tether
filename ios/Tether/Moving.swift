@@ -9,10 +9,15 @@ func moves(_ data: Data) -> Bool {
     return [UTType.gif.identifier, UTType.webP.identifier].contains(kind) && CGImageSourceGetCount(source) > 1
 }
 
+/// Whether the person lets them.
+private var picturesMayMove: Bool {
+    if #available(iOS 18, *) { AccessibilitySettings.animatedImagesEnabled } else { !UIAccessibility.isReduceMotionEnabled }
+}
+
 extension Attachment {
     /// The file, if it's a picture that moves, and pictures may.
     func moving(_ client: TetherClient) async -> Data? {
-        guard ["image/gif", "image/webp"].contains(mime), size < inlineLimit, AccessibilitySettings.animatedImagesEnabled,
+        guard ["image/gif", "image/webp"].contains(mime), size < inlineLimit, picturesMayMove,
               let data = try? await client.downloadAttachment(attachment: self),
               (try? await offMain { moves(data) }) == true
         else { return nil }
