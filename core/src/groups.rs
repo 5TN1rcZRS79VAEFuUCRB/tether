@@ -1368,10 +1368,16 @@ impl Client {
     /// Start a call: rings everyone else in the conversation. If people are
     /// already in a call there, joins that one instead of starting another.
     pub async fn start_call(&self, conversation_id: &str, video: bool) -> Result<CallJoin> {
-        // An older server doesn't know; then just start one.
         let ongoing: Result<OngoingCall> =
             self.api().post("/v1/calls/ongoing", &OngoingCallRequest { group_id: conversation_id.to_owned() }).await;
-        for call_id in ongoing.map(|ongoing| ongoing.call_ids).unwrap_or_default() {
+        let ongoing = match ongoing {
+            Ok(ongoing) => ongoing.call_ids,
+            // Then a call has no chance either: don't ring anyone for it.
+            Err(error) if error.is_temporary() => return Err(error),
+            // An older server doesn't know; then just start one.
+            Err(_) => Vec::new(),
+        };
+        for call_id in ongoing {
             // A room lingers a while after its call ends; that one's over.
             let ended: bool = self.db().query_row(
                 "SELECT EXISTS(SELECT 1 FROM messages WHERE group_id = ?1 AND json_extract(body, '$.type') = 'call'
