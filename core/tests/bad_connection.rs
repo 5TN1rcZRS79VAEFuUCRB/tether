@@ -362,6 +362,8 @@ async fn what_you_do_to_messages_shows_at_once_and_goes_later() {
     let waiting = alice.send_text(&dm, "still here?").await.unwrap().id;
     alice.react(&dm, &waiting, Some("🤔")).await.unwrap();
 
+    assert!(alice.anything_to_send().unwrap());
+
     // The app is closed before there's a connection again, which then drops
     // once more halfway.
     drop(alice);
@@ -379,6 +381,7 @@ async fn what_you_do_to_messages_shows_at_once_and_goes_later() {
     assert_eq!(messages.iter().find(|message| message.id == from_bob).unwrap().seen_by, 1);
 
     // It's all been said: nothing goes twice.
+    assert!(!alice.anything_to_send().unwrap());
     line.take_asked();
     alice.sync().await.unwrap();
     assert!(!line.take_asked().iter().any(|path| path.ends_with("/messages")));

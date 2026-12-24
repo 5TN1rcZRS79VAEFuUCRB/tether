@@ -236,6 +236,18 @@ impl TetherClient {
         call!(self, |client| client.sync())
     }
 
+    /// Whether something said here (or done to a message) still has to reach
+    /// the others.
+    pub fn anything_to_send(&self) -> Result<bool, TetherError> {
+        Ok(self.client.anything_to_send()?)
+    }
+
+    /// Catch up and send everything that's waiting, once: when the app is
+    /// left, or was started in the background for it. Whether that was all.
+    pub async fn finish_sending(&self) -> Result<bool, TetherError> {
+        call!(self, |client| client.finish_sending())
+    }
+
     /// Catch up, and say what to do to the notifications. For the iPhone's
     /// notification extension, which has no listener. Even when catching up
     /// fails halfway, what came is told.

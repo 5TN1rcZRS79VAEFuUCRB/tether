@@ -142,6 +142,21 @@ impl Client {
         Ok(())
     }
 
+    /// Whether something said here (or done to a message) still has to reach
+    /// the others.
+    pub fn anything_to_send(&self) -> Result<bool> {
+        let connection = self.db();
+        Ok(!waiting(&connection, None)?.is_empty() || todo::anything_to_tell(&connection)?)
+    }
+
+    /// Catch up and send everything that's waiting, once: for an app that's
+    /// left, or was started in the background for it. Whether that was all.
+    pub async fn finish_sending(&self) -> Result<bool> {
+        self.sync().await?;
+        self.send_waiting().await?;
+        Ok(!self.anything_to_send()?)
+    }
+
     /// Send what's waiting and needs no upload, oldest first. Stops when the
     /// server can't be reached; one it refuses is marked as not sent, and the
     /// rest go on.

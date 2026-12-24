@@ -166,6 +166,7 @@ class Tether(private val app: Application) {
             }
 
             override fun onStop(owner: LifecycleOwner) {
+                sendLater()
                 // A call needs to hear about key changes and hang-ups.
                 if (calls.active.value == null) {
                     clientState.value?.setInUse(false)
@@ -206,6 +207,8 @@ class Tether(private val app: Application) {
         notifications.replied(conversationId, text)
         runCatching { client.sendReply(conversationId, text, null) }
             .onFailure { Log.w("Tether", "couldn't send a reply from a notification", it) }
+        // It may be gone from memory before there's a connection.
+        sendLater()
         read(conversationId)
     }
 
@@ -216,6 +219,30 @@ class Tether(private val app: Application) {
         eventFlow.tryEmit(Event.ConversationsChanged)
         clearRead(client)
         runCatching { client.sendReadReceipt(conversationId) }
+        sendLater()
+    }
+
+    /** Not open (any more), with something still to send: Android has it sent, now or once there's a connection. */
+    private fun sendLater() {
+        val client = clientState.value ?: return
+        if (foreground) return
+        scope.launch(Dispatchers.IO) {
+            if (runCatching { client.anythingToSend() }.getOrDefault(false)) CatchUp.schedule(app)
+        }
+    }
+
+    /** Fetch and send everything that's waiting. Whether that's all done. */
+    suspend fun finish(): Boolean {
+        val client = awaitClient() ?: return true
+        val fetched = wake()
+        return try {
+            client.finishSending() && fetched
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            Log.w("Tether", "couldn't send everything yet", error)
+            false
+        }
     }
 
     /** Several things to do one after another: all of them, also when the screen that asked is left meanwhile. */

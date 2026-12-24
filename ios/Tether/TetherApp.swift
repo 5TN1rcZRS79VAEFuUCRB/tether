@@ -20,6 +20,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
     let model = AppModel()
 
     func application(_ application: UIApplication, didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
+        _ = model.sendLater
         Task { await model.start() }
         return true
     }

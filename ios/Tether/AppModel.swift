@@ -19,6 +19,7 @@ final class AppModel {
     @ObservationIgnored let events = PassthroughSubject<Event, Never>()
     @ObservationIgnored private(set) lazy var calls = Calls(model: self)
     @ObservationIgnored private(set) lazy var notifications = Notifications(model: self)
+    @ObservationIgnored private(set) lazy var sendLater = SendLater(model: self)
     @ObservationIgnored private var opening: Task<Void, Never>?
     /// The conversation on screen, which needs no notifications.
     @ObservationIgnored var visible: String?
@@ -84,6 +85,19 @@ final class AppModel {
         return (try? await client.sync()) != nil
     }
 
+    /// Whether something said here still has to reach the others.
+    func anythingToSend() async -> Bool {
+        guard let client else { return false }
+        return (try? await offMain { try client.anythingToSend() }) == true
+    }
+
+    /// Fetch and send everything that's waiting. Whether that's all done.
+    func finishSending() async -> Bool {
+        await start()
+        guard let client else { return problem == nil }
+        return (try? await client.finishSending()) == true
+    }
+
     /// Read without opening it: from the list, or its notification.
     func read(_ conversation: String) async {
         await start()
@@ -92,6 +106,7 @@ final class AppModel {
         notifications.clear(conversation)
         events.send(.conversationsChanged)
         try? await client.sendReadReceipt(conversationId: conversation)
+        if !active { sendLater.left() }
     }
 
     /// Answered from its notification.
@@ -160,6 +175,7 @@ final class AppModel {
         case .background:
             notifications.count()
             if !calls.busy { client?.disconnect() }
+            sendLater.left()
         default:
             break
         }

@@ -60,7 +60,9 @@ targets:
         NSCameraUsageDescription: Tether uses the camera for video calls and photos you send.
         # Also what the share sheet's Save Image needs.
         NSPhotoLibraryAddUsageDescription: Tether saves pictures and videos from your chats to your photos when you ask it to.
-        UIBackgroundModes: [audio, voip, remote-notification]
+        # The last two: see SendLater.swift.
+        UIBackgroundModes: [audio, voip, remote-notification, fetch, processing]
+        BGTaskSchedulerPermittedIdentifiers: [xyz.t3500000.tether.refresh, xyz.t3500000.tether.send]
         # Communication notifications: messages show the sender's picture.
         NSUserActivityTypes: [INSendMessageIntent]
     entitlements:

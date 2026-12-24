@@ -156,6 +156,19 @@ pub(crate) fn anything_about(connection: &Connection, group_id: &str, message_id
     )?)
 }
 
+/// Whether others still have to hear of something. Not of what was done to a
+/// message that couldn't be sent itself.
+pub(crate) fn anything_to_tell(connection: &Connection) -> Result<bool> {
+    let tasks = [Task::AddPerson, Task::Meta, Task::Say, Task::Read, Task::Profile, Task::Renamed, Task::Accepted];
+    let names: Vec<&str> = tasks.iter().map(|task| task.name()).collect();
+    Ok(connection.query_row(
+        "SELECT EXISTS (SELECT 1 FROM todo WHERE task IN (SELECT value FROM json_each(?1)) AND NOT EXISTS (
+             SELECT 1 FROM messages WHERE group_id = todo.group_id AND id = todo.about AND status = 'failed'))",
+        params![serde_json::json!(names).to_string()],
+        |row| row.get(0),
+    )?)
+}
+
 /// It's done, or can't be. One written down again meanwhile stays.
 pub(crate) fn done(connection: &Connection, todo: &Todo) -> Result<()> {
     connection.execute("DELETE FROM todo WHERE id = ?1", params![todo.id])?;

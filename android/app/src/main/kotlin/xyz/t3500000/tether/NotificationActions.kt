@@ -63,8 +63,9 @@ class MessageReceiver : BroadcastReceiver() {
 }
 
 /**
- * A push came, but what it was about couldn't be fetched then: Android runs
- * this once there's a connection again.
+ * A push came, but what it was about couldn't be fetched then; or Tether was
+ * left with something still to send. Android runs this once there's a
+ * connection (at once, if there is), and keeps Tether going meanwhile.
  */
 class CatchUp : JobService() {
     private var work: Job? = null
@@ -72,7 +73,7 @@ class CatchUp : JobService() {
     override fun onStartJob(params: JobParameters): Boolean {
         val tether = (application as TetherApp).tether
         work = CoroutineScope(Dispatchers.Main).launch {
-            val done = tether.wake()
+            val done = tether.finish()
             tether.notifications.settled()
             jobFinished(params, !done)
         }

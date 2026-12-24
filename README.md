@@ -35,7 +35,8 @@ See the [privacy policy](PRIVACY.md) for what the server keeps.
   and keep one order: the first change for each epoch wins, and the other
   device catches up and tries again.
 - **No connection?** Messages and files wait on the device and go by
-  themselves, in order, once the server can be reached, for up to a day.
+  themselves, in order, once the server can be reached, for up to a day. A
+  phone does that with the app closed, too (an iPhone when it sees fit).
   Any that still weren't sent can be tried again from their menu. Reactions,
   edits and deletions show at once and reach the others the same way.
 - **Files** are encrypted on the device before upload; the key travels inside
