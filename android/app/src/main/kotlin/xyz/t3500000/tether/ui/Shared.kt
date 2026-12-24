@@ -506,7 +506,9 @@ fun ForwardPage(tether: Tether, client: TetherClient, conversationId: String, me
         busy = true
         error = null
         scope.launch {
-            val failed = chosen.filter { chat -> runCatching { client.forward(conversationId, messageIds, chat.id) }.isFailure }
+            val failed = tether.finishing {
+                chosen.filter { chat -> runCatching { client.forward(conversationId, messageIds, chat.id) }.isFailure }
+            }.await()
             busy = false
             if (failed.isEmpty()) {
                 toast(context, if (chosen.size == 1) "Sent to ${chosen.first().title}." else "Sent to ${chosen.size} chats.")

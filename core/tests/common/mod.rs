@@ -183,6 +183,7 @@ pub enum Lost {
 pub struct BadConnection {
     pub url: String,
     offline: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    slow: std::sync::Arc<std::sync::atomic::AtomicBool>,
     lose: std::sync::Arc<std::sync::Mutex<Vec<(String, Lost)>>>,
 }
 
@@ -192,6 +193,7 @@ impl BadConnection {
         let connection = Self {
             url: format!("http://{}", listener.local_addr().unwrap()),
             offline: Default::default(),
+            slow: Default::default(),
             lose: Default::default(),
         };
         let (this, upstream) = (connection.clone(), server.url.trim_start_matches("http://").to_owned());
@@ -206,6 +208,11 @@ impl BadConnection {
 
     pub fn set_offline(&self, offline: bool) {
         self.offline.store(offline, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Take what's sent at some 3 MB a second.
+    pub fn set_slow(&self, slow: bool) {
+        self.slow.store(slow, std::sync::atomic::Ordering::SeqCst);
     }
 
     /// Lose the next request whose path ends with `path`.
@@ -264,9 +271,15 @@ impl BadConnection {
             return None;
         }
         let length: usize = header("content-length").and_then(|value| value.parse().ok()).unwrap_or(0);
+        let mut piece = vec![0; 64 * 1024];
         while request.len() < head_end + length {
-            if socket.read_buf(&mut request).await.ok()? == 0 {
+            let read = socket.read(&mut piece).await.ok()?;
+            if read == 0 {
                 return None;
+            }
+            request.extend_from_slice(&piece[..read]);
+            if self.slow.load(std::sync::atomic::Ordering::SeqCst) {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
             }
         }
         server.write_all(&request[..head_end - 2]).await.ok()?;

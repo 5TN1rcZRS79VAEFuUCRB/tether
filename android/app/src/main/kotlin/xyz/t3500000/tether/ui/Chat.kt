@@ -156,6 +156,7 @@ import java.util.Calendar
 import java.util.Date
 import java.util.UUID
 import kotlin.math.abs
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
@@ -165,7 +166,6 @@ import kotlinx.coroutines.withTimeoutOrNull
 import xyz.t3500000.tether.Files
 import xyz.t3500000.tether.Photos
 import xyz.t3500000.tether.Tether
-import xyz.t3500000.tether.core.Album
 import xyz.t3500000.tether.core.Attachment
 import xyz.t3500000.tether.core.Conversation
 import xyz.t3500000.tether.core.ConversationKind
@@ -174,6 +174,7 @@ import xyz.t3500000.tether.core.Event
 import xyz.t3500000.tether.core.Message
 import xyz.t3500000.tether.core.MessageBody
 import xyz.t3500000.tether.core.MessageStatus
+import xyz.t3500000.tether.core.NewFile
 import xyz.t3500000.tether.core.Person
 import xyz.t3500000.tether.core.TetherClient
 import xyz.t3500000.tether.toast
@@ -250,20 +251,18 @@ fun Chat(
         if (shared.text.isNotBlank()) draft = listOf(draft, shared.text).filter { it.isNotBlank() }.joinToString("\n")
         sendPicked(shared.files)
     }
-    // Sent encrypted, one after another in the order they were picked; the
+    // Sent encrypted, in the order they were picked and shown together; the
     // caption goes with the last, right under them all.
     fun sendOutgoing(picked: List<Outgoing>, caption: String) {
-        // Sent together, they're shown together.
-        val albumId = UUID.randomUUID().toString()
         scope.launch {
-            for ((at, file) in picked.withIndex()) {
-                try {
-                    val said = caption.takeIf { at == picked.lastIndex && it.isNotEmpty() }
-                    val album = if (picked.size > 1) Album(albumId, at.toUInt(), picked.size.toUInt()) else null
-                    client.sendAttachment(conversationId, file.bytes, file.mime, file.name, said, album)
-                } catch (failure: Exception) {
-                    error = failure.message ?: "Couldn't send the file."
-                }
+            try {
+                val files = picked.map { NewFile(it.name, it.mime, it.bytes) }
+                client.sendFiles(conversationId, files, caption.takeIf { it.isNotEmpty() })
+            } catch (stopped: CancellationException) {
+                // They go on without this screen.
+                throw stopped
+            } catch (failure: Exception) {
+                error = failure.message ?: "Couldn't send the file."
             }
         }
     }
@@ -469,7 +468,7 @@ fun Chat(
                     deleting = emptyList()
                     if (editing?.id in ids) stopEditing()
                     if (replyingTo?.id in ids) replyingTo = null
-                    scope.launch {
+                    tether.finishing {
                         ids.forEach { id -> runCatching { client.deleteMessage(conversationId, id) }.onFailure { error = it.message } }
                     }
                 }) { Text("Delete", color = MaterialTheme.colorScheme.error) }
@@ -691,14 +690,14 @@ fun Chat(
                     onCancelEdit = ::stopEditing,
                     onDelete = { deleting = album ?: listOf(message) },
                     onResend = { ids ->
-                        scope.launch {
+                        tether.finishing {
                             ids.forEach { id ->
                                 runCatching { client.resend(conversationId, id) }.onFailure { error = it.message }
                             }
                         }
                     },
                     onDiscard = { ids ->
-                        scope.launch {
+                        tether.finishing {
                             ids.forEach { id ->
                                 runCatching { client.deleteMessage(conversationId, id) }.onFailure { error = it.message }
                             }
@@ -928,8 +927,10 @@ private fun MessageItem(
     onDiscard: (List<String>) -> Unit,
 ) {
     val body = message.body
-    // Of everything shown here, what wasn't sent.
-    val unsent = (album ?: listOf(message)).filter {
+    // Of everything shown here, what's on its way, and what wasn't sent.
+    val shown = album ?: listOf(message)
+    val sending = shown.filter { it.status == MessageStatus.SENDING }
+    val unsent = shown.filter {
         it.status == MessageStatus.FAILED && (it.body is MessageBody.Text || it.body is MessageBody.Attachment)
     }.map { it.id }
     if (body is MessageBody.Notice) {
@@ -953,7 +954,7 @@ private fun MessageItem(
     var timed by remember { mutableStateOf(false) }
     val context = LocalContext.current
     /** The files in it, of the whole album. */
-    val files = (album ?: listOf(message)).mapNotNull { (it.body as? MessageBody.Attachment)?.attachment }
+    val files = shown.mapNotNull { (it.body as? MessageBody.Attachment)?.attachment }
     val clipboard = LocalClipboardManager.current
     val haptics = LocalHapticFeedback.current
     val dim = MaterialTheme.colorScheme.onSurfaceVariant
@@ -1051,9 +1052,9 @@ private fun MessageItem(
             }
             // Sending usually takes a moment; only say so when it takes longer.
             var slow by remember { mutableStateOf(false) }
-            LaunchedEffect(message.status) {
+            LaunchedEffect(sending.isEmpty()) {
                 slow = false
-                if (message.status == MessageStatus.SENDING) {
+                if (sending.isNotEmpty()) {
                     delay(1500)
                     slow = true
                 }
@@ -1063,7 +1064,11 @@ private fun MessageItem(
                 clockTime(message.sentAt).takeIf { timed && !heading },
                 "Edited".takeIf { message.edited },
                 when {
-                    message.status == MessageStatus.SENDING -> "Sending…".takeIf { slow }
+                    sending.isNotEmpty() -> {
+                        // How far the files are, if they take a while.
+                        val gone = shown.sumOf { if (it in sending) it.uploaded?.toInt() ?: 0 else 100 } / shown.size
+                        if (!slow) null else if (gone > 0) "Sending… $gone%" else "Sending…"
+                    }
                     message.status == MessageStatus.FAILED -> "Not sent"
                     unsent.isNotEmpty() -> "Some not sent"
                     // A group shows who instead, with their pictures.
@@ -1149,7 +1154,7 @@ private fun MessageItem(
                 if (answerable) {
                     SheetRow("Reply", Icons.AutoMirrored.Filled.Reply) { close(onReply) }
                     if (files.none { it.voice }) {
-                        SheetRow("Forward…", Icons.AutoMirrored.Outlined.Forward) { close { onForward((album ?: listOf(message)).map { it.id }) } }
+                        SheetRow("Forward…", Icons.AutoMirrored.Outlined.Forward) { close { onForward(shown.map { it.id }) } }
                     }
                 }
                 // What a picture or file has written with it can be copied too.

@@ -5,7 +5,7 @@ mod common;
 use std::time::Duration;
 
 use common::{BadConnection, Lost, TestServer, server, sync_all, texts};
-use tether_core::{Client, ClientConfig, Message, MessageBody, MessageStatus};
+use tether_core::{Client, ClientConfig, Message, MessageBody, MessageStatus, NewFile};
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_change_whose_answer_got_lost_still_counts() {
@@ -290,4 +290,106 @@ async fn someone_new_gets_their_name_also_after_a_restart() {
     let bob = Client::open(config).await.unwrap();
     bob.sync().await.unwrap();
     assert_eq!(bob.conversation(&dm).unwrap().title, "alice");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_big_file_says_how_far_it_is_and_can_be_stopped() {
+    let server = server("").await;
+    let (line, alice, bob, dm) = alice_and_bob(&server).await;
+    line.set_slow(true);
+    let video = vec![7; 8_000_000];
+    let sending = {
+        let (alice, dm, video) = (alice.clone(), dm.clone(), video.clone());
+        tokio::spawn(async move { alice.send_attachment(&dm, &video, "video/mp4", "v.mp4", None).await })
+    };
+    let mut seen = Vec::new();
+    while !sending.is_finished() {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        if let Some(message) = alice.messages(&dm, None, 1).unwrap().pop()
+            && let Some(percent) = message.uploaded
+        {
+            assert_eq!(message.status, MessageStatus::Sending);
+            seen.push(percent);
+        }
+    }
+    seen.dedup();
+    assert!(seen.len() > 1 && seen.is_sorted() && seen.iter().all(|percent| *percent < 100), "{seen:?}");
+    assert_eq!(sending.await.unwrap().unwrap().status, MessageStatus::Sent);
+    assert_eq!(newest(&alice, &dm).uploaded, None);
+    bob.sync().await.unwrap();
+    let MessageBody::Attachment(file) = newest(&bob, &dm).body else { panic!() };
+    assert_eq!(bob.download_attachment(&file).await.unwrap(), video);
+
+    // Another one, deleted while it's on its way: the rest isn't sent.
+    let sending = {
+        let (alice, dm) = (alice.clone(), dm.clone());
+        tokio::spawn(async move { alice.send_attachment(&dm, &vec![8; 24_000_000], "video/mp4", "w.mp4", None).await })
+    };
+    let message = loop {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let message = newest(&alice, &dm);
+        if message.uploaded.is_some() {
+            break message;
+        }
+    };
+    alice.delete_message(&dm, &message.id).await.unwrap();
+    let start = std::time::Instant::now();
+    let _ = sending.await.unwrap();
+    assert!(start.elapsed() < Duration::from_secs(4), "{:?}", start.elapsed());
+    assert_eq!(newest(&alice, &dm).uploaded, None);
+    line.set_slow(false);
+    alice.send_waiting().await.unwrap();
+    bob.sync().await.unwrap();
+    let files = |client: &Client| {
+        let messages = client.messages(&dm, None, 10).unwrap();
+        messages.iter().filter(|message| matches!(message.body, MessageBody::Attachment(_))).count()
+    };
+    assert_eq!((files(&alice), files(&bob)), (1, 1));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn files_sent_together_all_wait_and_all_go() {
+    let server = server("").await;
+    let (line, alice, bob, dm) = alice_and_bob(&server).await;
+    let config = ClientConfig { server_url: line.url.clone(), ..server.client_config("alice-laptop") };
+    let file = |name: &str| NewFile { name: name.into(), mime: "image/png".into(), bytes: name.into() };
+    line.set_offline(true);
+    alice.send_files(&dm, vec![file("1.png"), file("2.png"), file("3.png")], Some("The lake")).await.unwrap();
+    // All of them are there, and still are when the app was closed meanwhile.
+    drop(alice);
+    let alice = Client::open(config).await.unwrap();
+    let shown = |client: &Client| {
+        let messages = client.messages(&dm, None, 10).unwrap().into_iter();
+        let files: Vec<_> = messages
+            .map(|message| match message.body {
+                MessageBody::Attachment(file) => {
+                    let album = file.album.unwrap();
+                    (file.name, album.index, album.count, file.caption, message.status)
+                }
+                body => panic!("{body:?}"),
+            })
+            .collect();
+        files
+    };
+    let expected = |status| {
+        [
+            ("1.png".to_owned(), 0, 3, None, status),
+            ("2.png".to_owned(), 1, 3, None, status),
+            ("3.png".to_owned(), 2, 3, Some("The lake".to_owned()), status),
+        ]
+    };
+    assert_eq!(shown(&alice), expected(MessageStatus::Sending));
+    line.set_offline(false);
+    alice.send_waiting().await.unwrap();
+    bob.sync().await.unwrap();
+    assert_eq!(shown(&alice), expected(MessageStatus::Sent));
+    assert_eq!(shown(&bob), expected(MessageStatus::Received));
+
+    // One that's too big doesn't keep the others from going.
+    let big = NewFile { bytes: vec![0; 101 * 1024 * 1024], ..file("big.png") };
+    let refused = alice.send_files(&dm, vec![file("4.png"), big], None).await.unwrap_err();
+    assert!(refused.to_string().contains("big.png is too big"), "{refused}");
+    bob.sync().await.unwrap();
+    let MessageBody::Attachment(last) = newest(&bob, &dm).body else { panic!() };
+    assert_eq!((last.name.as_str(), last.album), ("4.png", None));
 }

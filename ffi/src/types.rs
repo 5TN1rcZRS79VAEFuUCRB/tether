@@ -307,6 +307,22 @@ pub struct Message {
     pub reply: Option<Quote>,
     /// What a link in it leads to.
     pub link: Option<LinkPreview>,
+    /// How many percent of its file have been uploaded, while that goes on.
+    pub uploaded: Option<u8>,
+}
+
+/// A file to send.
+#[derive(uniffi::Record)]
+pub struct NewFile {
+    pub name: String,
+    pub mime: String,
+    pub bytes: Vec<u8>,
+}
+
+impl From<NewFile> for core::NewFile {
+    fn from(NewFile { name, mime, bytes }: NewFile) -> Self {
+        Self { name, mime, bytes }
+    }
 }
 
 /// What a link leads to, as the sender's device found it.
@@ -449,6 +465,7 @@ impl From<core::Message> for Message {
                 .map(|reaction| Reaction { emoji: reaction.emoji, count: reaction.count, mine: reaction.mine })
                 .collect(),
             seen_by: message.seen_by,
+            uploaded: message.uploaded,
             readers: message
                 .readers
                 .into_iter()

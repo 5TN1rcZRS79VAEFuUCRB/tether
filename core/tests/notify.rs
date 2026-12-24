@@ -3,7 +3,9 @@
 mod common;
 
 use common::{TestServer, fake_livekit, server};
-use tether_core::{Announcement, AnnouncementKind, Client, Event, NotificationContent, NotificationSettings};
+use tether_core::{
+    Album, Announcement, AnnouncementKind, Client, Event, NewFile, NotificationContent, NotificationSettings,
+};
 use tokio::sync::broadcast::Receiver;
 
 struct People {
@@ -82,6 +84,52 @@ async fn messages_say_all_there_is() {
     alice.send_text(&dm, "hi").await.unwrap();
     assert!(self::news(&alice).await.announced.is_empty());
     assert_eq!(alice.unread_total().unwrap(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn photos_sent_together_are_one_piece_of_news() {
+    let People { alice, bob, dm, .. } = alice_and_bob("").await;
+    let photo = |name: &str| NewFile { name: name.into(), mime: "image/jpeg".into(), bytes: name.into() };
+    let video = NewFile { name: "clip.mp4".into(), mime: "video/mp4".into(), bytes: b"clip".to_vec() };
+    let preview = |client: &Client| client.conversation(&dm).unwrap().last_message.unwrap();
+
+    // All at once.
+    bob.send_files(&dm, vec![photo("a"), photo("b"), photo("c")], None).await.unwrap();
+    let all = news(&alice).await;
+    assert_eq!((texts(&all), all.changed.len()), (vec!["📷 3 photos"], 0));
+    assert!(all.announced[0].picture.is_some());
+    assert_eq!((preview(&alice).as_str(), preview(&bob).as_str()), ("📷 3 photos", "📷 3 photos"));
+    bob.send_files(&dm, vec![photo("d"), video.clone()], Some("the **lake**\nand us")).await.unwrap();
+    let all = news(&alice).await;
+    assert_eq!((texts(&all), all.changed.len()), (vec!["📷 the lake\nand us"], 0));
+    assert_eq!((preview(&alice).as_str(), alice.unread_total().unwrap()), ("📷 the lake", 5));
+
+    // One by one: the first counts for all, and a later one changes it only
+    // if there's more to say.
+    let album = |index| Some(Album { id: "x".into(), index, count: 3 });
+    let send = async |name: &str, mime: &str, caption: Option<&str>, index| {
+        bob.send_album_item(&dm, name.as_bytes(), mime, name, caption, album(index)).await.unwrap().id
+    };
+    let first = send("e", "image/jpeg", None, 0).await;
+    assert_eq!(texts(&news(&alice).await), ["📷 3 photos"]);
+    send("f", "image/jpeg", None, 1).await;
+    let second = news(&alice).await;
+    assert_eq!((second.announced.len(), second.changed.len()), (0, 0));
+    send("g", "video/mp4", Some("home again"), 2).await;
+    let third = news(&alice).await;
+    assert!(third.announced.is_empty());
+    assert_eq!((third.changed[0].id.as_str(), third.changed[0].text.as_str()), (first.as_str(), "📷 home again"));
+
+    // What came before she looked was seen; the rest is news again.
+    let album = |index| Some(Album { id: "y".into(), index, count: 2 });
+    bob.send_album_item(&dm, b"h", "image/jpeg", "h", None, album(0)).await.unwrap();
+    news(&alice).await;
+    alice.mark_read(&dm).unwrap();
+    alice.send_read_receipt(&dm).await.unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    let last = bob.send_album_item(&dm, b"i", "image/jpeg", "i", None, album(1)).await.unwrap();
+    let rest = news(&alice).await;
+    assert_eq!((texts(&rest), rest.announced[0].id.as_str()), (vec!["📷 2 photos"], last.id.as_str()));
 }
 
 #[tokio::test(flavor = "multi_thread")]

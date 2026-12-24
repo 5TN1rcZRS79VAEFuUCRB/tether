@@ -18,7 +18,7 @@ use crate::{
     seal,
     views::{
         CallJoin, Conversation, ConversationKind, ConversationState, Event, Message, MessageBody, MessageStatus,
-        Person, Quote, Reaction, Reader,
+        NewFile, Person, Quote, Reaction, Reader,
     },
 };
 
@@ -902,38 +902,9 @@ impl Client {
     /// waits (see outbox.rs) and comes back as "sending"; except a call,
     /// which rings now or not at all.
     async fn send_body(&self, conversation_id: &str, body: Body, shown: MessageBody, ring: bool) -> Result<Message> {
-        {
-            let connection = self.db();
-            let provider = Provider::new(self.crypto(), &connection);
-            if matches!(load_group(&provider, conversation_id), Err(Error::NotFound(_)))
-                && connection
-                    .query_row("SELECT 1 FROM conversations WHERE group_id = ?1", params![conversation_id], |_| Ok(()))
-                    .optional()?
-                    .is_some()
-            {
-                return Err(not_joined());
-            }
-        }
+        self.check_joined(conversation_id)?;
         let envelope = Envelope::new(body);
-        let mut message = Message {
-            id: envelope.id.clone(),
-            conversation_id: conversation_id.to_owned(),
-            sender_user_id: self.account().user_id.clone(),
-            sender_username: self.account().username.clone(),
-            outgoing: true,
-            sent_at: envelope.sent_at,
-            received_at: envelope.sent_at,
-            body: shown,
-            status: MessageStatus::Sending,
-            edited: false,
-            reactions: Vec::new(),
-            seen_by: 0,
-            readers: Vec::new(),
-            reply: None,
-        };
-        store_message(&self.db(), &message)?;
-        decorate(&self.db(), &self.account().user_id, &mut message)?;
-        self.emit(Event::Message { message: message.clone(), silent: false });
+        let mut message = self.show_unsent(conversation_id, &envelope, shown)?;
         if !ring {
             let result = self.send_stored(conversation_id, &message.id).await;
             self.stored_status(&mut message)?;
@@ -956,6 +927,45 @@ impl Client {
             message_id: message.id.clone(),
         });
         result.map(|_| message)
+    }
+
+    fn check_joined(&self, conversation_id: &str) -> Result<()> {
+        let connection = self.db();
+        let provider = Provider::new(self.crypto(), &connection);
+        if matches!(load_group(&provider, conversation_id), Err(Error::NotFound(_)))
+            && connection
+                .query_row("SELECT 1 FROM conversations WHERE group_id = ?1", params![conversation_id], |_| Ok(()))
+                .optional()?
+                .is_some()
+        {
+            return Err(not_joined());
+        }
+        Ok(())
+    }
+
+    /// Put a new message in the conversation, to be sent.
+    fn show_unsent(&self, conversation_id: &str, envelope: &Envelope, shown: MessageBody) -> Result<Message> {
+        let mut message = Message {
+            id: envelope.id.clone(),
+            conversation_id: conversation_id.to_owned(),
+            sender_user_id: self.account().user_id.clone(),
+            sender_username: self.account().username.clone(),
+            outgoing: true,
+            sent_at: envelope.sent_at,
+            received_at: envelope.sent_at,
+            body: shown,
+            status: MessageStatus::Sending,
+            edited: false,
+            reactions: Vec::new(),
+            seen_by: 0,
+            readers: Vec::new(),
+            reply: None,
+            uploaded: None,
+        };
+        store_message(&self.db(), &message)?;
+        decorate(&self.db(), &self.account().user_id, &mut message)?;
+        self.emit(Event::Message { message: message.clone(), silent: false });
+        Ok(message)
     }
 
     pub async fn send_text(&self, conversation_id: &str, text: &str) -> Result<Message> {
@@ -1047,6 +1057,38 @@ impl Client {
         Ok(())
     }
 
+    /// Send files in this order, shown together if there are several; the
+    /// caption goes with the last, right under them all.
+    ///
+    /// They're all in the conversation before the first is uploaded, and go
+    /// by themselves from there, even if the app is closed meanwhile. One
+    /// that's too big is left out, and said so once the others have gone.
+    pub async fn send_files(&self, conversation_id: &str, files: Vec<NewFile>, caption: Option<&str>) -> Result<()> {
+        self.check_joined(conversation_id)?;
+        let (files, too_big): (Vec<_>, Vec<_>) = files.into_iter().partition(|file| fits(&file.bytes));
+        let album = (files.len() > 1).then(|| uuid::Uuid::new_v4().simple().to_string());
+        let count = files.len() as u32;
+        let mut unsent = Vec::new();
+        for (index, NewFile { name, mime, bytes }) in (0..count).zip(files) {
+            let mut attachment = self.prepare_attachment(&bytes, &mime, &name).await?;
+            drop(bytes);
+            attachment.caption = caption.filter(|_| index + 1 == count).map(str::to_owned);
+            attachment.album = album.clone().map(|id| Album { id, index, count });
+            let envelope = Envelope::new(Body::Attachment(attachment.clone()));
+            unsent.push(self.show_unsent(conversation_id, &envelope, MessageBody::Attachment(attachment))?.id);
+        }
+        let mut result = Ok(());
+        for message_id in unsent {
+            let sent = self.send_stored(conversation_id, &message_id).await;
+            result = result.and(sent);
+        }
+        match too_big.as_slice() {
+            [] => result,
+            [file] => Err(Error::Invalid(format!("{} is too big: files can be at most 100 MB.", file.name))),
+            files => Err(Error::Invalid(format!("{} files are too big: at most 100 MB each.", files.len()))),
+        }
+    }
+
     /// Encrypt a file, upload it, and send it.
     pub async fn send_attachment(
         &self,
@@ -1127,8 +1169,17 @@ impl Client {
         Ok(attachment)
     }
 
-    pub(crate) async fn upload_blob(&self, ciphertext: Vec<u8>) -> Result<String> {
-        let uploaded: BlobUploaded = self.api().upload("/v1/blobs", ciphertext).await?.json().await?;
+    async fn upload_blob(&self, ciphertext: Vec<u8>) -> Result<String> {
+        self.upload_blob_telling(ciphertext, |_| {}).await
+    }
+
+    /// `progress` hears how many percent have gone.
+    pub(crate) async fn upload_blob_telling(
+        &self,
+        ciphertext: Vec<u8>,
+        progress: impl Fn(u8) + Send + Sync,
+    ) -> Result<String> {
+        let uploaded: BlobUploaded = self.api().upload("/v1/blobs", ciphertext, progress).await?.json().await?;
         Ok(uploaded.blob_id)
     }
 
@@ -1437,7 +1488,13 @@ impl Client {
             }
             _ => None,
         });
-        let last_message = last_message.map(|(body, sender)| body.preview_for(sender == self.account().user_id));
+        let last_message = match last_message {
+            Some((MessageBody::Attachment(Attachment { album: Some(album), .. }), sender)) => {
+                let items = crate::attachments::album(&connection, conversation_id, &sender, &album)?;
+                Some(crate::views::preview_of_all(&items.iter().map(|item| &item.file).collect::<Vec<_>>()))
+            }
+            last => last.map(|(body, sender)| body.preview_for(sender == self.account().user_id)),
+        };
         let mut warning = warning;
         if members.iter().any(|member| member.key_changed) {
             warning.get_or_insert_with(|| "Someone's safety number changed. Compare it again.".into());
@@ -1520,6 +1577,7 @@ impl Client {
                     seen_by: 0,
                     readers: Vec::new(),
                     reply: None,
+                    uploaded: None,
                 })
             })?
             .collect::<std::result::Result<_, _>>()?;
@@ -1530,6 +1588,9 @@ impl Client {
                 username(&connection, &message.sender_user_id)
             };
             decorate(&connection, &self.account().user_id, message)?;
+            if message.status == MessageStatus::Sending {
+                message.uploaded = self.uploaded(&message.id);
+            }
         }
         Ok(messages)
     }
@@ -1589,9 +1650,14 @@ fn cant_be_reached(names: &str) -> Error {
     Error::Invalid(format!("{names} can't be reached right now. Try again later."))
 }
 
+/// Whether the server takes a file of this size, once it's encrypted.
+fn fits(bytes: &[u8]) -> bool {
+    bytes.len() + 12 + 16 <= proto::MAX_BLOB_SIZE
+}
+
 /// Encrypt a file. Its message can't go until it has a real `blob_id`.
 fn encrypt_file(bytes: &[u8], mime: &str, name: &str) -> Result<(Attachment, Vec<u8>)> {
-    if bytes.len() + 12 + 16 > proto::MAX_BLOB_SIZE {
+    if !fits(bytes) {
         return Err(Error::Invalid("Files can be at most 100 MB.".into()));
     }
     let (ciphertext, key, sha256) = seal::encrypt_attachment(bytes)?;

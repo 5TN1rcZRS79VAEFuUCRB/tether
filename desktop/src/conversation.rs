@@ -13,8 +13,8 @@ use gtk::{
     glib::{self, clone},
 };
 use tether_core::{
-    Album, Attachment, Conversation, ConversationKind, ConversationState, LinkPreview, Message, MessageBody,
-    MessageStatus, Person,
+    Attachment, Conversation, ConversationKind, ConversationState, LinkPreview, Message, MessageBody, MessageStatus,
+    NewFile, Person,
 };
 
 use crate::{
@@ -220,6 +220,8 @@ struct Row {
     widget: gtk::Widget,
     /// Its text, if it has any.
     label: Option<gtk::Label>,
+    /// The line under it (`Shown::notes`), if there's one.
+    notes: Option<gtk::Label>,
     /// When it came: older ones are fetched from before the first.
     received_at: i64,
     /// Drawn anew next time, though it's the same.
@@ -243,6 +245,16 @@ struct Shown {
     picture: Option<gdk::Texture>,
     /// In a group, who has read your newest message: their names and pictures.
     seen: Vec<(String, Option<gdk::Texture>)>,
+}
+
+impl Shown {
+    /// Whether two look the same, whatever is written under them.
+    fn same_but_for_notes(&self, other: &Self) -> bool {
+        let Self { message, part, time, day, new, heading, notes: _, picture, seen } = self;
+        (message, part, time, day, new, heading)
+            == (&other.message, &other.part, &other.time, &other.day, &other.new, &other.heading)
+            && (picture, seen) == (&other.picture, &other.seen)
+    }
 }
 
 /// Pictures, videos and files sent together show as one: the first of them
@@ -324,12 +336,7 @@ fn parts(messages: &[Message], new_from: Option<&str>) -> Vec<Part> {
                 MessageBody::Attachment(attachment) => attachment.album.as_ref().map_or(0, |album| album.index),
                 _ => 0,
             });
-            Part::Leads(
-                members
-                    .into_iter()
-                    .map(|member| Message { received_at: 0, seen_by: 0, readers: Vec::new(), ..member })
-                    .collect(),
-            )
+            Part::Leads(members)
         })
         .collect()
 }
@@ -1658,9 +1665,16 @@ impl ConversationView {
             shown.new = self.new_from.borrow().as_ref() == Some(&message.id);
             let row = match old.remove(&message.id) {
                 Some(row) if row.shown == shown && !row.stale => row,
+                // How far it is, as it's sent: not a reason to draw it all.
+                Some(Row { notes: Some(notes), stale: false, shown: before, widget, label, received_at })
+                    if before.same_but_for_notes(&shown) && !shown.notes.is_empty() =>
+                {
+                    notes.set_label(&shown.notes);
+                    Row { notes: Some(notes), stale: false, shown, widget, label, received_at }
+                }
                 before => {
                     let noted = before.as_ref().is_some_and(|row| row.shown.notes.is_empty());
-                    let (widget, label) = self.message_widget(&ui, &shown, noted);
+                    let (widget, label, notes) = self.message_widget(&ui, &shown, noted);
                     if before.is_none() && !first && !self.older.get() {
                         widget.add_css_class("arriving");
                     }
@@ -1668,7 +1682,7 @@ impl ConversationView {
                     if let Some(before) = before {
                         self.remove_row(&before.widget, Some(&widget));
                     }
-                    Row { shown, widget, label, received_at: message.received_at, stale: false }
+                    Row { shown, widget, label, notes, received_at: message.received_at, stale: false }
                 }
             };
             if !self.follows(&row.widget, above.as_ref()) {
@@ -1757,9 +1771,9 @@ impl ConversationView {
         for (index, message) in older.iter().enumerate() {
             let mut shown = shown(&ui, message, previous, newest_mine == Some(index), group, parts[index].clone());
             shown.new = self.new_from.borrow().as_ref() == Some(&message.id);
-            let (widget, label) = self.message_widget(&ui, &shown, false);
+            let (widget, label, notes) = self.message_widget(&ui, &shown, false);
             block.append(&widget);
-            rows.push(Row { shown, widget, label, received_at: message.received_at, stale: false });
+            rows.push(Row { shown, widget, label, notes, received_at: message.received_at, stale: false });
             previous = Some(message);
         }
         // What was first may now carry on from the one before it.
@@ -1780,7 +1794,7 @@ impl ConversationView {
             })
         });
         if let Some(shown) = joined {
-            let (widget, label) = self.message_widget(&ui, &shown, false);
+            let (widget, label, notes) = self.message_widget(&ui, &shown, false);
             let old = {
                 let mut current = self.rows.borrow_mut();
                 let first = &mut current[0];
@@ -1788,6 +1802,7 @@ impl ConversationView {
                 let old = std::mem::replace(&mut first.widget, widget.clone());
                 first.shown = shown;
                 first.label = label;
+                first.notes = notes;
                 old
             };
             self.remove_row(&old, Some(&widget));
@@ -2218,11 +2233,12 @@ impl ConversationView {
         shown: &Shown,
         // The line under it is new, so it fades in.
         noted: bool,
-    ) -> (gtk::Widget, Option<gtk::Label>) {
+        // Itself, its text and the line under it.
+    ) -> (gtk::Widget, Option<gtk::Label>, Option<gtk::Label>) {
         let Shown { message, part, time, day, new, heading, notes, picture, seen } = shown;
         if *part == Part::Follows {
             // Shown with the first of its album.
-            return (gtk::Box::new(gtk::Orientation::Vertical, 0).upcast(), None);
+            return (gtk::Box::new(gtk::Orientation::Vertical, 0).upcast(), None, None);
         }
         if let MessageBody::Notice { text } = &message.body {
             let label = gtk::Label::builder()
@@ -2237,7 +2253,7 @@ impl ConversationView {
             let row = gtk::Box::new(gtk::Orientation::Vertical, 0);
             add_dividers(&row, day.as_deref(), *new);
             row.append(&label);
-            return (row.upcast(), None);
+            return (row.upcast(), None, None);
         }
         let row = gtk::Box::new(gtk::Orientation::Vertical, 0);
         add_dividers(&row, day.as_deref(), *new);
@@ -2413,6 +2429,7 @@ impl ConversationView {
             }
             MessageBody::Notice { .. } => unreachable!(),
         }
+        let mut under = None;
         if !notes.is_empty() || !seen.is_empty() {
             let line = gtk::Box::new(gtk::Orientation::Horizontal, 6);
             if !notes.is_empty() {
@@ -2425,6 +2442,7 @@ impl ConversationView {
                     meta.add_css_class("error");
                 }
                 line.append(&meta);
+                under = Some(meta);
             }
             // Who's seen it, as little pictures; their names on hover.
             if !seen.is_empty() {
@@ -2476,7 +2494,7 @@ impl ConversationView {
         self.add_message_menu(&bubble, message, part);
         row.append(&bubble);
         self.bubbles.borrow_mut().insert(message.id.clone(), bubble);
-        (row.upcast(), words)
+        (row.upcast(), words, under)
     }
 
     /// Who can be mentioned here: nobody in a chat with one person.
@@ -3690,31 +3708,19 @@ impl ConversationView {
         }
     }
 
-    /// Send files one after another, in the order they were picked; the
-    /// caption goes with the last, right under them all.
+    /// Send files in the order they were picked; the caption goes with the
+    /// last, right under them all.
     async fn send_picked(self: Rc<Self>, ui: Rc<Ui>, picked: Vec<Pending>, caption: String) {
-        let several = picked.len() > 1;
-        ui.toast(&if several {
-            format!("Sending {} files…", picked.len())
-        } else {
-            format!("Sending {}…", picked[0].name)
-        });
-        let last = picked.len() - 1;
-        // Sent together, they're shown together.
-        let album_id = format!("{:016x}", rand::random::<u64>());
-        let count = picked.len() as u32;
-        for (at, Pending { name, mime, bytes, .. }) in picked.into_iter().enumerate() {
-            self.stick_to_bottom.set(true);
-            let caption = (at == last && !caption.is_empty()).then(|| caption.clone());
-            let album = several.then(|| Album { id: album_id.clone(), index: at as u32, count });
-            let (client, id, file_name) = (ui.client.clone(), self.id.clone(), name.clone());
-            let result = rt::run(async move {
-                client.send_album_item(&id, &bytes, &mime, &file_name, caption.as_deref(), album).await
-            })
-            .await;
-            if let Err(error) = result {
-                ui.toast(&format!("{name} not sent: {error}"));
-            }
+        self.stick_to_bottom.set(true);
+        let files = picked
+            .into_iter()
+            .map(|Pending { name, mime, bytes, .. }| NewFile { name, mime, bytes: bytes.to_vec() })
+            .collect();
+        let caption = (!caption.is_empty()).then_some(caption);
+        let (client, id) = (ui.client.clone(), self.id.clone());
+        let result = rt::run(async move { client.send_files(&id, files, caption.as_deref()).await }).await;
+        if let Err(error) = result {
+            ui.toast(&error.to_string());
         }
     }
 }
@@ -3722,12 +3728,17 @@ impl ConversationView {
 /// Sending usually takes a moment; only say so when it takes longer.
 const SLOW_SEND: Duration = Duration::from_millis(1500);
 
+/// A message and what's shown with it.
+fn members<'a>(message: &'a Message, part: &'a Part) -> &'a [Message] {
+    match part {
+        Part::Leads(members) => members,
+        Part::Alone | Part::Gone(_) | Part::Follows => std::slice::from_ref(message),
+    }
+}
+
 /// The ones that weren't sent, of a message and what's shown with it.
 fn unsent(message: &Message, part: &Part) -> Vec<String> {
-    let members = match part {
-        Part::Leads(members) => members.as_slice(),
-        Part::Alone | Part::Gone(_) | Part::Follows => std::slice::from_ref(message),
-    };
+    let members = members(message, part);
     let failed = |member: &&Message| {
         member.status == MessageStatus::Failed
             && matches!(member.body, MessageBody::Text { .. } | MessageBody::Attachment(_))
@@ -3750,16 +3761,35 @@ fn sending_slowly(message: &Message) -> bool {
     message.status == MessageStatus::Sending && now - message.sent_at >= SLOW_SEND.as_millis() as i64
 }
 
+/// What's said of a message, and those shown with it, while they're on their
+/// way: how far the files are, if they take a while.
+fn sending(message: &Message, part: &Part) -> Option<String> {
+    let members = members(message, part);
+    if !members.iter().any(sending_slowly) {
+        return None;
+    }
+    let gone = |member: &Message| match member.status {
+        MessageStatus::Sending => u32::from(member.uploaded.unwrap_or(0)),
+        _ => 100,
+    };
+    Some(match members.iter().map(gone).sum::<u32>() / members.len() as u32 {
+        0 => "Sending…".to_owned(),
+        percent => format!("Sending… {percent}%"),
+    })
+}
+
 /// What goes under a message. Only what's worth saying: edited, not sent
 /// yet, or (with `newest`, your newest message) seen.
-fn notes(message: &Message, newest: bool, group: bool) -> String {
+fn notes(message: &Message, part: &Part, newest: bool, group: bool) -> String {
     let mut notes = Vec::new();
     if message.edited {
         notes.push("Edited".to_owned());
     }
     match message.status {
-        MessageStatus::Sending if sending_slowly(message) => notes.push("Sending…".to_owned()),
         MessageStatus::Failed => notes.push("Not sent".to_owned()),
+        MessageStatus::Sending | MessageStatus::Sent if sending(message, part).is_some() => {
+            notes.extend(sending(message, part));
+        }
         // A group shows who instead, with their pictures.
         MessageStatus::Sent if newest && message.seen_by > 0 && !group => notes.push("Seen".to_owned()),
         _ => {}
@@ -3796,13 +3826,21 @@ fn continues(previous: &Message, message: &Message) -> bool {
 /// How a message looks, coming after the one before it.
 fn shown(ui: &Ui, message: &Message, previous: Option<&Message>, newest_mine: bool, group: bool, part: Part) -> Shown {
     let continues = previous.is_some_and(|previous| continues(previous, message));
-    // Leaving out what changes without looking any different.
-    let status = match message.status {
-        MessageStatus::Sending if !sending_slowly(message) => MessageStatus::Sent,
-        status => status,
+    // Leaving out what changes without looking any different, other than in
+    // the notes.
+    let looks = |message: &Message| Message {
+        received_at: 0,
+        seen_by: 0,
+        readers: Vec::new(),
+        uploaded: None,
+        status: match message.status {
+            MessageStatus::Sending => MessageStatus::Sent,
+            status => status,
+        },
+        ..message.clone()
     };
     Shown {
-        message: Message { received_at: 0, seen_by: 0, readers: Vec::new(), status, ..message.clone() },
+        message: looks(message),
         time: clock_time(message.sent_at),
         day: previous
             .is_none_or(|previous| !same_day(previous.sent_at, message.sent_at))
@@ -3813,9 +3851,12 @@ fn shown(ui: &Ui, message: &Message, previous: Option<&Message>, newest_mine: bo
             Part::Leads(_) if message.status != MessageStatus::Failed && !unsent(message, &part).is_empty() => {
                 "Some not sent".to_owned()
             }
-            _ => notes(message, newest_mine, group),
+            _ => notes(message, &part, newest_mine, group),
         },
-        part,
+        part: match &part {
+            Part::Leads(members) => Part::Leads(members.iter().map(looks).collect()),
+            _ => part,
+        },
         picture: if continues { None } else { ui.picture(&message.sender_user_id) },
         seen: if newest_mine && group && message.status == MessageStatus::Sent {
             message.readers.iter().map(|reader| (reader.username.clone(), ui.picture(&reader.user_id))).collect()

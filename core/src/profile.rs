@@ -93,7 +93,7 @@ impl Client {
             return Err(Error::Invalid("That picture is too big.".into()));
         }
         let (ciphertext, key, sha256) = seal::encrypt_attachment(bytes)?;
-        let uploaded: BlobUploaded = self.api().upload("/v1/blobs", ciphertext).await?.json().await?;
+        let uploaded: BlobUploaded = self.api().upload("/v1/blobs", ciphertext, |_| {}).await?.json().await?;
         Ok(Some(Picture { blob_id: uploaded.blob_id, key, sha256, mime: mime.to_owned() }))
     }
 

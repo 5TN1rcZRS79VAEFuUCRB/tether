@@ -434,7 +434,8 @@ impl Client {
         // The new device may be one that doesn't read compressed ones.
         let plaintext = self.in_background(|client| client.export_history()?.pack(false)).await?;
         let (ciphertext, key, sha256) = seal::encrypt_attachment(&plaintext)?;
-        let uploaded: tether_proto::BlobUploaded = self.api().upload("/v1/blobs", ciphertext).await?.json().await?;
+        let uploaded: tether_proto::BlobUploaded =
+            self.api().upload("/v1/blobs", ciphertext, |_| {}).await?.json().await?;
         Ok(HistoryRef { blob_id: uploaded.blob_id, key, sha256 })
     }
 

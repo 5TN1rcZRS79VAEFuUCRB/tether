@@ -223,6 +223,26 @@ impl Attachment {
         format!("{sign} {}", caption.unwrap_or(what))
     }
 
+    /// Like `summary`, for `count` of them that were sent together, of which
+    /// `files` are here.
+    pub(crate) fn summary_of_all(files: &[&Self], count: usize, caption: Option<&str>) -> String {
+        if let ([file], 0..=1) = (files, count) {
+            return file.summary(caption);
+        }
+        let of_kind = |kind| files.iter().filter(|file| file.mime.split('/').next() == Some(kind)).count();
+        let (photos, videos) = (of_kind("image"), of_kind("video"));
+        let (sign, what) = match files.len() {
+            all if all == photos => ("📷", "photos"),
+            all if all == videos => ("🎥", "videos"),
+            all if all == photos + videos => ("📷", "photos and videos"),
+            _ => ("📎", "files"),
+        };
+        match caption.filter(|caption| !caption.is_empty()) {
+            Some(caption) => format!("{sign} {caption}"),
+            None => format!("{sign} {count} {what}"),
+        }
+    }
+
     /// Width and height, if it came with them.
     pub fn dimensions(&self) -> Option<(u32, u32)> {
         crate::shape::sensible(self.width?, self.height?)

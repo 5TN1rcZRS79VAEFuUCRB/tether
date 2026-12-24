@@ -9,11 +9,13 @@ use std::collections::{BTreeSet, HashSet};
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::{
+    attachments::AlbumItem,
     client::Client,
     error::Result,
     markup::mentions,
+    payload::{Album, Attachment},
     sync::username_or,
-    views::{Announcement, AnnouncementKind, Event, MessageBody, NotificationContent, NotificationSettings},
+    views::{Announcement, AnnouncementKind, Event, Message, MessageBody, NotificationContent, NotificationSettings},
 };
 
 /// Notifications cut off longer texts themselves, at various lengths.
@@ -78,7 +80,8 @@ impl Waiting {
     /// What's left to tell, with announcements of what's news.
     pub fn finish(self, connection: &Connection, me: &Me) -> Vec<Event> {
         let mut events = Vec::new();
-        let mut announced = Vec::new();
+        let mut announced: Vec<Announcement> = Vec::new();
+        let mut more = Vec::new();
         let rang: HashSet<String> = self
             .events
             .iter()
@@ -102,12 +105,21 @@ impl Waiting {
                     };
                     // A call that rings now, or was dealt with elsewhere.
                     let told = call.is_some_and(|call| rang.contains(call) || self.handled.contains(call));
-                    if !*silent
-                        && !told
-                        && !message.outgoing
-                        && let Some(announcement) = of_message(connection, me, &message.conversation_id, &message.id)
-                    {
-                        announced.push(announcement);
+                    if *silent || told || message.outgoing {
+                        // No news.
+                    } else if let MessageBody::Attachment(Attachment { album: Some(album), .. }) = &message.body {
+                        match of_album_item(connection, me, message, album) {
+                            Some((announcement, true)) => announced.push(announcement),
+                            Some((announcement, false)) => {
+                                match announced.iter_mut().find(|one: &&mut Announcement| one.id == announcement.id) {
+                                    Some(one) => *one = announcement,
+                                    None => more.push(Event::AnnouncementChanged { announcement }),
+                                }
+                            }
+                            None => {}
+                        }
+                    } else {
+                        announced.extend(of_message(connection, me, &message.conversation_id, &message.id));
                     }
                 }
                 Event::Ring { call_id, .. } if self.handled.contains(call_id) || self.over.contains(call_id) => {
@@ -124,6 +136,7 @@ impl Waiting {
             }
             events.push(event);
         }
+        events.extend(more);
         events.extend(announced.into_iter().map(|announcement| Event::Announced { announcement }));
         events
     }
@@ -192,8 +205,6 @@ pub(crate) fn of_message(
     if sender == me.user_id {
         return None;
     }
-    let settings = settings(connection);
-    let place = place(connection, conversation_id)?;
     let (text, mention, picture, kind) = match serde_json::from_str(&body).ok()? {
         MessageBody::Text { text, reply_to, .. } => {
             let to_me = reply_to.is_some_and(|target| {
@@ -202,12 +213,7 @@ pub(crate) fn of_message(
             let mention = to_me || !mentions(&text, &me.username).is_empty();
             (crate::markup::plain(&text), mention, None, AnnouncementKind::Message)
         }
-        MessageBody::Attachment(file) => {
-            let caption = file.caption.as_deref().map(crate::markup::plain);
-            let mention = caption.as_deref().is_some_and(|caption| !mentions(caption, &me.username).is_empty());
-            let picture = file.mime.starts_with("image/").then(|| file.clone());
-            (file.summary(caption.as_deref()), mention, picture, AnnouncementKind::Message)
-        }
+        MessageBody::Attachment(file) => of_files(me, &[&file], 1),
         MessageBody::Call { video, ended, .. } => {
             let text = match (ended, video) {
                 (true, false) => "📞 Missed call",
@@ -219,6 +225,60 @@ pub(crate) fn of_message(
         }
         MessageBody::Notice { .. } | MessageBody::Deleted => return None,
     };
+    announce(connection, conversation_id, message_id, &sender, at, (text, mention, picture, kind))
+}
+
+/// What's said of something: its text, whether it's meant for you, and a
+/// picture with it.
+type Said = (String, bool, Option<Attachment>, AnnouncementKind);
+
+/// `count` files that were sent together, of which `files` are here.
+fn of_files(me: &Me, files: &[&Attachment], count: usize) -> Said {
+    let caption = files.iter().find_map(|file| file.caption.as_deref()).map(crate::markup::plain);
+    let mention = caption.as_deref().is_some_and(|caption| !mentions(caption, &me.username).is_empty());
+    let picture = files.first().filter(|file| file.mime.starts_with("image/")).map(|file| (*file).clone());
+    let text = Attachment::summary_of_all(files, count, caption.as_deref());
+    (text, mention, picture, AnnouncementKind::Message)
+}
+
+/// Files that were sent together arrive one by one, but are one piece of
+/// news: the first is announced (`true`) for all of them, and a later one
+/// only changes what that says (`false`), if it does.
+fn of_album_item(connection: &Connection, me: &Me, message: &Message, album: &Album) -> Option<(Announcement, bool)> {
+    let (conversation_id, sender) = (&message.conversation_id, &message.sender_user_id);
+    // Here or on another device.
+    let read_until: i64 = connection
+        .query_row("SELECT read_sent FROM conversations WHERE group_id = ?1", params![conversation_id], |row| {
+            row.get(0)
+        })
+        .ok()?;
+    let mut items = crate::attachments::album(connection, conversation_id, sender, album).ok()?;
+    items.retain(|item| item.received_at > read_until);
+    let place = items.iter().position(|item| item.message_id == message.id)?;
+    let of = |items: &[AlbumItem]| {
+        let first = items.first()?;
+        let files: Vec<&Attachment> = items.iter().map(|item| &item.file).collect();
+        let said = of_files(me, &files, files.len().max(album.count.min(100) as usize));
+        announce(connection, conversation_id, &first.message_id, sender, first.received_at, said)
+    };
+    let now = of(&items[..=place])?;
+    match of(&items[..place]) {
+        None => Some((now, true)),
+        Some(before) => (now != before).then_some((now, false)),
+    }
+}
+
+/// The announcement of what someone else sent, if the settings allow it.
+fn announce(
+    connection: &Connection,
+    conversation_id: &str,
+    message_id: &str,
+    sender: &str,
+    at: i64,
+    (text, mention, picture, kind): Said,
+) -> Option<Announcement> {
+    let settings = settings(connection);
+    let place = place(connection, conversation_id)?;
     let mention = mention && place.group;
     let text = if place.request { format!("Message request: {text}") } else { text };
     // Calls ring in a muted conversation too.
@@ -233,7 +293,7 @@ pub(crate) fn of_message(
         // Strangers don't get to show pictures.
         picture: picture.filter(|_| !place.request),
         at,
-        ..new(connection, conversation_id, message_id, &sender, &place, text)
+        ..new(connection, conversation_id, message_id, sender, &place, text)
     };
     Some(discreet(announcement, settings.content))
 }

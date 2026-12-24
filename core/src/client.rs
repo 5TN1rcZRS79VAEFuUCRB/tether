@@ -90,6 +90,9 @@ pub(crate) struct Inner {
     pub outbox: tokio::sync::Notify,
     /// Held while uploading a waiting message's file.
     pub uploading: tokio::sync::Mutex<()>,
+    /// The message whose file is being uploaded, and how many percent of it
+    /// have gone.
+    pub uploaded: Mutex<Option<(String, u8)>>,
     /// Tests only: preview links to this computer.
     pub local_links: std::sync::atomic::AtomicBool,
 }
@@ -419,6 +422,7 @@ impl Client {
                 kept: crate::attachments::Kept::new(data_dir),
                 outbox: tokio::sync::Notify::new(),
                 uploading: tokio::sync::Mutex::default(),
+                uploaded: Mutex::default(),
                 typing: Mutex::default(),
                 backup: tokio::sync::Mutex::default(),
                 in_use: tokio::sync::watch::Sender::new(false),

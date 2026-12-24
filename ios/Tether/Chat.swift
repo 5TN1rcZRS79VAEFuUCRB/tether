@@ -755,9 +755,9 @@ struct MessageRow: View {
             .onTapGesture { if !heading { withAnimation(.snappy(duration: 0.2)) { timed.toggle() } } }
             .contextMenu { menu }
             .modifier(PullToReply(pulled: $pulled, enabled: answerable && !editing) { onAction(.reply) })
-            .task(id: message.status) {
+            .task(id: sending) {
                 slow = false
-                guard message.status == .sending, (try? await Task.sleep(for: .seconds(1.5))) != nil else { return }
+                guard sending, (try? await Task.sleep(for: .seconds(1.5))) != nil else { return }
                 withAnimation { slow = true }
             }
             .padding(.top, heading ? 12 : 0)
@@ -800,6 +800,16 @@ struct MessageRow: View {
         }
     }
 
+    /// Something shown here is on its way.
+    private var sending: Bool { (album ?? [message]).contains { $0.status == .sending } }
+
+    /// How far the files are, if they take a while.
+    private var progress: String {
+        let shown = album ?? [message]
+        let gone = shown.map { $0.status == .sending ? Int($0.uploaded ?? 0) : 100 }.reduce(0, +) / shown.count
+        return gone > 0 ? "Sending… \(gone)%" : "Sending…"
+    }
+
     /// Something shown here wasn't sent.
     private var anyUnsent: Bool { (album ?? [message]).contains(where: \.unsent) }
 
@@ -808,8 +818,8 @@ struct MessageRow: View {
         var notes = timed && !heading ? [message.date.formatted(date: .omitted, time: .shortened)] : []
         if message.edited { notes.append("Edited") }
         switch message.status {
-        case .sending: if slow { notes.append("Sending…") }
         case .failed: notes.append("Not sent")
+        case _ where sending: if slow { notes.append(progress) }
         case _ where anyUnsent: notes.append("Some not sent")
         // A group shows who instead, with their pictures.
         default: if showSeen, message.seenBy > 0, !group { notes.append("Seen") }
@@ -1175,7 +1185,6 @@ private struct Composer: View {
     @State private var choosingPhoto = false
     @State private var choosingFile = false
     @State private var photos: [PhotosPickerItem] = []
-    @State private var sending = 0
     @State private var preparing = 0
     /// Picked to send: shown above the box until sent, with what's written
     /// there as their caption.
@@ -1201,7 +1210,6 @@ private struct Composer: View {
                 }
             }
             if preparing > 0 { Text("Getting it ready…").font(.caption).foregroundStyle(.secondary) }
-            if sending > 0 { Text("Sending the file…").font(.caption).foregroundStyle(.secondary) }
             if let error { ErrorText(error).font(.caption) }
             if recorder == nil, !picked.isEmpty { pickedRow }
             if recorder == nil, !meant.isEmpty { mentions }
@@ -1413,25 +1421,19 @@ private struct Composer: View {
         }
     }
 
-    /// Send files one after another, in the order they were picked; the
-    /// caption goes with the last, right under them all.
+    /// Send files in the order they were picked, shown together; the caption
+    /// goes with the last, right under them all.
     private func send(_ files: [Outgoing], caption: String) {
-        let albumId = UUID().uuidString
-        sending += 1
         Task {
-            for (at, file) in files.enumerated() {
-                do {
-                    _ = try await client.sendAttachment(
-                        conversationId: id, bytes: file.data, mime: file.mime, name: file.name,
-                        caption: at == files.count - 1 && !caption.isEmpty ? caption : nil,
-                        // Sent together, they're shown together.
-                        album: files.count > 1 ? Album(id: albumId, index: UInt32(at), count: UInt32(files.count)) : nil
-                    )
-                } catch {
-                    self.error = error.text
-                }
+            do {
+                try await client.sendFiles(
+                    conversationId: id,
+                    files: files.map { NewFile(name: $0.name, mime: $0.mime, bytes: $0.data) },
+                    caption: caption.isEmpty ? nil : caption
+                )
+            } catch {
+                self.error = error.text
             }
-            sending -= 1
         }
     }
 

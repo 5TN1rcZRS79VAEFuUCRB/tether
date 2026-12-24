@@ -232,6 +232,7 @@ pub(crate) fn add_notice(
         seen_by: 0,
         readers: Vec::new(),
         reply: None,
+        uploaded: None,
     };
     store_message(connection, &message)?;
     // Notices don't count as unread.
@@ -585,6 +586,7 @@ impl Client {
             seen_by: 0,
             readers: Vec::new(),
             reply: None,
+            uploaded: None,
         };
         if let Some(profile) = &envelope.profile
             && !blocked

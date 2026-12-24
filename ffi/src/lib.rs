@@ -504,25 +504,17 @@ impl TetherClient {
         self.client.typing(&conversation_id)
     }
 
-    pub async fn send_attachment(
+    /// Send files in this order, shown together if there are several; the
+    /// caption goes with the last. They go on by themselves, also when
+    /// nobody waits for this any more.
+    pub async fn send_files(
         &self,
         conversation_id: String,
-        bytes: Vec<u8>,
-        mime: String,
-        name: String,
+        files: Vec<NewFile>,
         caption: Option<String>,
-        album: Option<Album>,
-    ) -> Result<Message, TetherError> {
-        let album = album.map(Into::into);
-        let message = call!(self, |client| client.send_album_item(
-            &conversation_id,
-            &bytes,
-            &mime,
-            &name,
-            caption.as_deref(),
-            album
-        ))?;
-        Ok(message.into())
+    ) -> Result<(), TetherError> {
+        let files = files.into_iter().map(Into::into).collect();
+        call!(self, |client| client.send_files(&conversation_id, files, caption.as_deref()))
     }
 
     /// Send a voice message: an Ogg Opus (or MP4 AAC) recording.

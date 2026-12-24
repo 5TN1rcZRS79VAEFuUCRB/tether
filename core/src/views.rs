@@ -150,6 +150,16 @@ pub struct Message {
     pub readers: Vec<Reader>,
     /// What this message replies to.
     pub reply: Option<Quote>,
+    /// How many percent of its file have been uploaded, while that goes on.
+    pub uploaded: Option<u8>,
+}
+
+/// A file to send.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewFile {
+    pub name: String,
+    pub mime: String,
+    pub bytes: Vec<u8>,
 }
 
 /// A message that was searched for.
@@ -338,6 +348,12 @@ impl MessageBody {
             Self::Deleted => "Message deleted".into(),
         }
     }
+}
+
+/// A one-line preview of files that were sent together.
+pub(crate) fn preview_of_all(files: &[&Attachment]) -> String {
+    let caption = files.iter().find_map(|file| file.caption.as_deref()).map(first_line);
+    Attachment::summary_of_all(files, files.len(), caption.as_deref())
 }
 
 fn first_line(text: &str) -> String {

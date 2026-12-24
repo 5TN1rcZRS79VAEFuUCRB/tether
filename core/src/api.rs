@@ -5,13 +5,16 @@ use std::{
         RwLock,
         atomic::{AtomicBool, AtomicI64, Ordering},
     },
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
+use bytes::Bytes;
 use ed25519_dalek::{Signer, SigningKey};
 use reqwest::{Method, StatusCode};
 use serde::{Serialize, de::DeserializeOwned};
-use tether_proto::{ChallengeRequest, ChallengeResponse, ErrorBody, LoginRequest, SessionResponse, login_message};
+use tether_proto::{
+    ChallengeRequest, ChallengeResponse, ErrorBody, LoginRequest, MAX_BLOB_SIZE, SessionResponse, login_message,
+};
 
 use crate::error::{Error, Result};
 
@@ -19,6 +22,16 @@ use crate::error::{Error, Result};
 /// carry a start time with an hour's slack, so past that, others reject
 /// them as "from the future" (or this device rejects theirs).
 pub const CLOCK_TOLERANCE_SECONDS: i64 = 30 * 60;
+
+/// How long the server may take for an ordinary request, all of it.
+const ANSWER: Duration = Duration::from_secs(120);
+/// A file takes as long as it takes, on a slow connection many minutes: it's
+/// only given up on when nothing has moved for this long.
+const STALLED: Duration = Duration::from_secs(60);
+/// And in any case after this.
+const FILE: Duration = Duration::from_secs(6 * 3600);
+/// Files are sent in pieces of this size.
+const PIECE: usize = 64 * 1024;
 
 /// What a device needs to log in again when its session ends.
 pub struct Login {
@@ -35,6 +48,11 @@ pub struct Api {
     /// behind), from the newest answer's Date header.
     clock_skew: AtomicI64,
     clock_known: AtomicBool,
+    stalled: Duration,
+}
+
+fn stalled() -> Error {
+    Error::Network("the connection stalled".into())
 }
 
 impl Api {
@@ -43,8 +61,8 @@ impl Api {
             .user_agent(concat!("tether/", env!("CARGO_PKG_VERSION")))
             // Only link previews need it; what comes from here is mostly encrypted.
             .no_gzip()
-            .connect_timeout(std::time::Duration::from_secs(10))
-            .timeout(std::time::Duration::from_secs(120))
+            .connect_timeout(Duration::from_secs(10))
+            .timeout(ANSWER)
             .build()?;
         Ok(Self {
             http,
@@ -53,6 +71,7 @@ impl Api {
             login: RwLock::default(),
             clock_skew: AtomicI64::new(0),
             clock_known: AtomicBool::new(false),
+            stalled: STALLED,
         })
     }
 
@@ -68,11 +87,16 @@ impl Api {
         *self.login.write().expect("login lock") = Some(login);
     }
 
-    async fn send(&self, method: Method, path: &str, body: Option<Vec<u8>>, json: bool) -> Result<reqwest::Response> {
-        let mut request = self.http.request(method, format!("{}{path}", self.base));
-        if let Some(token) = self.token() {
-            request = request.bearer_auth(token);
+    fn to(&self, method: Method, path: &str) -> reqwest::RequestBuilder {
+        let request = self.http.request(method, format!("{}{path}", self.base));
+        match self.token() {
+            Some(token) => request.bearer_auth(token),
+            None => request,
         }
+    }
+
+    async fn send(&self, method: Method, path: &str, body: Option<Vec<u8>>, json: bool) -> Result<reqwest::Response> {
+        let mut request = self.to(method, path);
         if let Some(body) = body {
             request = request
                 .header(
@@ -128,11 +152,15 @@ impl Api {
         json: bool,
     ) -> Result<reqwest::Response> {
         let response = self.send(method.clone(), path, body.clone(), json).await?;
-        if response.status() == StatusCode::UNAUTHORIZED && self.login.read().expect("login lock").is_some() {
+        if self.logged_out(&response) {
             self.relogin().await?;
             return self.send(method, path, body, json).await;
         }
         Ok(response)
+    }
+
+    fn logged_out(&self, response: &reqwest::Response) -> bool {
+        response.status() == StatusCode::UNAUTHORIZED && self.login.read().expect("login lock").is_some()
     }
 
     async fn check(response: reqwest::Response) -> Result<reqwest::Response> {
@@ -188,13 +216,76 @@ impl Api {
         Ok(Some(Self::check(response).await?.json().await?))
     }
 
-    pub async fn upload(&self, path: &str, bytes: Vec<u8>) -> Result<reqwest::Response> {
-        Self::check(self.request(Method::POST, path, Some(bytes), false).await?).await
+    /// Upload a file. `progress` hears how many percent have gone.
+    pub async fn upload(
+        &self,
+        path: &str,
+        bytes: Vec<u8>,
+        progress: impl Fn(u8) + Send + Sync,
+    ) -> Result<reqwest::Response> {
+        let bytes = Bytes::from(bytes);
+        let mut response = self.upload_once(path, &bytes, &progress).await?;
+        if self.logged_out(&response) {
+            self.relogin().await?;
+            response = self.upload_once(path, &bytes, &progress).await?;
+        }
+        Self::check(response).await
+    }
+
+    async fn upload_once(&self, path: &str, bytes: &Bytes, progress: &impl Fn(u8)) -> Result<reqwest::Response> {
+        let (count, mut taken) = tokio::sync::watch::channel(0);
+        let whole = bytes.clone();
+        let pieces = (0..bytes.len()).step_by(PIECE).map(move |start| {
+            let end = whole.len().min(start + PIECE);
+            let _ = count.send(end);
+            Ok::<_, std::convert::Infallible>(whole.slice(start..end))
+        });
+        let request = self
+            .to(Method::POST, path)
+            .timeout(FILE)
+            .header(reqwest::header::CONTENT_TYPE, "application/octet-stream")
+            .header(reqwest::header::CONTENT_LENGTH, bytes.len())
+            .body(reqwest::Body::wrap_stream(futures_util::stream::iter(pieces)));
+        let mut answer = std::pin::pin!(request.send());
+        let mut going = true;
+        loop {
+            // Once all is handed over, some of it is still on its way.
+            let patience = if going { self.stalled } else { self.stalled * 2 };
+            tokio::select! {
+                response = &mut answer => {
+                    let response = response?;
+                    self.note_clock(&response);
+                    return Ok(response);
+                }
+                moved = tokio::time::timeout(patience, taken.changed()), if going => match moved {
+                    Ok(Ok(())) => progress((*taken.borrow_and_update() as u64 * 100 / bytes.len().max(1) as u64) as u8),
+                    Ok(Err(_)) => going = false,
+                    Err(_) => return Err(stalled()),
+                },
+                () = tokio::time::sleep(patience), if !going => return Err(stalled()),
+            }
+        }
     }
 
     pub async fn download(&self, path: &str) -> Result<Vec<u8>> {
-        let response = Self::check(self.request(Method::GET, path, None, false).await?).await?;
-        Ok(response.bytes().await?.to_vec())
+        let ask = || async {
+            tokio::time::timeout(self.stalled, self.to(Method::GET, path).timeout(FILE).send())
+                .await
+                .map_err(|_| stalled())?
+                .map_err(Error::from)
+        };
+        let mut response = ask().await?;
+        if self.logged_out(&response) {
+            self.relogin().await?;
+            response = ask().await?;
+        }
+        self.note_clock(&response);
+        let mut response = Self::check(response).await?;
+        let mut bytes = Vec::with_capacity(response.content_length().unwrap_or(0).min(MAX_BLOB_SIZE as u64) as usize);
+        while let Some(piece) = tokio::time::timeout(self.stalled, response.chunk()).await.map_err(|_| stalled())?? {
+            bytes.extend_from_slice(&piece);
+        }
+        Ok(bytes)
     }
 
     /// Prove the device key and get a new session token.
@@ -242,5 +333,80 @@ impl Api {
             self.base.clone()
         };
         format!("{base}/v1/stream")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use axum::{
+        Router,
+        body::{Body, Bytes as Piece},
+        routing::{get, post},
+    };
+    use futures_util::StreamExt;
+
+    use super::*;
+
+    /// A server that takes and gives a piece every 50 ms, and stops halfway
+    /// where asked to.
+    async fn slow_server() -> Api {
+        async fn pause() {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        async fn take(body: Body) -> String {
+            let mut pieces = body.into_data_stream();
+            let mut size = 0;
+            while let Some(piece) = pieces.next().await {
+                size += piece.unwrap().len();
+                pause().await;
+            }
+            size.to_string()
+        }
+        async fn take_some(body: Body) -> String {
+            let _held = body;
+            std::future::pending().await
+        }
+        fn give(pieces: usize, whole: bool) -> Body {
+            let pieces = futures_util::stream::iter(0..pieces).then(|_| async {
+                pause().await;
+                Ok::<_, std::convert::Infallible>(Piece::from_static(&[7; 1000]))
+            });
+            if whole {
+                Body::from_stream(pieces)
+            } else {
+                Body::from_stream(pieces.chain(futures_util::stream::pending()))
+            }
+        }
+        let app = Router::new()
+            .route("/take", post(take).layer(axum::extract::DefaultBodyLimit::disable()))
+            .route("/take-some", post(take_some))
+            .route("/give", get(|| async { give(20, true) }))
+            .route("/give-some", get(|| async { give(3, false) }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut api = Api::new(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        api.stalled = Duration::from_millis(400);
+        api
+    }
+
+    #[tokio::test]
+    async fn slow_files_get_there_and_stuck_ones_dont_wait_forever() {
+        let api = slow_server().await;
+        // More than fits in what the system holds on the way.
+        let file = vec![1; 12_000_000];
+        let heard = std::sync::Mutex::new(Vec::new());
+        let start = std::time::Instant::now();
+        let answer = api.upload("/take", file.clone(), |percent| heard.lock().unwrap().push(percent)).await.unwrap();
+        assert_eq!(answer.text().await.unwrap(), "12000000");
+        assert!(start.elapsed() > Duration::from_millis(800), "slower than what counts as stuck");
+        let heard = heard.into_inner().unwrap();
+        assert!(heard.is_sorted() && heard.last() == Some(&100), "{heard:?}");
+        assert_eq!(api.download("/give").await.unwrap(), vec![7; 20_000]);
+
+        for stuck in
+            [api.upload("/take-some", file, |_| {}).await.map(drop), api.download("/give-some").await.map(drop)]
+        {
+            assert!(stuck.unwrap_err().is_temporary());
+        }
     }
 }

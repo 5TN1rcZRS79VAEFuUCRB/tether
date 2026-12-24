@@ -21,6 +21,9 @@ const GIVE_UP_AFTER_MS: i64 = 24 * 60 * 60 * 1000;
 /// Calls ring now or not at all: one still "sending" is from a crash.
 const CALL_GIVE_UP_AFTER_MS: i64 = 10 * 60 * 1000;
 
+/// How often to say how far an upload is.
+const TELL_EVERY: Duration = Duration::from_millis(500);
+
 /// Stands in for the server's id of a file that isn't uploaded yet.
 const NOT_UPLOADED: &str = "waiting-";
 
@@ -74,6 +77,15 @@ fn waiting(connection: &Connection, conversation_id: Option<&str>) -> Result<Vec
                 .then_some(Waiting { conversation_id, message_id, sent_at, body, deleted, edited })
         })
         .collect())
+}
+
+/// Nothing is being uploaded any more, once this goes.
+struct Over<'a>(&'a std::sync::Mutex<Option<(String, u8)>>);
+
+impl Drop for Over<'_> {
+    fn drop(&mut self) {
+        *self.0.lock().expect("uploaded lock") = None;
+    }
 }
 
 impl Client {
@@ -243,7 +255,18 @@ impl Client {
         let Some(message) = find()? else { return Ok(false) };
         let Some(attachment) = needs_upload(&message.body) else { return Ok(true) };
         let uploaded = match self.kept_ciphertext(&attachment.sha256).await {
-            Some(ciphertext) => self.upload_blob(ciphertext).await,
+            Some(ciphertext) => {
+                let deleted = async {
+                    while let Ok(Some(Waiting { deleted: false, .. })) = find() {
+                        tokio::time::sleep(Duration::from_secs(1)).await;
+                    }
+                };
+                tokio::select! {
+                    uploaded = self.upload_telling(conversation_id, message_id, ciphertext) => uploaded,
+                    // Nobody wants it any more.
+                    () = deleted => return Ok(false),
+                }
+            }
             None => Err(Error::Invalid("The file isn't on this device any more.".into())),
         };
         let blob_id = match uploaded {
@@ -266,6 +289,37 @@ impl Client {
             params![conversation_id, message_id, blob_id],
         )?;
         Ok(updated > 0)
+    }
+
+    /// Upload a message's file, saying how far it is as it goes.
+    async fn upload_telling(&self, conversation_id: &str, message_id: &str, ciphertext: Vec<u8>) -> Result<String> {
+        let told = |percent: u8| {
+            *self.inner.uploaded.lock().expect("uploaded lock") = Some((message_id.to_owned(), percent));
+            self.changed(conversation_id, message_id);
+        };
+        // A small one is there before anyone could read it.
+        if ciphertext.len() < 500_000 {
+            return self.upload_blob_telling(ciphertext, |_| {}).await;
+        }
+        let last = std::sync::Mutex::new((0, std::time::Instant::now()));
+        // However it ends, also when it's deleted.
+        let _over = Over(&self.inner.uploaded);
+        self.upload_blob_telling(ciphertext, |percent| {
+            let mut last = last.lock().expect("progress lock");
+            if percent > last.0 && last.1.elapsed() >= TELL_EVERY {
+                *last = (percent, std::time::Instant::now());
+                // Not all of it until the server says so.
+                told(percent.min(99));
+            }
+        })
+        .await
+    }
+
+    /// How many percent of a message's file have been uploaded, if that's
+    /// going on.
+    pub(crate) fn uploaded(&self, message_id: &str) -> Option<u8> {
+        let uploaded = self.inner.uploaded.lock().expect("uploaded lock");
+        uploaded.as_ref().filter(|(id, _)| id == message_id).map(|(_, percent)| *percent)
     }
 
     /// Try a message that wasn't sent once more. It moves to the end.

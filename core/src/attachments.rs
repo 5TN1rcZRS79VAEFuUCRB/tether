@@ -16,7 +16,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use crate::{
     client::Client,
     error::Result,
-    payload::Attachment,
+    payload::{Album, Attachment},
     seal,
     views::{ConversationState, Event, MessageBody},
 };
@@ -146,6 +146,45 @@ pub(crate) fn file_of(connection: &Connection, conversation_id: &str, message_id
         )
         .optional()?;
     Ok(body.and_then(|body| serde_json::from_str(&body).ok()).as_ref().and_then(file_in).cloned())
+}
+
+/// One of several files that were sent together.
+pub(crate) struct AlbumItem {
+    pub message_id: String,
+    pub received_at: i64,
+    pub file: Attachment,
+}
+
+/// What's here of an album that `sender` sent lately, the first to arrive
+/// first.
+pub(crate) fn album(
+    connection: &Connection,
+    conversation_id: &str,
+    sender: &str,
+    album: &Album,
+) -> Result<Vec<AlbumItem>> {
+    // They come one right after another. The count is only what the sender
+    // says.
+    let among = 2 * album.count.min(100) + 20;
+    let mut items: Vec<AlbumItem> = connection
+        .prepare_cached(
+            "SELECT id, received_at, body, sender_user_id FROM messages WHERE group_id = ?1
+             ORDER BY received_at DESC LIMIT ?2",
+        )?
+        .query_map(params![conversation_id, among], |row| {
+            Ok((row.get::<_, String>(0)?, row.get(1)?, row.get::<_, String>(2)?, row.get::<_, String>(3)?))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?
+        .into_iter()
+        .filter(|(.., from)| from == sender)
+        .filter_map(|(message_id, received_at, body, _)| match serde_json::from_str(&body).ok()? {
+            MessageBody::Attachment(file) => Some(AlbumItem { message_id, received_at, file }),
+            _ => None,
+        })
+        .filter(|item| item.file.album.as_ref().is_some_and(|its| its.id == album.id))
+        .collect();
+    items.sort_by_key(|item| (item.received_at, item.file.album.as_ref().map(|album| album.index)));
+    Ok(items)
 }
 
 impl Client {

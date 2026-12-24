@@ -15,8 +15,10 @@ import com.google.firebase.messaging.FirebaseMessaging
 import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -215,6 +217,9 @@ class Tether(private val app: Application) {
         clearRead(client)
         runCatching { client.sendReadReceipt(conversationId) }
     }
+
+    /** Several things to do one after another: all of them, also when the screen that asked is left meanwhile. */
+    fun <T> finishing(work: suspend () -> T): Deferred<T> = scope.async { work() }
 
     /** The account, once it's open (or null if there is none). */
     suspend fun awaitClient(): TetherClient? {

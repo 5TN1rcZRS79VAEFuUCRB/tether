@@ -143,7 +143,7 @@ impl Client {
             self.in_background(move |_| encrypt(&secret, &user_id, &history.pack(compress)?)).await?
         };
         let bytes = sealed.len();
-        let uploaded: BlobUploaded = self.api().upload("/v1/blobs", sealed).await?.json().await?;
+        let uploaded: BlobUploaded = self.api().upload("/v1/blobs", sealed, |_| {}).await?.json().await?;
         self.api().put_empty("/v1/account/backup", &SetBackup { blob_id: uploaded.blob_id.clone() }).await?;
         self.db().execute(
             "UPDATE account SET backup_seen = ?1, backup_uploaded_at = ?2, backup_contents = ?3 WHERE id = 1",
