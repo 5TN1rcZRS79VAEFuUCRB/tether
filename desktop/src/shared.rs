@@ -135,6 +135,8 @@ fn photos(ui: &Rc<Ui>, conversation_id: &str, reveal: &Reveal) -> gtk::Widget {
                         let grid = gtk::FlowBox::builder()
                             .selection_mode(gtk::SelectionMode::None)
                             .homogeneous(true)
+                            .valign(gtk::Align::Start)
+                            .vexpand(false)
                             .min_children_per_line(3)
                             .max_children_per_line(12)
                             .column_spacing(4)
@@ -306,6 +308,7 @@ fn file_row(ui: &Rc<Ui>, message: &Message, reveal: &Reveal) -> gtk::Widget {
         .build();
     let icon = gtk::Image::from_icon_name(files::icon_of(attachment));
     icon.add_css_class("file-icon");
+    icon.set_valign(gtk::Align::Center);
     row.add_prefix(&icon);
     row.add_suffix(&more_button(ui, message, Some(attachment), None, reveal));
     row.connect_activated(clone!(

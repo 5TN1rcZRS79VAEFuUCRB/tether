@@ -32,6 +32,8 @@ fn stream_timing() -> (Duration, Duration) {
 }
 /// How often the inbox is checked even without a notice.
 const STREAM_CHECK_EVERY: Duration = Duration::from_secs(300);
+/// How long a call has to join, before nobody being in it means it's over.
+const CALL_STARTS_WITHIN_MS: i64 = 2 * 60 * 1000;
 
 /// Work found while reading the inbox that needs the network, done after.
 #[derive(Default)]
@@ -1119,7 +1121,7 @@ impl Client {
                     backoff = (backoff * 2).min(Duration::from_secs(30));
                 }
             };
-            tokio::join!(stream, client.fetch_news(&news), client.keep_sending());
+            tokio::join!(stream, client.fetch_news(&news), client.keep_sending(), client.watch_calls());
         })
     }
 
@@ -1140,6 +1142,27 @@ impl Client {
                 }
                 backoff = (backoff * 2).min(Duration::from_secs(30));
             }
+        }
+    }
+
+    /// Notice calls that are over without anyone having said so.
+    async fn watch_calls(&self) {
+        // All of them the first time, then only recent ones.
+        let mut since = 0;
+        let mut wait = Duration::from_secs(5);
+        loop {
+            tokio::time::sleep(wait).await;
+            let until = crate::now_ms() - CALL_STARTS_WITHIN_MS;
+            wait = match self.settle_calls(since, until).await {
+                Ok(()) => {
+                    since = until - 24 * 60 * 60 * 1000;
+                    STREAM_CHECK_EVERY
+                }
+                Err(error) => {
+                    tracing::info!("checking on calls: {error}");
+                    Duration::from_secs(60)
+                }
+            };
         }
     }
 
@@ -1248,10 +1271,9 @@ pub(crate) struct StoredCall {
 impl StoredCall {
     /// It's over, so there's nothing to join any more.
     pub fn end(&mut self, at: i64) {
-        if !self.ended {
-            self.ended = true;
-            self.record.ended_at = Some(at);
-        }
+        self.ended = true;
+        // Unless it's known already; not knowing (`settle_calls`) is no answer.
+        self.record.ended_at.get_or_insert(at);
     }
 
     /// Someone joined. `me`: on one of your devices.

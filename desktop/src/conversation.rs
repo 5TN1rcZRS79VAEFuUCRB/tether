@@ -64,6 +64,8 @@ pub struct ConversationView {
     menu: gtk::MenuButton,
     call: gtk::Button,
     video_call: gtk::Button,
+    header: HeaderBar,
+    find_button: gtk::Button,
     warning: adw::Banner,
     finding: Finding,
     /// What stands in the composer's place when there's no writing here, and
@@ -220,6 +222,8 @@ struct Row {
     label: Option<gtk::Label>,
     /// When it came: older ones are fetched from before the first.
     received_at: i64,
+    /// Drawn anew next time, though it's the same.
+    stale: bool,
 }
 
 #[derive(PartialEq)]
@@ -356,7 +360,7 @@ impl ConversationView {
         };
         let (title, subtitle) = (line("name"), line("detail"));
         let menu = gtk::MenuButton::builder().icon_name("view-more-symbolic").tooltip_text("More").build();
-        let header = adw::HeaderBar::builder().show_title(false).build();
+        let header = HeaderBar::new();
         // Their picture and name: a click shows who's in it.
         let face = pictures::avatar(32, &conversation.title, None);
         let heading = gtk::Box::new(gtk::Orientation::Horizontal, 10);
@@ -373,18 +377,21 @@ impl ConversationView {
             .build();
         details.add_css_class("flat");
         details.add_css_class("title-button");
-        header.pack_start(&details);
-        header.pack_end(&menu);
+        if ui.views_made.replace(ui.views_made.get() + 1) % 2 == 1 {
+            details.add_css_class("odd");
+        }
+        header.start.append(&details);
+        header.end.prepend(&menu);
         let find = gtk::Button::builder()
             .icon_name("edit-find-symbolic")
             .tooltip_text("Search in This Chat")
             .action_name("conv.find")
             .build();
-        header.pack_end(&find);
+        header.end.prepend(&find);
         let call = gtk::Button::builder().icon_name("call-start-symbolic").tooltip_text("Call").build();
-        header.pack_end(&call);
+        header.end.prepend(&call);
         let video_call = gtk::Button::builder().icon_name("camera-web-symbolic").tooltip_text("Video Call").build();
-        header.pack_end(&video_call);
+        header.end.prepend(&video_call);
 
         let warning = adw::Banner::new("");
         let finding = Finding::new();
@@ -516,7 +523,7 @@ impl ConversationView {
         let mentions = Mentions::new(&frame);
 
         let root = adw::ToolbarView::new();
-        root.add_top_bar(&header);
+        root.add_top_bar(&header.root);
         root.add_top_bar(&finding.bar);
         root.add_top_bar(&warning);
         let over = gtk::Overlay::builder().child(&scroller).build();
@@ -576,6 +583,8 @@ impl ConversationView {
             menu,
             call,
             video_call,
+            header,
+            find_button: find,
             warning,
             finding,
             instead,
@@ -969,7 +978,7 @@ impl ConversationView {
         let length = attachment.duration_ms.filter(|ms| *ms > 0).unwrap_or(1000) as f64;
         let slider = gtk::Scale::with_range(gtk::Orientation::Horizontal, 0.0, length, 100.0);
         slider.set_draw_value(false);
-        slider.set_width_request(220);
+        slider.set_width_request(if ui.narrow() { 180 } else { 220 });
         slider.set_tooltip_text(Some("Move Through It"));
         slider.update_property(&[gtk::accessible::Property::Label("Where it's at")]);
         let column = gtk::Box::new(gtk::Orientation::Vertical, 0);
@@ -1220,6 +1229,20 @@ impl ConversationView {
         }
     }
 
+    /// Draw every message anew the next time.
+    fn all_stale(&self) {
+        for row in self.rows.borrow_mut().iter_mut() {
+            row.stale = true;
+        }
+    }
+
+    /// The window became as narrow as a phone, or no longer is.
+    pub fn width_changed(self: &Rc<Self>) {
+        self.refresh_header();
+        self.all_stale();
+        self.reload();
+    }
+
     pub fn refresh_header(&self) {
         let (Some(conversation), Some(ui)) = (self.conversation(), self.ui.upgrade()) else { return };
         let picture = ui.picture_of(&conversation);
@@ -1230,6 +1253,7 @@ impl ConversationView {
         let group = conversation.kind == ConversationKind::Group;
         let names: Vec<&str> = conversation.members.iter().map(|member| member.username.as_str()).collect();
         let subtitle = match conversation.kind {
+            _ if conversation.state == ConversationState::Left => String::new(),
             // Who's there, while they fit; the rest are in the details.
             ConversationKind::Group if (1..=3).contains(&names.len()) => format!("{} and you", names.join(", ")),
             ConversationKind::Group => format!("{} people", names.len() + 1),
@@ -1249,7 +1273,10 @@ impl ConversationView {
         self.warning.set_revealed(conversation.warning.is_some());
         // Replying waits for Accept; leaving ends it.
         let active = conversation.state == ConversationState::Active;
-        self.active.set(active);
+        if self.active.replace(active) != active {
+            // The messages offer replies and reactions now, or no longer.
+            self.all_stale();
+        }
         self.bottom.set_visible(active);
         self.instead.set_visible(!active);
         let instead = Instead {
@@ -1263,8 +1290,11 @@ impl ConversationView {
             *self.instead_of.borrow_mut() = Some(instead);
         }
         self.call.set_visible(active);
-        self.video_call.set_visible(active);
-        self.menu.set_menu_model(Some(&actions::menu(&conversation, actions::From::Header)));
+        let narrow = ui.narrow();
+        self.header.fit(narrow);
+        self.video_call.set_visible(active && !narrow);
+        self.find_button.set_visible(!narrow);
+        self.menu.set_menu_model(Some(&actions::menu(&conversation, actions::From::Header { narrow })));
         *self.others.borrow_mut() = if group { conversation.members } else { Vec::new() };
         if let Some(details) = self.details.borrow().upgrade() {
             details.refresh();
@@ -1627,7 +1657,7 @@ impl ConversationView {
             let mut shown = shown(&ui, message, previous, newest_mine == Some(index), group, parts[index].clone());
             shown.new = self.new_from.borrow().as_ref() == Some(&message.id);
             let row = match old.remove(&message.id) {
-                Some(row) if row.shown == shown => row,
+                Some(row) if row.shown == shown && !row.stale => row,
                 before => {
                     let noted = before.as_ref().is_some_and(|row| row.shown.notes.is_empty());
                     let (widget, label) = self.message_widget(&ui, &shown, noted);
@@ -1638,7 +1668,7 @@ impl ConversationView {
                     if let Some(before) = before {
                         self.remove_row(&before.widget, Some(&widget));
                     }
-                    Row { shown, widget, label, received_at: message.received_at }
+                    Row { shown, widget, label, received_at: message.received_at, stale: false }
                 }
             };
             if !self.follows(&row.widget, above.as_ref()) {
@@ -1729,7 +1759,7 @@ impl ConversationView {
             shown.new = self.new_from.borrow().as_ref() == Some(&message.id);
             let (widget, label) = self.message_widget(&ui, &shown, false);
             block.append(&widget);
-            rows.push(Row { shown, widget, label, received_at: message.received_at });
+            rows.push(Row { shown, widget, label, received_at: message.received_at, stale: false });
             previous = Some(message);
         }
         // What was first may now carry on from the one before it.
@@ -2522,8 +2552,8 @@ impl ConversationView {
         let tall =
             adw::Clamp::builder().orientation(gtk::Orientation::Vertical).maximum_size(320).child(&picture).build();
         adw::Clamp::builder()
-            .maximum_size(320)
-            .tightening_threshold(320)
+            .maximum_size(widest(ui))
+            .tightening_threshold(widest(ui))
             .halign(gtk::Align::Start)
             .child(&tall)
             .build()
@@ -2562,7 +2592,8 @@ impl ConversationView {
             #[strong]
             holders,
             move || {
-                let (width, height) = album_page(shown.iter().map(|attachment| ui.client.media_size(attachment)));
+                let (width, height) =
+                    album_page(shown.iter().map(|attachment| ui.client.media_size(attachment)), widest(&ui));
                 for (wide, tall) in holders.borrow().iter() {
                     for (clamp, size) in [(wide, width), (tall, height)] {
                         clamp.set_maximum_size(size);
@@ -3835,19 +3866,82 @@ fn add_dividers(row: &gtk::Box, day: Option<&str>, new: bool) {
     }
 }
 
+/// Like an [`adw::HeaderBar`], but that one keeps half its width for either
+/// end, though the name needs more in a narrow window.
+struct HeaderBar {
+    root: gtk::Box,
+    /// What's on the left, after the way back.
+    start: gtk::Box,
+    /// What's on the right, before the window's buttons.
+    end: gtk::Box,
+    /// The window's own buttons on the left, and the way back to the list:
+    /// both are over the list as long as that's beside the chat.
+    controls: gtk::WindowControls,
+    back: gtk::Button,
+}
+
+impl HeaderBar {
+    fn new() -> Self {
+        let side = |class: &str| gtk::Box::builder().css_classes([class]).build();
+        let (start, end) = (side("start"), side("end"));
+        start.set_hexpand(true);
+        let back = gtk::Button::builder()
+            .icon_name("go-previous-symbolic")
+            .tooltip_text("Back")
+            .action_name("navigation.pop")
+            .build();
+        back.update_property(&[gtk::accessible::Property::Label("Back")]);
+        let controls = gtk::WindowControls::new(gtk::PackType::Start);
+        start.append(&controls);
+        start.append(&back);
+        let right = gtk::WindowControls::new(gtk::PackType::End);
+        right.bind_property("empty", &right, "visible").invert_boolean().sync_create().build();
+        end.append(&right);
+        let line = gtk::Box::builder().build();
+        line.append(&start);
+        line.append(&end);
+        let root = gtk::Box::builder().css_name("headerbar").build();
+        root.append(&gtk::WindowHandle::builder().child(&line).hexpand(true).build());
+        Self { root, start, end, controls, back }
+    }
+
+    fn fit(&self, narrow: bool) {
+        self.back.set_visible(narrow);
+        self.controls.set_visible(narrow && has_buttons(&self.controls));
+        if narrow {
+            self.root.add_css_class("narrow");
+        } else {
+            self.root.remove_css_class("narrow");
+        }
+    }
+}
+
+/// Whether there's more on the left of the window than its icon, which would
+/// only take the room of the name.
+fn has_buttons(controls: &gtk::WindowControls) -> bool {
+    let layout = controls.settings().gtk_decoration_layout().unwrap_or_default();
+    let left = layout.split(':').next().unwrap_or_default();
+    left.split(',').any(|button| matches!(button.trim(), "close" | "minimize" | "maximize"))
+}
+
+/// How wide pictures may be: less in a window as narrow as a phone.
+fn widest(ui: &Ui) -> i32 {
+    if ui.narrow() { 260 } else { ALBUM_PAGE as i32 }
+}
+
 /// How big an album's pages are: room for each picture whole, at most
 /// [`ALBUM_PAGE`] either way. Sizes not known yet don't count.
-fn album_page(sizes: impl Iterator<Item = Option<(u32, u32)>>) -> (i32, i32) {
+fn album_page(sizes: impl Iterator<Item = Option<(u32, u32)>>, widest: i32) -> (i32, i32) {
     let most = f64::from(ALBUM_PAGE);
     let fitted = sizes.flatten().filter(|(width, height)| *width > 0 && *height > 0).map(|(width, height)| {
         let (width, height) = (f64::from(width), f64::from(height));
-        let scale = (most / width).min(most / height).min(1.0);
+        let scale = (f64::from(widest) / width).min(most / height).min(1.0);
         ((width * scale).round() as i32, (height * scale).round() as i32)
     });
     // Never too small for the arrows.
     fitted
         .reduce(|page, size| (page.0.max(size.0), page.1.max(size.1)))
-        .map_or((ALBUM_PAGE as i32, ALBUM_PAGE as i32 * 3 / 4), |(width, height)| (width.max(160), height.max(120)))
+        .map_or((widest, widest * 3 / 4), |(width, height)| (width.max(160), height.max(120)))
 }
 
 #[cfg(test)]
@@ -3857,9 +3951,10 @@ mod album_tests {
     #[test]
     fn album_pages_fit_every_picture_whole() {
         // Two desktop screenshots; one with a phone's; none known; tiny.
-        assert_eq!(album_page([Some((2560, 1440)), Some((1920, 1080))].into_iter()), (320, 180));
-        assert_eq!(album_page([Some((1920, 1080)), Some((1080, 2400)), None].into_iter()), (320, 320));
-        assert_eq!(album_page([None, None].into_iter()), (320, 240));
-        assert_eq!(album_page([Some((32, 32))].into_iter()), (160, 120));
+        assert_eq!(album_page([Some((2560, 1440)), Some((1920, 1080))].into_iter(), 320), (320, 180));
+        assert_eq!(album_page([Some((1920, 1080)), Some((1080, 2400)), None].into_iter(), 320), (320, 320));
+        assert_eq!(album_page([None, None].into_iter(), 320), (320, 240));
+        assert_eq!(album_page([Some((32, 32))].into_iter(), 320), (160, 120));
+        assert_eq!(album_page([Some((2560, 1440)), Some((1080, 2400))].into_iter(), 260), (260, 320));
     }
 }

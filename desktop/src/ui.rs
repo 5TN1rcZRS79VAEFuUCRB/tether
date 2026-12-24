@@ -147,7 +147,7 @@ pub struct Ui {
     pub client: Client,
     pub application: adw::Application,
     pub window: adw::ApplicationWindow,
-    split: adw::NavigationSplitView,
+    pub split: adw::NavigationSplitView,
     list: gtk::ListBox,
     list_stack: gtk::Stack,
     search: gtk::SearchEntry,
@@ -174,6 +174,8 @@ pub struct Ui {
     call: RefCell<Option<CallPage>>,
     showing_call: Cell<bool>,
     toasts: adw::ToastOverlay,
+    /// How many conversations were opened so far.
+    pub views_made: Cell<usize>,
     clock_banner: adw::Banner,
     update_banner: adw::Banner,
     /// Where the update banner's button leads.
@@ -366,6 +368,7 @@ impl Ui {
             .sidebar_width_fraction(0.3)
             .build();
         let toasts = adw::ToastOverlay::new();
+        toasts.add_css_class("over-composer");
         toasts.set_child(Some(&split));
         window.set_content(Some(&toasts));
         let narrow =
@@ -397,6 +400,7 @@ impl Ui {
             call: RefCell::default(),
             showing_call: Cell::new(false),
             toasts,
+            views_made: Cell::default(),
             clock_banner,
             update_banner,
             update_url: RefCell::default(),
@@ -441,6 +445,18 @@ impl Ui {
                 if let Some(view) = ui.current.borrow().as_ref() {
                     view.focus_composer();
                 }
+            }
+        ));
+        ui.split.connect_collapsed_notify(clone!(
+            #[weak]
+            ui,
+            move |_| {
+                // Not while the window is being laid out.
+                glib::idle_add_local_once(move || {
+                    if let Some(view) = ui.current.borrow().as_ref() {
+                        view.width_changed();
+                    }
+                });
             }
         ));
         ui.content.connect_hidden(clone!(
@@ -655,6 +671,11 @@ impl Ui {
                 self.picture_changed(&id);
             }
         }
+    }
+
+    /// The window is as narrow as a phone: the list, or one chat.
+    pub fn narrow(&self) -> bool {
+        self.split.is_collapsed()
     }
 
     /// Someone's or a group's picture is another one now.

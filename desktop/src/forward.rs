@@ -79,11 +79,19 @@ pub fn show(ui: &Rc<Ui>, from: &str, messages: Vec<String>) {
         list,
         move |_| list.invalidate_filter()
     ));
-    // Enter ticks the first one found.
+    // Enter ticks the first one found, and sends when nothing's typed.
     search.connect_activate(clone!(
         #[weak]
         list,
+        #[weak]
+        send,
         move |search| {
+            if search.text().trim().is_empty() {
+                if send.is_sensitive() {
+                    send.emit_clicked();
+                }
+                return;
+            }
             let first = (0..)
                 .map_while(|at| list.row_at_index(at))
                 .find(|row| row.is_child_visible())
@@ -116,6 +124,7 @@ pub fn show(ui: &Rc<Ui>, from: &str, messages: Vec<String>) {
         .child(&toasts)
         .focus_widget(&search)
         .build();
+    people::escape(&search, &dialog);
     let from = from.to_owned();
     send.connect_clicked(clone!(
         #[weak]

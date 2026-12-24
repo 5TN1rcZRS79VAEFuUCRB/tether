@@ -80,8 +80,12 @@ fn account(ui: &Rc<Ui>, dialog: &adw::PreferencesDialog) -> adw::PreferencesPage
     let account = ui.client.account();
     let page = adw::PreferencesPage::new();
 
+    // A group of its own: a group puts its rows before anything else in it.
+    let picture = adw::PreferencesGroup::new();
+    picture.add(&portrait(ui, dialog, &account.user_id, &account.username));
+    page.add(&picture);
+
     let you = adw::PreferencesGroup::new();
-    you.add(&portrait(ui, dialog, &account.user_id, &account.username));
     let username = row("Username", "avatar-default-symbolic");
     username.set_subtitle(&ui.client.username());
     username.add_suffix(&gtk::Image::from_icon_name("document-edit-symbolic"));
@@ -142,7 +146,7 @@ fn account(ui: &Rc<Ui>, dialog: &adw::PreferencesDialog) -> adw::PreferencesPage
         [("Privacy Policy", "security-high-symbolic", PRIVACY), ("Terms of Use", "text-x-generic-symbolic", TERMS)]
     {
         let row = row(title, icon);
-        row.add_suffix(&gtk::Image::from_icon_name("web-browser-symbolic"));
+        row.add_suffix(&gtk::Image::from_icon_name("adw-external-link-symbolic"));
         row.connect_activated(clone!(
             #[weak]
             ui,

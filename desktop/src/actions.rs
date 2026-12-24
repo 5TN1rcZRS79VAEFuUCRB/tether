@@ -40,6 +40,11 @@ pub fn group(ui: &Rc<Ui>, id: &str) -> gio::SimpleActionGroup {
             view.open_find();
         }
     });
+    add("video", |ui, id| {
+        if let Some(view) = ui.view(&id) {
+            view.start_call(true);
+        }
+    });
     add("read", |ui, id| {
         ui.read(&id);
         ui.queue_refresh();
@@ -230,7 +235,10 @@ pub fn muted_note(conversation: &Conversation) -> String {
 /// Where the menu is: the header has the conversation open already.
 #[derive(Clone, Copy, PartialEq)]
 pub enum From {
-    Header,
+    /// `narrow`: with what there's no room for as buttons.
+    Header {
+        narrow: bool,
+    },
     List,
 }
 
@@ -248,7 +256,10 @@ pub fn menu(conversation: &Conversation, from: From) -> gio::Menu {
     };
     let left = conversation.state == ConversationState::Left;
     match from {
-        From::Header => {
+        From::Header { narrow } => {
+            if narrow {
+                section(&[("Video Call", "video"), ("Search in This Chat", "find")]);
+            }
             section(&[("Details", "details"), ("Photos, Files and Links", "shared")]);
         }
         From::List => {
@@ -265,7 +276,7 @@ pub fn menu(conversation: &Conversation, from: From) -> gio::Menu {
     }
     if !left {
         let quiet = gio::Menu::new();
-        if from == From::Header {
+        if matches!(from, From::Header { .. }) {
             quiet.append(Some(if conversation.pinned { "Unpin" } else { "Pin to Top" }), Some("conv.pin"));
         }
         if conversation.muted {

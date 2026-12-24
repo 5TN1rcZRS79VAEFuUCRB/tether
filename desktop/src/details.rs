@@ -495,7 +495,9 @@ fn safety_numbers(ui: &Rc<Ui>, conversation_id: &str) -> gtk::Widget {
         let group = adw::PreferencesGroup::builder().title(glib::markup_escape_text(&person.username)).build();
         let digits = gtk::Label::builder()
             .label(in_lines(&number))
+            // Still selected with the mouse, but not all at once as the page opens.
             .selectable(true)
+            .can_focus(false)
             .justify(gtk::Justification::Center)
             .css_classes(["safety-number", "numeric"])
             .margin_top(14)

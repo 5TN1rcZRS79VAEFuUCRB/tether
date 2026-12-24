@@ -35,6 +35,22 @@ pub fn username(typed: &str) -> Option<String> {
 /// What a username has to look like.
 pub const USERNAMES: &str = "3 to 32 letters, numbers, dots or underscores, starting with a letter.";
 
+/// Esc in a dialog's search box: clears it, or closes the dialog when there's
+/// nothing to clear. The box keeps the key to itself otherwise.
+pub fn escape(search: &gtk::SearchEntry, dialog: &adw::Dialog) {
+    search.connect_stop_search(clone!(
+        #[weak]
+        dialog,
+        move |search| {
+            if search.text().is_empty() {
+                dialog.close();
+            } else {
+                search.set_text("");
+            }
+        }
+    ));
+}
+
 type Picked = Box<dyn Fn(&Rc<Picker>, &str)>;
 
 /// A search box over the people you know, and whoever is typed there.
@@ -77,6 +93,7 @@ impl Picker {
                 .icon_name("contact-new-symbolic")
                 .width_request(36)
                 .height_request(36)
+                .valign(gtk::Align::Center)
                 .css_classes(["round-icon"])
                 .build(),
         );
@@ -229,6 +246,7 @@ fn dialog_around(
     let toasts = adw::ToastOverlay::new();
     toasts.set_child(Some(&toolbar));
     let dialog = adw::Dialog::builder().title(title).content_width(400).content_height(560).child(&toasts).build();
+    escape(&picker.search, &dialog);
     (dialog, toasts)
 }
 

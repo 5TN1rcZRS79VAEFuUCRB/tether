@@ -83,6 +83,7 @@ fn request(ui: &Rc<Ui>, conversation: &Conversation) -> gtk::Widget {
                 ui.read(&id);
                 if let Some(view) = ui.view(&id) {
                     view.refresh_header();
+                    view.reload();
                     view.focus_composer();
                 }
             }

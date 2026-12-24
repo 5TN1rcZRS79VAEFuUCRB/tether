@@ -117,6 +117,9 @@ pub async fn fake_livekit() -> String {
                         .map(|name| serde_json::json!({ "name": name, "num_participants": 0, "creation_time": now.to_string() }))
                         .collect();
                     serde_json::json!({ "rooms": listed }).to_string()
+                } else if head.starts_with("GET /everyone-left") {
+                    rooms.lock().unwrap().clear();
+                    "{}".to_owned()
                 } else {
                     "{}".to_owned()
                 };

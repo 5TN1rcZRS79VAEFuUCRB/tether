@@ -196,4 +196,17 @@ async fn calls_say_how_they_went() {
         assert!(text == "Call · 0:01" || text == "Call · 0:02", "{text}");
         assert!(!missed);
     }
+
+    // Alice's battery dies: nobody says it's over, but nobody's in it either.
+    let fourth = alice.start_call(&dm, false).await.unwrap();
+    sync_all(&[&bob]).await;
+    bob.settle_calls(0, i64::MAX).await.unwrap();
+    assert_eq!(call(&bob, &dm), says("Call", false), "it's still going");
+    reqwest::get(format!("{livekit}/everyone-left")).await.unwrap();
+    bob.settle_calls(0, i64::MAX).await.unwrap();
+    assert_eq!(call(&bob, &dm), says("Call ended", false));
+    // Told after all, it was missed.
+    alice.end_call(&dm, &fourth.call_id, false).await.unwrap();
+    sync_all(&[&bob]).await;
+    assert_eq!(call(&bob, &dm), says("Missed call", true));
 }

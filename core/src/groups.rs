@@ -1259,6 +1259,46 @@ impl Client {
         Ok(())
     }
 
+    /// Calls whose end nobody told (the last one in lost their connection, or
+    /// their battery) are over once nobody is in them: say so, rather than
+    /// offering to join. Looks at the ones from `since` (ms) until `until`: a
+    /// newer one may still be starting.
+    #[doc(hidden)]
+    pub async fn settle_calls(&self, since: i64, until: i64) -> Result<()> {
+        let open: Vec<(String, String)> = self
+            .db()
+            .prepare(
+                "SELECT group_id, json_extract(body, '$.call_id') FROM messages
+                 WHERE received_at BETWEEN ?1 AND ?2
+                 AND json_extract(body, '$.type') = 'call' AND json_extract(body, '$.ended') IS NOT 1",
+            )?
+            .query_map([since, until], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        let mut asked: std::collections::HashMap<String, Option<Vec<String>>> = Default::default();
+        for (conversation_id, call_id) in open {
+            let group_id = crate::merge::call_group(&self.db(), &conversation_id, &call_id)?;
+            if !asked.contains_key(&group_id) {
+                let ongoing: Result<OngoingCall> =
+                    self.api().post("/v1/calls/ongoing", &OngoingCallRequest { group_id: group_id.clone() }).await;
+                let answer = match ongoing {
+                    Ok(ongoing) => Some(ongoing.call_ids),
+                    Err(error @ Error::Network(_)) => return Err(error),
+                    // Not in that conversation any more, or an older server.
+                    Err(error) => {
+                        tracing::info!("couldn't ask about a call: {error}");
+                        None
+                    }
+                };
+                asked.insert(group_id.clone(), answer);
+            }
+            if asked[&group_id].as_ref().is_some_and(|ongoing| !ongoing.contains(&call_id)) {
+                self.update_call(&conversation_id, &call_id, |call| call.ended = true)?;
+                self.emit(Event::ConversationsChanged);
+            }
+        }
+        Ok(())
+    }
+
     /// The call's media key for the conversation's current epoch. Ask again
     /// after an [`Event::EpochChanged`].
     pub fn call_key(&self, conversation_id: &str, call_id: &str) -> Result<(Vec<u8>, u8)> {

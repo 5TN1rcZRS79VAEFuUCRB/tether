@@ -97,6 +97,19 @@ const CSS: &str = r#"
     color: var(--accent-color);
     opacity: 1;
 }
+/* GTK's own drawing (4.24) can leave a row of the last chat's name behind
+   when another takes its place. Every other chat has this shade, which can't
+   be seen, but gets the whole button drawn anew. */
+button.title-button.odd:not(:hover):not(:active) {
+    background-color: alpha(currentColor, 0.005);
+}
+headerbar.narrow > windowhandle > box > box.start,
+headerbar.narrow > windowhandle > box > box.end {
+    border-spacing: 2px;
+}
+headerbar.narrow button.title-button {
+    padding: 4px 6px;
+}
 button.title-button {
     padding: 4px 12px;
     border-radius: 10px;
@@ -543,6 +556,10 @@ entry.link-entry {
     font-size: 1.4em;
     padding: 8px 12px;
 }
+/* Over the message box, rather than on what's being typed. */
+toastoverlay.over-composer > toast {
+    margin-bottom: 76px;
+}
 toastoverlay.over-call > toast {
     margin-bottom: 104px;
 }
@@ -633,9 +650,9 @@ row.danger {
     color: var(--error-color);
 }
 .safety-number {
-    font-family: monospace;
-    font-size: 1.15em;
+    font-size: 1.3em;
     line-height: 1.5;
+    word-spacing: 0.3em;
 }
 /* Photos and videos on the whole screen. */
 .viewer {
