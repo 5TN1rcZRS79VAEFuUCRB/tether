@@ -344,19 +344,24 @@ final class ChatTests: XCTestCase {
         wait(words, 10)
         words.tap()
         words.typeText("bob")
-        wait(app.buttons.matching(NSPredicate(format: "label CONTAINS 'hi from bob'")).firstMatch, 10)
+        let said = app.buttons.matching(NSPredicate(format: "label CONTAINS 'hi from bob'")).firstMatch
+        wait(said, 10)
         shot("9-search-chat")
-        let cancel = app.buttons["Cancel"].exists ? app.buttons["Cancel"] : app.buttons["Close"]
-        if cancel.exists { cancel.firstMatch.tap() }
-        tapTop(app.navigationBars["Search"].buttons.firstMatch)
-        wait(app.navigationBars["Details"], 10)
+        said.tap()
+        XCTAssert(words.waitForNonExistence(timeout: 10), "back to the chat")
+        wait(app.scrollViews.staticTexts["hi from bob"], 10)
+        XCTAssert(app.scrollViews.staticTexts["hi from bob"].isHittable, "it's shown in the chat")
 
+        tapTop(app.navigationBars.buttons.matching(NSPredicate(format: "label CONTAINS 'bob'")).firstMatch)
+        wait(app.navigationBars["Details"], 10)
         app.buttons.matching(NSPredicate(format: "label CONTAINS 'Photos, Files and Links'")).firstMatch.tap()
-        let picture = app.buttons["a picture"]
-        wait(picture, 10)
-        sleep(1)
+        wait(app.navigationBars["Photos, Files and Links"], 10)
+        sleep(2)
         shot("9-photos")
-        picture.tap()
+        // The newest, or the one that's in the chat behind this too.
+        let photos = app.buttons.matching(NSPredicate(format: "label == 'Photo'"))
+        let pictures = app.buttons.matching(NSPredicate(format: "label == 'a picture'"))
+        (photos.count > 0 ? photos.firstMatch : pictures.element(boundBy: pictures.count - 1)).tap()
         wait(app.buttons["Share"], 10)
         shot("9-photo-large")
         tapTop(app.buttons["Done"].firstMatch)
@@ -367,10 +372,69 @@ final class ChatTests: XCTestCase {
         app.buttons["Files"].tap()
         wait(app.staticTexts["No Files"], 10)
         shot("9-files")
-        tapTop(app.navigationBars.buttons.firstMatch)
+        tapTop(app.navigationBars["Photos, Files and Links"].buttons.firstMatch)
         wait(app.navigationBars["Details"], 10)
         tapTop(app.buttons["Done"])
         wait(app.textViews["message"], 10)
+    }
+
+    /// A group with Bob: picking people, mentioning them, and leaving it for good.
+    private func group() {
+        app.terminate()
+        app.launch()
+        wait(app.staticTexts["bob"])
+        tapTop(app.buttons["New Chat"])
+        wait(app.buttons["New Group"], 10)
+        app.buttons["New Group"].tap()
+        let name = app.textFields["Group Name"]
+        wait(name, 10)
+        name.tap()
+        name.typeText("Lake trip")
+        let bob = app.buttons.matching(NSPredicate(format: "label == 'bob'")).firstMatch
+        wait(bob, 10)
+        bob.tap()
+        XCTAssert(bob.isSelected, "ticked")
+        shot("10-new-group")
+        tapTop(app.buttons["Create"])
+        let message = app.textViews["message"]
+        wait(message)
+        wait(app.navigationBars.staticTexts["Lake trip"], 30)
+        message.tap()
+        message.typeText("hey @b")
+        let mention = app.buttons["Mention bob"]
+        wait(mention, 10)
+        shot("10-mention")
+        mention.tap()
+        XCTAssertEqual(message.value as? String, "hey @bob ")
+        message.typeText("are you coming?")
+        app.buttons["Send"].tap()
+        wait(app.scrollViews.staticTexts["hey @bob are you coming?"], 10)
+        sleep(1)
+        shot("10-group")
+
+        let header = app.navigationBars.buttons.matching(NSPredicate(format: "label CONTAINS 'Lake trip'")).firstMatch
+        tapTop(header)
+        wait(app.navigationBars["Details"], 10)
+        sleep(1)
+        shot("10-details")
+        let leave = app.buttons["Leave Group"]
+        for _ in 1...4 where !leave.isHittable { app.swipeUp(velocity: .slow) }
+        leave.tap()
+        wait(app.buttons["Leave"], 10)
+        shot("10-leaving")
+        app.buttons["Leave"].firstMatch.tap()
+        // Back in the list, or beside it: what's left of it can go too.
+        let row = app.cells.containing(.staticText, identifier: "Lake trip").firstMatch
+        wait(row, 30)
+        wait(app.staticTexts["You're no longer in it"].firstMatch, 30)
+        row.press(forDuration: 1)
+        wait(app.buttons["Delete Chat"], 10)
+        shot("10-left")
+        app.buttons["Delete Chat"].firstMatch.tap()
+        wait(app.staticTexts["Delete Lake trip?"], 10)
+        shot("10-deleting")
+        app.buttons["Delete Chat"].firstMatch.tap()
+        XCTAssert(row.waitForNonExistence(timeout: 10), "it's off the list")
     }
 
     /// What every push is checked with: a new account chats with Bob.
@@ -382,6 +446,7 @@ final class ChatTests: XCTestCase {
         wait(app.staticTexts["bob"])
         pinAndMute()
         findThings()
+        group()
     }
 
     /// A new account, and Bob's answers to its first message.
@@ -558,6 +623,7 @@ final class ChatTests: XCTestCase {
         app.launch()
         wait(app.staticTexts["bob"])
         shot("4-list")
+        group()
         pinAndMute()
         tapTop(app.buttons["Account"])
         wait(app.buttons["Set Up Recovery Key"])
