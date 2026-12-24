@@ -46,6 +46,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
@@ -61,6 +62,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ScreenShare
 import androidx.compose.material.icons.automirrored.filled.StopScreenShare
@@ -142,6 +144,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.app.PictureInPictureModeChangedInfo
 import androidx.core.util.Consumer
@@ -464,7 +467,7 @@ private fun Header(call: Call, calls: Calls, status: String?, duo: Tile?, shade:
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        Box(Modifier.fillMaxWidth().height(HeaderHeight).padding(horizontal = 8.dp)) {
+        Box(Modifier.fillMaxWidth().heightIn(min = HeaderHeight).padding(horizontal = 8.dp)) {
             IconButton(onHide, Modifier.align(Alignment.CenterStart)) {
                 Icon(Icons.Default.KeyboardArrowDown, "Back to Chat", Modifier.size(32.dp), tint = Color.White)
             }
@@ -503,7 +506,7 @@ private fun Header(call: Call, calls: Calls, status: String?, duo: Tile?, shade:
 @Composable
 private fun Note(text: String, color: Color, action: String? = null, onAction: () -> Unit = {}) {
     Surface(color = Color(0xF0343842), shape = CircleShape) {
-        Row(Modifier.height(NoteHeight).padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.heightIn(min = NoteHeight).padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(text, color = color, style = MaterialTheme.typography.labelLarge)
             if (action != null) TextButton(onAction) { Text(action) }
         }
@@ -575,7 +578,10 @@ private fun Control(
                 Modifier.padding(top = 6.dp).clearAndSetSemantics {},
                 color = Color.White.copy(alpha = 0.8f),
                 style = MaterialTheme.typography.labelMedium,
+                // All of it, also when the phone is set to large letters.
+                autoSize = TextAutoSize.StepBased(6.sp, MaterialTheme.typography.labelMedium.fontSize, 0.5.sp),
                 maxLines = 1,
+                softWrap = false,
             )
         }
     }
