@@ -8,6 +8,7 @@ import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.provider.OpenableColumns
+import android.util.Log
 import android.webkit.MimeTypeMap
 import androidx.annotation.OptIn
 import androidx.compose.runtime.getValue
@@ -207,7 +208,7 @@ object Picked {
     }.getOrNull()
 
     /** What a video is like, before it's made smaller. */
-    private class Film(val seconds: Double, val width: Int, val height: Int, val sound: Int)
+    private class Film(val seconds: Double, val width: Int, val height: Int, val sound: Int, val hdr: Boolean)
 
     private fun look(context: Context, uri: Uri): Film {
         val reader = MediaMetadataRetriever()
@@ -220,14 +221,18 @@ object Picked {
             val height = number(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)
             // The sound stays as it is, so it takes the room it takes.
             extractor.setDataSource(context, uri, null)
-            val sound = (0 until extractor.trackCount).map(extractor::getTrackFormat)
-                .filter { it.getString(MediaFormat.KEY_MIME)?.startsWith("audio/") == true }
-                .sumOf { if (it.containsKey(MediaFormat.KEY_BIT_RATE)) it.getInteger(MediaFormat.KEY_BIT_RATE) else 256_000 }
+            val (sounds, pictures) = (0 until extractor.trackCount).map(extractor::getTrackFormat)
+                .partition { it.getString(MediaFormat.KEY_MIME)?.startsWith("audio/") == true }
+            val sound = sounds.sumOf { if (it.containsKey(MediaFormat.KEY_BIT_RATE)) it.getInteger(MediaFormat.KEY_BIT_RATE) else 256_000 }
             return Film(
                 number(MediaMetadataRetriever.METADATA_KEY_DURATION) / 1000.0,
                 if (sideways) height else width,
                 if (sideways) width else height,
                 sound,
+                pictures.any {
+                    it.containsKey(MediaFormat.KEY_COLOR_TRANSFER) &&
+                        it.getInteger(MediaFormat.KEY_COLOR_TRANSFER) in listOf(MediaFormat.COLOR_TRANSFER_HLG, MediaFormat.COLOR_TRANSFER_ST2084)
+                },
             )
         } finally {
             reader.release()
@@ -240,19 +245,42 @@ object Picked {
         val film = runCatching { look(context, uri) }.getOrNull()
         if (film == null || film.seconds <= 0 || film.width <= 0 || film.height <= 0) throw IOException(TOO_BIG)
         // Encoders take what they're told only roughly.
-        var room = MOST * 0.92
-        repeat(2) {
-            val bits = (room * 8 / film.seconds - film.sound).toInt()
-            val short = minOf(film.width, film.height)
+        var bits = (MOST * 0.92 * 8 / film.seconds - film.sound).toInt()
+        val short = minOf(film.width, film.height)
+        var most = short
+        repeat(3) {
             // As sharp as that many bits allow, and no sharper than it was.
-            val size = listOf(1080, 720, 540, 360).firstOrNull { it <= short && bits >= bitsFor(it, film) / 2 } ?: minOf(short, 360)
+            val size = listOf(1080, 720, 540, 360).firstOrNull { it <= most && bits >= bitsFor(it, film) / 2 } ?: minOf(short, 360)
             if (bits < bitsFor(size, film) / 6) throw IOException("That video is too long to send (100 MB at most).")
-            encode(context, uri, into, size * film.height / short, minOf(bits, bitsFor(size, film)), progress)
+            bits = minOf(bits, bitsFor(size, film))
+            // Other devices show what modern phones film in HDR far too pale,
+            // but not every phone can turn it into ordinary colours itself:
+            // pale is better than not at all.
+            val ways = if (film.hdr) HDR_WAYS else HDR_WAYS.take(1)
+            for (way in ways) {
+                try {
+                    encode(context, uri, into, size * film.height / short, bits, way, progress)
+                    break
+                } catch (failure: IOException) {
+                    Log.w("Tether", "making a video smaller", failure)
+                    if (way == ways.last()) throw failure
+                }
+            }
+            Log.i("Tether", "asked for $bits bits a second at $size, got ${into.length()} bytes")
             if (into.length() <= MOST) return
-            room *= MOST * 0.9 / into.length()
+            bits = (bits * (MOST * 0.9 / into.length())).toInt()
+            // Some won't go below a quality they think decent: fewer pixels then.
+            if (into.length() > MOST * 1.1) most = size - 1
         }
         throw IOException(TOO_BIG)
     }
+
+    @OptIn(UnstableApi::class)
+    private val HDR_WAYS = listOf(
+        Composition.HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_OPEN_GL,
+        Composition.HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_MEDIACODEC,
+        Composition.HDR_MODE_EXPERIMENTAL_FORCE_INTERPRET_HDR_AS_SDR,
+    )
 
     /** What looks good with a short side of [size]: 8 Mbit/s for full HD. */
     private fun bitsFor(size: Int, film: Film): Int {
@@ -261,7 +289,7 @@ object Picked {
     }
 
     @OptIn(UnstableApi::class)
-    private suspend fun encode(context: Context, uri: Uri, into: File, height: Int, bits: Int, progress: (Float) -> Unit) =
+    private suspend fun encode(context: Context, uri: Uri, into: File, height: Int, bits: Int, hdr: Int, progress: (Float) -> Unit) =
         withContext(Dispatchers.Main) {
             val effects = listOf<Effect>(
                 FrameDropEffect.createDefaultFrameDropEffect(30f),
@@ -269,8 +297,7 @@ object Picked {
             )
             val item = EditedMediaItem.Builder(MediaItem.fromUri(uri)).setEffects(Effects(emptyList(), effects)).build()
             val film = Composition.Builder(EditedMediaItemSequence.Builder(item).build())
-                // Other devices show what modern phones film in HDR far too pale.
-                .setHdrMode(Composition.HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_OPEN_GL)
+                .setHdrMode(hdr)
                 .build()
             val encoders = DefaultEncoderFactory.Builder(context)
                 .setRequestedVideoEncoderSettings(VideoEncoderSettings.Builder().setBitrate(bits).build())

@@ -20,15 +20,16 @@ enum Film {
         let short = min(width, height)
         /// What looks good with a short side of that: 8 Mbit/s for full HD.
         func good(_ side: Double) -> Double { side * side * max(width, height) / short * 3.9 }
-        var room = Double(most) * 0.92
-        for _ in 0..<2 {
-            let bits = room * 8 / length.seconds - (sound == nil ? 0 : Double(soundBits))
+        var bits = Double(most) * 0.92 * 8 / length.seconds - (sound == nil ? 0 : Double(soundBits))
+        var largest = short
+        for _ in 0..<3 {
             // As sharp as that many bits allow, and no sharper than it was.
             let sides: [Double] = [1080, 720, 540, 360]
-            let side = sides.first { $0 <= short && bits >= good($0) / 2 } ?? min(short, 360)
+            let side = sides.first { $0 <= largest && bits >= good($0) / 2 } ?? min(short, 360)
             guard bits >= good(side) / 6 else {
                 throw Outgoing.Failure(errorDescription: "That video is too long to send (100 MB at most).")
             }
+            bits = min(bits, good(side))
             let scale = side / short
             // Moved to where it starts at the corner, then as small as it gets.
             let place = turn
@@ -49,10 +50,12 @@ enum Film {
             picture.instructions = [whole]
 
             try? FileManager.default.removeItem(at: into)
-            try await write(asset, track, picture, Int(min(bits, good(side))), sound, into: into) { progress($0 / length.seconds) }
+            try await write(asset, track, picture, Int(bits), sound, into: into) { progress($0 / length.seconds) }
             let got = try FileManager.default.size(of: into)
             if got <= most { return }
-            room *= Double(most) * 0.9 / Double(got)
+            bits *= Double(most) * 0.9 / Double(got)
+            // Some won't go below a quality they think decent: fewer pixels then.
+            if Double(got) > Double(most) * 1.1 { largest = side - 1 }
         }
         throw Outgoing.Failure.tooBig
     }

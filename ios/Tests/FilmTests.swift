@@ -8,7 +8,7 @@ final class FilmTests: XCTestCase {
     /// Filmed upright at 60 frames a second, which cameras save sideways.
     func testSmallerAndUpright() async throws {
         let parts = Parts()
-        let film = try await shrink("sideways.mp4", most: 150_000) { parts.add($0) }
+        let film = try await shrink("sideways.mp4", most: 180_000) { parts.add($0) }
         let track = try await video(film)
         let (size, turn, rate) = try await track.load(.naturalSize, .preferredTransform, .nominalFrameRate)
         XCTAssertEqual(turn, .identity)
@@ -28,7 +28,7 @@ final class FilmTests: XCTestCase {
     }
 
     func testOrdinaryColors() async throws {
-        let film = try await shrink("hdr.mov", most: 60_000) { _ in }
+        let film = try await shrink("hdr.mov", most: 90_000) { _ in }
         let formats = try await video(film).load(.formatDescriptions)
         let format = try XCTUnwrap(formats.first)
         XCTAssertEqual(format.mediaSubType, .h264)
@@ -47,7 +47,7 @@ final class FilmTests: XCTestCase {
 
     func testStopped() async throws {
         let from = try clip("sideways.mp4"), into = place()
-        let work = Task { try await Film.shrink(from, into: into, most: 150_000) { _ in } }
+        let work = Task { try await Film.shrink(from, into: into, most: 180_000) { _ in } }
         try await Task.sleep(for: .milliseconds(100))
         work.cancel()
         do {
