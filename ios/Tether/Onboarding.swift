@@ -28,6 +28,9 @@ struct OnboardingView: View {
     }
 }
 
+/// What a username may be.
+let usernameRule = "3 to 32 letters, numbers, dots or underscores, starting with a letter."
+
 private struct UsernameField: View {
     @Binding var username: String
 
@@ -47,16 +50,20 @@ private struct SignUpView: View {
     @State private var username = ""
     @State private var busy = false
     @State private var error: String?
+    @FocusState private var focused: Bool
+
+    /// Long enough to tell that it won't do.
+    private var wrong: Bool { username.count >= 3 && !isUsername(username) }
 
     var body: some View {
         Form {
             Section {
-                UsernameField(username: $username).submitLabel(.go).onSubmit(submit)
+                UsernameField(username: $username).submitLabel(.go).onSubmit(submit).focused($focused)
             } footer: {
-                Text("Others find you by this. Letters, numbers, . _ -")
+                Text("People find you by it. \(usernameRule)").foregroundStyle(wrong ? AnyShapeStyle(.red) : AnyShapeStyle(.secondary))
             }
             Section {
-                Button(busy ? "Creating…" : "Agree and Create Account", action: submit).disabled(username.isEmpty)
+                Button(busy ? "Creating…" : "Agree and Create Account", action: submit).disabled(!isUsername(username))
             } footer: {
                 VStack(alignment: .leading, spacing: 8) {
                     Text("By creating an account, you agree to the [Terms of Use](https://github.com/5TN1rcZRS79VAEFuUCRB/tether/blob/main/TERMS.md). There's no tolerance for abuse or objectionable content, and you can block and report anyone.")
@@ -67,10 +74,13 @@ private struct SignUpView: View {
         .disabled(busy)
         .navigationTitle("Create an Account")
         .navigationBarTitleDisplayMode(.inline)
+        // Ready to type.
+        .onAppear { focused = true }
+        .onChange(of: username) { error = nil }
     }
 
     private func submit() {
-        guard !busy, !username.isEmpty else { return }
+        guard !busy, isUsername(username) else { return }
         busy = true
         error = nil
         Task {
@@ -84,6 +94,8 @@ private struct RestoreView: View {
     @Environment(AppModel.self) private var model
     @State private var username = ""
     @State private var key = ""
+    /// Long, and typed off paper: you can look at what you have so far.
+    @State private var shown = false
     @State private var busy = false
     @State private var error: String?
 
@@ -91,16 +103,22 @@ private struct RestoreView: View {
         Form {
             Section {
                 UsernameField(username: $username)
-                SecureField("Recovery Key", text: $key)
+                HStack {
+                    Group {
+                        if shown { TextField("Recovery Key", text: $key) } else { SecureField("Recovery Key", text: $key) }
+                    }
                     .textInputAutocapitalization(.characters)
                     .autocorrectionDisabled()
                     .submitLabel(.go)
                     .onSubmit(submit)
+                    Button(shown ? "Hide Key" : "Show Key", systemImage: shown ? "eye.slash" : "eye") { shown.toggle() }
+                        .labelStyle(.iconOnly)
+                        .buttonStyle(.borderless)
+                }
             } footer: {
                 Text("""
-                Use this if you've lost every device with Tether on it. Your conversations come back, and the people \
-                in them add this \(UIDevice.current.model) back as they come online. Any other device still signed in to your account is \
-                signed out.
+                For when you've lost every device with Tether on it. Your chats come back, and the people in them add \
+                this \(UIDevice.current.model) as they come online. Any other device of yours is signed out.
                 """)
             }
             Section {
@@ -130,6 +148,8 @@ private struct LinkView: View {
     @Environment(AppModel.self) private var model
     @State private var code: String?
     @State private var error: String?
+    /// How many codes were asked for: one that ran out makes way for the next.
+    @State private var tries = 0
 
     var body: some View {
         Form {
@@ -140,21 +160,26 @@ private struct LinkView: View {
                     ShareLink("Send to My Computer", item: code)
                 } else if error == nil {
                     ProgressView().frame(maxWidth: .infinity)
+                } else {
+                    Button("Get a New Code") { tries += 1 }
                 }
             } header: {
-                Text("On a device that's already signed in, choose Link a Device and enter this code.").textCase(nil)
+                Text("On a device that's already signed in, choose Link a Device in Tether's settings and enter this code.").textCase(nil)
             } footer: {
                 if let error { ErrorText(error) } else if code != nil { Text("Waiting for the other device…") }
             }
         }
         .navigationTitle("Link This \(UIDevice.current.model)")
         .navigationBarTitleDisplayMode(.inline)
-        .task {
+        .task(id: tries) {
+            code = nil
+            error = nil
             do {
                 let pending = try await model.startLinking()
                 code = pending.code()
                 try await model.finishLinking(pending)
             } catch {
+                guard !Task.isCancelled else { return }
                 code = nil
                 self.error = error.text
             }

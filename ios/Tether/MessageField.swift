@@ -8,6 +8,8 @@ final class Draft {
     /// Nothing but spaces so far.
     fileprivate(set) var blank = true
     fileprivate(set) var empty = true
+    /// The start of an @name being typed, without its @.
+    fileprivate(set) var mention: String?
     @ObservationIgnored fileprivate lazy var view = GrowingTextView()
 
     var text: String { view.text ?? "" }
@@ -30,7 +32,37 @@ final class Draft {
 
     func focus() { view.becomeFirstResponder() }
 
+    /// The whole name in place of its start.
+    func finishMention(_ username: String) {
+        guard let mention else { return }
+        let end = view.selectedRange.location
+        // Letters, digits, dots and underscores: one unit each.
+        guard let from = view.position(from: view.beginningOfDocument, offset: end - mention.count),
+              let to = view.position(from: view.beginningOfDocument, offset: end),
+              let range = view.textRange(from: from, to: to) else { return }
+        view.replace(range, withText: username + " ")
+        changed()
+    }
+
+    fileprivate func look() {
+        let mention = mentionNow()
+        if self.mention != mention { self.mention = mention }
+    }
+
+    private func mentionNow() -> String? {
+        let whole = text
+        guard view.selectedRange.length == 0,
+              let range = Range(NSRange(location: 0, length: view.selectedRange.location), in: whole) else { return nil }
+        let typed = whole[range]
+        guard let at = typed.lastIndex(of: "@"),
+              at == typed.startIndex || typed[typed.index(before: at)].isWhitespace else { return nil }
+        let name = typed[typed.index(after: at)...]
+        guard name.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_" || $0 == ".") }) else { return nil }
+        return name.lowercased()
+    }
+
     fileprivate func changed() {
+        look()
         let text = view.text ?? ""
         if empty != text.isEmpty { empty = text.isEmpty }
         let blank = text.allSatisfy(\.isWhitespace)
@@ -62,6 +94,8 @@ struct MessageField: UIViewRepresentable {
     let onEdit: () -> Void
     /// Up arrow on a keyboard while the box is empty.
     var onUp: () -> Void = {}
+    /// Pictures pasted in.
+    var onPictures: ([UIImage]) -> Void = { _ in }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -75,6 +109,7 @@ struct MessageField: UIViewRepresentable {
         context.coordinator.draft = draft
         context.coordinator.onEdit = onEdit
         view.onUp = onUp
+        view.onPictures = onPictures
         view.isEditable = context.environment.isEnabled
     }
 
@@ -92,11 +127,28 @@ struct MessageField: UIViewRepresentable {
             draft?.changed()
             onEdit()
         }
+
+        func textViewDidChangeSelection(_ view: UITextView) { draft?.look() }
     }
 }
 
 final class GrowingTextView: UITextView {
     var onUp: () -> Void = {}
+    var onPictures: ([UIImage]) -> Void = { _ in }
+
+    override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
+        if action == #selector(paste(_:)), UIPasteboard.general.hasImages { return isEditable }
+        return super.canPerformAction(action, withSender: sender)
+    }
+
+    override func paste(_ sender: Any?) {
+        // Copied from a web page, a picture often comes with words: those then.
+        if UIPasteboard.general.hasImages, !UIPasteboard.general.hasStrings, let pictures = UIPasteboard.general.images {
+            onPictures(pictures)
+        } else {
+            super.paste(sender)
+        }
+    }
 
     override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
         let plain: UIKeyModifierFlags = [.shift, .control, .alternate, .command]

@@ -50,7 +50,7 @@ final class Call {
     @ObservationIgnored fileprivate var micBeforeDeafen = false
     fileprivate(set) var camera = false
     fileprivate(set) var speaker: Bool
-    @ObservationIgnored fileprivate var callId: String?
+    fileprivate(set) var callId: String?
     @ObservationIgnored fileprivate var room: Room?
     @ObservationIgnored fileprivate var keys: BaseKeyProvider?
     @ObservationIgnored fileprivate var someoneCame = false

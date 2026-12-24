@@ -46,6 +46,7 @@ struct AccountView: View {
                 .disabled(busy)
                 Section {
                     NavigationLink { NotificationsView(client: client) } label: { Label("Notifications", systemImage: "bell.badge") }
+                    NavigationLink { BlockedView(client: client) } label: { Label("Blocked People", systemImage: "hand.raised") }
                 }
                 Section { Button("Link a Device", systemImage: "laptopcomputer.and.iphone") { linking = true } }
                 RecoverySection(client: client, key: $newKey)
@@ -57,6 +58,9 @@ struct AccountView: View {
                     Link("Terms of Use", destination: URL(string: "https://github.com/5TN1rcZRS79VAEFuUCRB/tether/blob/main/TERMS.md")!)
                     Link("Contact", destination: URL(string: "mailto:tetrahydramine@proton.me")!)
                     LabeledContent("Server", value: account.serverUrl.replacing("https://", with: ""))
+                    if let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String {
+                        LabeledContent("Version", value: version)
+                    }
                 }
             }
             .navigationTitle("Account")
@@ -257,7 +261,7 @@ struct ChangeUsernameView: View {
     var body: some View {
         Form {
             Section {
-                TextField("New username", text: $username)
+                TextField("New Username", text: $username)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .submitLabel(.done)
@@ -265,13 +269,14 @@ struct ChangeUsernameView: View {
                     .accessibilityIdentifier("new-username")
             } footer: {
                 VStack(alignment: .leading, spacing: 8) {
+                    if !tidy(username).isEmpty, !isUsername(tidy(username)) { Text(usernameRule) }
                     Text("Everyone you talk to will see the new one. Your old username stays reserved for you for 30 days, and you can change it once a week.")
                     ErrorText(error)
                 }
             }
             Section {
                 Button("Change Username", action: submit)
-                    .disabled(busy || username.trimmingCharacters(in: .whitespaces).count < 3)
+                    .disabled(busy || !isUsername(tidy(username)) || tidy(username) == current)
             }
         }
         .navigationTitle("Change Username")
@@ -280,8 +285,8 @@ struct ChangeUsernameView: View {
     }
 
     private func submit() {
-        let wanted = username.trimmingCharacters(in: .whitespaces).lowercased()
-        guard !busy, wanted.count >= 3 else { return }
+        let wanted = tidy(username)
+        guard !busy, isUsername(wanted), wanted != current else { return }
         busy = true
         error = nil
         Task {

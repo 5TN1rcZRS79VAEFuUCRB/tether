@@ -6,6 +6,8 @@ import SwiftUI
 struct ChatView: View {
     let client: TetherClient
     let id: String
+    /// A message to show, such as one that was searched for in the list of chats.
+    @Binding var goTo: String?
     let onClose: () -> Void
     @Environment(AppModel.self) private var model
     @State private var conversation: Conversation?
@@ -14,7 +16,13 @@ struct ChatView: View {
     @State private var error: String?
     @State private var replyingTo: Message?
     @State private var editing: Message?
-    @State private var deleting: Message?
+    /// To delete for everyone, once that's been confirmed: a message, or all of an album.
+    @State private var deleting: [Message] = []
+    @State private var forwarding: Forwarded?
+    @State private var viewing: Sight?
+    @State private var opened = OpenedFile()
+    /// Something that worked, for a moment.
+    @State private var said: String?
     @State private var reactingTo: Message?
     @State private var selecting: Message?
     @State private var sharing: SharedFile?
@@ -25,6 +33,8 @@ struct ChatView: View {
     @State private var showingDetails = false
     /// The first message you hadn't read when you came in: the line over it stays while you're here.
     @State private var newFrom: String?
+    /// The newest message is kept in view as more come.
+    @State private var following = true
     /// Well up from the newest message, and what was newest when you left it.
     @State private var away = false
     @State private var lastSeen: String?
@@ -45,11 +55,13 @@ struct ChatView: View {
                         }
                         let newestMine = messages.last { $0.outgoing }?.id
                         let albums = albumsOf(messages)
+                        let deleted = deletedRuns(messages, newFrom: newFrom)
                         ForEach(Array(messages.enumerated()), id: \.element.id) { index, message in
-                            // The rest of an album shows with its first.
-                            if albums[message.id]?.isEmpty != true {
+                            // The rest of an album shows with its first. And of
+                            // several deleted in a row, one says so for all.
+                            if albums[message.id]?.isEmpty != true, deleted[message.id] != 0 {
                                 row(message, after: index > 0 ? messages[index - 1] : nil, newestMine: newestMine,
-                                    album: albums[message.id], scroll: scroll)
+                                    album: albums[message.id], deleted: deleted[message.id] ?? 1, scroll: scroll)
                             }
                         }
                     }
@@ -61,7 +73,7 @@ struct ChatView: View {
             }
             .defaultScrollAnchor(.bottom)
             .scrollDismissesKeyboard(.interactively)
-            .modifier(FollowNewest(newest: messages.last, scroll: scroll, away: $away))
+            .modifier(FollowNewest(newest: messages.last, scroll: scroll, following: $following, away: $away))
             .overlay(alignment: .bottomTrailing) { if away { downButton(scroll) } }
             .animation(.snappy(duration: 0.2), value: away)
             .onChange(of: away, initial: true) { lastSeen = messages.last?.id }
@@ -70,7 +82,17 @@ struct ChatView: View {
             .onChange(of: editing?.id) {
                 if let id = editing?.id { withAnimation { scroll.scrollTo(id, anchor: .center) } }
             }
+            .task(id: goTo) {
+                guard let wanted = goTo else { return }
+                await show(wanted, scroll)
+                if !Task.isCancelled { goTo = nil }
+            }
         }
+        .environment(\.look, { viewing = $0 })
+        .environment(\.people, (conversation?.members.map(\.username) ?? []) + [client.account().username])
+        .environment(opened)
+        .opening(opened)
+        .saying($said)
         .safeAreaInset(edge: .top, spacing: 0) {
             VStack(spacing: 0) {
                 OfflineBar()
@@ -115,6 +137,7 @@ struct ChatView: View {
                     client: client, conversation: conversation,
                     onChanged: { Task { await reload() } },
                     onGone: onClose,
+                    onShow: { goTo = $0 },
                     onReport: { person in
                         // Once this one is out of the way.
                         Task {
@@ -126,7 +149,15 @@ struct ChatView: View {
             }
         }
         // It would cover the call.
-        .onChange(of: model.calls.active?.uuid) { showingDetails = false }
+        .onChange(of: model.calls.active?.uuid) {
+            showingDetails = false
+            viewing = nil
+        }
+        .onChange(of: opened.error) { if let problem = opened.error { error = problem } }
+        .fullScreenCover(item: $viewing) { sight in
+            Viewer(client: client, sights: sights(in: messages), start: sight, onForward: { forwarding = Forwarded(ids: [$0.id]) }) { viewing = nil }
+        }
+        .sheet(item: $forwarding) { ForwardView(client: client, from: id, messages: $0.ids) { said = $0 } }
         .sheet(item: $reporting) { subject in
             ReportView(client: client, subject: subject) {
                 if conversation?.kind == .dm { onClose() }
@@ -152,14 +183,14 @@ struct ChatView: View {
             ReactionPicker(mine: mine) { react(message, $0 == mine ? nil : $0) }
         }
         .confirmationDialog(
-            "Delete for everyone?",
-            isPresented: Binding { deleting != nil } set: { if !$0 { deleting = nil } },
+            deleting.count > 1 ? "Delete all \(deleting.count) for everyone?" : "Delete for everyone?",
+            isPresented: Binding { !deleting.isEmpty } set: { if !$0 { deleting = [] } },
             titleVisibility: .visible,
             presenting: deleting
-        ) { message in
-            Button("Delete", role: .destructive) { delete(message) }
-        } message: { _ in
-            Text("It disappears for everyone in this conversation.")
+        ) { messages in
+            Button("Delete", role: .destructive) { delete(messages) }
+        } message: { messages in
+            Text("\(messages.count > 1 ? "They disappear" : "It disappears") for everyone in this conversation.")
         }
         .sheet(item: $selecting) { SelectTextView(text: $0.preview(full: true)) }
         .sheet(item: $sharing, onDismiss: { lastShared?.delete() }) { ShareSheet(file: $0) }
@@ -169,6 +200,7 @@ struct ChatView: View {
     private var under: String? {
         let group = conversation?.kind == .group
         switch typing.count {
+        case 0 where conversation?.state == .left: return nil
         case 0: return group ? "\((conversation?.members.count ?? 0) + 1) people" : nil
         case 1: return group ? "\(typing[0]) is typing…" : "typing…"
         case 2: return "\(typing[0]) and \(typing[1]) are typing…"
@@ -220,13 +252,13 @@ struct ChatView: View {
     private var bottomBar: some View {
         switch conversation?.state {
         case .request:
-            if let conversation { RequestBar(client: client, conversation: conversation, onAccepted: reload, onBlocked: onClose) {
+            if let conversation { RequestBar(client: client, conversation: conversation, onAccepted: reload, onDeclined: onClose) {
                 reporting = conversation.members.first.map { .init(person: $0) }
             } }
         case .left:
-            Text("You're no longer in this conversation.").foregroundStyle(.secondary).padding().frame(maxWidth: .infinity)
+            if let conversation { LeftBar(client: client, conversation: conversation, onDeleted: onClose) }
         default:
-            Composer(client: client, id: id, to: conversation?.title, replyingTo: $replyingTo, error: $error) {
+            Composer(client: client, id: id, to: conversation?.title, people: conversation?.kind == .group ? conversation?.members ?? [] : [], replyingTo: $replyingTo, error: $error) {
                 if let last = messages.last(where: \.editable) {
                     replyingTo = nil
                     editing = last
@@ -237,7 +269,7 @@ struct ChatView: View {
     }
 
     @ViewBuilder
-    private func row(_ message: Message, after previous: Message?, newestMine: String?, album: [Message]?, scroll: ScrollViewProxy) -> some View {
+    private func row(_ message: Message, after previous: Message?, newestMine: String?, album: [Message]?, deleted: Int, scroll: ScrollViewProxy) -> some View {
         let new = newFrom != nil && (message.id == newFrom || album?.contains { $0.id == newFrom } == true)
         // Over the oldest one only once there's nothing before it to load.
         let day = previous.map { !Calendar.current.isDate($0.date, inSameDayAs: message.date) } ?? (messages.count < Int(limit))
@@ -247,17 +279,22 @@ struct ChatView: View {
             client: client,
             message: message,
             album: album,
+            deleted: deleted,
             group: conversation?.kind == .group,
             heading: heading,
             showSeen: message.id == newestMine,
             canAnswer: conversation?.state == .active,
             highlighted: highlighted == message.id,
-            onQuote: { show($0, scroll) },
+            onQuote: { quoted in Task { await show(quoted, scroll) } },
             onReact: { react(message, $0) },
             onAction: { action in
+                let all = album ?? [message]
                 switch action {
-                case .saveAll: if let album { saveAll(album) }
-                case .resend, .discard: handleUnsent((album ?? [message]).filter(\.unsent), again: action == .resend)
+                case .save: save(all)
+                case .share: share(all)
+                case .forward: forwarding = Forwarded(ids: all.map(\.id))
+                case .delete: deleting = all
+                case .resend, .discard: handleUnsent(all.filter(\.unsent), again: action == .resend)
                 default: act(action, on: message)
                 }
             },
@@ -277,39 +314,38 @@ struct ChatView: View {
         case .edit:
             replyingTo = nil
             editing = message
-        case .delete: deleting = message
-        case .join:
-            if let conversation, case .call(let callId, let video, _) = message.body {
-                model.calls.start(conversation, callId: callId, video: video)
+        case .join, .callBack:
+            if let conversation, case .call(let callId, let video, _, _, _) = message.body {
+                model.calls.start(conversation, callId: action == .join ? callId : nil, video: video)
             }
         case .select: selecting = message
-        // Need the whole album: the row's caller handles them.
-        case .saveAll, .resend, .discard: break
         case .report:
             if let person = try? client.person(userId: message.senderUserId) {
                 reporting = .init(person: person, message: message)
             }
-        case .save:
-            guard case .attachment(let attachment) = message.body else { return }
-            Task {
-                do {
-                    let file = try SharedFile(try await client.downloadAttachment(attachment: attachment), name: attachment.name)
-                    lastShared = file
-                    sharing = file
-                } catch {
-                    self.error = error.text
-                }
-            }
+        // About the whole album: the row's caller handles them.
+        case .save, .share, .forward, .delete, .resend, .discard: break
         }
     }
 
-    /// Everything sent together, into the share sheet (which offers Save to Photos).
-    private func saveAll(_ album: [Message]) {
+    private func attachments(_ messages: [Message]) -> [Attachment] {
+        messages.compactMap { if case .attachment(let attachment) = $0.body { attachment } else { nil } }
+    }
+
+    /// Pictures and videos go to Photos; the share sheet has a place for anything else.
+    private func save(_ messages: [Message]) {
+        let all = attachments(messages)
+        guard all.allSatisfy(\.viewable) else { return share(messages) }
+        Task {
+            do { said = try await saveToPhotos(client, all) } catch { self.error = error.text }
+        }
+    }
+
+    private func share(_ messages: [Message]) {
         Task {
             do {
                 var files: [(Data, String)] = []
-                for member in album {
-                    guard case .attachment(let attachment) = member.body else { continue }
+                for attachment in attachments(messages) {
                     files.append((try await client.downloadAttachment(attachment: attachment), attachment.name))
                 }
                 let file = try SharedFile(files)
@@ -321,18 +357,42 @@ struct ChatView: View {
         }
     }
 
-    private func show(_ quoted: String, _ scroll: ScrollViewProxy) {
-        guard messages.contains(where: { $0.id == quoted }) else {
-            error = "That message is too far back to show."
-            return
+    /// Scroll to a message, however far back, and light it up for a moment.
+    private func show(_ wanted: String, _ scroll: ScrollViewProxy) async {
+        // Asked for while the chat is still opening.
+        for _ in 0..<100 where conversation == nil { try? await Task.sleep(for: .milliseconds(50)) }
+        following = false
+        let far = !messages.contains { $0.id == wanted }
+        if far {
+            let (client, id) = (client, id)
+            guard let depth = (try? await offMain { try client.depth(conversationId: id, messageId: wanted) }).flatMap({ $0 }) else {
+                error = "That message isn't on this \(UIDevice.current.model) any more."
+                return
+            }
+            limit = max(limit, depth + 50)
+            await reload()
         }
-        withAnimation {
-            scroll.scrollTo(quoted, anchor: .center)
-            highlighted = quoted
+        // One of an album, or of several deleted, is shown with the first of them.
+        let album = albumsOf(messages).first { $0.value.contains { $0.id == wanted } }?.key
+        let deleted = deletedRuns(messages, newFrom: newFrom)
+        let alone = album != nil || deleted[wanted] != 0
+        let place = album ?? (alone ? wanted : messages.prefix { $0.id != wanted }.last { (deleted[$0.id] ?? 0) > 0 }?.id ?? wanted)
+        if far || Date.now.timeIntervalSince(openedAt) < 1.5 {
+            // The messages on the way there aren't laid out yet, so how far
+            // it is only shows as it gets there.
+            for _ in 0..<4 {
+                scroll.scrollTo(place, anchor: .center)
+                try? await Task.sleep(for: .milliseconds(80))
+            }
+        } else {
+            withAnimation { scroll.scrollTo(place, anchor: .center) }
         }
+        withAnimation { highlighted = place }
+        // Before iOS 18 nothing tells when the person scrolls back down.
+        if #unavailable(iOS 18) { following = true }
         Task {
-            try? await Task.sleep(for: .seconds(1.5))
-            if highlighted == quoted { withAnimation { highlighted = nil } }
+            try? await Task.sleep(for: .seconds(1.8))
+            if highlighted == place { withAnimation { highlighted = nil } }
         }
     }
 
@@ -347,12 +407,14 @@ struct ChatView: View {
         }
     }
 
-    private func delete(_ message: Message) {
-        if replyingTo?.id == message.id { replyingTo = nil }
-        if editing?.id == message.id { editing = nil }
+    private func delete(_ messages: [Message]) {
+        if messages.contains(where: { $0.id == replyingTo?.id }) { replyingTo = nil }
+        if messages.contains(where: { $0.id == editing?.id }) { editing = nil }
         Task {
-            do { try await client.deleteMessage(conversationId: id, messageId: message.id) } catch {
-                self.error = error.text
+            for message in messages {
+                do { try await client.deleteMessage(conversationId: id, messageId: message.id) } catch {
+                    self.error = error.text
+                }
             }
         }
     }
@@ -443,20 +505,20 @@ private struct FollowNewest: ViewModifier {
     static let end = "end of the chat"
     let newest: Message?
     let scroll: ScrollViewProxy
+    @Binding var following: Bool
     /// Well up from the newest message.
     @Binding var away: Bool
-    @State private var following = true
     /// The chat opens at the newest message without gliding there.
     @State private var opened = Date.now
-    /// Scrolling that's animated until then is from here, not the person.
-    @State private var glidingUntil = Date.distantPast
+    /// When a glide to the newest message was last asked for from here.
+    @State private var asked = Date.distantPast
+    /// One is going on, for as long as it takes: on a busy phone that can be seconds.
+    @State private var gliding = false
     @State private var settling = false
     /// A finger on the chat: past its end then is the finger's doing.
     @State private var touching = false
     @State private var pastEnd = false
     @Environment(\.scenePhase) private var phase
-
-    private var gliding: Bool { Date.now < glidingUntil }
 
     func body(content: Content) -> some View {
         let moved = content.onChange(of: newest?.id) { old, _ in
@@ -469,16 +531,25 @@ private struct FollowNewest: ViewModifier {
             moved
                 .onScrollPhaseChange { old, new, context in
                     touching = new == .tracking || new == .interacting
-                    if gliding, new == .animating || old == .animating {
-                        // A picture loading halfway can leave it short.
-                        if new == .idle, following { toNewest(animated: false) }
-                    } else if new == .idle {
-                        if old != .tracking {
+                    switch new {
+                    case .tracking:
+                        break
+                    case .animating:
+                        gliding = asked > .now - 1
+                        // To somewhere else in the chat.
+                        if !gliding { following = false }
+                    case .idle:
+                        if gliding, following {
+                            // A picture loading halfway can leave it short.
+                            toNewest(animated: false)
+                        } else if old != .tracking {
                             following = context.geometry.contentSize.height - context.geometry.visibleRect.maxY < 60
                             // A glide that took long can end a little short too.
                             if following, old == .animating { toNewest(animated: false) }
                         }
-                    } else if new != .tracking {
+                        gliding = false
+                    default:
+                        gliding = false
                         following = false
                     }
                 }
@@ -524,7 +595,7 @@ private struct FollowNewest: ViewModifier {
 
     private func toNewest(animated: Bool) {
         guard newest != nil else { return }
-        if animated { glidingUntil = .now + 1 }
+        if animated { asked = .now }
         withAnimation(animated ? .snappy(duration: 0.25) : nil) { scroll.scrollTo(Self.end, anchor: .bottom) }
     }
 }
@@ -581,13 +652,39 @@ func albumsOf(_ messages: [Message]) -> [String: [Message]] {
     return found
 }
 
+/// Of messages deleted right after another by the same person: the first of
+/// them, with how many there are, and the rest with 0.
+func deletedRuns(_ messages: [Message], newFrom: String?) -> [String: Int] {
+    var found: [String: Int] = [:]
+    var run: [Message] = []
+    func close() {
+        for message in run { found[message.id] = 0 }
+        if let first = run.first { found[first.id] = run.count }
+        run = []
+    }
+    for message in messages {
+        guard case .deleted = message.body else {
+            close()
+            continue
+        }
+        // The line over what's new stays where it is.
+        if let last = run.last, message.id == newFrom || last.senderUserId != message.senderUserId
+            || !Calendar.current.isDate(last.date, inSameDayAs: message.date) { close() }
+        run.append(message)
+    }
+    close()
+    return found
+}
+
 struct MessageRow: View {
-    enum Action { case react, reply, edit, delete, select, save, saveAll, join, report, resend, discard }
+    enum Action { case react, reply, forward, edit, delete, select, save, share, join, callBack, report, resend, discard }
 
     let client: TetherClient
     let message: Message
     /// Everything sent together with it, when this one shows them all.
     var album: [Message]? = nil
+    /// How many deleted in a row it stands for, when it was.
+    var deleted = 1
     let group: Bool
     let heading: Bool
     /// Your newest message: say whether it's been seen.
@@ -676,24 +773,28 @@ struct MessageRow: View {
             if text.isFewEmoji { Text(text).font(.system(size: 44)) } else { FormattedText(text) }
             if let link = message.link { LinkCard(client: client, link: link) }
         case .attachment where album != nil:
-            AlbumView(client: client, attachments: (album ?? []).compactMap {
-                if case .attachment(let attachment) = $0.body { attachment } else { nil }
-            }) { onAction(.saveAll) }
+            AlbumView(client: client, members: album ?? [])
         case .attachment(let attachment):
             if attachment.voice {
                 VoiceMessageView(client: client, attachment: attachment)
             } else {
-                AttachmentView(client: client, attachment: attachment) { onAction(.save) }
+                AttachmentView(client: client, sight: Sight(attachment: attachment, message: message), named: true)
             }
-        case .call(_, let video, let ended):
+        case .call(let callId, let video, let ended, let text, let missed):
             HStack(spacing: 12) {
-                Label((video ? "Video call" : "Call") + (ended ? " ended" : ""), systemImage: video ? "video.fill" : ended ? "phone.down.fill" : "phone.fill")
-                    .foregroundStyle(ended ? .secondary : .primary)
-                if !ended, canAnswer { Button("Join") { onAction(.join) }.buttonStyle(.borderedProminent).controlSize(.small) }
+                Label(text, systemImage: missed ? "phone.arrow.down.left" : video ? "video.fill" : "phone.fill")
+                    .foregroundStyle(missed ? AnyShapeStyle(.red) : ended ? AnyShapeStyle(.secondary) : AnyShapeStyle(.primary))
+                if !ended, canAnswer {
+                    Button(model.calls.active?.callId == callId ? "Return" : "Join") { onAction(.join) }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                } else if missed, canAnswer {
+                    Button("Call Back") { onAction(.callBack) }.buttonStyle(.bordered).controlSize(.small)
+                }
             }
             .messageCard()
         case .deleted:
-            Text("Message deleted").italic().foregroundStyle(.secondary)
+            Text(deleted > 1 ? "\(deleted) messages deleted" : "Message deleted").italic().foregroundStyle(.secondary)
         case .notice:
             EmptyView()
         }
@@ -753,7 +854,7 @@ struct MessageRow: View {
 
     @ViewBuilder
     private var menu: some View {
-        Section(message.date.formatted(date: .abbreviated, time: .shortened)) {
+        Section([message.date.formatted(date: .abbreviated, time: .shortened), seenNote].compactMap { $0 }.joined(separator: " · ")) {
             if anyUnsent {
                 if canAnswer { Button("Try Again", systemImage: "arrow.clockwise") { onAction(.resend) } }
                 Button("Delete", systemImage: "trash", role: .destructive) { onAction(.discard) }
@@ -765,14 +866,33 @@ struct MessageRow: View {
                 Button("Select Text", systemImage: "text.cursor") { onAction(.select) }
             case .attachment(let attachment):
                 answers
-                if album != nil { Button("Save All", systemImage: "square.and.arrow.down") { onAction(.saveAll) } }
-                if !attachment.voice { Button("Save or Share", systemImage: "square.and.arrow.up") { onAction(.save) } }
+                // What a picture or file has written with it can be copied too.
+                if !captions.isEmpty { Button("Copy Text", systemImage: "doc.on.doc") { UIPasteboard.general.string = captions } }
+                if !attachment.voice {
+                    if attachments.allSatisfy(\.viewable) {
+                        Button(attachments.count > 1 ? "Save All \(attachments.count)" : "Save", systemImage: "square.and.arrow.down") { onAction(.save) }
+                    }
+                    Button("Share…", systemImage: "square.and.arrow.up") { onAction(.share) }
+                }
             default:
                 EmptyView()
             }
             if message.outgoing { changes }
             if !message.outgoing { Button("Report…", systemImage: "exclamationmark.bubble") { onAction(.report) } }
         }
+    }
+
+    private var attachments: [Attachment] {
+        (album ?? [message]).compactMap { if case .attachment(let attachment) = $0.body { attachment } else { nil } }
+    }
+
+    private var captions: String { attachments.compactMap(\.caption).joined(separator: "\n") }
+
+    /// Of your own: whether, and in a group by whom, it's been seen.
+    private var seenNote: String? {
+        guard message.outgoing, message.status == .sent, answerable else { return nil }
+        if message.seenBy == 0 { return "Sent" }
+        return group ? "Seen by " + message.readers.map(\.username).joined(separator: ", ") : "Seen"
     }
 
     @ViewBuilder
@@ -805,6 +925,9 @@ struct MessageRow: View {
             .menuActionDismissBehavior(.enabled)
             Button("More Reactions…", systemImage: "face.smiling") { onAction(.react) }
             Button("Reply", systemImage: "arrowshape.turn.up.left") { onAction(.reply) }
+            if attachments.allSatisfy({ !$0.voice }) {
+                Button("Forward…", systemImage: "arrowshape.turn.up.right") { onAction(.forward) }
+            }
         }
     }
 
@@ -937,42 +1060,99 @@ private struct SelectTextView: View {
     }
 }
 
+/// Where the message box was, in a group you're out of.
+private struct LeftBar: View {
+    let client: TetherClient
+    let conversation: Conversation
+    let onDeleted: () -> Void
+    @State private var deleting = false
+
+    var body: some View {
+        VStack(spacing: 8) {
+            Text("You're no longer in this group.").foregroundStyle(.secondary)
+            Button("Delete Chat", role: .destructive) { deleting = true }
+                .deletingChat(conversation, $deleting) {
+                    try? client.forget(conversationId: conversation.id)
+                    onDeleted()
+                }
+        }
+        .padding()
+        .frame(maxWidth: .infinity)
+    }
+}
+
+extension View {
+    /// Asks before a group you're out of goes from the list.
+    func deletingChat(_ chat: Conversation, _ shown: Binding<Bool>, delete: @escaping () -> Void) -> some View {
+        confirmationDialog("Delete \(chat.title)?", isPresented: shown, titleVisibility: .visible) {
+            Button("Delete Chat", role: .destructive, action: delete)
+        } message: {
+            Text("It goes from your list, with all its messages on this \(UIDevice.current.model). The others keep theirs.")
+        }
+    }
+}
+
+/// Someone new: let them in or not.
 private struct RequestBar: View {
     let client: TetherClient
     let conversation: Conversation
     let onAccepted: () async -> Void
-    let onBlocked: () -> Void
+    let onDeclined: () -> Void
     let onReport: () -> Void
+    @Environment(AppModel.self) private var model
     @State private var error: String?
+    @State private var busy = false
+
+    private var group: Bool { conversation.kind == .group }
 
     var body: some View {
-        VStack(spacing: 12) {
-            Text(conversation.kind == .group
-                ? "You were added to \(conversation.title). Messages appear once you accept."
-                : "\(conversation.title) wants to message you.")
+        VStack(spacing: 6) {
+            Avatar(name: conversation.title, size: 56, picture: model.picture(conversation.pictureId)).padding(.bottom, 4)
+            Text(group ? "You were added to \(conversation.title)" : "\(conversation.title) wants to message you").font(.headline)
+            Text(group
+                ? "With \(conversation.members.map(\.username).joined(separator: ", ")). You can write here once you accept."
+                : "You can write to each other once you accept. If you block them, they aren't told.")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
             ErrorText(error)
-            HStack {
-                Button("Report…", action: onReport).buttonStyle(.bordered)
-                Button("Block", role: .destructive) {
-                    Task {
-                        do {
-                            for person in conversation.members { try await client.block(userId: person.userId) }
-                            onBlocked()
-                        } catch {
-                            self.error = error.text
-                        }
-                    }
-                }
-                .buttonStyle(.bordered)
-                Button("Accept") {
+            HStack(spacing: 12) {
+                Button(role: .destructive) { decline() } label: { Text(group ? "Leave" : "Block").frame(maxWidth: .infinity) }
+                    .buttonStyle(.bordered)
+                Button {
                     do { try client.acceptRequest(conversationId: conversation.id) } catch { self.error = error.text }
                     Task { await onAccepted() }
-                }
-                .buttonStyle(.borderedProminent)
+                } label: { Text("Accept").frame(maxWidth: .infinity) }
+                    .buttonStyle(.borderedProminent)
             }
+            .controlSize(.large)
+            .frame(maxWidth: 420)
+            .padding(.top, 10)
+            if !group { Button("Report…", action: onReport).font(.subheadline).padding(.top, 4) }
         }
+        .multilineTextAlignment(.center)
+        .disabled(busy)
         .padding()
         .frame(maxWidth: .infinity)
+    }
+
+    private func decline() {
+        busy = true
+        error = nil
+        Task {
+            do {
+                // Being added to a group says nothing about everyone in it.
+                if group {
+                    try await client.leave(conversationId: conversation.id)
+                    try client.forget(conversationId: conversation.id)
+                } else {
+                    for person in conversation.members { try await client.block(userId: person.userId) }
+                }
+                onDeclined()
+            } catch {
+                self.error = error.text
+            }
+            busy = false
+        }
     }
 }
 
@@ -981,6 +1161,8 @@ private struct Composer: View {
     let id: String
     /// Who it goes to.
     let to: String?
+    /// Who can be mentioned.
+    let people: [Person]
     @Binding var replyingTo: Message?
     @Binding var error: String?
     /// Up on a keyboard, in an empty box: change your last message.
@@ -1021,6 +1203,7 @@ private struct Composer: View {
             if sending > 0 { Text("Sending the file…").font(.caption).foregroundStyle(.secondary) }
             if let error { ErrorText(error).font(.caption) }
             if recorder == nil, !picked.isEmpty { pickedRow }
+            if recorder == nil, !meant.isEmpty { mentions }
             if let recorder { recording(recorder) } else { entry }
         }
         .padding(.horizontal, 12)
@@ -1059,6 +1242,26 @@ private struct Composer: View {
         }
     }
 
+    /// Who the @name being typed could be.
+    private var meant: [Person] {
+        guard let start = draft.mention else { return [] }
+        return Array(people.filter { $0.username.hasPrefix(start) && $0.username != start }.prefix(5))
+    }
+
+    private var mentions: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(meant, id: \.userId) { person in
+                Button { draft.finishMention(person.username) } label: {
+                    PersonLabel(name: person.username, initial: person.username, picture: model.picture(person.userId))
+                        .padding(.vertical, 5)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Mention \(person.username)")
+            }
+        }
+        .transition(.opacity)
+    }
+
     private var entry: some View {
         HStack(alignment: .bottom) {
             Menu("Send a File", systemImage: "plus.circle.fill") {
@@ -1068,7 +1271,9 @@ private struct Composer: View {
             }
             .labelStyle(.iconOnly)
             .font(.title)
-            MessageField(draft: draft, onEdit: edited, onUp: onEditLast)
+            MessageField(draft: draft, onEdit: edited, onUp: onEditLast) { pictures in
+                prepare(pictures.map { picture in { try await offMain { try Outgoing(photo: picture) } } })
+            }
                 .overlay(alignment: .topLeading) {
                     if draft.empty {
                         Text(to.map { "Message \($0)" } ?? "Message")

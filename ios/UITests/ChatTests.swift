@@ -128,19 +128,25 @@ final class ChatTests: XCTestCase {
         wait(verdict, 180)
         shot("5-photos-sent")
         XCTAssertEqual(verdict.label, "photos upright")
-        // Picked together, they show together: one grid, one caption, one Save All.
+        // Picked together, they show together, with one caption.
         wait(app.scrollViews.staticTexts["our photos"], 30)
-        let place = app.scrollViews.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "\(count) photos")).firstMatch
-        wait(place, 30)
-        XCTAssertEqual(place.label, "\(count) photos · 1 of \(count)")
+        wait(app.scrollViews.staticTexts["1 of \(count)"], 30)
         XCTAssertEqual(app.scrollViews.staticTexts.matching(NSPredicate(format: "label == 'our photos'")).count, 1)
-        XCTAssert(app.scrollViews.buttons["Save All"].exists, "they can be saved all at once")
         shot("5-album")
         // Swiping shows the next one.
         app.scrollViews.buttons.matching(NSPredicate(format: "label == 'Photo.jpg'")).firstMatch.swipeLeft()
-        sleep(1)
-        XCTAssertEqual(place.label, "\(count) photos · 2 of \(count)")
+        wait(app.scrollViews.staticTexts["2 of \(count)"], 10)
         shot("5-album-swiped")
+        // Held, there's more to do with all of them.
+        app.scrollViews.staticTexts["our photos"].press(forDuration: 1)
+        wait(app.buttons["Save All \(count)"], 10)
+        shot("5-album-held")
+        app.buttons["Forward…"].tap()
+        wait(app.navigationBars["Forward to…"], 10)
+        sleep(1)
+        shot("5-forward")
+        app.buttons["Cancel"].firstMatch.tap()
+        XCTAssert(app.navigationBars["Forward to…"].waitForNonExistence(timeout: 10), "forwarding can be called off")
         // A tap shows a picture on the whole screen.
         let last = app.scrollViews.buttons.matching(NSPredicate(format: "label == 'Photo.jpg'")).firstMatch
         wait(last, 30)
@@ -150,7 +156,16 @@ final class ChatTests: XCTestCase {
         sleep(2)
         shot("5-picture-large")
         XCTAssert(app.buttons["Share"].exists, "it can be shared from there")
-        done.tap()
+        // A tap leaves just the picture; another brings the buttons back.
+        let middle = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        middle.tap()
+        XCTAssert(done.waitForNonExistence(timeout: 5), "only the picture is left")
+        shot("5-picture-alone")
+        middle.tap()
+        wait(done, 5)
+        // Pulled down, it closes.
+        middle.press(forDuration: 0.05, thenDragTo: middle.withOffset(CGVector(dx: 0, dy: 250)))
+        XCTAssert(done.waitForNonExistence(timeout: 5), "pulling it down closes it")
         wait(app.textViews["message"], 10)
     }
 
@@ -285,6 +300,62 @@ final class ChatTests: XCTestCase {
         wait(app.buttons["Account"], 10)
     }
 
+    /// From the list: a message found by its words. From the chat: who it's
+    /// with, and the photos, files and links in it.
+    private func findThings() {
+        let field = app.searchFields.firstMatch
+        if !field.waitForExistence(timeout: 3) { app.collectionViews.firstMatch.swipeDown() }
+        wait(field, 10)
+        field.tap()
+        field.typeText("answering")
+        let hit = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'answering you'")).firstMatch
+        let row = app.buttons.matching(NSPredicate(format: "label CONTAINS 'answering you'")).firstMatch
+        wait(app.staticTexts["Messages"], 10)
+        shot("9-found")
+        if row.exists { row.tap() } else { hit.tap() }
+        wait(app.textViews["message"], 10)
+        wait(app.scrollViews.staticTexts["answering you"], 10)
+        XCTAssert(app.scrollViews.staticTexts["answering you"].isHittable, "it's shown in the chat")
+        shot("9-shown")
+
+        app.navigationBars.buttons.matching(NSPredicate(format: "label CONTAINS 'bob'")).firstMatch.tap()
+        wait(app.navigationBars["Details"], 10)
+        sleep(1)
+        shot("9-details")
+        app.buttons["Search"].firstMatch.tap()
+        let words = app.searchFields["Words in a message"]
+        wait(words, 10)
+        words.tap()
+        words.typeText("bob")
+        wait(app.buttons.matching(NSPredicate(format: "label CONTAINS 'hi from bob'")).firstMatch, 10)
+        shot("9-search-chat")
+        let cancel = app.buttons["Cancel"].exists ? app.buttons["Cancel"] : app.buttons["Close"]
+        if cancel.exists { cancel.firstMatch.tap() }
+        app.navigationBars["Search"].buttons.firstMatch.tap()
+        wait(app.navigationBars["Details"], 10)
+
+        app.buttons.matching(NSPredicate(format: "label CONTAINS 'Photos, Files and Links'")).firstMatch.tap()
+        let picture = app.buttons["a picture"]
+        wait(picture, 10)
+        sleep(1)
+        shot("9-photos")
+        picture.tap()
+        wait(app.buttons["Share"], 10)
+        shot("9-photo-large")
+        app.buttons["Done"].firstMatch.tap()
+        wait(app.buttons["Links"], 10)
+        app.buttons["Links"].tap()
+        wait(app.buttons.matching(NSPredicate(format: "label CONTAINS 'example.com'")).firstMatch, 10)
+        shot("9-links")
+        app.buttons["Files"].tap()
+        wait(app.staticTexts["No Files"], 10)
+        shot("9-files")
+        app.navigationBars.buttons.firstMatch.tap()
+        wait(app.navigationBars["Details"], 10)
+        app.buttons["Done"].tap()
+        wait(app.textViews["message"], 10)
+    }
+
     /// What every push is checked with: a new account chats with Bob.
     func testQuickly() {
         signUpAndChat()
@@ -293,6 +364,7 @@ final class ChatTests: XCTestCase {
         app.launch()
         wait(app.staticTexts["bob"])
         pinAndMute()
+        findThings()
     }
 
     /// A new account, and Bob's answers to its first message.
@@ -380,6 +452,10 @@ final class ChatTests: XCTestCase {
         wait(app.buttons["Done"])
         sleep(1)
         shot("3-video")
+        // The buttons leave the picture once it plays; a tap brings them back.
+        sleep(3)
+        if !app.buttons["Done"].exists { app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3)).tap() }
+        wait(app.buttons["Done"], 5)
         app.buttons["Done"].tap()
         wait(message)
 
@@ -460,6 +536,10 @@ final class ChatTests: XCTestCase {
         app.terminate()
         app.launch()
         wait(app.staticTexts["bob"])
+        findThings()
+        app.terminate()
+        app.launch()
+        wait(app.staticTexts["bob"])
         shot("4-list")
         pinAndMute()
         app.buttons["Account"].tap()
@@ -486,6 +566,11 @@ final class ChatTests: XCTestCase {
         app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'Name Only'")).firstMatch.tap()
         app.navigationBars["Notifications"].buttons.firstMatch.tap()
         wait(app.buttons["Notifications"], 10)
+        app.buttons["Blocked People"].tap()
+        wait(app.staticTexts["Nobody's Blocked"], 10)
+        shot("6-blocked")
+        app.navigationBars["Blocked People"].buttons.firstMatch.tap()
+        wait(app.buttons["Blocked People"], 10)
 
         // Deleting the account starts over.
         let delete = app.buttons["Delete Account"]

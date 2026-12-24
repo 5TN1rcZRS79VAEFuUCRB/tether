@@ -21,6 +21,12 @@ extension Date {
         let day = Date.FormatStyle.dateTime.weekday(.wide).month(.wide).day()
         return formatted(calendar.isDate(self, equalTo: .now, toGranularity: .year) ? day : day.year())
     }
+
+    /// "December", or "December 2025".
+    var monthName: String {
+        let thisYear = Calendar.current.isDate(self, equalTo: .now, toGranularity: .year)
+        return thisYear ? formatted(.dateTime.month(.wide)) : formatted(.dateTime.month(.wide).year())
+    }
 }
 
 /// The day over its first message, and the line over what's new.

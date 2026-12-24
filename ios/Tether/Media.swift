@@ -1,28 +1,19 @@
-import AVKit
+import AVFoundation
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// A video in the chat: its first frame, and a tap plays it.
+/// A video in the chat: its first frame, and a tap plays it on the whole screen.
 struct VideoMessageView: View {
     let client: TetherClient
-    let attachment: Attachment
-    @Environment(AppModel.self) private var model
+    let sight: Sight
+    @Environment(\.look) private var look
     @State private var loaded: UIImage?
-    @State private var loading = false
-    @State private var failed = false
-    @State private var playing: SharedFile?
 
-    private static let posters = NSCache<NSString, UIImage>()
-    private var poster: UIImage? { loaded ?? Self.posters.object(forKey: attachment.fileId as NSString) }
-    /// Videos already fetched, still only in memory.
-    private static let videos = {
-        let cache = NSCache<NSString, NSData>()
-        cache.totalCostLimit = 60_000_000
-        return cache
-    }()
+    private var attachment: Attachment { sight.attachment }
+    private var poster: UIImage? { loaded ?? Thumbnails.known(attachment) }
 
     var body: some View {
-        Button(action: play) {
+        Button { look(sight) } label: {
             ZStack {
                 if let poster, let pixels = attachment.pixels(poster) {
                     Image(uiImage: poster).resizable().chatSize(pixels)
@@ -31,111 +22,80 @@ struct VideoMessageView: View {
                 } else {
                     Color(white: 0.15).frame(width: 240, height: 135)
                 }
-                Group {
-                    if loading { ProgressView().tint(.white) } else { Image(systemName: "play.fill").font(.title2) }
+                Image(systemName: "play.fill")
+                    .font(.title2)
+                    .frame(width: 54, height: 54)
+                    .background(.black.opacity(0.6), in: .circle)
+                    .foregroundStyle(.white)
+            }
+            .overlay(alignment: .bottomTrailing) {
+                if let length = attachment.durationMs {
+                    Text(clock(Double(length) / 1000))
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(.black.opacity(0.6), in: .capsule)
+                        .padding(6)
                 }
-                .frame(width: 54, height: 54)
-                .background(.black.opacity(0.6), in: .circle)
-                .foregroundStyle(.white)
             }
             .clipShape(.rect(cornerRadius: 12))
         }
         .buttonStyle(.plain)
-        .disabled(loading)
         .accessibilityLabel("Play Video")
-        .task(id: attachment.fileId) { await loadPoster() }
-        .fullScreenCover(item: $playing) { file in
-            VideoScreen(url: file.url) { playing = nil }.onDisappear { file.delete() }
-        }
-        // It would cover the call.
-        .onChange(of: model.calls.active?.uuid) { playing = nil }
-        if failed { Text("Couldn't play it").font(.caption).foregroundStyle(.secondary) }
+        .task(id: attachment.fileId) { loaded = await Thumbnails.load(client, attachment) }
     }
+}
 
-    private func fetch() async throws -> Data {
-        let id = attachment.fileId as NSString
-        if let known = Self.videos.object(forKey: id) { return known as Data }
-        let data = try await client.downloadAttachment(attachment: attachment)
-        Self.videos.setObject(data as NSData, forKey: id, cost: data.count)
-        return data
-    }
+/// Videos already fetched, still only in memory.
+@MainActor
+enum Videos {
+    private static let fetched = {
+        let cache = NSCache<NSString, NSData>()
+        cache.totalCostLimit = 60_000_000
+        return cache
+    }()
 
-    /// AVFoundation picks its reader by the file's ending.
-    private var fileName: String {
+    /// A decrypted copy to play from, for whoever asked to delete.
+    static func file(_ client: TetherClient, _ attachment: Attachment) async throws -> SharedFile {
+        // AVFoundation picks its reader by the file's ending.
         let ending = UTType(mimeType: attachment.mime)?.preferredFilenameExtension ?? "mp4"
-        return "video.\(ending)"
+        return try SharedFile(try await data(client, attachment), name: "video.\(ending)")
     }
 
-    private func loadPoster() async {
-        let id = attachment.fileId as NSString
-        if let known = Self.posters.object(forKey: id) {
-            loaded = known
-            return
-        }
-        guard attachment.size < inlineLimit, let data = try? await fetch(), let file = try? SharedFile(data, name: fileName) else { return }
+    static func firstFrame(_ client: TetherClient, _ attachment: Attachment) async -> UIImage? {
+        guard let file = try? await file(client, attachment) else { return nil }
         defer { file.delete() }
         let generator = AVAssetImageGenerator(asset: AVURLAsset(url: file.url))
         generator.appliesPreferredTrackTransform = true
         generator.maximumSize = CGSize(width: 1200, height: 1200)
-        guard let frame = try? await generator.image(at: .zero).image else { return }
-        let image = UIImage(cgImage: frame, scale: 2, orientation: .up)
-        Self.posters.setObject(image, forKey: id)
-        loaded = image
+        return (try? await generator.image(at: .zero).image).map { UIImage(cgImage: $0, scale: 2, orientation: .up) }
     }
 
-    private func play() {
-        loading = true
-        failed = false
-        Task {
-            do { playing = try SharedFile(try await fetch(), name: fileName) } catch { failed = true }
-            loading = false
-        }
+    private static func data(_ client: TetherClient, _ attachment: Attachment) async throws -> Data {
+        let id = attachment.fileId as NSString
+        if let known = fetched.object(forKey: id) { return known as Data }
+        let data = try await client.downloadAttachment(attachment: attachment)
+        fetched.setObject(data as NSData, forKey: id, cost: data.count)
+        return data
     }
 }
 
-/// A video on the whole screen, with Done always in reach.
-private struct VideoScreen: View {
-    let url: URL
-    let onDone: () -> Void
-    @State private var player: AVPlayer
-
-    init(url: URL, onDone: @escaping () -> Void) {
-        self.url = url
-        self.onDone = onDone
-        _player = State(initialValue: AVPlayer(url: url))
-    }
-
-    var body: some View {
-        VStack(spacing: 0) {
-            HStack {
-                Button("Done", action: onDone).bold().padding()
-                Spacer()
-            }
-            VideoPlayer(player: player)
-        }
-        .background(.black)
-        .environment(\.colorScheme, .dark)
-        .onAppear {
-            VoicePlayer.stopCurrent()
-            VoicePlayer.useSpeaker()
-            player.play()
-        }
-        .onDisappear {
-            player.pause()
-            VoicePlayer.doneWithSpeaker()
-        }
-    }
+extension EnvironmentValues {
+    /// Who's in the chat, whose names stand out where they're mentioned.
+    @Entry var people: [String] = []
 }
 
 /// A message's text, formatted (see `formatText`), with its links tappable.
 struct FormattedText: View {
-    let blocks: [TextBlock]
+    let text: String
+    @Environment(\.people) private var people
 
-    init(_ text: String) { blocks = formatText(text: text) }
+    init(_ text: String) { self.text = text }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
+            ForEach(Array(formatText(text: text, people: people).enumerated()), id: \.offset) { _, block in
                 switch block {
                 case .paragraph(let spans):
                     Text(styled(spans))
@@ -174,6 +134,10 @@ struct FormattedText: View {
             if span.strike { intent.insert(.strikethrough) }
             if span.code { intent.insert(.code) }
             if !intent.isEmpty { piece.inlinePresentationIntent = intent }
+            if span.mention {
+                piece.foregroundColor = Color.accentColor
+                piece.inlinePresentationIntent = .stronglyEmphasized
+            }
             if let link = span.link, let url = URL(string: link) {
                 piece.link = url
                 piece.underlineStyle = .single
@@ -212,7 +176,7 @@ struct LinkCard: View {
                 }
                 .buttonStyle(.plain)
             }
-            if let media = link.media, media.size < inlineLimit { AttachmentView(client: client, attachment: media) }
+            if let media = link.media, media.size < inlineLimit { AttachmentView(client: client, sight: Sight(attachment: media)) }
         }
         .padding(link.title == nil ? 0 : 10)
         .background(link.title == nil ? AnyShapeStyle(.clear) : AnyShapeStyle(.quaternary), in: .rect(cornerRadius: 12))

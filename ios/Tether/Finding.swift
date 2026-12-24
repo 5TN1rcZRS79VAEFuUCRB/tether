@@ -1,0 +1,561 @@
+import QuickLook
+import SwiftUI
+
+/// At most this many messages for one search.
+private let mostHits: UInt32 = 200
+
+/// Messages with these words in them, in one chat or in all of them.
+func messages(_ client: TetherClient, with words: String, in conversation: String? = nil) async -> [Hit] {
+    guard words.contains(where: { !$0.isWhitespace }) else { return [] }
+    return (try? await offMain { try client.search(query: words, conversationId: conversation, limit: mostHits) }) ?? []
+}
+
+/// A message that was searched for: whose, when, and the words. In the list
+/// of chats, the chat's name comes first.
+struct HitRow: View {
+    let hit: Hit
+    var chat: Conversation?
+    @Environment(AppModel.self) private var model
+
+    private var sender: String { hit.message.outgoing ? "You" : hit.message.senderUsername }
+
+    /// The words, with those that were searched for standing out.
+    private var words: Text {
+        hit.snippet.reduce(Text(verbatim: "")) { whole, piece in
+            whole + (piece.hit ? Text(verbatim: piece.text).foregroundStyle(.tint).bold() : Text(verbatim: piece.text))
+        }
+    }
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 12) {
+            // Its words line up with the chats' above it.
+            Avatar(
+                name: chat?.title ?? hit.message.senderUsername, size: 40,
+                picture: model.picture(chat.map(\.pictureId) ?? hit.message.senderUserId)
+            )
+            .frame(width: chat == nil ? 40 : 52)
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(alignment: .firstTextBaseline) {
+                    Text(chat?.title ?? sender).font(.body.weight(.medium)).lineLimit(1)
+                    Spacer(minLength: 8)
+                    Text(hit.message.date.brief).font(.footnote).foregroundStyle(.secondary)
+                }
+                // In a list of chats, whose words they are too, unless that's plain.
+                (chat != nil && sender != chat?.title ? Text(verbatim: "\(sender): ") + words : words)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+            }
+        }
+        .padding(.vertical, 2)
+        .contentShape(.rect)
+        .accessibilityElement(children: .combine)
+        .accessibilityHint("Shows it in the chat")
+    }
+}
+
+/// One chat's messages, by the words in them.
+struct SearchChatView: View {
+    let client: TetherClient
+    let conversation: Conversation
+    let onShow: (String) -> Void
+    @State private var words = ""
+    @State private var searching = true
+    /// Nil before anything was looked for.
+    @State private var hits: [Hit]?
+
+    var body: some View {
+        List(hits ?? [], id: \.message.id) { hit in
+            Button { onShow(hit.message.id) } label: { HitRow(hit: hit) }.buttonStyle(.plain)
+        }
+        .listStyle(.plain)
+        .overlay {
+            if hits?.isEmpty == true {
+                ContentUnavailableView.search(text: words)
+            } else if hits == nil {
+                ContentUnavailableView(
+                    "Search in \(conversation.title)", systemImage: "magnifyingglass", description: Text("Find a message by the words in it.")
+                )
+            }
+        }
+        .searchable(
+            text: $words, isPresented: $searching, placement: .navigationBarDrawer(displayMode: .always), prompt: "Words in a message"
+        )
+        .textInputAutocapitalization(.never)
+        .navigationTitle("Search")
+        .navigationBarTitleDisplayMode(.inline)
+        .task(id: words) {
+            // Not for every letter.
+            guard (try? await Task.sleep(for: .milliseconds(150))) != nil else { return }
+            let found = await Tether.messages(client, with: words, in: conversation.id)
+            guard !Task.isCancelled else { return }
+            hits = words.allSatisfy(\.isWhitespace) ? nil : found
+        }
+    }
+}
+
+private let pageSize: UInt32 = 60
+
+/// A list read a page at a time, as it's scrolled to its end.
+@MainActor @Observable
+private final class Paged<Item: Sendable> {
+    /// Nil until the first have been read.
+    private(set) var items: [Item]?
+    @ObservationIgnored private var done = false
+    @ObservationIgnored private var reading = false
+    @ObservationIgnored private let at: (Item) -> Int64
+    @ObservationIgnored private let read: @Sendable (Int64?) throws -> [Item]
+
+    init(at: @escaping (Item) -> Int64, read: @escaping @Sendable (Int64?) throws -> [Item]) {
+        self.at = at
+        self.read = read
+    }
+
+    /// The next ones, unless there are none.
+    func more() async {
+        guard !done, !reading else { return }
+        reading = true
+        let before = items?.last.map(at)
+        let read = read
+        let next = (try? await offMain { try read(before) }) ?? []
+        items = (items ?? []) + next
+        done = next.isEmpty
+        reading = false
+    }
+
+    /// This one is on screen: near the end, read on.
+    func showing(_ index: Int) async {
+        if index >= (items?.count ?? 0) - Int(pageSize) / 2 { await more() }
+    }
+}
+
+/// Everything that was sent in a chat besides words: photos and videos,
+/// files, and links.
+struct SharedView: View {
+    enum Kind: String, CaseIterable { case photos = "Photos", files = "Files", links = "Links" }
+
+    let client: TetherClient
+    let conversation: Conversation
+    let onShow: (String) -> Void
+    @State private var kind = Kind.photos
+    @State private var forwarding: Forwarded?
+    @State private var said: String?
+
+    var body: some View {
+        Group {
+            switch kind {
+            case .photos: SharedPhotos(client: client, id: conversation.id, onShow: onShow, onForward: forward, said: $said)
+            case .files: SharedFiles(client: client, id: conversation.id, onShow: onShow, onForward: forward)
+            case .links: SharedLinks(client: client, id: conversation.id, onShow: onShow)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .safeAreaInset(edge: .top, spacing: 0) {
+            Picker("Show", selection: $kind) { ForEach(Kind.allCases, id: \.self) { Text($0.rawValue) } }
+                .pickerStyle(.segmented)
+                .padding(.horizontal)
+                .padding(.vertical, 8)
+                .background(.bar)
+        }
+        .navigationTitle("Photos, Files and Links")
+        .navigationBarTitleDisplayMode(.inline)
+        .sheet(item: $forwarding) { ForwardView(client: client, from: conversation.id, messages: $0.ids) { said = $0 } }
+        .saying($said)
+    }
+
+    private func forward(_ message: Message) { forwarding = Forwarded(ids: [message.id]) }
+}
+
+/// Messages on their way to another chat.
+struct Forwarded: Identifiable {
+    let ids: [String]
+    var id: String { ids.joined(separator: " ") }
+}
+
+private struct SharedPhotos: View {
+    let client: TetherClient
+    let id: String
+    let onShow: (String) -> Void
+    let onForward: (Message) -> Void
+    @Binding var said: String?
+    @Environment(AppModel.self) private var model
+    @State private var photos: Paged<Message>
+    @State private var viewing: Sight?
+
+    init(client: TetherClient, id: String, onShow: @escaping (String) -> Void, onForward: @escaping (Message) -> Void, said: Binding<String?>) {
+        (self.client, self.id, self.onShow, self.onForward, _said) = (client, id, onShow, onForward, said)
+        _photos = State(initialValue: Paged(at: { $0.receivedAt }) {
+            try client.shared(conversationId: id, kind: .media, before: $0, limit: pageSize)
+        })
+    }
+
+    private struct Place: Identifiable {
+        let index: Int
+        let sight: Sight
+        var id: String { sight.id }
+    }
+
+    private struct Month: Identifiable {
+        /// Its name.
+        let id: String
+        var places: [Place] = []
+    }
+
+    /// Month by month, the newest first.
+    private var months: [Month] {
+        var found: [Month] = []
+        for (index, message) in (photos.items ?? []).enumerated() {
+            guard case .attachment(let attachment) = message.body else { continue }
+            let name = message.date.monthName
+            if found.last?.id != name { found.append(Month(id: name)) }
+            found[found.count - 1].places.append(Place(index: index, sight: Sight(attachment: attachment, message: message)))
+        }
+        return found
+    }
+
+    var body: some View {
+        ScrollView {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 108), spacing: 3)], spacing: 3) {
+                ForEach(months) { month in
+                    Section {
+                        ForEach(month.places) { place in
+                            Button { viewing = place.sight } label: { SmallPicture(client: client, attachment: place.sight.attachment) }
+                                .buttonStyle(.plain)
+                                .contextMenu { SharedMenu(message: place.sight.message, onShow: onShow, onForward: onForward) }
+                                .task { await photos.showing(place.index) }
+                        }
+                    } header: {
+                        Text(month.id).font(.headline).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 12).padding(.top, 12)
+                    }
+                }
+            }
+            .padding(3)
+        }
+        .overlay { if photos.items?.isEmpty == true { NoneYet(kind: "Photos and Videos", image: "photo.on.rectangle.angled") } }
+        .task { await photos.more() }
+        .fullScreenCover(item: $viewing) { sight in
+            Viewer(client: client, sights: months.flatMap { $0.places.map(\.sight) }, start: sight, onForward: onForward) { viewing = nil }
+        }
+        // It would cover the call.
+        .onChange(of: model.calls.active?.uuid) { viewing = nil }
+    }
+}
+
+private struct SharedFiles: View {
+    let client: TetherClient
+    let id: String
+    let onShow: (String) -> Void
+    let onForward: (Message) -> Void
+    @State private var files: Paged<Message>
+    @State private var opened = OpenedFile()
+
+    init(client: TetherClient, id: String, onShow: @escaping (String) -> Void, onForward: @escaping (Message) -> Void) {
+        (self.client, self.id, self.onShow, self.onForward) = (client, id, onShow, onForward)
+        _files = State(initialValue: Paged(at: { $0.receivedAt }) {
+            try client.shared(conversationId: id, kind: .files, before: $0, limit: pageSize)
+        })
+    }
+
+    var body: some View {
+        List {
+            if let error = opened.error { ErrorText(error) }
+            ForEach(Array((files.items ?? []).enumerated()), id: \.element.id) { index, message in
+                if case .attachment(let attachment) = message.body {
+                    Button { opened.open(client, attachment) } label: {
+                        SharedLabel(
+                            image: "doc.fill", title: attachment.name,
+                            detail: "\(Int64(attachment.size).formatted(.byteCount(style: .file))) · \(message.from)"
+                        ) { if opened.loading == attachment.fileId { ProgressView() } }
+                    }
+                    .buttonStyle(.plain)
+                    .contextMenu { SharedMenu(message: message, onShow: onShow, onForward: onForward) }
+                    .task { await files.showing(index) }
+                }
+            }
+        }
+        .listStyle(.plain)
+        .overlay { if files.items?.isEmpty == true { NoneYet(kind: "Files", image: "doc") } }
+        .task { await files.more() }
+        .opening(opened)
+    }
+}
+
+private struct SharedLinks: View {
+    let client: TetherClient
+    let id: String
+    let onShow: (String) -> Void
+    @State private var links: Paged<SharedLink>
+    @Environment(\.openURL) private var openURL
+
+    init(client: TetherClient, id: String, onShow: @escaping (String) -> Void) {
+        (self.client, self.id, self.onShow) = (client, id, onShow)
+        _links = State(initialValue: Paged(at: { $0.message.receivedAt }) {
+            try client.sharedLinks(conversationId: id, before: $0, limit: pageSize)
+        })
+    }
+
+    var body: some View {
+        List {
+            ForEach(Array((links.items ?? []).enumerated()), id: \.offset) { index, link in
+                Button { if let url = URL(string: link.url) { openURL(url) } } label: {
+                    SharedLabel(
+                        image: "link", title: link.title ?? link.address,
+                        detail: (link.title == nil ? "" : "\(link.address) · ") + link.message.from
+                    ) {}
+                }
+                .buttonStyle(.plain)
+                .contextMenu {
+                    Button("Show in Chat", systemImage: "bubble.left") { onShow(link.message.id) }
+                    Button("Copy Link", systemImage: "doc.on.doc") { UIPasteboard.general.string = link.url }
+                }
+                .task { await links.showing(index) }
+            }
+        }
+        .listStyle(.plain)
+        .overlay { if links.items?.isEmpty == true { NoneYet(kind: "Links", image: "link") } }
+        .task { await links.more() }
+    }
+}
+
+private struct SharedMenu: View {
+    let message: Message?
+    let onShow: (String) -> Void
+    let onForward: (Message) -> Void
+
+    var body: some View {
+        if let message {
+            Button("Show in Chat", systemImage: "bubble.left") { onShow(message.id) }
+            Button("Forward…", systemImage: "arrowshape.turn.up.right") { onForward(message) }
+        }
+    }
+}
+
+private struct NoneYet: View {
+    let kind: String
+    let image: String
+
+    var body: some View {
+        ContentUnavailableView("No \(kind)", systemImage: image, description: Text("Those sent in this chat show up here."))
+    }
+}
+
+/// A file or a link: what it is, and whose.
+private struct SharedLabel<Trailing: View>: View {
+    let image: String
+    let title: String
+    let detail: String
+    @ViewBuilder let trailing: Trailing
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Image(systemName: image)
+                .foregroundStyle(.tint)
+                .frame(width: 40, height: 40)
+                .background(.quaternary, in: .rect(cornerRadius: 10))
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).lineLimit(1).truncationMode(.middle)
+                Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            }
+            Spacer(minLength: 0)
+            trailing
+        }
+        .contentShape(.rect)
+    }
+}
+
+private extension SharedLink {
+    /// The link without what every link starts with.
+    var address: String {
+        let rest = url.split(separator: "://", maxSplits: 1).last.map { String($0) } ?? url
+        let short = rest.hasPrefix("www.") ? String(rest.dropFirst(4)) : rest
+        return short.hasSuffix("/") ? String(short.dropLast()) : short
+    }
+}
+
+private extension Message {
+    /// "You, Yesterday"
+    var from: String { "\(outgoing ? "You" : senderUsername), \(date.brief)" }
+}
+
+/// A file being looked at, in the iPhone's own viewer. Its decrypted copy
+/// goes once that closes.
+@MainActor @Observable
+final class OpenedFile {
+    private(set) var file: SharedFile?
+    /// Which one is being fetched.
+    private(set) var loading: String?
+    private(set) var error: String?
+
+    func open(_ client: TetherClient, _ attachment: Attachment) {
+        guard loading == nil else { return }
+        loading = attachment.fileId
+        error = nil
+        Task {
+            do { file = try SharedFile(try await client.downloadAttachment(attachment: attachment), name: attachment.name) } catch {
+                self.error = error.text
+            }
+            loading = nil
+        }
+    }
+
+    func close() {
+        file?.delete()
+        file = nil
+    }
+}
+
+extension View {
+    func opening(_ opened: OpenedFile) -> some View {
+        quickLookPreview(Binding { opened.file?.url } set: { if $0 == nil { opened.close() } })
+    }
+}
+
+/// Whom to send messages on to: one chat or several.
+struct ForwardView: View {
+    let client: TetherClient
+    /// The chat they're from.
+    let from: String
+    let messages: [String]
+    /// What to say once they're on their way.
+    let onSent: (String) -> Void
+    @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+    @State private var chats: [Conversation] = []
+    @State private var chosen: [String] = []
+    @State private var search = ""
+    @State private var busy = false
+    @State private var error: String?
+
+    private var found: [Conversation] { matching(chats, search) }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if let error { ErrorText(error) }
+                ForEach(found, id: \.id) { chat in
+                    let on = chosen.contains(chat.id)
+                    Button {
+                        if on { chosen.removeAll { $0 == chat.id } } else { chosen.append(chat.id) }
+                    } label: {
+                        TickLabel(name: chat.title, picture: model.picture(chat.pictureId), on: on)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(on ? .isSelected : [])
+                }
+            }
+            .listStyle(.plain)
+            .disabled(busy)
+            .overlay { if found.isEmpty, !search.isEmpty { ContentUnavailableView.search(text: search) } }
+            .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search")
+            .textInputAutocapitalization(.never)
+            .autocorrectionDisabled()
+            .navigationTitle("Forward to…")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.disabled(busy) }
+                ToolbarItem(placement: .confirmationAction) {
+                    if busy { ProgressView() } else {
+                        Button(chosen.count > 1 ? "Send to \(chosen.count)" : "Send", action: send).disabled(chosen.isEmpty)
+                    }
+                }
+            }
+        }
+        .interactiveDismissDisabled(busy)
+        .task {
+            let client = client
+            chats = ((try? await offMain { try client.conversations() }) ?? []).filter { $0.state == .active }
+        }
+    }
+
+    private func send() {
+        busy = true
+        error = nil
+        let wanted = chats.filter { chosen.contains($0.id) }
+        Task {
+            var failed: [Conversation] = []
+            for chat in wanted {
+                do { try await client.forward(conversationId: from, messageIds: messages, to: chat.id) } catch { failed.append(chat) }
+            }
+            busy = false
+            if failed.isEmpty {
+                onSent(wanted.count == 1 ? "Sent to \(wanted[0].title)" : "Sent to \(wanted.count) chats")
+                dismiss()
+            } else {
+                // Only those are tried again.
+                chosen = failed.map(\.id)
+                error = "Couldn't send it to \(failed.map(\.title).joined(separator: ", "))."
+            }
+        }
+    }
+}
+
+/// Someone, or a chat, to tick.
+struct TickLabel: View {
+    let name: String
+    let picture: UIImage?
+    let on: Bool
+
+    var body: some View {
+        HStack {
+            PersonLabel(name: name, initial: name, picture: picture)
+            Image(systemName: on ? "checkmark.circle.fill" : "circle")
+                .font(.title3)
+                .foregroundStyle(on ? AnyShapeStyle(.tint) : AnyShapeStyle(.tertiary))
+                .accessibilityHidden(true)
+        }
+    }
+}
+
+/// The chats whose name, or someone in them, has what's searched for: the
+/// best matches first.
+func matching(_ chats: [Conversation], _ search: String) -> [Conversation] {
+    let wanted = tidy(search)
+    guard !wanted.isEmpty else { return chats }
+    let names = chats.filter { $0.title.lowercased().contains(wanted) }
+    let members = chats.filter { chat in
+        !chat.title.lowercased().contains(wanted) && chat.members.contains { $0.username.contains(wanted) }
+    }
+    return names.filter { $0.title.lowercased().hasPrefix(wanted) } + names.filter { !$0.title.lowercased().hasPrefix(wanted) } + members
+}
+
+/// What was typed to find someone, as usernames are written.
+func tidy(_ typed: String) -> String {
+    String(typed.trimmingCharacters(in: .whitespaces).lowercased().drop { $0 == "@" })
+}
+
+/// Whether someone could be called that.
+func isUsername(_ name: String) -> Bool {
+    name.range(of: "^[a-z][a-z0-9_.]{2,31}$", options: .regularExpression) != nil
+}
+
+extension View {
+    /// Says that something worked, for a moment.
+    func saying(_ text: Binding<String?>) -> some View { modifier(Saying(text: text)) }
+}
+
+private struct Saying: ViewModifier {
+    @Binding var text: String?
+
+    func body(content: Content) -> some View {
+        content
+            .overlay(alignment: .top) {
+                if let text {
+                    Text(text)
+                        .font(.subheadline.weight(.medium))
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 10)
+                        .background(.regularMaterial, in: .capsule)
+                        .shadow(color: .black.opacity(0.15), radius: 6, y: 2)
+                        .padding(12)
+                        .transition(.move(edge: .top).combined(with: .opacity))
+                }
+            }
+            .animation(.snappy(duration: 0.25), value: text)
+            .task(id: text) {
+                guard let text else { return }
+                AccessibilityNotification.Announcement(text).post()
+                if (try? await Task.sleep(for: .seconds(2.5))) != nil { self.text = nil }
+            }
+    }
+}
