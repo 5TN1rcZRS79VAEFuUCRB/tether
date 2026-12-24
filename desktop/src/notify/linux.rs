@@ -53,14 +53,6 @@ trait Server {
     /// KDE's "Do Not Disturb".
     #[zbus(property(emits_changed_signal = "false"))]
     fn inhibited(&self) -> zbus::Result<bool>;
-    #[zbus(signal)]
-    fn action_invoked(&self, id: u32, action: String) -> zbus::Result<()>;
-    #[zbus(signal)]
-    fn activation_token(&self, id: u32, token: String) -> zbus::Result<()>;
-    #[zbus(signal)]
-    fn notification_replied(&self, id: u32, text: String) -> zbus::Result<()>;
-    #[zbus(signal)]
-    fn notification_closed(&self, id: u32, reason: u32) -> zbus::Result<()>;
 }
 
 pub fn start(orders: UnboundedReceiver<Order>, happened: async_channel::Sender<Happened>) {
@@ -74,10 +66,9 @@ pub fn start(orders: UnboundedReceiver<Order>, happened: async_channel::Sender<H
 async fn run(mut orders: UnboundedReceiver<Order>, happened: async_channel::Sender<Happened>) -> zbus::Result<()> {
     let connection = Connection::session().await?;
     let server = ServerProxy::new(&connection).await?;
-    let mut pressed = server.receive_action_invoked().await?;
-    let mut tokens = server.receive_activation_token().await?;
-    let mut replied = server.receive_notification_replied().await?;
-    let mut closed = server.receive_notification_closed().await?;
+    // All in one, for their order: with a press there's a token just before
+    // it, and just after it that the notification is gone.
+    let mut signals = server.inner().receive_all_signals().await?;
     let mut owners = server.inner().receive_owner_changed().await?;
     let mut desk =
         Desk { connection, server, happened, can: None, up: HashMap::new(), photos: Photos::new(), token: None };
@@ -87,17 +78,8 @@ async fn run(mut orders: UnboundedReceiver<Order>, happened: async_channel::Send
                 Some(order) => desk.carry_out(order).await,
                 None => return Ok(()),
             },
-            Some(signal) = tokens.next() => if let Ok(args) = signal.args() {
-                desk.token = Some((args.id, args.token));
-            },
-            Some(signal) = pressed.next() => if let Ok(args) = signal.args() {
-                desk.pressed(args.id, &args.action).await;
-            },
-            Some(signal) = replied.next() => if let Ok(args) = signal.args() {
-                desk.replied(args.id, args.text).await;
-            },
-            Some(signal) = closed.next() => if let Ok(args) = signal.args() {
-                desk.closed(args.id, args.reason).await;
+            Some(signal) = signals.next() => if let Err(error) = desk.hear(&signal).await {
+                tracing::info!("notifications: {error}");
             },
             Some(_) = owners.next() => {
                 // Another one, or the same afresh: none of them are up there.
@@ -150,7 +132,12 @@ impl Desk {
 
     async fn carry_out(&mut self, order: Order) {
         match order {
-            Order::Show(card) => self.show(*card).await,
+            Order::Show(card) => {
+                let tag = card.tag.clone();
+                if self.show(*card).await.is_none() {
+                    self.tell(Happened::NotShown(tag)).await;
+                }
+            }
             Order::Close(tag) => {
                 if let Some(up) = self.up.remove(&tag) {
                     patiently(self.server.close_notification(up.id)).await;
@@ -171,11 +158,11 @@ impl Desk {
         }
     }
 
-    async fn show(&mut self, card: Card) {
+    async fn show(&mut self, card: Card) -> Option<()> {
         if self.can.is_none() {
             self.can = patiently(self.server.get_capabilities()).await;
         }
-        let Some(can) = self.can.as_ref() else { return };
+        let can = self.can.as_ref()?;
         let can = |what: &str| can.iter().any(|can| can == what);
         let photo = card.photo.as_ref().filter(|_| can("body-images")).and_then(|photo| self.photos.keep(photo));
         let markup = can("body-markup");
@@ -233,12 +220,16 @@ impl Desk {
             patiently(self.server.notify("Tether", replaces, APP_ID, &card.title, &body, &actions, hints, timeout));
         let shown = shown.await;
         self.photos.remove(before.and_then(|up| up.photo));
-        let Some(id) = shown else { return self.photos.remove(photo) };
+        let Some(id) = shown else {
+            self.photos.remove(photo);
+            return None;
+        };
         self.up.insert(card.tag.clone(), Up { id, since: Instant::now(), card, photo });
         // Desktops without the property have no such thing, or do the sound.
         if own_sound && !self.server.inhibited().await.unwrap_or(false) {
             self.tell(Happened::Chime).await;
         }
+        Some(())
     }
 
     fn tag_of(&self, id: u32) -> Option<String> {
@@ -254,6 +245,27 @@ impl Desk {
         self.tell(Happened::Pressed { press, token }).await;
         self.carry_out(Order::Close(tag.clone())).await;
         self.tell(Happened::Dismissed(tag)).await;
+    }
+
+    async fn hear(&mut self, signal: &zbus::Message) -> zbus::Result<()> {
+        let body = signal.body();
+        match signal.header().member().map(|member| member.as_str()) {
+            Some("ActivationToken") => self.token = Some(body.deserialize()?),
+            Some("ActionInvoked") => {
+                let (id, action): (u32, &str) = body.deserialize()?;
+                self.pressed(id, action).await;
+            }
+            Some("NotificationReplied") => {
+                let (id, text) = body.deserialize()?;
+                self.replied(id, text).await;
+            }
+            Some("NotificationClosed") => {
+                let (id, reason) = body.deserialize()?;
+                self.closed(id, reason).await;
+            }
+            _ => {}
+        }
+        Ok(())
     }
 
     async fn pressed(&mut self, id: u32, action: &str) {

@@ -12,7 +12,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use gtk::{gdk, glib, glib::clone};
+use gtk::{gdk, glib, glib::clone, prelude::*};
 use tether_core::{Announcement, AnnouncementKind, Attachment, Client, ConversationKind, NotificationContent};
 
 use crate::{call::ring, pictures, rt, ui::Ui};
@@ -102,8 +102,9 @@ pub(crate) enum Happened {
     },
     /// Swiped or closed by someone.
     Dismissed(String),
+    /// The system doesn't show it: notifications are off, or it has none.
+    NotShown(String),
     /// It's up, and the system leaves the sound to us.
-    #[cfg_attr(windows, allow(dead_code))]
     Chime,
 }
 
@@ -435,6 +436,9 @@ impl Notifications {
             // The ringtone does.
             sound: false,
         });
+        if self.orders.is_closed() {
+            ui.window.present();
+        }
     }
 
     pub fn stop_ringing(&self) {
@@ -502,13 +506,18 @@ impl Notifications {
     pub fn close_all(&self) {
         let (done, wait) = std::sync::mpsc::channel();
         self.order(Order::CloseAll(done));
-        let _ = wait.recv_timeout(Duration::from_millis(500));
+        if wait.recv_timeout(Duration::from_secs(1)).is_err() {
+            tracing::info!("notifications may stay up after quitting");
+        }
     }
 
     pub(crate) fn happened(ui: &Rc<Ui>, happened: Happened) {
         match happened {
             Happened::Chime => ring::play(ring::Sound::Message),
             Happened::Dismissed(tag) => ui.notifications.dismissed(&tag),
+            // Then the window has to say so.
+            Happened::NotShown(tag) if tag == CALL => ui.window.present(),
+            Happened::NotShown(_) => {}
             Happened::Pressed { press, token } => ui.pressed(press, token.as_deref()),
         }
     }

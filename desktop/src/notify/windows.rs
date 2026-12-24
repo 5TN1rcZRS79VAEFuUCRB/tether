@@ -8,8 +8,8 @@
 
 use std::{
     collections::HashMap,
-    hash::{DefaultHasher, Hash, Hasher},
     path::{Path, PathBuf},
+    time::Instant,
 };
 
 use gtk::{gdk, glib, prelude::*};
@@ -18,8 +18,8 @@ use windows::{
     Data::Xml::Dom::XmlDocument,
     Foundation::{IPropertyValue, TypedEventHandler},
     UI::Notifications::{
-        NotificationData, ToastActivatedEventArgs, ToastDismissalReason, ToastDismissedEventArgs, ToastFailedEventArgs,
-        ToastNotification, ToastNotificationHistory, ToastNotificationManager, ToastNotifier,
+        NotificationData, NotificationSetting, ToastActivatedEventArgs, ToastDismissalReason, ToastDismissedEventArgs,
+        ToastFailedEventArgs, ToastNotification, ToastNotificationHistory, ToastNotificationManager, ToastNotifier,
     },
     Win32::{
         System::{
@@ -33,20 +33,20 @@ use windows::{
     core::{BOOL, GUID, HSTRING, IInspectable, IUnknown, Interface, PCWSTR, Ref, Result, h, implement},
 };
 use windows_sys::Win32::{
-    Foundation::CloseHandle,
+    Foundation::{CloseHandle, STILL_ACTIVE},
     System::{
         Registry::{HKEY_CURRENT_USER, REG_SZ, RegSetKeyValueW},
-        Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION},
+        Threading::{GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION},
     },
 };
 
-use super::{Card, Happened, Kind, Order, Press};
+use super::{Card, Happened, Kind, Order, Press, UP};
 use crate::{APP_ID, pictures, rt};
 
 /// What Windows tells of presses. The installer's shortcut names it too.
 const ACTIVATOR: GUID = GUID::from_u128(0xbba6f876_abe2_44f9_802e_3e53bd94c3b7);
 
-/// All of ours are in one group; tags tell them apart.
+/// All of ours are in one group; as tags they have their numbers.
 const GROUP: &HSTRING = h!("tether");
 
 /// Clicking the notification itself, and its reply box.
@@ -83,6 +83,8 @@ enum Heard {
         text: String,
     },
     Dismissed(u32),
+    /// Its time was up: only in the notification center now.
+    TimedOut(u32),
 }
 
 fn run(
@@ -128,11 +130,24 @@ fn run(
 }
 
 struct Up {
+    /// A new one for each time it pops up: one that takes the place of
+    /// another still on screen, by having its tag, only makes that go away.
     number: u32,
     card: Card,
     /// Its events only come while this is around.
     toast: ToastNotification,
+    /// When it popped up, while it's on screen.
+    since: Option<Instant>,
     pictures: Vec<PathBuf>,
+}
+
+impl Up {
+    /// On screen for longer than it stays by itself: someone's pointer is on
+    /// it, or they're writing in its reply box. A new one would throw what
+    /// they wrote away.
+    fn in_use(&self) -> bool {
+        self.since.is_some_and(|since| since.elapsed() > UP)
+    }
 }
 
 struct Desk {
@@ -152,9 +167,14 @@ impl Desk {
     fn carry_out(&mut self, order: Order) {
         match order {
             Order::Show(card) => {
+                let tag = card.tag.clone();
+                let off = self.notifier.Setting().is_ok_and(|setting| setting != NotificationSetting::Enabled);
                 if let Err(error) = self.show(*card) {
                     tracing::info!("a notification wasn't shown: {error}");
+                } else if !off {
+                    return;
                 }
+                let _ = self.happened.try_send(Happened::NotShown(tag));
             }
             Order::Close(tag) => self.close(&tag),
             // On the icon in the taskbar, which is the window's: see taskbar.rs.
@@ -174,24 +194,27 @@ impl Desk {
         let Some(up) = self.up.remove(tag) else { return };
         // From the screen, and from the notification center.
         let _ = self.notifier.Hide(&up.toast);
-        let _ = self.history.RemoveGroupedTagWithId(&short(tag), GROUP, &self.app);
+        let _ = self.history.RemoveGroupedTagWithId(&windows_tag(up.number), GROUP, &self.app);
         self.pictures.remove(&up.pictures);
     }
 
     fn show(&mut self, card: Card) -> Result<()> {
-        let tag = short(&card.tag);
-        let text = card.text(card.photo.is_some(), str::to_owned, str::to_owned);
+        let in_use = card.news && self.up.get(&card.tag).is_some_and(Up::in_use);
+        let text = card.text(card.photo.is_some() && !in_use, str::to_owned, str::to_owned);
         let data = NotificationData::new()?;
         data.Values()?.Insert(h!("title"), &HSTRING::from(&card.title))?;
         data.Values()?.Insert(h!("text"), &HSTRING::from(text))?;
 
-        if !card.news
-            && let Some(up) = self.up.get_mut(&card.tag)
-            && up.card.photo == card.photo
+        if let Some(up) = self.up.get_mut(&card.tag)
+            && if card.news { in_use } else { up.card.photo == card.photo }
         {
             // In place, without popping up again.
-            self.notifier.UpdateWithTagAndGroup(&data, &tag, GROUP)?;
-            up.card = card;
+            self.notifier.UpdateWithTagAndGroup(&data, &windows_tag(up.number), GROUP)?;
+            if card.sound {
+                let _ = self.happened.try_send(Happened::Chime);
+            }
+            // What it shows is still the old one, if any.
+            up.card = Card { photo: up.card.photo.take(), ..card };
             return Ok(());
         }
 
@@ -202,17 +225,17 @@ impl Desk {
         let document = XmlDocument::new()?;
         document.LoadXml(&HSTRING::from(xml(&card, number, face.as_deref(), photo.as_deref())))?;
         let toast = ToastNotification::CreateToastNotification(&document)?;
-        toast.SetTag(&tag)?;
+        toast.SetTag(&windows_tag(number))?;
         toast.SetGroup(GROUP)?;
         toast.SetData(&data)?;
         // What isn't news only changes in the notification center.
         toast.SetSuppressPopup(!card.news)?;
         self.listen(&toast, number)?;
+        self.close(&card.tag);
         self.notifier.Show(&toast)?;
+        let since = card.news.then(Instant::now);
         let pictures = face.into_iter().chain(photo).collect();
-        if let Some(before) = self.up.insert(card.tag.clone(), Up { number, card, toast, pictures }) {
-            self.pictures.remove(&before.pictures);
-        }
+        self.up.insert(card.tag.clone(), Up { number, card, toast, since, pictures });
         Ok(())
     }
 
@@ -230,10 +253,11 @@ impl Desk {
         }))?;
         let tell = self.tell.clone();
         toast.Dismissed(&TypedEventHandler::new(move |_, args: Ref<ToastDismissedEventArgs>| {
-            // Not when its time was up: it's in the notification center then.
-            if args.ok()?.Reason()? == ToastDismissalReason::UserCanceled {
-                let _ = tell.send(Heard::Dismissed(number));
-            }
+            let _ = match args.ok()?.Reason()? {
+                ToastDismissalReason::UserCanceled => tell.send(Heard::Dismissed(number)),
+                ToastDismissalReason::TimedOut => tell.send(Heard::TimedOut(number)),
+                _ => Ok(()),
+            };
             Ok(())
         }))?;
         toast.Failed(&TypedEventHandler::new(move |_, args: Ref<ToastFailedEventArgs>| {
@@ -273,15 +297,17 @@ impl Desk {
                 self.close(&tag);
                 let _ = self.happened.send(Happened::Dismissed(tag)).await;
             }
+            Heard::TimedOut(number) => {
+                if let Some(up) = self.up.values_mut().find(|up| up.number == number) {
+                    up.since = None;
+                }
+            }
         }
     }
 }
 
-/// Tags have room for 64 letters, and some of ours are longer.
-fn short(tag: &str) -> HSTRING {
-    let mut hasher = DefaultHasher::new();
-    tag.hash(&mut hasher);
-    HSTRING::from(format!("{:016x}", hasher.finish()))
+fn windows_tag(number: u32) -> HSTRING {
+    HSTRING::from(number.to_string())
 }
 
 /// How it looks. Title and text are filled in from its data, which can be
@@ -456,9 +482,13 @@ fn running(process: u32) -> bool {
     // SAFETY: the handle is checked, and closed.
     unsafe {
         let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, process);
-        if !handle.is_null() {
-            CloseHandle(handle);
+        if handle.is_null() {
+            return false;
         }
-        !handle.is_null()
+        // One that has ended can be opened too, while anything still has it.
+        let mut code = 0;
+        let known = GetExitCodeProcess(handle, &mut code) != 0;
+        CloseHandle(handle);
+        known && code == STILL_ACTIVE as u32
     }
 }

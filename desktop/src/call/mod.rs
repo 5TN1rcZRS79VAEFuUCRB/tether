@@ -786,10 +786,12 @@ impl Calls {
                 }
             }
         ));
-        ui.window.present();
         dialog.present(Some(&ui.window));
-
-        ui.notifications.ringing(&ui, conversation_id, call_id, from_user_id, &heading, video);
+        // The window doesn't come up by itself: whoever is typing elsewhere
+        // would answer with their next Enter.
+        if !ui.window.is_active() {
+            ui.notifications.ringing(&ui, conversation_id, call_id, from_user_id, &heading, video);
+        }
 
         let timeout = glib::timeout_add_seconds_local_once(
             RING_SECONDS,
