@@ -12,6 +12,7 @@ use crate::{
     client::Client,
     error::{Error, Result},
     groups::{group_devices, join_config, load_group, store_message},
+    notify::Waiting,
     payload::{self, Body, CallAction, Envelope},
     provider::Provider,
     views::{ConversationKind, Event, Message, MessageBody, MessageStatus},
@@ -137,17 +138,6 @@ pub(crate) fn apply_reaction(
 
 /// Note that `reader` has read up to `until`. When it's this account (on
 /// another device), what's unread here follows.
-/// Whether one of your devices has shown this message already.
-fn read_already(connection: &Connection, me: &str, message: &Message) -> bool {
-    connection
-        .query_row(
-            "SELECT until FROM read_marks WHERE group_id = ?1 AND user_id = ?2",
-            params![message.conversation_id, me],
-            |row| row.get::<_, i64>(0),
-        )
-        .is_ok_and(|until| until >= message.received_at)
-}
-
 pub(crate) fn apply_read(
     connection: &Connection,
     me: &str,
@@ -283,22 +273,24 @@ impl Client {
     /// catching up gets the messages before the "read" from the computer that
     /// already showed them, and shouldn't notify about those.
     pub(crate) async fn sync_inbox_locked(&self) -> Result<()> {
-        let mut messages = Vec::new();
-        let result = self.drain_inbox(&mut messages).await;
-        let me = self.account().user_id.clone();
-        for mut event in messages {
-            if let Event::Message { message, silent } = &mut event
-                && !*silent
-                && read_already(&self.db(), &me, message)
-            {
-                *silent = true;
+        let mut waiting = Waiting::default();
+        let result = self.drain_inbox(&mut waiting).await;
+        // Someone who writes for the first time: who are they?
+        let strangers = waiting.strangers(&self.db());
+        for user in strangers {
+            let found = tokio::time::timeout(Duration::from_secs(5), self.refresh_user(&user)).await;
+            if let Err(error) = found.unwrap_or_else(|_| Err(Error::Network("no answer".into()))) {
+                tracing::warn!("couldn't look up who wrote: {error}");
             }
+        }
+        let events = waiting.finish(&self.db(), &self.me());
+        for event in events {
             self.emit(event);
         }
         result
     }
 
-    async fn drain_inbox(&self, messages: &mut Vec<Event>) -> Result<()> {
+    async fn drain_inbox(&self, waiting: &mut Waiting) -> Result<()> {
         loop {
             let after = self.inbox_seq()?;
             // A connection that died unnoticed would otherwise hold this up for minutes.
@@ -314,11 +306,8 @@ impl Client {
                     continue;
                 }
                 let events = self.apply_item(item)?;
-                for mut event in events {
-                    if let Event::Message { silent, .. } = &mut event {
-                        *silent = item.silent;
-                        messages.push(event);
-                    } else {
+                for event in events {
+                    if let Some(event) = waiting.take(event, item.silent) {
                         self.emit(event);
                     }
                 }
@@ -616,6 +605,17 @@ impl Client {
             Body::Reaction { target, emoji, remove } => {
                 if !blocked && apply_reaction(connection, conversation_id, target, sender, emoji, *remove)? {
                     changed(events, target);
+                    if *remove {
+                        events.push(Event::AnnouncementGone {
+                            conversation_id: conversation_id.to_owned(),
+                            id: crate::notify::reaction_id(target, sender),
+                        });
+                    } else if crate::notify::fresh_reaction(server_time)
+                        && let Some(announcement) =
+                            crate::notify::of_reaction(connection, &self.me(), conversation_id, target, sender)
+                    {
+                        events.push(Event::Announced { announcement });
+                    }
                 }
             }
             Body::Read { until } => {
@@ -630,6 +630,11 @@ impl Client {
             Body::Edit { target, text } => {
                 if apply_edit(connection, conversation_id, target, sender, text)? {
                     changed(events, target);
+                    if let Some(announcement) =
+                        crate::notify::of_message(connection, &self.me(), conversation_id, target)
+                    {
+                        events.push(Event::AnnouncementChanged { announcement });
+                    }
                 }
             }
             Body::Delete { target } => {
@@ -639,6 +644,12 @@ impl Client {
                         self.forget_file(&file);
                     }
                     changed(events, target);
+                    if !outgoing {
+                        events.push(Event::AnnouncementGone {
+                            conversation_id: conversation_id.to_owned(),
+                            id: target.clone(),
+                        });
+                    }
                 }
             }
             Body::Meta { kind, name, picture } => {

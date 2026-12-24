@@ -236,22 +236,43 @@ impl TetherClient {
         call!(self, |client| client.sync())
     }
 
-    /// Catch up, and say which of the messages that came are worth a
-    /// notification (someone else's, not seen elsewhere already), oldest
-    /// first. For the iPhone's notification extension, which has no
-    /// listener.
-    pub async fn sync_for_notifications(&self) -> Result<Vec<Message>, TetherError> {
+    /// Catch up, and say what to do to the notifications. For the iPhone's
+    /// notification extension, which has no listener. Even when catching up
+    /// fails halfway, what came is told.
+    pub async fn sync_for_notifications(&self) -> Result<News, TetherError> {
         let mut events = self.client.events();
-        call!(self, |client| client.sync())?;
-        let mut messages = Vec::new();
-        while let Ok(event) = events.try_recv() {
-            if let tether_core::Event::Message { message, silent: false } = event
-                && !message.outgoing
-            {
-                messages.push(message.into());
+        let result = call!(self, |client| client.sync());
+        let mut news = News { announced: Vec::new(), changed: Vec::new(), gone: Vec::new() };
+        loop {
+            match events.try_recv() {
+                Ok(tether_core::Event::Announced { announcement }) => news.announced.push(announcement.into()),
+                Ok(tether_core::Event::AnnouncementChanged { announcement }) => news.changed.push(announcement.into()),
+                Ok(tether_core::Event::AnnouncementGone { conversation_id, id }) => {
+                    news.gone.push(GoneAnnouncement { conversation_id, id });
+                }
+                Ok(_) | Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_)) => {}
+                Err(_) => break,
             }
         }
-        Ok(messages)
+        if news.announced.is_empty() {
+            result?;
+        }
+        Ok(news)
+    }
+
+    /// What this device notifies about, and how.
+    pub fn notification_settings(&self) -> NotificationSettings {
+        self.client.notification_settings().into()
+    }
+
+    pub fn set_notification_settings(&self, settings: NotificationSettings) -> Result<(), TetherError> {
+        Ok(self.client.set_notification_settings(settings.into())?)
+    }
+
+    /// How many unread messages there are, for the number on the app's icon.
+    /// Muted conversations don't count.
+    pub fn unread_total(&self) -> Result<u32, TetherError> {
+        Ok(self.client.unread_total()?)
     }
 
     /// The newest release, if it's newer than `current_version` (the app's
@@ -287,9 +308,10 @@ impl TetherClient {
         Ok(self.client.set_pinned(&conversation_id, pinned)?)
     }
 
-    /// Whether a conversation's messages notify on this device.
-    pub fn set_muted(&self, conversation_id: String, muted: bool) -> Result<(), TetherError> {
-        Ok(self.client.set_muted(&conversation_id, muted)?)
+    /// Whether a conversation's messages notify on this device. Muted, they
+    /// do again at `until` (ms), if given.
+    pub fn set_muted(&self, conversation_id: String, muted: bool, until: Option<i64>) -> Result<(), TetherError> {
+        Ok(self.client.set_muted(&conversation_id, muted, until)?)
     }
 
     pub fn person(&self, user_id: String) -> Result<Person, TetherError> {

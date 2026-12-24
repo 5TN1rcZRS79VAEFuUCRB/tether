@@ -135,6 +135,8 @@ pub struct Conversation {
     pub pinned: bool,
     /// Its messages don't notify, on this device. Calls still ring.
     pub muted: bool,
+    /// When they do again (ms), if muted for a while only.
+    pub muted_until: Option<i64>,
 }
 
 impl From<core::Conversation> for Conversation {
@@ -160,6 +162,7 @@ impl From<core::Conversation> for Conversation {
             warning: conversation.warning,
             pinned: conversation.pinned,
             muted: conversation.muted,
+            muted_until: conversation.muted_until,
         }
     }
 }
@@ -488,6 +491,141 @@ pub struct CallKey {
     pub key_index: u8,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum AnnouncementKind {
+    Message,
+    /// Someone new wants to write to you.
+    Request,
+    /// To one of your messages.
+    Reaction,
+    /// A call that was over before this device heard of it.
+    MissedCall {
+        video: bool,
+    },
+}
+
+/// What to put in a notification. It follows the settings, so all of it may
+/// be shown.
+#[derive(uniffi::Record)]
+pub struct Announcement {
+    pub conversation_id: String,
+    /// The same for the same thing, to find its notification again.
+    pub id: String,
+    pub kind: AnnouncementKind,
+    /// The message it leads to.
+    pub message_id: String,
+    /// Empty when the settings say not to show who it is.
+    pub sender_user_id: String,
+    /// "Tether" then.
+    pub sender_username: String,
+    /// The group's name, or like `sender_username`.
+    pub title: String,
+    pub group: bool,
+    /// Several lines, if the message has them.
+    pub text: String,
+    /// A photo to show with it.
+    pub picture: Option<Attachment>,
+    /// Whether an answer can be sent right from the notification.
+    pub can_reply: bool,
+    /// It's meant for you: a reply to you, or your name is in it.
+    pub mention: bool,
+    /// When it came, by the server's clock.
+    pub at: i64,
+}
+
+impl From<core::Announcement> for Announcement {
+    fn from(announcement: core::Announcement) -> Self {
+        Self {
+            conversation_id: announcement.conversation_id,
+            id: announcement.id,
+            kind: match announcement.kind {
+                core::AnnouncementKind::Message => AnnouncementKind::Message,
+                core::AnnouncementKind::Request => AnnouncementKind::Request,
+                core::AnnouncementKind::Reaction => AnnouncementKind::Reaction,
+                core::AnnouncementKind::MissedCall { video } => AnnouncementKind::MissedCall { video },
+            },
+            message_id: announcement.message_id,
+            sender_user_id: announcement.sender_user_id,
+            sender_username: announcement.sender_username,
+            title: announcement.title,
+            group: announcement.group,
+            text: announcement.text,
+            picture: announcement.picture.map(Into::into),
+            can_reply: announcement.can_reply,
+            mention: announcement.mention,
+            at: announcement.at,
+        }
+    }
+}
+
+/// What to do to the notifications after catching up; see
+/// `sync_for_notifications`.
+#[derive(uniffi::Record)]
+pub struct News {
+    /// To notify about, oldest first.
+    pub announced: Vec<Announcement>,
+    /// To update where they still show, without a sound.
+    pub changed: Vec<Announcement>,
+    /// To take away.
+    pub gone: Vec<GoneAnnouncement>,
+}
+
+#[derive(uniffi::Record)]
+pub struct GoneAnnouncement {
+    pub conversation_id: String,
+    /// `Announcement.id`.
+    pub id: String,
+}
+
+/// How much a notification gives away.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum NotificationContent {
+    Everything,
+    /// Who it's from, but not what.
+    Sender,
+    /// Only that there's something.
+    Nothing,
+}
+
+/// What this device notifies about, and how.
+#[derive(Clone, Copy, uniffi::Record)]
+pub struct NotificationSettings {
+    pub content: NotificationContent,
+    /// Tell when someone reacts to a message of yours.
+    pub reactions: bool,
+    /// Tell about replies to you and messages with your name even from
+    /// muted groups.
+    pub mentions: bool,
+}
+
+impl From<core::NotificationSettings> for NotificationSettings {
+    fn from(settings: core::NotificationSettings) -> Self {
+        Self {
+            content: match settings.content {
+                core::NotificationContent::Everything => NotificationContent::Everything,
+                core::NotificationContent::Sender => NotificationContent::Sender,
+                core::NotificationContent::Nothing => NotificationContent::Nothing,
+            },
+            reactions: settings.reactions,
+            mentions: settings.mentions,
+        }
+    }
+}
+
+impl From<NotificationSettings> for core::NotificationSettings {
+    fn from(settings: NotificationSettings) -> Self {
+        Self {
+            content: match settings.content {
+                NotificationContent::Everything => core::NotificationContent::Everything,
+                NotificationContent::Sender => core::NotificationContent::Sender,
+                NotificationContent::Nothing => core::NotificationContent::Nothing,
+            },
+            reactions: settings.reactions,
+            mentions: settings.mentions,
+        }
+    }
+}
+
 // Events are short-lived, and UniFFI can't carry a Box across.
 #[allow(clippy::large_enum_variant)]
 #[derive(uniffi::Enum)]
@@ -498,6 +636,22 @@ pub enum Event {
         /// Another of your devices was in use when it came, so this one
         /// needn't notify you.
         silent: bool,
+    },
+    /// Something to notify about, unless it's on screen. Comes after the
+    /// events of what it's about.
+    Announced {
+        announcement: Announcement,
+    },
+    /// What an announcement said was changed: update it if it still shows,
+    /// without a sound.
+    AnnouncementChanged {
+        announcement: Announcement,
+    },
+    /// What it was about is gone: take the notification away.
+    AnnouncementGone {
+        conversation_id: String,
+        /// `Announcement.id`.
+        id: String,
     },
     MessageChanged {
         conversation_id: String,
@@ -545,6 +699,11 @@ impl From<core::Event> for Event {
         match event {
             core::Event::ConversationsChanged => Self::ConversationsChanged,
             core::Event::Message { message, silent } => Self::Message { message: message.into(), silent },
+            core::Event::Announced { announcement } => Self::Announced { announcement: announcement.into() },
+            core::Event::AnnouncementChanged { announcement } => {
+                Self::AnnouncementChanged { announcement: announcement.into() }
+            }
+            core::Event::AnnouncementGone { conversation_id, id } => Self::AnnouncementGone { conversation_id, id },
             core::Event::CallHandled { call_id } => Self::CallHandled { call_id },
             core::Event::MessageChanged { conversation_id, message_id } => {
                 Self::MessageChanged { conversation_id, message_id }

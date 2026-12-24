@@ -801,6 +801,25 @@ impl Client {
         self.send_envelope_with(conversation_id, envelope, ring, false).await
     }
 
+    /// Whether the others may want to be notified of it.
+    fn worth_telling(&self, conversation_id: &str, body: &Body) -> bool {
+        match body {
+            Body::Text { .. } | Body::Attachment { .. } => true,
+            // Only its author does, and in a group the server isn't told who
+            // that is: their devices find out when they next look.
+            Body::Reaction { target, remove: false, .. } => self
+                .db()
+                .query_row(
+                    "SELECT 1 FROM messages m JOIN conversations c ON c.group_id = m.group_id AND c.kind = 'dm'
+                     WHERE m.group_id = ?1 AND m.id = ?2 AND m.sender_user_id != ?3",
+                    params![conversation_id, target, self.account().user_id],
+                    |_| Ok(()),
+                )
+                .is_ok(),
+            _ => false,
+        }
+    }
+
     /// `send_envelope`, optionally without waking the others' sleeping devices.
     pub(crate) async fn send_envelope_with(
         &self,
@@ -817,7 +836,7 @@ impl Client {
         } else {
             envelope.encode()
         };
-        let background = !ring && !matches!(envelope.body, Body::Text { .. } | Body::Attachment { .. });
+        let background = !ring && !self.worth_telling(conversation_id, &envelope.body);
         self.settle_pending_commit(conversation_id).await?;
         for _ in 0..ATTEMPTS {
             let message = {
@@ -1251,7 +1270,7 @@ impl Client {
 
     pub fn conversation(&self, conversation_id: &str) -> Result<Conversation> {
         let connection = self.db();
-        let (kind, name, state, last_activity, unread, warning, pinned, muted): (
+        let (kind, name, state, last_activity, unread, warning, pinned, muted, muted_until): (
             String,
             Option<String>,
             String,
@@ -1260,11 +1279,13 @@ impl Client {
             Option<String>,
             bool,
             bool,
+            Option<i64>,
         ) = connection
             .query_row(
-                "SELECT kind, name, state, last_activity, unread, warning, pinned, muted
+                "SELECT kind, name, state, last_activity, unread, warning, pinned,
+                 muted AND (muted_until IS NULL OR muted_until > ?2), muted_until
                  FROM conversations WHERE group_id = ?1",
-                params![conversation_id],
+                params![conversation_id, crate::now_ms()],
                 |row| {
                     Ok((
                         row.get(0)?,
@@ -1275,6 +1296,7 @@ impl Client {
                         row.get(5)?,
                         row.get(6)?,
                         row.get(7)?,
+                        row.get(8)?,
                     ))
                 },
             )
@@ -1342,6 +1364,7 @@ impl Client {
             warning,
             pinned,
             muted,
+            muted_until: muted_until.filter(|_| muted),
         })
     }
 
@@ -1407,10 +1430,13 @@ impl Client {
         Ok(())
     }
 
-    /// Whether a conversation's messages notify on this device.
-    pub fn set_muted(&self, conversation_id: &str, muted: bool) -> Result<()> {
-        self.db()
-            .execute("UPDATE conversations SET muted = ?2 WHERE group_id = ?1", params![conversation_id, muted])?;
+    /// Whether a conversation's messages notify on this device. Muted, they
+    /// do again at `until` (ms), if given.
+    pub fn set_muted(&self, conversation_id: &str, muted: bool, until: Option<i64>) -> Result<()> {
+        self.db().execute(
+            "UPDATE conversations SET muted = ?2, muted_until = ?3 WHERE group_id = ?1",
+            params![conversation_id, muted, until],
+        )?;
         self.emit(Event::ConversationsChanged);
         Ok(())
     }

@@ -204,6 +204,25 @@ impl Attachment {
         }
     }
 
+    /// What it is in a few words, with `caption` in place of its name.
+    pub(crate) fn summary(&self, caption: Option<&str>) -> String {
+        let caption = caption.filter(|caption| !caption.is_empty());
+        let (sign, what) = match self.mime.split('/').next() {
+            _ if self.voice => {
+                return match self.duration_ms {
+                    Some(duration) => format!("🎤 Voice message ({})", crate::views::format_duration(duration)),
+                    None => "🎤 Voice message".into(),
+                };
+            }
+            Some("image") if self.mime == "image/gif" => ("🎞️", "GIF"),
+            Some("image") => ("📷", "Photo"),
+            Some("video") => ("🎥", "Video"),
+            Some("audio") => ("🎵", self.name.as_str()),
+            _ => ("📎", self.name.as_str()),
+        };
+        format!("{sign} {}", caption.unwrap_or(what))
+    }
+
     /// Width and height, if it came with them.
     pub fn dimensions(&self) -> Option<(u32, u32)> {
         crate::shape::sensible(self.width?, self.height?)

@@ -112,6 +112,7 @@ fn merge(connection: &Connection, keep: &str, duplicate: &str) -> Result<()> {
             last_activity = MAX(last_activity, (SELECT last_activity FROM conversations WHERE group_id = ?2)),
             read_sent = MAX(read_sent, (SELECT read_sent FROM conversations WHERE group_id = ?2)),
             pinned = MAX(pinned, (SELECT pinned FROM conversations WHERE group_id = ?2)),
+            muted_until = CASE WHEN muted THEN muted_until ELSE (SELECT muted_until FROM conversations WHERE group_id = ?2) END,
             muted = MAX(muted, (SELECT muted FROM conversations WHERE group_id = ?2))
          WHERE group_id = ?1",
         params![keep, duplicate],

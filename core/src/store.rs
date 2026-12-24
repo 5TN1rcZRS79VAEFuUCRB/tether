@@ -169,6 +169,15 @@ ALTER TABLE conversations ADD COLUMN dm_peer TEXT;
 ALTER TABLE conversations ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE conversations ADD COLUMN muted INTEGER NOT NULL DEFAULT 0;
 "#,
+    r#"
+-- When a muted conversation makes itself heard again (ms); never, if null.
+ALTER TABLE conversations ADD COLUMN muted_until INTEGER;
+-- What this device's owner chose for it, such as what notifications show.
+CREATE TABLE preferences (
+    name TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+"#,
 ];
 
 /// Open (or create) the database at `path`, unlocked with `key`.

@@ -64,6 +64,8 @@ pub struct Conversation {
     pub pinned: bool,
     /// Its messages don't notify, on this device. Calls still ring.
     pub muted: bool,
+    /// When they do again (ms), if muted for a while only.
+    pub muted_until: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -140,6 +142,78 @@ pub struct Reaction {
     pub mine: bool,
 }
 
+/// What to put in a notification. It follows the settings, so all of it may
+/// be shown.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Announcement {
+    pub conversation_id: String,
+    /// The same for the same thing, to find its notification again.
+    pub id: String,
+    pub kind: AnnouncementKind,
+    /// The message it leads to.
+    pub message_id: String,
+    /// Empty when the settings say not to show who it is.
+    pub sender_user_id: String,
+    /// "Tether" then.
+    pub sender_username: String,
+    /// The group's name, or like `sender_username`.
+    pub title: String,
+    pub group: bool,
+    /// Several lines, if the message has them.
+    pub text: String,
+    /// A photo to show with it.
+    pub picture: Option<Attachment>,
+    /// Whether an answer can be sent right from the notification.
+    pub can_reply: bool,
+    /// It's meant for you: a reply to you, or your name is in it.
+    pub mention: bool,
+    /// When it came, by the server's clock.
+    pub at: i64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AnnouncementKind {
+    Message,
+    /// Someone new wants to write to you.
+    Request,
+    /// To one of your messages.
+    Reaction,
+    /// A call that was over before this device heard of it.
+    MissedCall {
+        video: bool,
+    },
+}
+
+/// How much a notification gives away.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NotificationContent {
+    #[default]
+    Everything,
+    /// Who it's from, but not what.
+    Sender,
+    /// Only that there's something.
+    Nothing,
+}
+
+/// What this device notifies about, and how.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NotificationSettings {
+    pub content: NotificationContent,
+    /// Tell when someone reacts to a message of yours.
+    pub reactions: bool,
+    /// Tell about replies to you and messages with your name even from
+    /// muted groups.
+    pub mentions: bool,
+}
+
+impl Default for NotificationSettings {
+    fn default() -> Self {
+        Self { content: NotificationContent::Everything, reactions: true, mentions: true }
+    }
+}
+
 /// The message a reply answers, shortened for showing above it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Quote {
@@ -153,20 +227,20 @@ impl MessageBody {
     /// A one-line preview for conversation lists and notifications.
     pub fn preview(&self) -> String {
         match self {
-            Self::Text { text, .. } => {
-                crate::markup::plain(text).lines().next().unwrap_or_default().chars().take(120).collect()
+            Self::Text { text, .. } => first_line(text),
+            Self::Attachment(attachment) => {
+                attachment.summary(attachment.caption.as_deref().map(first_line).as_deref())
             }
-            Self::Attachment(attachment) if attachment.voice => match attachment.duration_ms {
-                Some(duration) => format!("🎤 Voice message ({})", format_duration(duration)),
-                None => "🎤 Voice message".into(),
-            },
-            Self::Attachment(attachment) => format!("📎 {}", attachment.name),
             Self::Call { video: true, .. } => "📹 Video call".into(),
             Self::Call { video: false, .. } => "📞 Call".into(),
             Self::Notice { text } => text.clone(),
             Self::Deleted => "Message deleted".into(),
         }
     }
+}
+
+fn first_line(text: &str) -> String {
+    crate::markup::plain(text).lines().next().unwrap_or_default().chars().take(120).collect()
 }
 
 /// Like "0:07" or "12:30".
@@ -202,6 +276,22 @@ pub enum Event {
         /// Another of your devices was in use when it came, so this one
         /// needn't notify you.
         silent: bool,
+    },
+    /// Something to notify about, unless it's on screen. Comes after the
+    /// events of what it's about, once everything waiting is in.
+    Announced {
+        announcement: Announcement,
+    },
+    /// What an announcement said was changed: update it if it still shows,
+    /// without a sound.
+    AnnouncementChanged {
+        announcement: Announcement,
+    },
+    /// What it was about is gone: take the notification away.
+    AnnouncementGone {
+        conversation_id: String,
+        /// `Announcement::id`.
+        id: String,
     },
     MessageChanged {
         conversation_id: String,

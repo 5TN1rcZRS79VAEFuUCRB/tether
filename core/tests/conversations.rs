@@ -725,8 +725,8 @@ async fn pinned_chats_come_first_and_muting_is_remembered() {
     alice.set_pinned(&bob, false).unwrap();
     assert_eq!(order(), ["carol", "bob"]);
 
-    alice.set_muted(&carol, true).unwrap();
+    alice.set_muted(&carol, true, None).unwrap();
     assert!(alice.conversation(&carol).unwrap().muted && !alice.conversation(&bob).unwrap().muted);
-    alice.set_muted(&carol, false).unwrap();
+    alice.set_muted(&carol, false, None).unwrap();
     assert!(!alice.conversation(&carol).unwrap().muted);
 }
