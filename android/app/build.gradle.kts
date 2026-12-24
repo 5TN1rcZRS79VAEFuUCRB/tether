@@ -21,8 +21,12 @@ val signing = Properties().apply {
 
 // The Firebase project's settings for push, from the console's
 // google-services.json. They identify the project, so they stay out of the
-// public repo; without them Tether builds without push.
-val firebase: Map<String, String> = file("google-services.json").takeIf { it.exists() }?.let { json ->
+// public repo; without them Tether builds without push. Beside the signing key
+// too, so a release from a fresh checkout has them.
+val firebase: Map<String, String> = listOf(
+    file("google-services.json"),
+    file(System.getProperty("user.home") + "/.config/tether-release/google-services.json"),
+).firstOrNull { it.exists() }?.let { json ->
     @Suppress("UNCHECKED_CAST")
     val root = JsonSlurper().parse(json) as Map<String, Any?>
     val project = root["project_info"] as Map<String, Any?>
@@ -49,8 +53,8 @@ android {
         applicationId = "xyz.t3500000.tether"
         minSdk = 26
         targetSdk = 36
-        versionCode = 45
-        versionName = "0.2.43"
+        versionCode = 46
+        versionName = "0.2.44"
         // Firebase starts itself from these.
         firebase.forEach { (name, value) -> resValue("string", name, value) }
     }

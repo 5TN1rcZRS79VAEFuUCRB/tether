@@ -176,7 +176,7 @@ every push and keeps the result as a download on the run.
 
 ```powershell
 desktop\windows\bundle.ps1
-iscc /DVersion=0.2.43 desktop\windows\tether.iss
+iscc /DVersion=0.2.44 desktop\windows\tether.iss
 ```
 
 It installs for the current user, without an administrator prompt, and
@@ -215,7 +215,8 @@ Without push, Android only hears about messages and calls while Tether is
 open. To wake it otherwise, create a Firebase project with an Android app
 for `xyz.t3500000.tether`, then:
 
-- put its `google-services.json` in `android/app/` (it stays out of git), and
+- put its `google-services.json` in `android/app/` (it stays out of git) or in
+  `~/.config/tether-release/`, and
 - give the server a service account key (Project settings → Service
   accounts → Generate new private key) with `fcm_credentials` under `[push]`
   in `tether.toml`.
