@@ -63,6 +63,8 @@ final class Call {
     @ObservationIgnored fileprivate var rejoining = false
     /// Been in the room.
     @ObservationIgnored fileprivate var connected = false
+    /// This iPhone is the one that started it, not finding one going on.
+    @ObservationIgnored fileprivate var started = false
     /// Counts who comes and goes, so a wait for someone to come back knows
     /// that it's out of date.
     @ObservationIgnored fileprivate var comings = 0
@@ -168,6 +170,8 @@ final class Calls: NSObject {
     private static let reconnectSeconds = 12.0
     /// How long to try joining again after losing the call.
     private static let rejoinSeconds = 90.0
+    /// Getting in the first time: no more tries after this.
+    private static let joinSeconds = 20.0
 
     private(set) var active: Call?
     /// Something to tell the person, such as "No answer."
@@ -267,31 +271,59 @@ final class Calls: NSObject {
         client.connect()
         Task {
             do {
-                let join = if let callId {
-                    try await client.joinCall(conversationId: conversation.id, callId: callId)
-                } else {
-                    try await client.startCall(conversationId: conversation.id, video: video)
-                }
-                call.callId = join.callId
-                if call.over {
-                    // Hung up before it got going.
-                    if call.dm || !call.joined {
-                        try? await client.endCall(conversationId: call.conversationId, callId: join.callId, declined: false)
+                var join: CallJoin?
+                if callId == nil {
+                    let started = try await client.startCall(conversationId: conversation.id, video: video)
+                    call.callId = started.callId
+                    call.started = started.started
+                    if call.over {
+                        // Hung up before it got going.
+                        if call.dm || started.started {
+                            try? await client.endCall(conversationId: call.conversationId, callId: started.callId, declined: false)
+                        }
+                        return
                     }
-                    return
+                    join = started
                 }
                 try await connect(call, join)
             } catch {
                 if !call.over {
-                    notice = error.text
+                    notice = error is TetherError ? error.text : "Couldn't get into the call. Check your connection."
                     finish(call, reason: .failed)
                 }
             }
         }
     }
 
-    private func connect(_ call: Call, _ join: CallJoin) async throws {
-        try await enter(call, join)
+    /// Get into the call the first time, which takes more than one try on a
+    /// bad connection.
+    private func connect(_ call: Call, _ started: CallJoin?) async throws {
+        let until = Date.now.addingTimeInterval(Self.joinSeconds)
+        var join = started
+        var wait = 1.0
+        while true {
+            do {
+                guard let client = model.client, let callId = call.callId else { throw CancellationError() }
+                if let join {
+                    try await enter(call, join)
+                } else {
+                    try await enter(call, client.joinCall(conversationId: call.conversationId, callId: callId))
+                }
+                break
+            } catch {
+                if call.over { return }
+                // "No" from the server stays "no".
+                if let error = error as? TetherError {
+                    guard case .Network = error else { throw error }
+                }
+                if Date.now >= until { throw error }
+            }
+            await leaveRoom(call)
+            try? await Task.sleep(for: .seconds(wait))
+            if call.over { return }
+            wait = min(wait * 2, 5)
+            join = nil
+        }
         if call.over { return }
         if call.dm, !call.someoneCame {
             Task {
@@ -306,6 +338,7 @@ final class Calls: NSObject {
 
     /// Get into the call's room, with the microphone and camera as they should be.
     private func enter(_ call: Call, _ join: CallJoin) async throws {
+        if call.over { return }
         // Exactly like the other apps: 32 raw bytes in slot epoch mod 16,
         // never ratcheted, and nothing unencrypted let through. Never give
         // up on someone (-1): a few bad frames would end their media for good.
@@ -618,7 +651,8 @@ final class Calls: NSObject {
     /// With a `reason`, it wasn't the person hanging up, so CallKit hears it.
     private func finish(_ call: Call, reason: CXCallEndedReason?, sendEnd: Bool = true) {
         if call.over { return }
-        let alone = call.alone
+        // Who never got into someone else's call can't tell who's there.
+        let alone = call.alone && (call.started || call.connected)
         call.over = true
         if active === call { active = nil }
         watchEar()

@@ -312,11 +312,13 @@ async fn calls_ring_and_share_a_key() {
     assert!(rang, "bob's device rang");
 
     let joined = bob.join_call(&dm, &call.call_id).await.unwrap();
+    assert!(call.started && !joined.started);
     assert_eq!(joined.key, call.key, "both sides derive the same media key");
     assert_eq!(joined.key_index, call.key_index);
     assert_ne!(joined.identity, call.identity);
     let again = bob.start_call(&dm, false).await.unwrap();
     assert_eq!(again.call_id, call.call_id, "calling while a call is going joins it");
+    assert!(!again.started, "which isn't Bob's to end if he can't get in");
     assert_ne!(bob.call_key(&dm, &"ab".repeat(16)).unwrap().0, call.key, "each call has its own key");
 
     // Someone outside the conversation gets no token.
@@ -575,6 +577,71 @@ async fn a_device_in_use_keeps_the_others_quiet() {
     assert!(!silent(&laptop, &chat, &bob).await, "only for her own devices");
     stream.abort();
     used(0).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_you_answered_or_declined_isnt_unread() {
+    let livekit = fake_livekit().await;
+    let server = server(&format!(
+        "[livekit]\nws_url = \"wss://calls.example\"\napi_url = \"{livekit}\"\napi_key = \"key\"\napi_secret = \"{}\"\n",
+        "s".repeat(32)
+    ))
+    .await;
+    let alice = server.register("alice", "phone").await;
+    let bob = server.register("bob", "phone").await;
+    let dm = bob.start_dm("alice").await.unwrap();
+    alice.sync().await.unwrap();
+    alice.accept_request(&dm).unwrap();
+    let laptop = server.link(&alice, "laptop").await;
+    sync_all(&[&alice, &laptop, &bob, &alice, &laptop]).await;
+    let unread = |client: &Client| client.conversation(&dm).unwrap().unread;
+
+    for answers in [true, false] {
+        for client in [&alice, &laptop] {
+            client.mark_read(&dm).unwrap();
+        }
+        let call = bob.start_call(&dm, false).await.unwrap();
+        sync_all(&[&alice, &laptop]).await;
+        assert_eq!((unread(&alice), unread(&laptop)), (1, 1), "it rings");
+        // What came since still is unread.
+        bob.send_text(&dm, "pick up!").await.unwrap();
+        sync_all(&[&alice, &laptop]).await;
+        for _ in 0..2 {
+            if answers {
+                alice.join_call(&dm, &call.call_id).await.unwrap();
+            } else {
+                alice.end_call(&dm, &call.call_id, true).await.unwrap();
+            }
+            assert_eq!(unread(&alice), 1);
+        }
+        for _ in 0..50 {
+            laptop.sync().await.unwrap();
+            if unread(&laptop) == 1 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        assert_eq!(unread(&laptop), 1, "the other device hears of it");
+        bob.end_call(&dm, &call.call_id, false).await.unwrap();
+    }
+
+    // With something older to read, there's still that.
+    sync_all(&[&alice, &bob]).await;
+    alice.mark_read(&dm).unwrap();
+    bob.send_text(&dm, "calling you").await.unwrap();
+    let call = bob.start_call(&dm, false).await.unwrap();
+    alice.sync().await.unwrap();
+    alice.join_call(&dm, &call.call_id).await.unwrap();
+    assert_eq!(unread(&alice), 2);
+
+    // One that nobody answered is news.
+    bob.end_call(&dm, &call.call_id, false).await.unwrap();
+    alice.sync().await.unwrap();
+    alice.mark_read(&dm).unwrap();
+    let call = bob.start_call(&dm, false).await.unwrap();
+    bob.end_call(&dm, &call.call_id, false).await.unwrap();
+    alice.sync().await.unwrap();
+    assert_eq!(unread(&alice), 1);
 }
 
 #[tokio::test]

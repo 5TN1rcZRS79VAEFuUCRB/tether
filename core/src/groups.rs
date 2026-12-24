@@ -1386,14 +1386,33 @@ impl Client {
         let mut raw = [0u8; 16];
         rand::thread_rng().fill_bytes(&mut raw);
         let call_id = hex::encode(raw);
-        self.send_body(
-            conversation_id,
-            Body::Call { call_id: call_id.clone(), action: CallAction::Start { video } },
-            MessageBody::Call { call_id: call_id.clone(), video, ended: false, record: Default::default() },
-            true,
-        )
-        .await?;
-        self.join_call(conversation_id, &call_id).await
+        let rung = self
+            .send_body(
+                conversation_id,
+                Body::Call { call_id: call_id.clone(), action: CallAction::Start { video } },
+                MessageBody::Call { call_id: call_id.clone(), video, ended: false, record: Default::default() },
+                true,
+            )
+            .await;
+        let joined = match rung {
+            Ok(_) => self.join_call(conversation_id, &call_id).await,
+            Err(error) => Err(error),
+        };
+        match joined {
+            Ok(join) => Ok(CallJoin { started: true, ..join }),
+            Err(error) => {
+                // Nothing to join, then; and nobody should keep ringing. (On a
+                // bad connection it may have got through all the same.)
+                let (client, conversation_id) = (self.clone(), conversation_id.to_owned());
+                self.update_call(&conversation_id, &call_id, |call| call.end(crate::now_ms()))?;
+                tokio::spawn(async move {
+                    if let Err(error) = client.end_call(&conversation_id, &call_id, false).await {
+                        tracing::info!("couldn't call off the call: {error}");
+                    }
+                });
+                Err(error)
+            }
+        }
     }
 
     /// Join a call someone started.
@@ -1414,6 +1433,7 @@ impl Client {
         });
         let me = self.account().user_id.clone();
         self.update_call(conversation_id, call_id, |call| call.answer(&me, true, crate::now_ms()))?;
+        self.heard_call(conversation_id, call_id)?;
         let (key, key_index) = self.call_key(conversation_id, call_id)?;
         Ok(CallJoin {
             conversation_id: conversation_id.to_owned(),
@@ -1424,7 +1444,16 @@ impl Client {
             identity: token.identity,
             key,
             key_index,
+            started: false,
         })
+    }
+
+    /// See [`crate::sync::heard_call`].
+    fn heard_call(&self, conversation_id: &str, call_id: &str) -> Result<()> {
+        if crate::sync::heard_call(&self.db(), &self.account().user_id, conversation_id, call_id)? {
+            self.emit(Event::ConversationsChanged);
+        }
+        Ok(())
     }
 
     fn update_call(
@@ -1491,20 +1520,27 @@ impl Client {
         Ok((key, (group.epoch().as_u64() % 16) as u8))
     }
 
-    /// Say the call is over (or that you won't join).
+    /// Say the call is over (or that you won't join). In a group only the last
+    /// one out does, as it's over for everyone then: someone who never got in
+    /// can't tell who's there.
     pub async fn end_call(&self, conversation_id: &str, call_id: &str, declined: bool) -> Result<()> {
         let action = if declined { CallAction::Decline } else { CallAction::End };
         let _op = self.inner.op.lock().await;
         let group_id = crate::merge::call_group(&self.db(), conversation_id, call_id)?;
-        self.send_envelope(&group_id, &Envelope::new(Body::Call { call_id: call_id.to_owned(), action }), false)
-            .await?;
+        // Here it is also when the others can't be told.
         let dm = self.conversation(conversation_id).is_ok_and(|conversation| conversation.kind == ConversationKind::Dm);
         self.update_call(conversation_id, call_id, |call| {
             call.record.declined |= declined && call.record.answered_at.is_none();
             if !declined || dm {
                 call.end(crate::now_ms());
             }
-        })
+        })?;
+        if declined {
+            self.heard_call(conversation_id, call_id)?;
+        }
+        self.send_envelope(&group_id, &Envelope::new(Body::Call { call_id: call_id.to_owned(), action }), false)
+            .await?;
+        Ok(())
     }
 
     /// Every conversation: the pinned ones, then the rest, newest activity first.

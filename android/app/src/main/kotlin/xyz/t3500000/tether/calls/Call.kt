@@ -40,6 +40,10 @@ class Call(
     var keys: CallKeys? = null
     /** Joined someone else's call, rather than started one. */
     var joined = false
+    /** This phone is the one that started it, not finding one going on. */
+    var started = false
+    /** Been in the room. */
+    var connected = false
     var someoneCame = false
     var over = false
     /** The other side ended it: when they're gone from the room, that's it. */

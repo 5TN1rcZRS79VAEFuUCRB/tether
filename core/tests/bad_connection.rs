@@ -4,7 +4,7 @@ mod common;
 
 use std::time::Duration;
 
-use common::{BadConnection, Lost, TestServer, notices, server, sync_all, texts};
+use common::{BadConnection, Lost, TestServer, fake_livekit, notices, server, sync_all, texts};
 use tether_core::{AnnouncementKind, Client, ClientConfig, Event, Message, MessageBody, MessageStatus, NewFile};
 
 #[tokio::test(flavor = "multi_thread")]
@@ -654,4 +654,59 @@ async fn files_sent_together_all_wait_and_all_go() {
     bob.sync().await.unwrap();
     let MessageBody::Attachment(last) = newest(&bob, &dm).body else { panic!() };
     assert_eq!((last.name.as_str(), last.album), ("4.png", None));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_that_couldnt_start_isnt_there_to_join() {
+    let livekit = fake_livekit().await;
+    let server = server(&format!(
+        "[livekit]\nws_url = \"wss://calls.example\"\napi_url = \"{livekit}\"\napi_key = \"key\"\napi_secret = \"{}\"\n",
+        "s".repeat(32)
+    ))
+    .await;
+    let line = BadConnection::to(&server).await;
+    let alice = server.register_over(&line, "alice", "laptop").await;
+    let bob = server.register("bob", "phone").await;
+    let dm = alice.start_dm("bob").await.unwrap();
+    sync_all(&[&bob]).await;
+    bob.accept_request(&dm).unwrap();
+    let calls = |client: &Client| -> Vec<bool> {
+        let messages = client.messages(&dm, None, 50).unwrap();
+        messages
+            .iter()
+            .filter_map(|message| match &message.body {
+                MessageBody::Call { ended, .. } => Some(*ended),
+                _ => None,
+            })
+            .collect()
+    };
+    // What rings Bob doesn't get out; its answer doesn't get back, though he
+    // rings; he rings, but Alice doesn't get into the room.
+    for (path, what, rings) in
+        [("/messages", Lost::Request, 0), ("/messages", Lost::Reply, 1), ("/v1/calls/token", Lost::Request, 1)]
+    {
+        let before = (calls(&alice).len(), calls(&bob).len());
+        let mut events = bob.events();
+        line.lose_next(path, what);
+        let started = alice.start_call(&dm, false).await;
+        assert!(line.all_lost() && started.is_err(), "{path} {what:?}: {started:?}");
+        let here = calls(&alice);
+        assert!(here.len() == before.0 + 1 && here.iter().all(|ended| *ended), "{path} {what:?}: {here:?}");
+        // Bob's phone stops ringing.
+        let (mut rang, mut stopped) = (0, 0);
+        for _ in 0..50 {
+            bob.sync().await.unwrap();
+            while let Ok(event) = events.try_recv() {
+                rang += matches!(event, Event::Ring { .. }) as usize;
+                stopped += matches!(event, Event::CallEnded { .. }) as usize;
+            }
+            if stopped > 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert_eq!((rang, stopped), (rings, 1), "{path} {what:?}");
+        let there = calls(&bob);
+        assert!(there.len() == before.1 + rings && there.iter().all(|ended| *ended), "{path} {what:?}: {there:?}");
+    }
 }

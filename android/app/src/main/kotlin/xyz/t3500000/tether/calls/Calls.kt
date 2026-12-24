@@ -55,6 +55,7 @@ import xyz.t3500000.tether.core.CallJoin
 import xyz.t3500000.tether.core.ConversationKind
 import xyz.t3500000.tether.core.Event
 import xyz.t3500000.tether.core.NotificationContent
+import xyz.t3500000.tether.core.TetherException
 
 private const val RING_SECONDS = 45L
 private const val NO_ANSWER_SECONDS = 60L
@@ -70,6 +71,8 @@ private const val RECONNECT_SECONDS = 12L
 /** How long to try joining again after losing the call, and how long one try may take. */
 private const val REJOIN_SECONDS = 90L
 private const val REJOIN_TRY_SECONDS = 20L
+/** Getting in the first time: no more tries after this. */
+private const val JOIN_SECONDS = 20L
 /** The notification Android shows while the screen is shared. */
 private const val SCREEN_NOTIFICATION = 2
 
@@ -173,21 +176,53 @@ class Calls(private val app: Application, val tether: Tether, private val scope:
         CallService.show(app)
         scope.launch {
             try {
-                val join = if (callId == null) client.startCall(conversationId, video) else client.joinCall(conversationId, callId)
-                call.callId = join.callId
+                val join = if (callId == null) client.startCall(conversationId, video) else null
+                if (join != null) {
+                    call.callId = join.callId
+                    call.started = join.started
+                    if (call.over) {
+                        // Hung up before it got going.
+                        if (call.dm || join.started) client.endCall(conversationId, join.callId, false)
+                        return@launch
+                    }
+                }
                 connect(call, join)
             } catch (error: Exception) {
                 Log.w("Tether", "couldn't join the call", error)
                 if (!call.over) {
-                    toast(error.message ?: "Couldn't join the call.")
+                    val why = (error as? TetherException)?.message
+                    toast(why ?: "Couldn't get into the call. Check your connection.")
                     hangUp()
                 }
             }
         }
     }
 
-    private suspend fun connect(call: Call, join: CallJoin) {
-        enter(call, join)
+    /** Get into the call the first time, which takes more than one try on a bad connection. */
+    private suspend fun connect(call: Call, started: CallJoin?) {
+        val until = SystemClock.elapsedRealtime() + JOIN_SECONDS * 1000
+        var join = started
+        var wait = 1_000L
+        while (true) {
+            try {
+                withTimeout(REJOIN_TRY_SECONDS * 1000) {
+                    val client = client ?: error("signed out")
+                    enter(call, join ?: client.joinCall(call.conversationId, call.callId ?: error("no call")))
+                }
+                break
+            } catch (error: Exception) {
+                if (call.over) return
+                // "No" from the server stays "no".
+                if (error is TetherException && error !is TetherException.Network) throw error
+                if (SystemClock.elapsedRealtime() >= until) throw error
+                Log.i("Tether", "joining the call: $error")
+            }
+            leaveRoom(call)
+            delay(wait)
+            if (call.over) return
+            wait = (wait * 2).coerceAtMost(5_000)
+            join = null
+        }
         if (call.over) return
         if (call.dm && !call.someoneCame) {
             scope.launch {
@@ -216,6 +251,7 @@ class Calls(private val app: Application, val tether: Tether, private val scope:
 
     /** Get into the call's room, with the microphone and camera as they should be. */
     private suspend fun enter(call: Call, join: CallJoin) {
+        if (call.over) return
         // Loads WebRTC, which the keys live in.
         LiveKit.loggingLevel = io.livekit.android.util.LoggingLevel.INFO
         LiveKit.init(app)
@@ -251,6 +287,7 @@ class Calls(private val app: Application, val tether: Tether, private val scope:
         }
         scope.launch { room.events.collect { event -> onRoomEvent(call, event) } }
         room.connect(join.url, join.token)
+        call.connected = true
         if (call.over) return
         val microphone = call.microphone.value && granted(Manifest.permission.RECORD_AUDIO)
         call.microphone.value = microphone
@@ -426,8 +463,8 @@ class Calls(private val app: Application, val tether: Tether, private val scope:
             }
             is RoomEvent.Disconnected -> {
                 Log.i("Tether", "out of the call's room: ${event.reason}")
-                // Joining again reports its own failures.
-                if (call.rejoining) return
+                // Joining, the first time or again, reports its own failures.
+                if (call.rejoining || !call.connected) return
                 when (event.reason) {
                     // Someone meant it, or this account's device joined from
                     // elsewhere (they'd throw each other out forever).
@@ -436,8 +473,7 @@ class Calls(private val app: Application, val tether: Tether, private val scope:
                         toast("The call dropped.")
                         hangUp(sendEnd = false)
                     }
-                    // The first try at connecting reports its own failure too.
-                    else -> if (call.tiles.value.isNotEmpty()) scope.launch { rejoin(call) }
+                    else -> scope.launch { rejoin(call) }
                 }
                 return
             }
@@ -673,7 +709,8 @@ class Calls(private val app: Application, val tether: Tether, private val scope:
     /** Leave; in a DM, or as the last one out, tell the others it's over. */
     fun hangUp(sendEnd: Boolean = true) {
         val call = activeState.value ?: return
-        val alone = call.alone
+        // Who never got into someone else's call can't tell who's there.
+        val alone = call.alone && (call.started || call.connected)
         call.over = true
         stopRingback()
         activeState.value = null

@@ -400,6 +400,8 @@ pub struct CallJoin {
     pub key: Vec<u8>,
     /// Which key slot it goes in (the epoch mod 16).
     pub key_index: u8,
+    /// This device started the call just now, rather than joining one.
+    pub started: bool,
 }
 
 /// Things that happened, for the apps to update their screens.

@@ -22,6 +22,7 @@ use std::{
 };
 
 use adw::prelude::*;
+use anyhow::Context as _;
 use gtk::glib::{self, clone};
 use tether_core::{CallJoin, ConversationKind};
 
@@ -48,6 +49,8 @@ const RECONNECT_FOR: Duration = Duration::from_secs(12);
 const REJOIN_FOR: Duration = Duration::from_secs(90);
 /// One try at joining takes no longer than this.
 const REJOIN_TRY: Duration = Duration::from_secs(20);
+/// Getting in the first time: no more tries after this.
+const JOIN_FOR: Duration = Duration::from_secs(20);
 
 pub struct Calls {
     ui: RefCell<Weak<Ui>>,
@@ -76,11 +79,16 @@ pub enum Press {
     FullScreen,
 }
 
+/// In a call's room, with what happens there.
+type Connected = (Arc<Engine>, async_channel::Receiver<Update>);
+
 struct Active {
     conversation_id: String,
     dm: bool,
     /// Joined a call that was there, rather than started one.
     joined: bool,
+    /// This device is the one that started it, not finding one going on.
+    started: Cell<bool>,
     call_id: RefCell<Option<String>>,
     /// This device's identity in the room.
     identity: RefCell<String>,
@@ -174,6 +182,7 @@ impl Calls {
             conversation_id: conversation_id.to_owned(),
             dm: conversation.kind == ConversationKind::Dm,
             joined: call_id.is_some(),
+            started: Cell::default(),
             call_id: RefCell::new(call_id.clone()),
             identity: RefCell::default(),
             engine: RefCell::default(),
@@ -269,32 +278,37 @@ impl Calls {
 
         let calls = self.clone();
         glib::spawn_future_local(async move {
-            let client = ui.client.clone();
-            let id = active.conversation_id.clone();
-            let joined: tether_core::Result<CallJoin> = match call_id {
-                Some(call_id) => rt::run(async move { client.join_call(&id, &call_id).await }).await,
-                None => rt::run(async move { client.start_call(&id, video).await }).await,
-            };
-            let join = match joined {
-                Ok(join) => join,
-                Err(error) => {
-                    ui.toast(&format!("Couldn't start the call: {error}"));
-                    calls.hang_up(None);
+            let mut started = None;
+            if call_id.is_none() {
+                let (client, id) = (ui.client.clone(), active.conversation_id.clone());
+                let join = match rt::run(async move { client.start_call(&id, video).await }).await {
+                    Ok(join) => join,
+                    Err(error) => {
+                        ui.toast(&format!("Couldn't start the call: {error}"));
+                        calls.hang_up(None);
+                        return;
+                    }
+                };
+                *active.call_id.borrow_mut() = Some(join.call_id.clone());
+                active.started.set(join.started);
+                if active.over.get() {
+                    // Hung up while setting up.
+                    if active.dm || join.started {
+                        calls.send_end(&active);
+                    }
                     return;
                 }
-            };
-            *active.call_id.borrow_mut() = Some(join.call_id.clone());
-            *active.identity.borrow_mut() = join.identity.clone();
-            if active.over.get() {
-                // Hung up while setting up.
-                calls.send_end(&active);
-                return;
+                started = Some(join);
             }
-            let connected = rt::run(async move { Engine::connect(&join).await }).await;
-            let (engine, mut updates) = match connected {
+            let (engine, mut updates) = match calls.connect(&active, started).await {
                 Ok(connected) => connected,
+                Err(_) if active.over.get() => return,
                 Err(error) => {
-                    ui.toast(&format!("Couldn't connect the call: {error:#}"));
+                    tracing::warn!("couldn't get into the call: {error:#}");
+                    ui.toast(&match error.downcast_ref::<tether_core::Error>() {
+                        Some(error) => format!("Couldn't join the call: {error}"),
+                        None => "Couldn't get into the call. Check your connection.".to_owned(),
+                    });
                     calls.hang_up(None);
                     return;
                 }
@@ -375,6 +389,52 @@ impl Calls {
         });
     }
 
+    /// Get into the call the first time, which takes more than one try on a
+    /// bad connection.
+    async fn connect(&self, active: &Rc<Active>, started: Option<CallJoin>) -> anyhow::Result<Connected> {
+        let until = Instant::now() + JOIN_FOR;
+        let mut join = started;
+        let mut wait = 1;
+        loop {
+            let error = match self.try_joining(active, join.take()).await {
+                Ok(connected) => return Ok(connected),
+                Err(error) => error,
+            };
+            // "No" from the server stays "no".
+            let refused = error.downcast_ref::<tether_core::Error>().is_some_and(|error| !error.is_temporary());
+            if refused || active.over.get() || Instant::now() >= until {
+                return Err(error);
+            }
+            tracing::info!("joining the call: {error:#}");
+            glib::timeout_future_seconds(wait).await;
+            if active.over.get() {
+                return Err(error);
+            }
+            wait = (wait * 2).min(5);
+        }
+    }
+
+    /// One go at getting into the call's room.
+    async fn try_joining(&self, active: &Active, started: Option<CallJoin>) -> anyhow::Result<Connected> {
+        let client = self.ui().context("the window is gone")?.client.clone();
+        let id = active.conversation_id.clone();
+        let call_id = active.call_id.borrow().clone().context("no call")?;
+        let (identity, connected) = rt::run(async move {
+            tokio::time::timeout(REJOIN_TRY, async move {
+                let join = match started {
+                    Some(join) => join,
+                    None => client.join_call(&id, &call_id).await?,
+                };
+                anyhow::Ok((join.identity.clone(), Engine::connect(&join).await?))
+            })
+            .await
+            .unwrap_or_else(|_| Err(anyhow::anyhow!("it took too long")))
+        })
+        .await?;
+        *active.identity.borrow_mut() = identity;
+        Ok(connected)
+    }
+
     /// The connection was lost and LiveKit gave up on it: join the same call
     /// again with everything as it was, trying for a while. Meanwhile
     /// everyone stays on screen.
@@ -397,24 +457,12 @@ impl Calls {
         if let Some(old) = old {
             rt::run(async move { old.leave().await }).await;
         }
-        let call_id = active.call_id.borrow().clone()?;
         let mut wait = 1;
         let (engine, updates) = loop {
             if active.over.get() {
                 return None;
             }
-            let client = self.ui()?.client.clone();
-            let (id, call_id) = (active.conversation_id.clone(), call_id.clone());
-            let tried = rt::run(async move {
-                tokio::time::timeout(REJOIN_TRY, async move {
-                    let join = client.join_call(&id, &call_id).await?;
-                    Engine::connect(&join).await
-                })
-                .await
-                .unwrap_or_else(|_| Err(anyhow::anyhow!("it took too long")))
-            })
-            .await;
-            match tried {
+            match self.try_joining(active, None).await {
                 Ok(connected) => break connected,
                 Err(error) => tracing::info!("joining the call again: {error:#}"),
             }
@@ -708,7 +756,8 @@ impl Calls {
         active.over.set(true);
         active.ringback.borrow_mut().take();
         // By what's on screen: while reconnecting, the room itself is empty.
-        let alone = active.window.people() == 0;
+        // Who never got into someone else's call can't tell who's there.
+        let alone = active.window.people() == 0 && (active.started.get() || active.connected.get().is_some());
         if let Some(ui) = self.ui() {
             ui.set_call(None);
         }

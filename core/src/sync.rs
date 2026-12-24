@@ -764,6 +764,9 @@ impl Client {
                     }
                     if outgoing {
                         events.push(Event::CallHandled { call_id: call_id.clone() });
+                        if heard_call(connection, sender, conversation_id, call_id)? {
+                            events.push(Event::ConversationsChanged);
+                        }
                     } else if dm {
                         events.push(Event::CallEnded {
                             conversation_id: conversation_id.to_owned(),
@@ -779,6 +782,9 @@ impl Client {
                 })?;
                 if outgoing {
                     events.push(Event::CallHandled { call_id: call_id.clone() });
+                    if heard_call(connection, sender, conversation_id, call_id)? {
+                        events.push(Event::ConversationsChanged);
+                    }
                 }
             }
             Body::Preview { target, preview } => {
@@ -1281,6 +1287,24 @@ impl StoredCall {
             self.record.joined |= me;
         }
     }
+}
+
+/// This account answered a call or turned it down, on some device, so it isn't
+/// news any more. The unread ones are the newest: with something older to read,
+/// it stays one of them.
+pub(crate) fn heard_call(connection: &Connection, me: &str, conversation_id: &str, call_id: &str) -> Result<bool> {
+    let changed = connection.execute(
+        "UPDATE conversations SET unread = unread - 1
+         WHERE group_id = ?1 AND unread = 1 + (
+             SELECT COUNT(later.id) FROM messages this LEFT JOIN messages later
+             ON later.group_id = ?1 AND later.received_at > this.received_at
+             AND later.sender_user_id NOT IN (?3, '') AND later.deleted = 0
+             WHERE this.group_id = ?1 AND this.sender_user_id != ?3
+             AND json_extract(this.body, '$.type') = 'call' AND json_extract(this.body, '$.call_id') = ?2
+             GROUP BY this.id)",
+        params![conversation_id, call_id, me],
+    )?;
+    Ok(changed > 0)
 }
 
 /// Note something about a call in its message.
