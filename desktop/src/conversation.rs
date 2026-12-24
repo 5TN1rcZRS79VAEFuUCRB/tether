@@ -2875,6 +2875,18 @@ impl ConversationView {
         *self.new_from.borrow_mut() = theirs.take(unread as usize).last().map(|message| message.id.clone());
     }
 
+    /// A new message came. Far back in the conversation it isn't drawn, only
+    /// counted on the way down.
+    pub fn arrived(self: &Rc<Self>, message: &Message) {
+        if self.until.get().is_none() {
+            return self.reload();
+        }
+        if !message.outgoing && !matches!(message.body, MessageBody::Notice { .. }) {
+            self.missed.set(self.missed.get() + 1);
+            self.show_down();
+        }
+    }
+
     /// Offer the way down once the newest message is well out of sight.
     fn show_down(&self) {
         let adjustment = self.scroller.vadjustment();

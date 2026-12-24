@@ -135,10 +135,10 @@ pub fn show(window: &adw::ApplicationWindow, config: ClientConfig, done: impl Fn
 
 fn create_page(config: ClientConfig, done: Done) -> adw::NavigationPage {
     let username = entry_row("Username", "");
-    let device = entry_row("Device name", &glib::host_name());
+    let device = entry_row("Device Name", &glib::host_name());
     let server = entry_row("Server", &default_server());
     let content = column();
-    let account = group("Your account", &[&username]);
+    let account = group("", &[&username]);
     account.set_description(Some(&format!("People find you by it. {}", people::USERNAMES)));
     content.append(&account);
     content.append(&options(&device, &server));
@@ -214,8 +214,8 @@ fn create_page(config: ClientConfig, done: Done) -> adw::NavigationPage {
 
 fn restore_page(config: ClientConfig, done: Done) -> adw::NavigationPage {
     let username = entry_row("Username", "");
-    let key = adw::PasswordEntryRow::builder().title("Recovery key").build();
-    let device = entry_row("Device name", &glib::host_name());
+    let key = adw::PasswordEntryRow::builder().title("Recovery Key").build();
+    let device = entry_row("Device Name", &glib::host_name());
     let server = entry_row("Server", &default_server());
     let content = column();
     let explain = gtk::Label::builder()
@@ -226,7 +226,7 @@ fn restore_page(config: ClientConfig, done: Done) -> adw::NavigationPage {
         .wrap(true)
         .build();
     content.append(&explain);
-    let account = adw::PreferencesGroup::builder().title("Your account").build();
+    let account = adw::PreferencesGroup::new();
     account.add(&username);
     account.add(&key);
     content.append(&account);
@@ -304,7 +304,7 @@ fn restore_page(config: ClientConfig, done: Done) -> adw::NavigationPage {
 }
 
 fn link_page(config: ClientConfig, done: Done) -> adw::NavigationPage {
-    let device = entry_row("Device name", &glib::host_name());
+    let device = entry_row("Device Name", &glib::host_name());
     let server = entry_row("Server", &default_server());
     let content = column();
     let explain = gtk::Label::builder()
@@ -316,6 +316,10 @@ fn link_page(config: ClientConfig, done: Done) -> adw::NavigationPage {
     form.append(&explain);
     form.append(&options(&device, &server));
     let button = pill("Get a Code", true);
+    // Not the options above it.
+    button.connect_map(|button| {
+        button.grab_focus();
+    });
     form.append(&button);
     content.append(&form);
     let error = error_label();

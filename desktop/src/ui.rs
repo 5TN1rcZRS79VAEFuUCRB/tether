@@ -616,7 +616,7 @@ impl Ui {
             Event::Message { message, .. } => {
                 let id = &message.conversation_id;
                 if let Some(view) = self.current.borrow().as_ref().filter(|view| view.id == *id) {
-                    view.reload();
+                    view.arrived(&message);
                 }
                 if self.on_screen(id) {
                     self.read(id);

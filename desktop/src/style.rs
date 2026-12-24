@@ -652,7 +652,6 @@ row.danger {
 .safety-number {
     font-size: 1.3em;
     line-height: 1.5;
-    word-spacing: 0.3em;
 }
 /* Photos and videos on the whole screen. */
 .viewer {
