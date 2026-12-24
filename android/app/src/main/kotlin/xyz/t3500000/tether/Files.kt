@@ -3,6 +3,7 @@ package xyz.t3500000.tether
 import android.annotation.SuppressLint
 import android.content.ActivityNotFoundException
 import android.content.ClipData
+import android.content.ComponentName
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
@@ -88,8 +89,11 @@ object Files {
         context.startActivity(Intent.createChooser(send, null))
     }
 
-    fun shareText(context: Context, text: String) {
-        context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text), null))
+    /** An invitation to Tether, for any other app: whoever is on Tether doesn't need one. */
+    fun invite(context: Context, client: TetherClient) {
+        val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, client.invitation())
+        val here = arrayOf(ComponentName(context, MainActivity::class.java))
+        context.startActivity(Intent.createChooser(send, null).putExtra(Intent.EXTRA_EXCLUDE_COMPONENTS, here))
     }
 
     /** Look at it in whichever app opens such files. False if there's none. */

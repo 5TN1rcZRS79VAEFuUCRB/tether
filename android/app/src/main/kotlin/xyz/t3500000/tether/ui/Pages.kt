@@ -50,6 +50,7 @@ import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.PhotoCamera
+import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Smartphone
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -96,6 +97,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import xyz.t3500000.tether.Files
 import xyz.t3500000.tether.Tether
 import xyz.t3500000.tether.core.Conversation
 import xyz.t3500000.tether.core.ConversationState
@@ -135,6 +137,7 @@ internal fun Page(
 @Composable
 fun NewChatPage(tether: Tether, client: TetherClient, onBack: () -> Unit, onGroup: () -> Unit, onOpen: (String) -> Unit) {
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
     // Null until they've been read.
     var known by remember { mutableStateOf<List<Person>?>(null) }
     var search by rememberSaveable { mutableStateOf("") }
@@ -178,6 +181,9 @@ fun NewChatPage(tether: Tether, client: TetherClient, onBack: () -> Unit, onGrou
             }
             if (wanted.isEmpty()) {
                 item(key = "group") { IconRow("New Group", Icons.Outlined.GroupAdd, onClick = onGroup) }
+                item(key = "invite") {
+                    IconRow("Invite a Friend", Icons.Outlined.Share) { Files.invite(context, client) }
+                }
             }
             if (username != null) {
                 item(key = "start") {
@@ -502,6 +508,7 @@ fun AccountPage(
             SheetRow("Change Username", Icons.Outlined.AlternateEmail) { renaming = true }
             SheetRow(if (picture == null) "Choose Picture" else "Change Picture", Icons.Outlined.Image) { if (!busy) choose() }
             if (picture != null) SheetRow("Remove Picture", Icons.Outlined.DeleteOutline) { if (!busy) apply(null) }
+            SheetRow("Invite a Friend", Icons.Outlined.Share) { Files.invite(context, client) }
             SheetHeading("This phone")
             SheetRow("Notifications", Icons.Outlined.Notifications, more = true, onClick = onNotifications)
             SheetHeading("Privacy")

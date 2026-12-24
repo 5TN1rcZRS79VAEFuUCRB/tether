@@ -37,6 +37,7 @@ struct AccountView: View {
                     }
                     PhotosPicker("Choose Picture", selection: $picked, matching: .images)
                     if picture != nil { Button("Remove Picture", role: .destructive) { apply(nil) } }
+                    ShareLink("Invite a Friend", item: client.invitation())
                 } footer: {
                     VStack(alignment: .leading, spacing: 8) {
                         Text("Only the people you talk to can see your picture: it's end-to-end encrypted.")

@@ -35,6 +35,9 @@ pub(crate) const CIPHERSUITE: Ciphersuite = Ciphersuite::MLS_128_DHKEMX25519_AES
 const KEY_PACKAGE_TARGET: u32 = 60;
 const KEY_PACKAGE_LOW: u32 = 20;
 
+/// Where it says how to get Tether for each kind of device.
+const GET_TETHER: &str = "https://github.com/5TN1rcZRS79VAEFuUCRB/tether#get-tether";
+
 /// Where an account lives on this device.
 #[derive(Debug, Clone)]
 pub struct ClientConfig {
@@ -443,6 +446,15 @@ impl Client {
     /// This account's username (which can change).
     pub fn username(&self) -> String {
         self.inner.username.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()
+    }
+
+    /// What to send someone who isn't on Tether yet: who to write to, and where
+    /// to get it.
+    pub fn invitation(&self) -> String {
+        format!(
+            "Write to me on Tether: I'm {} there. It's an end-to-end encrypted messenger for iPhone, Android, Windows and Linux: {GET_TETHER}",
+            self.username()
+        )
     }
 
     /// Listen for things that happen.

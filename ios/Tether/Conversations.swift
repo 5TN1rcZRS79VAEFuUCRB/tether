@@ -392,7 +392,10 @@ private struct NewChatView: View {
             } footer: {
                 ErrorText(error)
             }
-            Section { Button("New Group", systemImage: "person.2", action: onGroup) }
+            Section {
+                Button("New Group", systemImage: "person.2", action: onGroup)
+                ShareLink(item: client.invitation()) { Label("Invite a Friend", systemImage: "square.and.arrow.up") }
+            }
             let found = known.filter { typed.isEmpty || $0.username.contains(typed) }
             if !found.isEmpty {
                 Section("People You Know") {

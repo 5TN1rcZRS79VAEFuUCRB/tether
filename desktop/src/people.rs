@@ -295,8 +295,11 @@ pub fn new_chat(ui: &Rc<Ui>) {
     );
     let picker = Picker::new(ui, &ui.people(), "Message", false, Box::new(picked));
     let group = adw::ButtonRow::builder().title("New Group").start_icon_name("system-users-symbolic").build();
+    let invite = adw::ButtonRow::builder().title("Invite a Friend").start_icon_name("edit-copy-symbolic").build();
+    invite.set_tooltip_text(Some("Copies an invitation with your username, to paste to someone who isn't on Tether"));
     let above = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::None).css_classes(["boxed-list"]).build();
     above.append(&group);
+    above.append(&invite);
     above.set_margin_start(12);
     above.set_margin_end(12);
     above.set_margin_top(6);
@@ -310,6 +313,16 @@ pub fn new_chat(ui: &Rc<Ui>) {
         move |_| {
             dialog.close();
             new_group(&ui);
+        }
+    ));
+    invite.connect_activated(clone!(
+        #[weak]
+        ui,
+        #[weak]
+        toasts,
+        move |invite| {
+            invite.clipboard().set_text(&ui.client.invitation());
+            toasts.add_toast(dialogs::toast("Invitation copied. Paste it to someone."));
         }
     ));
     dialog.set_focus(Some(&picker.search));

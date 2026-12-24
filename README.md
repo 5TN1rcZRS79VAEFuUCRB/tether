@@ -4,18 +4,28 @@ A small end-to-end encrypted messenger: texts, files, voice messages,
 reactions and replies, and voice and video calls with screen sharing, sound
 included, on Linux, Windows, Android and iPhone.
 
-**Status:** young, but in daily use. The desktop app (Linux and Windows), the
-Android app and the iPhone and iPad app all have chats, groups, voice
-messages, voice and video calls and screen sharing with sound, and ring while
-closed. Android phones can share their screen too (iPhones and iPads can't
-yet). New devices get your history, and
-a recovery key restores your account if you lose them all. You can change
-your username once a week; the old one stays yours for 30 days, so nobody can
-pose as you. Downloads are on the
-[releases page](https://github.com/5TN1rcZRS79VAEFuUCRB/tether/releases);
-the iPhone and iPad app is on the
-[App Store](https://apps.apple.com/app/id6843773341) (the newest version
-may still be in Apple's review) and on TestFlight.
+## Get Tether
+
+- **iPhone and iPad**: on the [App Store](https://apps.apple.com/app/id6843773341).
+- **Android** (8 or newer): the `.apk` of the
+  [newest release](https://github.com/5TN1rcZRS79VAEFuUCRB/tether/releases/latest).
+  Open it on the phone, and allow your browser to install apps when it asks.
+- **Windows** (10 or 11): the `setup.exe` of the
+  [newest release](https://github.com/5TN1rcZRS79VAEFuUCRB/tether/releases/latest).
+- **Linux** (Debian 13, Ubuntu 25.04, Fedora 42, Arch or newer): the
+  `linux-x86_64.tar.gz` of the
+  [newest release](https://github.com/5TN1rcZRS79VAEFuUCRB/tether/releases/latest).
+  Unpack it and run the `install.sh` in it.
+
+Pick a username, and that's an account: no phone number, no email address.
+From then on Tether updates itself. To use it on a second device, choose to
+link it there rather than making another account; your history comes along.
+
+Tether is young, but in daily use. Every app has chats, groups, voice messages,
+voice and video calls and screen sharing (iPhones and iPads can watch one, but
+not share theirs yet), and rings while closed. A recovery key restores your
+account if you lose all your devices. You can change your username once a week;
+the old one stays yours for 30 days, so nobody can pose as you.
 
 See the [privacy policy](PRIVACY.md) for what the server keeps.
 
@@ -66,7 +76,9 @@ See the [privacy policy](PRIVACY.md) for what the server keeps.
   only wake the app and carry nothing but ids.
 - **Finding your way**: the box over the chats finds them by name or by who's
   in them, finds messages in all of them by their words, and starts a chat
-  with a username you haven't talked to yet. What
+  with a username you haven't talked to yet. Someone who isn't here can be
+  sent an invitation from a new chat, or from the account page on the phones.
+  What
   you were writing stays in its chat, also after the app was closed (in the
   same encrypted database), lines mark each day and what's new, a chat with a lot
   unread opens where you left off, and a chat's name at the top

@@ -195,6 +195,11 @@ impl TetherClient {
         self.client.account().into()
     }
 
+    /// What to send someone who isn't on Tether yet.
+    pub fn invitation(&self) -> String {
+        self.client.invitation()
+    }
+
     /// Hear about new messages, calls and changes until the client goes away.
     pub fn listen(&self, listener: Arc<dyn EventListener>) {
         let mut events = self.client.events();
