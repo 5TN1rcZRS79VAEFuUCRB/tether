@@ -139,7 +139,9 @@ fun App(tether: Tether) {
     val bar = current != null && callHidden && incoming == null
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         val signedIn = client
-        Column(Modifier.fillMaxSize()) {
+        // Screen readers don't read the chat behind a call.
+        val covered = (current != null && !callHidden) || incoming != null
+        Column(Modifier.fillMaxSize().then(if (covered) Modifier.clearAndSetSemantics {} else Modifier)) {
             if (bar && current != null) CallBar(current, tether.calls, onReturn = { current.hidden.value = false })
             // The bar already keeps clear of the status bar.
             Box(Modifier.weight(1f).then(if (bar) Modifier.consumeWindowInsets(WindowInsets.statusBars) else Modifier)) {
@@ -188,6 +190,7 @@ fun App(tether: Tether) {
 private fun CallBar(call: Call, calls: Calls, onReturn: () -> Unit) {
     val microphone by call.microphone.collectAsStateWithLifecycle()
     val status by call.status.collectAsStateWithLifecycle()
+    LightSigns(navigation = false)
     Surface(
         Modifier.fillMaxWidth().clickable(onClickLabel = "Return to Call", onClick = onReturn),
         color = Color(0xFF1E7B4A),

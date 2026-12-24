@@ -34,6 +34,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -183,7 +184,10 @@ private val TileBackground = Color(0xFF24262C)
 
 /** Calls are dark whatever the phone is, as pictures look best. */
 @Composable
-private fun CallTheme(content: @Composable () -> Unit) = MaterialTheme(colorScheme = darkColorScheme(), content = content)
+private fun CallTheme(content: @Composable () -> Unit) {
+    LightSigns()
+    MaterialTheme(colorScheme = darkColorScheme(), content = content)
+}
 
 /** `onAnswer` with whether to turn the camera on. */
 @Composable
@@ -1026,6 +1030,22 @@ private fun FullScreenMode(on: Boolean, landscape: Boolean) {
             }
         }
         onDispose { if (on) activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED }
+    }
+}
+
+/** Over something dark whatever the theme: the phone's clock and signs are light. */
+@Composable
+internal fun LightSigns(navigation: Boolean = true) {
+    val activity = LocalContext.current.findActivity() ?: return
+    val light = !isSystemInDarkTheme()
+    DisposableEffect(light, navigation) {
+        val bars = WindowCompat.getInsetsController(activity.window, activity.window.decorView)
+        bars.isAppearanceLightStatusBars = false
+        if (navigation) bars.isAppearanceLightNavigationBars = false
+        onDispose {
+            bars.isAppearanceLightStatusBars = light
+            bars.isAppearanceLightNavigationBars = light
+        }
     }
 }
 
