@@ -513,10 +513,10 @@ impl Calls {
         );
     }
 
-    /// Keep asking for everyone's camera in the size it's shown at.
+    /// Keep asking for everyone's camera and screen in the size it's shown at.
     fn watch_sizes(&self, active: &Rc<Active>) {
-        glib::timeout_add_seconds_local(
-            1,
+        glib::timeout_add_local(
+            Duration::from_millis(250),
             clone!(
                 #[weak]
                 active,
@@ -528,7 +528,9 @@ impl Calls {
                     }
                     if let Some(engine) = active.engine.borrow().as_ref() {
                         for identity in active.window.identities() {
-                            engine.set_shown_size(&identity, active.window.shown_size(&identity));
+                            for screen in [false, true] {
+                                engine.set_shown_size(&identity, screen, active.window.shown_size(&identity, screen));
+                            }
                         }
                     }
                     glib::ControlFlow::Continue

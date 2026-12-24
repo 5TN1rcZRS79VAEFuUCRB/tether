@@ -43,15 +43,26 @@ Each change is marked with a `Tether:` comment.
 - `webrtc-sys`: each packet of sound carries two spare copies of the ones
   before it, not one (`SpareCopiesFieldTrials` in
   `src/peer_connection_factory.cpp`).
+- `webrtc-sys`: VP9 video goes through `LayeredVp9Encoder`
+  (`include/livekit/layered_vp9_encoder.h`, `src/layered_vp9_encoder.cpp`,
+  `src/video_encoder_factory.cpp`): libvpx as WebRTC uses it, but the biggest
+  of several sizes in one stream gets all the bandwidth the others leave, and
+  text and windows are told from games and films by what moves, and encoded
+  accordingly.
 - `libwebrtc`: `native::microphone::set_cleaner` and
   `native::apm::AudioProcessingModule::microphone` make those available from
   Rust.
 - `livekit`: encrypted calls send spare copies of the sound too
   (`src/room/participant/local_participant.rs`), as LiveKit's phone SDKs do.
   Its examples and tests are left out.
+- `livekit`: when nobody watches a video at its full size, a stream with
+  several sizes in it drops the bigger ones (`layered_encoding` in
+  `src/room/track/local_video_track.rs`); LiveKit does that only for sizes
+  sent apart.
 - `deep_filter`: only what's needed to run DeepFilterNet3 is here. The model
   is read once and shared by every stream (`DfPlans` in `src/tract.rs`).
 
 Tether uses these for its microphone settings, noise removal, sound that
-survives lost packets, and each person's and each shared screen's volume in
-calls. When a release of LiveKit's crates offers the same, drop the copies.
+survives lost packets, video that suits each viewer's connection, and each
+person's and each shared screen's volume in calls. When a release of LiveKit's
+crates offers the same, drop the copies.

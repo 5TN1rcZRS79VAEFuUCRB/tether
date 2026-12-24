@@ -803,12 +803,13 @@ impl CallWindow {
         }
     }
 
-    /// The shorter side of someone's picture as shown on the display, in the
+    /// The shorter side of someone's picture (or shared screen) as shown on the display, in the
     /// display's own pixels; 0 when it isn't visible. Phones held upright
     /// send tall pictures, so go by the picture's real shape.
-    pub fn shown_size(&self, identity: &str) -> i32 {
+    pub fn shown_size(&self, identity: &str, screen: bool) -> i32 {
         let tiles = self.tiles.borrow();
-        let Some(tile) = tiles.get(identity).filter(|tile| tile.child.is_mapped()) else { return 0 };
+        let tile = if screen { tiles.get(&format!("{identity}#screen")) } else { tiles.get(identity) };
+        let Some(tile) = tile.filter(|tile| tile.child.is_mapped()) else { return 0 };
         let (width, height) = (tile.child.width(), tile.child.height());
         let aspect = tile.picture.paintable().map(|picture| picture.intrinsic_aspect_ratio());
         // Until the first one is here it could be any shape: rather too big.

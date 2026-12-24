@@ -109,6 +109,8 @@ pub struct LocalVideoTrack {
     publish_timing_tx: Arc<Mutex<Option<broadcast::Sender<PublishTimingEvent>>>>,
     /// Last qualities requested by dynacast, re-applied after renegotiation.
     subscribed_qualities: Arc<Mutex<Option<Vec<proto::SubscribedQuality>>>>,
+    /// Tether: a single encoding with several sizes in it, as it was published.
+    layered: Arc<Mutex<Option<RtpEncodingParameters>>>,
     /// The runtime whose factory created the native track. Its threads must outlive the track,
     /// which can be created before any room exists, e.g. for `RoomOptions::publish_tracks`.
     _runtime: Arc<LkRuntime>,
@@ -167,6 +169,7 @@ impl LocalVideoTrack {
             packet_trailer_handler: Arc::new(Mutex::new(None)),
             publish_timing_tx: Arc::new(Mutex::new(None)),
             subscribed_qualities: Arc::new(Mutex::new(None)),
+            layered: Arc::new(Mutex::new(None)),
             _runtime: runtime,
         }
     }
@@ -343,6 +346,7 @@ impl LocalVideoTrack {
         // clear subscribed qualities on unpublish
         if transceiver.is_none() {
             *self.subscribed_qualities.lock() = None;
+            *self.layered.lock() = None;
         }
         self.inner.info.write().transceiver = transceiver;
     }
@@ -400,6 +404,30 @@ impl LocalVideoTrack {
         if params.encodings.is_empty() {
             log::debug!("dynacast: no sender encodings available, ignoring quality update");
             return Ok(());
+        }
+
+        // Tether: a single encoding with several sizes in it drops the ones
+        // nobody watches, where LiveKit would only turn it on or off.
+        if let [encoding] = params.encodings.as_mut_slice() {
+            if encoding.scalability_mode.as_deref().is_some_and(|mode| layered_mode(mode).is_some())
+                || self.layered.lock().is_some()
+            {
+                let full = self.layered.lock().get_or_insert_with(|| encoding.clone()).clone();
+                let all = self.subscribed_qualities.lock().clone();
+                let wanted = layered_encoding(&full, all.as_deref().unwrap_or(qualities));
+                if encoding.active == wanted.active
+                    && encoding.scalability_mode == wanted.scalability_mode
+                {
+                    return Ok(());
+                }
+                encoding.active = wanted.active;
+                encoding.scalability_mode = wanted.scalability_mode;
+                encoding.scale_resolution_down_by = wanted.scale_resolution_down_by;
+                encoding.max_bitrate = wanted.max_bitrate;
+                return sender.set_parameters(params).map_err(|e| {
+                    RoomError::Internal(format!("failed to set sender parameters: {}", e))
+                });
+            }
         }
 
         let mut changed = false;
@@ -460,6 +488,51 @@ impl LocalVideoTrack {
     }
 }
 
+/// The sizes, frame rates and suffix of a scalability mode with several sizes, e.g. "L3T2_KEY".
+fn layered_mode(mode: &str) -> Option<(u32, u32, &str)> {
+    let (sizes, rest) = mode.strip_prefix('L')?.split_once('T')?;
+    let (rates, suffix) = rest.split_at(rest.find('_').unwrap_or(rest.len()));
+    let (sizes, rates) = (sizes.parse().ok()?, rates.parse().ok()?);
+    (sizes > 1).then_some((sizes, rates, suffix))
+}
+
+/// `full`, an encoding with several sizes in it, without the sizes above the biggest one wanted.
+/// The ones that stay keep their size and number, so the SFU needn't know.
+fn layered_encoding(
+    full: &RtpEncodingParameters,
+    qualities: &[proto::SubscribedQuality],
+) -> RtpEncodingParameters {
+    let mut encoding = full.clone();
+    let wanted = |quality: proto::VideoQuality| {
+        // One that's never been mentioned counts as wanted.
+        qualities.iter().find(|q| q.quality == quality as i32).map_or(true, |q| q.enabled)
+    };
+    let above = if wanted(proto::VideoQuality::High) {
+        0
+    } else if wanted(proto::VideoQuality::Medium) {
+        1
+    } else if wanted(proto::VideoQuality::Low) {
+        2
+    } else {
+        encoding.active = false;
+        return encoding;
+    };
+    let Some((sizes, rates, suffix)) = full.scalability_mode.as_deref().and_then(layered_mode)
+    else {
+        return encoding;
+    };
+    let left = sizes.saturating_sub(above).max(1);
+    let dropped = sizes - left;
+    if dropped > 0 {
+        let suffix = if left > 1 { suffix } else { "" };
+        encoding.scalability_mode = Some(format!("L{left}T{rates}{suffix}"));
+        encoding.scale_resolution_down_by =
+            Some(full.scale_resolution_down_by.unwrap_or(1.0) * f64::from(1u32 << dropped));
+        encoding.max_bitrate = full.max_bitrate.map(|most| most / 3u64.pow(dropped));
+    }
+    encoding
+}
+
 /// Merges `update` into `cached` by quality, leaving qualities missing from an update untouched.
 fn merge_qualities(
     cached: &mut Vec<proto::SubscribedQuality>,
@@ -491,6 +564,30 @@ mod tests {
 
     fn quality(quality: proto::VideoQuality, enabled: bool) -> proto::SubscribedQuality {
         proto::SubscribedQuality { quality: quality as i32, enabled }
+    }
+
+    /// Tether: what's sent of an encoding with several sizes follows what's watched.
+    #[test]
+    fn a_layered_encoding_drops_the_sizes_nobody_watches() {
+        use proto::VideoQuality::{High, Low, Medium};
+        let full = RtpEncodingParameters {
+            max_bitrate: Some(9_000),
+            scalability_mode: Some("L3T2_KEY".into()),
+            ..Default::default()
+        };
+        let sent = |low, medium, high| {
+            let qualities = [quality(Low, low), quality(Medium, medium), quality(High, high)];
+            let e = layered_encoding(&full, &qualities);
+            (e.active, e.scalability_mode.unwrap(), e.scale_resolution_down_by, e.max_bitrate)
+        };
+        assert_eq!(sent(true, true, true), (true, "L3T2_KEY".into(), None, Some(9_000)));
+        assert_eq!(sent(false, false, true), (true, "L3T2_KEY".into(), None, Some(9_000)));
+        assert_eq!(sent(true, true, false), (true, "L2T2_KEY".into(), Some(2.0), Some(3_000)));
+        assert_eq!(sent(true, false, false), (true, "L1T2".into(), Some(4.0), Some(1_000)));
+        assert!(!sent(false, false, false).0);
+        assert!(layered_encoding(&full, &[]).active);
+        assert_eq!(layered_mode("L1T3"), None);
+        assert_eq!(layered_mode("L2T3"), Some((2, 3, "")));
     }
 
     #[test]

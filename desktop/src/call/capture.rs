@@ -26,6 +26,9 @@ pub const CAMERA_WIDTH: u32 = 1280;
 pub const CAMERA_HEIGHT: u32 = 720;
 pub const SCREEN_WIDTH: u32 = 1920;
 pub const SCREEN_HEIGHT: u32 = 1080;
+/// The encoder makes nothing of a picture under 48 pixels wide or high, so a
+/// tiny window is shared bigger than it is.
+const SCREEN_LEAST: u32 = 64;
 /// Send the last frame again when nothing new has come for this long.
 const REPEAT_AFTER: Duration = Duration::from_secs(1);
 
@@ -491,7 +494,7 @@ impl Capture {
         // Keep the screen's shape, at most 1080p, at most 30 frames a second.
         let pipeline = parse(&format!(
             "{description} ! {trim}videorate max-rate=30 drop-only=true ! {download}videoconvert ! videoscale ! \
-             video/x-raw,format=I420,width=[16,{SCREEN_WIDTH}],height=[16,{SCREEN_HEIGHT}],pixel-aspect-ratio=1/1 ! \
+             video/x-raw,format=I420,width=[{SCREEN_LEAST},{SCREEN_WIDTH}],height=[{SCREEN_LEAST},{SCREEN_HEIGHT}],pixel-aspect-ratio=1/1 ! \
              appsink name=sink sync=false max-buffers=1 drop=true"
         ))?;
         square_pixels(&pipeline);

@@ -32,10 +32,14 @@ import io.livekit.android.events.RoomEvent
 import io.livekit.android.events.collect
 import io.livekit.android.room.Room
 import io.livekit.android.room.participant.AudioTrackPublishDefaults
+import io.livekit.android.room.participant.VideoTrackPublishDefaults
 import io.livekit.android.room.track.CameraPosition
+import io.livekit.android.room.track.CustomVideoPreset
 import io.livekit.android.room.track.LocalAudioTrack
 import io.livekit.android.room.track.LocalVideoTrack
 import io.livekit.android.room.track.Track
+import io.livekit.android.room.track.VideoCaptureParameter
+import io.livekit.android.room.track.VideoEncoding
 import io.livekit.android.room.track.screencapture.ScreenCaptureParams
 import java.nio.ByteBuffer
 import kotlinx.coroutines.CoroutineScope
@@ -225,6 +229,15 @@ class Calls(private val app: Application, val tether: Tether, private val scope:
                 // Fuller than the default (48 kbit/s), and without DTX, which
                 // thins quiet speech into comfort noise.
                 audioTrackPublishDefaults = AudioTrackPublishDefaults(audioBitrate = 64_000, dtx = false),
+                // The smaller pictures, for small windows and weak
+                // connections, as smooth as the big one (default: 15 and 20
+                // frames a second).
+                videoTrackPublishDefaults = VideoTrackPublishDefaults(
+                    simulcastLayers = listOf(
+                        CustomVideoPreset(VideoCaptureParameter(320, 180, 30), VideoEncoding(160_000, 30)),
+                        CustomVideoPreset(VideoCaptureParameter(640, 360, 30), VideoEncoding(450_000, 30)),
+                    ),
+                ),
             ),
         )
         call.keys = keys

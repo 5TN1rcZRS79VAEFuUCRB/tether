@@ -314,6 +314,12 @@ final class Calls: NSObject {
         ))
         keys.setKey(keyData: join.key, index: Int32(join.keyIndex))
         let room = Room(delegate: self, roomOptions: RoomOptions(
+            // The smaller pictures, for small windows and weak connections, as
+            // smooth as the big one (default: 15 and 20 frames a second).
+            defaultVideoPublishOptions: VideoPublishOptions(simulcastLayers: [
+                VideoParameters(dimensions: Dimensions(width: 320, height: 180), encoding: VideoEncoding(maxBitrate: 160_000, maxFps: 30)),
+                VideoParameters(dimensions: Dimensions(width: 640, height: 360), encoding: VideoEncoding(maxBitrate: 450_000, maxFps: 30)),
+            ]),
             // Fuller than the default (48 kbit/s), and without DTX, which
             // thins quiet speech into comfort noise.
             defaultAudioPublishOptions: AudioPublishOptions(encoding: AudioEncoding(maxBitrate: 64_000), dtx: false),

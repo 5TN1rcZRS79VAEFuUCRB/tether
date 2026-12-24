@@ -36,7 +36,7 @@ use tether_core::CallJoin;
 use super::volume;
 use crate::microphone;
 
-use livekit::options::{AudioEncoding, VideoEncoding};
+use livekit::options::{AudioEncoding, DegradationPreference, VideoCodec, VideoEncoderBackend, VideoEncoding};
 
 use super::{
     capture::{self, Capture, Latest, Outputs},
@@ -209,6 +209,29 @@ pub enum Update {
     },
 }
 
+/// The picture size asked for of one video.
+#[derive(Default)]
+struct Asked {
+    quality: Option<VideoQuality>,
+    /// Since when a smaller one would do.
+    smaller: Option<Instant>,
+}
+
+impl Asked {
+    /// Whether to ask for `quality` now.
+    fn change(&mut self, quality: VideoQuality) -> bool {
+        let smaller = self.quality.is_some_and(|asked| (quality as i32) < asked as i32);
+        if smaller && self.smaller.get_or_insert_with(Instant::now).elapsed() < SMALLER_AFTER {
+            return false;
+        }
+        self.smaller = None;
+        self.quality.replace(quality) != Some(quality)
+    }
+}
+
+/// How long a video must be shown small before a smaller one is asked for.
+const SMALLER_AFTER: Duration = Duration::from_secs(3);
+
 /// Someone's connection to the call.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Connection {
@@ -254,7 +277,7 @@ pub struct Engine {
     /// Hearing nobody: every sound coming in plays at nothing.
     deafened: AtomicBool,
     /// The picture size asked for, by the video's track.
-    asked: Mutex<HashMap<TrackSid, VideoQuality>>,
+    asked: Mutex<HashMap<TrackSid, Asked>>,
 }
 
 /// Test rigs without sound hardware send a tone and log what they hear.
@@ -732,7 +755,7 @@ impl Engine {
         let outputs = self.outputs(&source, &preview, Latest::default(), &wanted, false);
         let capture = tokio::task::spawn_blocking(move || Capture::camera(outputs)).await??;
         let track = LocalVideoTrack::create_video_track("camera", RtcVideoSource::Native(source));
-        let options = TrackPublishOptions { source: TrackSource::Camera, simulcast: true, ..Default::default() };
+        let options = TrackPublishOptions { source: TrackSource::Camera, ..layered(CAMERA_BITRATE) };
         let publication = self.room.local_participant().publish_track(LocalTrack::Video(track), options).await?;
         self.encrypt_with_current_key();
         let _ = self.updates.send(Update::VideoStarted { identity, screen: false, slot: preview }).await;
@@ -759,7 +782,9 @@ impl Engine {
         }
 
         let resolution = VideoResolution { width: capture::SCREEN_WIDTH, height: capture::SCREEN_HEIGHT };
-        let source = NativeVideoSource::new(resolution, true);
+        // Not marked as a screen: WebRTC then wouldn't send several sizes, and
+        // our encoder finds out for itself whether it's text or moving pictures.
+        let source = NativeVideoSource::new(resolution, false);
         let preview = FrameSlot::default();
         let latest = Latest::default();
         let wanted = Arc::new(());
@@ -767,14 +792,7 @@ impl Engine {
         let outputs = self.screen_outputs(&source, &preview, &latest, &wanted, capture_id);
         let capture = screen::start(choice, outputs).await?;
         let track = LocalVideoTrack::create_video_track("screen", RtcVideoSource::Native(source.clone()));
-        let options = TrackPublishOptions {
-            source: TrackSource::Screenshare,
-            simulcast: false,
-            // Text and moving pictures in 1080p at 30 frames a second need
-            // about this much; the connection's own limits still apply.
-            video_encoding: Some(VideoEncoding { max_bitrate: 5_000_000, max_framerate: 30.0 }),
-            ..Default::default()
-        };
+        let options = TrackPublishOptions { source: TrackSource::Screenshare, ..layered(SCREEN_BITRATE) };
         let video = match self.room.local_participant().publish_track(LocalTrack::Video(track), options).await {
             Ok(video) => video,
             Err(error) => {
@@ -904,27 +922,34 @@ impl Engine {
         self.room.remote_participants().keys().map(ToString::to_string).collect()
     }
 
-    /// Ask for someone's camera no bigger than it's shown, at `size`
-    /// pixels on its shorter side: small tiles then cost little to receive and decode, and once
-    /// nobody needs the big picture its sender stops making it.
-    pub fn set_shown_size(&self, identity: &str, size: i32) {
+    /// Ask for someone's camera or screen no bigger than it's shown, at `size`
+    /// pixels on its shorter side: small tiles then cost little to receive and
+    /// decode, and once nobody needs the big picture its sender stops making
+    /// it. Bigger at once, smaller only after a while.
+    pub fn set_shown_size(&self, identity: &str, screen: bool, size: i32) {
         let _runtime = crate::rt::runtime().enter();
-        let quality = match size {
-            ..=240 => VideoQuality::Low,
-            241..=480 => VideoQuality::Medium,
-            _ => VideoQuality::High,
+        // Cameras come in 180, 360 and 720 lines and may be stretched a
+        // little; screens in 270, 540 and 1080, and small text can't.
+        let (low, medium) = if screen { (270, 540) } else { (240, 480) };
+        let quality = if size <= low {
+            VideoQuality::Low
+        } else if size <= medium {
+            VideoQuality::Medium
+        } else {
+            VideoQuality::High
         };
         let Some(participant) = self.room.remote_participants().remove(&ParticipantIdentity::from(identity.to_owned()))
         else {
             return;
         };
+        let source = if screen { TrackSource::Screenshare } else { TrackSource::Camera };
         for (sid, publication) in participant.track_publications() {
-            if publication.source() == TrackSource::Camera
+            if publication.source() == source
                 && publication.is_subscribed()
                 && publication.simulcasted()
-                && self.asked.lock().unwrap().insert(sid, quality) != Some(quality)
+                && self.asked.lock().unwrap().entry(sid).or_default().change(quality)
             {
-                tracing::info!(identity, size, ?quality, "asking for video");
+                tracing::info!(identity, screen, size, ?quality, "asking for video");
                 publication.set_video_quality(quality);
             }
         }
@@ -947,6 +972,30 @@ impl Engine {
             Ok(Err(error)) => tracing::warn!("leaving the call: {error}"),
             Err(_) => tracing::warn!("leaving the call took too long"),
         }
+    }
+}
+
+/// At most this much for a video, with all its sizes; the connection's own
+/// limits still apply. A game in 1080p has a use for all of it.
+const SCREEN_BITRATE: u64 = 6_500_000;
+const CAMERA_BITRATE: u64 = 2_500_000;
+
+/// How videos are sent: once, as VP9 with a quarter and a half of the size
+/// inside, and every other frame left out if need be. The server passes on to
+/// each viewer what their connection and their window have room for, and a
+/// sender with little upload stops making the bigger ones, instead of
+/// everyone getting a picture that freezes.
+fn layered(max_bitrate: u64) -> TrackPublishOptions {
+    TrackPublishOptions {
+        video_codec: VideoCodec::VP9,
+        // The one encoder that makes these (`layered_vp9_encoder.cpp`).
+        video_encoder: VideoEncoderBackend::Software,
+        scalability_mode: Some("L3T2_KEY".into()),
+        simulcast: false,
+        video_encoding: Some(VideoEncoding { max_bitrate, max_framerate: 30.0 }),
+        // A computer that can't keep up sends a smaller picture before a jerky one.
+        degradation_preference: Some(DegradationPreference::Balanced),
+        ..Default::default()
     }
 }
 

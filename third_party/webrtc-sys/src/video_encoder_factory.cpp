@@ -32,6 +32,7 @@
 #include "api/video_codecs/video_encoder_factory_template.h"
 #include "livekit/encoded_video_frame_buffer.h"
 #include "livekit/objc_video_factory.h"
+#include "livekit/layered_vp9_encoder.h"
 #include "livekit/passthrough_video_encoder.h"
 #include "livekit/webrtc.h"
 #include "media/base/media_constants.h"
@@ -602,6 +603,10 @@ VideoEncoderFactory::InternalFactory::Create(
         webrtc::FuzzyMatchSdpVideoFormat(Factory().GetSupportedFormats(),
                                          stripped_format);
     if (original_format) {
+      // Tether: see layered_vp9_encoder.h.
+      if (IsSameCodecName(original_format->name, "VP9")) {
+        return CreateLayeredVp9Encoder(env);
+      }
       auto encoder = Factory().Create(env, *original_format);
       if (encoder) {
         return encoder;
@@ -665,6 +670,10 @@ VideoEncoderFactory::InternalFactory::Create(
                                        stripped_format);
 
   if (original_format) {
+    // Tether: see layered_vp9_encoder.h.
+    if (IsSameCodecName(original_format->name, "VP9")) {
+      return CreateLayeredVp9Encoder(env);
+    }
     return Factory().Create(env, *original_format);
   }
 
