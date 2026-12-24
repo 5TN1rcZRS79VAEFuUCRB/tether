@@ -157,6 +157,8 @@ pub struct Conversation {
     /// Everyone in it except you.
     pub members: Vec<Person>,
     pub unread: u32,
+    /// Marked as unread by hand, on this device, though it's been read.
+    pub marked_unread: bool,
     pub last_activity: i64,
     pub last_message: Option<String>,
     /// Who it's from, where a list should say: "You", or in a group a username.
@@ -190,6 +192,7 @@ impl From<core::Conversation> for Conversation {
             },
             members: conversation.members.into_iter().map(Into::into).collect(),
             unread: conversation.unread,
+            marked_unread: conversation.marked_unread,
             last_activity: conversation.last_activity,
             last_message: conversation.last_message,
             last_sender: conversation.last_sender,

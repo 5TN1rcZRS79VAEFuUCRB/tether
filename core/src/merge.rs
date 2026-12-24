@@ -111,6 +111,7 @@ fn merge(connection: &Connection, keep: &str, duplicate: &str) -> Result<()> {
     transaction.execute(
         "UPDATE conversations SET
             unread = unread + (SELECT unread FROM conversations WHERE group_id = ?2),
+            marked = MAX(marked, (SELECT marked FROM conversations WHERE group_id = ?2)),
             last_activity = MAX(last_activity, (SELECT last_activity FROM conversations WHERE group_id = ?2)),
             read_sent = MAX(read_sent, (SELECT read_sent FROM conversations WHERE group_id = ?2)),
             pinned = MAX(pinned, (SELECT pinned FROM conversations WHERE group_id = ?2)),

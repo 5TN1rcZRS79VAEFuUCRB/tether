@@ -499,7 +499,7 @@ impl Client {
         let transaction = connection.transaction()?;
         // Also gone for good: another device's history may still have it.
         transaction.execute(
-            "UPDATE conversations SET unread = 0, pinned = 0, forgotten_at = MAX(?2, COALESCE(
+            "UPDATE conversations SET unread = 0, marked = 0, pinned = 0, forgotten_at = MAX(?2, COALESCE(
                  (SELECT MAX(received_at) FROM messages WHERE messages.group_id = conversations.group_id), 0))
              WHERE group_id = ?1",
             params![conversation_id, crate::now_ms()],
@@ -1538,11 +1538,11 @@ impl Client {
 
     pub fn conversation(&self, conversation_id: &str) -> Result<Conversation> {
         let connection = self.db();
-        type Row = (String, Option<String>, String, i64, i64, Option<String>, bool, bool, Option<i64>);
-        let (kind, name, state, last_activity, unread, warning, pinned, muted, muted_until): Row = connection
+        type Row = (String, Option<String>, String, i64, i64, Option<String>, bool, bool, Option<i64>, bool);
+        let (kind, name, state, last_activity, unread, warning, pinned, muted, muted_until, marked): Row = connection
             .query_row(
                 "SELECT kind, name, state, last_activity, unread, warning, pinned,
-                 muted AND (muted_until IS NULL OR muted_until > ?2), muted_until
+                 muted AND (muted_until IS NULL OR muted_until > ?2), muted_until, marked AND unread = 0
                  FROM conversations WHERE group_id = ?1",
                 params![conversation_id, crate::now_ms()],
                 |row| {
@@ -1556,6 +1556,7 @@ impl Client {
                         row.get(6)?,
                         row.get(7)?,
                         row.get(8)?,
+                        row.get(9)?,
                     ))
                 },
             )
@@ -1635,6 +1636,7 @@ impl Client {
             state: serde_json::from_value(serde_json::Value::String(state)).unwrap_or(ConversationState::Active),
             members,
             unread: unread as u32,
+            marked_unread: marked,
             last_activity,
             last_message,
             last_sender,
@@ -1726,7 +1728,16 @@ impl Client {
     }
 
     pub fn mark_read(&self, conversation_id: &str) -> Result<()> {
-        self.db().execute("UPDATE conversations SET unread = 0 WHERE group_id = ?1", params![conversation_id])?;
+        self.db()
+            .execute("UPDATE conversations SET unread = 0, marked = 0 WHERE group_id = ?1", params![conversation_id])?;
+        Ok(())
+    }
+
+    /// Have a conversation stand out in this device's list again, to come
+    /// back to, until it's read (here or on another device).
+    pub fn mark_unread(&self, conversation_id: &str) -> Result<()> {
+        self.db().execute("UPDATE conversations SET marked = 1 WHERE group_id = ?1", params![conversation_id])?;
+        self.emit(Event::ConversationsChanged);
         Ok(())
     }
 

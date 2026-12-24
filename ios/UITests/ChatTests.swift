@@ -381,6 +381,10 @@ final class ChatTests: XCTestCase {
         app.cells.containing(.staticText, identifier: "bob").firstMatch.swipeRight(velocity: .slow)
         if app.buttons["Pin"].waitForExistence(timeout: 5) { app.buttons["Pin"].tap() }
         wait(app.images["Pinned"], 10)
+        // To come back to: it stands out until it's read.
+        hold(row, for: app.buttons["Mark as Unread"])
+        app.buttons["Mark as Unread"].tap()
+        wait(app.descendants(matching: .any)["Marked as unread"].firstMatch, 10)
         shot("4-pinned-and-muted")
         tapTop(newChat)
         wait(app.buttons["New Group"], 10)

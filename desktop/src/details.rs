@@ -116,6 +116,7 @@ impl Details {
         // Not for what isn't shown here.
         let shown = Conversation {
             unread: 0,
+            marked_unread: false,
             last_activity: 0,
             last_message: None,
             last_sender: None,

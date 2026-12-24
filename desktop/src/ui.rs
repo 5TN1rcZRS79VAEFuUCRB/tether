@@ -1256,7 +1256,7 @@ impl Ui {
         self.current.borrow().clone().filter(|view| view.id == id)
     }
 
-    /// It was left, or its people were blocked.
+    /// It was left, its people were blocked, or it's to be read later.
     pub fn close_if_open(self: &Rc<Self>, id: &str) {
         if self.current_id().as_deref() == Some(id) {
             self.close_conversation();
@@ -1588,6 +1588,13 @@ fn conversation_row(ui: &Rc<Ui>, shown: &Listed) -> gtk::ListBoxRow {
         }
         badge.set_valign(gtk::Align::Center);
         bottom.append(&badge);
+    } else if conversation.marked_unread {
+        let dot = gtk::Box::builder().valign(gtk::Align::Center).tooltip_text("Marked as Unread").build();
+        dot.add_css_class("unread-dot");
+        if conversation.muted {
+            dot.add_css_class("quiet");
+        }
+        bottom.append(&dot);
     }
     let text = gtk::Box::new(gtk::Orientation::Vertical, 3);
     text.set_hexpand(true);
@@ -1599,7 +1606,7 @@ fn conversation_row(ui: &Rc<Ui>, shown: &Listed) -> gtk::ListBoxRow {
     row_box.append(&text);
     let row = gtk::ListBoxRow::builder().child(&row_box).build();
     row.add_css_class("chat-row");
-    if conversation.unread > 0 {
+    if conversation.unread > 0 || conversation.marked_unread {
         row.add_css_class("unread");
     }
     row.set_widget_name(&conversation.id);

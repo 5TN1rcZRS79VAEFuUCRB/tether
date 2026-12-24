@@ -45,6 +45,7 @@ import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Forum
 import androidx.compose.material.icons.outlined.MarkChatRead
+import androidx.compose.material.icons.outlined.MarkChatUnread
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.NotificationsOff
 import androidx.compose.material.icons.outlined.PushPin
@@ -133,6 +134,8 @@ fun Conversations(
     selected: String? = null,
     /** Open a chat, at one of its messages if one was searched for. */
     onOpen: (String, String?) -> Unit,
+    /** Close the one beside the list. */
+    onClose: () -> Unit,
     onNew: () -> Unit,
     onAccount: () -> Unit,
 ) {
@@ -266,6 +269,11 @@ fun Conversations(
                     runCatching { client.sendReadReceipt(held.id) }
                 }
             },
+            onUnread = {
+                // Open, it would be read again at once.
+                if (held.id == selected) onClose()
+                scope.launch(Dispatchers.IO) { runCatching { client.markUnread(held.id) } }
+            },
             onDelete = { deleting = held },
             onDone = { holding = null },
         )
@@ -281,6 +289,7 @@ private fun ChatSheet(
     onPin: () -> Unit,
     onMute: () -> Unit,
     onRead: () -> Unit,
+    onUnread: () -> Unit,
     onDelete: () -> Unit,
     onDone: () -> Unit,
 ) {
@@ -288,8 +297,12 @@ private fun ChatSheet(
     BottomSheet(onDone) { close ->
         PersonRow(conversation.title, picture)
         // Accepting a request comes first.
-        if (conversation.unread > 0u && conversation.state == ConversationState.ACTIVE) {
-            SheetRow("Mark as Read", Icons.Outlined.MarkChatRead) { close(onRead) }
+        if (conversation.state == ConversationState.ACTIVE) {
+            if (conversation.unread > 0u || conversation.markedUnread) {
+                SheetRow("Mark as Read", Icons.Outlined.MarkChatRead) { close(onRead) }
+            } else {
+                SheetRow("Mark as Unread", Icons.Outlined.MarkChatUnread) { close(onUnread) }
+            }
         }
         SheetRow(if (conversation.pinned) "Unpin" else "Pin to Top", Icons.Outlined.PushPin) { close(onPin) }
         // Nothing comes from a group you're out of.
@@ -491,7 +504,7 @@ private fun ConversationRow(
     onClick: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
-    val unread = conversation.unread > 0u
+    val unread = conversation.unread > 0u || conversation.markedUnread
     Row(
         modifier.fillMaxWidth()
             .background(if (selected) colors.secondaryContainer else Color.Transparent)
@@ -560,7 +573,12 @@ private fun ConversationRow(
                 if (unread) {
                     // Quieter for a muted chat.
                     val (behind, on) = if (conversation.muted) colors.outline to colors.surface else colors.primary to colors.onPrimary
-                    Badge(Modifier.padding(start = 8.dp), containerColor = behind, contentColor = on) {
+                    if (conversation.unread == 0u) {
+                        Box(
+                            Modifier.padding(start = 8.dp, end = 2.dp).size(12.dp).background(behind, CircleShape)
+                                .semantics { contentDescription = "Marked as unread" },
+                        )
+                    } else Badge(Modifier.padding(start = 8.dp), containerColor = behind, contentColor = on) {
                         val count = if (conversation.unread > 99u) "99+" else conversation.unread.toString()
                         Text(count, Modifier.semantics { contentDescription = "$count unread" }.padding(horizontal = 2.dp))
                     }

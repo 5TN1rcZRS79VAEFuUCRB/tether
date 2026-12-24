@@ -399,6 +399,12 @@ impl TetherClient {
         Ok(self.client.mark_read(&conversation_id)?)
     }
 
+    /// Have a conversation stand out in this device's list again, to come
+    /// back to, until it's read.
+    pub fn mark_unread(&self, conversation_id: String) -> Result<(), TetherError> {
+        Ok(self.client.mark_unread(&conversation_id)?)
+    }
+
     /// Keep a conversation at the top of this device's list, or no longer.
     pub fn set_pinned(&self, conversation_id: String, pinned: bool) -> Result<(), TetherError> {
         Ok(self.client.set_pinned(&conversation_id, pinned)?)

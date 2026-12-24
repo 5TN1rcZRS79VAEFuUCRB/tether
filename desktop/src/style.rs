@@ -338,9 +338,17 @@ button.reaction.mine {
     border-radius: 14px;
     background-color: alpha(currentColor, 0.06);
 }
-.unread-badge.quiet {
+.unread-badge.quiet,
+.unread-dot.quiet {
     background-color: alpha(currentColor, 0.18);
     color: inherit;
+}
+.unread-dot {
+    background-color: var(--accent-bg-color);
+    border-radius: 999px;
+    min-width: 12px;
+    min-height: 12px;
+    margin-right: 3px;
 }
 .unread-badge {
     background-color: var(--accent-bg-color);

@@ -49,6 +49,13 @@ pub fn group(ui: &Rc<Ui>, id: &str) -> gio::SimpleActionGroup {
         ui.read(&id);
         ui.queue_refresh();
     });
+    add("unread", |ui, id| {
+        // Open, it would be read again at once.
+        ui.close_if_open(&id);
+        if let Err(error) = ui.client.mark_unread(&id) {
+            ui.toast(&error.to_string());
+        }
+    });
     add("pin", |ui, id| {
         let pinned = ui.client.conversation(&id).is_ok_and(|conversation| conversation.pinned);
         if let Err(error) = ui.client.set_pinned(&id, !pinned) {
@@ -267,8 +274,10 @@ pub fn menu(conversation: &Conversation, from: From) -> gio::Menu {
             if !left {
                 items.push((if conversation.pinned { "Unpin" } else { "Pin to Top" }, "pin"));
             }
-            if conversation.unread > 0 {
+            if conversation.unread > 0 || conversation.marked_unread {
                 items.push(("Mark as Read", "read"));
+            } else if !left {
+                items.push(("Mark as Unread", "unread"));
             }
             items.push(("Details", "details"));
             section(&items);

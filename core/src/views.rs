@@ -53,6 +53,8 @@ pub struct Conversation {
     /// Everyone in it except you.
     pub members: Vec<Person>,
     pub unread: u32,
+    /// Marked as unread by hand, on this device, though it's been read.
+    pub marked_unread: bool,
     pub last_activity: i64,
     pub last_message: Option<String>,
     /// Who the last message is from, where a list should say: "You", or in

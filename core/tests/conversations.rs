@@ -754,6 +754,16 @@ async fn pinned_chats_come_first_and_muting_is_remembered() {
     alice.set_pinned(&bob, false).unwrap();
     assert_eq!(order(), ["carol", "bob"]);
 
+    // Marked as unread, a chat stands out until it's read, without a number.
+    let marked = || (alice.conversation(&bob).unwrap().marked_unread, alice.unread_total().unwrap());
+    assert_eq!(marked(), (false, 0));
+    alice.mark_unread(&bob).unwrap();
+    assert_eq!(marked(), (true, 1));
+    assert_eq!(alice.conversation(&bob).unwrap().unread, 0);
+    assert_eq!(alice.first_unread(&bob).unwrap(), None, "it opens at its end, as before");
+    alice.mark_read(&bob).unwrap();
+    assert_eq!(marked(), (false, 0));
+
     alice.set_muted(&carol, true, None).unwrap();
     assert!(alice.conversation(&carol).unwrap().muted && !alice.conversation(&bob).unwrap().muted);
     alice.set_muted(&carol, false, None).unwrap();

@@ -39,7 +39,7 @@ struct ConversationsView: View {
                     }
                     .swipeActions(edge: .leading) {
                         pinButton(conversation).tint(.orange)
-                        if conversation.unread > 0, conversation.state == .active { readButton(conversation).tint(.blue) }
+                        if conversation.state == .active { readButton(conversation).tint(.blue) }
                     }
                     .swipeActions(edge: .trailing) {
                         if conversation.state == .left {
@@ -53,7 +53,7 @@ struct ConversationsView: View {
                     }
                     .contextMenu {
                         // Accepting a request comes first.
-                        if conversation.unread > 0, conversation.state == .active { readButton(conversation) }
+                        if conversation.state == .active { readButton(conversation) }
                         pinButton(conversation)
                         if conversation.state == .left {
                             deleteButton(conversation, role: .destructive)
@@ -199,8 +199,17 @@ struct ConversationsView: View {
         try? client.setMuted(conversationId: chat.id, muted: true, until: until)
     }
 
+    @ViewBuilder
     private func readButton(_ chat: Conversation) -> some View {
-        Button("Mark as Read", systemImage: "checkmark.message") { Task { await model.read(chat.id) } }
+        if chat.unread > 0 || chat.markedUnread {
+            Button("Mark as Read", systemImage: "checkmark.message") { Task { await model.read(chat.id) } }
+        } else {
+            Button("Mark as Unread", systemImage: "message.badge") {
+                // Open beside the list, it would be read again at once.
+                if open == chat.id { open = nil }
+                Task { try? await offMain { try client.markUnread(conversationId: chat.id) } }
+            }
+        }
     }
 
     private func deleteButton(_ chat: Conversation, role: ButtonRole? = nil) -> some View {
@@ -263,6 +272,9 @@ private struct ConversationRow: View {
 
     private var unread: UInt32 { isOpen && model.active ? 0 : conversation.unread }
 
+    /// Something to read, or marked as such.
+    private var standsOut: Bool { unread > 0 || conversation.markedUnread }
+
     /// What's written here but not sent.
     private var draft: String { isOpen ? "" : Drafts[conversation.id].trimmingCharacters(in: .whitespacesAndNewlines) }
 
@@ -286,17 +298,17 @@ private struct ConversationRow: View {
             Avatar(name: conversation.title, size: 52, picture: model.picture(conversation.pictureId))
             VStack(alignment: .leading, spacing: 2) {
                 HStack(alignment: .firstTextBaseline) {
-                    Text(conversation.title).font(.body.weight(unread > 0 ? .semibold : .medium))
+                    Text(conversation.title).font(.body.weight(standsOut ? .semibold : .medium))
                     if conversation.muted {
                         Image(systemName: "bell.slash.fill").font(.caption).foregroundStyle(.secondary).accessibilityLabel(conversation.mutedNote ?? "Muted")
                     }
                     Spacer(minLength: 8)
                     Text(Date(timeIntervalSince1970: Double(conversation.lastActivity) / 1000).brief)
                         .font(.footnote)
-                        .foregroundStyle(unread > 0 ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
+                        .foregroundStyle(standsOut ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
                 }
                 HStack {
-                    subtitle.font(.subheadline).foregroundStyle(unread > 0 ? .primary : .secondary)
+                    subtitle.font(.subheadline).foregroundStyle(standsOut ? .primary : .secondary)
                     Spacer(minLength: 8)
                     if conversation.pinned {
                         Image(systemName: "pin.fill").font(.caption).foregroundStyle(.secondary).accessibilityLabel("Pinned")
@@ -310,6 +322,12 @@ private struct ConversationRow: View {
                             // Muted: it's there, but doesn't call out.
                             .background(conversation.muted ? AnyShapeStyle(.gray) : AnyShapeStyle(.tint), in: .capsule)
                             .accessibilityLabel("\(unread) unread")
+                    } else if conversation.markedUnread {
+                        Circle()
+                            .fill(conversation.muted ? AnyShapeStyle(.gray) : AnyShapeStyle(.tint))
+                            .frame(width: 12, height: 12)
+                            .accessibilityElement()
+                            .accessibilityLabel("Marked as unread")
                     }
                 }
             }

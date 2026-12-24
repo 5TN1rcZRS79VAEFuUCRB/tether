@@ -289,6 +289,7 @@ private fun Signedin(
                 tether, client,
                 selected = pages.firstOrNull()?.takeIf { wide && it.startsWith(CHAT) }?.removePrefix(CHAT),
                 onOpen = ::openChat,
+                onClose = { pages = emptyList(); over = emptyList() },
                 onNew = { pages = listOf(NEW_CHAT); over = emptyList() },
                 onAccount = { pages = listOf(ACCOUNT); over = emptyList() },
             )

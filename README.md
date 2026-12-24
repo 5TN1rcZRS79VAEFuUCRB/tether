@@ -72,12 +72,13 @@ See the [privacy policy](PRIVACY.md) for what the server keeps.
   the people in it, and a message's menu (on the desktop, pointing at a
   reaction) says who reacted. People you blocked are listed in the settings, to let back
   in, and a group you're no longer in can be deleted from the list.
-  On the phones, hold a chat to pin or mute it, drag a message
+  On the phones, hold a chat to pin it, mute it or mark it
+  as unread, drag a message
   sideways to answer it (to the right on Android, to the left on iPhones and
   iPads), hold one to react, and tap one for its time. An answer can be text,
   pictures, files or a voice message. Voice messages in a row play one after
-  the other, up to twice as fast. Pinning and muting are kept on that
-  device alone. Other Android apps can share pictures, files and text into a chat. On the desktop,
+  the other, up to twice as fast. What you pin, mute or mark
+  as unread is kept on that device alone. Other Android apps can share pictures, files and text into a chat. On the desktop,
   point at a message for its buttons, drop files on a chat to send them, and
   press Ctrl+? for the keyboard shortcuts.
   Searching happens on the device, in its encrypted database: the server never

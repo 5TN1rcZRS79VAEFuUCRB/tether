@@ -217,6 +217,10 @@ CREATE TABLE drafts (
     reply_to TEXT
 );
 "#,
+    r#"
+-- Marked as unread by hand, to come back to: this device's own say.
+ALTER TABLE conversations ADD COLUMN marked INTEGER NOT NULL DEFAULT 0;
+"#,
 ];
 
 /// Open (or create) the database at `path`, unlocked with `key`.

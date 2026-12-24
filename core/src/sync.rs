@@ -123,7 +123,7 @@ pub(crate) fn apply_read(
     )?;
     if changed > 0 && reader == me {
         connection.execute(
-            "UPDATE conversations SET read_sent = MAX(read_sent, ?3),
+            "UPDATE conversations SET read_sent = MAX(read_sent, ?3), marked = 0,
              unread = (SELECT COUNT(*) FROM messages WHERE group_id = ?1 AND sender_user_id NOT IN (?2, '')
                        AND received_at > ?3 AND deleted = 0)
              WHERE group_id = ?1",

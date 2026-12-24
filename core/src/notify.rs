@@ -495,10 +495,10 @@ impl Client {
     }
 
     /// How many unread messages there are, for the number on the app's icon.
-    /// Muted conversations don't count.
+    /// A conversation marked as unread counts as one, muted ones don't.
     pub fn unread_total(&self) -> Result<u32> {
         Ok(self.db().query_row(
-            "SELECT COALESCE(SUM(unread), 0) FROM conversations
+            "SELECT COALESCE(SUM(MAX(unread, marked)), 0) FROM conversations
              WHERE state != 'left' AND merged_into IS NULL
              AND NOT (muted AND (muted_until IS NULL OR muted_until > ?1))",
             params![crate::now_ms()],
