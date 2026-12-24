@@ -6,9 +6,6 @@ import Foundation
 enum Shared {
     static let group = "group.xyz.t3500000.tether"
 
-    /// Notifications of messages, which can be answered in place.
-    static let chatCategory = "chat"
-
     /// The account's database and files.
     static var folder: URL {
         guard let container = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group) else {

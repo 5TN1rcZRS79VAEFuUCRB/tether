@@ -38,9 +38,13 @@ struct DetailsView: View {
                     .listRowBackground(Color.clear)
                 }
                 Section {
-                    Toggle(isOn: Binding { conversation.muted } set: { muted in
-                        act { try client.setMuted(conversationId: conversation.id, muted: muted) }
-                    }) { Label("Mute Notifications", systemImage: "bell.slash") }
+                    if conversation.muted {
+                        Button("Unmute", systemImage: "bell") { mute(false) }
+                    } else {
+                        Menu { MuteChoices { mute(true, until: $0) } } label: { Label("Mute", systemImage: "bell.slash") }
+                    }
+                } footer: {
+                    if let note = conversation.mutedNote { Text("\(note). Calls still ring.") }
                 }
                 if group { people }
                 if group, active { changes }
@@ -83,6 +87,10 @@ struct DetailsView: View {
                 onChanged()
             }
         }
+    }
+
+    private func mute(_ muted: Bool, until: Int64? = nil) {
+        act { try client.setMuted(conversationId: conversation.id, muted: muted, until: until) }
     }
 
     private var people: some View {

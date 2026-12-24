@@ -269,6 +269,9 @@ final class ChatTests: XCTestCase {
         wait(app.buttons["Mute"], 10)
         shot("4-held")
         app.buttons["Mute"].tap()
+        wait(app.buttons["For 1 Hour"], 10)
+        shot("4-mute-for")
+        app.buttons["Until You Turn It Back On"].tap()
         wait(app.images["Muted"], 10)
         // Across the whole row: along just the name is short enough to be a tap.
         app.cells.containing(.staticText, identifier: "bob").firstMatch.swipeRight(velocity: .slow)
@@ -471,8 +474,23 @@ final class ChatTests: XCTestCase {
         wait(app.buttons["Make a New Recovery Key"])
         shot("6-account")
 
+        let notifications = app.buttons["Notifications"]
+        // Down inside the list, not on the title: that would close it.
+        for _ in 1...4 where !notifications.isHittable {
+            let middle = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            middle.press(forDuration: 0.05, thenDragTo: middle.withOffset(CGVector(dx: 0, dy: 200)))
+        }
+        notifications.tap()
+        wait(app.switches.firstMatch, 10)
+        shot("6-notifications")
+        app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'Name Only'")).firstMatch.tap()
+        app.navigationBars["Notifications"].buttons.firstMatch.tap()
+        wait(app.buttons["Notifications"], 10)
+
         // Deleting the account starts over.
-        app.buttons["Delete Account"].tap()
+        let delete = app.buttons["Delete Account"]
+        for _ in 1...4 where !delete.isHittable { app.swipeUp(velocity: .slow) }
+        delete.tap()
         let confirm = app.textFields["Your Username"]
         wait(confirm)
         confirm.tap()

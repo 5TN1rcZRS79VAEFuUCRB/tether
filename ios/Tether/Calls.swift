@@ -150,6 +150,7 @@ final class Calls: NSObject {
         let uuid: UUID
         var conversationId: String?
         var callId: String?
+        var from = ""
         var caller = "Someone"
         var video = false
         /// Answered before the details were in.
@@ -647,10 +648,7 @@ final class Calls: NSObject {
         case .callHandled(let callId):
             if ringing?.callId == callId { stopRinging(.answeredElsewhere) }
         case .callEnded(let conversationId, let callId, let declined):
-            if let ringing, ringing.callId == callId {
-                stopRinging(.remoteEnded)
-                model.notifications.missedCall("Missed call from \(ringing.caller)", conversationId)
-            }
+            if ringing?.callId == callId { missed(.remoteEnded) }
             if let active, active.callId == callId {
                 active.ended = true
                 if active.alone || (active.dm && active.rejoining) {
@@ -679,7 +677,7 @@ final class Calls: NSObject {
         let caller = conversation.kind == .group ? "\(person) in \(conversation.title)" : person
         if let active {
             if active.callId != callId {
-                model.notifications.missedCall("\(caller) called while you were in a call", conversationId)
+                model.notifications.missedCall(conversationId, callId, from: from, "Called while you were in a call", video: video)
             }
             return
         }
@@ -689,7 +687,7 @@ final class Calls: NSObject {
         // A push may have started the ringing already.
         let pushed = ringing
         let uuid = pushed?.uuid ?? UUID()
-        ringing = Ringing(uuid: uuid, conversationId: conversationId, callId: callId, caller: caller, video: video)
+        ringing = Ringing(uuid: uuid, conversationId: conversationId, callId: callId, from: from, caller: caller, video: video)
         let update = Self.update(caller, video: video)
         if let pushed {
             provider.reportCall(with: uuid, updated: update)
@@ -700,16 +698,14 @@ final class Calls: NSObject {
                 // Silenced by a Focus, for one.
                 Task { @MainActor in
                     guard self.ringing?.uuid == uuid else { return }
-                    self.ringing = nil
-                    self.model.notifications.missedCall("Missed call from \(caller)", conversationId)
+                    self.missed(nil)
                 }
             }
         }
         Task {
             try? await Task.sleep(for: .seconds(Self.ringSeconds))
             guard ringing?.uuid == uuid else { return }
-            stopRinging(.unanswered)
-            model.notifications.missedCall("Missed call from \(caller)", conversationId)
+            missed(.unanswered)
         }
     }
 
@@ -723,6 +719,16 @@ final class Calls: NSObject {
         update.supportsUngrouping = false
         update.supportsDTMF = false
         return update
+    }
+
+    /// Nobody answered. Without a `reason` it never got to ring.
+    private func missed(_ reason: CXCallEndedReason?) {
+        guard let ringing else { return }
+        if let conversationId = ringing.conversationId, let callId = ringing.callId {
+            let text = ringing.video ? "Missed video call" : "Missed call"
+            model.notifications.missedCall(conversationId, callId, from: ringing.from, text, video: ringing.video)
+        }
+        if let reason { stopRinging(reason) } else { self.ringing = nil }
     }
 
     private func stopRinging(_ reason: CXCallEndedReason) {

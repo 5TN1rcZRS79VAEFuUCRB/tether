@@ -44,6 +44,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
         let fetched = await model.wake(connect: false)
         // Let what arrived be shown before iOS puts Tether back to sleep.
         try? await Task.sleep(for: .seconds(1))
+        await model.notifications.settled()
         model.notifications.sounded = false
         if fetched { model.notifications.clearPushed() }
         return fetched ? .newData : .failed

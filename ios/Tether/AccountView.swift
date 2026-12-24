@@ -44,6 +44,9 @@ struct AccountView: View {
                     }
                 }
                 .disabled(busy)
+                Section {
+                    NavigationLink { NotificationsView(client: client) } label: { Label("Notifications", systemImage: "bell.badge") }
+                }
                 Section { Button("Link a Device", systemImage: "laptopcomputer.and.iphone") { linking = true } }
                 RecoverySection(client: client, key: $newKey)
                 Section {

@@ -107,6 +107,14 @@ final class AppModel {
         }
     }
 
+    /// Call someone back, from the notification that they called.
+    func call(_ conversation: String, video: Bool) async {
+        await start()
+        openRequest = conversation
+        guard let chat = try? client?.conversation(conversationId: conversation) else { return }
+        calls.start(chat, video: video)
+    }
+
     /// Tell the server where to send pushes.
     func registerPush() {
         guard let client, pushToken != nil || calls.voipToken != nil else { return }
@@ -150,6 +158,7 @@ final class AppModel {
                 clearRead()
             }
         case .background:
+            notifications.count()
             if !calls.busy { client?.disconnect() }
         default:
             break
@@ -208,12 +217,14 @@ final class AppModel {
             pictureVersion += 1
         }
         calls.heard(event)
-        if case .conversationsChanged = event {
-            clearRead()
-        }
-        if case .message(let message, let silent) = event, !silent, announces(message),
-           let conversation = try? client?.conversation(conversationId: message.conversationId), !conversation.muted {
-            notifications.message(message, in: conversation, late: !fresh(message))
+        switch event {
+        case .conversationsChanged: clearRead()
+        case .message: notifications.count()
+        case .announced(let announcement):
+            if isNews(announcement) { notifications.announce(announcement, late: !isFresh(announcement)) }
+        case .announcementChanged(let announcement): notifications.change(announcement)
+        case .announcementGone(let conversation, let id): notifications.withdraw(conversation, id)
+        default: break
         }
         events.send(event)
     }
@@ -225,24 +236,19 @@ final class AppModel {
         }
     }
 
-    private func announces(_ message: Message) -> Bool {
-        switch message.body {
-        case .text, .attachment: break
-        // Calls ring instead.
-        default: return false
-        }
-        if message.outgoing { return false }
+    /// Whether something worth a notification isn't on screen already.
+    private func isNews(_ announcement: Announcement) -> Bool {
         // In the background (woken by a push) everything new is news; what
         // piled up while iOS kept Tether asleep is merged (see `late`).
         if UIApplication.shared.applicationState == .background { return true }
         // Opening Tether fetches what piled up; the list shows that already.
         // (Not `active`: that's still false while a tap is opening Tether.)
-        return fresh(message) && visible != message.conversationId
+        return isFresh(announcement) && visible != announcement.conversationId
     }
 
     /// Came in just now, not while Tether was kept from running.
-    private func fresh(_ message: Message) -> Bool {
-        Int64(Date().timeIntervalSince1970 * 1000) - message.receivedAt < 60_000
+    private func isFresh(_ announcement: Announcement) -> Bool {
+        Int64(Date.now.timeIntervalSince1970 * 1000) - announcement.at < 60_000
     }
 
     private static var folder: URL { Shared.folder }

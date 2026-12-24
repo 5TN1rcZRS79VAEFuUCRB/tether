@@ -417,6 +417,7 @@ struct ChatView: View {
             if reading { try client.markRead(conversationId: id) }
             return loaded
         }
+        if reading { model.notifications.count() }
         if let loaded {
             // What's under messages eases in. New messages don't: scrolling
             // to them is the movement, and the two animated together made

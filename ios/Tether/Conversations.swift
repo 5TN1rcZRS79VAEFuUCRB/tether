@@ -14,6 +14,8 @@ struct ConversationsView: View {
     @State private var loaded = false
     @State private var starting = false
     @State private var startError: String?
+    /// Being asked for how long, after swiping.
+    @State private var muting: Conversation?
 
     private enum Sheet: String, Identifiable {
         case new, group, account
@@ -33,11 +35,21 @@ struct ConversationsView: View {
                         pinButton(conversation).tint(.orange)
                         if conversation.unread > 0 { readButton(conversation).tint(.blue) }
                     }
-                    .swipeActions(edge: .trailing) { muteButton(conversation).tint(.indigo) }
+                    .swipeActions(edge: .trailing) {
+                        if conversation.muted {
+                            unmuteButton(conversation).tint(.indigo)
+                        } else {
+                            Button("Mute", systemImage: "bell.slash") { muting = conversation }.tint(.indigo)
+                        }
+                    }
                     .contextMenu {
                         if conversation.unread > 0 { readButton(conversation) }
                         pinButton(conversation)
-                        muteButton(conversation)
+                        if conversation.muted {
+                            unmuteButton(conversation)
+                        } else {
+                            Menu("Mute", systemImage: "bell.slash") { MuteChoices { mute(conversation, until: $0) } }
+                        }
                     }
                 }
                 if let username = searchedUsername { startRow(username) }
@@ -84,6 +96,12 @@ struct ConversationsView: View {
             }
         }
         .navigationSplitViewStyle(.balanced)
+        .confirmationDialog(
+            "Mute \(muting?.title ?? "")", isPresented: Binding { muting != nil } set: { if !$0 { muting = nil } },
+            titleVisibility: .visible, presenting: muting
+        ) { chat in
+            MuteChoices { mute(chat, until: $0) }
+        }
         .task { await reload() }
         .onReceive(model.events) { event in
             if case .typing(let conversation) = event {
@@ -121,10 +139,12 @@ struct ConversationsView: View {
         }
     }
 
-    private func muteButton(_ chat: Conversation) -> some View {
-        Button(chat.muted ? "Unmute" : "Mute", systemImage: chat.muted ? "bell" : "bell.slash") {
-            try? client.setMuted(conversationId: chat.id, muted: !chat.muted)
-        }
+    private func unmuteButton(_ chat: Conversation) -> some View {
+        Button("Unmute", systemImage: "bell") { try? client.setMuted(conversationId: chat.id, muted: false, until: nil) }
+    }
+
+    private func mute(_ chat: Conversation, until: Int64?) {
+        try? client.setMuted(conversationId: chat.id, muted: true, until: until)
     }
 
     private func readButton(_ chat: Conversation) -> some View {
@@ -226,7 +246,7 @@ private struct ConversationRow: View {
                 HStack(alignment: .firstTextBaseline) {
                     Text(conversation.title).font(.body.weight(unread > 0 ? .semibold : .medium))
                     if conversation.muted {
-                        Image(systemName: "bell.slash.fill").font(.caption).foregroundStyle(.secondary).accessibilityLabel("Muted")
+                        Image(systemName: "bell.slash.fill").font(.caption).foregroundStyle(.secondary).accessibilityLabel(conversation.mutedNote ?? "Muted")
                     }
                     Spacer(minLength: 8)
                     Text(Date(timeIntervalSince1970: Double(conversation.lastActivity) / 1000).brief)

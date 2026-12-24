@@ -3,8 +3,9 @@ import UserNotifications
 
 /// What shows outside the app. Pushes for messages are shown by the
 /// notification extension; this shows what arrives while Tether is live,
-/// and handles taps and clearing. (Before the extension, the push said
-/// "New message" and the app replaced it when iOS let it run.)
+/// and handles taps, clearing, and the number on the icon. (Before the
+/// extension, the push said "New message" and the app replaced it when iOS
+/// let it run.)
 @MainActor
 final class Notifications: NSObject, UNUserNotificationCenterDelegate {
     private unowned let model: AppModel
@@ -13,22 +14,29 @@ final class Notifications: NSObject, UNUserNotificationCenterDelegate {
     var sounded = false
     /// Messages that waited, by conversation, merged into one notification.
     private var late: [String: Int] = [:]
+    /// What's being done, one thing after the other: a message's
+    /// notification has to be up before it can change or go.
+    private var work: Task<Void, Never>?
+    private var counting = false
 
     init(model: AppModel) {
         self.model = model
         super.init()
         center.delegate = self
+        // Not from a locked phone by whoever picks it up.
+        let write = { (title: String) in
+            UNTextInputNotificationAction(
+                identifier: Self.reply, title: title, options: .authenticationRequired,
+                icon: UNNotificationActionIcon(systemImageName: "arrowshape.turn.up.left"),
+                textInputButtonTitle: "Send", textInputPlaceholder: "Message"
+            )
+        }
         // The notification extension's have these too.
         center.setNotificationCategories([
             UNNotificationCategory(
-                identifier: Shared.chatCategory,
+                identifier: Notice.chat,
                 actions: [
-                    // Not from a locked phone by whoever picks it up.
-                    UNTextInputNotificationAction(
-                        identifier: Self.reply, title: "Reply", options: .authenticationRequired,
-                        icon: UNNotificationActionIcon(systemImageName: "arrowshape.turn.up.left"),
-                        textInputButtonTitle: "Send", textInputPlaceholder: "Message"
-                    ),
+                    write("Reply"),
                     UNNotificationAction(
                         identifier: Self.markRead, title: "Mark as Read", options: .authenticationRequired,
                         icon: UNNotificationActionIcon(systemImageName: "checkmark.message")
@@ -36,10 +44,21 @@ final class Notifications: NSObject, UNUserNotificationCenterDelegate {
                 ],
                 intentIdentifiers: []
             ),
+            UNNotificationCategory(
+                identifier: Notice.missed,
+                actions: [
+                    UNNotificationAction(
+                        identifier: Self.callBack, title: "Call Back", options: .foreground,
+                        icon: UNNotificationActionIcon(systemImageName: "phone")
+                    ),
+                    write("Message"),
+                ],
+                intentIdentifiers: []
+            ),
         ])
     }
 
-    private nonisolated static let reply = "reply", markRead = "read"
+    private nonisolated static let reply = "reply", markRead = "read", callBack = "call"
 
     func ask() {
         #if DEBUG
@@ -47,90 +66,127 @@ final class Notifications: NSObject, UNUserNotificationCenterDelegate {
         if ProcessInfo.processInfo.environment["TETHER_SERVER"] != nil { return }
         #endif
         Task {
-            _ = try? await center.requestAuthorization(options: [.alert, .sound])
+            _ = try? await center.requestAuthorization(options: [.alert, .sound, .badge])
             UIApplication.shared.registerForRemoteNotifications()
         }
     }
 
+    private func then(_ next: @escaping @MainActor () async -> Void) {
+        work = Task { [work] in
+            await work?.value
+            await next()
+        }
+    }
+
+    /// Once everything so far is up, or gone.
+    func settled() async { await work?.value }
+
+    /// Something new, as the core tells it.
+    ///
     /// `late`: it waited on the server while iOS kept Tether from running,
     /// so its "New message" was shown long ago. Several of those at once
     /// would be a burst: they share one quiet notification per chat.
-    func message(_ message: Message, in conversation: Conversation, late isLate: Bool = false) {
-        var id = message.id, body = message.preview, quiet = false
+    func announce(_ announcement: Announcement, late isLate: Bool = false) {
+        guard let client = model.client else { return }
+        var announcement = announcement
+        var name = Notice.identifier(announcement.conversationId, announcement.id)
+        // Nor into a call: the others would hear it.
+        let sound = !sounded && !isLate && model.calls.active == nil
         if isLate {
-            let count = (late[conversation.id] ?? 0) + 1
-            late[conversation.id] = count
-            id = "late-\(conversation.id)"
-            if count > 1 { body += "\n…and \(count - 1) more" }
-            quiet = true
+            let count = (late[announcement.conversationId] ?? 0) + 1
+            late[announcement.conversationId] = count
+            name = "late-\(announcement.conversationId)"
+            if count > 1 { announcement.text += "\n…and \(count - 1) more" }
         }
-        show(
-            id: id,
-            title: message.senderUsername,
-            subtitle: conversation.kind == .group ? conversation.title : "",
-            body: body,
-            conversation: conversation.id,
-            quiet: quiet,
-            answerable: conversation.state == .active
-        )
+        then { [center, announcement, name] in
+            let photo = await Notice.photo(announcement, client)
+            let content = Notice.content(announcement, client, sound: sound, photo: photo)
+            try? await center.add(UNNotificationRequest(identifier: name, content: content, trigger: nil))
+        }
+    }
+
+    /// A message was edited.
+    func change(_ announcement: Announcement) {
+        guard let client = model.client else { return }
+        then { [center] in await center.change(announcement, client) }
+    }
+
+    /// A message was deleted, or a reaction taken back.
+    func withdraw(_ conversation: String, _ id: String) {
+        let name = Notice.identifier(conversation, id)
+        then { [center] in await center.remove { Notice.identifier($0) == name } }
+    }
+
+    /// A call that rang here, or couldn't. (Ones that were over before this
+    /// iPhone heard of them come from the core.)
+    func missedCall(_ conversationId: String, _ callId: String, from: String, _ text: String, video: Bool) {
+        guard let client = model.client, let conversation = try? client.conversation(conversationId: conversationId) else { return }
+        let hidden = client.notificationSettings().content == .nothing
+        let name = hidden ? "Tether" : (try? client.person(userId: from).username) ?? "Someone"
+        let group = conversation.kind == .group && !hidden
+        announce(Announcement(
+            conversationId: conversationId, id: callId, kind: .missedCall(video: video), messageId: "",
+            senderUserId: hidden ? "" : from, senderUsername: name, title: group ? conversation.title : name, group: group,
+            text: text, picture: nil, canReply: conversation.state == .active && !hidden, mention: false,
+            at: Int64(Date.now.timeIntervalSince1970 * 1000)
+        ))
     }
 
     /// A reply from a notification that didn't go.
     func notSent(_ problem: String, _ conversation: String) {
-        show(id: UUID().uuidString, title: "Your reply wasn't sent", subtitle: "", body: problem, conversation: conversation)
-    }
-
-    func missedCall(_ text: String, _ conversation: String) {
-        show(id: UUID().uuidString, title: text, subtitle: "", body: "", conversation: conversation)
-    }
-
-    private func show(id: String, title: String, subtitle: String, body: String, conversation: String, quiet: Bool = false, answerable: Bool = false) {
         let content = UNMutableNotificationContent()
-        content.title = title
-        content.subtitle = subtitle
-        content.body = body
+        content.title = "Your reply wasn't sent"
+        content.body = problem
         content.threadIdentifier = conversation
         content.userInfo = ["conversation": conversation]
-        content.sound = sounded || quiet ? nil : .default
-        if answerable { content.categoryIdentifier = Shared.chatCategory }
-        center.add(UNNotificationRequest(identifier: id, content: content, trigger: nil))
+        content.sound = .default
+        then { [center] in
+            try? await center.add(UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil))
+        }
+    }
+
+    /// Put how many unread messages there are on the icon.
+    func count() {
+        if counting { return }
+        counting = true
+        then { [self] in
+            counting = false
+            guard let client = model.client, let unread = try? await offMain({ try client.unreadTotal() }) else { return }
+            try? await center.setBadgeCount(Int(unread))
+        }
     }
 
     /// Opened, so its notifications are old news.
     func clear(_ conversation: String) {
         late[conversation] = nil
-        remove { $0 == conversation }
+        then { [center] in await center.remove { Notice.conversation($0) == conversation } }
+        count()
     }
 
     /// Read on another device: its notifications here are old news.
     func clearRead(_ isRead: @escaping @MainActor (String) -> Bool) {
-        Task {
-            let old = await center.deliveredNotifications()
-                .filter { ($0.request.content.userInfo["conversation"] as? String).map(isRead) ?? false }
-            for notification in old {
-                if let id = notification.request.content.userInfo["conversation"] as? String { late[id] = nil }
-            }
-            center.removeDeliveredNotifications(withIdentifiers: old.map(\.request.identifier))
+        then { [self] in
+            let shown = await center.deliveredNotifications().map(\.request.content)
+            let read = Set(shown.filter(Notice.isUnread).compactMap(Notice.conversation)).filter { isRead($0) }
+            if read.isEmpty { return }
+            for conversation in read { late[conversation] = nil }
+            await center.remove { Notice.isUnread($0) && Notice.conversation($0).map(read.contains) ?? false }
         }
+        count()
     }
 
+    /// With the account gone, or as they may show what they shouldn't any more.
     func clearAll() {
         late = [:]
-        center.removeAllDeliveredNotifications()
+        then { [self] in
+            center.removeAllDeliveredNotifications()
+            if model.client == nil { try? await center.setBadgeCount(0) }
+        }
     }
 
     /// The "New message" ones, once the real ones are in.
     func clearPushed() {
-        remove { $0 == nil }
-    }
-
-    private func remove(_ matching: @escaping @Sendable (String?) -> Bool) {
-        Task {
-            let old = await center.deliveredNotifications()
-                .filter { matching($0.request.content.userInfo["conversation"] as? String) }
-                .map(\.request.identifier)
-            center.removeDeliveredNotifications(withIdentifiers: old)
-        }
+        then { [center] in await center.remove { Notice.conversation($0) == nil } }
     }
 
     // Not the async versions of these: they answer iOS from a background
@@ -140,7 +196,7 @@ final class Notifications: NSObject, UNUserNotificationCenterDelegate {
         withCompletionHandler completion: @escaping (UNNotificationPresentationOptions) -> Void
     ) {
         // With Tether open, the push has nothing to add.
-        let pushed = notification.request.content.userInfo["conversation"] == nil
+        let pushed = Notice.conversation(notification.request.content) == nil
         DispatchQueue.main.async { completion(pushed ? [] : [.banner, .list, .sound]) }
     }
 
@@ -148,7 +204,9 @@ final class Notifications: NSObject, UNUserNotificationCenterDelegate {
         _ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
         withCompletionHandler completion: @escaping () -> Void
     ) {
-        let conversation = response.notification.request.content.userInfo["conversation"] as? String
+        let content = response.notification.request.content
+        let conversation = Notice.conversation(content)
+        let video = content.userInfo["video"] as? Bool ?? false
         let action = response.actionIdentifier
         let text = (response as? UNTextInputNotificationResponse)?.userText.trimmingCharacters(in: .whitespacesAndNewlines)
         DispatchQueue.main.async {
@@ -163,6 +221,11 @@ final class Notifications: NSObject, UNUserNotificationCenterDelegate {
                         } else if let text, !text.isEmpty {
                             await self.model.reply(text, in: conversation)
                         }
+                        completion()
+                    }
+                case Self.callBack:
+                    Task {
+                        await self.model.call(conversation, video: video)
                         completion()
                     }
                 case UNNotificationDefaultActionIdentifier:
