@@ -219,6 +219,7 @@ pub(crate) fn of_message(
         MessageBody::Notice { .. } | MessageBody::Deleted => return None,
     };
     let mention = mention && place.group;
+    let text = if place.request { format!("Message request: {text}") } else { text };
     // Calls ring in a muted conversation too.
     let call = matches!(kind, AnnouncementKind::MissedCall { .. });
     if place.muted && !call && !(mention && settings.mentions) {

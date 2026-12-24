@@ -106,6 +106,28 @@ async fn edits_and_deletes_reach_the_notification() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn deleted_messages_arent_unread() {
+    let People { alice, bob, dm, .. } = alice_and_bob("").await;
+    let unread = || (alice.conversation(&dm).unwrap().unread, alice.unread_total().unwrap());
+    let seen = bob.send_text(&dm, "seen already").await.unwrap();
+    news(&alice).await;
+    alice.mark_read(&dm).unwrap();
+    let mut sent = Vec::new();
+    for text in ["one", "two", "three"] {
+        sent.push(bob.send_text(&dm, text).await.unwrap());
+        // Told apart by when they arrived.
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    news(&alice).await;
+    assert_eq!(unread(), (3, 3));
+    for (message, left) in [(&seen, 3), (&sent[1], 2), (&sent[2], 1), (&sent[2], 1), (&sent[0], 0)] {
+        bob.delete_message(&dm, &message.id).await.unwrap();
+        news(&alice).await;
+        assert_eq!(unread(), (left, left));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn reactions_to_your_messages_are_told_if_you_like() {
     let People { alice, bob, dm, .. } = alice_and_bob("").await;
     let hers = alice.send_text(&dm, "I'm on my way").await.unwrap();
@@ -208,7 +230,7 @@ async fn strangers_ask_first() {
     let told = news(&alice).await;
     let one = &told.announced[0];
     assert_eq!((one.kind, one.can_reply, one.picture.is_none()), (AnnouncementKind::Request, false, true));
-    assert_eq!((one.title.as_str(), one.text.as_str()), ("carol", "📷 Photo"));
+    assert_eq!((one.title.as_str(), one.text.as_str()), ("carol", "Message request: 📷 Photo"));
 }
 
 #[tokio::test(flavor = "multi_thread")]

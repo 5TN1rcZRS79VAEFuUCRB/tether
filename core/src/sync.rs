@@ -153,7 +153,8 @@ pub(crate) fn apply_read(
     if changed > 0 && reader == me {
         connection.execute(
             "UPDATE conversations SET read_sent = MAX(read_sent, ?3),
-             unread = (SELECT COUNT(*) FROM messages WHERE group_id = ?1 AND sender_user_id != ?2 AND received_at > ?3)
+             unread = (SELECT COUNT(*) FROM messages WHERE group_id = ?1 AND sender_user_id NOT IN (?2, '')
+                       AND received_at > ?3 AND deleted = 0)
              WHERE group_id = ?1",
             params![conversation_id, me, until],
         )?;
@@ -163,10 +164,23 @@ pub(crate) fn apply_read(
 
 pub(crate) fn apply_delete(
     connection: &Connection,
+    me: &str,
     conversation_id: &str,
     message_id: &str,
     deleter: &str,
 ) -> Result<bool> {
+    // Nobody has to read it any more. The unread ones are the newest.
+    if deleter != me {
+        connection.execute(
+            "UPDATE conversations SET unread = unread - 1
+             WHERE group_id = ?1 AND unread > (
+                 SELECT COUNT(*) FROM messages later JOIN messages this ON later.received_at > this.received_at
+                 WHERE this.group_id = ?1 AND this.id = ?2 AND later.group_id = ?1
+                 AND later.sender_user_id NOT IN (?4, '') AND later.deleted = 0)
+             AND EXISTS (SELECT 1 FROM messages WHERE group_id = ?1 AND id = ?2 AND sender_user_id = ?3 AND deleted = 0)",
+            params![conversation_id, message_id, deleter, me],
+        )?;
+    }
     let changed = connection.execute(
         "UPDATE messages SET deleted = 1, edited_at = NULL, body = '{\"type\":\"deleted\"}'
          WHERE group_id = ?1 AND id = ?2 AND sender_user_id = ?3",
@@ -639,7 +653,7 @@ impl Client {
             }
             Body::Delete { target } => {
                 let file = crate::attachments::file_of(connection, conversation_id, target)?;
-                if apply_delete(connection, conversation_id, target, sender)? {
+                if apply_delete(connection, &me, conversation_id, target, sender)? {
                     if let Some(file) = file {
                         self.forget_file(&file);
                     }

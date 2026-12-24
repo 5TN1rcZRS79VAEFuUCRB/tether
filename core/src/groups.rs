@@ -1142,7 +1142,8 @@ impl Client {
         self.send_envelope(conversation_id, &Envelope::new(Body::Delete { target: message_id.to_owned() }), false)
             .await?;
         let file = crate::attachments::file_of(&self.db(), conversation_id, message_id)?;
-        if crate::sync::apply_delete(&self.db(), conversation_id, message_id, &self.account().user_id)?
+        let me = &self.account().user_id;
+        if crate::sync::apply_delete(&self.db(), me, conversation_id, message_id, me)?
             && let Some(file) = file
         {
             self.forget_file(&file);

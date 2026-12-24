@@ -323,7 +323,8 @@ impl Client {
             // The others hear it's deleted once they can, in case it did
             // get through.
             Some("sending") => {
-                crate::sync::apply_delete(&connection, conversation_id, message_id, &self.inner.account.user_id)?;
+                let me = &self.inner.account.user_id;
+                crate::sync::apply_delete(&connection, me, conversation_id, message_id, me)?;
             }
             Some("failed") => {
                 connection.execute(
