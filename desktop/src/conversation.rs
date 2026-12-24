@@ -1666,12 +1666,12 @@ impl ConversationView {
         let mut slow = false;
         // "Seen" goes under your newest message only.
         let newest_mine =
-            if self.until.get().is_some() { None } else { messages.iter().rposition(|message| message.outgoing) };
+            if self.until.get().is_some() { None } else { messages.iter().rfind(|message| message.outgoing) };
         let mut previous: Option<&Message> = None;
         let parts = parts(&messages, self.new_from.borrow().as_deref());
         for (index, message) in messages.iter().enumerate() {
             slow |= message.status == MessageStatus::Sending && !sending_slowly(message);
-            let mut shown = shown(&ui, message, previous, newest_mine == Some(index), group, parts[index].clone());
+            let mut shown = shown(&ui, message, previous, newest_mine, group, parts[index].clone());
             shown.new = self.new_from.borrow().as_ref() == Some(&message.id);
             let row = match old.remove(&message.id) {
                 Some(row) if row.shown == shown && !row.stale => row,
@@ -1772,14 +1772,14 @@ impl ConversationView {
         }
         let group = self.conversation().is_some_and(|conversation| conversation.kind == ConversationKind::Group);
         // "Seen" goes under your newest message only.
-        let newest_mine = if mine_shown { None } else { older.iter().rposition(|message| message.outgoing) };
+        let newest_mine = if mine_shown { None } else { older.iter().rfind(|message| message.outgoing) };
         let mut rows = Vec::with_capacity(older.len() + self.rows.borrow().len());
         // In a block of their own, on top.
         let block = self.new_block(0);
         let mut previous: Option<&Message> = None;
         let parts = parts(&older, self.new_from.borrow().as_deref());
         for (index, message) in older.iter().enumerate() {
-            let mut shown = shown(&ui, message, previous, newest_mine == Some(index), group, parts[index].clone());
+            let mut shown = shown(&ui, message, previous, newest_mine, group, parts[index].clone());
             shown.new = self.new_from.borrow().as_ref() == Some(&message.id);
             let (widget, label, notes) = self.message_widget(&ui, &shown, false);
             block.append(&widget);
@@ -3887,6 +3887,11 @@ fn members<'a>(message: &'a Message, part: &'a Part) -> &'a [Message] {
     }
 }
 
+/// Whoever has seen this one has seen all that's shown with it.
+fn latest<'a>(message: &'a Message, part: &'a Part) -> &'a Message {
+    members(message, part).iter().max_by_key(|member| member.received_at).unwrap_or(message)
+}
+
 /// The ones that weren't sent, of a message and what's shown with it.
 fn unsent(message: &Message, part: &Part) -> Vec<String> {
     let members = members(message, part);
@@ -3942,7 +3947,7 @@ fn notes(message: &Message, part: &Part, newest: bool, group: bool) -> String {
             notes.extend(sending(message, part));
         }
         // A group shows who instead, with their pictures.
-        MessageStatus::Sent if newest && message.seen_by > 0 && !group => notes.push("Seen".to_owned()),
+        MessageStatus::Sent if newest && latest(message, part).seen_by > 0 && !group => notes.push("Seen".to_owned()),
         _ => {}
     }
     notes.join(" · ")
@@ -3975,7 +3980,21 @@ fn continues(previous: &Message, message: &Message) -> bool {
 }
 
 /// How a message looks, coming after the one before it.
-fn shown(ui: &Ui, message: &Message, previous: Option<&Message>, newest_mine: bool, group: bool, part: Part) -> Shown {
+fn shown(
+    ui: &Ui,
+    message: &Message,
+    previous: Option<&Message>,
+    newest_mine: Option<&Message>,
+    group: bool,
+    part: Part,
+) -> Shown {
+    let latest = latest(message, &part);
+    let newest = newest_mine.is_some_and(|mine| mine.id == latest.id);
+    let seen = if newest && group && latest.status == MessageStatus::Sent {
+        latest.readers.iter().map(|reader| (reader.username.clone(), ui.picture(&reader.user_id))).collect()
+    } else {
+        Vec::new()
+    };
     let continues = previous.is_some_and(|previous| continues(previous, message));
     // Leaving out what changes without looking any different, other than in
     // the notes.
@@ -4002,18 +4021,14 @@ fn shown(ui: &Ui, message: &Message, previous: Option<&Message>, newest_mine: bo
             Part::Leads(_) if message.status != MessageStatus::Failed && !unsent(message, &part).is_empty() => {
                 "Some not sent".to_owned()
             }
-            _ => notes(message, &part, newest_mine, group),
+            _ => notes(message, &part, newest, group),
         },
         part: match &part {
             Part::Leads(members) => Part::Leads(members.iter().map(looks).collect()),
             _ => part,
         },
         picture: if continues { None } else { ui.picture(&message.sender_user_id) },
-        seen: if newest_mine && group && message.status == MessageStatus::Sent {
-            message.readers.iter().map(|reader| (reader.username.clone(), ui.picture(&reader.user_id))).collect()
-        } else {
-            Vec::new()
-        },
+        seen,
     }
 }
 

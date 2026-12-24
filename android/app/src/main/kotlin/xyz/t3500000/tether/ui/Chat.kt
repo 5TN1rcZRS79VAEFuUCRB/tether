@@ -635,7 +635,7 @@ fun Chat(
             contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 4.dp, vertical = 12.dp),
         ) {
             // Newest first: the one before a message is the next one in the list.
-            val newestMine = messages.indexOfFirst { it.outgoing }
+            val newestMine = messages.firstOrNull { it.outgoing }?.id
             itemsIndexed(messages, key = { _, message -> message.id }) { index, message ->
                 val album = albums[message.id]
                 // Shown with the first of its album.
@@ -660,7 +660,7 @@ fun Chat(
                     deleted = deleted ?: 1,
                     modifier = Modifier,
                     heading = !continues,
-                    showSeen = index == newestMine,
+                    showSeen = message.id == newestMine || album?.any { it.id == newestMine } == true,
                     picture = rememberPicture(tether, message.senderUserId.takeIf { !continues }),
                     pictureOf = { rememberPicture(tether, it) },
                     onJoin = onJoin,
@@ -930,6 +930,8 @@ private fun MessageItem(
     val body = message.body
     // Of everything shown here, what's on its way, and what wasn't sent.
     val shown = album ?: listOf(message)
+    // Whoever has seen this one has seen all of them.
+    val latest = shown.maxBy { it.receivedAt }
     val sending = shown.filter { it.status == MessageStatus.SENDING }
     val unsent = shown.filter {
         it.status == MessageStatus.FAILED && (it.body is MessageBody.Text || it.body is MessageBody.Attachment)
@@ -1073,7 +1075,7 @@ private fun MessageItem(
                     message.status == MessageStatus.FAILED -> "Not sent"
                     unsent.isNotEmpty() -> "Some not sent"
                     // A group shows who instead, with their pictures.
-                    showSeen && message.seenBy > 0u && !group -> "Seen"
+                    showSeen && latest.seenBy > 0u && !group -> "Seen"
                     else -> null
                 },
             )
@@ -1101,7 +1103,7 @@ private fun MessageItem(
                 }
             }
             // In a group, who has read your newest message, as little pictures.
-            val seen = if (showSeen && group && message.status == MessageStatus.SENT) message.readers else emptyList()
+            val seen = if (showSeen && group && latest.status == MessageStatus.SENT) latest.readers else emptyList()
             AnimatedVisibility(seen.isNotEmpty(), enter = fadeIn() + expandVertically(), exit = fadeOut() + shrinkVertically()) {
                 val names = seen.joinToString(", ") { it.username }
                 Row(
@@ -1150,8 +1152,8 @@ private fun MessageItem(
                 }
                 val seen = when {
                     !outgoing || message.status != MessageStatus.SENT || !answerable -> null
-                    message.seenBy == 0u -> "Sent"
-                    group -> "Seen by ${message.readers.joinToString(", ") { it.username }}"
+                    latest.seenBy == 0u -> "Sent"
+                    group -> "Seen by ${latest.readers.joinToString(", ") { it.username }}"
                     else -> "Seen"
                 }
                 Text(
