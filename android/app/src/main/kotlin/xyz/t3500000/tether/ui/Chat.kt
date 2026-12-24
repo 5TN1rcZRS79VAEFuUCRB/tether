@@ -40,8 +40,6 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -1485,7 +1483,7 @@ private fun Composer(
     LaunchedEffect(replyingTo?.id) {
         if (replyingTo != null) runCatching { focus.requestFocus() }
     }
-    Column(Modifier.fillMaxWidth().navigationBarsPadding().imePadding()) {
+    Column(Modifier.fillMaxWidth().besideTheEdges()) {
         replyingTo?.let { message ->
             Row(
                 Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp, top = 4.dp).height(IntrinsicSize.Min),
@@ -1643,7 +1641,7 @@ private fun EditBox(original: String, onSave: (String) -> Unit, onCancel: () -> 
 private fun LeftBar(conversation: Conversation, client: TetherClient, onDeleted: () -> Unit) {
     var deleting by remember { mutableStateOf(false) }
     Surface(color = MaterialTheme.colorScheme.surfaceContainer) {
-        Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        Column(Modifier.fillMaxWidth().besideTheEdges().padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             Text("You're no longer in this group.", textAlign = TextAlign.Center)
             TextButton({ deleting = true }) { Text("Delete Chat", color = MaterialTheme.colorScheme.error) }
         }
@@ -1662,7 +1660,7 @@ private fun RequestBar(tether: Tether, conversation: Conversation, client: Tethe
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
         shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
     ) {
-        Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        Column(Modifier.fillMaxWidth().besideTheEdges().padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             Avatar(conversation.title, 64.dp, rememberPicture(tether, pictureId(conversation)))
             Text(
                 if (group) "You were added to ${conversation.title}" else "${conversation.title} wants to message you",
