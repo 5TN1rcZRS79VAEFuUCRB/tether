@@ -5740,6 +5740,7 @@ dependencies = [
  "tokio-tungstenite 0.30.0",
  "tracing",
  "tracing-subscriber",
+ "unicode-normalization",
  "uuid",
  "x25519-dalek 2.0.1",
 ]

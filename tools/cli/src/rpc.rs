@@ -331,7 +331,7 @@ fn message_json(client: &Client, message: &Message, silent: bool) -> Value {
             "voice": attachment.voice,
             "duration_ms": attachment.duration_ms,
         }),
-        MessageBody::Call { call_id, video, ended } => {
+        MessageBody::Call { call_id, video, ended, .. } => {
             json!({"type": "call", "call_id": call_id, "video": video, "ended": ended})
         }
         MessageBody::Notice { text } => json!({"type": "notice", "text": text}),

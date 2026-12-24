@@ -1068,6 +1068,23 @@ impl Client {
         self.send_attached(conversation_id, attachment).await
     }
 
+    /// Send a file that came with another message.
+    pub(crate) async fn send_again(&self, conversation_id: &str, file: Attachment, album: Option<Album>) -> Result<()> {
+        let bytes = self.download_attachment(&file).await?;
+        // With a key of its own: nobody can tell that it's the same one.
+        let fresh = self.prepare_attachment(&bytes, &file.mime, &file.name).await?;
+        let attachment = Attachment {
+            blob_id: fresh.blob_id,
+            key: fresh.key,
+            sha256: fresh.sha256,
+            size: fresh.size,
+            album,
+            ..file
+        };
+        self.send_attached(conversation_id, attachment).await?;
+        Ok(())
+    }
+
     pub(crate) async fn upload_attachment(&self, bytes: &[u8], mime: &str, name: &str) -> Result<Attachment> {
         let (mut attachment, ciphertext) = encrypt_file(bytes, mime, name)?;
         attachment.blob_id = self.upload_blob(ciphertext.clone()).await?;
@@ -1179,7 +1196,7 @@ impl Client {
         self.send_body(
             conversation_id,
             Body::Call { call_id: call_id.clone(), action: CallAction::Start { video } },
-            MessageBody::Call { call_id: call_id.clone(), video, ended: false },
+            MessageBody::Call { call_id: call_id.clone(), video, ended: false, record: Default::default() },
             true,
         )
         .await?;
@@ -1202,6 +1219,8 @@ impl Client {
                 tracing::info!("couldn't tell your other devices about the call: {error}");
             }
         });
+        let me = self.account().user_id.clone();
+        self.update_call(conversation_id, call_id, |call| call.answer(&me, true, crate::now_ms()))?;
         let (key, key_index) = self.call_key(conversation_id, call_id)?;
         Ok(CallJoin {
             conversation_id: conversation_id.to_owned(),
@@ -1213,6 +1232,18 @@ impl Client {
             key,
             key_index,
         })
+    }
+
+    fn update_call(
+        &self,
+        conversation_id: &str,
+        call_id: &str,
+        change: impl FnOnce(&mut crate::sync::StoredCall),
+    ) -> Result<()> {
+        let mut events = Vec::new();
+        crate::sync::update_call(&self.db(), conversation_id, call_id, &mut events, change)?;
+        events.into_iter().for_each(|event| self.emit(event));
+        Ok(())
     }
 
     /// The call's media key for the conversation's current epoch. Ask again
@@ -1235,12 +1266,12 @@ impl Client {
         self.send_envelope(&group_id, &Envelope::new(Body::Call { call_id: call_id.to_owned(), action }), false)
             .await?;
         let dm = self.conversation(conversation_id).is_ok_and(|conversation| conversation.kind == ConversationKind::Dm);
-        if !declined || dm {
-            let mut events = Vec::new();
-            crate::sync::mark_call_ended(&self.db(), conversation_id, call_id, &mut events)?;
-            events.into_iter().for_each(|event| self.emit(event));
-        }
-        Ok(())
+        self.update_call(conversation_id, call_id, |call| {
+            call.record.declined |= declined && call.record.answered_at.is_none();
+            if !declined || dm {
+                call.end(crate::now_ms());
+            }
+        })
     }
 
     /// Every conversation: the pinned ones, then the rest, newest activity first.
@@ -1331,14 +1362,15 @@ impl Client {
         let last_message =
             last_message.and_then(|(body, sender, _)| Some((serde_json::from_str::<MessageBody>(&body).ok()?, sender)));
         let last_sender = last_message.as_ref().and_then(|(body, sender)| match body {
-            MessageBody::Notice { .. } => None,
+            // These say it themselves.
+            MessageBody::Notice { .. } | MessageBody::Call { .. } => None,
             _ if *sender == self.account().user_id => Some("You".to_owned()),
             _ if kind == ConversationKind::Group => {
                 members.iter().find(|member| member.user_id == *sender).map(|member| member.username.clone())
             }
             _ => None,
         });
-        let last_message = last_message.map(|(body, _)| body.preview());
+        let last_message = last_message.map(|(body, sender)| body.preview_for(sender == self.account().user_id));
         let mut warning = warning;
         if members.iter().any(|member| member.key_changed) {
             warning.get_or_insert_with(|| "Someone's safety number changed. Compare it again.".into());
@@ -1363,13 +1395,30 @@ impl Client {
     /// Messages in a conversation, oldest first: `limit` of them, from before
     /// `before` (a `received_at` time) when given.
     pub fn messages(&self, conversation_id: &str, before: Option<i64>, limit: u32) -> Result<Vec<Message>> {
+        let mut messages = self.stored(
+            conversation_id,
+            "received_at < ?2 ORDER BY received_at DESC LIMIT ?3",
+            params![conversation_id, before.unwrap_or(i64::MAX), limit],
+        )?;
+        messages.reverse();
+        Ok(messages)
+    }
+
+    /// The conversation's messages that `which` (the rest of the query)
+    /// says. Its first parameter is the conversation.
+    pub(crate) fn stored(
+        &self,
+        conversation_id: &str,
+        which: &str,
+        parameters: impl rusqlite::Params,
+    ) -> Result<Vec<Message>> {
         let connection = self.db();
         let mut messages: Vec<Message> = connection
-            .prepare(
+            .prepare_cached(&format!(
                 "SELECT id, sender_user_id, sent_at, received_at, body, status, edited_at, deleted FROM messages
-                 WHERE group_id = ?1 AND received_at < ?2 ORDER BY received_at DESC LIMIT ?3",
-            )?
-            .query_map(params![conversation_id, before.unwrap_or(i64::MAX), limit], |row| {
+                 WHERE group_id = ?1 AND {which}"
+            ))?
+            .query_map(parameters, |row| {
                 let sender: String = row.get(1)?;
                 let body: String = row.get(4)?;
                 let status: String = row.get(5)?;
@@ -1405,7 +1454,6 @@ impl Client {
             };
             decorate(&connection, &self.account().user_id, message)?;
         }
-        messages.reverse();
         Ok(messages)
     }
 

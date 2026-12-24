@@ -15,7 +15,7 @@ use crate::{
     notify::Waiting,
     payload::{self, Body, CallAction, Envelope},
     provider::Provider,
-    views::{ConversationKind, Event, Message, MessageBody, MessageStatus},
+    views::{CallRecord, ConversationKind, Event, Message, MessageBody, MessageStatus},
 };
 
 /// Calls older than this when they arrive don't ring.
@@ -733,7 +733,7 @@ impl Client {
                     if blocked {
                         return Ok(());
                     }
-                    let message = message(MessageBody::Call { call_id: call_id.clone(), video: *video, ended: false });
+                    let message = message(MessageBody::Call { call_id: call_id.clone(), video: *video, ended: false, record: Default::default() });
                     if store_message(connection, &message)? {
                         events.push(Event::Message { message, silent: false });
                     }
@@ -755,7 +755,7 @@ impl Client {
                     }
                 }
                 CallAction::End => {
-                    mark_call_ended(connection, conversation_id, call_id, events)?;
+                    update_call(connection, conversation_id, call_id, events, |call| call.end(server_time))?;
                     events.push(Event::CallEnded {
                         conversation_id: conversation_id.to_owned(),
                         call_id: call_id.clone(),
@@ -773,8 +773,13 @@ impl Client {
                         .unwrap_or(false);
                     // Declining on one of your devices stops the others ringing;
                     // in a DM it also tells the caller.
-                    if dm {
-                        mark_call_ended(connection, conversation_id, call_id, events)?;
+                    if dm || outgoing {
+                        update_call(connection, conversation_id, call_id, events, |call| {
+                            call.record.declined |= call.record.answered_at.is_none();
+                            if dm {
+                                call.end(server_time);
+                            }
+                        })?;
                     }
                     if outgoing {
                         events.push(Event::CallHandled { call_id: call_id.clone() });
@@ -788,6 +793,9 @@ impl Client {
                 }
             },
             Body::Answered { call_id } => {
+                update_call(connection, conversation_id, call_id, events, |call| {
+                    call.answer(sender, outgoing, server_time);
+                })?;
                 if outgoing {
                     events.push(Event::CallHandled { call_id: call_id.clone() });
                 }
@@ -1224,30 +1232,64 @@ impl Client {
     }
 }
 
-/// Mark a call's message as ended, so it no longer offers to join.
-pub(crate) fn mark_call_ended(
+/// A call's message, while something about it changes.
+pub(crate) struct StoredCall {
+    /// Who started it.
+    starter: String,
+    pub ended: bool,
+    pub record: CallRecord,
+}
+
+impl StoredCall {
+    /// It's over, so there's nothing to join any more.
+    pub fn end(&mut self, at: i64) {
+        if !self.ended {
+            self.ended = true;
+            self.record.ended_at = Some(at);
+        }
+    }
+
+    /// Someone joined. `me`: on one of your devices.
+    pub fn answer(&mut self, user: &str, me: bool, at: i64) {
+        if user != self.starter {
+            self.record.answered_at.get_or_insert(at);
+            self.record.joined |= me;
+        }
+    }
+}
+
+/// Note something about a call in its message.
+pub(crate) fn update_call(
     connection: &rusqlite::Connection,
     conversation_id: &str,
     call_id: &str,
     events: &mut Vec<Event>,
+    change: impl FnOnce(&mut StoredCall),
 ) -> Result<()> {
-    let message_id: Option<String> = connection
+    let row: Option<(String, String, String)> = connection
         .query_row(
-            "SELECT id FROM messages WHERE group_id = ?1 AND json_extract(body, '$.type') = 'call'
-             AND json_extract(body, '$.call_id') = ?2",
+            "SELECT id, sender_user_id, body FROM messages WHERE group_id = ?1
+             AND json_extract(body, '$.type') = 'call' AND json_extract(body, '$.call_id') = ?2",
             params![conversation_id, call_id],
-            |row| row.get(0),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
         .optional()?;
-    if let Some(message_id) = message_id {
-        let changed = connection.execute(
-            "UPDATE messages SET body = json_set(body, '$.ended', json('true'))
-             WHERE group_id = ?1 AND id = ?2 AND json_extract(body, '$.ended') IS NOT 1",
-            params![conversation_id, message_id],
-        )?;
-        if changed > 0 {
-            events.push(Event::MessageChanged { conversation_id: conversation_id.to_owned(), message_id });
-        }
+    let Some((message_id, starter, body)) = row else { return Ok(()) };
+    let Ok(MessageBody::Call { call_id, video, ended, record }) = serde_json::from_str(&body) else { return Ok(()) };
+    let mut call = StoredCall { starter, ended, record };
+    change(&mut call);
+    if (call.ended, call.record) == (ended, record) {
+        return Ok(());
     }
+    let body = MessageBody::Call { call_id, video, ended: call.ended, record: call.record };
+    connection.execute(
+        "UPDATE messages SET body = ?3 WHERE group_id = ?1 AND id = ?2",
+        params![
+            conversation_id,
+            message_id,
+            serde_json::to_string(&body).map_err(|error| Error::Invalid(error.to_string()))?
+        ],
+    )?;
+    events.push(Event::MessageChanged { conversation_id: conversation_id.to_owned(), message_id });
     Ok(())
 }

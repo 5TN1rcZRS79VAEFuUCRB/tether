@@ -255,7 +255,7 @@ fn print_message(message: &Message) {
                 attachment.name, attachment.size, attachment.mime, message.id
             )
         }
-        MessageBody::Call { call_id, video, ended } => {
+        MessageBody::Call { call_id, video, ended, .. } => {
             format!(
                 "[{} call {call_id}{}]",
                 if *video { "video" } else { "voice" },
@@ -417,6 +417,8 @@ async fn main() -> Result<()> {
         Command::Accept { conversation } => {
             let id = resolve(&client, &conversation)?;
             client.accept_request(&id)?;
+            // Tells your other devices.
+            client.sync().await?;
         }
         Command::Send { conversation, text } => {
             let id = resolve(&client, &conversation)?;

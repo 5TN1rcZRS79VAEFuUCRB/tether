@@ -86,12 +86,37 @@ pub enum MessageBody {
         /// Everyone has left, so there's nothing to join.
         #[serde(default)]
         ended: bool,
+        /// How it went, as far as this device knows.
+        #[serde(default)]
+        record: CallRecord,
     },
     /// Something happened in the conversation, such as someone joining.
     Notice {
         text: String,
     },
     Deleted,
+}
+
+/// How a call went.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CallRecord {
+    /// When someone else than who started it joined.
+    pub answered_at: Option<i64>,
+    /// You did, on one of your devices.
+    pub joined: bool,
+    /// You did, or in a DM the other one.
+    pub declined: bool,
+    /// Calls from before Tether kept track don't have this, even over.
+    pub ended_at: Option<i64>,
+}
+
+/// What a list says about a call, like "Missed call" or "Call · 12:30".
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CallSummary {
+    pub text: String,
+    /// It rang here, and nobody answered.
+    pub missed: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -125,6 +150,39 @@ pub struct Message {
     pub readers: Vec<Reader>,
     /// What this message replies to.
     pub reply: Option<Quote>,
+}
+
+/// A message that was searched for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Hit {
+    pub message: Message,
+    /// The part of it with the words, on one line.
+    pub snippet: Vec<Piece>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Piece {
+    pub text: String,
+    /// One of the words that were searched for.
+    pub hit: bool,
+}
+
+/// What to list of a conversation (see `Client::shared`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SharedKind {
+    /// Photos and videos.
+    Media,
+    /// Everything else, but voice messages.
+    Files,
+}
+
+/// A link in a message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SharedLink {
+    pub message: Message,
+    pub url: String,
+    /// The page's, if the message has a preview of it.
+    pub title: Option<String>,
 }
 
 /// Someone who has read this far, to show their picture.
@@ -223,7 +281,50 @@ pub struct Quote {
     pub preview: String,
 }
 
+impl CallRecord {
+    /// `outgoing`: you started it.
+    pub fn summary(&self, video: bool, ended: bool, outgoing: bool) -> CallSummary {
+        let (upper, lower) = if video { ("Video call", "video call") } else { ("Call", "call") };
+        let mut missed = false;
+        let text = match (self.answered_at, self.ended_at) {
+            _ if !ended => upper.into(),
+            (Some(answered), Some(over)) if outgoing || self.joined => {
+                format!("{upper} · {}", format_duration(over.saturating_sub(answered).max(0) as u64))
+            }
+            _ if self.joined => format!("{upper} ended"),
+            _ if self.declined && outgoing => format!("{upper} declined"),
+            _ if self.declined => format!("Declined {lower}"),
+            (None, Some(_)) if outgoing => format!("{upper}, no answer"),
+            (_, Some(_)) if !outgoing => {
+                missed = true;
+                format!("Missed {lower}")
+            }
+            _ => format!("{upper} ended"),
+        };
+        CallSummary { text, missed }
+    }
+}
+
+impl Message {
+    /// A one-line preview for lists.
+    pub fn preview(&self) -> String {
+        self.body.preview_for(self.outgoing)
+    }
+}
+
 impl MessageBody {
+    /// Like `preview`, for the one who sent it (`outgoing`) or the others:
+    /// they see a call differently.
+    pub fn preview_for(&self, outgoing: bool) -> String {
+        match self {
+            Self::Call { video, ended, record, .. } => {
+                let icon = if *video { "📹" } else { "📞" };
+                format!("{icon} {}", record.summary(*video, *ended, outgoing).text)
+            }
+            _ => self.preview(),
+        }
+    }
+
     /// A one-line preview for conversation lists and notifications.
     pub fn preview(&self) -> String {
         match self {
@@ -243,10 +344,11 @@ fn first_line(text: &str) -> String {
     crate::markup::plain(text).lines().next().unwrap_or_default().chars().take(120).collect()
 }
 
-/// Like "0:07" or "12:30".
+/// Like "0:07", "12:30" or "1:02:30".
 pub fn format_duration(milliseconds: u64) -> String {
     let seconds = (milliseconds + 500) / 1000;
-    format!("{}:{:02}", seconds / 60, seconds % 60)
+    let (hours, minutes, seconds) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
+    if hours > 0 { format!("{hours}:{minutes:02}:{seconds:02}") } else { format!("{minutes}:{seconds:02}") }
 }
 
 /// Everything needed to join a call's LiveKit room with end-to-end encryption.

@@ -9,6 +9,7 @@ mod attachments;
 mod backup;
 mod client;
 mod error;
+mod find;
 mod groups;
 mod history;
 mod link;
