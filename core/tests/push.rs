@@ -293,6 +293,18 @@ async fn reading_on_another_device_wakes_the_phone_to_take_its_notification_back
     assert_eq!(phone.conversation(&chat).unwrap().unread, 0);
     laptop.send_read_receipt(&chat).await.unwrap();
     none(&mut pushes).await;
+
+    // The same for one it got over its own connection, which is gone by the
+    // time it's read.
+    let connection = server.state.notifier.subscribe(&phone.account().device_id);
+    bob.send_text(&chat, "and this").await.unwrap();
+    phone.sync().await.unwrap();
+    drop(connection);
+    none(&mut pushes).await;
+    laptop.sync().await.unwrap();
+    laptop.mark_read(&chat).unwrap();
+    laptop.send_read_receipt(&chat).await.unwrap();
+    assert_eq!(next(&mut pushes).await.kind, "background");
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -176,6 +176,9 @@ impl AppState {
             let connected = self.notifier.notify(&delivery.device_id, delivery.seq);
             if connected && delivery.announce {
                 tracing::info!(device = crate::ds::short(&delivery.device_id), "message told over the live connection");
+                // An app in the background shows it, and may be gone by the
+                // time it's read elsewhere.
+                self.shown.add(&delivery.device_id, &delivery.group_id);
                 tokio::spawn(self.clone().check_taken(delivery.clone()));
             }
             if !connected && delivery.held.is_some() && !delivery.ring {
