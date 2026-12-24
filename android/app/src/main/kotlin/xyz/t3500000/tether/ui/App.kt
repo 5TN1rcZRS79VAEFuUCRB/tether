@@ -118,6 +118,13 @@ fun App(tether: Tether) {
         tether.answerRequest.value = null
         askForCall(request.video) { tether.calls.join(request.conversationId, request.callId, request.video) }
     }
+    val callBack by tether.callRequest.collectAsStateWithLifecycle()
+    LaunchedEffect(callBack) {
+        val (conversation, video) = callBack ?: return@LaunchedEffect
+        tether.callRequest.value = null
+        tether.awaitClient() ?: return@LaunchedEffect
+        if (tether.calls.active.value == null) askForCall(video) { tether.calls.start(conversation, video) }
+    }
     // Calls cover everything, and leave the chat as it was underneath.
     // "Back to Chat" tucks the call into a bar above the app, and the bar
     // brings it back.
@@ -270,7 +277,12 @@ private fun Signedin(
                 page == null -> list()
                 page == NEW_CHAT -> NewChatPage(tether, client, ::back, onGroup = { pages = pages + NEW_GROUP }, onOpen = ::openChat)
                 page == NEW_GROUP -> NewGroupPage(tether, client, ::back, onOpen = ::openChat)
-                page == ACCOUNT -> AccountPage(tether, client, ::back, onLink = { pages = pages + LINK })
+                page == ACCOUNT -> AccountPage(
+                    tether, client, ::back,
+                    onLink = { pages = pages + LINK },
+                    onNotifications = { pages = pages + NOTIFICATIONS },
+                )
+                page == NOTIFICATIONS -> NotificationsPage(tether, client, ::back)
                 page == LINK -> LinkDevicePage(client, ::back)
                 page == SHARE -> {
                     SharePage(tether, client, ::back) { chat ->
@@ -310,6 +322,7 @@ private const val NEW_CHAT = "new chat"
 private const val NEW_GROUP = "new group"
 private const val ACCOUNT = "account"
 private const val LINK = "link"
+private const val NOTIFICATIONS = "notifications"
 private const val SHARE = "share"
 
 /** A page, and how many are under it. */

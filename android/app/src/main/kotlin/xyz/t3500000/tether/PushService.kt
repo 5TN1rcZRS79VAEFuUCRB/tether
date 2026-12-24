@@ -3,12 +3,12 @@ package xyz.t3500000.tether
 import android.util.Log
 import com.google.firebase.messaging.FirebaseMessagingService
 import com.google.firebase.messaging.RemoteMessage
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
- * Firebase wakes Tether with an empty "inbox" or "ring" push; Tether then
+ * Firebase wakes Tether with an empty "message", "inbox" (nothing to notify
+ * about) or "ring" push; Tether then
  * fetches what's waiting from its own server and decrypts it here.
  */
 class PushService : FirebaseMessagingService() {
@@ -19,15 +19,24 @@ class PushService : FirebaseMessagingService() {
     }
 
     override fun onMessageReceived(message: RemoteMessage) {
-        Log.i("Tether", "woken by push: ${message.data["wake"]}")
-        // Android gives a high-priority push about ten seconds.
+        val wake = message.data["wake"]
+        Log.i("Tether", "woken by push: $wake")
+        // Android gives a high-priority push about twenty seconds.
         runBlocking {
-            withTimeoutOrNull(9_000) {
-                tether.wake()
-                // Let the app react to what arrived (ring, notify) before Android
-                // may put the process back to sleep.
-                delay(500)
+            val done = withTimeoutOrNull(9_000) { tether.wake() } ?: false
+            if (!done && wake == "message") {
+                // Something is there all the same: say so, and try again.
+                tether.notifications.behind()
+                CatchUp.schedule(this@PushService)
             }
+            // Let the app react to what arrived (ring, notify) before Android
+            // may put the process back to sleep.
+            withTimeoutOrNull(6_000) { tether.notifications.settled() }
         }
+    }
+
+    /** Google gave up on some: they may have been about anything. */
+    override fun onDeletedMessages() {
+        CatchUp.schedule(this)
     }
 }

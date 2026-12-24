@@ -57,6 +57,11 @@ class MainActivity : ComponentActivity() {
                 val text = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString().orEmpty()
                 if (text.isNotBlank() || theirs.isNotEmpty()) tether.shareRequest.value = Tether.Shared(text, theirs)
             }
+            Notifications.ACTION_CALL -> conversation?.let {
+                tether.notifications.clearMessages(it)
+                tether.openRequest.value = it
+                tether.callRequest.value = it to intent.getBooleanExtra(Notifications.EXTRA_VIDEO, false)
+            }
             Notifications.ACTION_SHOW_CALL -> tether.calls.active.value?.hidden?.value = false
             Notifications.ACTION_ANSWER -> {
                 val call = intent.getStringExtra(Notifications.EXTRA_CALL) ?: return

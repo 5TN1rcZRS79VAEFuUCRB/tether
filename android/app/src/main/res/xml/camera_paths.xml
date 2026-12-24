@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Where the camera app may put a photo for Tether. -->
 <paths>
+    <!-- Where the camera app may put a photo for Tether. -->
     <cache-path name="camera" path="camera/" />
+    <!-- Photos shown in notifications, as long as they're up. -->
+    <cache-path name="notifications" path="notifications/" />
 </paths>

@@ -73,6 +73,11 @@
                 android:resource="@xml/camera_paths" />
         </provider>
 
+        <service
+            android:name=".CatchUp"
+            android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
+
         <receiver
             android:name=".DeclineReceiver"
             android:exported="false" />

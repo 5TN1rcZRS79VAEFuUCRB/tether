@@ -1,5 +1,6 @@
 package xyz.t3500000.tether.ui
 
+import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -22,6 +23,7 @@ import androidx.compose.material.icons.outlined.Block
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Image
+import androidx.compose.material.icons.outlined.MusicNote
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.NotificationsOff
 import androidx.compose.material.icons.outlined.PersonAdd
@@ -86,6 +88,7 @@ fun Details(
     val active = conversation.state == ConversationState.ACTIVE
     val person = conversation.members.firstOrNull().takeIf { !group }
     var asking by remember { mutableStateOf<Asking?>(null) }
+    var muting by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
     val picture = rememberPicture(tether, pictureId(conversation))
@@ -150,9 +153,13 @@ fun Details(
             }
             if (active) {
                 SheetRow(
-                    if (conversation.muted) "Unmute" else "Mute",
+                    if (conversation.muted) "Unmute" else "Mute…",
                     if (conversation.muted) Icons.Outlined.Notifications else Icons.Outlined.NotificationsOff,
-                ) { act { client.setMuted(conversation.id, !conversation.muted) } }
+                    detail = if (conversation.muted) mutedNote(context, conversation) else null,
+                ) { if (conversation.muted) act { client.setMuted(conversation.id, false, null) } else muting = true }
+                if (Build.VERSION.SDK_INT >= 30 && !conversation.muted) {
+                    SheetRow("Sound and Priority", Icons.Outlined.MusicNote) { openChatSettings(context, conversation.id) }
+                }
             }
             SheetRow(if (group) "Safety Numbers" else "Safety Number", Icons.Outlined.VerifiedUser) { asking = Asking.Safety }
             if (group && active) {
@@ -166,6 +173,8 @@ fun Details(
             }
         }
     }
+
+    if (muting) MuteFor({ muting = false }) { until -> act { client.setMuted(conversation.id, true, until) } }
 
     val cancel = { if (!busy) { asking = null; error = null } }
     when (asking) {
@@ -378,14 +387,23 @@ internal fun SheetHeading(text: String) {
 }
 
 @Composable
-internal fun SheetRow(text: String, icon: ImageVector, color: Color = MaterialTheme.colorScheme.onSurface, onClick: () -> Unit) {
+internal fun SheetRow(
+    text: String,
+    icon: ImageVector,
+    color: Color = MaterialTheme.colorScheme.onSurface,
+    detail: String? = null,
+    onClick: () -> Unit,
+) {
     Row(
         Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = onClick).padding(horizontal = 24.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(20.dp),
     ) {
         Icon(icon, null, tint = if (color == MaterialTheme.colorScheme.onSurface) MaterialTheme.colorScheme.onSurfaceVariant else color)
-        Text(text, style = MaterialTheme.typography.bodyLarge, color = color)
+        Column {
+            Text(text, style = MaterialTheme.typography.bodyLarge, color = color)
+            detail?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+        }
     }
 }
 

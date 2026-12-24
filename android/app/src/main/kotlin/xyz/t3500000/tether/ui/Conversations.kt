@@ -228,11 +228,15 @@ fun Conversations(
             }
         }
     }
+    var muting by remember { mutableStateOf<Conversation?>(null) }
+    muting?.let { chat ->
+        MuteFor({ muting = null }) { until -> runCatching { client.setMuted(chat.id, true, until) } }
+    }
     holding?.let { held ->
         ChatSheet(
             held, rememberPicture(tether, pictureId(held)),
             onPin = { runCatching { client.setPinned(held.id, !held.pinned) } },
-            onMute = { runCatching { client.setMuted(held.id, !held.muted) } },
+            onMute = { if (held.muted) runCatching { client.setMuted(held.id, false, null) } else muting = held },
             onRead = {
                 scope.launch {
                     withContext(Dispatchers.IO) { runCatching { client.markRead(held.id) } }
@@ -264,11 +268,11 @@ private fun ChatSheet(
         }
         SheetRow(if (conversation.pinned) "Unpin" else "Pin to Top", Icons.Outlined.PushPin) { close(onPin) }
         SheetRow(
-            if (conversation.muted) "Unmute" else "Mute",
+            if (conversation.muted) "Unmute" else "Mute…",
             if (conversation.muted) Icons.Outlined.Notifications else Icons.Outlined.NotificationsOff,
         ) { close(onMute) }
         Text(
-            if (conversation.muted) "Its messages don't notify you on this phone." else "Muted chats don't notify you on this phone. Calls still ring.",
+            if (conversation.muted) mutedNote(LocalContext.current, conversation) else "Muted chats don't notify you on this phone. Calls still ring.",
             Modifier.padding(horizontal = 24.dp, vertical = 8.dp),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,

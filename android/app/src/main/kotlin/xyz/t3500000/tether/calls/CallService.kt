@@ -60,7 +60,7 @@ class CallService : Service() {
             this, 1, Intent(this, CallService::class.java).setAction(ACTION_HANG_UP), PendingIntent.FLAG_IMMUTABLE,
         )
         val notification = NotificationCompat.Builder(this, CHANNEL)
-            .setSmallIcon(R.drawable.ic_launcher_foreground)
+            .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle(call.title)
             .setContentText(if (call.video) "Video call" else "Call")
             .setCategory(Notification.CATEGORY_CALL)
@@ -120,7 +120,7 @@ class CallService : Service() {
                 PendingIntent.FLAG_IMMUTABLE,
             )
             return NotificationCompat.Builder(context, CHANNEL)
-                .setSmallIcon(R.drawable.ic_launcher_foreground)
+                .setSmallIcon(R.drawable.ic_notification)
                 .setContentTitle("Sharing your screen")
                 .setContentText("With $title")
                 .setOngoing(true)

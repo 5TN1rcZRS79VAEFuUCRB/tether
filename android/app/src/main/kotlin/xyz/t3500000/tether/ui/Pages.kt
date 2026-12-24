@@ -36,6 +36,7 @@ import androidx.compose.material.icons.outlined.Devices
 import androidx.compose.material.icons.outlined.GroupAdd
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -83,7 +84,7 @@ import xyz.t3500000.tether.Tether
 /** A page over the list of chats: its name, the way back, and what's on it. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun Page(
+internal fun Page(
     title: String,
     onBack: () -> Unit,
     /** Stays under the page, over the keyboard. */
@@ -284,7 +285,7 @@ fun LinkDevicePage(client: TetherClient, onBack: () -> Unit) {
 
 /** Your name and picture (which you can change here), and everything about the account. */
 @Composable
-fun AccountPage(tether: Tether, client: TetherClient, onBack: () -> Unit, onLink: () -> Unit) {
+fun AccountPage(tether: Tether, client: TetherClient, onBack: () -> Unit, onLink: () -> Unit, onNotifications: () -> Unit) {
     var me by remember(client) { mutableStateOf(client.account()) }
     var renaming by remember { mutableStateOf(false) }
     val picture = rememberPicture(tether, me.userId)
@@ -337,6 +338,8 @@ fun AccountPage(tether: Tether, client: TetherClient, onBack: () -> Unit, onLink
             SheetRow("Change Username", Icons.Outlined.AlternateEmail) { renaming = true }
             SheetRow(if (picture == null) "Choose Picture" else "Change Picture", Icons.Outlined.Image) { if (!busy) choose() }
             if (picture != null) SheetRow("Remove Picture", Icons.Outlined.DeleteOutline) { if (!busy) apply(null) }
+            SheetHeading("This phone")
+            SheetRow("Notifications", Icons.Outlined.Notifications, onClick = onNotifications)
             SheetHeading("Devices")
             SheetRow("Link a Device", Icons.Outlined.Devices, onClick = onLink)
             SheetHeading("Recovery key")

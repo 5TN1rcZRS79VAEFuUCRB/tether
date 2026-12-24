@@ -54,6 +54,7 @@ import xyz.t3500000.tether.Tether
 import xyz.t3500000.tether.core.CallJoin
 import xyz.t3500000.tether.core.ConversationKind
 import xyz.t3500000.tether.core.Event
+import xyz.t3500000.tether.core.NotificationContent
 
 private const val RING_SECONDS = 45L
 private const val NO_ANSWER_SECONDS = 60L
@@ -105,6 +106,8 @@ data class Ringing(
     val video: Boolean,
     /** Whose picture to show. */
     val callerUserId: String = "",
+    /** Their name alone; [caller] may say from which group too. */
+    val name: String = caller,
 )
 
 /** Ringing, answering and being in calls. One call at a time. */
@@ -700,11 +703,11 @@ class Calls(private val app: Application, val tether: Tether, private val scope:
         val heading = if (conversation.kind == ConversationKind.GROUP) "$caller in ${conversation.title}" else caller
         val active = activeState.value
         if (active != null) {
-            if (active.callId != callId) tether.notifications.missedCall("$heading called while you were in a call", conversationId)
+            if (active.callId != callId) missed(conversationId, heading, video, "Called while you were in a call")
             return
         }
         stopRinging()
-        val ringing = Ringing(conversationId, callId, heading, video, fromUserId)
+        val ringing = Ringing(conversationId, callId, heading, video, fromUserId, caller)
         ringingState.value = ringing
         // In the background (or with the screen off) the notification rings
         // and opens the ringing screen; in the app, the app does.
@@ -712,15 +715,20 @@ class Calls(private val app: Application, val tether: Tether, private val scope:
         ringTimeout = scope.launch {
             delay(RING_SECONDS * 1000)
             stopRinging()
-            tether.notifications.missedCall("Missed call from $heading", conversationId)
+            missed(conversationId, heading, video)
         }
+    }
+
+    private fun missed(conversationId: String, heading: String, video: Boolean, text: String = if (video) "Missed video call" else "Missed call") {
+        val hidden = runCatching { client?.notificationSettings()?.content }.getOrNull() == NotificationContent.NOTHING
+        tether.notifications.missedCall(conversationId, heading.takeIf { !hidden }, text, video)
     }
 
     private fun ended(conversationId: String, callId: String, declined: Boolean) {
         val ringing = ringingState.value
         if (ringing != null && ringing.callId == callId) {
             stopRinging()
-            tether.notifications.missedCall("Missed call from ${ringing.caller}", conversationId)
+            missed(conversationId, ringing.caller, ringing.video)
         }
         val call = activeState.value ?: return
         if (call.conversationId != conversationId || call.callId != callId) return

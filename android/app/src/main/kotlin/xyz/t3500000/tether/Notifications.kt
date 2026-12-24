@@ -1,48 +1,108 @@
 package xyz.t3500000.tether
 
+import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
-import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
-import android.graphics.Canvas
-import android.graphics.Paint
-import android.graphics.Path
-import android.graphics.Rect
-import android.graphics.RectF
-import android.graphics.Typeface
 import android.media.AudioAttributes
 import android.media.RingtoneManager
+import android.net.Uri
 import android.os.Build
+import android.os.Bundle
+import android.os.SystemClock
+import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.Person
 import androidx.core.app.RemoteInput
+import androidx.core.content.FileProvider
+import androidx.core.content.LocusIdCompat
+import androidx.core.content.pm.ShortcutInfoCompat
+import androidx.core.content.pm.ShortcutManagerCompat
 import androidx.core.graphics.drawable.IconCompat
+import java.io.File
+import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
-import xyz.t3500000.tether.core.ConversationState
 import xyz.t3500000.tether.calls.Ringing
+import xyz.t3500000.tether.core.Announcement
+import xyz.t3500000.tether.core.AnnouncementKind
 import xyz.t3500000.tether.core.Conversation
-import xyz.t3500000.tether.core.ConversationKind
-import xyz.t3500000.tether.core.Message
 
 /**
  * What Tether shows outside the app. Everything here is decrypted on the
  * phone; the push that woke it carried nothing but "check your inbox".
+ *
+ * What's worth a notification and what it says is up to the core. This keeps
+ * one per chat with its last few messages, and changes them in the
+ * background, in order and a few at a time: Android drops what an app sends
+ * it faster than that.
  */
-class Notifications(private val context: Context, private val picture: (String) -> Bitmap?) {
+class Notifications(
+    private val context: Context,
+    private val scope: CoroutineScope,
+    picture: (String) -> Bitmap?,
+    private val conversation: (String) -> Conversation?,
+    /** A photo of a message, ready to show. */
+    private val photo: suspend (Announcement) -> ByteArray?,
+) {
     private val manager = NotificationManagerCompat.from(context)
+    private val faces = Faces(picture)
+    private val work = Channel<() -> Unit>(Channel.UNLIMITED)
+
+    /** The chats' notifications, by conversation. Only touched by the work. */
+    private val chats = LinkedHashMap<String, Chat>()
+    private val photos: MutableSet<Job> = ConcurrentHashMap.newKeySet()
+    private var alertedAt = 0L
+    /** When a chat was last answered from its notification. */
+    private val answered = HashMap<String, Long>()
+
+    private class Chat(
+        val key: String,
+        val title: String,
+        val group: Boolean,
+        val canReply: Boolean,
+        val lines: MutableList<Line> = mutableListOf(),
+    ) {
+        /** Not shown as it is now. */
+        var changed = false
+        /** Something in it hasn't made a sound yet. */
+        var news = false
+        var postedAt = 0L
+    }
+
+    private class Line(
+        val id: String,
+        val conversation: String,
+        val text: String,
+        val at: Long,
+        /** Null: you. */
+        val sender: Person?,
+        val photo: Uri? = null,
+    ) {
+        fun with(photo: Uri) = Line(id, conversation, text, at, sender, photo)
+    }
 
     init {
         val system = context.getSystemService(NotificationManager::class.java)
         system.createNotificationChannels(
             listOf(
                 NotificationChannel(MESSAGES, "Messages", NotificationManager.IMPORTANCE_HIGH),
+                NotificationChannel(REQUESTS, "Message requests", NotificationManager.IMPORTANCE_DEFAULT).apply {
+                    description = "Someone new wants to message you"
+                },
+                NotificationChannel(REACTIONS, "Reactions", NotificationManager.IMPORTANCE_DEFAULT).apply {
+                    description = "Someone reacts to a message of yours"
+                },
                 NotificationChannel(INCOMING, "Incoming calls", NotificationManager.IMPORTANCE_HIGH).apply {
                     setSound(
                         RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE),
@@ -57,151 +117,396 @@ class Notifications(private val context: Context, private val picture: (String) 
                 NotificationChannel(MISSED, "Missed calls", NotificationManager.IMPORTANCE_DEFAULT),
             ),
         )
+        scope.launch(Dispatchers.Default) {
+            recover()
+            while (true) {
+                run(work.receive())
+                // Several messages often come at once: show them together.
+                val until = SystemClock.elapsedRealtime() + 1_000
+                while (SystemClock.elapsedRealtime() < until) run(withTimeoutOrNull(TOGETHER_MS) { work.receive() } ?: break)
+                run(::show)
+            }
+        }
+    }
+
+    private fun run(step: () -> Unit) {
+        runCatching(step).onFailure { Log.w("Tether", "a notification went wrong", it) }
+    }
+
+    private fun later(step: () -> Unit) {
+        work.trySend(step)
+    }
+
+    /** Everything asked for so far is showing, photos too. */
+    suspend fun settled() {
+        // What the core just said is on its way here.
+        delay(300)
+        while (photos.isNotEmpty()) photos.toList().forEach { it.join() }
+        val shown = CompletableDeferred<Unit>()
+        later { shown.complete(Unit) }
+        shown.await()
+        // And this one ends the batch.
+        delay(TOGETHER_MS + 200)
     }
 
     private fun allowed() = manager.areNotificationsEnabled()
 
-    /** A new message, unless that conversation is on screen. */
-    @android.annotation.SuppressLint("MissingPermission")
-    /** [late]: it waited while the phone kept Tether asleep; it updates the chat's notification without a sound. */
-    fun message(message: Message, conversation: Conversation, late: Boolean = false) {
-        if (!allowed()) return
-        val title = conversation.title
-        val kind = conversation.kind
-        val sender = Person.Builder()
-            .setName(message.senderUsername)
-            .setKey(message.senderUserId)
-            .setIcon(IconCompat.createWithBitmap(avatar(message.senderUsername, picture(message.senderUserId))))
-            .build()
-        // The ones before it that are still up stay above it.
-        val style = NotificationCompat.MessagingStyle(ME).setGroupConversation(kind == ConversationKind.GROUP)
-        shownFor(message.conversationId)?.messages?.takeLast(KEPT)?.forEach(style::addMessage)
-        style.addMessage(message.preview, message.sentAt, sender)
-        if (kind == ConversationKind.GROUP) style.conversationTitle = title
-        val notification = NotificationCompat.Builder(context, MESSAGES)
-            .setSmallIcon(R.drawable.ic_launcher_foreground)
-            .setStyle(style)
-            .setLargeIcon(if (kind == ConversationKind.GROUP) groupAvatar(conversation) else avatar(message.senderUsername, picture(message.senderUserId)))
-            .setCategory(NotificationCompat.CATEGORY_MESSAGE)
-            .setContentIntent(open(message.conversationId))
-            .setAutoCancel(true)
-            .setWhen(message.sentAt)
-            .setSilent(late)
-        // A request has to be accepted first.
-        if (conversation.state == ConversationState.ACTIVE) {
-            notification.addAction(replyAction(message.conversationId)).addAction(readAction(message.conversationId))
+    // Messages.
+
+    fun announce(announcement: Announcement) {
+        when (val kind = announcement.kind) {
+            is AnnouncementKind.MissedCall -> missedCall(
+                announcement.conversationId,
+                announcement.title.takeIf { announcement.senderUserId.isNotEmpty() },
+                announcement.text,
+                video = kind.video,
+                at = announcement.at,
+            )
+            AnnouncementKind.Reaction -> if (announcement.senderUserId.isEmpty()) message(announcement) else reaction(announcement)
+            AnnouncementKind.Message, AnnouncementKind.Request -> message(announcement)
         }
-        manager.notify(message.conversationId, MESSAGE_ID, notification.build())
     }
 
-    private fun upFor(conversationId: String) =
-        manager.activeNotifications.firstOrNull { it.id == MESSAGE_ID && it.tag == conversationId }?.notification
-
-    private fun shownFor(conversationId: String) =
-        upFor(conversationId)?.let(NotificationCompat.MessagingStyle::extractMessagingStyleFromNotification)
-
-    private fun replyAction(conversationId: String): NotificationCompat.Action {
-        val intent = PendingIntent.getBroadcast(
-            context, conversationId.hashCode(),
-            Intent(context, MessageReceiver::class.java).setAction(ACTION_REPLY).putExtra(EXTRA_CONVERSATION, conversationId),
-            // Android puts the answer in it.
-            PendingIntent.FLAG_UPDATE_CURRENT or if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0,
-        )
-        return NotificationCompat.Action.Builder(R.drawable.ic_launcher_foreground, "Reply", intent)
-            .addRemoteInput(RemoteInput.Builder(EXTRA_TEXT).setLabel("Message").build())
-            .setSemanticAction(NotificationCompat.Action.SEMANTIC_ACTION_REPLY)
-            .setShowsUserInterface(false)
-            .setAllowGeneratedReplies(true)
-            // Not by whoever picked the phone up.
-            .setAuthenticationRequired(true)
-            .build()
+    private fun message(announcement: Announcement) {
+        later {
+            manager.cancel(BEHIND_ID)
+            val hidden = announcement.senderUserId.isEmpty()
+            val key = if (hidden) HIDDEN else announcement.conversationId
+            // Swiped away since: start over.
+            chats[key]?.let { if (!isUp(it)) chats.remove(key) }
+            val before = chats.remove(key)?.lines.orEmpty().filter { it.id != announcement.id }
+            val lines = (before + line(announcement)).takeLast(LINES).toMutableList()
+            val canReply = announcement.canReply && !hidden
+            chats[key] = Chat(key, announcement.title, announcement.group, canReply, lines).apply { changed = true; news = true }
+        }
+        if (announcement.picture == null) return
+        val job = scope.launch(Dispatchers.IO) {
+            val uri = runCatching { photo(announcement)?.let { keep(announcement.id, it) } }
+                .onFailure { Log.w("Tether", "couldn't get a photo for a notification", it) }
+                .getOrNull() ?: return@launch
+            replace(announcement.conversationId, announcement.id) { it.with(uri) }
+        }
+        photos += job
+        job.invokeOnCompletion { photos -= job }
     }
 
-    private fun readAction(conversationId: String): NotificationCompat.Action {
-        val intent = PendingIntent.getBroadcast(
-            context, conversationId.hashCode(),
-            Intent(context, MessageReceiver::class.java).setAction(ACTION_READ).putExtra(EXTRA_CONVERSATION, conversationId),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
-        return NotificationCompat.Action.Builder(R.drawable.ic_launcher_foreground, "Mark as Read", intent)
-            .setSemanticAction(NotificationCompat.Action.SEMANTIC_ACTION_MARK_AS_READ)
-            .setShowsUserInterface(false)
-            .build()
+    /** It was edited: say what it says now, without a sound. */
+    fun change(announcement: Announcement) = replace(announcement.conversationId, announcement.id) { before ->
+        val now = line(announcement)
+        if (before.photo != null) now.with(before.photo) else now
     }
 
-    /** Answered from the notification: it shows the answer, which also tells Android it was taken. */
-    @android.annotation.SuppressLint("MissingPermission")
-    fun replied(conversationId: String, text: String) {
-        val up = upFor(conversationId) ?: return
-        val style = NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(up) ?: return
-        style.addMessage(text, System.currentTimeMillis(), null as Person?)
-        manager.notify(conversationId, MESSAGE_ID, NotificationCompat.Builder(context, up).setStyle(style).setSilent(true).build())
+    private fun replace(conversationId: String, id: String, new: (Line) -> Line) = later {
+        val chat = chats[conversationId]?.takeIf(::isUp) ?: return@later
+        val at = chat.lines.indexOfFirst { it.id == id }
+        if (at < 0) return@later
+        chat.lines[at] = new(chat.lines[at])
+        chat.changed = true
     }
 
-    /** Their picture, round, or a coloured circle with an initial, as in the app. */
-    private fun avatar(name: String, picture: Bitmap?): Bitmap {
-        val out = Bitmap.createBitmap(AVATAR, AVATAR, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(out)
-        canvas.clipPath(Path().apply { addCircle(AVATAR / 2f, AVATAR / 2f, AVATAR / 2f, Path.Direction.CW) })
-        drawFace(canvas, RectF(0f, 0f, AVATAR.toFloat(), AVATAR.toFloat()), name, picture)
-        return out
+    /** It was deleted or taken back. */
+    fun withdraw(conversationId: String, id: String) = later {
+        manager.cancel(reactionTag(conversationId, id), REACTION_ID)
+        remove { it.conversation == conversationId && it.id == id }
     }
 
     /**
-     * The group's own picture; without one, two of its members' side by
-     * side (their pictures or initials), or the group's initial.
+     * Answered from the notification. Android holds on to one that was,
+     * whatever the app says, until it's posted once more: so it shows the
+     * answer for a moment before it goes.
      */
-    private fun groupAvatar(conversation: Conversation): Bitmap {
-        picture(conversation.id)?.let { return avatar(conversation.title, it) }
-        val shown = conversation.members.take(2)
-        if (shown.size < 2) return avatar(conversation.title, null)
-        val out = Bitmap.createBitmap(AVATAR, AVATAR, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(out)
-        canvas.clipPath(Path().apply { addCircle(AVATAR / 2f, AVATAR / 2f, AVATAR / 2f, Path.Direction.CW) })
-        val half = AVATAR / 2f
-        shown.forEachIndexed { index, person ->
-            canvas.save()
-            canvas.clipRect(index * half, 0f, (index + 1) * half, AVATAR.toFloat())
-            // Each face centred in its half.
-            drawFace(canvas, RectF(index * half - half / 2, 0f, index * half + half * 1.5f, AVATAR.toFloat()), person.username, picture(person.userId))
-            canvas.restore()
+    fun replied(conversationId: String, text: String) = later {
+        answered[conversationId] = SystemClock.elapsedRealtime()
+        manager.activeNotifications.firstOrNull { it.id == MISSED_ID && it.tag == conversationId }?.let {
+            post(conversationId, MISSED_ID, it.notification)
         }
-        canvas.drawRect(half - 2f, 0f, half + 2f, AVATAR.toFloat(), Paint().apply { color = 0xFFFFFFFF.toInt() })
-        return out
+        val chat = chats[conversationId] ?: return@later
+        chat.lines += Line("", conversationId, text, System.currentTimeMillis(), null)
+        chat.changed = true
+        show()
     }
 
-    private fun drawFace(canvas: Canvas, area: RectF, name: String, picture: Bitmap?) {
-        val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-        if (picture != null) {
-            val side = minOf(picture.width, picture.height)
-            val source = Rect((picture.width - side) / 2, (picture.height - side) / 2, (picture.width + side) / 2, (picture.height + side) / 2)
-            canvas.drawBitmap(picture, source, area, paint)
-            return
-        }
-        paint.color = PALETTE[Math.floorMod(name.hashCode(), PALETTE.size)].toInt()
-        canvas.drawRect(area, paint)
-        paint.color = 0xFFFFFFFF.toInt()
-        paint.textSize = area.height() * 0.45f
-        paint.typeface = Typeface.DEFAULT_BOLD
-        paint.textAlign = Paint.Align.CENTER
-        val letter = name.firstOrNull()?.uppercase() ?: "?"
-        canvas.drawText(letter, area.centerX(), area.centerY() - (paint.descent() + paint.ascent()) / 2, paint)
+    /** The chat was opened. */
+    fun clearMessages(conversationId: String) = later {
+        remove { it.conversation == conversationId }
+        cancel(conversationId, MISSED_ID)
+        manager.activeNotifications
+            .filter { it.id == REACTION_ID && it.tag.orEmpty().startsWith(reactionTag(conversationId, "")) }
+            .forEach { manager.cancel(it.tag, REACTION_ID) }
     }
-
-    fun clearMessages(conversationId: String) = manager.cancel(conversationId, MESSAGE_ID)
 
     /** Read on another device: its notifications here are old news. */
-    fun clearRead(isRead: (String) -> Boolean) {
-        manager.activeNotifications
-            .filter { it.id == MESSAGE_ID && it.tag != null && isRead(it.tag) }
-            .forEach { manager.cancel(it.tag, MESSAGE_ID) }
+    fun clearRead(isRead: (String) -> Boolean) = later {
+        val read = chats.values.flatMap { it.lines }.map { it.conversation }.distinct().filter(isRead)
+        if (read.isNotEmpty()) remove { it.conversation in read }
     }
 
-    /** Ring with the screen off or Tether in the background. */
+    /** One was swiped away. */
+    fun dismissed() = later { summarize() }
+
+    /** After this, none show what the settings say to hide. */
+    fun forget() = later {
+        remove { true }
+        ShortcutManagerCompat.removeAllDynamicShortcuts(context)
+    }
+
+    /** Remove lines, and the notifications left without any. */
+    private fun remove(which: (Line) -> Boolean) {
+        for (chat in chats.values.toList()) {
+            val gone = chat.lines.filter(which)
+            if (gone.isEmpty()) continue
+            gone.forEach { file(it.id).delete() }
+            chat.lines -= gone.toSet()
+            chat.changed = true
+            // Only your answer is left.
+            if (chat.lines.all { it.sender == null && chat.key != HIDDEN }) {
+                chats.remove(chat.key)
+                cancel(chat.key, MESSAGE_ID)
+            }
+        }
+        summarize()
+    }
+
+    /** Take away a chat's notification, once Android lets go of it. */
+    private fun cancel(conversationId: String, id: Int) {
+        val wait = (answered[conversationId] ?: return manager.cancel(conversationId, id)) + ANSWERED_MS - SystemClock.elapsedRealtime()
+        if (wait <= 0) return manager.cancel(conversationId, id)
+        scope.launch {
+            delay(wait)
+            later {
+                // Unless something new came meanwhile.
+                if (id != MESSAGE_ID || conversationId !in chats) manager.cancel(conversationId, id)
+                summarize()
+            }
+        }
+    }
+
+    private fun line(announcement: Announcement): Line {
+        val sender = Person.Builder()
+            .setName(announcement.senderUsername)
+            .setKey(announcement.senderUserId.ifEmpty { null })
+            .setIcon(IconCompat.createWithBitmap(faces.person(announcement.senderUserId, announcement.senderUsername)))
+            .build()
+        return Line(announcement.id, announcement.conversationId, announcement.text, announcement.at, sender)
+    }
+
+    /** Whether it still shows. One that was just posted may not say so yet. */
+    private fun isUp(chat: Chat) = chat.changed && chat.postedAt == 0L ||
+        SystemClock.elapsedRealtime() - chat.postedAt < 2_000 ||
+        manager.activeNotifications.any { it.id == MESSAGE_ID && it.tag == chat.key }
+
+    /** Put up what changed. */
+    private fun show() {
+        chats.values.filterNot(::isUp).forEach { chats.remove(it.key) }
+        // One sound for all of it, and not again right after.
+        for (chat in chats.values.filter { it.changed }) {
+            val now = SystemClock.elapsedRealtime()
+            val alert = chat.news && now - alertedAt > QUIET_MS
+            if (alert) alertedAt = now
+            chat.changed = false
+            chat.news = false
+            if (!allowed()) continue
+            chat.postedAt = now
+            post(chat.key, MESSAGE_ID, if (chat.key == HIDDEN) hidden(chat, alert) else shown(chat, alert))
+        }
+        summarize()
+    }
+
+    private fun shown(chat: Chat, alert: Boolean): Notification {
+        val conversation = conversation(chat.key)
+        val sender = chat.lines.lastOrNull { it.sender != null }?.sender
+        val face = { round: Boolean ->
+            if (chat.group && conversation != null) faces.group(conversation, round)
+            else faces.person(sender?.key.orEmpty(), chat.title, round)
+        }
+        val style = NotificationCompat.MessagingStyle(ME).setGroupConversation(chat.group)
+        if (chat.group) style.conversationTitle = chat.title
+        for (line in chat.lines) {
+            // A photo takes the place of its text, unless that says more.
+            if (line.photo == null || line.text != PHOTO) style.addMessage(message(line, null))
+            if (line.photo != null) style.addMessage(message(line, line.photo))
+        }
+        val last = chat.lines.last()
+        val request = !chat.canReply
+        val notification = builder(if (request) REQUESTS else MESSAGES, alert)
+            .setStyle(style)
+            .setLargeIcon(face(true))
+            .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+            .setContentIntent(open(chat.key))
+            .setWhen(last.at)
+            .setNumber(maxOf(conversation?.unread?.toInt() ?: 0, chat.lines.count { it.sender != null }))
+            .setGroup(GROUP)
+        // A request has to be accepted first.
+        if (!request) notification.addAction(replyAction(chat.key, "Reply")).addAction(readAction(chat.key))
+        // Among Android's conversations, where each can have its own sound.
+        val shortcut = shortcut(chat, sender, IconCompat.createWithAdaptiveBitmap(face(false)))
+        if (runCatching { ShortcutManagerCompat.pushDynamicShortcut(context, shortcut) }.getOrDefault(false)) {
+            notification.setShortcutId(chat.key).setLocusId(LocusIdCompat(chat.key))
+        }
+        return notification.build()
+    }
+
+    private fun message(line: Line, photo: Uri?) =
+        NotificationCompat.MessagingStyle.Message(if (photo == null) line.text else PHOTO, line.at, line.sender).apply {
+            if (photo != null) setData("image/jpeg", photo)
+            extras.putString(EXTRA_ID, line.id)
+            extras.putString(EXTRA_TEXT, line.text)
+        }
+
+    /** All of them in one, as the settings say not to tell who wrote. */
+    private fun hidden(chat: Chat, alert: Boolean): Notification {
+        val lines = chat.lines
+        return builder(MESSAGES, alert)
+            .setContentTitle(chat.title)
+            .setContentText(if (lines.size == 1) lines[0].text else "${lines.size} new messages")
+            .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+            .setContentIntent(open(null))
+            .setWhen(lines.last().at)
+            .setNumber(lines.size)
+            .setGroup(GROUP)
+            .addExtras(Bundle().apply {
+                putStringArray(EXTRA_ID, lines.map { it.id }.toTypedArray())
+                putStringArray(EXTRA_CONVERSATION, lines.map { it.conversation }.toTypedArray())
+            })
+            .build()
+    }
+
+    private fun builder(channel: String, alert: Boolean) = NotificationCompat.Builder(context, channel)
+        .setSmallIcon(R.drawable.ic_notification)
+        .setColor(COLOR)
+        .setAutoCancel(true)
+        .setShowWhen(true)
+        .setSilent(!alert)
+        .setDeleteIntent(
+            PendingIntent.getBroadcast(
+                context, 5, Intent(context, MessageReceiver::class.java).setAction(ACTION_DISMISSED), PendingIntent.FLAG_IMMUTABLE,
+            ),
+        )
+
+    private fun shortcut(chat: Chat, sender: Person?, icon: IconCompat) = ShortcutInfoCompat.Builder(context, chat.key)
+        .setShortLabel(chat.title.ifBlank { "Chat" })
+        .setLongLived(true)
+        .setLocusId(LocusIdCompat(chat.key))
+        .setIcon(icon)
+        .setIntent(openIntent(chat.key))
+        .apply { if (!chat.group && sender != null) setPerson(sender) }
+        .build()
+
+    /** One line in the status bar however many chats there are, and one to unfold in the list. */
+    private fun summarize() {
+        val shown = chats.values.count(::isUp)
+        val summarized = manager.activeNotifications.any { it.id == SUMMARY_ID }
+        if (shown == 0) return manager.cancel(SUMMARY_ID)
+        // Once it's there it stays until the last chat is gone: Android takes
+        // the chats that are left down with it.
+        if (shown == 1 && !summarized) return
+        val summary = NotificationCompat.Builder(context, MESSAGES)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setColor(COLOR)
+            .setContentTitle("Tether")
+            .setContentText(if (shown == 1) "New messages" else "New messages in $shown chats")
+            .setContentIntent(open(null))
+            .setGroup(GROUP)
+            .setGroupSummary(true)
+            // The messages make the sound.
+            .setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_CHILDREN)
+            .setOnlyAlertOnce(true)
+            .setAutoCancel(true)
+            .build()
+        post(null, SUMMARY_ID, summary)
+    }
+
     @android.annotation.SuppressLint("MissingPermission")
+    private fun post(tag: String?, id: Int, notification: Notification) {
+        if (allowed()) manager.notify(tag, id, notification)
+    }
+
+    /** What was showing when Android ended Tether: new messages go under those. */
+    private fun recover() {
+        for (up in manager.activeNotifications.filter { it.id == MESSAGE_ID && it.tag != null }) {
+            val notification = up.notification
+            val at = notification.`when`
+            val chat = if (up.tag == HIDDEN) {
+                val conversations = notification.extras.getStringArray(EXTRA_CONVERSATION).orEmpty()
+                val lines = notification.extras.getStringArray(EXTRA_ID).orEmpty().zip(conversations) { id, conversation ->
+                    Line(id, conversation, "New message", at, null)
+                }
+                Chat(HIDDEN, "Tether", group = false, canReply = false, lines.toMutableList())
+            } else {
+                val style = NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(notification) ?: continue
+                val lines = LinkedHashMap<String, Line>()
+                style.messages.forEachIndexed { index, message ->
+                    val id = message.extras.getString(EXTRA_ID).orEmpty()
+                    val text = message.extras.getString(EXTRA_TEXT) ?: message.text?.toString().orEmpty()
+                    lines[id.ifEmpty { "$index" }] = Line(id, up.tag!!, text, message.timestamp, message.person, message.dataUri)
+                }
+                val title = style.conversationTitle ?: lines.values.firstNotNullOfOrNull { it.sender?.name } ?: continue
+                val canReply = NotificationCompat.getActionCount(notification) > 0
+                Chat(up.tag!!, title.toString(), style.isGroupConversation, canReply, lines.values.toMutableList())
+            }
+            if (chat.lines.isNotEmpty()) chats[chat.key] = chat
+        }
+        // Photos of ones that are gone.
+        val kept = chats.values.flatMap { it.lines }.map { file(it.id).name }.toSet()
+        folder.listFiles()?.filter { it.name !in kept }?.forEach(File::delete)
+    }
+
+    // Their photos, only while they show.
+
+    private val folder get() = File(context.cacheDir, "notifications")
+
+    private fun file(id: String) = File(folder, "${id.filter(Char::isLetterOrDigit)}.jpg")
+
+    private fun keep(id: String, photo: ByteArray): Uri {
+        val file = file(id)
+        file.parentFile?.mkdirs()
+        file.writeBytes(photo)
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.camera", file)
+        // Newer Androids do this themselves.
+        context.grantUriPermission("com.android.systemui", uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        return uri
+    }
+
+    // Reactions.
+
+    private fun reactionTag(conversationId: String, id: String) = "$conversationId/$id"
+
+    private fun reaction(announcement: Announcement) = later {
+        val name = announcement.senderUsername
+        val notification = builder(REACTIONS, alert = true)
+            .setContentTitle(if (announcement.group) "$name in ${announcement.title}" else name)
+            .setContentText(announcement.text)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(announcement.text))
+            .setLargeIcon(faces.person(announcement.senderUserId, name))
+            .setCategory(NotificationCompat.CATEGORY_SOCIAL)
+            .setContentIntent(open(announcement.conversationId))
+            .setWhen(announcement.at)
+            // Another emoji instead makes no second sound.
+            .setOnlyAlertOnce(true)
+            .build()
+        post(reactionTag(announcement.conversationId, announcement.id), REACTION_ID, notification)
+    }
+
+    // A push came, but not what it was about.
+
+    fun behind() = later {
+        val notification = builder(MESSAGES, alert = true)
+            .setContentTitle("You may have new messages")
+            .setContentText("Tether couldn't fetch them yet.")
+            .setContentIntent(open(null))
+            .setOnlyAlertOnce(true)
+            .build()
+        post(null, BEHIND_ID, notification)
+    }
+
+    fun caughtUp() = later { manager.cancel(BEHIND_ID) }
+
+    // Calls.
+
+    /** Ring with the screen off or Tether in the background. */
     fun incomingCall(ringing: Ringing, seconds: Long) {
-        if (!allowed()) return
-        val caller = Person.Builder().setName(ringing.caller).setImportant(true).build()
+        val face = IconCompat.createWithBitmap(faces.person(ringing.callerUserId, ringing.name))
+        val caller = Person.Builder().setName(ringing.caller).setIcon(face).setImportant(true).build()
         val ringScreen = PendingIntent.getActivity(
             context, 2, Intent(context, MainActivity::class.java).setAction(ACTION_RINGING),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
@@ -223,7 +528,8 @@ class Notifications(private val context: Context, private val picture: (String) 
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
         val notification = NotificationCompat.Builder(context, INCOMING)
-            .setSmallIcon(R.drawable.ic_launcher_foreground)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setColor(COLOR)
             .setContentTitle(ringing.caller)
             .setContentText(if (ringing.video) "Incoming video call" else "Incoming call")
             .setStyle(NotificationCompat.CallStyle.forIncomingCall(caller, decline, answer).setIsVideo(ringing.video))
@@ -234,101 +540,124 @@ class Notifications(private val context: Context, private val picture: (String) 
             .setOngoing(true)
             .setTimeoutAfter(seconds * 1000)
             .build()
-        notification.flags = notification.flags or android.app.Notification.FLAG_INSISTENT
-        manager.notify(INCOMING_ID, notification)
+        notification.flags = notification.flags or Notification.FLAG_INSISTENT
+        post(null, INCOMING_ID, notification)
     }
 
     fun stopRinging() = manager.cancel(INCOMING_ID)
 
-    @android.annotation.SuppressLint("MissingPermission")
-    fun missedCall(text: String, conversationId: String) {
-        if (!allowed()) return
-        val notification = NotificationCompat.Builder(context, MISSED)
-            .setSmallIcon(R.drawable.ic_launcher_foreground)
-            .setContentTitle(text)
+    /** [who]: null when the settings say not to tell. */
+    fun missedCall(conversationId: String, who: String?, text: String, video: Boolean, at: Long = System.currentTimeMillis()) = later {
+        val conversation = conversation(conversationId)
+        val before = manager.activeNotifications.firstOrNull { it.id == MISSED_ID && it.tag == conversationId }?.notification
+        val times = (before?.extras?.getInt(EXTRA_TIMES) ?: 0) + 1
+        val group = conversation?.kind == xyz.t3500000.tether.core.ConversationKind.GROUP
+        val notification = builder(MISSED, alert = true)
+            .setContentTitle(who ?: "Tether")
+            .setContentText(if (times == 1) text else "$times missed calls")
             .setCategory(NotificationCompat.CATEGORY_MISSED_CALL)
             .setContentIntent(open(conversationId))
-            .setAutoCancel(true)
-            .build()
-        manager.notify(conversationId, MISSED_ID, notification)
+            .setWhen(at)
+            .setNumber(times)
+            .addExtras(Bundle().apply { putInt(EXTRA_TIMES, times) })
+        if (who != null && conversation != null) {
+            val other = conversation.members.singleOrNull()
+            notification.setLargeIcon(if (group || other == null) faces.group(conversation) else faces.person(other.userId, other.username))
+            if (!group) {
+                val call = Intent(context, MainActivity::class.java)
+                    .setAction(ACTION_CALL)
+                    .putExtra(EXTRA_CONVERSATION, conversationId)
+                    .putExtra(EXTRA_VIDEO, video)
+                val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                notification.addAction(R.drawable.ic_notification, "Call Back", PendingIntent.getActivity(context, conversationId.hashCode(), call, flags))
+                notification.addAction(replyAction(conversationId, "Message"))
+            }
+        }
+        post(conversationId, MISSED_ID, notification.build())
     }
 
-    private fun open(conversationId: String) = PendingIntent.getActivity(
-        context, conversationId.hashCode(),
-        Intent(context, MainActivity::class.java)
-            .setAction(ACTION_OPEN)
-            .putExtra(EXTRA_CONVERSATION, conversationId)
-            .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+    // What can be done from them.
+
+    private fun replyAction(conversationId: String, name: String): NotificationCompat.Action {
+        val intent = PendingIntent.getBroadcast(
+            context, conversationId.hashCode(),
+            Intent(context, MessageReceiver::class.java).setAction(ACTION_REPLY).putExtra(EXTRA_CONVERSATION, conversationId),
+            // Android puts the answer in it.
+            PendingIntent.FLAG_UPDATE_CURRENT or if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0,
+        )
+        return NotificationCompat.Action.Builder(R.drawable.ic_notification, name, intent)
+            .addRemoteInput(RemoteInput.Builder(EXTRA_TEXT).setLabel("Message").build())
+            .setSemanticAction(NotificationCompat.Action.SEMANTIC_ACTION_REPLY)
+            .setShowsUserInterface(false)
+            .setAllowGeneratedReplies(true)
+            // Not by whoever picked the phone up.
+            .setAuthenticationRequired(true)
+            .build()
+    }
+
+    private fun readAction(conversationId: String): NotificationCompat.Action {
+        val intent = PendingIntent.getBroadcast(
+            context, conversationId.hashCode(),
+            Intent(context, MessageReceiver::class.java).setAction(ACTION_READ).putExtra(EXTRA_CONVERSATION, conversationId),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        return NotificationCompat.Action.Builder(R.drawable.ic_notification, "Mark as Read", intent)
+            .setSemanticAction(NotificationCompat.Action.SEMANTIC_ACTION_MARK_AS_READ)
+            .setShowsUserInterface(false)
+            .build()
+    }
+
+    /** Null: Tether itself. */
+    private fun openIntent(conversationId: String?) = Intent(context, MainActivity::class.java)
+        .setAction(ACTION_OPEN)
+        .apply { if (conversationId != null) putExtra(EXTRA_CONVERSATION, conversationId) }
+        .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
+
+    private fun open(conversationId: String?) = PendingIntent.getActivity(
+        context, conversationId.hashCode(), openIntent(conversationId),
         PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
     )
 
     companion object {
-        private const val AVATAR = 192
-        /** Earlier messages a chat's notification still shows. */
-        private const val KEPT = 5
+        /** Messages a chat's notification shows. */
+        private const val LINES = 8
+        /** Messages this close together are shown in one go. */
+        private const val TOGETHER_MS = 150L
+        /** No second sound within this. */
+        private const val QUIET_MS = 3_000L
+        /** How long the answer shows. Android needs some of it to take the update in. */
+        private const val ANSWERED_MS = 1_000L
+        private const val COLOR = 0xFF2B4C7E.toInt()
+        /** What the core says of one without a caption. */
+        private const val PHOTO = "📷 Photo"
+        /** Stands for the chat when the settings say to show none. */
+        private const val HIDDEN = "hidden"
+        private const val GROUP = "messages"
         private val ME: Person = Person.Builder().setName("You").build()
-        /** The app's avatar colours (ui/Conversations.kt). */
-        private val PALETTE = longArrayOf(0xFF2B6CB0, 0xFF9B2C2C, 0xFF2F855A, 0xFFB7791F, 0xFF6B46C1, 0xFFB83280, 0xFF2C7A7B)
-        private const val MESSAGES = "messages"
+        const val MESSAGES = "messages"
+        private const val REQUESTS = "requests"
+        private const val REACTIONS = "reactions"
         private const val INCOMING = "incoming-call"
         private const val MISSED = "missed-calls"
         private const val MESSAGE_ID = 10
         private const val MISSED_ID = 11
         private const val INCOMING_ID = 12
+        private const val REACTION_ID = 13
+        private const val SUMMARY_ID = 14
+        private const val BEHIND_ID = 15
         const val ACTION_OPEN = "xyz.t3500000.tether.OPEN"
+        const val ACTION_CALL = "xyz.t3500000.tether.CALL"
         const val ACTION_RINGING = "xyz.t3500000.tether.RINGING"
         const val ACTION_ANSWER = "xyz.t3500000.tether.ANSWER"
         const val ACTION_SHOW_CALL = "xyz.t3500000.tether.SHOW_CALL"
         const val ACTION_REPLY = "xyz.t3500000.tether.REPLY"
         const val ACTION_READ = "xyz.t3500000.tether.READ"
+        const val ACTION_DISMISSED = "xyz.t3500000.tether.DISMISSED"
         const val EXTRA_TEXT = "text"
         const val EXTRA_CONVERSATION = "conversation"
         const val EXTRA_CALL = "call"
         const val EXTRA_VIDEO = "video"
-    }
-}
-
-/** Decline from the notification without opening Tether. */
-class DeclineReceiver : BroadcastReceiver() {
-    override fun onReceive(context: Context, intent: Intent) {
-        val conversation = intent.getStringExtra(Notifications.EXTRA_CONVERSATION) ?: return
-        val call = intent.getStringExtra(Notifications.EXTRA_CALL) ?: return
-        val tether = (context.applicationContext as TetherApp).tether
-        val done = goAsync()
-        CoroutineScope(Dispatchers.Main).launch {
-            try {
-                tether.calls.decline(conversation, call)
-            } finally {
-                done.finish()
-            }
-        }
-    }
-}
-
-/** Reply and Mark as Read, from a message's notification without opening Tether. */
-class MessageReceiver : BroadcastReceiver() {
-    override fun onReceive(context: Context, intent: Intent) {
-        val conversation = intent.getStringExtra(Notifications.EXTRA_CONVERSATION) ?: return
-        val tether = (context.applicationContext as TetherApp).tether
-        val done = goAsync()
-        CoroutineScope(Dispatchers.Main).launch {
-            try {
-                // Android allows about ten seconds. What isn't sent by then waits, and goes later.
-                withTimeoutOrNull(9_000) {
-                    when (intent.action) {
-                        Notifications.ACTION_REPLY -> {
-                            val text = RemoteInput.getResultsFromIntent(intent)?.getCharSequence(Notifications.EXTRA_TEXT)?.trim()
-                            if (!text.isNullOrEmpty()) tether.reply(conversation, text.toString())
-                        }
-                        Notifications.ACTION_READ -> {
-                            tether.notifications.clearMessages(conversation)
-                            tether.read(conversation)
-                        }
-                    }
-                }
-            } finally {
-                done.finish()
-            }
-        }
+        private const val EXTRA_ID = "id"
+        private const val EXTRA_TIMES = "times"
     }
 }

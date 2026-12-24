@@ -13,6 +13,7 @@ import androidx.lifecycle.ProcessLifecycleOwner
 import com.google.firebase.FirebaseApp
 import com.google.firebase.messaging.FirebaseMessaging
 import java.io.File
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -39,6 +40,9 @@ import xyz.t3500000.tether.core.register as registerAccount
 
 /** Older than this when it arrives, a message piled up while Tether was closed. */
 private const val PILED_UP_MS = 60_000L
+
+/** Bigger photos (in bytes) aren't fetched for a notification. */
+private val PHOTO_LIMIT = 12_000_000uL
 
 class TetherApp : Application() {
     lateinit var tether: Tether
@@ -69,11 +73,20 @@ class Tether(private val app: Application) {
     val calls = Calls(app, this, scope)
     val pictures = Pictures { clientState.value }
     // Straight from the core, not the cache: notifications aren't made on the main thread.
-    val notifications = Notifications(app) { id ->
-        runCatching {
-            clientState.value?.picture(id)?.let { android.graphics.BitmapFactory.decodeByteArray(it, 0, it.size) }
-        }.getOrNull()
-    }
+    val notifications = Notifications(
+        app, scope,
+        picture = { id ->
+            runCatching {
+                clientState.value?.picture(id)?.let { android.graphics.BitmapFactory.decodeByteArray(it, 0, it.size) }
+            }.getOrNull()
+        },
+        conversation = { id -> runCatching { clientState.value?.conversation(id) }.getOrNull() },
+        photo = { announcement ->
+            announcement.picture?.takeIf { it.size <= PHOTO_LIMIT }
+                ?.let { clientState.value?.downloadAttachment(it) }
+                ?.let(Photos::small)
+        },
+    )
 
     /** The conversation on screen, which needs no notifications. */
     val visibleConversation = MutableStateFlow<String?>(null)
@@ -108,6 +121,9 @@ class Tether(private val app: Application) {
     /** "Answer" was pressed on a ringing notification. */
     val answerRequest = MutableStateFlow<Answer?>(null)
 
+    /** "Call Back" was, on a missed one: the conversation, and whether with video. */
+    val callRequest = MutableStateFlow<Pair<String, Boolean>?>(null)
+
     data class Answer(val conversationId: String, val callId: String, val video: Boolean)
 
     val foreground: Boolean
@@ -141,7 +157,7 @@ class Tether(private val app: Application) {
                     visibleConversation.value?.let(notifications::clearMessages)
                     clearRead(client)
                     scope.launch {
-                        runCatching { client.sync() }
+                        runCatching { client.sync() }.onSuccess { notifications.caughtUp() }
                         clearRead(client)
                     }
                 }
@@ -156,7 +172,6 @@ class Tether(private val app: Application) {
             }
         })
         scope.launch { eventFlow.collect(calls::onEvent) }
-        scope.launch { eventFlow.collect(::notify) }
         scope.launch { eventFlow.collect { if (it is Event.PictureChanged) pictures.changed(it.id) } }
     }
 
@@ -166,19 +181,19 @@ class Tether(private val app: Application) {
     }
 
     private fun notify(event: Event) {
-        if (event is Event.ConversationsChanged) {
-            clearRead(clientState.value ?: return)
-            return
+        when (event) {
+            is Event.Announced -> {
+                val announcement = event.announcement
+                if (foreground && visibleConversation.value == announcement.conversationId) return
+                // Opening Tether fetches what piled up; the list shows that already.
+                if (foreground && System.currentTimeMillis() - announcement.at >= PILED_UP_MS) return
+                notifications.announce(announcement)
+            }
+            is Event.AnnouncementChanged -> notifications.change(event.announcement)
+            is Event.AnnouncementGone -> notifications.withdraw(event.conversationId, event.id)
+            is Event.ConversationsChanged -> clientState.value?.let(::clearRead)
+            else -> Unit
         }
-        if (event !is Event.Message || event.message.outgoing || event.silent) return
-        val message = event.message
-        if (foreground && visibleConversation.value == message.conversationId) return
-        // Opening Tether fetches what piled up; the list shows that already.
-        val late = System.currentTimeMillis() - message.receivedAt >= PILED_UP_MS
-        if (foreground && late) return
-        val conversation = runCatching { clientState.value?.conversation(message.conversationId) }.getOrNull() ?: return
-        if (conversation.muted) return
-        notifications.message(message, conversation, late)
     }
 
     /** Answered from its notification. Without a connection it waits like any other message. */
@@ -195,6 +210,7 @@ class Tether(private val app: Application) {
         val client = awaitClient() ?: return
         withContext(Dispatchers.IO) { runCatching { client.markRead(conversationId) } }
         eventFlow.tryEmit(Event.ConversationsChanged)
+        clearRead(client)
         runCatching { client.sendReadReceipt(conversationId) }
     }
 
@@ -204,10 +220,16 @@ class Tether(private val app: Application) {
         return clientState.value
     }
 
-    /** A push arrived: fetch what's waiting. */
-    suspend fun wake() {
-        val client = awaitClient() ?: return
-        runCatching { client.sync() }.onFailure { Log.w("Tether", "couldn't sync after a push", it) }
+    /** A push arrived: fetch what's waiting. Whether that worked. */
+    suspend fun wake(): Boolean {
+        val client = awaitClient() ?: return true
+        return runCatching { client.sync() }
+            .onSuccess { notifications.caughtUp() }
+            .onFailure {
+                if (it is CancellationException) throw it
+                Log.w("Tether", "couldn't sync after a push", it)
+            }
+            .isSuccess
     }
 
     /** Tell the server where to push, if this build has Firebase. */
@@ -261,6 +283,7 @@ class Tether(private val app: Application) {
     private fun signedIn(client: TetherClient) {
         client.listen(object : EventListener {
             override fun onEvent(event: Event) {
+                notify(event)
                 eventFlow.tryEmit(event)
             }
         })

@@ -28,6 +28,26 @@ object Photos {
         return FileProvider.getUriForFile(context, "${context.packageName}.camera", file)
     }
 
+    /** A photo made small enough for a notification, as a JPEG. */
+    fun small(photo: ByteArray): ByteArray? {
+        val size = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(photo, 0, photo.size, size)
+        var sample = 1
+        while (maxOf(size.outWidth, size.outHeight) / sample > 1600) sample *= 2
+        val decoded = BitmapFactory.decodeByteArray(photo, 0, photo.size, BitmapFactory.Options().apply { inSampleSize = sample }) ?: return null
+        val turn = upright(ExifInterface(photo.inputStream()))
+        val shown = if (turn == 0f) decoded
+        else Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, Matrix().apply { postRotate(turn) }, true)
+        return ByteArrayOutputStream().also { shown.compress(Bitmap.CompressFormat.JPEG, 85, it) }.toByteArray()
+    }
+
+    private fun upright(exif: ExifInterface) = when (exif.getAttributeInt(ExifInterface.TAG_ORIENTATION, 0)) {
+        ExifInterface.ORIENTATION_ROTATE_90 -> 90f
+        ExifInterface.ORIENTATION_ROTATE_180 -> 180f
+        ExifInterface.ORIENTATION_ROTATE_270 -> 270f
+        else -> 0f
+    }
+
     fun discard(context: Context) {
         file(context).delete()
     }
@@ -42,12 +62,7 @@ object Photos {
             while (maxOf(size.outWidth, size.outHeight) / sample > LONGEST) sample *= 2
             val photo = BitmapFactory.decodeFile(file.path, BitmapFactory.Options().apply { inSampleSize = sample })
                 ?: throw IOException("Couldn't read the photo.")
-            val turn = when (ExifInterface(file.path).getAttributeInt(ExifInterface.TAG_ORIENTATION, 0)) {
-                ExifInterface.ORIENTATION_ROTATE_90 -> 90f
-                ExifInterface.ORIENTATION_ROTATE_180 -> 180f
-                ExifInterface.ORIENTATION_ROTATE_270 -> 270f
-                else -> 0f
-            }
+            val turn = upright(ExifInterface(file.path))
             val upright = if (turn == 0f) photo
             else Bitmap.createBitmap(photo, 0, 0, photo.width, photo.height, Matrix().apply { postRotate(turn) }, true)
             return ByteArrayOutputStream().also { upright.compress(Bitmap.CompressFormat.JPEG, 90, it) }.toByteArray()
