@@ -78,13 +78,14 @@ See the [privacy policy](PRIVACY.md) for what the server keeps.
   iPads), hold one to react, and tap one for its time. An answer can be text,
   pictures, files or a voice message. Voice messages in a row play one after
   the other, up to twice as fast. What you pin, mute or mark
-  as unread is kept on that device alone. Other Android apps can share pictures, files and text into a chat. On the desktop,
+  as unread is kept on that device alone. Other Android apps can share
+  pictures, files and text into a chat; the first few are in the share sheet itself. On the desktop,
   point at a message for its buttons, drop files on a chat to send them, and
   press Ctrl+? for the keyboard shortcuts.
   Searching happens on the device, in its encrypted database: the server never
   hears what you look for.
 - **Updates**: the apps ask their own Tether server about newer versions, not
-  GitHub. On Android and Windows a banner over the chats gets and installs
+  GitHub. On Android and Windows a banner by the chats gets and installs
   one; Linux gets a link to what's new, and Apple updates iPhones. An app
   only takes a version signed with the project's key, which neither the
   server nor GitHub has (`core/src/update.rs`).

@@ -151,7 +151,11 @@ fun Conversations(
     val haptics = LocalHapticFeedback.current
     val me = remember(client) { client.account() }
     val update by tether.updates.state.collectAsStateWithLifecycle()
+    // One that's found while you look at the list waits until you're back at
+    // it: the banner would move the chats away from under your finger.
+    var updateKnown by remember { mutableStateOf(update != null) }
     LifecycleStartEffect(client) {
+        updateKnown = tether.updates.state.value != null
         tether.updates.check()
         onStopOrDispose { }
     }
@@ -195,7 +199,7 @@ fun Conversations(
     ) { padding ->
         Column(Modifier.fillMaxSize().padding(padding)) {
             OfflineBar(tether)
-            update?.let { UpdateBanner(it, tether.updates) }
+            update?.takeIf { updateKnown }?.let { UpdateBanner(it, tether.updates) }
             NotificationsBanner()
             val all = conversations
             if (all == null) {

@@ -106,11 +106,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import xyz.t3500000.tether.R
 import xyz.t3500000.tether.Tether
 import xyz.t3500000.tether.calls.Call
 import xyz.t3500000.tether.calls.Calls
+import xyz.t3500000.tether.core.ConversationState
 import xyz.t3500000.tether.core.PendingLink
 import xyz.t3500000.tether.core.TetherClient
 
@@ -276,7 +279,21 @@ private fun Signedin(
         tether.openRequest.value = null
     }
     val shared by tether.shareRequest.collectAsStateWithLifecycle()
-    LaunchedEffect(shared) { if (shared != null) { pages = listOf(SHARE); over = emptyList() } }
+    LaunchedEffect(shared) {
+        val now = shared ?: return@LaunchedEffect
+        // Straight into the chat that was chosen in the share sheet, if one was.
+        val chat = now.chat?.takeIf {
+            withContext(Dispatchers.IO) { runCatching { client.conversation(it).state == ConversationState.ACTIVE }.getOrDefault(false) }
+        }
+        if (chat == null) {
+            pages = listOf(SHARE)
+            over = emptyList()
+        } else {
+            tether.sharing.value = chat to now
+            tether.shareRequest.value = null
+            openChat(chat)
+        }
+    }
 
     // On a tablet the list stays beside what's open.
     val window = LocalConfiguration.current
@@ -313,7 +330,7 @@ private fun Signedin(
                 page == LINK -> LinkDevicePage(client, ::back)
                 page == SHARE -> {
                     SharePage(tether, client, ::back) { chat ->
-                        tether.sharing = tether.shareRequest.value?.let { chat to it }
+                        tether.sharing.value = tether.shareRequest.value?.let { chat to it }
                         tether.shareRequest.value = null
                         openChat(chat)
                     }

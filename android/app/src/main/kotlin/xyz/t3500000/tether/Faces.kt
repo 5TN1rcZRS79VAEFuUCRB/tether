@@ -26,13 +26,14 @@ class Faces(private val picture: (String) -> Bitmap?) {
         val half = area.width() / 2
         shown.forEachIndexed { index, person ->
             canvas.save()
-            canvas.clipRect(index * half, 0f, (index + 1) * half, area.height())
+            val left = area.left + index * half
+            canvas.clipRect(left, area.top, left + half, area.bottom)
             // Each face centred in its half.
-            val place = RectF(index * half - half / 2, 0f, index * half + half * 1.5f, area.height())
+            val place = RectF(left - half / 2, area.top, left + half * 1.5f, area.bottom)
             face(canvas, place, person.username, picture(person.userId))
             canvas.restore()
         }
-        canvas.drawRect(half - 2f, 0f, half + 2f, area.height(), Paint().apply { color = 0xFFFFFFFF.toInt() })
+        canvas.drawRect(area.centerX() - 2f, area.top, area.centerX() + 2f, area.bottom, Paint().apply { color = 0xFFFFFFFF.toInt() })
     }
 
     private fun drawn(round: Boolean, draw: (Canvas, RectF) -> Unit): Bitmap {
@@ -41,6 +42,9 @@ class Faces(private val picture: (String) -> Bitmap?) {
         val area = RectF(0f, 0f, SIZE.toFloat(), SIZE.toFloat())
         if (round) canvas.clipPath(Path().apply { addOval(area, Path.Direction.CW) })
         draw(canvas, area)
+        // Android cuts these to shape itself, and shows only the middle two
+        // thirds: all of it goes there, over a bigger one that fills the edge.
+        if (!round) draw(canvas, RectF(area).apply { inset(SIZE / 6f, SIZE / 6f) })
         return out
     }
 

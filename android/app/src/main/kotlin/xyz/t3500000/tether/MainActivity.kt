@@ -9,6 +9,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.core.content.IntentCompat
+import androidx.core.content.pm.ShortcutManagerCompat
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.combine
@@ -55,7 +56,9 @@ class MainActivity : ComponentActivity() {
                 // Only what another app hands out: never a path, which could be one of Tether's own files.
                 val theirs = files.filter { it.scheme == "content" && it.authority?.startsWith(packageName) != true }
                 val text = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString().orEmpty()
-                if (text.isNotBlank() || theirs.isNotEmpty()) tether.shareRequest.value = Tether.Shared(text, theirs)
+                // One of the chats offered in the share sheet, if that's what was chosen.
+                val chat = intent.getStringExtra(ShortcutManagerCompat.EXTRA_SHORTCUT_ID)
+                if (text.isNotBlank() || theirs.isNotEmpty()) tether.shareRequest.value = Tether.Shared(text, theirs, chat)
             }
             Notifications.ACTION_CALL -> conversation?.let {
                 tether.notifications.clearMessages(it)

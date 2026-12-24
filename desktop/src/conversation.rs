@@ -1044,7 +1044,8 @@ impl ConversationView {
     /// A voice message: play/pause, where it's at, and a slider to move through it.
     fn voice_widget(self: &Rc<Self>, ui: &Rc<Ui>, attachment: &Attachment) -> gtk::Widget {
         let total = attachment.duration_ms.map(tether_core::format_duration).unwrap_or_default();
-        let button = gtk::Button::builder().icon_name("media-playback-start-symbolic").tooltip_text("Play").build();
+        let button = gtk::Button::new();
+        show_playing(&button, false);
         button.add_css_class("circular");
         button.add_css_class("voice-play");
         button.set_valign(gtk::Align::Center);
@@ -1089,7 +1090,7 @@ impl ConversationView {
             }
             slider.set_value(playing.player.position().as_millis() as f64);
             if !playing.paused.get() {
-                button.set_icon_name("media-playback-pause-symbolic");
+                show_playing(&button, true);
             }
         }
         button.connect_clicked(clone!(
@@ -1110,10 +1111,10 @@ impl ConversationView {
                 if let Some(playing) = current.filter(|playing| playing.file_id == attachment.file_id()) {
                     if playing.paused.replace(!playing.paused.get()) {
                         playing.player.play();
-                        button.set_icon_name("media-playback-pause-symbolic");
+                        show_playing(button, true);
                     } else {
                         playing.player.pause();
-                        button.set_icon_name("media-playback-start-symbolic");
+                        show_playing(button, false);
                     }
                     return;
                 }
@@ -1210,7 +1211,7 @@ impl ConversationView {
                     Err(error) => return ui.toast(&format!("Couldn't play it: {error}")),
                 };
                 player.play();
-                controls.button.set_icon_name("media-playback-pause-symbolic");
+                show_playing(&controls.button, true);
                 let speed = voice::speed();
                 // The speed takes a seek, too.
                 let from = from.or((speed != 1.0).then_some(Duration::ZERO));
@@ -1262,7 +1263,7 @@ impl ConversationView {
     fn stop_playing(&self) {
         if let Some(playing) = self.playing.borrow_mut().take() {
             let controls = playing.controls.borrow().clone();
-            controls.button.set_icon_name("media-playback-start-symbolic");
+            show_playing(&controls.button, false);
             controls.label.set_label(&playing.total);
             controls.slider.set_value(0.0);
             controls.speed.set_visible(false);
@@ -4346,6 +4347,14 @@ fn move_along(ui: &Rc<Ui>, picture: &gtk::Picture, attachment: &Attachment) {
     let (ui, attachment) = (Rc::downgrade(ui), attachment.clone());
     let load = async move || files::try_fetch(&ui.upgrade()?, &attachment).await.ok();
     moving::play(picture, load, pictures::THUMBNAIL, |picture, frame| picture.set_paintable(Some(&frame)));
+}
+
+/// A voice message's button does this next.
+fn show_playing(button: &gtk::Button, playing: bool) {
+    let (icon, does) =
+        if playing { ("media-playback-pause-symbolic", "Pause") } else { ("media-playback-start-symbolic", "Play") };
+    button.set_icon_name(icon);
+    button.set_tooltip_text(Some(does));
 }
 
 /// Whether all of it is one link.

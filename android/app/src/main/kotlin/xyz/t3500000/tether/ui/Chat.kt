@@ -265,10 +265,11 @@ fun Chat(
         }
     }
     // Shared from another app: here to look over and send.
-    LaunchedEffect(conversationId) {
-        val (chat, shared) = tether.sharing ?: return@LaunchedEffect
+    val sharing by tether.sharing.collectAsStateWithLifecycle()
+    LaunchedEffect(conversationId, sharing) {
+        val (chat, shared) = sharing ?: return@LaunchedEffect
         if (chat != conversationId) return@LaunchedEffect
-        tether.sharing = null
+        tether.sharing.value = null
         if (shared.text.isNotBlank()) {
             field.setTextAndPlaceCursorAtEnd(listOf(field.text, shared.text).filter { it.isNotBlank() }.joinToString("\n"))
         }

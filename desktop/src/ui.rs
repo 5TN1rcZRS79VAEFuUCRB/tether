@@ -345,7 +345,9 @@ impl Ui {
         let clock_banner = adw::Banner::new("");
         sidebar_toolbar.add_top_bar(&clock_banner);
         let updates = Updates::new();
-        sidebar_toolbar.add_top_bar(&updates.banner);
+        // Under the chats: coming in over them, it would move them away from
+        // under the pointer.
+        sidebar_toolbar.add_bottom_bar(&updates.banner);
         let sidebar_content = gtk::Box::new(gtk::Orientation::Vertical, 0);
         sidebar_content.append(&search);
         sidebar_content.append(&list_stack);

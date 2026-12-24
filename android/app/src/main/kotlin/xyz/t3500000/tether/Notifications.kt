@@ -37,6 +37,8 @@ import xyz.t3500000.tether.calls.Ringing
 import xyz.t3500000.tether.core.Announcement
 import xyz.t3500000.tether.core.AnnouncementKind
 import xyz.t3500000.tether.core.Conversation
+import xyz.t3500000.tether.core.ConversationKind
+import xyz.t3500000.tether.core.ConversationState
 
 /**
  * What Tether shows outside the app. Everything here is decrypted on the
@@ -341,7 +343,7 @@ class Notifications(
         // A request has to be accepted first.
         if (!request) notification.addAction(replyAction(chat.key, "Reply")).addAction(readAction(chat.key))
         // Among Android's conversations, where each can have its own sound.
-        val shortcut = shortcut(chat, sender, IconCompat.createWithAdaptiveBitmap(face(false)))
+        val shortcut = shortcut(chat.key, chat.title, sender.takeIf { !chat.group }, face(false), chat.canReply)
         if (runCatching { ShortcutManagerCompat.pushDynamicShortcut(context, shortcut) }.getOrDefault(false)) {
             notification.setShortcutId(chat.key).setLocusId(LocusIdCompat(chat.key))
         }
@@ -385,14 +387,34 @@ class Notifications(
             ),
         )
 
-    private fun shortcut(chat: Chat, sender: Person?, icon: IconCompat) = ShortcutInfoCompat.Builder(context, chat.key)
-        .setShortLabel(chat.title.ifBlank { "Chat" })
-        .setLongLived(true)
-        .setLocusId(LocusIdCompat(chat.key))
-        .setIcon(icon)
-        .setIntent(openIntent(chat.key))
-        .apply { if (!chat.group && sender != null) setPerson(sender) }
-        .build()
+    private fun shortcut(id: String, title: String, person: Person?, face: Bitmap, canWrite: Boolean, rank: Int = 0) =
+        ShortcutInfoCompat.Builder(context, id)
+            .setShortLabel(title.ifBlank { "Chat" })
+            .setLongLived(true)
+            .setLocusId(LocusIdCompat(id))
+            .setIcon(IconCompat.createWithAdaptiveBitmap(face))
+            .setIntent(openIntent(id))
+            .setRank(rank)
+            .apply {
+                if (person != null) setPerson(person)
+                if (canWrite) setCategories(setOf(SHARE_TARGET))
+            }
+            .build()
+
+    /**
+     * The first chats of the list, for Android to offer where other apps
+     * share something, and when the app's icon is held down.
+     */
+    fun suggest(conversations: List<Conversation>) = later {
+        val chats = conversations.filter { it.state == ConversationState.ACTIVE }.take(SUGGESTED).mapIndexed { rank, chat ->
+            val other = chat.members.singleOrNull().takeIf { chat.kind == ConversationKind.DM }
+            val face = if (other == null) faces.group(chat, false) else faces.person(other.userId, chat.title, false)
+            val person = other?.let { Person.Builder().setName(it.username).setKey(it.userId).build() }
+            shortcut(chat.id, chat.title, person, face, true, rank)
+        }
+        runCatching { ShortcutManagerCompat.setDynamicShortcuts(context, chats) }
+            .onFailure { Log.w("Tether", "couldn't suggest chats", it) }
+    }
 
     /** One line in the status bar however many chats there are, and one to unfold in the list. */
     private fun summarize() {
@@ -651,6 +673,10 @@ class Notifications(
         /** Stands for the chat when the settings say to show none. */
         private const val HIDDEN = "hidden"
         private const val GROUP = "messages"
+        /** As in shortcuts.xml. */
+        private const val SHARE_TARGET = "xyz.t3500000.tether.CHAT"
+        /** Android wants no more than it can show; that's at least this many. */
+        private const val SUGGESTED = 4
         private val ME: Person = Person.Builder().setName("You").build()
         const val MESSAGES = "messages"
         private const val REQUESTS = "requests"

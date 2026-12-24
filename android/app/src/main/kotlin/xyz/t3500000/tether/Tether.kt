@@ -33,6 +33,7 @@ import xyz.t3500000.tether.core.Conversation
 import xyz.t3500000.tether.core.Draft
 import xyz.t3500000.tether.core.Event
 import xyz.t3500000.tether.core.EventListener
+import xyz.t3500000.tether.core.NotificationContent
 import xyz.t3500000.tether.core.PendingLink
 import xyz.t3500000.tether.core.TetherClient
 import xyz.t3500000.tether.core.accountExists
@@ -126,9 +127,9 @@ class Tether(private val app: Application) {
     val shareRequest = MutableStateFlow<Shared?>(null)
 
     /** and then until that chat has taken them. */
-    var sharing: Pair<String, Shared>? = null
+    val sharing = MutableStateFlow<Pair<String, Shared>?>(null)
 
-    data class Shared(val text: String, val files: List<Uri>)
+    data class Shared(val text: String, val files: List<Uri>, val chat: String? = null)
 
     /** The phone has some connection. */
     val online = MutableStateFlow(true)
@@ -180,6 +181,7 @@ class Tether(private val app: Application) {
 
             override fun onStop(owner: LifecycleOwner) {
                 sendLater()
+                suggestChats()
                 // A call needs to hear about key changes and hang-ups.
                 if (calls.active.value == null) {
                     clientState.value?.setInUse(false)
@@ -191,6 +193,17 @@ class Tether(private val app: Application) {
         // Copies of files that were opened in other apps last time.
         scope.launch(Dispatchers.IO) { Files.clear(app) }
         scope.launch { eventFlow.collect { if (it is Event.PictureChanged) pictures.changed(it.id) } }
+    }
+
+    /** Offer the chats at the top of the list where other apps share things, unless notifications may not name anyone. */
+    private fun suggestChats() {
+        val client = clientState.value ?: return
+        scope.launch(Dispatchers.IO) {
+            runCatching {
+                val hidden = client.notificationSettings().content == NotificationContent.NOTHING
+                notifications.suggest(if (hidden) emptyList() else client.conversations())
+            }.onFailure { Log.w("Tether", "couldn't suggest chats", it) }
+        }
     }
 
     /** Notifications for chats with nothing unread: read here or elsewhere. */
