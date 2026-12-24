@@ -257,6 +257,7 @@ object Picked {
         if (bits < bitsFor(decent, film) / 6) throw IOException("That video is too long to send (100 MB at most).")
         // As sharp as that many bits allow, and no sharper than it was.
         var size = SIZES.firstOrNull { it in decent..short && bits >= bitsFor(it, film) / 2 } ?: decent
+        var last = Long.MAX_VALUE
         repeat(5) {
             bits = minOf(bits, bitsFor(size, film))
             // Other devices show what modern phones film in HDR far too pale,
@@ -273,6 +274,9 @@ object Picked {
             }
             Log.i("Tether", "asked for $bits bits a second at $size, got ${into.length()} bytes")
             if (into.length() <= MOST) return
+            // It doesn't get any smaller.
+            if (into.length() >= last) throw IOException(TOO_BIG)
+            last = into.length()
             bits = (bits * (MOST * 0.9 / into.length())).toInt()
             // Some won't go below a quality they think decent: fewer pixels then.
             if (into.length() > MOST * 1.1) size = SIZES.firstOrNull { it < size } ?: size

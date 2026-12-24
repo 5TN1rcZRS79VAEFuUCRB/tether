@@ -28,6 +28,7 @@ enum Film {
             throw Outgoing.Failure(errorDescription: "That video is too long to send (100 MB at most).")
         }
         var side = sides.first { $0 <= short && $0 >= decent && bits >= good($0) / 2 } ?? decent
+        var last = Int.max
         for _ in 0..<5 {
             bits = min(bits, good(side))
             let scale = side / short
@@ -53,6 +54,9 @@ enum Film {
             try await write(asset, track, picture, Int(bits), sound, into: into) { progress($0 / length.seconds) }
             let got = try FileManager.default.size(of: into)
             if got <= most { return }
+            // It doesn't get any smaller.
+            if got >= last { break }
+            last = got
             bits *= Double(most) * 0.9 / Double(got)
             // Some won't go below a quality they think decent: fewer pixels then.
             if Double(got) > Double(most) * 1.1, let fewer = sides.first(where: { $0 < side }) { side = fewer }
