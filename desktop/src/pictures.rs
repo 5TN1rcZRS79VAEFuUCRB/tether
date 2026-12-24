@@ -3,7 +3,7 @@
 
 use std::{cell::RefCell, collections::HashMap};
 
-use gtk::{gdk, glib, prelude::*};
+use gtk::{gdk, glib, graphene, gsk, pango, prelude::*};
 use tether_core::Client;
 
 /// The side of the square that's shared, in pixels.
@@ -39,6 +39,139 @@ pub fn avatar(size: i32, name: &str, picture: Option<&gdk::Texture>) -> adw::Ava
     let avatar = adw::Avatar::new(size, Some(name), true);
     avatar.set_custom_image(picture);
     avatar
+}
+
+/// The colours avatars have without a picture (libadwaita's): the background
+/// from top to bottom, and the letters.
+const COLOURS: [(u32, u32, u32); 14] = [
+    (0x83b6ec, 0x337fdc, 0xcfe1f5),
+    (0x7ad9f1, 0x0f9ac8, 0xcaeaf2),
+    (0x8de6b1, 0x29ae74, 0xcef8d8),
+    (0xb5e98a, 0x6ab85b, 0xe6f9d7),
+    (0xf8e359, 0xd29d09, 0xf9f4e1),
+    (0xffcb62, 0xd68400, 0xffead1),
+    (0xffa95a, 0xed5b00, 0xffe5c5),
+    (0xf78773, 0xe62d42, 0xf8d2ce),
+    (0xe973ab, 0xe33b6a, 0xfac7de),
+    (0xcb78d4, 0x9945b5, 0xe7c2e8),
+    (0x9e91e8, 0x7a59ca, 0xd5d2f5),
+    (0xe3cf9c, 0xb08952, 0xf2eade),
+    (0xbe916d, 0x785336, 0xe5d6ca),
+    (0xc0bfbc, 0x6e6d71, 0xd8d7d3),
+];
+
+/// The same as `avatar`, for outside the window.
+pub fn face(name: &str, picture: Option<&gdk::Texture>) -> Option<gdk::Texture> {
+    const SIDE: f32 = 128.0;
+    let area = graphene::Rect::new(0.0, 0.0, SIDE, SIDE);
+    let snapshot = gtk::Snapshot::new();
+    snapshot.push_rounded_clip(&gsk::RoundedRect::from_rect(area, SIDE / 2.0));
+    match picture {
+        Some(picture) => snapshot.append_scaled_texture(picture, gsk::ScalingFilter::Trilinear, &area),
+        None => {
+            let colour = |rgb: u32| {
+                let part = |shift: u32| ((rgb >> shift) & 0xff) as f32 / 255.0;
+                gdk::RGBA::new(part(16), part(8), part(0), 1.0)
+            };
+            let (top, bottom, text) = COLOURS[colour_of(name)];
+            let stops = [gsk::ColorStop::new(0.0, colour(top)), gsk::ColorStop::new(1.0, colour(bottom))];
+            let (start, end) = (graphene::Point::new(0.0, 0.0), graphene::Point::new(0.0, SIDE));
+            snapshot.append_linear_gradient(&area, &start, &end, &stops);
+            let layout = letters(&initials(name), SIDE * 0.42)?;
+            let (width, height) = layout.pixel_size();
+            snapshot.translate(&graphene::Point::new((SIDE - width as f32) / 2.0, (SIDE - height as f32) / 2.0));
+            snapshot.append_layout(&layout, &colour(text));
+        }
+    }
+    snapshot.pop();
+    drawn(snapshot, &area)
+}
+
+/// What marks something unread.
+const RED: gdk::RGBA = gdk::RGBA::new(0.88, 0.11, 0.14, 1.0);
+
+/// Tether's icon, with a dot on it while there's something unread.
+pub fn app_icon(side: i32, dot: bool) -> Option<gdk::Texture> {
+    let display = gdk::Display::default()?;
+    let theme = gtk::IconTheme::for_display(&display);
+    let name = if theme.has_icon(crate::APP_ID) { crate::APP_ID } else { "tether-logo" };
+    let icon = theme.lookup_icon(name, &[], side, 1, gtk::TextDirection::None, gtk::IconLookupFlags::empty());
+    let size = side as f32;
+    let snapshot = gtk::Snapshot::new();
+    icon.snapshot(&snapshot, f64::from(size), f64::from(size));
+    if dot {
+        // With a gap around it, whatever colour is behind.
+        let circle = |radius: f32| {
+            let centre = size * 0.76;
+            let area = graphene::Rect::new(centre - radius, size - centre - radius, radius * 2.0, radius * 2.0);
+            gsk::RoundedRect::from_rect(area, radius)
+        };
+        let fill = |colour: &gdk::RGBA, radius: f32| {
+            let shape = circle(radius);
+            snapshot.push_rounded_clip(&shape);
+            snapshot.append_color(colour, shape.bounds());
+            snapshot.pop();
+        };
+        fill(&gdk::RGBA::WHITE, size * 0.24);
+        fill(&RED, size * 0.19);
+    }
+    drawn(snapshot, &graphene::Rect::new(0.0, 0.0, size, size))
+}
+
+/// How many are unread, as a red circle to put on an icon.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn count(side: i32, unread: u32) -> Option<gdk::Texture> {
+    let size = side as f32;
+    let area = graphene::Rect::new(0.0, 0.0, size, size);
+    let text = if unread > 99 { "99".to_owned() } else { unread.to_string() };
+    let snapshot = gtk::Snapshot::new();
+    snapshot.push_rounded_clip(&gsk::RoundedRect::from_rect(area, size / 2.0));
+    snapshot.append_color(&RED, &area);
+    snapshot.pop();
+    let layout = letters(&text, size * if text.len() == 1 { 0.75 } else { 0.6 })?;
+    let (width, height) = layout.pixel_size();
+    snapshot.translate(&graphene::Point::new((size - width as f32) / 2.0, (size - height as f32) / 2.0));
+    snapshot.append_layout(&layout, &gdk::RGBA::WHITE);
+    drawn(snapshot, &area)
+}
+
+/// Bold text this many pixels high.
+fn letters(text: &str, size: f32) -> Option<pango::Layout> {
+    let layout = pango::Layout::new(&pangocairo_context()?);
+    let mut font = pango::FontDescription::from_string("Sans Bold");
+    font.set_absolute_size(f64::from(size) * f64::from(pango::SCALE));
+    layout.set_font_description(Some(&font));
+    layout.set_text(text);
+    Some(layout)
+}
+
+/// What was drawn, as a picture.
+fn drawn(snapshot: gtk::Snapshot, area: &graphene::Rect) -> Option<gdk::Texture> {
+    let node = snapshot.to_node()?;
+    let renderer = gsk::CairoRenderer::new();
+    renderer.realize_for_display(&gdk::Display::default()?).ok()?;
+    let texture = renderer.render_texture(&node, Some(area));
+    renderer.unrealize();
+    Some(texture)
+}
+
+/// Text as the app's windows have it, without needing one of them.
+fn pangocairo_context() -> Option<pango::Context> {
+    Some(gtk::Label::new(None).pango_context())
+}
+
+/// Which of them a name gets, the way libadwaita picks (GLib's string hash).
+fn colour_of(name: &str) -> usize {
+    let hash = name.bytes().fold(5381u32, |hash, byte| hash.wrapping_mul(33).wrapping_add(byte as i8 as u32));
+    hash as usize % COLOURS.len()
+}
+
+/// The first letters of the first and the last word.
+fn initials(name: &str) -> String {
+    let mut words = name.split_whitespace();
+    let first = words.next().and_then(|word| word.chars().next());
+    let last = words.next_back().and_then(|word| word.chars().next());
+    first.into_iter().chain(last).flat_map(char::to_uppercase).collect()
 }
 
 /// Ask for a picture file and make the small square that's shared from it.
@@ -130,12 +263,34 @@ impl Thumbnails {
 /// left is at least this long.
 const THUMBNAIL: usize = 960;
 
+/// A photo in a notification: at most this wide and high. Windows shows
+/// them as wide as the whole notification.
+const SMALL: (f32, f32) = if cfg!(windows) { (728.0, 360.0) } else { (250.0, 100.0) };
+
 /// A picture on the whole screen: no bigger than screens are.
 const LARGE: usize = 4096;
 
 /// A picture as conversations show it: upright, and smaller when it's large.
 pub fn thumbnail(bytes: &glib::Bytes) -> Result<gdk::Texture, glib::Error> {
     upright_within(bytes, THUMBNAIL)
+}
+
+/// A photo nearly as small as notifications have room for.
+pub fn smaller(bytes: &glib::Bytes) -> Result<gdk::Texture, glib::Error> {
+    upright_within(bytes, SMALL.0 as usize)
+}
+
+/// And then the rest of the way.
+pub fn small(texture: gdk::Texture) -> gdk::Texture {
+    let (width, height) = (texture.width() as f32, texture.height() as f32);
+    let scale = (SMALL.0 / width).min(SMALL.1 / height);
+    if scale >= 1.0 {
+        return texture;
+    }
+    let area = graphene::Rect::new(0.0, 0.0, (width * scale).round().max(1.0), (height * scale).round().max(1.0));
+    let snapshot = gtk::Snapshot::new();
+    snapshot.append_scaled_texture(&texture, gsk::ScalingFilter::Trilinear, &area);
+    drawn(snapshot, &area).unwrap_or(texture)
 }
 
 /// A picture as it's shown on the whole screen: upright, at full size

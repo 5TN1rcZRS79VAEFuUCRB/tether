@@ -79,6 +79,27 @@ pub fn brief(milliseconds: i64) -> String {
     at.format(format).map(|text| text.to_string()).unwrap_or_default()
 }
 
+/// When something will be: "9:30 PM", "tomorrow, 9:30 PM", "Mon, 9:30 PM".
+pub fn brief_ahead(milliseconds: i64) -> String {
+    let (Ok(at), Ok(now)) = (glib::DateTime::from_unix_local(milliseconds / 1000), glib::DateTime::now_local()) else {
+        return String::new();
+    };
+    let day = match days_ago(&now, &at) {
+        ..=0 => return time(&at),
+        1 => "tomorrow".to_owned(),
+        2..=6 => at.format("%a").map(|day| day.to_string()).unwrap_or_default(),
+        _ => at.format("%b %-e").map(|day| day.to_string()).unwrap_or_default(),
+    };
+    format!("{day}, {}", time(&at))
+}
+
+/// Now, in milliseconds since 1970, like message times.
+pub fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| i64::try_from(since.as_millis()).unwrap_or(i64::MAX))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

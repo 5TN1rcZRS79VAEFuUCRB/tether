@@ -1148,6 +1148,11 @@ impl ConversationView {
             }
             _ => String::new(),
         };
+        let subtitle = match (conversation.muted, subtitle.is_empty()) {
+            (true, true) => muted_note(&conversation),
+            (true, false) => format!("{subtitle} · {}", muted_note(&conversation).to_lowercase()),
+            _ => subtitle,
+        };
         self.subtitle.set_label(&subtitle);
         self.subtitle.set_visible(!subtitle.is_empty());
         let names: Vec<&str> = conversation.members.iter().map(|member| member.username.as_str()).collect();
@@ -2969,6 +2974,30 @@ impl ConversationView {
             }
             column.append(&people);
         }
+        if conversation.state != ConversationState::Left {
+            let sounds = adw::PreferencesGroup::new();
+            let muted = adw::SwitchRow::builder().title("Mute").active(conversation.muted).build();
+            let explain = |row: &adw::SwitchRow, conversation: &Conversation| {
+                let note = muted_note(conversation);
+                let note = if conversation.muted_until.is_some() { note } else { MUTED_MEANS.to_owned() };
+                row.set_subtitle(&note);
+            };
+            explain(&muted, &conversation);
+            muted.connect_active_notify(clone!(
+                #[weak]
+                ui,
+                #[weak(rename_to = view)]
+                self,
+                move |row| {
+                    mute(&ui, &view.id, if row.is_active() { ALWAYS } else { 0 });
+                    if let Some(conversation) = view.conversation() {
+                        explain(row, &conversation);
+                    }
+                }
+            ));
+            sounds.add(&muted);
+            column.append(&sounds);
+        }
         let more = adw::PreferencesGroup::new();
         if group && active {
             more.add(&act("Add People…", "contact-new-symbolic", "add-people"));
@@ -3738,6 +3767,17 @@ impl ConversationView {
                 }
             });
         });
+        let muting = gio::SimpleAction::new("mute", Some(glib::VariantTy::INT64));
+        muting.connect_activate(clone!(
+            #[weak(rename_to = view)]
+            self,
+            move |_, minutes| {
+                if let (Some(ui), Some(minutes)) = (view.ui.upgrade(), minutes.and_then(|minutes| minutes.get())) {
+                    mute(&ui, &view.id, minutes);
+                }
+            }
+        ));
+        actions.add_action(&muting);
         let _ = conversation;
         self.root.insert_action_group("conv", Some(&actions));
         *self.actions.borrow_mut() = Some(actions);
@@ -3805,7 +3845,48 @@ fn menu_for(conversation: &Conversation, has_picture: bool) -> gio::Menu {
             menu.append(Some("Block…"), Some("conv.block"));
         }
     }
+    if !left {
+        let quiet = gio::Menu::new();
+        add_mute(&quiet, conversation, "conv.mute");
+        menu.prepend_section(None, &quiet);
+    }
     menu
+}
+
+/// How long a conversation can be muted for, in minutes. `ALWAYS`: until
+/// it's turned back on.
+const MUTE_FOR: [(&str, i64); 4] =
+    [("For 1 Hour", 60), ("For 8 Hours", 8 * 60), ("For 1 Week", 7 * 24 * 60), ("Until You Turn It Back On", ALWAYS)];
+const ALWAYS: i64 = -1;
+const MUTED_MEANS: &str = "No notifications, except for calls";
+
+/// Muting a conversation, or having it notify again. `action` takes how
+/// many minutes, none to have it notify.
+pub fn add_mute(menu: &gio::Menu, conversation: &Conversation, action: &str) {
+    if conversation.muted {
+        menu.append(Some("Unmute"), Some(&format!("{action}(int64 0)")));
+        return;
+    }
+    let times = gio::Menu::new();
+    for (label, minutes) in MUTE_FOR {
+        times.append(Some(label), Some(&format!("{action}(int64 {minutes})")));
+    }
+    menu.append_submenu(Some("Mute"), &times);
+}
+
+pub fn mute(ui: &Ui, conversation_id: &str, minutes: i64) {
+    let until = (minutes > 0).then(|| crate::clock::now_ms() + minutes * 60_000);
+    if let Err(error) = ui.client.set_muted(conversation_id, minutes != 0, until) {
+        ui.toast(&error.to_string());
+    }
+}
+
+/// "Muted until 9:30 PM", or just "Muted".
+fn muted_note(conversation: &Conversation) -> String {
+    match conversation.muted_until {
+        Some(until) => format!("Muted until {}", crate::clock::brief_ahead(until)),
+        None => "Muted".to_owned(),
+    }
 }
 
 /// The attachment's type, guessed from its name when the sender didn't say.

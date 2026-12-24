@@ -285,6 +285,10 @@ button.reaction.mine {
     border-radius: 14px;
     background-color: alpha(currentColor, 0.06);
 }
+.unread-badge.quiet {
+    background-color: alpha(currentColor, 0.18);
+    color: inherit;
+}
 .unread-badge {
     background-color: var(--accent-bg-color);
     color: var(--accent-fg-color);

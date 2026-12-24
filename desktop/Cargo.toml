@@ -49,6 +49,21 @@ serde_json = "1"
 zbus = { version = "6", default-features = false, features = ["tokio"] }
 
 [target.'cfg(windows)'.dependencies]
+# Notifications (toasts) and the taskbar speak WinRT and COM.
+windows = { version = "0.62", features = [
+    "Data_Xml_Dom",
+    "Foundation_Collections",
+    "UI_Notifications",
+    "Win32_Foundation",
+    "Win32_System_Com",
+    "Win32_System_WinRT",
+    "Win32_UI_Controls",
+    "Win32_UI_Notifications",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+# Named by what `windows` generates.
+windows-core = "0.62"
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Globalization",

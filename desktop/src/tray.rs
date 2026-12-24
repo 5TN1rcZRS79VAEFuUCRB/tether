@@ -20,6 +20,20 @@ pub use windows::Tray;
 #[cfg(not(any(target_os = "linux", windows)))]
 pub struct Tray;
 
+#[cfg(not(any(target_os = "linux", windows)))]
+impl Tray {
+    pub fn set_unread(&self, _unread: u32) {}
+}
+
+/// "Tether", and how much is waiting there.
+pub fn said(unread: u32) -> String {
+    match unread {
+        0 => "Tether".to_owned(),
+        1 => "Tether: 1 unread message".to_owned(),
+        _ => format!("Tether: {unread} unread messages"),
+    }
+}
+
 /// Show the icon. Linux talks D-Bus from the background runtime; Windows'
 /// icon belongs to the GTK thread, whose main loop delivers its messages.
 pub async fn start(requests: async_channel::Sender<Request>) -> anyhow::Result<Tray> {
@@ -38,12 +52,16 @@ pub async fn start(requests: async_channel::Sender<Request>) -> anyhow::Result<T
 mod linux {
     use std::collections::HashMap;
 
-    use zbus::{OwnedObjectPath, OwnedVariant as OwnedValue, Variant as Value, connection};
+    use gtk::{gdk, prelude::*};
+    use zbus::{
+        OwnedObjectPath, OwnedVariant as OwnedValue, Variant as Value, connection, object_server::SignalEmitter,
+    };
 
     use super::Request;
     use crate::APP_ID;
 
     const WATCHER: &str = "org.kde.StatusNotifierWatcher";
+    const ITEM_PATH: &str = "/StatusNotifierItem";
     const MENU_PATH: &str = "/MenuBar";
 
     /// The menu's entries, by dbusmenu id (0 is the menu itself).
@@ -52,7 +70,7 @@ mod linux {
 
     /// Keeps the icon on its D-Bus connection for as long as it's held.
     pub struct Tray {
-        _connection: zbus::Connection,
+        connection: zbus::Connection,
     }
 
     impl Tray {
@@ -62,7 +80,7 @@ mod linux {
             let name = format!("org.kde.StatusNotifierItem-{}-1", std::process::id());
             let connection = connection::Builder::session()
                 .name(name.as_str())
-                .serve_at("/StatusNotifierItem", Item { requests: requests.clone() })
+                .serve_at(ITEM_PATH, Item { requests: requests.clone(), unread: 0, marked: Vec::new() })
                 .serve_at(MENU_PATH, Menu { requests })
                 .build()
                 .await?;
@@ -80,7 +98,25 @@ mod linux {
                     }
                 }
             });
-            Ok(Self { _connection: connection })
+            Ok(Self { connection })
+        }
+
+        /// Put a dot on the icon while there's something unread.
+        pub fn set_unread(&self, unread: u32) {
+            let marked =
+                if unread > 0 { SIZES.iter().filter_map(|side| marked_icon(*side)).collect() } else { Vec::new() };
+            let connection = self.connection.clone();
+            crate::rt::runtime().spawn(async move {
+                let Ok(item) = connection.object_server().interface::<_, Item>(ITEM_PATH).await else { return };
+                {
+                    let mut item = item.get_mut().await;
+                    item.unread = unread;
+                    item.marked = marked;
+                }
+                let emitter = item.signal_emitter();
+                let _ = Item::new_icon(emitter).await;
+                let _ = Item::new_tool_tip(emitter).await;
+            });
         }
     }
 
@@ -95,10 +131,29 @@ mod linux {
 
     struct Item {
         requests: async_channel::Sender<Request>,
+        unread: u32,
+        /// The icon with a dot on it, in a few sizes.
+        marked: Vec<Pixmap>,
     }
 
-    /// Icon name, icon pictures (width, height, ARGB), title, description.
-    type ToolTip = (String, Vec<(i32, i32, Vec<u8>)>, String, String);
+    /// Width, height, and pixels: transparency, red, green, blue.
+    type Pixmap = (i32, i32, Vec<u8>);
+
+    /// Icon name, icon pictures, title, description.
+    type ToolTip = (String, Vec<Pixmap>, String, String);
+
+    /// What trays use on ordinary and sharper screens.
+    const SIZES: [i32; 4] = [22, 32, 48, 64];
+
+    fn marked_icon(side: i32) -> Option<Pixmap> {
+        let texture = crate::pictures::app_icon(side, true)?;
+        let mut downloader = gdk::TextureDownloader::new(&texture);
+        downloader.set_format(gdk::MemoryFormat::A8r8g8b8);
+        let (pixels, stride) = downloader.download_bytes();
+        let (width, height) = (texture.width(), texture.height());
+        let lines = pixels.chunks(stride).take(height as usize);
+        Some((width, height, lines.flat_map(|line| &line[..width as usize * 4]).copied().collect()))
+    }
 
     #[zbus::interface(name = "org.kde.StatusNotifierItem")]
     impl Item {
@@ -118,14 +173,23 @@ mod linux {
         fn status(&self) -> &str {
             "Active"
         }
+        /// Trays prefer this one: it's empty while the pictures count.
         #[zbus(property)]
         fn icon_name(&self) -> &str {
-            APP_ID
+            if self.marked.is_empty() { APP_ID } else { "" }
+        }
+        #[zbus(property)]
+        fn icon_pixmap(&self) -> Vec<Pixmap> {
+            self.marked.clone()
         }
         #[zbus(property)]
         fn tool_tip(&self) -> ToolTip {
-            (APP_ID.to_owned(), Vec::new(), "Tether".to_owned(), String::new())
+            (APP_ID.to_owned(), Vec::new(), super::said(self.unread), String::new())
         }
+        #[zbus(signal)]
+        async fn new_icon(emitter: &SignalEmitter<'_>) -> zbus::Result<()>;
+        #[zbus(signal)]
+        async fn new_tool_tip(emitter: &SignalEmitter<'_>) -> zbus::Result<()>;
         /// Clicking opens Tether; the menu comes from right-clicking.
         #[zbus(property)]
         fn item_is_menu(&self) -> bool {
@@ -260,17 +324,20 @@ mod windows {
         Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM},
         System::LibraryLoader::GetModuleHandleW,
         UI::{
-            Shell::{NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW, Shell_NotifyIconW},
+            Shell::{
+                NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW, Shell_NotifyIconW,
+            },
             WindowsAndMessaging::{
                 AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
-                GetCursorPos, HWND_MESSAGE, LoadIconW, MF_SEPARATOR, MF_STRING, RegisterClassW, RegisterWindowMessageW,
-                SetForegroundWindow, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, WM_APP, WM_LBUTTONUP,
-                WM_RBUTTONUP, WNDCLASSW,
+                GetCursorPos, GetSystemMetrics, HWND_MESSAGE, LoadIconW, MF_SEPARATOR, MF_STRING, RegisterClassW,
+                RegisterWindowMessageW, SM_CXSMICON, SetForegroundWindow, TPM_RETURNCMD, TPM_RIGHTBUTTON,
+                TrackPopupMenu, WM_APP, WM_LBUTTONUP, WM_RBUTTONUP, WNDCLASSW,
             },
         },
     };
 
     use super::Request;
+    use crate::{pictures, taskbar::Icon};
 
     const CALLBACK: u32 = WM_APP + 1;
     const OPEN: usize = 1;
@@ -279,6 +346,8 @@ mod windows {
     thread_local! {
         static REQUESTS: RefCell<Option<async_channel::Sender<Request>>> = const { RefCell::new(None) };
         static TASKBAR_CREATED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+        /// How many are unread, and the icon with a dot on it for when any are.
+        static UNREAD: RefCell<(u32, Option<Icon>)> = const { RefCell::new((0, None)) };
     }
 
     fn wide(text: &str) -> Vec<u16> {
@@ -321,12 +390,23 @@ mod windows {
                 }
                 // Explorer restarting forgets every icon; it says so with this.
                 TASKBAR_CREATED.with(|id| id.set(RegisterWindowMessageW(wide("TaskbarCreated").as_ptr())));
-                if !add_icon(window) {
+                if !show_icon(window, NIM_ADD) {
                     DestroyWindow(window);
                     anyhow::bail!("couldn't add the tray icon");
                 }
                 Ok(Self { window })
             }
+        }
+
+        /// Put a dot on the icon while there's something unread.
+        pub fn set_unread(&self, unread: u32) {
+            let marked = (unread > 0).then(|| {
+                let side = unsafe { GetSystemMetrics(SM_CXSMICON) };
+                pictures::app_icon(side.max(16), true).and_then(|icon| Icon::new(&icon))
+            });
+            // The one before goes once this one is there.
+            let _before = UNREAD.with(|slot| slot.replace((unread, marked.flatten())));
+            show_icon(self.window, NIM_MODIFY);
         }
     }
 
@@ -348,17 +428,24 @@ mod windows {
         data
     }
 
-    fn add_icon(window: HWND) -> bool {
+    /// `how`: a new one, or a change to the one that's there.
+    fn show_icon(window: HWND, how: u32) -> bool {
         unsafe {
             let mut data = icon_data(window);
             data.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
             data.uCallbackMessage = CALLBACK;
-            // The exe's own icon (resource 1, from build.rs).
-            data.hIcon = LoadIconW(GetModuleHandleW(std::ptr::null()), 1 as _);
-            for (slot, unit) in data.szTip.iter_mut().zip(wide("Tether")) {
-                *slot = unit;
-            }
-            Shell_NotifyIconW(NIM_ADD, &data) != 0
+            UNREAD.with(|slot| {
+                let (unread, marked) = &*slot.borrow();
+                data.hIcon = match marked {
+                    Some(icon) => icon.handle(),
+                    // The exe's own icon (resource 1, from build.rs).
+                    None => LoadIconW(GetModuleHandleW(std::ptr::null()), 1 as _),
+                };
+                for (slot, unit) in data.szTip.iter_mut().zip(wide(&super::said(*unread))) {
+                    *slot = unit;
+                }
+                Shell_NotifyIconW(how, &data) != 0
+            })
         }
     }
 
@@ -380,7 +467,7 @@ mod windows {
             return 0;
         }
         if message != 0 && message == TASKBAR_CREATED.with(|id| id.get()) {
-            add_icon(window);
+            show_icon(window, NIM_ADD);
             return 0;
         }
         unsafe { DefWindowProcW(window, message, wparam, lparam) }

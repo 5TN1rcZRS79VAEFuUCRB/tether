@@ -5,7 +5,7 @@
 
 mod capture;
 pub mod engine;
-mod ring;
+pub mod ring;
 mod screen;
 mod stage;
 mod view;
@@ -22,10 +22,7 @@ use std::{
 };
 
 use adw::prelude::*;
-use gtk::{
-    gio,
-    glib::{self, clone},
-};
+use gtk::glib::{self, clone};
 use tether_core::{CallJoin, ConversationKind};
 
 use self::{
@@ -110,7 +107,6 @@ struct Active {
 struct Ringing {
     conversation_id: String,
     call_id: String,
-    caller: String,
     video: bool,
     dialog: adw::Dialog,
     _ringer: Option<Ringer>,
@@ -750,12 +746,11 @@ impl Calls {
         };
         if let Some(active) = self.active.borrow().as_ref() {
             if active.call_id.borrow().as_deref() != Some(call_id) {
-                self.notify_missed(&ui, conversation_id, &format!("{heading} called while you were in a call"));
+                ui.notifications.missed_call(&ui, conversation_id, "Called while you were in a call", video);
             }
             return;
         }
         self.stop_ringing(false);
-        let kind = if video { "video call" } else { "call" };
         let picture = ui.picture(from_user_id);
         let (dialog, buttons) = ringing_dialog(&heading, &caller, picture.as_ref(), video);
         for (button, with_camera) in buttons.answer {
@@ -794,14 +789,7 @@ impl Calls {
         ui.window.present();
         dialog.present(Some(&ui.window));
 
-        let notification = gio::Notification::new(&heading);
-        notification.set_body(Some(&format!("Incoming {kind}")));
-        notification.set_priority(gio::NotificationPriority::Urgent);
-        let target = format!("{conversation_id} {call_id}").to_variant();
-        notification.add_button_with_target_value("Decline", "app.decline-call", Some(&target));
-        notification.add_button_with_target_value("Answer", "app.answer-call", Some(&target));
-        notification.set_default_action_and_target_value("app.open-conversation", Some(&conversation_id.to_variant()));
-        ui.application.send_notification(Some("call"), &notification);
+        ui.notifications.ringing(&ui, conversation_id, call_id, from_user_id, &heading, video);
 
         let timeout = glib::timeout_add_seconds_local_once(
             RING_SECONDS,
@@ -819,7 +807,6 @@ impl Calls {
         *self.ringing.borrow_mut() = Some(Ringing {
             conversation_id: conversation_id.to_owned(),
             call_id: call_id.to_owned(),
-            caller: heading,
             video,
             dialog,
             _ringer: Ringer::start(Sound::Ring),
@@ -835,17 +822,12 @@ impl Calls {
         }
         ringing.dialog.force_close();
         if let Some(ui) = self.ui() {
-            ui.application.withdraw_notification("call");
+            ui.notifications.stop_ringing();
             if missed {
-                self.notify_missed(&ui, &ringing.conversation_id, &format!("Missed call from {}", ringing.caller));
+                let text = if ringing.video { "Missed video call" } else { "Missed call" };
+                ui.notifications.missed_call(&ui, &ringing.conversation_id, text, ringing.video);
             }
         }
-    }
-
-    fn notify_missed(&self, ui: &Ui, conversation_id: &str, text: &str) {
-        let notification = gio::Notification::new(text);
-        notification.set_default_action_and_target_value("app.open-conversation", Some(&conversation_id.to_variant()));
-        ui.application.send_notification(Some(&format!("missed-{conversation_id}")), &notification);
     }
 
     pub fn decline(self: &Rc<Self>, conversation_id: &str, call_id: &str) {

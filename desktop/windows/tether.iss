@@ -64,9 +64,15 @@ Source: "{#Bundle}\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs 
 
 [Icons]
 ; The same app id the program gives itself, so Windows groups its windows
-; and notifications under this shortcut's name and icon.
-Name: "{autoprograms}\Tether"; Filename: "{app}\bin\tether.exe"; AppUserModelID: "xyz._3500000.Tether"
-Name: "{autodesktop}\Tether"; Filename: "{app}\bin\tether.exe"; AppUserModelID: "xyz._3500000.Tether"; Tasks: desktopicon
+; and notifications under this shortcut's name and icon. The other one is
+; what Windows tells when a notification is clicked (notify/windows.rs).
+Name: "{autoprograms}\Tether"; Filename: "{app}\bin\tether.exe"; AppUserModelID: "xyz._3500000.Tether"; AppUserModelToastActivatorCLSID: "{{BBA6F876-ABE2-44F9-802E-3E53BD94C3B7}"
+Name: "{autodesktop}\Tether"; Filename: "{app}\bin\tether.exe"; AppUserModelID: "xyz._3500000.Tether"; AppUserModelToastActivatorCLSID: "{{BBA6F876-ABE2-44F9-802E-3E53BD94C3B7}"; Tasks: desktopicon
+
+[Registry]
+; Tether writes these itself when it starts; uninstalling takes them along.
+Root: HKCU; Subkey: "Software\Classes\AppUserModelId\xyz._3500000.Tether"; Flags: dontcreatekey uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\CLSID\{{BBA6F876-ABE2-44F9-802E-3E53BD94C3B7}"; Flags: dontcreatekey uninsdeletekey
 
 [Run]
 Filename: "{app}\bin\tether.exe"; Description: "Open Tether"; Flags: nowait postinstall skipifsilent

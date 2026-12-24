@@ -11,6 +11,7 @@ mod dialogs;
 mod keystore;
 mod media;
 mod microphone;
+mod notify;
 mod onboarding;
 #[cfg(windows)]
 mod one_copy;
@@ -20,6 +21,8 @@ mod selection;
 #[cfg(target_os = "linux")]
 mod share_picker;
 mod style;
+#[cfg(windows)]
+mod taskbar;
 mod tray;
 mod ui;
 mod voice;

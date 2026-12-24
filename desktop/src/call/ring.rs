@@ -1,5 +1,5 @@
-//! The sounds around a call: the ringtone, what the caller hears while it
-//! rings, and someone coming or going. All made in code and played through
+//! Tether's sounds: the ringtone, what the caller hears while it rings,
+//! someone coming or going, and a new message. All made in code and played through
 //! GStreamer.
 
 use gst::prelude::*;
@@ -12,6 +12,8 @@ pub enum Sound {
     Ringback,
     Joined,
     Left,
+    /// A message came.
+    Message,
 }
 
 /// A sound that repeats until it's dropped.
@@ -72,6 +74,7 @@ fn sound_file(sound: Sound) -> Option<std::path::PathBuf> {
         Sound::Ringback => "ringback-v1.wav",
         Sound::Joined => "joined-v1.wav",
         Sound::Left => "left-v1.wav",
+        Sound::Message => "message-v1.wav",
     };
     let path = gst::glib::user_cache_dir().join("tether").join(name);
     if path.exists() {
@@ -96,6 +99,8 @@ fn wav(sound: Sound) -> Vec<u8> {
         Sound::Ringback => (4.5, &[(0.0, 1.5, &[440.0, 480.0], 3000.0)]),
         Sound::Joined => (1.0, &[(0.0, 0.12, &[523.0], 4000.0), (0.12, 0.32, &[784.0], 4000.0)]),
         Sound::Left => (1.0, &[(0.0, 0.12, &[523.0], 4000.0), (0.12, 0.32, &[349.0], 4000.0)]),
+        // Short, soft and higher than what calls make.
+        Sound::Message => (1.0, &[(0.0, 0.07, &[1047.0], 3500.0), (0.09, 0.24, &[1568.0], 3000.0)]),
     };
     let samples: Vec<i16> = (0..(RATE as f32 * length) as usize)
         .map(|index| {

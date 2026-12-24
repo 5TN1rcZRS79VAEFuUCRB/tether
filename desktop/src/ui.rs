@@ -2,7 +2,7 @@
 
 use std::{
     cell::{Cell, RefCell},
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     rc::Rc,
     time::{Duration, Instant},
 };
@@ -12,16 +12,16 @@ use gtk::{
     gdk, gio,
     glib::{self, clone},
 };
-use tether_core::{
-    Client, ClientConfig, Conversation, ConversationKind, ConversationState, Event, Message, MessageBody, Person,
-};
+use tether_core::{Client, ClientConfig, Conversation, ConversationKind, ConversationState, Event, Person};
 
 use crate::{
     DEFAULT_SERVER, autostart,
-    call::{CallPage, Calls, Press},
+    call::{self, CallPage, Calls},
     clock,
     conversation::{ConversationView, Draft},
-    dialogs, keystore, microphone, onboarding, pictures, rt, tray,
+    dialogs, keystore, microphone,
+    notify::{self, Notifications, Press},
+    onboarding, pictures, rt, tray,
 };
 
 /// Open the window, or with `background` (started at login) get ready
@@ -137,8 +137,9 @@ pub struct Ui {
     pub pictures: pictures::Pictures,
     /// The tray icon, while there's a tray to show it in.
     tray: RefCell<Option<tray::Tray>>,
-    /// Conversations with a notification out, to take back once they're read.
-    notified: RefCell<HashSet<String>>,
+    #[cfg(windows)]
+    taskbar: Rc<crate::taskbar::Taskbar>,
+    pub notifications: Notifications,
     /// When someone last moved or typed in the window (or came to it).
     touched: Rc<Cell<Instant>>,
 }
@@ -240,6 +241,7 @@ impl Ui {
         let main_menu = gio::Menu::new();
         main_menu.append(Some("Link Another Device…"), Some("app.link-device"));
         main_menu.append(Some("Your Account"), Some("app.account"));
+        main_menu.append(Some("Notifications"), Some("app.notifications"));
         main_menu.append(Some("Microphone Settings"), Some("app.microphone"));
         main_menu.append(Some("Keyboard Shortcuts"), Some("app.shortcuts"));
         main_menu.append(Some("About Tether"), Some("app.about"));
@@ -291,6 +293,7 @@ impl Ui {
         narrow.add_setter(&split, "collapsed", Some(&true.to_value()));
         window.add_breakpoint(narrow);
 
+        let (notifications, happened) = Notifications::start();
         let ui = Rc::new(Self {
             client: client.clone(),
             application: application.clone(),
@@ -317,7 +320,9 @@ impl Ui {
             thumbnails: Default::default(),
             calls: Calls::new(),
             tray: RefCell::default(),
-            notified: RefCell::default(),
+            #[cfg(windows)]
+            taskbar: crate::taskbar::Taskbar::new(window),
+            notifications,
             touched: Rc::new(Cell::new(Instant::now())),
             pictures: pictures::Pictures::default(),
         });
@@ -380,13 +385,26 @@ impl Ui {
         ui.add_actions();
         ui.run_in_background();
         ui.listen(client);
+        glib::spawn_future_local(clone!(
+            #[weak]
+            ui,
+            async move {
+                while let Ok(happened) = happened.recv().await {
+                    Notifications::happened(&ui, happened);
+                }
+            }
+        ));
         ui.refresh_list();
         ui.watch_clock();
         ui.watch_use();
         ui.watch_updates();
         // Handlers only hold weak references; the window keeps the UI alive until it closes.
         let keep = RefCell::new(Some(ui.clone()));
-        window.connect_destroy(move |_| drop(keep.borrow_mut().take()));
+        window.connect_destroy(move |_| {
+            if let Some(ui) = keep.borrow_mut().take() {
+                ui.notifications.close_all();
+            }
+        });
         ui
     }
 
@@ -405,6 +423,7 @@ impl Ui {
                 match tray::start(requests).await {
                     Ok(tray) => {
                         ui.window.set_hide_on_close(true);
+                        tray.set_unread(ui.client.unread_total().unwrap_or(0));
                         *ui.tray.borrow_mut() = Some(tray);
                     }
                     Err(error) => tracing::info!("no tray icon: {error:#}"),
@@ -442,11 +461,11 @@ impl Ui {
             return;
         }
         let _ = std::fs::write(&marker, b"");
-        let notification = gio::Notification::new("Tether is still running");
-        notification.set_body(Some(
+        self.notifications.say(
+            "background",
+            "Tether is still running",
             "Messages and calls still reach you. To quit, choose Quit in the menu or on the tray icon.",
-        ));
-        self.application.send_notification(Some("background"), &notification);
+        );
     }
 
     fn listen(self: &Rc<Self>, client: Client) {
@@ -485,25 +504,26 @@ impl Ui {
 
     fn handle(self: &Rc<Self>, event: Event) {
         match event {
-            Event::Message { message, silent } => {
-                let open = self.current_id().as_deref() == Some(message.conversation_id.as_str());
-                if let Some(view) = self.current.borrow().as_ref().filter(|_| open) {
+            Event::Message { message, .. } => {
+                let id = &message.conversation_id;
+                if let Some(view) = self.current.borrow().as_ref().filter(|view| view.id == *id) {
                     view.reload();
                 }
-                // On screen only when the call isn't covering it.
-                let seen = open && self.present() && !self.showing_call.get();
-                if seen {
-                    self.read(&message.conversation_id);
-                }
-                let notice = matches!(message.body, MessageBody::Notice { .. });
-                // What piled up while Tether wasn't running (or this computer
-                // slept) shows as unread; the phone told of it at the time.
-                let fresh = now_ms() - message.received_at < PILED_UP_MS;
-                if !message.outgoing && !notice && !seen && !silent && fresh {
-                    self.notify(&message);
+                if self.on_screen(id) {
+                    self.read(id);
                 }
                 self.queue_refresh();
             }
+            Event::Announced { announcement } => {
+                // What piled up while Tether wasn't running (or this computer
+                // slept) shows as unread; the phone told of it at the time.
+                let fresh = clock::now_ms() - announcement.at < PILED_UP_MS;
+                if fresh && !self.on_screen(&announcement.conversation_id) {
+                    self.notifications.announce(self, announcement);
+                }
+            }
+            Event::AnnouncementChanged { announcement } => self.notifications.change(self, &announcement),
+            Event::AnnouncementGone { conversation_id, id } => self.notifications.withdraw(self, &conversation_id, &id),
             Event::MessageChanged { conversation_id, .. } => {
                 if let Some(view) = self.current.borrow().as_ref().filter(|view| view.id == conversation_id) {
                     view.reload();
@@ -511,7 +531,7 @@ impl Ui {
                 self.queue_refresh();
             }
             Event::ConversationsChanged => {
-                self.withdraw_read();
+                self.notifications.read_elsewhere(self);
                 // Also when history from another device filled in messages.
                 if let Some(view) = self.current.borrow().as_ref() {
                     view.refresh_header();
@@ -561,18 +581,21 @@ impl Ui {
         });
     }
 
-    /// The conversation is on screen: nothing in it is unread any more, and
-    /// the others may hear so.
     /// Someone's at the window now.
     fn present(&self) -> bool {
         self.window.is_active() && self.touched.get().elapsed() < PRESENT
     }
 
-    pub fn read(&self, id: &str) {
+    /// Someone's looking at this conversation, and no call covers it.
+    fn on_screen(&self, id: &str) -> bool {
+        self.present() && !self.showing_call.get() && self.current.borrow().as_ref().is_some_and(|view| view.id == id)
+    }
+
+    /// The conversation is on screen: nothing in it is unread any more, and
+    /// the others may hear so.
+    pub fn read(self: &Rc<Self>, id: &str) {
         let _ = self.client.mark_read(id);
-        if self.notified.borrow_mut().remove(id) {
-            self.application.withdraw_notification(id);
-        }
+        self.notifications.read(self, id);
         let (client, id) = (self.client.clone(), id.to_owned());
         rt::runtime().spawn(async move {
             if let Err(error) = client.send_read_receipt(&id).await {
@@ -581,35 +604,53 @@ impl Ui {
         });
     }
 
-    fn notify(&self, message: &Message) {
-        let Ok(conversation) = self.client.conversation(&message.conversation_id) else {
-            return;
-        };
-        if conversation.state == ConversationState::Left {
-            return;
-        }
-        let title = if conversation.kind == tether_core::ConversationKind::Group {
-            format!("{} in {}", message.sender_username, conversation.title)
-        } else {
-            message.sender_username.clone()
-        };
-        let notification = gio::Notification::new(&title);
-        notification.set_body(Some(&message.body.preview()));
-        notification
-            .set_default_action_and_target_value("app.open-conversation", Some(&message.conversation_id.to_variant()));
-        self.application.send_notification(Some(&message.conversation_id), &notification);
-        self.notified.borrow_mut().insert(message.conversation_id.clone());
-    }
-
-    /// Read on another device: its notifications here are old news.
-    fn withdraw_read(&self) {
-        self.notified.borrow_mut().retain(|id| {
-            let read = self.client.conversation(id).is_ok_and(|conversation| conversation.unread == 0);
-            if read {
-                self.application.withdraw_notification(id);
+    /// Someone clicked a notification, or a button on it. `token` lets the
+    /// window come to the front.
+    pub fn pressed(self: &Rc<Self>, press: Press, token: Option<&str>) {
+        let come_up = || {
+            if let Some(token) = token {
+                self.window.set_startup_id(token);
             }
-            !read
-        });
+            self.window.present();
+        };
+        match press {
+            Press::Show => come_up(),
+            Press::Open(id) => {
+                come_up();
+                self.open(&id);
+            }
+            Press::Read(id) => {
+                self.read(&id);
+                self.queue_refresh();
+            }
+            Press::Reply { conversation, text } => {
+                if !text.trim().is_empty() {
+                    let (client, id) = (self.client.clone(), conversation.clone());
+                    glib::spawn_future_local(clone!(
+                        #[weak(rename_to = ui)]
+                        self,
+                        async move {
+                            // Without a connection it's kept, and goes out later.
+                            if let Err(error) = rt::run(async move { client.send_text(&id, &text).await }).await {
+                                ui.toast(&format!("Couldn't send your reply: {error}"));
+                            }
+                        }
+                    ));
+                }
+                self.read(&conversation);
+                self.queue_refresh();
+            }
+            Press::Call { conversation, video } => {
+                come_up();
+                self.open(&conversation);
+                self.calls.start(&conversation, video);
+            }
+            Press::Answer { conversation, call } => {
+                come_up();
+                self.calls.join(&conversation, &call);
+            }
+            Press::Decline { conversation, call } => self.calls.decline(&conversation, &call),
+        }
     }
 
     pub fn current_id(&self) -> Option<String> {
@@ -998,7 +1039,18 @@ impl Ui {
         people
     }
 
+    /// The number of unread messages, on Tether's icons.
+    fn count_unread(&self) {
+        let Some(unread) = self.notifications.count(&self.client) else { return };
+        if let Some(tray) = self.tray.borrow().as_ref() {
+            tray.set_unread(unread);
+        }
+        #[cfg(windows)]
+        self.taskbar.set_unread(unread);
+    }
+
     fn refresh_list(&self) {
+        self.count_unread();
         let conversations = match self.client.conversations() {
             Ok(conversations) => conversations,
             Err(error) => return self.toast(&error.to_string()),
@@ -1164,6 +1216,7 @@ impl Ui {
                 microphone::show(&ui.window, move |change| calls.microphone_changed(change));
             }),
         );
+        action("notifications", Box::new(|ui| notify::show_settings(&ui)));
         action("about", Box::new(|ui| dialogs::about(&ui.window)));
         action("quit", Box::new(|ui| ui.application.quit()));
         action("shortcuts", Box::new(|ui| dialogs::shortcuts(&ui.window)));
@@ -1178,12 +1231,12 @@ impl Ui {
         action("next-chat", Box::new(|ui| ui.step(1)));
         action("previous-chat", Box::new(|ui| ui.step(-1)));
         action("close-window", Box::new(|ui| ui.window.close()));
-        action("call-mute", Box::new(|ui| ui.calls.press(Press::Mute)));
-        action("call-deafen", Box::new(|ui| ui.calls.press(Press::Deafen)));
-        action("call-camera", Box::new(|ui| ui.calls.press(Press::Camera)));
-        action("call-share", Box::new(|ui| ui.calls.press(Press::Share)));
-        action("call-leave", Box::new(|ui| ui.calls.press(Press::Leave)));
-        action("call-full-screen", Box::new(|ui| ui.calls.press(Press::FullScreen)));
+        action("call-mute", Box::new(|ui| ui.calls.press(call::Press::Mute)));
+        action("call-deafen", Box::new(|ui| ui.calls.press(call::Press::Deafen)));
+        action("call-camera", Box::new(|ui| ui.calls.press(call::Press::Camera)));
+        action("call-share", Box::new(|ui| ui.calls.press(call::Press::Share)));
+        action("call-leave", Box::new(|ui| ui.calls.press(call::Press::Leave)));
+        action("call-full-screen", Box::new(|ui| ui.calls.press(call::Press::FullScreen)));
         for (action, keys) in [
             ("app.call-mute", ["<Primary>m"].as_slice()),
             ("app.call-deafen", &["<Primary><Shift>m"]),
@@ -1217,39 +1270,6 @@ impl Ui {
             }
         ));
         app.add_action(&autostart);
-
-        // Notification buttons for incoming calls; the target is "conversation call".
-        for (name, answer) in [("answer-call", true), ("decline-call", false)] {
-            let action = gio::SimpleAction::new(name, Some(glib::VariantTy::STRING));
-            action.connect_activate(clone!(
-                #[weak(rename_to = ui)]
-                self,
-                move |_, parameter| {
-                    let Some(target) = parameter.and_then(|parameter| parameter.get::<String>()) else { return };
-                    let Some((conversation_id, call_id)) = target.split_once(' ') else { return };
-                    if answer {
-                        ui.window.present();
-                        ui.calls.join(conversation_id, call_id);
-                    } else {
-                        ui.calls.decline(conversation_id, call_id);
-                    }
-                }
-            ));
-            app.add_action(&action);
-        }
-
-        let open = gio::SimpleAction::new("open-conversation", Some(glib::VariantTy::STRING));
-        open.connect_activate(clone!(
-            #[weak(rename_to = ui)]
-            self,
-            move |_, parameter| {
-                ui.window.present();
-                if let Some(id) = parameter.and_then(|parameter| parameter.get::<String>()) {
-                    ui.open(&id);
-                }
-            }
-        ));
-        app.add_action(&open);
     }
 
     async fn new_dm(self: Rc<Self>) {
@@ -1663,10 +1683,20 @@ fn conversation_row(shown: &Listed) -> gtk::ListBoxRow {
     }
     let bottom = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     bottom.append(&subtitle);
+    if conversation.muted {
+        let muted = gtk::Image::from_icon_name("notifications-disabled-symbolic");
+        muted.set_tooltip_text(Some("Muted"));
+        muted.set_pixel_size(14);
+        muted.add_css_class("dim-label");
+        bottom.append(&muted);
+    }
     if conversation.unread > 0 {
         let count = if conversation.unread > 99 { "99+".into() } else { conversation.unread.to_string() };
         let badge = gtk::Label::new(Some(&count));
         badge.add_css_class("unread-badge");
+        if conversation.muted {
+            badge.add_css_class("quiet");
+        }
         badge.set_valign(gtk::Align::Center);
         bottom.append(&badge);
     }
@@ -1685,11 +1715,4 @@ fn conversation_row(shown: &Listed) -> gtk::ListBoxRow {
     }
     row.set_widget_name(&conversation.id);
     row
-}
-
-/// Now, in milliseconds since 1970, like message times.
-fn now_ms() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |since| i64::try_from(since.as_millis()).unwrap_or(i64::MAX))
 }
