@@ -23,6 +23,41 @@ pub fn orientation(bytes: &[u8]) -> u8 {
     jpeg(bytes).map_or(1, |(_, turn)| turn)
 }
 
+/// Whether a picture moves: a GIF or WebP with more than one frame.
+pub fn moves(bytes: &[u8]) -> bool {
+    let webp = bytes.starts_with(b"RIFF") && bytes.get(8..16) == Some(b"WEBPVP8X");
+    (webp && bytes.get(20).is_some_and(|flags| flags & 2 != 0)) || gif_frames(bytes, 2) == Some(2)
+}
+
+/// Counts a GIF's frames, up to `most`.
+fn gif_frames(bytes: &[u8], most: usize) -> Option<usize> {
+    bytes.starts_with(b"GIF8").then_some(())?;
+    // How long the table of colours is that these flags announce.
+    let colours = |flags: u8| if flags & 0x80 != 0 { 3 << ((flags & 7) + 1) } else { 0 };
+    let mut at = 13 + colours(*bytes.get(10)?);
+    let mut frames = 0;
+    while frames < most {
+        match *bytes.get(at)? {
+            // Something about the next frame, or a comment.
+            0x21 => at += 2,
+            0x2c => {
+                frames += 1;
+                at += 11 + colours(*bytes.get(at + 9)?);
+            }
+            _ => break,
+        }
+        // What's in it comes in pieces, each after its length.
+        loop {
+            let length = usize::from(*bytes.get(at)?);
+            at += 1 + length;
+            if length == 0 {
+                break;
+            }
+        }
+    }
+    Some(frames)
+}
+
 fn number<const N: usize>(bytes: &[u8], at: usize) -> Option<[u8; N]> {
     bytes.get(at..at.checked_add(N)?)?.try_into().ok()
 }
@@ -169,6 +204,22 @@ mod tests {
         assert_eq!((size_of(&jpeg_turned(Some(3))), orientation(&jpeg_turned(Some(3)))), (Some((400, 300)), 3));
         // Held upright, saved sideways.
         assert_eq!((size_of(&jpeg_turned(Some(6))), orientation(&jpeg_turned(Some(6)))), (Some((300, 400)), 6));
+    }
+
+    #[test]
+    fn pictures_that_move() {
+        // One dot, with a colour table of its own; then a comment.
+        let frame = b"\x21\xf9\x04\0\x0a\0\0\0\x2c\0\0\0\0\x01\0\x01\0\x80\0\0\0\xff\xff\xff\x02\x02\x44\x01\0";
+        let comment = b"\x21\xfe\x02\x2c\x2c\0";
+        let still = [&b"GIF89a\x01\0\x01\0\x80\0\0\0\0\0\xff\xff\xff"[..], frame, comment, b";"].concat();
+        let moving = [&still[..still.len() - 1], frame, b";"].concat();
+        assert_eq!((moves(&still), moves(&moving)), (false, true));
+        for end in 0..moving.len() - 20 {
+            assert!(!moves(&moving[..end]), "{end}");
+        }
+        let webp = |flags| [&b"RIFF\0\0\0\0WEBPVP8X\x0a\0\0\0"[..], &[flags, 0, 0, 0, 0, 0, 0, 0, 0, 0]].concat();
+        assert_eq!((moves(&webp(0x10)), moves(&webp(0x12))), (false, true));
+        assert!(!moves(&jpeg_turned(None)));
     }
 
     #[test]

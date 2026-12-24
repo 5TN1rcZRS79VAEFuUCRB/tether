@@ -29,6 +29,9 @@ gst = { package = "gstreamer", version = "0.25" }
 gst-app = { package = "gstreamer-app", version = "0.25" }
 gst-video = { package = "gstreamer-video", version = "0.25" }
 gtk = { package = "gtk4", version = "0.11", features = ["v4_14"] }
+# The kinds of pictures GTK only reads with loaders that may not be there
+# (never on Windows).
+image = { version = "0.25.10", default-features = false, features = ["bmp", "gif", "webp"] }
 rand = "0.8"
 tether-core = { path = "../core" }
 tether-voice = { path = "../voice" }

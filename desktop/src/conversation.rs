@@ -22,7 +22,7 @@ use crate::{
     details::{Details, Page},
     dialogs, files, forward,
     media::{self, Video},
-    pictures, rt,
+    moving, pictures, rt,
     selection::{self, Piece, Selection, Spot},
     ui::Ui,
     viewer::{self, Sight},
@@ -912,11 +912,9 @@ impl ConversationView {
             move |input| {
                 let clipboard = input.clipboard();
                 let types = clipboard.formats().mime_types();
-                let files = types.iter().any(|kind| kind == "text/uri-list");
-                let picture = types.iter().any(|kind| kind.starts_with("image/"));
-                if files || picture {
+                if types.iter().any(|kind| kind == "text/uri-list" || kind.starts_with("image/")) {
                     input.stop_signal_emission_by_name("paste-clipboard");
-                    glib::spawn_future_local(view.paste(clipboard, files));
+                    glib::spawn_future_local(view.paste(clipboard));
                 }
             }
         ));
@@ -2598,6 +2596,7 @@ impl ConversationView {
         if let Some(texture) = ui.thumbnails.get(&attachment.file_id()) {
             picture.set_paintable(Some(&texture));
             picture.remove_css_class("coming");
+            move_along(ui, &picture, &attachment);
             return picture;
         }
         // Room for it until it's here, so nothing moves when it comes.
@@ -2619,6 +2618,7 @@ impl ConversationView {
                     picture.set_paintable(Some(&texture));
                     picture.remove_css_class("coming");
                     sized();
+                    move_along(&ui, &picture, &attachment);
                 }
             }
         ));
@@ -3796,28 +3796,30 @@ impl ConversationView {
         self.add_files(&ui, paths).await;
     }
 
-    /// Pictures or files from the clipboard; anything else is pasted as text.
-    async fn paste(self: Rc<Self>, clipboard: gdk::Clipboard, files: bool) {
+    /// Files or a picture from the clipboard; anything else is pasted as text.
+    async fn paste(self: Rc<Self>, clipboard: gdk::Clipboard) {
         let Some(ui) = self.ui.upgrade() else { return };
-        if files {
-            let read = clipboard.read_value_future(gdk::FileList::static_type(), glib::Priority::DEFAULT).await;
-            let paths: Vec<_> = read
-                .ok()
-                .and_then(|value| value.get::<gdk::FileList>().ok())
-                .map(|list| list.files().iter().filter_map(|file| file.path()).collect())
-                .unwrap_or_default();
-            // Links, say, rather than files here.
-            if paths.is_empty() {
-                if let Ok(Some(text)) = clipboard.read_text_future().await {
-                    let buffer = self.input.buffer();
-                    buffer.delete_selection(true, true);
-                    buffer.insert_at_cursor(&text);
-                }
-                return;
-            }
+        let files = clipboard.read_value_future(gdk::FileList::static_type(), glib::Priority::DEFAULT).await;
+        let paths: Vec<_> = files
+            .ok()
+            .and_then(|value| value.get::<gdk::FileList>().ok())
+            .map(|list| list.files().iter().filter_map(|file| file.path()).collect())
+            .unwrap_or_default();
+        if !paths.is_empty() {
             return self.add_files(&ui, paths).await;
         }
-        match clipboard.read_texture_future().await {
+        // Spreadsheets and the like add a picture of what was copied; with
+        // a picture from a browser it's the text (its address) that's extra.
+        let picture = clipboard.formats().mime_types().iter().any(|kind| kind.starts_with("image/"));
+        if let Ok(Some(text)) = clipboard.read_text_future().await
+            && !(picture && (text.is_empty() || is_address(&text)))
+        {
+            let buffer = self.input.buffer();
+            buffer.delete_selection(true, true);
+            buffer.insert_at_cursor(&text);
+            return;
+        }
+        match pictures::copied(&clipboard).await {
             Ok(Some(texture)) => {
                 // A whole screen takes a moment to compress: not while the window waits.
                 let png = texture.clone();
@@ -4223,6 +4225,23 @@ fn has_buttons(controls: &gtk::WindowControls) -> bool {
     left.split(',').any(|button| matches!(button.trim(), "close" | "minimize" | "maximize"))
 }
 
+/// GIFs move.
+fn move_along(ui: &Rc<Ui>, picture: &gtk::Picture, attachment: &Attachment) {
+    if !moving::may(attachment) {
+        return;
+    }
+    let (ui, attachment) = (Rc::downgrade(ui), attachment.clone());
+    let load = async move || files::try_fetch(&ui.upgrade()?, &attachment).await.ok();
+    moving::play(picture, load, pictures::THUMBNAIL, |picture, frame| picture.set_paintable(Some(&frame)));
+}
+
+/// Whether all of it is one link.
+fn is_address(text: &str) -> bool {
+    let text = text.trim();
+    let kinds = ["https://", "http://", "file:", "data:", "blob:"];
+    kinds.iter().any(|kind| text.starts_with(kind)) && !text.contains(char::is_whitespace)
+}
+
 /// How wide pictures may be: less in a window as narrow as a phone.
 fn widest(ui: &Ui) -> i32 {
     if ui.narrow() { 260 } else { ALBUM_PAGE as i32 }
@@ -4244,8 +4263,17 @@ fn album_page(sizes: impl Iterator<Item = Option<(u32, u32)>>, widest: i32) -> (
 }
 
 #[cfg(test)]
-mod album_tests {
+mod tests {
     use super::*;
+
+    #[test]
+    fn addresses_are_one_link_and_nothing_else() {
+        assert!(is_address("https://example.org/cat.png\n"));
+        assert!(is_address("data:image/png;base64,iVBORw0"));
+        for text in ["", "Name\tPrice", "https://example.org is down", "http"] {
+            assert!(!is_address(text), "{text}");
+        }
+    }
 
     #[test]
     fn album_pages_fit_every_picture_whole() {

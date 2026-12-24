@@ -2,6 +2,8 @@
 //! other programs and saving them.
 
 use std::{
+    cell::RefCell,
+    collections::VecDeque,
     path::{Path, PathBuf},
     rc::Rc,
     time::Duration,
@@ -83,15 +85,46 @@ pub async fn fetch_telling(ui: &Rc<Ui>, attachment: &Attachment, say: Rc<dyn Fn(
     }
 }
 
-async fn try_fetch(ui: &Rc<Ui>, attachment: &Attachment) -> tether_core::Result<glib::Bytes> {
-    if let Some(bytes) = ui.files.borrow().get(&attachment.file_id()) {
-        return Ok(bytes.clone());
+/// Like `fetch`, without a word when it can't be had.
+pub async fn try_fetch(ui: &Rc<Ui>, attachment: &Attachment) -> tether_core::Result<glib::Bytes> {
+    if let Some(bytes) = ui.files.get(&attachment.file_id()) {
+        return Ok(bytes);
     }
     let (client, wanted) = (ui.client.clone(), attachment.clone());
     let bytes = rt::run(async move { client.download_attachment(&wanted).await }).await?;
     let bytes = glib::Bytes::from_owned(bytes);
-    ui.files.borrow_mut().insert(attachment.file_id(), bytes.clone());
+    ui.files.put(attachment.file_id(), bytes.clone());
     Ok(bytes)
+}
+
+/// The files last looked at, so they're there at once when they're looked at
+/// again. They're all on the disk too (encrypted), so just a few.
+#[derive(Default)]
+pub struct Recent(RefCell<VecDeque<(String, glib::Bytes)>>);
+
+impl Recent {
+    const LIMIT: usize = 100_000_000;
+
+    fn get(&self, id: &str) -> Option<glib::Bytes> {
+        let mut all = self.0.borrow_mut();
+        let at = all.iter().position(|(kept, _)| kept == id)?;
+        let file = all.remove(at)?;
+        let bytes = file.1.clone();
+        all.push_back(file);
+        Some(bytes)
+    }
+
+    fn put(&self, id: String, bytes: glib::Bytes) {
+        if bytes.len() > Self::LIMIT {
+            return;
+        }
+        let mut all = self.0.borrow_mut();
+        all.retain(|(kept, _)| *kept != id);
+        all.push_back((id, bytes));
+        while all.iter().map(|(_, bytes)| bytes.len()).sum::<usize>() > Self::LIMIT {
+            all.pop_front();
+        }
+    }
 }
 
 /// Keep what's shown of a picture or video, and its size for next time.

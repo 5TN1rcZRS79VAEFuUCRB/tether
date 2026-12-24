@@ -16,7 +16,7 @@ use gtk::{
 };
 use tether_core::{Attachment, Message, MessageBody, SharedKind};
 
-use crate::{clock, files, forward, media::Video, pictures, ui::Ui};
+use crate::{clock, files, forward, media::Video, moving, pictures, ui::Ui};
 
 /// How many of a conversation's newest photos can be gone through.
 const REACH: u32 = 1000;
@@ -94,10 +94,17 @@ pub fn preview(ui: &Rc<Ui>, name: &str, small: gdk::Texture, bytes: glib::Bytes)
         #[weak]
         photo,
         async move {
-            if let Ok(Ok(texture)) = gio::spawn_blocking(move || pictures::large(&bytes)).await {
+            let still = bytes.clone();
+            if let Ok(Ok(texture)) = gio::spawn_blocking(move || pictures::large(&still)).await {
                 photo.set_natural(None);
                 photo.set_texture(Some(texture));
             }
+            moving::play(
+                &photo,
+                async move || Some(bytes.clone()),
+                pictures::LARGE,
+                |photo, frame| photo.set_texture(Some(frame)),
+            );
         }
     ));
 }
@@ -335,9 +342,16 @@ impl Viewer {
         glib::spawn_future_local(async move {
             let Some(bytes) = files::fetch(&ui, &attachment).await else { return };
             // Sharp, once that's ready.
-            if let Ok(Ok(texture)) = gio::spawn_blocking(move || pictures::large(&bytes)).await {
+            let still = bytes.clone();
+            if let Ok(Ok(texture)) = gio::spawn_blocking(move || pictures::large(&still)).await {
                 photo.set_texture(Some(texture));
             }
+            moving::play(
+                &photo,
+                async move || Some(bytes.clone()),
+                pictures::LARGE,
+                |photo, frame| photo.set_texture(Some(frame)),
+            );
         });
     }
 

@@ -15,6 +15,7 @@ mod forward;
 mod keystore;
 mod media;
 mod microphone;
+mod moving;
 mod notify;
 mod onboarding;
 #[cfg(windows)]

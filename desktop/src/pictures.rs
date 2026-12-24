@@ -3,7 +3,7 @@
 
 use std::{cell::RefCell, collections::HashMap};
 
-use gtk::{gdk, glib, graphene, gsk, pango, prelude::*};
+use gtk::{gdk, gio, glib, graphene, gsk, pango, prelude::*};
 use tether_core::Client;
 
 /// The side of the square that's shared, in pixels.
@@ -20,11 +20,8 @@ impl Pictures {
         if let Some(cached) = self.cache.borrow().get(user_id) {
             return cached.clone();
         }
-        let texture = client
-            .picture(user_id)
-            .ok()
-            .flatten()
-            .and_then(|bytes| gdk::Texture::from_bytes(&glib::Bytes::from_owned(bytes)).ok());
+        let texture =
+            client.picture(user_id).ok().flatten().and_then(|bytes| read(&glib::Bytes::from_owned(bytes)).ok());
         self.cache.borrow_mut().insert(user_id.to_owned(), texture.clone());
         texture
     }
@@ -174,6 +171,58 @@ fn initials(name: &str) -> String {
     first.into_iter().chain(last).flat_map(char::to_uppercase).collect()
 }
 
+/// A picture of any kind Tether shows. GTK reads PNG, JPEG and TIFF by
+/// itself, and others where their loaders are installed; the common ones of
+/// those are read here where they aren't.
+pub fn read(bytes: &glib::Bytes) -> Result<gdk::Texture, glib::Error> {
+    gdk::Texture::from_bytes(bytes).or_else(|error| decoded(bytes).ok_or(error))
+}
+
+fn decoded(bytes: &[u8]) -> Option<gdk::Texture> {
+    let picture = image::load_from_memory(bytes).ok()?.into_rgba8();
+    let (width, height) = picture.dimensions();
+    let mut pixels = picture.into_raw();
+    // What Windows has of a screenshot says that all of it is see-through.
+    if pixels.as_chunks::<4>().0.iter().all(|pixel| pixel[3] == 0) {
+        pixels.as_chunks_mut::<4>().0.iter_mut().for_each(|pixel| pixel[3] = 255);
+    }
+    Some(texture_of(pixels, width as usize, height as usize))
+}
+
+fn texture_of(pixels: Vec<u8>, width: usize, height: usize) -> gdk::Texture {
+    let pixels = glib::Bytes::from_owned(pixels);
+    gdk::MemoryTexture::new(width as i32, height as i32, gdk::MemoryFormat::R8g8b8a8, &pixels, width * 4).upcast()
+}
+
+/// One frame of a picture that moves, smaller when it's more than twice as
+/// long as `longest`.
+pub fn texture(frame: image::RgbaImage, longest: usize) -> gdk::Texture {
+    let (width, height) = (frame.width() as usize, frame.height() as usize);
+    match (width.max(height) / longest).min(width.min(height)) {
+        0 | 1 => texture_of(frame.into_raw(), width, height),
+        by => texture_of(shrink(&frame, width * 4, width / by, height / by, by), width / by, height / by),
+    }
+}
+
+/// The picture that was copied, if that's what was.
+pub async fn copied(clipboard: &gdk::Clipboard) -> Result<Option<gdk::Texture>, glib::Error> {
+    let error = match clipboard.read_texture_future().await {
+        Err(error) => error,
+        read => return read,
+    };
+    // Windows only has BMP of screenshots, which its GTK can't read.
+    let priority = glib::Priority::DEFAULT;
+    let Ok((stream, _)) = clipboard.read_future(&["image/bmp", "image/webp", "image/gif"], priority).await else {
+        return Err(error);
+    };
+    let whole = gio::MemoryOutputStream::new_resizable();
+    let close = gio::OutputStreamSpliceFlags::CLOSE_SOURCE | gio::OutputStreamSpliceFlags::CLOSE_TARGET;
+    whole.splice_future(&stream, close, priority).await?;
+    let bytes = whole.steal_as_bytes();
+    let read = gio::spawn_blocking(move || decoded(&bytes)).await;
+    read.ok().flatten().map(Some).ok_or(error)
+}
+
 /// Ask for a picture file and make the small square that's shared from it.
 /// `None` if nothing was chosen; `Err` says why it can't be used.
 pub async fn choose(window: &impl IsA<gtk::Window>) -> Option<Result<glib::Bytes, String>> {
@@ -182,7 +231,7 @@ pub async fn choose(window: &impl IsA<gtk::Window>) -> Option<Result<glib::Bytes
     for mime in ["image/png", "image/jpeg", "image/webp", "image/gif"] {
         images.add_mime_type(mime);
     }
-    let filters = gtk::gio::ListStore::new::<gtk::FileFilter>();
+    let filters = gio::ListStore::new::<gtk::FileFilter>();
     filters.append(&images);
     let dialog = gtk::FileDialog::builder().title("Choose a Picture").filters(&filters).default_filter(&images).build();
     let file = dialog.open_future(Some(window)).await.ok()?;
@@ -190,7 +239,7 @@ pub async fn choose(window: &impl IsA<gtk::Window>) -> Option<Result<glib::Bytes
         Ok((bytes, _)) => bytes,
         Err(error) => return Some(Err(format!("Couldn't open that: {error}"))),
     };
-    Some(match gdk::Texture::from_bytes(&bytes) {
+    Some(match read(&bytes) {
         Ok(texture) => Ok(square_png(&texture)),
         Err(_) => Err("That isn't a picture Tether can read.".into()),
     })
@@ -261,14 +310,14 @@ impl Thumbnails {
 
 /// Conversations show pictures far smaller than cameras take them; what's
 /// left is at least this long.
-const THUMBNAIL: usize = 960;
+pub const THUMBNAIL: usize = 960;
 
 /// A photo in a notification: at most this wide and high. Windows shows
 /// them as wide as the whole notification.
 const SMALL: (f32, f32) = if cfg!(windows) { (728.0, 360.0) } else { (250.0, 100.0) };
 
 /// A picture on the whole screen: no bigger than screens are.
-const LARGE: usize = 4096;
+pub const LARGE: usize = 4096;
 
 /// A picture as conversations show it: upright, and smaller when it's large.
 pub fn thumbnail(bytes: &glib::Bytes) -> Result<gdk::Texture, glib::Error> {
@@ -300,7 +349,7 @@ pub fn large(bytes: &glib::Bytes) -> Result<gdk::Texture, glib::Error> {
 }
 
 fn upright_within(bytes: &glib::Bytes, longest: usize) -> Result<gdk::Texture, glib::Error> {
-    let texture = gdk::Texture::from_bytes(bytes)?;
+    let texture = read(bytes)?;
     let (width, height) = (texture.width() as usize, texture.height() as usize);
     // GTK leaves photos as they were saved, which is often sideways.
     let turn = tether_core::shape::orientation(bytes);
@@ -372,6 +421,27 @@ fn shrink(bytes: &[u8], stride: usize, width: usize, height: usize, by: usize) -
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn reads_what_gtk_may_not() {
+        use gtk::prelude::*;
+        use image::ImageFormat;
+        // See-through all over, as Windows has it of screenshots; or half.
+        for (alpha, expected) in [([0, 0], [255, 255]), ([0, 255], [0, 255])] {
+            let picture = image::RgbaImage::from_fn(2, 1, |x, _| image::Rgba([200, 100, 50, alpha[x as usize]]));
+            for format in [ImageFormat::Bmp, ImageFormat::WebP, ImageFormat::Gif] {
+                let mut bytes = std::io::Cursor::new(Vec::new());
+                picture.write_to(&mut bytes, format).expect("encoded");
+                let texture = super::decoded(bytes.get_ref()).expect("read");
+                let mut downloader = gtk::gdk::TextureDownloader::new(&texture);
+                downloader.set_format(gtk::gdk::MemoryFormat::R8g8b8a8);
+                let (pixels, _) = downloader.download_bytes();
+                assert_eq!((texture.width(), texture.height()), (2, 1));
+                assert_eq!([pixels[3], pixels[7]], expected, "{format:?}");
+            }
+        }
+        assert!(super::decoded(b"not a picture").is_none());
+    }
+
     #[test]
     fn turns_upright() {
         // Two wide, one high: A B.

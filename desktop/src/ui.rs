@@ -19,7 +19,7 @@ use crate::{
     call::{self, CallPage, Calls},
     clock,
     conversation::{ConversationView, Draft},
-    default_server, dialogs, keystore,
+    default_server, dialogs, files, keystore,
     notify::{Notifications, Press},
     onboarding, people, pictures, rt, settings, tray,
     update::Updates,
@@ -181,8 +181,8 @@ pub struct Ui {
     pub updates: Updates,
     current: RefCell<Option<Rc<ConversationView>>>,
     refresh_queued: Cell<bool>,
-    /// Decrypted attachments, by blob id.
-    pub files: RefCell<HashMap<String, glib::Bytes>>,
+    /// Decrypted attachments.
+    pub files: files::Recent,
     /// Pictures and videos' first frames as conversations show them.
     pub thumbnails: pictures::Thumbnails,
     pub calls: Rc<Calls>,
@@ -404,7 +404,7 @@ impl Ui {
             updates,
             current: RefCell::default(),
             refresh_queued: Cell::new(false),
-            files: RefCell::default(),
+            files: files::Recent::default(),
             thumbnails: Default::default(),
             calls: Calls::new(),
             tray: RefCell::default(),
