@@ -150,6 +150,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.emoji2.emojipicker.EmojiPickerView
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import java.text.DateFormat
 import java.util.Calendar
 import java.util.Date
@@ -405,6 +406,7 @@ fun Chat(
     val albums = remember(messages) { albumsOf(messages) }
     val gone = remember(messages, newFrom) { deletedRuns(messages, newFrom) }
     // Any of its messages, however far back: what's between is loaded.
+    val inCall = tether.calls.active.collectAsStateWithLifecycle().value?.callId
     suspend fun show(id: String) {
         if (messages.none { it.id == id }) {
             val depth = withContext(Dispatchers.IO) { runCatching { client.depth(conversationId, id) }.getOrNull() }
@@ -662,6 +664,7 @@ fun Chat(
                     picture = rememberPicture(tether, message.senderUserId.takeIf { !continues }),
                     pictureOf = { rememberPicture(tether, it) },
                     onJoin = onJoin,
+                    inCall = inCall,
                     canAnswer = current?.state == ConversationState.ACTIVE,
                     highlighted = highlighted == message.id,
                     onShowQuote = { id -> scope.launch { show(id) } },
@@ -904,6 +907,8 @@ private fun MessageItem(
     /** Anyone's picture, for who's seen it. */
     pictureOf: @Composable (String) -> ImageBitmap?,
     onJoin: (String, Boolean) -> Unit,
+    /** The call you're on, if any. */
+    inCall: String?,
     canAnswer: Boolean,
     highlighted: Boolean,
     onShowQuote: (String) -> Unit,
@@ -1037,7 +1042,7 @@ private fun MessageItem(
                         tint = tint,
                     )
                     Text(body.text, Modifier.weight(1f, fill = false))
-                    if (!body.ended) Button({ onJoin(body.callId, body.video) }) { Text("Join") }
+                    if (!body.ended) Button({ onJoin(body.callId, body.video) }) { Text(if (body.callId == inCall) "Return" else "Join") }
                     else if (body.missed && canAnswer) TextButton({ onCallBack(body.video) }) { Text("Call Back") }
                 }
                 is MessageBody.Deleted ->
