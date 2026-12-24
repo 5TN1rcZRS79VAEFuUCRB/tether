@@ -1,5 +1,15 @@
 import SwiftUI
 
+/// The ones a tap away.
+let commonReactions = ["👍", "❤️", "😂", "😮", "😢", "🙏"]
+
+/// Drawn as pictures: a menu's row of buttons only takes those.
+let reactionPictures: [String: Image] = Dictionary(uniqueKeysWithValues: commonReactions.map { emoji in
+    let text = NSAttributedString(string: emoji, attributes: [.font: UIFont.systemFont(ofSize: 26)])
+    let picture = UIGraphicsImageRenderer(size: text.size()).image { _ in text.draw(at: .zero) }
+    return (emoji, Image(uiImage: picture.withRenderingMode(.alwaysOriginal)))
+})
+
 /// Pick a reaction: a few common ones, or any from the emoji keyboard.
 struct ReactionPicker: View {
     let mine: String?
@@ -9,7 +19,7 @@ struct ReactionPicker: View {
     var body: some View {
         VStack(spacing: 16) {
             HStack {
-                ForEach(["👍", "❤️", "😂", "😮", "😢", "🙏"], id: \.self) { emoji in
+                ForEach(commonReactions, id: \.self) { emoji in
                     Button(emoji) { pick(emoji) }
                         .font(.largeTitle)
                         .padding(4)
@@ -72,5 +82,13 @@ extension Character {
         guard let first = unicodeScalars.first else { return false }
         // Digits and # count as emoji too, unless something follows them.
         return first.properties.isEmojiPresentation || (first.properties.isEmoji && unicodeScalars.count > 1)
+    }
+}
+
+extension String {
+    /// One to three emoji and nothing else: shown big.
+    var isFewEmoji: Bool {
+        let shown = filter { !$0.isWhitespace }
+        return (1...3).contains(shown.count) && shown.allSatisfy(\.isEmoji)
     }
 }

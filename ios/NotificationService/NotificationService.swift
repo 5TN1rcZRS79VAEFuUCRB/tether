@@ -52,7 +52,7 @@ final class NotificationService: UNNotificationServiceExtension {
             // Calls ring instead.
             default: false
             }
-        }
+        }.filter { (try? client.conversation(conversationId: $0.conversationId))?.muted != true }
         guard let last = shown.last else { return nothing }
         // All but the newest as notifications of their own, quietly.
         let center = UNUserNotificationCenter.current()
@@ -74,6 +74,7 @@ final class NotificationService: UNNotificationServiceExtension {
         // The app clears and opens notifications by this, as its own.
         content.userInfo = ["conversation": conversation.id]
         content.sound = sound ? .default : nil
+        if conversation.state == .active { content.categoryIdentifier = Shared.chatCategory }
 
         // A communication notification: shown with the sender's picture.
         let sender = person(message.senderUserId, message.senderUsername, Pictures.person(client, message.senderUserId, message.senderUsername))

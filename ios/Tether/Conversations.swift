@@ -16,7 +16,7 @@ struct ConversationsView: View {
     @State private var startError: String?
 
     private enum Sheet: String, Identifiable {
-        case new, group, link, account
+        case new, group, account
         var id: String { rawValue }
     }
 
@@ -29,10 +29,21 @@ struct ConversationsView: View {
                             conversation: conversation, isOpen: open == conversation.id, typing: typing[conversation.id] ?? []
                         )
                     }
+                    .swipeActions(edge: .leading) {
+                        pinButton(conversation).tint(.orange)
+                        if conversation.unread > 0 { readButton(conversation).tint(.blue) }
+                    }
+                    .swipeActions(edge: .trailing) { muteButton(conversation).tint(.indigo) }
+                    .contextMenu {
+                        if conversation.unread > 0 { readButton(conversation) }
+                        pinButton(conversation)
+                        muteButton(conversation)
+                    }
                 }
                 if let username = searchedUsername { startRow(username) }
             }
             .listStyle(.plain)
+            .safeAreaInset(edge: .top, spacing: 0) { OfflineBar() }
             .searchable(text: $search, prompt: "Search or type a username")
             .textInputAutocapitalization(.never)
             .autocorrectionDisabled()
@@ -53,13 +64,11 @@ struct ConversationsView: View {
             .navigationTitle("Tether")
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
-                    Menu {
-                        Button("New Group", systemImage: "person.2") { sheet = .group }
-                        Button("Link a Device", systemImage: "laptopcomputer.and.iphone") { sheet = .link }
-                        Button("Account", systemImage: "person.crop.circle") { sheet = .account }
-                    } label: {
-                        Label("Menu", systemImage: "ellipsis.circle")
+                    let me = client.account()
+                    Button { sheet = .account } label: {
+                        Avatar(name: me.username, size: 32, picture: model.picture(me.userId))
                     }
+                    .accessibilityLabel("Account")
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("New Chat", systemImage: "square.and.pencil") { sheet = .new }
@@ -96,20 +105,38 @@ struct ConversationsView: View {
         .onChange(of: model.calls.active?.uuid) { if !model.showingKey { sheet = nil } }
         .sheet(item: $sheet) { sheet in
             switch sheet {
-            case .new: NewChatView(client: client) { open = $0 }
+            case .new: NewChatView(client: client) { self.sheet = .group } onStarted: { open = $0 }
             case .group:
                 PeopleSheet(client: client, title: "New Group", action: "Create", named: true) { name, people in
                     open = try await client.createGroup(name: name, usernames: people)
                 }
-            case .link: LinkDeviceView(client: client)
             case .account: AccountView(client: client)
             }
         }
     }
 
+    private func pinButton(_ chat: Conversation) -> some View {
+        Button(chat.pinned ? "Unpin" : "Pin", systemImage: chat.pinned ? "pin.slash" : "pin") {
+            try? client.setPinned(conversationId: chat.id, pinned: !chat.pinned)
+        }
+    }
+
+    private func muteButton(_ chat: Conversation) -> some View {
+        Button(chat.muted ? "Unmute" : "Mute", systemImage: chat.muted ? "bell" : "bell.slash") {
+            try? client.setMuted(conversationId: chat.id, muted: !chat.muted)
+        }
+    }
+
+    private func readButton(_ chat: Conversation) -> some View {
+        Button("Mark as Read", systemImage: "checkmark.message") { Task { await model.read(chat.id) } }
+    }
+
     private func reload() async {
         let client = client
-        if let read = try? await offMain({ try client.conversations() }) { conversations = read }
+        if let read = try? await offMain({ try client.conversations() }) {
+            // A chat that moved, as when it's pinned, is seen to move.
+            withAnimation(loaded ? .snappy(duration: 0.25) : nil) { conversations = read }
+        }
         loaded = true
     }
 
@@ -198,6 +225,9 @@ private struct ConversationRow: View {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(alignment: .firstTextBaseline) {
                     Text(conversation.title).font(.body.weight(unread > 0 ? .semibold : .medium))
+                    if conversation.muted {
+                        Image(systemName: "bell.slash.fill").font(.caption).foregroundStyle(.secondary).accessibilityLabel("Muted")
+                    }
                     Spacer(minLength: 8)
                     Text(Date(timeIntervalSince1970: Double(conversation.lastActivity) / 1000).brief)
                         .font(.footnote)
@@ -206,13 +236,17 @@ private struct ConversationRow: View {
                 HStack {
                     subtitle.font(.subheadline).foregroundStyle(unread > 0 ? .primary : .secondary)
                     Spacer(minLength: 8)
+                    if conversation.pinned {
+                        Image(systemName: "pin.fill").font(.caption).foregroundStyle(.secondary).accessibilityLabel("Pinned")
+                    }
                     if unread > 0 {
                         Text(unread > 99 ? "99+" : "\(unread)")
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.white)
                             .padding(.horizontal, 7)
                             .padding(.vertical, 2)
-                            .background(.tint, in: .capsule)
+                            // Muted: it's there, but doesn't call out.
+                            .background(conversation.muted ? AnyShapeStyle(.gray) : AnyShapeStyle(.tint), in: .capsule)
                             .accessibilityLabel("\(unread) unread")
                     }
                 }
@@ -255,10 +289,14 @@ struct Avatar: View {
     }
 }
 
+/// Someone you know, anyone by username, or a group.
 private struct NewChatView: View {
     let client: TetherClient
+    let onGroup: () -> Void
     let onStarted: (String) -> Void
+    @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
+    @State private var known: [Person] = []
     @State private var username = ""
     @State private var busy = false
     @State private var error: String?
@@ -274,11 +312,26 @@ private struct NewChatView: View {
             } footer: {
                 ErrorText(error)
             }
+            Section { Button("New Group", systemImage: "person.2", action: onGroup) }
+            if !known.isEmpty {
+                Section("People You Know") {
+                    ForEach(known, id: \.userId) { person in
+                        Button { start(person.username) } label: {
+                            PersonLabel(name: person.username, initial: person.username, picture: model.picture(person.userId))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
         }
+        .task { known = await peopleYouKnow(client) }
     }
 
     private func submit() {
-        let wanted = username.trimmingCharacters(in: .whitespaces).lowercased()
+        start(String(username.trimmingCharacters(in: .whitespaces).lowercased().drop { $0 == "@" }))
+    }
+
+    private func start(_ wanted: String) {
         guard !busy, !wanted.isEmpty else { return }
         busy = true
         error = nil
@@ -295,7 +348,7 @@ private struct NewChatView: View {
     }
 }
 
-private struct LinkDeviceView: View {
+struct LinkDeviceView: View {
     let client: TetherClient
     @Environment(\.dismiss) private var dismiss
     @State private var code = ""

@@ -1,4 +1,5 @@
 import Combine
+import Network
 import SwiftUI
 
 /// The signed-in account, if any, and everything that happens to it.
@@ -11,6 +12,9 @@ final class AppModel {
     private(set) var problem: String?
     /// Tether is on screen.
     private(set) var active = false
+    /// The phone has a connection of some kind.
+    private(set) var online = true
+    @ObservationIgnored private let network = NWPathMonitor()
 
     @ObservationIgnored let events = PassthroughSubject<Event, Never>()
     @ObservationIgnored private(set) lazy var calls = Calls(model: self)
@@ -34,6 +38,14 @@ final class AppModel {
         if let server = ProcessInfo.processInfo.environment["TETHER_SERVER"] { return server }
         #endif
         return "https://t.3500000.xyz"
+    }
+
+    init() {
+        network.pathUpdateHandler = { [weak self] path in
+            let online = path.status == .satisfied
+            DispatchQueue.main.async { MainActor.assumeIsolated { if self?.online != online { self?.online = online } } }
+        }
+        network.start(queue: .main)
     }
 
     private var deviceName: String { UIDevice.current.model }
@@ -70,6 +82,29 @@ final class AppModel {
         guard let client else { return false }
         if connect { client.connect() }
         return (try? await client.sync()) != nil
+    }
+
+    /// Read without opening it: from the list, or its notification.
+    func read(_ conversation: String) async {
+        await start()
+        guard let client else { return }
+        _ = try? await offMain { try client.markRead(conversationId: conversation) }
+        notifications.clear(conversation)
+        events.send(.conversationsChanged)
+        try? await client.sendReadReceipt(conversationId: conversation)
+    }
+
+    /// Answered from its notification.
+    func reply(_ text: String, in conversation: String) async {
+        await start()
+        do {
+            guard let client else { throw TetherError.Invalid(message: problem ?? "You're signed out.") }
+            _ = try await client.sendReply(conversationId: conversation, text: text, replyTo: nil)
+            await read(conversation)
+        } catch {
+            // In the chat too, as "Not sent", to try again there.
+            notifications.notSent(error.text, conversation)
+        }
     }
 
     /// Tell the server where to send pushes.
@@ -177,7 +212,7 @@ final class AppModel {
             clearRead()
         }
         if case .message(let message, let silent) = event, !silent, announces(message),
-           let conversation = try? client?.conversation(conversationId: message.conversationId) {
+           let conversation = try? client?.conversation(conversationId: message.conversationId), !conversation.muted {
             notifications.message(message, in: conversation, late: !fresh(message))
         }
         events.send(event)

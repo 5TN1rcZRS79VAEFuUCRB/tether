@@ -394,7 +394,6 @@ final class ChatTests: XCTestCase {
         app.launch()
         wait(app.staticTexts["bob"])
         shot("4-list")
-        app.buttons["Menu"].tap()
         app.buttons["Account"].tap()
         wait(app.buttons["Set Up Recovery Key"])
         app.buttons["Set Up Recovery Key"].tap()

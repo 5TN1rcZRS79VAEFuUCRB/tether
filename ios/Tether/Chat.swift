@@ -72,8 +72,11 @@ struct ChatView: View {
             }
         }
         .safeAreaInset(edge: .top, spacing: 0) {
-            if let warning = conversation?.warning {
-                Text(warning).font(.footnote).padding(12).frame(maxWidth: .infinity).background(.red.opacity(0.2)).background(.bar)
+            VStack(spacing: 0) {
+                OfflineBar()
+                if let warning = conversation?.warning {
+                    Text(warning).font(.footnote).padding(12).frame(maxWidth: .infinity).background(.red.opacity(0.2)).background(.bar)
+                }
             }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) { bottomBar.background(.bar) }
@@ -600,6 +603,10 @@ struct MessageRow: View {
     @Environment(AppModel.self) private var model
     /// Sending usually takes a moment; only say so when it takes longer.
     @State private var slow = false
+    /// Tapped: says when it was sent.
+    @State private var timed = false
+    /// How far it's been dragged aside, to answer it.
+    @State private var pulled: CGFloat = 0
 
     private var name: String {
         message.senderUsername.isEmpty ? (message.outgoing ? "You" : "Someone") : message.senderUsername
@@ -646,7 +653,10 @@ struct MessageRow: View {
             .padding(.vertical, 2)
             .background(highlighted ? AnyShapeStyle(.tint.opacity(0.2)) : AnyShapeStyle(.background))
             .contentShape(.rect)
+            // The first of a run says when already.
+            .onTapGesture { if !heading { withAnimation(.snappy(duration: 0.2)) { timed.toggle() } } }
             .contextMenu { menu }
+            .modifier(PullToReply(pulled: $pulled, enabled: answerable && !editing) { onAction(.reply) })
             .task(id: message.status) {
                 slow = false
                 guard message.status == .sending, (try? await Task.sleep(for: .seconds(1.5))) != nil else { return }
@@ -662,7 +672,7 @@ struct MessageRow: View {
         case .text(let text, _) where editing:
             EditBox(original: text, onSave: onSaveEdit, onCancel: onCancelEdit)
         case .text(let text, _):
-            FormattedText(text)
+            if text.isFewEmoji { Text(text).font(.system(size: 44)) } else { FormattedText(text) }
             if let link = message.link { LinkCard(client: client, link: link) }
         case .attachment where album != nil:
             AlbumView(client: client, attachments: (album ?? []).compactMap {
@@ -693,7 +703,8 @@ struct MessageRow: View {
 
     /// Only when there's something to say.
     private var notes: String {
-        var notes = message.edited ? ["Edited"] : []
+        var notes = timed && !heading ? [message.date.formatted(date: .omitted, time: .shortened)] : []
+        if message.edited { notes.append("Edited") }
         switch message.status {
         case .sending: if slow { notes.append("Sending…") }
         case .failed: notes.append("Not sent")
@@ -778,9 +789,110 @@ struct MessageRow: View {
 
     @ViewBuilder
     private var answers: some View {
-        if canAnswer, message.status != .failed {
-            Button("React", systemImage: "face.smiling") { onAction(.react) }
+        if answerable {
+            let mine = message.reactions.first { $0.mine }?.emoji
+            ControlGroup {
+                ForEach(commonReactions, id: \.self) { emoji in
+                    // Choosing your current reaction again takes it back.
+                    Button { onReact(emoji == mine ? nil : emoji) } label: {
+                        Label { Text(emoji) } icon: { reactionPictures[emoji]?.renderingMode(.original) }
+                    }
+                }
+            }
+            .controlGroupStyle(.palette)
+            Button("More Reactions…", systemImage: "face.smiling") { onAction(.react) }
             Button("Reply", systemImage: "arrowshape.turn.up.left") { onAction(.reply) }
+        }
+    }
+
+    /// Something someone said, that you can react or reply to.
+    private var answerable: Bool {
+        guard canAnswer, message.status != .failed else { return false }
+        switch message.body {
+        case .text, .attachment: return true
+        default: return false
+        }
+    }
+}
+
+/// Dragging a message to the left answers it. (To the right goes back to
+/// the list, from anywhere on the screen on newer iPhones.)
+private struct PullToReply: ViewModifier {
+    @Binding var pulled: CGFloat
+    let enabled: Bool
+    let onReply: () -> Void
+    /// Far enough to answer once let go.
+    private static let far: CGFloat = 56
+
+    func body(content: Content) -> some View {
+        if #available(iOS 18, *) {
+            content
+                .offset(x: -pulled)
+                .background(alignment: .trailing) {
+                    Image(systemName: "arrowshape.turn.up.left.fill")
+                        .foregroundStyle(pulled >= Self.far ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
+                        .scaleEffect(min(1, pulled / Self.far))
+                        .opacity(min(1, pulled / Self.far))
+                        .padding(.trailing, 20)
+                        .accessibilityHidden(true)
+                }
+                .sensoryFeedback(.impact, trigger: pulled >= Self.far) { _, now in now }
+                .gesture(SidewaysPan(enabled: enabled) { distance in
+                    // Slower the further it goes.
+                    pulled = distance < Self.far ? distance : Self.far + (distance - Self.far) / 4
+                } onEnd: {
+                    if pulled >= Self.far { onReply() }
+                    withAnimation(.snappy(duration: 0.25)) { pulled = 0 }
+                })
+        } else {
+            content
+        }
+    }
+}
+
+/// A drag to the left that starts out sideways. SwiftUI's own drag would
+/// take the chat's scrolling with it.
+@available(iOS 18, *)
+private struct SidewaysPan: UIGestureRecognizerRepresentable {
+    let enabled: Bool
+    let onMove: (CGFloat) -> Void
+    let onEnd: () -> Void
+
+    func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator { Coordinator() }
+
+    func makeUIGestureRecognizer(context: Context) -> UIPanGestureRecognizer {
+        let pan = UIPanGestureRecognizer()
+        pan.maximumNumberOfTouches = 1
+        pan.delegate = context.coordinator
+        pan.isEnabled = enabled
+        return pan
+    }
+
+    func updateUIGestureRecognizer(_ pan: UIPanGestureRecognizer, context: Context) {
+        if pan.isEnabled != enabled { pan.isEnabled = enabled }
+    }
+
+    func handleUIGestureRecognizerAction(_ pan: UIPanGestureRecognizer, context: Context) {
+        switch pan.state {
+        case .began, .changed: onMove(max(0, -pan.translation(in: pan.view).x))
+        case .ended, .cancelled, .failed: onEnd()
+        default: break
+        }
+    }
+
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        func gestureRecognizerShouldBegin(_ recognizer: UIGestureRecognizer) -> Bool {
+            guard let pan = recognizer as? UIPanGestureRecognizer, let view = pan.view else { return false }
+            let speed = pan.velocity(in: view)
+            guard speed.x < 0, -speed.x > abs(speed.y) * 1.5 else { return false }
+            // Photos sent together turn like pages, and a voice message has a slider.
+            var under = view.hitTest(pan.location(in: view), with: nil)
+            while let here = under {
+                if here is UISlider { return false }
+                if let scroll = here as? UIScrollView, scroll.contentSize.width > scroll.bounds.width + 1 { return false }
+                under = here.superview
+            }
+            return true
         }
     }
 }

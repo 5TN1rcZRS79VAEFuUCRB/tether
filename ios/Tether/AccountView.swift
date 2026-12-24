@@ -2,7 +2,7 @@ import PhotosUI
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// Your name, picture and recovery key.
+/// Your name, picture, devices and recovery key.
 struct AccountView: View {
     let client: TetherClient
     @Environment(AppModel.self) private var model
@@ -11,6 +11,7 @@ struct AccountView: View {
     @State private var busy = false
     @State private var error: String?
     @State private var newKey: NewKey?
+    @State private var linking = false
     /// Bumped after a username change, to show the new one.
     @State private var renamed = 0
 
@@ -43,6 +44,7 @@ struct AccountView: View {
                     }
                 }
                 .disabled(busy)
+                Section { Button("Link a Device", systemImage: "laptopcomputer.and.iphone") { linking = true } }
                 RecoverySection(client: client, key: $newKey)
                 Section {
                     NavigationLink("Delete Account") { DeleteAccountView(client: client) }.foregroundStyle(.red)
@@ -62,6 +64,7 @@ struct AccountView: View {
         }
         // Out here because the recovery section's buttons come and go, and
         // would take the key along before it's been saved.
+        .sheet(isPresented: $linking) { LinkDeviceView(client: client) }
         .sheet(item: $newKey) { RecoveryKeyView(key: $0.id) }
         .onChange(of: newKey == nil) { model.showingKey = newKey != nil }
         .onChange(of: picked) {

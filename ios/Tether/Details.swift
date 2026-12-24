@@ -37,6 +37,11 @@ struct DetailsView: View {
                     .frame(maxWidth: .infinity)
                     .listRowBackground(Color.clear)
                 }
+                Section {
+                    Toggle(isOn: Binding { conversation.muted } set: { muted in
+                        act { try client.setMuted(conversationId: conversation.id, muted: muted) }
+                    }) { Label("Mute Notifications", systemImage: "bell.slash") }
+                }
                 if group { people }
                 if group, active { changes }
                 Section {
@@ -175,7 +180,7 @@ struct DetailsView: View {
     }
 }
 
-private struct PersonLabel: View {
+struct PersonLabel: View {
     let name: String
     let initial: String
     let picture: UIImage?
@@ -192,6 +197,15 @@ private struct PersonLabel: View {
         }
         .contentShape(.rect)
     }
+}
+
+/// Everyone in your chats, by name.
+func peopleYouKnow(_ client: TetherClient, without: Set<String> = []) async -> [Person] {
+    let conversations = (try? await offMain { try client.conversations() }) ?? []
+    var seen = without
+    return conversations.filter { $0.state == .active }.flatMap(\.members)
+        .filter { !$0.blocked && seen.insert($0.userId).inserted }
+        .sorted { $0.username < $1.username }
 }
 
 /// The numbers to compare with someone, to be sure it's them.
@@ -303,12 +317,7 @@ struct PeopleSheet: View {
         }
         .interactiveDismissDisabled(busy)
         .task {
-            let client = client
-            let conversations = (try? await offMain { try client.conversations() }) ?? []
-            var seen = without
-            known = conversations.filter { $0.state == .active }.flatMap(\.members)
-                .filter { !$0.blocked && seen.insert($0.userId).inserted }
-                .sorted { $0.username < $1.username }
+            known = await peopleYouKnow(client, without: without)
         }
     }
 

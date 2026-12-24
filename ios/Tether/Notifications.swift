@@ -18,7 +18,28 @@ final class Notifications: NSObject, UNUserNotificationCenterDelegate {
         self.model = model
         super.init()
         center.delegate = self
+        // The notification extension's have these too.
+        center.setNotificationCategories([
+            UNNotificationCategory(
+                identifier: Shared.chatCategory,
+                actions: [
+                    // Not from a locked phone by whoever picks it up.
+                    UNTextInputNotificationAction(
+                        identifier: Self.reply, title: "Reply", options: .authenticationRequired,
+                        icon: UNNotificationActionIcon(systemImageName: "arrowshape.turn.up.left"),
+                        textInputButtonTitle: "Send", textInputPlaceholder: "Message"
+                    ),
+                    UNNotificationAction(
+                        identifier: Self.markRead, title: "Mark as Read", options: .authenticationRequired,
+                        icon: UNNotificationActionIcon(systemImageName: "checkmark.message")
+                    ),
+                ],
+                intentIdentifiers: []
+            ),
+        ])
     }
+
+    private nonisolated static let reply = "reply", markRead = "read"
 
     func ask() {
         #if DEBUG
@@ -49,15 +70,21 @@ final class Notifications: NSObject, UNUserNotificationCenterDelegate {
             subtitle: conversation.kind == .group ? conversation.title : "",
             body: body,
             conversation: conversation.id,
-            quiet: quiet
+            quiet: quiet,
+            answerable: conversation.state == .active
         )
+    }
+
+    /// A reply from a notification that didn't go.
+    func notSent(_ problem: String, _ conversation: String) {
+        show(id: UUID().uuidString, title: "Your reply wasn't sent", subtitle: "", body: problem, conversation: conversation)
     }
 
     func missedCall(_ text: String, _ conversation: String) {
         show(id: UUID().uuidString, title: text, subtitle: "", body: "", conversation: conversation)
     }
 
-    private func show(id: String, title: String, subtitle: String, body: String, conversation: String, quiet: Bool = false) {
+    private func show(id: String, title: String, subtitle: String, body: String, conversation: String, quiet: Bool = false, answerable: Bool = false) {
         let content = UNMutableNotificationContent()
         content.title = title
         content.subtitle = subtitle
@@ -65,6 +92,7 @@ final class Notifications: NSObject, UNUserNotificationCenterDelegate {
         content.threadIdentifier = conversation
         content.userInfo = ["conversation": conversation]
         content.sound = sounded || quiet ? nil : .default
+        if answerable { content.categoryIdentifier = Shared.chatCategory }
         center.add(UNNotificationRequest(identifier: id, content: content, trigger: nil))
     }
 
@@ -121,9 +149,29 @@ final class Notifications: NSObject, UNUserNotificationCenterDelegate {
         withCompletionHandler completion: @escaping () -> Void
     ) {
         let conversation = response.notification.request.content.userInfo["conversation"] as? String
+        let action = response.actionIdentifier
+        let text = (response as? UNTextInputNotificationResponse)?.userText.trimmingCharacters(in: .whitespacesAndNewlines)
         DispatchQueue.main.async {
-            MainActor.assumeIsolated { if let conversation { self.model.openRequest = conversation } }
-            completion()
+            MainActor.assumeIsolated {
+                guard let conversation else { return completion() }
+                switch action {
+                case Self.reply, Self.markRead:
+                    // iOS keeps Tether running until it hears it's done.
+                    Task {
+                        if action == Self.markRead {
+                            await self.model.read(conversation)
+                        } else if let text, !text.isEmpty {
+                            await self.model.reply(text, in: conversation)
+                        }
+                        completion()
+                    }
+                case UNNotificationDefaultActionIdentifier:
+                    self.model.openRequest = conversation
+                    completion()
+                default:
+                    completion()
+                }
+            }
         }
     }
 }

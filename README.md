@@ -53,7 +53,11 @@ See the [privacy policy](PRIVACY.md) for what the server keeps.
   you were writing stays in its chat (on iPhones even after the app was
   closed), lines mark each day and what's new, and a chat's name at the top
   opens its details: who's in it, safety numbers, leaving and blocking.
-  On Android, drag a message to the right to answer it. On the desktop,
+  On the phones, hold a chat to pin or mute it, drag a message sideways to
+  answer it (to the right on Android, to the left on iPhones and iPads), hold
+  one to react, tap one for its time, and answer or mark as read straight from
+  a notification. Pinning and muting are kept on that phone alone. Other
+  Android apps can share pictures, files and text into a chat. On the desktop,
   point at a message for its buttons, drop files on a chat to send them, and
   press Ctrl+? for the keyboard shortcuts.
 - **Formatting**: messages are sent as typed, and shown with the part of
