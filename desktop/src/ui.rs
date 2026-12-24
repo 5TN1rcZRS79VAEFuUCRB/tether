@@ -36,6 +36,7 @@ pub fn activate(application: &adw::Application, profile: Option<String>, backgro
         return;
     }
     let window = adw::ApplicationWindow::builder().application(application).title("Tether").build();
+    keep_focus_in_dialogs(&window);
     remember_size(&window, profile.as_deref());
     let spinner = adw::Spinner::builder().width_request(32).height_request(32).build();
     window.set_content(Some(&spinner));
@@ -93,6 +94,29 @@ pub fn activate(application: &adw::Application, profile: Option<String>, backgro
             }
         }
     ));
+}
+
+/// What had the keyboard in a dialog can go (someone's row, once they're
+/// unblocked). Then it goes to something else in there: with it nowhere,
+/// Escape doesn't close the dialog and Tab doesn't lead through it.
+fn keep_focus_in_dialogs(window: &adw::ApplicationWindow) {
+    window.connect_focus_widget_notify(|window| {
+        if window.visible_dialog().is_none() || gtk::prelude::GtkWindowExt::focus(window).is_some() {
+            return;
+        }
+        // Once it's clear that nothing else took it.
+        let window = window.downgrade();
+        glib::timeout_add_local_once(Duration::from_millis(150), move || {
+            let Some(window) = window.upgrade() else { return };
+            if gtk::prelude::GtkWindowExt::focus(&window).is_none()
+                && let Some(dialog) = window.visible_dialog()
+            {
+                dialogs::focus_quietly(&dialog, || {
+                    dialog.child_focus(gtk::DirectionType::TabForward);
+                });
+            }
+        });
+    });
 }
 
 /// The window opens as big as it was last time.

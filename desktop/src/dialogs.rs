@@ -1,5 +1,7 @@
 //! Small dialogs: questions, confirmations, about.
 
+use std::time::Duration;
+
 use adw::prelude::*;
 use gtk::{
     gdk, gio,
@@ -280,6 +282,27 @@ pub async fn confirm(parent: &impl IsA<gtk::Widget>, heading: &str, body: &str, 
     dialog.set_response_appearance("ok", adw::ResponseAppearance::Destructive);
     dialog.set_close_response("cancel");
     dialog.choose_future(Some(parent)).await == "ok"
+}
+
+pub fn children(widget: &gtk::Widget) -> impl Iterator<Item = gtk::Widget> + use<> {
+    std::iter::successors(widget.first_child(), gtk::Widget::next_sibling)
+}
+
+fn viewports(within: &gtk::Widget) -> Vec<gtk::Viewport> {
+    let here = within.downcast_ref::<gtk::Viewport>().cloned();
+    here.into_iter().chain(children(within).flat_map(|child| viewports(&child))).collect()
+}
+
+/// Give something in there the keyboard without scrolling to it, for when
+/// the person didn't ask to go anywhere.
+pub fn focus_quietly(within: &impl IsA<gtk::Widget>, focus: impl FnOnce()) {
+    let viewports = viewports(within.upcast_ref());
+    viewports.iter().for_each(|viewport| viewport.set_scroll_to_focus(false));
+    focus();
+    // Not at once: they only get to it with the next frame.
+    glib::timeout_add_local_once(Duration::from_millis(200), move || {
+        viewports.iter().for_each(|viewport| viewport.set_scroll_to_focus(true));
+    });
 }
 
 /// Ask before deleting the account, by having its username typed out.

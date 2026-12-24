@@ -689,6 +689,8 @@ impl Client {
             match result {
                 Ok(_) => {
                     self.emit(Event::EpochChanged { conversation_id: conversation_id.to_owned(), epoch });
+                    // Who's in it, say: someone left and this device made it so.
+                    self.emit(Event::ConversationsChanged);
                     return Ok(true);
                 }
                 Err(error) if is_stale(&error) => self.sync_inbox_locked().await?,

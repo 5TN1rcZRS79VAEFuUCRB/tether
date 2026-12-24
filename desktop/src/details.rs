@@ -78,9 +78,19 @@ impl Details {
             Page::Shared => details.pages.replace(&[details.shared_page()]),
             Page::Safety => details.pages.replace(&[details.safety_page()]),
         }
+        // What changed while another dialog was over this one.
+        let watching = ui.window.connect_visible_dialog_notify(clone!(
+            #[weak]
+            details,
+            move |_| details.refresh()
+        ));
         // Until it's closed.
-        let keep = RefCell::new(Some(details.clone()));
-        dialog.connect_closed(move |_| drop(keep.take()));
+        let keep = RefCell::new(Some((details.clone(), watching)));
+        dialog.connect_closed(move |_| {
+            if let Some((details, watching)) = keep.take() {
+                details.ui.window.disconnect(watching);
+            }
+        });
         dialog.present(Some(&ui.window));
         details
     }
@@ -111,6 +121,11 @@ impl Details {
 
     /// Draw it again if something changed.
     pub fn refresh(self: &Rc<Self>) {
+        // Not under another dialog, which gives the keyboard back to what
+        // had it here: that has to be there still.
+        if self.drawn.borrow().is_some() && self.ui.window.visible_dialog().is_some_and(|top| top != self.dialog) {
+            return;
+        }
         let Ok(conversation) = self.ui.client.conversation(&self.id) else { return };
         let picture = self.ui.picture_of(&conversation);
         // Not for what isn't shown here.
@@ -129,7 +144,25 @@ impl Details {
             return;
         }
         *self.drawn.borrow_mut() = wanted;
+        let focused = self.place.root().and_then(|root| root.focus()).and_then(|focus| place_in(&focus, &self.place));
         self.place.set_child(Some(&self.content(&conversation, picture.as_ref())));
+        // The keyboard stays where it was: with nowhere to go, Escape
+        // wouldn't close this any more either.
+        let Some(focused) = focused else { return };
+        let details = Rc::downgrade(self);
+        glib::idle_add_local_once(move || {
+            let Some(details) = details.upgrade() else { return };
+            let mut widget = details.place.clone().upcast::<gtk::Widget>();
+            for index in focused {
+                let Some(child) = dialogs::children(&widget).nth(index).or_else(|| widget.last_child()) else { break };
+                widget = child;
+            }
+            dialogs::focus_quietly(&details.dialog, || {
+                if !widget.grab_focus() {
+                    details.place.child_focus(gtk::DirectionType::TabForward);
+                }
+            });
+        });
     }
 
     fn say(&self, text: &str) {
@@ -462,6 +495,19 @@ impl Details {
         toolbar.set_content(Some(&safety_numbers(&self.ui, &self.id)));
         adw::NavigationPage::builder().title(title).tag("safety").child(&toolbar).build()
     }
+}
+
+/// The way to a widget from one it's in: which child of each.
+fn place_in(widget: &gtk::Widget, within: &impl IsA<gtk::Widget>) -> Option<Vec<usize>> {
+    let mut way = Vec::new();
+    let mut widget = widget.clone();
+    while widget != *within.upcast_ref::<gtk::Widget>() {
+        let parent = widget.parent()?;
+        way.push(dialogs::children(&parent).position(|child| child == widget)?);
+        widget = parent;
+    }
+    way.reverse();
+    Some(way)
 }
 
 /// One of the things most done with a conversation, side by side at the top.

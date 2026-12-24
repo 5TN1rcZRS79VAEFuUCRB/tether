@@ -148,8 +148,14 @@ async fn groups_add_remove_and_leave() {
     assert!(carol.send_text(&group, "let me in").await.is_err());
 
     // Bob leaves; someone else's device commits it.
+    let mut events = [alice.events(), dave.events()];
     bob.leave(&group).await.unwrap();
     sync_all(&everyone).await;
+    // Whichever that was, what's on screen there is drawn again.
+    for events in &mut events {
+        let heard: Vec<_> = std::iter::from_fn(|| events.try_recv().ok()).collect();
+        assert!(heard.iter().any(|event| matches!(event, tether_core::Event::ConversationsChanged)), "{heard:?}");
+    }
     assert_eq!(bob.conversation(&group).unwrap().state, ConversationState::Left);
     let members: Vec<String> =
         alice.conversation(&group).unwrap().members.into_iter().map(|person| person.username).collect();
@@ -170,6 +176,7 @@ async fn groups_add_remove_and_leave() {
     sync_all(&everyone).await;
     assert_ne!(carol.conversation(&group).unwrap().state, ConversationState::Left);
     assert_eq!(texts(&carol, &group).last().unwrap(), "alice: welcome back");
+    assert_eq!(notices(&carol, &group).last().unwrap(), "alice added you back.");
 
     // A DM can't grow into a group.
     let dm = alice.start_dm("dave").await.unwrap();

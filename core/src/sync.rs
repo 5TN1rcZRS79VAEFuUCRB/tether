@@ -413,6 +413,15 @@ impl Client {
             });
         let state = if trusted { "active" } else { "request" };
         let now = crate::now_ms();
+        let back = item.sender_user_id != *me
+            && connection
+                .query_row(
+                    "SELECT 1 FROM conversations WHERE group_id = ?1 AND kind = 'group' AND state = 'left'",
+                    params![id],
+                    |_| Ok(()),
+                )
+                .optional()?
+                .is_some();
         // Another of your own devices adds this one to requests too: they're
         // still that, as the history it was linked with says.
         connection.execute(
@@ -423,6 +432,11 @@ impl Client {
         )?;
         if trusted && item.sender_user_id != *me {
             todo::for_group(connection, Task::Profile, &id)?;
+        }
+        if back {
+            // The last thing in it says you left.
+            let who = username_or(connection, &item.sender_user_id, "Someone");
+            add_notice(connection, &id, format!("{who} added you back."), events)?;
         }
         todo::for_group(connection, Task::Verify, &id)?;
         todo::add(connection, Task::KeyPackages, "", "", "")?;
