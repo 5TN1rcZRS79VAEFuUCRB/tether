@@ -5693,7 +5693,7 @@ dependencies = [
 
 [[package]]
 name = "tether-cli"
-version = "0.2.47"
+version = "0.2.48"
 dependencies = [
  "anyhow",
  "clap",
@@ -5708,7 +5708,7 @@ dependencies = [
 
 [[package]]
 name = "tether-core"
-version = "0.2.47"
+version = "0.2.48"
 dependencies = [
  "aes-gcm",
  "axum",
@@ -5747,7 +5747,7 @@ dependencies = [
 
 [[package]]
 name = "tether-desktop"
-version = "0.2.47"
+version = "0.2.48"
 dependencies = [
  "anyhow",
  "ashpd",
@@ -5778,7 +5778,7 @@ dependencies = [
 
 [[package]]
 name = "tether-ffi"
-version = "0.2.47"
+version = "0.2.48"
 dependencies = [
  "tempfile",
  "tether-core",
@@ -5790,7 +5790,7 @@ dependencies = [
 
 [[package]]
 name = "tether-proto"
-version = "0.2.47"
+version = "0.2.48"
 dependencies = [
  "base64 0.22.1",
  "ed25519-dalek",
@@ -5800,7 +5800,7 @@ dependencies = [
 
 [[package]]
 name = "tether-server"
-version = "0.2.47"
+version = "0.2.48"
 dependencies = [
  "anyhow",
  "axum",
@@ -5832,7 +5832,7 @@ dependencies = [
 
 [[package]]
 name = "tether-voice"
-version = "0.2.47"
+version = "0.2.48"
 dependencies = [
  "anyhow",
  "deep_filter",
