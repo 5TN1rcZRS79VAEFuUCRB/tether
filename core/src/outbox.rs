@@ -38,6 +38,19 @@ fn needs_upload(body: &MessageBody) -> Option<&Attachment> {
     }
 }
 
+/// What still waits comes after a message that was sent at `time`, in the
+/// order it was in: it was written before, but gets there later.
+fn stay_behind(connection: &Connection, conversation_id: &str, time: i64) -> Result<()> {
+    connection.execute(
+        "UPDATE messages SET received_at = MAX(received_at, ?2 + place) FROM
+             (SELECT id AS waiting, ROW_NUMBER() OVER (ORDER BY received_at, rowid) AS place FROM messages
+              WHERE group_id = ?1 AND status = 'sending')
+         WHERE group_id = ?1 AND id = waiting",
+        params![conversation_id, time],
+    )?;
+    Ok(())
+}
+
 /// Something waiting, as it's stored.
 struct Waiting {
     conversation_id: String,
@@ -203,6 +216,9 @@ impl Client {
             "UPDATE messages SET status = ?3, received_at = COALESCE(?4, received_at) WHERE group_id = ?1 AND id = ?2",
             params![conversation_id, message_id, status, result.as_ref().ok()],
         )?;
+        if let Ok(time) = &result {
+            stay_behind(&self.db(), conversation_id, *time)?;
+        }
         self.changed(conversation_id, message_id);
         if result.is_ok()
             && let Some(text) = text

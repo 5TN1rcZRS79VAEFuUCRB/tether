@@ -348,6 +348,32 @@ async fn a_big_file_says_how_far_it_is_and_can_be_stopped() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn waiting_messages_stay_in_order_while_they_go() {
+    let server = server("").await;
+    let (line, alice, _bob, dm) = alice_and_bob(&server).await;
+    line.set_offline(true);
+    let texts: Vec<String> = (0..12).map(|number| format!("number {number}")).collect();
+    for text in &texts {
+        alice.send_text(&dm, text).await.unwrap();
+    }
+    line.set_offline(false);
+    let going = {
+        let alice = alice.clone();
+        tokio::spawn(async move { alice.send_waiting().await })
+    };
+    let mut halfway = 0;
+    while !going.is_finished() {
+        let shown = alice.messages(&dm, None, 12).unwrap();
+        assert_eq!(shown.iter().map(|message| message.body.preview()).collect::<Vec<_>>(), texts);
+        halfway += usize::from(!shown.iter().map(|message| message.status).is_sorted_by(|one, other| one == other));
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    going.await.unwrap().unwrap();
+    assert!(halfway > 0, "looked while they went");
+    assert_eq!(newest(&alice, &dm).status, MessageStatus::Sent);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn files_sent_together_all_wait_and_all_go() {
     let server = server("").await;
     let (line, alice, bob, dm) = alice_and_bob(&server).await;
