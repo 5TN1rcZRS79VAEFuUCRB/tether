@@ -104,6 +104,17 @@ enum Command {
         message: String,
         emoji: Option<String>,
     },
+    /// Change a text you sent.
+    Edit {
+        conversation: String,
+        message: String,
+        text: Vec<String>,
+    },
+    /// Delete a message you sent, for everyone.
+    Delete {
+        conversation: String,
+        message: String,
+    },
     /// Say you're typing for a while, then that you stopped.
     Typing {
         conversation: String,
@@ -420,6 +431,16 @@ async fn main() -> Result<()> {
             let id = resolve(&client, &conversation)?;
             let target = resolve_message(&client, &id, &message)?;
             client.react(&id, &target, emoji.as_deref()).await?;
+        }
+        Command::Edit { conversation, message, text } => {
+            let id = resolve(&client, &conversation)?;
+            let target = resolve_message(&client, &id, &message)?;
+            client.edit_message(&id, &target, &text.join(" ")).await?;
+        }
+        Command::Delete { conversation, message } => {
+            let id = resolve(&client, &conversation)?;
+            let target = resolve_message(&client, &id, &message)?;
+            client.delete_message(&id, &target).await?;
         }
         Command::Typing { conversation, seconds } => {
             let id = resolve(&client, &conversation)?;
