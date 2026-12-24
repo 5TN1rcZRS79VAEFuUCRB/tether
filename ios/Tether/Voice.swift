@@ -61,6 +61,7 @@ final class VoiceRecorder {
 final class VoicePlayer: NSObject, AVAudioPlayerDelegate {
     static let shared = VoicePlayer()
     @ObservationIgnored private var player: AVAudioPlayer?
+    @ObservationIgnored private var client: TetherClient?
     /// The voice message playing or paused, by its blob id.
     private(set) var fileId: String?
     private(set) var playing = false
@@ -68,6 +69,33 @@ final class VoicePlayer: NSObject, AVAudioPlayerDelegate {
     private(set) var failed: String?
     /// Moved by hand: what's shown follows even while paused.
     private(set) var moved = 0
+    /// How fast voice messages play; kept for the next ones.
+    private(set) var speed = max(UserDefaults.standard.float(forKey: "voice speed"), 1)
+    /// The open chat, and which voice message in it follows another right
+    /// away: several in a row play one after another.
+    @ObservationIgnored var following: (chat: String, after: (String) -> Attachment?)?
+    /// Other apps' sound is paused for a voice message.
+    @ObservationIgnored private var holding = false
+    /// Something else (an alarm, Siri) stopped the one playing.
+    @ObservationIgnored private var interrupted = false
+
+    override private init() {
+        super.init()
+        let center = NotificationCenter.default
+        // Headphones unplugged: don't go on out loud.
+        center.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] note in
+            let reason = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt
+            guard reason == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue else { return }
+            MainActor.assumeIsolated { self?.pause() }
+        }
+        center.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] note in
+            let type = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
+            let options = AVAudioSession.InterruptionOptions(rawValue: note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0)
+            MainActor.assumeIsolated {
+                self?.interruption(began: type == AVAudioSession.InterruptionType.began.rawValue, goOn: options.contains(.shouldResume))
+            }
+        }
+    }
 
     /// CallKit set the session up for a call.
     private static var inCall: Bool {
@@ -84,11 +112,35 @@ final class VoicePlayer: NSObject, AVAudioPlayerDelegate {
 
     func toggle(_ client: TetherClient, _ attachment: Attachment) {
         if let player, fileId == attachment.fileId {
-            if playing { player.pause() } else { play(player) }
-            playing = player.isPlaying
+            if playing { pause() } else { play(player) }
             return
         }
         load(client, attachment, from: nil)
+    }
+
+    private func pause() {
+        player?.pause()
+        playing = false
+        interrupted = false
+    }
+
+    private func interruption(began: Bool, goOn: Bool) {
+        guard let player else { return }
+        if began {
+            guard playing else { return }
+            pause()
+            interrupted = true
+        } else if interrupted {
+            interrupted = false
+            if goOn { play(player) }
+        }
+    }
+
+    /// 1×, 1.5×, 2× and around again.
+    func nextSpeed() {
+        speed = speed < 1.5 ? 1.5 : speed < 2 ? 2 : 1
+        UserDefaults.standard.set(speed, forKey: "voice speed")
+        player?.rate = speed
     }
 
     /// Go to a place in it; one that isn't playing starts from there.
@@ -103,7 +155,8 @@ final class VoicePlayer: NSObject, AVAudioPlayerDelegate {
 
     private func load(_ client: TetherClient, _ attachment: Attachment, from: TimeInterval?) {
         if loading == attachment.fileId { return }
-        stop()
+        // Other apps' sound stays paused from one to the next.
+        letGo()
         let id = attachment.fileId
         fileId = id
         loading = id
@@ -116,28 +169,34 @@ final class VoicePlayer: NSObject, AVAudioPlayerDelegate {
                 // Another was started meanwhile.
                 guard fileId == id else { return }
                 player.delegate = self
+                self.client = client
                 if let from { player.currentTime = from }
                 self.player = player
                 play(player)
-                playing = player.isPlaying
             } catch {
                 if fileId == id {
+                    stop()
                     failed = id
-                    fileId = nil
                 }
             }
         }
     }
 
     static func player(for sound: Data, mime: String) throws -> AVAudioPlayer {
-        mime.hasPrefix("audio/ogg")
+        let player = mime.hasPrefix("audio/ogg")
             ? try AVAudioPlayer(data: voiceToCaf(ogg: sound), fileTypeHint: AVFileType.caf.rawValue)
             : try AVAudioPlayer(data: sound)
+        player.enableRate = true
+        return player
     }
 
     private func play(_ player: AVAudioPlayer) {
         Self.useSpeaker()
+        holding = true
+        player.rate = speed
         player.play()
+        playing = player.isPlaying
+        interrupted = false
     }
 
     /// Get the sound ready for playing something, unless a call has it.
@@ -153,16 +212,26 @@ final class VoicePlayer: NSObject, AVAudioPlayerDelegate {
     }
 
     func stop() {
-        fileId = nil
-        guard player != nil else { return }
-        player?.stop()
-        player = nil
-        playing = false
+        letGo()
+        guard holding else { return }
+        holding = false
         Self.doneWithSpeaker()
     }
 
+    private func letGo() {
+        fileId = nil
+        player?.stop()
+        player = nil
+        playing = false
+        interrupted = false
+    }
+
+    private func finished() {
+        if let client, let fileId, let next = following?.after(fileId) { load(client, next, from: nil) } else { stop() }
+    }
+
     nonisolated func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
-        Task { @MainActor in if self.player === player { self.stop() } }
+        Task { @MainActor in if self.player === player { self.finished() } }
     }
 }
 
@@ -196,16 +265,41 @@ struct VoiceMessageView: View {
                     }
                     .accessibilityLabel("Where it's at")
                     .frame(maxWidth: 240)
-                    Text(voice.failed == attachment.fileId
-                        ? "Couldn't play it"
-                        : mine || dragging != nil ? "\(clock(at)) / \(clock(length))" : clock(length))
-                        .monospacedDigit()
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                    HStack(spacing: 0) {
+                        Text(voice.failed == attachment.fileId
+                            ? "Couldn't play it"
+                            : mine || dragging != nil ? "\(clock(at)) / \(clock(length))" : clock(length))
+                            .foregroundStyle(.secondary)
+                        Spacer(minLength: 8)
+                        if mine { SpeedButton() }
+                    }
+                    .monospacedDigit()
+                    .font(.caption)
+                    // As high with the speed as without it.
+                    .frame(maxWidth: 240, minHeight: 24)
                 }
             }
         }
         .messageCard()
+    }
+}
+
+/// How fast the voice message plays; every tap is a step faster, then back.
+private struct SpeedButton: View {
+    var body: some View {
+        let speed = "\(VoicePlayer.shared.speed.formatted())×"
+        Button { VoicePlayer.shared.nextSpeed() } label: {
+            Text(speed)
+                .fontWeight(.semibold)
+                .frame(minWidth: 28)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3)
+                .background(.quaternary, in: .capsule)
+                // Easier to hit than it looks.
+                .contentShape(Rectangle().inset(by: -10))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Speed \(speed)")
     }
 }
 

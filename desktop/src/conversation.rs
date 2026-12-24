@@ -139,6 +139,8 @@ pub struct ConversationView {
     record_label: gtk::Label,
     recorder: RefCell<Option<voice::Recorder>>,
     playing: RefCell<Option<Rc<Playing>>>,
+    /// The play button of each voice message on screen, to go on with the next.
+    voices: RefCell<HashMap<String, glib::WeakRef<gtk::Button>>>,
     /// The bubble of each message on screen, to jump to from a reply.
     bubbles: RefCell<HashMap<String, gtk::Box>>,
     /// What each message's menu can do.
@@ -375,20 +377,39 @@ fn parts(messages: &[Message], new_from: Option<&str>) -> Vec<Part> {
         .collect()
 }
 
+/// What a voice message is played with.
+#[derive(Clone)]
+struct Controls {
+    button: gtk::Button,
+    label: gtk::Label,
+    slider: gtk::Scale,
+    /// Shown for the one that plays.
+    speed: gtk::Button,
+}
+
 /// The voice message being played.
 struct Playing {
     file_id: String,
     player: media::Player,
     paused: Cell<bool>,
-    /// The bubble's controls; replaced when the messages are redrawn.
-    button: RefCell<gtk::Button>,
-    label: RefCell<gtk::Label>,
-    slider: RefCell<gtk::Scale>,
+    speed: Cell<f64>,
+    /// Replaced when the messages are redrawn.
+    controls: RefCell<Controls>,
     total: String,
     /// Where to go once the player knows the length (it can't seek before).
     pending: Cell<Option<Duration>>,
     /// The slider was just moved: don't move it back to where the sound was.
     moved_at: Cell<Option<std::time::Instant>>,
+}
+
+impl Playing {
+    fn show_speed(&self) {
+        let speed = &self.controls.borrow().speed;
+        let shown = format!("{}×", self.speed.get());
+        speed.update_property(&[gtk::accessible::Property::Label(&format!("Speed {shown}"))]);
+        speed.set_label(&shown);
+        speed.set_visible(true);
+    }
 }
 
 impl ConversationView {
@@ -675,6 +696,7 @@ impl ConversationView {
             record_label,
             recorder: RefCell::default(),
             playing: RefCell::default(),
+            voices: RefCell::default(),
             bubbles: RefCell::default(),
             offered: RefCell::default(),
             limit: Cell::new(PAGE),
@@ -1035,10 +1057,23 @@ impl ConversationView {
         slider.set_width_request(if ui.narrow() { 180 } else { 220 });
         slider.set_tooltip_text(Some("Move Through It"));
         slider.update_property(&[gtk::accessible::Property::Label("Where it's at")]);
+        let speed = gtk::Button::builder().tooltip_text("Speed").visible(false).valign(gtk::Align::Center).build();
+        speed.add_css_class("speed");
+        speed.add_css_class("numeric");
+        label.set_margin_start(10);
+        label.set_hexpand(true);
+        // As high as the speed, so nothing moves when that comes and goes.
+        let under = gtk::Box::builder().margin_end(6).height_request(21).build();
+        under.append(&label);
+        under.append(&speed);
         let column = gtk::Box::new(gtk::Orientation::Vertical, 0);
         column.append(&slider);
-        column.append(&label);
-        label.set_margin_start(10);
+        column.append(&under);
+        let controls = Controls { button: button.clone(), label, slider: slider.clone(), speed: speed.clone() };
+        let mut voices = self.voices.borrow_mut();
+        voices.retain(|_, button| button.upgrade().is_some());
+        voices.insert(attachment.file_id(), button.downgrade());
+        drop(voices);
         let line = gtk::Box::new(gtk::Orientation::Horizontal, 4);
         line.add_css_class("card-line");
         line.set_halign(gtk::Align::Start);
@@ -1047,9 +1082,8 @@ impl ConversationView {
         // Redrawn while playing: take over the new controls.
         if let Some(playing) = self.playing.borrow().as_ref().filter(|playing| playing.file_id == attachment.file_id())
         {
-            *playing.button.borrow_mut() = button.clone();
-            *playing.label.borrow_mut() = label.clone();
-            *playing.slider.borrow_mut() = slider.clone();
+            *playing.controls.borrow_mut() = controls.clone();
+            playing.show_speed();
             if let Some(total) = playing.player.duration() {
                 slider.set_range(0.0, total.as_millis().max(1) as f64);
             }
@@ -1063,10 +1097,12 @@ impl ConversationView {
             self,
             #[weak]
             ui,
-            #[weak]
-            label,
+            #[weak(rename_to = label)]
+            controls.label,
             #[weak]
             slider,
+            #[weak]
+            speed,
             #[strong]
             attachment,
             move |button| {
@@ -1084,7 +1120,8 @@ impl ConversationView {
                 // From where the slider is, unless that's the very end.
                 let from = Duration::from_millis(slider.value() as u64);
                 let from = (slider.value() < slider.adjustment().upper() - 500.0).then_some(from);
-                view.start_playing(&ui, &attachment, button, &label, &slider, from);
+                let controls = Controls { button: button.clone(), label, slider, speed };
+                view.start_playing(&ui, &attachment, controls, from);
             }
         ));
         slider.connect_change_value(clone!(
@@ -1094,8 +1131,10 @@ impl ConversationView {
             ui,
             #[weak]
             button,
+            #[weak(rename_to = label)]
+            controls.label,
             #[weak]
-            label,
+            speed,
             #[strong]
             attachment,
             #[upgrade_or]
@@ -1113,9 +1152,24 @@ impl ConversationView {
                         }
                     }
                     // Moving it plays from there.
-                    None => view.start_playing(&ui, &attachment, &button, &label, slider, Some(to)),
+                    None => {
+                        let controls = Controls { button, label, slider: slider.clone(), speed };
+                        view.start_playing(&ui, &attachment, controls, Some(to));
+                    }
                 }
                 glib::Propagation::Proceed
+            }
+        ));
+        speed.connect_clicked(clone!(
+            #[weak(rename_to = view)]
+            self,
+            move |_| {
+                let playing = view.playing.borrow().clone();
+                if let Some(playing) = playing {
+                    playing.speed.set(voice::next_speed(playing.speed.get()));
+                    playing.player.set_speed(playing.speed.get());
+                    playing.show_speed();
+                }
             }
         ));
         line.upcast()
@@ -1126,13 +1180,11 @@ impl ConversationView {
         self: &Rc<Self>,
         ui: &Rc<Ui>,
         attachment: &Attachment,
-        button: &gtk::Button,
-        label: &gtk::Label,
-        slider: &gtk::Scale,
+        controls: Controls,
         from: Option<Duration>,
     ) {
         self.stop_playing();
-        let (attachment, button, label, slider) = (attachment.clone(), button.clone(), label.clone(), slider.clone());
+        let attachment = attachment.clone();
         let total = attachment.duration_ms.map(tether_core::format_duration).unwrap_or_default();
         glib::spawn_future_local(clone!(
             #[weak(rename_to = view)]
@@ -1145,28 +1197,34 @@ impl ConversationView {
                 if view.playing.borrow().is_some() {
                     return;
                 }
-                let ended = Rc::downgrade(&view);
-                let player = match media::Player::new(bytes, move |_| {
+                let (ended, file_id) = (Rc::downgrade(&view), attachment.file_id());
+                let player = match media::Player::new(bytes, move |error| {
                     if let Some(view) = ended.upgrade() {
                         view.stop_playing();
+                        if error.is_none() {
+                            view.play_after(&file_id);
+                        }
                     }
                 }) {
                     Ok(player) => player,
                     Err(error) => return ui.toast(&format!("Couldn't play it: {error}")),
                 };
                 player.play();
-                button.set_icon_name("media-playback-pause-symbolic");
+                controls.button.set_icon_name("media-playback-pause-symbolic");
+                let speed = voice::speed();
+                // The speed takes a seek, too.
+                let from = from.or((speed != 1.0).then_some(Duration::ZERO));
                 let playing = Rc::new(Playing {
                     file_id: attachment.file_id(),
                     player,
                     paused: Cell::new(false),
-                    button: RefCell::new(button),
-                    label: RefCell::new(label),
-                    slider: RefCell::new(slider),
+                    speed: Cell::new(speed),
+                    controls: RefCell::new(controls),
                     total,
                     pending: Cell::new(from),
                     moved_at: Cell::new(from.map(|_| std::time::Instant::now())),
                 });
+                playing.show_speed();
                 *view.playing.borrow_mut() = Some(playing.clone());
                 let weak = Rc::downgrade(&playing);
                 glib::timeout_add_local(Duration::from_millis(100), move || {
@@ -1174,9 +1232,9 @@ impl ConversationView {
                     let length = playing.player.duration();
                     if let Some(length) = length {
                         if let Some(to) = playing.pending.take() {
-                            playing.player.seek(to.min(length));
+                            playing.player.start_at(to.min(length), playing.speed.get());
                         }
-                        let slider = playing.slider.borrow();
+                        let slider = &playing.controls.borrow().slider;
                         if (slider.adjustment().upper() - length.as_millis() as f64).abs() > 1.0 {
                             slider.set_range(0.0, length.as_millis().max(1) as f64);
                         }
@@ -1184,7 +1242,7 @@ impl ConversationView {
                     let position = playing.player.position();
                     let just_moved = playing.moved_at.get().is_some_and(|at| at.elapsed() < Duration::from_millis(600));
                     if !just_moved && playing.pending.get().is_none() {
-                        playing.slider.borrow().set_value(position.as_millis() as f64);
+                        playing.controls.borrow().slider.set_value(position.as_millis() as f64);
                     }
                     let at = tether_core::format_duration(position.as_millis() as u64);
                     let total = match length {
@@ -1193,7 +1251,7 @@ impl ConversationView {
                         }
                         _ => playing.total.clone(),
                     };
-                    playing.label.borrow().set_label(&format!("{at} / {total}"));
+                    playing.controls.borrow().label.set_label(&format!("{at} / {total}"));
                     glib::ControlFlow::Continue
                 });
             }
@@ -1203,11 +1261,33 @@ impl ConversationView {
     /// Stop the voice message that's playing, if any.
     fn stop_playing(&self) {
         if let Some(playing) = self.playing.borrow_mut().take() {
-            playing.button.borrow().set_icon_name("media-playback-start-symbolic");
-            playing.label.borrow().set_label(&playing.total);
-            playing.slider.borrow().set_value(0.0);
+            let controls = playing.controls.borrow().clone();
+            controls.button.set_icon_name("media-playback-start-symbolic");
+            controls.label.set_label(&playing.total);
+            controls.slider.set_value(0.0);
+            controls.speed.set_visible(false);
             // It may be the player saying it's done: don't drop it from inside that.
             glib::idle_add_local_once(move || drop(playing));
+        }
+    }
+
+    /// Several voice messages in a row play one after another.
+    fn play_after(&self, file_id: &str) {
+        let next = {
+            let rows = self.rows.borrow();
+            let voice = |message: &Message| match &message.body {
+                MessageBody::Attachment(file) if file.voice => Some(file.file_id()),
+                _ => None,
+            };
+            let mut after = rows.iter().skip_while(|row| voice(&row.shown.message).as_deref() != Some(file_id));
+            let (this, next) = (after.next(), after.next());
+            this.zip(next)
+                .filter(|(this, next)| this.shown.message.sender_user_id == next.shown.message.sender_user_id)
+                .and_then(|(_, next)| voice(&next.shown.message))
+        };
+        let button = next.and_then(|next| self.voices.borrow().get(&next)?.upgrade());
+        if let Some(button) = button {
+            button.emit_clicked();
         }
     }
 

@@ -1,17 +1,28 @@
 package xyz.t3500000.tether.ui
 
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
 import android.media.MediaDataSource
 import android.media.MediaPlayer
 import android.media.MediaRecorder
 import android.os.Build
 import android.os.SystemClock
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Pause
@@ -25,18 +36,24 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import androidx.core.content.edit
 import java.io.File
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -59,6 +76,9 @@ class VoiceRecorder(context: Context) {
     val startedAt: Long = SystemClock.elapsedRealtime()
 
     init {
+        // It's quiet while you talk.
+        Playback.pauseAll()
+        Sound.take(context, AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE) {}
         recorder.setAudioSource(MediaRecorder.AudioSource.MIC)
         if (Build.VERSION.SDK_INT >= 29) {
             recorder.setOutputFormat(MediaRecorder.OutputFormat.OGG)
@@ -75,6 +95,7 @@ class VoiceRecorder(context: Context) {
             recorder.prepare()
             recorder.start()
         } catch (failure: Exception) {
+            Sound.giveBack()
             recorder.release()
             file.delete()
             throw failure
@@ -92,12 +113,14 @@ class VoiceRecorder(context: Context) {
         } catch (failure: RuntimeException) {
             null // Stopped before anything was recorded.
         } finally {
+            Sound.giveBack()
             recorder.release()
             file.delete()
         }
     }
 
     fun cancel() {
+        Sound.giveBack()
         runCatching { recorder.stop() }
         recorder.release()
         file.delete()
@@ -118,18 +141,74 @@ internal class BytesSource(private val bytes: ByteArray) : MediaDataSource() {
 }
 
 /**
+ * Asks other apps to be quiet while something plays or is recorded, and lets
+ * them go on after it.
+ */
+internal object Sound {
+    private var focus: AudioFocusRequest? = null
+    private var taken: Context? = null
+    private var pause: () -> Unit = {}
+
+    /** Headphones came out: not on through the speaker, for all to hear. */
+    private val unplugged = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) = pause()
+    }
+
+    /** `onLost` runs when something else needs to be heard, such as a call. */
+    @Synchronized
+    fun take(context: Context, how: Int = AudioManager.AUDIOFOCUS_GAIN_TRANSIENT, onLost: () -> Unit) {
+        giveBack()
+        // The app's own: only what asked for it can give it back.
+        val app = context.applicationContext
+        val audio = app.getSystemService(AudioManager::class.java)
+        // On a call it's quiet already, and the call keeps the sound.
+        if (audio.mode == AudioManager.MODE_IN_COMMUNICATION || audio.mode == AudioManager.MODE_IN_CALL) return
+        pause = onLost
+        taken = app
+        app.registerReceiver(unplugged, IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY))
+        focus = AudioFocusRequest.Builder(how)
+            .setAudioAttributes(speech)
+            .setOnAudioFocusChangeListener { change ->
+                if (change == AudioManager.AUDIOFOCUS_LOSS || change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) pause()
+            }
+            .build()
+            .also(audio::requestAudioFocus)
+    }
+
+    @Synchronized
+    fun giveBack() {
+        val app = taken ?: return
+        focus?.let { app.getSystemService(AudioManager::class.java).abandonAudioFocusRequest(it) }
+        app.unregisterReceiver(unplugged)
+        focus = null
+        taken = null
+        pause = {}
+    }
+
+    val speech: AudioAttributes = AudioAttributes.Builder()
+        .setUsage(AudioAttributes.USAGE_MEDIA)
+        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+        .build()
+}
+
+/**
  * One sound plays at a time. Voice messages play here rather than in their
  * row, so one keeps going when new messages push it off the screen or you
  * scroll away; its row shows it again when it's back.
  */
 internal object Playback {
-    var current: MediaPlayer? = null
-    var stopCurrent: (() -> Unit)? = null
+    private val scope = MainScope()
+    private var current: MediaPlayer? = null
+    private var stopCurrent: (() -> Unit)? = null
 
     fun claim(player: MediaPlayer, stop: () -> Unit) {
         if (current !== player) stopCurrent?.invoke()
         current = player
         stopCurrent = stop
+    }
+
+    fun pauseAll() {
+        stopCurrent?.invoke()
     }
 
     fun release(player: MediaPlayer) {
@@ -139,7 +218,7 @@ internal object Playback {
         }
     }
 
-    /** The voice message playing or paused, by its blob id. */
+    /** The voice message playing or paused, by its file id. */
     var voiceId by mutableStateOf<String?>(null)
         private set
     var voicePlaying by mutableStateOf(false)
@@ -148,12 +227,28 @@ internal object Playback {
         private set
     var voiceLength by mutableIntStateOf(0)
         private set
+
+    /** The one being fetched, to play once it's here. */
+    var voiceLoading by mutableStateOf<String?>(null)
+        private set
+
+    /** How fast they play: the next ones too, until you change it. */
+    var speed by mutableFloatStateOf(1f)
+        private set
+
+    /** The one to go on with after this one, if any: the open chat knows. */
+    var following: (String) -> Attachment? = { null }
     private var voicePlayer: MediaPlayer? = null
+    private lateinit var context: Context
+
+    private fun settings() = context.getSharedPreferences("ui", Context.MODE_PRIVATE)
 
     fun stopVoice() {
+        voiceLoading = null
         voicePlayer?.let {
             release(it)
             it.release()
+            Sound.giveBack()
         }
         voicePlayer = null
         voiceId = null
@@ -161,34 +256,76 @@ internal object Playback {
         voicePosition = 0
     }
 
-    fun startVoice(player: MediaPlayer, id: String, from: Int?) {
-        stopVoice()
-        claim(player, ::stopVoice)
-        voicePlayer = player
-        voiceId = id
-        voiceLength = player.duration.coerceAtLeast(0)
-        player.setOnCompletionListener { stopVoice() }
-        if (from != null && from > 0) seekVoice(from)
+    /** Fetch a voice message and play it, from there if given. */
+    fun playVoice(context: Context, client: TetherClient, attachment: Attachment, from: Int? = null) {
+        val id = attachment.fileId
+        if (voiceLoading == id) return
+        this.context = context.applicationContext
+        voiceLoading = id
+        scope.launch {
+            // It stays as it was if it couldn't be fetched or read.
+            val player = runCatching {
+                val bytes = client.downloadAttachment(attachment)
+                withContext(Dispatchers.IO) {
+                    MediaPlayer().apply {
+                        setAudioAttributes(Sound.speech)
+                        setDataSource(BytesSource(bytes))
+                        prepare()
+                    }
+                }
+            }.getOrNull()
+            // Another was chosen meanwhile, or the chat was left.
+            if (voiceLoading != id) {
+                player?.release()
+                return@launch
+            }
+            voiceLoading = null
+            if (player == null) return@launch
+            stopVoice()
+            claim(player, ::pauseVoice)
+            voicePlayer = player
+            voiceId = id
+            voiceLength = player.duration.coerceAtLeast(0)
+            speed = settings().getFloat("voice speed", 1f)
+            player.setOnCompletionListener {
+                val next = following(id)
+                stopVoice()
+                if (next != null) playVoice(context, client, next)
+            }
+            if (from != null && from > 0) seekVoice(from)
+            resumeVoice()
+        }
+    }
+
+    private fun resumeVoice() {
+        val player = voicePlayer ?: return
+        claim(player, ::pauseVoice)
+        Sound.take(context, onLost = ::pauseVoice)
+        // Setting the speed starts it, too.
+        runCatching { player.playbackParams = player.playbackParams.setSpeed(speed) }
         player.start()
         voicePlaying = true
     }
 
-    fun toggleVoice() {
-        val player = voicePlayer ?: return
-        if (voicePlaying) {
-            player.pause()
-            voicePlaying = false
-        } else {
-            claim(player, ::stopVoice)
-            player.start()
-            voicePlaying = true
-        }
+    private fun pauseVoice() {
+        if (!voicePlaying) return
+        voicePlayer?.pause()
+        voicePlaying = false
+        Sound.giveBack()
     }
 
+    fun toggleVoice() = if (voicePlaying) pauseVoice() else resumeVoice()
+
     fun seekVoice(to: Int) {
-        val player = voicePlayer ?: return
-        if (Build.VERSION.SDK_INT >= 26) player.seekTo(to.toLong(), MediaPlayer.SEEK_CLOSEST) else player.seekTo(to)
+        voicePlayer?.seekTo(to.toLong(), MediaPlayer.SEEK_CLOSEST)
         voicePosition = to
+    }
+
+    fun nextSpeed() {
+        speed = when (speed) { 1f -> 1.5f; 1.5f -> 2f; else -> 1f }
+        settings().edit { putFloat("voice speed", speed) }
+        val player = voicePlayer?.takeIf { voicePlaying } ?: return
+        runCatching { player.playbackParams = player.playbackParams.setSpeed(speed) }
     }
 
     /** Catch up with where it's at; called while its row is on screen. */
@@ -204,8 +341,7 @@ fun formatDuration(milliseconds: Long): String {
 
 @Composable
 fun VoiceMessage(client: TetherClient, attachment: Attachment) {
-    val scope = rememberCoroutineScope()
-    var loading by remember { mutableStateOf(false) }
+    val context = LocalContext.current
     // Where the slider is while you drag it.
     var dragging by remember { mutableStateOf<Float?>(null) }
     val mine = Playback.voiceId == attachment.fileId
@@ -219,36 +355,9 @@ fun VoiceMessage(client: TetherClient, attachment: Attachment) {
         }
     }
 
-    fun play(from: Int?) {
-        if (loading) return
-        scope.launch {
-            loading = true
-            try {
-                val bytes = client.downloadAttachment(attachment)
-                val created = withContext(Dispatchers.IO) {
-                    MediaPlayer().apply {
-                        setAudioAttributes(
-                            AudioAttributes.Builder()
-                                .setUsage(AudioAttributes.USAGE_MEDIA)
-                                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                                .build(),
-                        )
-                        setDataSource(BytesSource(bytes))
-                        prepare()
-                    }
-                }
-                Playback.startVoice(created, attachment.fileId, from)
-            } catch (_: Exception) {
-                // Couldn't fetch or read it; the button stays as it was.
-            } finally {
-                loading = false
-            }
-        }
-    }
-
     Surface(Modifier.padding(vertical = 2.dp), RoundedCornerShape(16.dp), MaterialTheme.colorScheme.surfaceContainerHigh) {
-    Row(Modifier.padding(start = 8.dp, end = 12.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-        FilledIconButton(onClick = { if (mine) Playback.toggleVoice() else play(null) }) {
+    Row(Modifier.padding(start = 8.dp, end = 12.dp, top = 8.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        FilledIconButton(onClick = { if (mine) Playback.toggleVoice() else Playback.playVoice(context, client, attachment) }) {
             Icon(if (playing) Icons.Default.Pause else Icons.Default.PlayArrow, if (playing) "Pause" else "Play")
         }
         Column(Modifier.padding(start = 4.dp).width(220.dp)) {
@@ -259,19 +368,46 @@ fun VoiceMessage(client: TetherClient, attachment: Attachment) {
                     val to = dragging?.toInt() ?: 0
                     dragging = null
                     // Moving it plays from there.
-                    if (mine) Playback.seekVoice(to) else play(to)
+                    if (mine) Playback.seekVoice(to) else Playback.playVoice(context, client, attachment, to)
                 },
                 valueRange = 0f..length.coerceAtLeast(1).toFloat(),
                 modifier = Modifier.height(28.dp).semantics { contentDescription = "Where it's at" },
             )
             val at = dragging?.toLong() ?: position.toLong()
-            Text(
-                if (mine || dragging != null) "${formatDuration(at)} / ${formatDuration(length.toLong())}" else formatDuration(length.toLong()),
-                Modifier.padding(start = 8.dp),
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            // As tall with the speed as without, so nothing moves.
+            Row(Modifier.fillMaxWidth().height(28.dp).padding(start = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    if (mine || dragging != null) "${formatDuration(at)} / ${formatDuration(length.toLong())}" else formatDuration(length.toLong()),
+                    Modifier.weight(1f),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (mine) SpeedButton()
+            }
         }
     }
+    }
+}
+
+/** How fast it plays; a tap goes on to the next speed. */
+@Composable
+private fun SpeedButton() {
+    val shown = if (Playback.speed == 1.5f) "1.5×" else "${Playback.speed.toInt()}×"
+    Box(
+        Modifier
+            .size(52.dp, 28.dp)
+            .clip(CircleShape)
+            .clickable(onClickLabel = "Change", role = Role.Button, onClick = Playback::nextSpeed)
+            .semantics { contentDescription = "Speed $shown" }
+            .padding(vertical = 2.dp)
+            .background(MaterialTheme.colorScheme.secondaryContainer, CircleShape),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            shown,
+            Modifier.clearAndSetSemantics {},
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSecondaryContainer,
+        )
     }
 }

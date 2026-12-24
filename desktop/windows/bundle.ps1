@@ -24,7 +24,7 @@ try {
     # WAV file), cameras, voice messages (Ogg Opus, or MP4 AAC from older
     # phones), videos, and test sources for test rigs.
     $plugins = @(
-        "app", "audioconvert", "audioparsers", "audioresample", "audiotestsrc",
+        "app", "audioconvert", "audiofx", "audioparsers", "audioresample", "audiotestsrc",
         "autodetect", "coreelements", "d3d11", "d3d12", "isomp4", "jpeg", "mediafoundation",
         "ogg", "opus", "playback", "typefindfunctions", "videoconvertscale",
         "videofilter", "videoparsersbad", "videorate", "vpx", "matroska", "videotestsrc", "volume", "wasapi2", "wavparse"

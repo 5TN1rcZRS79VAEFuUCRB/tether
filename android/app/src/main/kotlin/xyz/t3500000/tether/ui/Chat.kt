@@ -123,6 +123,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.keepScreenOn
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -338,9 +339,16 @@ fun Chat(
         }
     }
     DisposableEffect(conversationId) {
+        // Several voice messages in a row play one after another.
+        Playback.following = { fileId ->
+            fun voiceOf(message: Message?) = (message?.body as? MessageBody.Attachment)?.attachment?.takeIf { it.voice }
+            val at = messages.indexOfFirst { voiceOf(it)?.fileId == fileId }
+            messages.getOrNull(at - 1)?.takeIf { it.senderUserId == messages[at].senderUserId }.let(::voiceOf)
+        }
         onDispose {
             recorder?.cancel()
             // A voice message plays while its chat is open.
+            Playback.following = { null }
             Playback.stopVoice()
         }
     }
@@ -539,6 +547,8 @@ fun Chat(
         },
     ) {
     Scaffold(
+        // Nobody touches it while they listen or talk.
+        if (Playback.voicePlaying || recorder != null) Modifier.keepScreenOn() else Modifier,
         topBar = {
             TopAppBar(
                 navigationIcon = {

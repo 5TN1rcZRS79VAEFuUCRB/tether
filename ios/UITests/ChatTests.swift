@@ -237,7 +237,8 @@ final class ChatTests: XCTestCase {
         XCTAssert(atTheEnd(), "one swipe gets back to the end: message ends at \(long.frame.maxY), the box starts at \(message.frame.minY)")
     }
 
-    /// A voice message plays on while new messages push it off the screen.
+    /// Two voice messages in a row play one after the other, and the second
+    /// plays on while new messages push it off the screen.
     private func voiceKeepsPlaying() {
         let plays = app.buttons.matching(identifier: "Play")
         let before = plays.count
@@ -245,10 +246,10 @@ final class ChatTests: XCTestCase {
         message.tap()
         message.typeText("play it")
         app.buttons["Send"].tap()
-        let arrived = expectation(for: NSPredicate(format: "count > %d", before), evaluatedWith: plays)
+        let arrived = expectation(for: NSPredicate(format: "count > %d", before + 1), evaluatedWith: plays)
         wait(for: [arrived], timeout: 60)
         sleep(2)
-        plays.element(boundBy: plays.count - 1).tap()
+        plays.element(boundBy: plays.count - 2).tap()
         wait(app.buttons["Pause"], 30)
         message.tap()
         message.typeText("it's playing")
@@ -263,7 +264,10 @@ final class ChatTests: XCTestCase {
             sleep(1)
         }
         shot("7-still-playing")
-        XCTAssert(app.buttons["Pause"].exists, "the voice message is still playing")
+        XCTAssert(app.buttons["Pause"].exists, "the second voice message plays, and still does")
+        app.buttons["Speed 1×"].tap()
+        wait(app.buttons["Speed 1.5×"], 5)
+        shot("7-faster")
         app.buttons["Pause"].firstMatch.tap()
     }
 

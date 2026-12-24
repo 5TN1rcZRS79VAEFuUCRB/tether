@@ -23,6 +23,7 @@ use crate::call::engine::{Frame, FrameSlot};
 /// finishes, or with what went wrong.
 pub struct Player {
     playbin: gst::Element,
+    speed: Cell<f64>,
     _bus_watch: Option<gst::bus::BusWatchGuard>,
 }
 
@@ -63,8 +64,14 @@ impl Player {
                     playbin.set_property("video-filter", &upright);
                 }
             }
-            // A sound file's cover isn't a video.
-            None => playbin.set_property_from_str("flags", "audio+soft-volume"),
+            None => {
+                // A sound file's cover isn't a video.
+                playbin.set_property_from_str("flags", "audio+soft-volume");
+                // Voices stay as low as they are when they're played faster.
+                if let Ok(tempo) = gst::ElementFactory::make("scaletempo").build() {
+                    playbin.set_property("audio-filter", &tempo);
+                }
+            }
         }
         playbin.connect("source-setup", false, move |values| {
             let source = values[1].get::<gst::Element>().ok()?.downcast::<gst_app::AppSrc>().ok()?;
@@ -91,7 +98,7 @@ impl Player {
             })
             .ok()
         });
-        Ok(Self { playbin, _bus_watch: bus_watch })
+        Ok(Self { playbin, speed: Cell::new(1.0), _bus_watch: bus_watch })
     }
 
     pub fn play(&self) {
@@ -106,7 +113,27 @@ impl Player {
         let to = gst::ClockTime::from_nseconds(to.as_nanos() as u64);
         // To the very spot, not the nearest whole picture before it: screen
         // recordings can have one at the start only, so that went back to 0.
-        let _ = self.playbin.seek_simple(gst::SeekFlags::FLUSH | gst::SeekFlags::ACCURATE, to);
+        let _ = self.playbin.seek(
+            self.speed.get(),
+            gst::SeekFlags::FLUSH | gst::SeekFlags::ACCURATE,
+            gst::SeekType::Set,
+            to,
+            gst::SeekType::None,
+            gst::ClockTime::NONE,
+        );
+    }
+
+    /// Go on from there, at that speed.
+    pub fn start_at(&self, to: Duration, speed: f64) {
+        self.speed.set(speed);
+        self.seek(to);
+    }
+
+    /// 1 is as it was recorded. Like seeking, not before it knows how long
+    /// it is.
+    pub fn set_speed(&self, speed: f64) {
+        self.speed.set(speed);
+        self.seek(self.position());
     }
 
     pub fn position(&self) -> Duration {

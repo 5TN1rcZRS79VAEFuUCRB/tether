@@ -403,9 +403,20 @@ private fun VideoPlayer(bytes: ByteArray, bars: Boolean, caption: String?, onTap
     var position by remember { mutableIntStateOf(0) }
     var view by remember { mutableStateOf<TextureView?>(null) }
     val failed by rememberUpdatedState(onError)
+    val context = LocalContext.current
     fun setPlaying(on: Boolean) {
-        if (!ready) return
-        if (on) player.start() else player.pause()
+        if (!ready || on == playing) return
+        if (on) {
+            Playback.claim(player) { setPlaying(false) }
+            // One without sound leaves the music alone.
+            if (player.trackInfo.any { it.trackType == MediaPlayer.TrackInfo.MEDIA_TRACK_TYPE_AUDIO }) {
+                Sound.take(context) { setPlaying(false) }
+            }
+            player.start()
+        } else {
+            player.pause()
+            Sound.giveBack()
+        }
         playing = on
     }
     DisposableEffect(Unit) {
@@ -413,10 +424,15 @@ private fun VideoPlayer(bytes: ByteArray, bars: Boolean, caption: String?, onTap
         Playback.claim(player) { setPlaying(false) }
         player.setOnVideoSizeChangedListener { _, width, height -> if (width > 0 && height > 0) shape = width.toFloat() / height }
         player.setOnPreparedListener { ready = true; setPlaying(true) }
-        player.setOnCompletionListener { playing = false; position = player.duration.coerceAtLeast(0) }
+        player.setOnCompletionListener {
+            Sound.giveBack()
+            playing = false
+            position = player.duration.coerceAtLeast(0)
+        }
         player.setOnErrorListener { _, _, _ -> failed(); true }
         runCatching { player.setDataSource(BytesSource(bytes)); player.prepareAsync() }.onFailure { failed() }
         onDispose {
+            setPlaying(false)
             ready = false
             Playback.release(player)
             player.release()

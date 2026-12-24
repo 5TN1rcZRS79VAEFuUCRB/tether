@@ -185,11 +185,13 @@ struct ChatView: View {
         .onAppear {
             model.visible = id
             model.notifications.clear(id)
+            VoicePlayer.shared.following = (id, nextVoice)
         }
         .onDisappear {
             if model.visible == id { model.visible = nil }
             // A voice message plays while its chat is open.
             VoicePlayer.stopCurrent()
+            if VoicePlayer.shared.following?.chat == id { VoicePlayer.shared.following = nil }
         }
         .onReceive(model.events, perform: heard)
         .onChange(of: model.active) { if model.active { refresh() } }
@@ -331,6 +333,13 @@ struct ChatView: View {
 
     private func attachments(_ messages: [Message]) -> [Attachment] {
         messages.compactMap { if case .attachment(let attachment) = $0.body { attachment } else { nil } }
+    }
+
+    /// The voice message right after another from the same person, if there's one.
+    private func nextVoice(after fileId: String) -> Attachment? {
+        guard let at = messages.firstIndex(where: { attachments([$0]).first?.fileId == fileId }), at + 1 < messages.count,
+              messages[at + 1].senderUserId == messages[at].senderUserId else { return nil }
+        return attachments([messages[at + 1]]).first { $0.voice }
     }
 
     /// Pictures and videos go to Photos; the share sheet has a place for anything else.

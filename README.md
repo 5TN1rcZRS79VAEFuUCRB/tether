@@ -75,7 +75,8 @@ See the [privacy policy](PRIVACY.md) for what the server keeps.
   On the phones, hold a chat to pin or mute it, drag a message
   sideways to answer it (to the right on Android, to the left on iPhones and
   iPads), hold one to react, and tap one for its time. An answer can be text,
-  pictures, files or a voice message. Pinning and muting are kept on that
+  pictures, files or a voice message. Voice messages in a row play one after
+  the other, up to twice as fast. Pinning and muting are kept on that
   device alone. Other Android apps can share pictures, files and text into a chat. On the desktop,
   point at a message for its buttons, drop files on a chat to send them, and
   press Ctrl+? for the keyboard shortcuts.

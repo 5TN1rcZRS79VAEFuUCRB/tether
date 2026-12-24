@@ -174,6 +174,13 @@ row.button label {
     background-color: var(--accent-bg-color);
     color: var(--accent-fg-color);
 }
+button.speed {
+    min-height: 0;
+    min-width: 26px;
+    padding: 1px 9px;
+    border-radius: 999px;
+    font-size: 0.8em;
+}
 .photo {
     border-radius: 12px;
 }

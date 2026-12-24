@@ -89,8 +89,10 @@ bob() {
     until "$cli" read alice | grep -q "back in a minute"; do sleep 1; done
     sleep 20
     "$cli" send alice "A very long message. $(printf 'It goes on and on, line after line, more than a screen of it. %.0s' $(seq 40))the very end"
-    # A long voice message keeps playing while new messages push it away.
+    # Two voice messages play one after the other, and the long one keeps
+    # playing while new messages push it away.
     until "$cli" read alice | grep -q "play it"; do sleep 1; done
+    "$cli" voice alice ios/Tests/tone.ogg --ms 3000
     "$cli" voice alice ios/Tests/long.ogg --ms 60000
     until "$cli" read alice | grep -q "it's playing"; do sleep 1; done
     for n in $(seq 1 25); do "$cli" send alice "after the voice $n"; done

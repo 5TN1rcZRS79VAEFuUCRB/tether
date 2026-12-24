@@ -1,5 +1,5 @@
-//! Recording voice messages from the microphone, with GStreamer. Recordings are Ogg Opus and stay in memory; nothing is written
-//! to disk unencrypted.
+//! Recording voice messages from the microphone, with GStreamer. Recordings
+//! are Ogg Opus and stay in memory; nothing is written to disk unencrypted.
 
 use std::{
     sync::{Arc, Mutex},
@@ -7,9 +7,35 @@ use std::{
 };
 
 use gst::prelude::*;
+use gtk::glib;
 
 /// Recordings shorter than this are taken as a slip and dropped.
 pub const SHORTEST: Duration = Duration::from_millis(700);
+
+/// How fast voice messages play: the last one chosen, for the next ones too.
+const SPEEDS: [f64; 3] = [1.0, 1.5, 2.0];
+
+fn path() -> std::path::PathBuf {
+    glib::user_data_dir().join("tether").join("voice.ini")
+}
+
+pub fn speed() -> f64 {
+    let file = glib::KeyFile::new();
+    let _ = file.load_from_file(path(), glib::KeyFileFlags::NONE);
+    file.double("Voice", "speed").ok().filter(|speed| SPEEDS.contains(speed)).unwrap_or(1.0)
+}
+
+/// The next speed after `speed`, kept from now on.
+pub fn next_speed(speed: f64) -> f64 {
+    let at = SPEEDS.iter().position(|one| *one == speed).unwrap_or(0);
+    let next = SPEEDS[(at + 1) % SPEEDS.len()];
+    let file = glib::KeyFile::new();
+    file.set_double("Voice", "speed", next);
+    if let Err(error) = file.save_to_file(path()) {
+        tracing::warn!("saving the speed: {error}");
+    }
+    next
+}
 
 pub struct Recorder {
     pipeline: gst::Pipeline,
