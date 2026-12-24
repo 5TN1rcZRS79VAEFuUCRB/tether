@@ -155,12 +155,28 @@ impl AppState {
         self.pusher.wake(&self.db, &delivery).await;
     }
 
+    /// A message went over the live connection, which a phone may have left
+    /// a moment ago without either end knowing: if it's still here after a
+    /// while, push after all.
+    async fn check_taken(self, delivery: Delivery) {
+        tokio::time::sleep(Duration::from_secs(self.config.push.taken_seconds)).await;
+        if crate::push::waiting(&self.db, &delivery.device_id, delivery.seq).await {
+            tracing::info!(
+                device = crate::ds::short(&delivery.device_id),
+                "message not taken over the live connection"
+            );
+            self.shown.add(&delivery.device_id, &delivery.group_id);
+            self.pusher.wake(&self.db, &delivery).await;
+        }
+    }
+
     /// Wake up devices: over the stream if connected, otherwise by push.
     pub async fn deliver(&self, deliveries: Vec<Delivery>) {
         for delivery in deliveries {
             let connected = self.notifier.notify(&delivery.device_id, delivery.seq);
             if connected && delivery.announce {
                 tracing::info!(device = crate::ds::short(&delivery.device_id), "message told over the live connection");
+                tokio::spawn(self.clone().check_taken(delivery.clone()));
             }
             if !connected && delivery.held.is_some() && !delivery.ring {
                 tokio::spawn(self.clone().announce_later(delivery));

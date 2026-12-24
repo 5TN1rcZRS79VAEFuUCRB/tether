@@ -49,15 +49,23 @@ pub struct PushConfig {
     /// another device, before the phone announces it after all.
     #[serde(default = "hold_seconds")]
     pub hold_seconds: u64,
+    /// How long a phone with a live connection has to take a message before
+    /// it's pushed after all.
+    #[serde(default = "taken_seconds")]
+    pub taken_seconds: u64,
 }
 
 fn hold_seconds() -> u64 {
     60
 }
 
+fn taken_seconds() -> u64 {
+    10
+}
+
 impl Default for PushConfig {
     fn default() -> Self {
-        Self { fcm_credentials: None, apns: None, hold_seconds: hold_seconds() }
+        Self { fcm_credentials: None, apns: None, hold_seconds: hold_seconds(), taken_seconds: taken_seconds() }
     }
 }
 

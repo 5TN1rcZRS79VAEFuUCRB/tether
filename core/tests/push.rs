@@ -1,8 +1,11 @@
-//! What reaches an iPhone's push service, and when.
+//! What reaches the push services of iPhones and Android phones, and when.
 
 mod common;
 
-use std::time::Duration;
+use std::{
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 use axum::{
     Json, Router,
@@ -10,10 +13,10 @@ use axum::{
     http::{HeaderMap, StatusCode},
     routing::post,
 };
-use common::{fake_livekit, server};
+use common::{TestServer, fake_livekit, server};
 use p256::pkcs8::{EncodePrivateKey, LineEnding};
 use serde_json::{Value, json};
-use tether_core::Event;
+use tether_core::{Client, Event};
 use tokio::{net::TcpListener, sync::mpsc, time::timeout};
 
 #[derive(Debug)]
@@ -24,15 +27,22 @@ struct Push {
     body: Value,
 }
 
-/// A stand-in for APNs. The token "dead" belongs to an uninstalled app.
+/// A stand-in for APNs. The token "dead" belongs to an uninstalled app,
+/// "bad" is never taken, and "f1a4e" not the first time.
 async fn fake_apns() -> (String, mpsc::UnboundedReceiver<Push>) {
     let (sender, receiver) = mpsc::unbounded_channel();
+    let failed = Arc::new(Mutex::new(false));
     let router = Router::new().route(
         "/3/device/{token}",
         post(move |Path(token): Path<String>, headers: HeaderMap, Json(body): Json<Value>| async move {
             let header = |name: &str| headers[name].to_str().unwrap().to_owned();
             assert!(header("authorization").starts_with("bearer ") || header("authorization").starts_with("Bearer "));
-            let status = if token == "dead" { StatusCode::GONE } else { StatusCode::OK };
+            let status = match token.as_str() {
+                "dead" => StatusCode::GONE,
+                "bad" => StatusCode::BAD_REQUEST,
+                "f1a4e" if !std::mem::replace(&mut *failed.lock().unwrap(), true) => StatusCode::SERVICE_UNAVAILABLE,
+                _ => StatusCode::OK,
+            };
             let _ = sender.send(Push { token, kind: header("apns-push-type"), topic: header("apns-topic"), body });
             status
         }),
@@ -41,6 +51,32 @@ async fn fake_apns() -> (String, mpsc::UnboundedReceiver<Push>) {
     let url = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(listener, router).await });
     (url, receiver)
+}
+
+/// A server that pushes to that, with more `[push]` settings, and more
+/// sections.
+async fn apns_server(apns: &str, push: &str, more: &str) -> TestServer {
+    let keys = tempfile::tempdir().unwrap();
+    let key = keys.path().join("apns.p8");
+    let secret = p256::SecretKey::random(&mut rand::rngs::OsRng);
+    std::fs::write(&key, secret.to_pkcs8_pem(LineEnding::LF).unwrap().as_bytes()).unwrap();
+    server(&format!(
+        "[push]\n{push}\n[push.apns]\nkey = {key:?}\nkey_id = \"KEY\"\nteam_id = \"TEAM\"\ntopic = \"app\"\nurl = \"{apns}\"\n{more}"
+    ))
+    .await
+}
+
+/// Alice's phone and Bob, who have a conversation.
+async fn alice_and_bob(server: &TestServer) -> (Client, Client, String) {
+    let alice = server.register("alice", "phone").await;
+    let bob = server.register("bob", "laptop").await;
+    let chat = bob.start_dm("alice").await.unwrap();
+    alice.sync().await.unwrap();
+    alice.accept_request(&chat).unwrap();
+    for client in [&alice, &bob, &alice] {
+        client.sync().await.unwrap();
+    }
+    (alice, bob, chat)
 }
 
 async fn next(pushes: &mut mpsc::UnboundedReceiver<Push>) -> Push {
@@ -57,16 +93,11 @@ async fn none(pushes: &mut mpsc::UnboundedReceiver<Push>) {
 async fn iphones_announce_messages_ring_for_calls_and_stay_quiet_otherwise() {
     let (apns, mut pushes) = fake_apns().await;
     let livekit = fake_livekit().await;
-    let keys = tempfile::tempdir().unwrap();
-    let key = keys.path().join("apns.p8");
-    let secret = p256::SecretKey::random(&mut rand::rngs::OsRng);
-    std::fs::write(&key, secret.to_pkcs8_pem(LineEnding::LF).unwrap().as_bytes()).unwrap();
-    let server = server(&format!(
-        "[livekit]\nws_url = \"wss://calls.example\"\napi_url = \"{livekit}\"\napi_key = \"key\"\napi_secret = \"{}\"\n\
-         [push.apns]\nkey = {key:?}\nkey_id = \"KEY\"\nteam_id = \"TEAM\"\ntopic = \"app\"\nurl = \"{apns}\"\n",
+    let calls = format!(
+        "[livekit]\nws_url = \"wss://calls.example\"\napi_url = \"{livekit}\"\napi_key = \"key\"\napi_secret = \"{}\"",
         "s".repeat(32)
-    ))
-    .await;
+    );
+    let server = apns_server(&apns, "", &calls).await;
     let alice = server.register("alice", "phone").await;
     let bob = server.register("bob", "laptop").await;
     let chat = bob.start_dm("alice").await.unwrap();
@@ -140,14 +171,7 @@ async fn iphones_announce_messages_ring_for_calls_and_stay_quiet_otherwise() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_message_kept_quiet_for_another_device_is_announced_if_nobody_looks() {
     let (apns, mut pushes) = fake_apns().await;
-    let keys = tempfile::tempdir().unwrap();
-    let key = keys.path().join("apns.p8");
-    let secret = p256::SecretKey::random(&mut rand::rngs::OsRng);
-    std::fs::write(&key, secret.to_pkcs8_pem(LineEnding::LF).unwrap().as_bytes()).unwrap();
-    let server = server(&format!(
-        "[push]\nhold_seconds = 1\n[push.apns]\nkey = {key:?}\nkey_id = \"KEY\"\nteam_id = \"TEAM\"\ntopic = \"app\"\nurl = \"{apns}\"\n"
-    ))
-    .await;
+    let server = apns_server(&apns, "hold_seconds = 1", "").await;
     let laptop = server.register("alice", "laptop").await;
     let bob = server.register("bob", "laptop").await;
     let chat = bob.start_dm("alice").await.unwrap();
@@ -232,14 +256,7 @@ async fn a_phone_catching_up_stays_quiet_about_what_was_read_elsewhere() {
 #[tokio::test(flavor = "multi_thread")]
 async fn reading_on_another_device_wakes_the_phone_to_take_its_notification_back() {
     let (apns, mut pushes) = fake_apns().await;
-    let keys = tempfile::tempdir().unwrap();
-    let key = keys.path().join("apns.p8");
-    let secret = p256::SecretKey::random(&mut rand::rngs::OsRng);
-    std::fs::write(&key, secret.to_pkcs8_pem(LineEnding::LF).unwrap().as_bytes()).unwrap();
-    let server = server(&format!(
-        "[push.apns]\nkey = {key:?}\nkey_id = \"KEY\"\nteam_id = \"TEAM\"\ntopic = \"app\"\nurl = \"{apns}\"\n"
-    ))
-    .await;
+    let server = apns_server(&apns, "", "").await;
     let laptop = server.register("alice", "laptop").await;
     let bob = server.register("bob", "laptop").await;
     let chat = bob.start_dm("alice").await.unwrap();
@@ -276,4 +293,120 @@ async fn reading_on_another_device_wakes_the_phone_to_take_its_notification_back
     assert_eq!(phone.conversation(&chat).unwrap().unread, 0);
     laptop.send_read_receipt(&chat).await.unwrap();
     none(&mut pushes).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn messages_close_together_get_one_more_push_unless_the_phone_has_them() {
+    let (apns, mut pushes) = fake_apns().await;
+    let server = apns_server(&apns, "", "").await;
+    let (alice, bob, chat) = alice_and_bob(&server).await;
+    alice.register_push("apns", Some("aa".into()), None).await.unwrap();
+
+    // Two come right after the first, which the phone fetched before: it's
+    // told once more, not twice.
+    bob.send_text(&chat, "one").await.unwrap();
+    assert_eq!(next(&mut pushes).await.kind, "alert");
+    alice.sync().await.unwrap();
+    bob.send_text(&chat, "two").await.unwrap();
+    bob.send_text(&chat, "three").await.unwrap();
+    none(&mut pushes).await;
+    assert_eq!(next(&mut pushes).await.kind, "alert");
+    tokio::time::sleep(Duration::from_millis(4_500)).await;
+    none(&mut pushes).await;
+
+    // Fetched before that second push: it isn't needed.
+    bob.send_text(&chat, "four").await.unwrap();
+    assert_eq!(next(&mut pushes).await.kind, "alert");
+    bob.send_text(&chat, "five").await.unwrap();
+    alice.sync().await.unwrap();
+    tokio::time::sleep(Duration::from_millis(4_500)).await;
+    none(&mut pushes).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_push_that_fails_is_tried_again_unless_it_never_would_be_taken() {
+    let (apns, mut pushes) = fake_apns().await;
+    let server = apns_server(&apns, "", "").await;
+    let (alice, bob, chat) = alice_and_bob(&server).await;
+
+    alice.register_push("apns", Some("f1a4e".into()), None).await.unwrap();
+    bob.send_text(&chat, "one").await.unwrap();
+    assert_eq!(next(&mut pushes).await.token, "f1a4e");
+    assert_eq!(next(&mut pushes).await.token, "f1a4e", "tried again");
+    tokio::time::sleep(Duration::from_millis(4_500)).await;
+    none(&mut pushes).await;
+
+    alice.register_push("apns", Some("bad".into()), None).await.unwrap();
+    bob.send_text(&chat, "two").await.unwrap();
+    assert_eq!(next(&mut pushes).await.token, "bad");
+    tokio::time::sleep(Duration::from_millis(1_500)).await;
+    none(&mut pushes).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_connected_phone_that_takes_nothing_gets_a_push_after_all() {
+    let (apns, mut pushes) = fake_apns().await;
+    let server = apns_server(&apns, "taken_seconds = 1", "").await;
+    let (alice, bob, chat) = alice_and_bob(&server).await;
+    alice.register_push("apns", Some("aa".into()), None).await.unwrap();
+
+    // The connection is there as far as the server knows, but the phone is
+    // out of reach.
+    let connection = server.state.notifier.subscribe(&alice.account().device_id);
+    bob.send_text(&chat, "one").await.unwrap();
+    none(&mut pushes).await;
+    assert_eq!(next(&mut pushes).await.kind, "alert");
+    alice.sync().await.unwrap();
+
+    // Taken in time: none.
+    tokio::time::sleep(Duration::from_millis(4_100)).await;
+    bob.send_text(&chat, "two").await.unwrap();
+    alice.sync().await.unwrap();
+    tokio::time::sleep(Duration::from_millis(1_200)).await;
+    none(&mut pushes).await;
+    drop(connection);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn android_wakes_at_once_only_for_what_shows() {
+    let (sender, mut pushes) = mpsc::unbounded_channel::<Value>();
+    let router = Router::new()
+        .route("/token", post(|| async { Json(json!({ "access_token": "token", "expires_in": 3600 })) }))
+        .route(
+            "/v1/projects/tests/messages:send",
+            post(move |Json(body): Json<Value>| async move {
+                let _ = sender.send(body["message"].clone());
+            }),
+        );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let google = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, router).await });
+    let keys = tempfile::tempdir().unwrap();
+    let credentials = keys.path().join("fcm.json");
+    let account = json!({
+        "project_id": "tests",
+        "client_email": "tests@example.com",
+        "private_key": include_str!("data/made-up-google-key.pem"),
+        "token_uri": format!("{google}/token"),
+        "fcm_url": google,
+    });
+    std::fs::write(&credentials, account.to_string()).unwrap();
+    let server = server(&format!("[push]\nfcm_credentials = {credentials:?}\n")).await;
+    let (alice, bob, chat) = alice_and_bob(&server).await;
+    alice.register_push("fcm", Some("aa".into()), None).await.unwrap();
+
+    let message = bob.send_text(&chat, "a secret").await.unwrap();
+    let push = timeout(Duration::from_secs(5), pushes.recv()).await.expect("a push").unwrap();
+    assert_eq!(
+        push,
+        json!({
+            "token": "aa",
+            "data": { "wake": "message" },
+            "android": { "priority": "HIGH", "ttl": "86400s", "collapse_key": "message" },
+        })
+    );
+    bob.react(&chat, &message.id, Some("👍")).await.unwrap();
+    let push = timeout(Duration::from_secs(5), pushes.recv()).await.expect("a push").unwrap();
+    assert_eq!(push["data"], json!({ "wake": "inbox" }));
+    assert_eq!(push["android"], json!({ "priority": "NORMAL", "ttl": "86400s", "collapse_key": "inbox" }));
 }

@@ -24,7 +24,15 @@ use crate::{
 
 /// At most one push of each kind (but calls) per device this often; a busy group
 /// shouldn't buzz a phone for every message, and one sync fetches them all.
-const INBOX_EVERY: Duration = Duration::from_secs(5);
+/// What comes in between gets one push together, at the end of it.
+const INBOX_EVERY: Duration = Duration::from_secs(4);
+/// After a push service failed, try again after these. A call that starts
+/// ringing late is worse than one that doesn't.
+const RETRY_AFTER: [Duration; 3] = [Duration::from_secs(1), Duration::from_secs(5), Duration::from_secs(25)];
+const RETRY_RING_AFTER: [Duration; 2] = [Duration::from_millis(500), Duration::from_secs(3)];
+/// This long after ringing a phone, what follows (answered elsewhere, the
+/// caller gave up) reaches it at once too.
+const RINGING: Duration = Duration::from_secs(60);
 
 /// What a push is for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -44,8 +52,23 @@ enum Wake {
 pub struct Pusher {
     fcm: Option<Arc<Fcm>>,
     apns: Option<Arc<Apns>>,
-    /// When each device last got each kind of push (never a ring).
-    recent: Arc<Mutex<HashMap<(String, Wake), Instant>>>,
+    /// When each device last got each kind of push.
+    recent: Arc<Mutex<HashMap<(String, Wake), Last>>>,
+}
+
+struct Last {
+    at: Instant,
+    /// Another one goes out once it may, for what was delivered up to here.
+    another: Option<u64>,
+}
+
+/// Whether a push may go out.
+enum Due {
+    Now,
+    /// One just went: after this long.
+    In(Duration),
+    /// One is on its way out already, and will do for this too.
+    Covered,
 }
 
 /// Where a device's pushes go.
@@ -65,86 +88,158 @@ impl Pusher {
 
     /// Wake the device if it has a push service registered.
     pub async fn wake(&self, db: &Db, delivery: &Delivery) {
-        let device = delivery.device_id.clone();
-        let target = db
-            .call(move |connection| {
-                Ok(connection
-                    .query_row(
-                        "SELECT push_service, push_token, voip_token FROM devices
-                         WHERE device_id = ?1 AND push_service IS NOT NULL",
-                        params![device],
-                        |row| Ok(Target { service: row.get(0)?, token: row.get(1)?, voip_token: row.get(2)? }),
-                    )
-                    .optional()?)
-            })
-            .await
-            .ok()
-            .flatten();
-        let Some(target) = target else { return };
+        let Some(target) = target(db, &delivery.device_id).await else { return };
         let apple = target.service.starts_with("apns");
         // An iPhone shows a call for every call push, so it gets none for
         // calls started on its owner's other devices.
         let wake = match delivery {
             Delivery { ring: true, own, .. } if !(apple && *own) => Wake::Ring,
-            // Android fetches first and then decides what to show.
-            Delivery { announce: true, .. } if apple => Wake::Announce,
+            Delivery { announce: true, .. } => Wake::Announce,
             Delivery { tidy: true, .. } => Wake::Tidy,
             _ => Wake::Fetch,
         };
-        if wake != Wake::Ring && !self.due(&delivery.device_id, wake) {
-            tracing::info!(device = crate::ds::short(&delivery.device_id), ?wake, "push skipped: one just went");
-            return;
+        let device = crate::ds::short(&delivery.device_id).to_owned();
+        match self.due(delivery, wake) {
+            Due::Now => self.send(db, target, &delivery.device_id, wake),
+            Due::Covered => tracing::info!(device, ?wake, "push skipped: one is about to go"),
+            Due::In(wait) => {
+                tracing::info!(device, ?wake, "push put off: one just went");
+                let (pusher, db, delivery) = (self.clone(), db.clone(), delivery.clone());
+                tokio::spawn(async move {
+                    tokio::time::sleep(wait).await;
+                    let newest = pusher.sent(&delivery.device_id, wake).unwrap_or(delivery.seq);
+                    if !waiting(&db, &delivery.device_id, newest).await {
+                        return tracing::info!(device, ?wake, "push not needed: fetched meanwhile");
+                    }
+                    if let Some(target) = self::target(&db, &delivery.device_id).await {
+                        pusher.send(&db, target, &delivery.device_id, wake);
+                    }
+                });
+            }
         }
-        // Never hold up the request that caused the push.
+    }
+
+    /// Never holds up the request that caused the push.
+    fn send(&self, db: &Db, target: Target, device_id: &str, wake: Wake) {
+        let device = crate::ds::short(device_id);
         match (target.service.as_str(), &self.fcm, &self.apns) {
             ("fcm", Some(fcm), _) => {
                 let Some(token) = target.token else { return };
-                let (fcm, db, device) = (fcm.clone(), db.clone(), delivery.device_id.clone());
-                tokio::spawn(async move {
-                    let sent = fcm.send(&token, wake == Wake::Ring).await;
-                    finish(sent, &db, device, token, wake).await;
-                });
+                let at_once = matches!(wake, Wake::Ring | Wake::Announce) || self.rang(device_id);
+                let (fcm, to) = (fcm.clone(), token.clone());
+                let send = move || {
+                    let (fcm, to) = (fcm.clone(), to.clone());
+                    async move { fcm.send(&to, wake, at_once).await }
+                };
+                tokio::spawn(keep_trying(send, db.clone(), device_id.to_owned(), token, wake));
             }
             ("apns" | "apns-nse", _, Some(apns)) => {
                 let extension = target.service == "apns-nse";
                 let (token, voip) = match (wake, target.voip_token, target.token) {
                     (Wake::Ring, Some(token), _) => (token, true),
                     (_, _, Some(token)) => (token, false),
-                    _ => {
-                        tracing::warn!(
-                            device = crate::ds::short(&delivery.device_id),
-                            ?wake,
-                            "push not sent: no token"
-                        );
-                        return;
-                    }
+                    _ => return tracing::warn!(device, ?wake, "push not sent: no token"),
                 };
-                let (apns, db, device) = (apns.clone(), db.clone(), delivery.device_id.clone());
-                tokio::spawn(async move {
-                    let sent = apns.send(&token, wake, voip, extension).await;
-                    finish(sent, &db, device, token, wake).await;
-                });
+                let (apns, to) = (apns.clone(), token.clone());
+                let send = move || {
+                    let (apns, to) = (apns.clone(), to.clone());
+                    async move { apns.send(&to, wake, voip, extension).await }
+                };
+                tokio::spawn(keep_trying(send, db.clone(), device_id.to_owned(), token, wake));
             }
             ("none", ..) => {}
-            (service, ..) => {
-                tracing::debug!(device = delivery.device_id, service, "push not sent: no sender configured")
-            }
+            (service, ..) => tracing::debug!(device, service, "push not sent: no sender configured"),
         }
     }
 
     /// Whether the device may get another push of this kind yet.
-    fn due(&self, device_id: &str, wake: Wake) -> bool {
+    fn due(&self, delivery: &Delivery, wake: Wake) -> Due {
         let mut recent = self.recent.lock().unwrap();
-        let now = Instant::now();
-        recent.retain(|_, last| now.duration_since(*last) < INBOX_EVERY);
+        recent.retain(|(_, wake), last| last.another.is_some() || last.at.elapsed() < wake.remembered());
         // Apart, so a reaction never swallows the message right after it.
-        let key = (device_id.to_owned(), wake);
-        if recent.contains_key(&key) {
-            return false;
+        let key = (delivery.device_id.clone(), wake);
+        if wake != Wake::Ring
+            && let Some(last) = recent.get_mut(&key)
+        {
+            return match last.another.replace(delivery.seq) {
+                Some(_) => Due::Covered,
+                None => Due::In(INBOX_EVERY.saturating_sub(last.at.elapsed())),
+            };
         }
-        recent.insert(key, now);
-        true
+        recent.insert(key, Last { at: Instant::now(), another: None });
+        Due::Now
     }
+
+    /// One that was put off goes out: up to where it's for.
+    fn sent(&self, device_id: &str, wake: Wake) -> Option<u64> {
+        let last = Last { at: Instant::now(), another: None };
+        self.recent.lock().unwrap().insert((device_id.to_owned(), wake), last)?.another
+    }
+
+    /// Whether the device was told of a call just now.
+    fn rang(&self, device_id: &str) -> bool {
+        let recent = self.recent.lock().unwrap();
+        recent.get(&(device_id.to_owned(), Wake::Ring)).is_some_and(|last| last.at.elapsed() < RINGING)
+    }
+}
+
+impl Wake {
+    /// How long having sent one matters.
+    fn remembered(self) -> Duration {
+        if self == Self::Ring { RINGING } else { INBOX_EVERY }
+    }
+}
+
+async fn target(db: &Db, device_id: &str) -> Option<Target> {
+    let device = device_id.to_owned();
+    db.call(move |connection| {
+        Ok(connection
+            .query_row(
+                "SELECT push_service, push_token, voip_token FROM devices
+                 WHERE device_id = ?1 AND push_service IS NOT NULL",
+                params![device],
+                |row| Ok(Target { service: row.get(0)?, token: row.get(1)?, voip_token: row.get(2)? }),
+            )
+            .optional()?)
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
+/// Whether the device still hasn't fetched this item.
+pub async fn waiting(db: &Db, device_id: &str, seq: u64) -> bool {
+    let (device, seq) = (device_id.to_owned(), seq as i64);
+    db.call(move |connection| {
+        Ok(connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM inbox WHERE device_id = ?1 AND seq = ?2)",
+            params![device, seq],
+            |row| row.get(0),
+        )?)
+    })
+    .await
+    .unwrap_or(true)
+}
+
+/// Send, and again after a while if the push service couldn't take it just then.
+async fn keep_trying<F>(send: impl Fn() -> F, db: Db, device: String, token: String, wake: Wake)
+where
+    F: Future<Output = anyhow::Result<Sent>>,
+{
+    let waits = if wake == Wake::Ring { &RETRY_RING_AFTER[..] } else { &RETRY_AFTER };
+    for wait in waits {
+        match send().await {
+            Ok(Sent::Refused(why)) => {
+                return tracing::warn!(device = crate::ds::short(&device), ?wake, "push failed: {why}");
+            }
+            Ok(sent) => return finish(Ok(sent), &db, device, token, wake).await,
+            Err(error) => {
+                tracing::info!(device = crate::ds::short(&device), ?wake, "push failed, trying again: {error:#}");
+                tokio::time::sleep(*wait).await;
+            }
+        }
+    }
+    finish(send().await, &db, device, token, wake).await;
 }
 
 /// Log a failure, and forget a token that no longer reaches the device.
@@ -165,8 +260,19 @@ async fn finish(sent: anyhow::Result<Sent>, db: &Db, device: String, token: Stri
                 })
                 .await;
         }
-        Err(error) => tracing::warn!(device, "push failed: {error:#}"),
+        Ok(Sent::Refused(why)) => tracing::warn!(device = crate::ds::short(&device), ?wake, "push failed: {why}"),
+        Err(error) => tracing::warn!(device = crate::ds::short(&device), ?wake, "push failed: {error:#}"),
     }
+}
+
+/// What a push service that didn't take a push answered: worth another try,
+/// or not.
+fn refused(service: &str, status: reqwest::StatusCode, text: &str, again: bool) -> anyhow::Result<Sent> {
+    let why = format!("{service} said {status}: {}", text.chars().take(300).collect::<String>());
+    if again || status.is_server_error() || status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+        anyhow::bail!(why);
+    }
+    Ok(Sent::Refused(why))
 }
 
 /// Apple's push service.
@@ -261,10 +367,12 @@ impl Apns {
         if status == reqwest::StatusCode::GONE || text.contains("BadDeviceToken") {
             return Ok(Sent::Unregistered);
         }
-        if status == reqwest::StatusCode::FORBIDDEN {
+        // Perhaps only the access token: start over with a fresh one.
+        let access = status == reqwest::StatusCode::FORBIDDEN;
+        if access {
             *self.access.lock().unwrap() = None;
         }
-        anyhow::bail!("APNs said {status}: {}", text.chars().take(300).collect::<String>())
+        refused("APNs", status, &text, access)
     }
 }
 
@@ -276,6 +384,13 @@ struct ServiceAccount {
     private_key: String,
     #[serde(default = "default_token_uri")]
     token_uri: String,
+    /// Tests: where to send instead of Google's.
+    #[serde(default = "default_fcm_url")]
+    fcm_url: String,
+}
+
+fn default_fcm_url() -> String {
+    "https://fcm.googleapis.com".into()
 }
 
 fn default_token_uri() -> String {
@@ -283,6 +398,7 @@ fn default_token_uri() -> String {
 }
 
 struct Fcm {
+    url: String,
     project_id: String,
     client_email: String,
     token_uri: String,
@@ -296,6 +412,8 @@ enum Sent {
     Delivered,
     /// The app was uninstalled or the token replaced.
     Unregistered,
+    /// And it wouldn't be taken another time either.
+    Refused(String),
 }
 
 #[derive(Serialize)]
@@ -321,6 +439,7 @@ impl Fcm {
         let key =
             EncodingKey::from_rsa_pem(account.private_key.as_bytes()).context("reading the service account key")?;
         Ok(Self {
+            url: account.fcm_url,
             project_id: account.project_id,
             client_email: account.client_email,
             token_uri: account.token_uri,
@@ -362,19 +481,22 @@ impl Fcm {
         Ok(token.access_token)
     }
 
-    async fn send(&self, token: &str, ring: bool) -> anyhow::Result<Sent> {
-        let mut android = json!({ "priority": "HIGH", "ttl": if ring { "45s" } else { "86400s" } });
-        if !ring {
-            android["collapse_key"] = json!("inbox");
+    /// `at_once`: even while the phone sleeps. Google holds back apps that
+    /// ask for that with nothing to show for it, so only what shows does.
+    async fn send(&self, token: &str, wake: Wake, at_once: bool) -> anyhow::Result<Sent> {
+        // The newest of a kind stands for all of it while the phone is off,
+        // but one that can wait never replaces one that can't.
+        let (what, lasts) = match wake {
+            Wake::Ring => ("ring", "45s"),
+            Wake::Announce => ("message", "86400s"),
+            Wake::Fetch | Wake::Tidy => ("inbox", "86400s"),
+        };
+        let mut android = json!({ "priority": if at_once { "HIGH" } else { "NORMAL" }, "ttl": lasts });
+        if wake != Wake::Ring {
+            android["collapse_key"] = json!(what);
         }
-        let body = json!({
-            "message": {
-                "token": token,
-                "data": { "wake": if ring { "ring" } else { "inbox" } },
-                "android": android,
-            }
-        });
-        let url = format!("https://fcm.googleapis.com/v1/projects/{}/messages:send", self.project_id);
+        let body = json!({ "message": { "token": token, "data": { "wake": what }, "android": android } });
+        let url = format!("{}/v1/projects/{}/messages:send", self.url, self.project_id);
         let response = self.http.post(&url).bearer_auth(self.access_token().await?).json(&body).send().await?;
         let status = response.status();
         if status.is_success() {
@@ -384,10 +506,11 @@ impl Fcm {
         if status == reqwest::StatusCode::NOT_FOUND || text.contains("UNREGISTERED") {
             return Ok(Sent::Unregistered);
         }
-        if status == reqwest::StatusCode::UNAUTHORIZED {
-            // Start over with a fresh access token next time.
+        // Perhaps only the access token: start over with a fresh one.
+        let access = status == reqwest::StatusCode::UNAUTHORIZED;
+        if access {
             *self.access.lock().await = None;
         }
-        anyhow::bail!("FCM said {status}: {}", text.chars().take(300).collect::<String>())
+        refused("FCM", status, &text, access)
     }
 }
