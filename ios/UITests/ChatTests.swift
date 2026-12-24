@@ -25,6 +25,23 @@ final class ChatTests: XCTestCase {
         }
     }
 
+    /// A tap near the top of the screen, where the system's own notices slide
+    /// in over the app and take it ("Ready for Apple Intelligence").
+    private func tapTop(_ button: XCUIElement) {
+        for _ in 1...3 {
+            let notice = XCUIApplication(bundleIdentifier: "com.apple.springboard").otherElements["NotificationShortLookView"]
+            if notice.exists {
+                notice.swipeUp()
+                _ = notice.waitForNonExistence(timeout: 10)
+            }
+            button.tap()
+            sleep(1)
+            if app.state == .runningForeground { return }
+            app.activate()
+            sleep(2)
+        }
+    }
+
     /// A tap that many points off the middle of a button.
     private func tapBeside(_ button: XCUIElement, dx: CGFloat, dy: CGFloat) {
         button.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).withOffset(CGVector(dx: dx, dy: dy)).tap()
@@ -293,7 +310,7 @@ final class ChatTests: XCTestCase {
         if app.buttons["Pin"].waitForExistence(timeout: 5) { app.buttons["Pin"].tap() }
         wait(app.images["Pinned"], 10)
         shot("4-pinned-and-muted")
-        app.buttons["New Chat"].tap()
+        tapTop(app.buttons["New Chat"])
         wait(app.buttons["New Group"], 10)
         shot("4-new-chat")
         app.buttons["Cancel"].tap()
@@ -318,7 +335,7 @@ final class ChatTests: XCTestCase {
         XCTAssert(app.scrollViews.staticTexts["answering you"].isHittable, "it's shown in the chat")
         shot("9-shown")
 
-        app.navigationBars.buttons.matching(NSPredicate(format: "label CONTAINS 'bob'")).firstMatch.tap()
+        tapTop(app.navigationBars.buttons.matching(NSPredicate(format: "label CONTAINS 'bob'")).firstMatch)
         wait(app.navigationBars["Details"], 10)
         sleep(1)
         shot("9-details")
@@ -331,7 +348,7 @@ final class ChatTests: XCTestCase {
         shot("9-search-chat")
         let cancel = app.buttons["Cancel"].exists ? app.buttons["Cancel"] : app.buttons["Close"]
         if cancel.exists { cancel.firstMatch.tap() }
-        app.navigationBars["Search"].buttons.firstMatch.tap()
+        tapTop(app.navigationBars["Search"].buttons.firstMatch)
         wait(app.navigationBars["Details"], 10)
 
         app.buttons.matching(NSPredicate(format: "label CONTAINS 'Photos, Files and Links'")).firstMatch.tap()
@@ -342,7 +359,7 @@ final class ChatTests: XCTestCase {
         picture.tap()
         wait(app.buttons["Share"], 10)
         shot("9-photo-large")
-        app.buttons["Done"].firstMatch.tap()
+        tapTop(app.buttons["Done"].firstMatch)
         wait(app.buttons["Links"], 10)
         app.buttons["Links"].tap()
         wait(app.buttons.matching(NSPredicate(format: "label CONTAINS 'example.com'")).firstMatch, 10)
@@ -350,9 +367,9 @@ final class ChatTests: XCTestCase {
         app.buttons["Files"].tap()
         wait(app.staticTexts["No Files"], 10)
         shot("9-files")
-        app.navigationBars.buttons.firstMatch.tap()
+        tapTop(app.navigationBars.buttons.firstMatch)
         wait(app.navigationBars["Details"], 10)
-        app.buttons["Done"].tap()
+        tapTop(app.buttons["Done"])
         wait(app.textViews["message"], 10)
     }
 
@@ -381,7 +398,7 @@ final class ChatTests: XCTestCase {
 
         wait(app.buttons["New Chat"])
         shot("2-empty")
-        app.buttons["New Chat"].tap()
+        tapTop(app.buttons["New Chat"])
         let them = app.textFields["Their Username"]
         wait(them)
         them.tap()
@@ -456,12 +473,12 @@ final class ChatTests: XCTestCase {
         sleep(3)
         if !app.buttons["Done"].exists { app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3)).tap() }
         wait(app.buttons["Done"], 5)
-        app.buttons["Done"].tap()
+        tapTop(app.buttons["Done"])
         wait(message)
 
         // On a call, with a screen being shared: there's always a way out of
         // full screen, and the bar for the call leaves the chat's buttons be.
-        app.buttons["Call"].tap()
+        tapTop(app.buttons["Call"])
         wait(app.buttons["Full Screen"])
         shot("3-shared-screen")
         // Fingers land beside the little arrows, so all around them counts.
@@ -542,7 +559,7 @@ final class ChatTests: XCTestCase {
         wait(app.staticTexts["bob"])
         shot("4-list")
         pinAndMute()
-        app.buttons["Account"].tap()
+        tapTop(app.buttons["Account"])
         wait(app.buttons["Set Up Recovery Key"])
         app.buttons["Set Up Recovery Key"].tap()
         wait(app.buttons["I've Saved It"])
@@ -564,12 +581,12 @@ final class ChatTests: XCTestCase {
         wait(app.switches.firstMatch, 10)
         shot("6-notifications")
         app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'Name Only'")).firstMatch.tap()
-        app.navigationBars["Notifications"].buttons.firstMatch.tap()
+        tapTop(app.navigationBars["Notifications"].buttons.firstMatch)
         wait(app.buttons["Notifications"], 10)
         app.buttons["Blocked People"].tap()
         wait(app.staticTexts["Nobody's Blocked"], 10)
         shot("6-blocked")
-        app.navigationBars["Blocked People"].buttons.firstMatch.tap()
+        tapTop(app.navigationBars["Blocked People"].buttons.firstMatch)
         wait(app.buttons["Blocked People"], 10)
 
         // Deleting the account starts over.

@@ -647,7 +647,7 @@ final class Calls: NSObject {
             ring(conversationId, callId, from, video)
         case .callHandled(let callId):
             if ringing?.callId == callId { stopRinging(.answeredElsewhere) }
-        case .callEnded(let conversationId, let callId, let declined):
+        case .callEnded(_, let callId, let declined):
             if ringing?.callId == callId { missed(.remoteEnded) }
             if let active, active.callId == callId {
                 active.ended = true

@@ -91,7 +91,7 @@ enum Notice {
         let file = await within(seconds: 6) { () -> URL? in
             guard let bytes = try? await client.downloadAttachment(attachment: picture), let small = small(bytes) else { return nil }
             let file = FileManager.default.temporaryDirectory.appending(path: "\(UUID().uuidString).jpg")
-            let written = try? small.write(to: file, options: .completeFileProtectionUntilFirstUserAuthentication)
+            let written: Void? = try? small.write(to: file, options: .completeFileProtectionUntilFirstUserAuthentication)
             return written == nil ? nil : file
         }
         guard let file else { return nil }
