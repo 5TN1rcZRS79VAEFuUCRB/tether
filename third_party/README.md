@@ -48,7 +48,8 @@ Each change is marked with a `Tether:` comment.
   `src/video_encoder_factory.cpp`): libvpx as WebRTC uses it, but the biggest
   of several sizes in one stream gets all the bandwidth the others leave, and
   text and windows are told from games and films by what moves, and encoded
-  accordingly.
+  accordingly. Pictures too small for libvpx, which crashes on them, are left
+  out.
 - `libwebrtc`: `native::microphone::set_cleaner` and
   `native::apm::AudioProcessingModule::microphone` make those available from
   Rust.

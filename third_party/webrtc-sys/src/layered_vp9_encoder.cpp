@@ -14,12 +14,17 @@
 
 #include "modules/video_coding/codecs/interface/libvpx_interface.h"
 #include "modules/video_coding/codecs/vp9/libvpx_vp9_encoder.h"
+#include "modules/video_coding/include/video_error_codes.h"
 #include "rtc_base/logging.h"
 
 namespace livekit_ffi {
 
 namespace {
 constexpr int kBlock = 16;
+// libvpx crashes on pictures narrower or lower than this.
+constexpr int kLeastSide = 48;
+// The smallest size sent is a quarter of the whole picture.
+constexpr int kLeastWholeSide = 4 * kLeastSide;
 }  // namespace
 
 bool DrawnContentDetector::Look(const uint8_t* luma,
@@ -65,8 +70,8 @@ bool DrawnContentDetector::Look(const uint8_t* luma,
       }
     }
   }
-  // Too little moved to tell.
-  if (!comparable || changed * 100 < across * down * 2) {
+  // Too little moved to tell, or the picture is too small to look at.
+  if (!comparable || changed == 0 || changed * 100 < across * down * 2) {
     return drawn_;
   }
   const int percent = drawn * 100 / changed;
@@ -263,7 +268,38 @@ class LayeredVp9Encoder final : public webrtc::LibvpxVp9Encoder {
     changed.VP9()->denoisingOn = false;
     layers_ = changed.VP9()->numberOfSpatialLayers;
     most_ = static_cast<int64_t>(changed.maxBitrate) * 1000;
+    int width = changed.width;
+    int height = changed.height;
+    if (layers_ > 1) {
+      width = changed.spatialLayers[0].width;
+      height = changed.spatialLayers[0].height;
+    }
+    // Sends nothing until it's bigger. An error would make WebRTC go on with
+    // another codec than the one that was agreed on.
+    too_small_ = std::min(width, height) < kLeastSide;
+    if (too_small_) {
+      RTC_LOG(LS_WARNING) << "Too small a picture to encode: " << width << "x"
+                          << height;
+      return Release();
+    }
+    // A slow computer may make the picture smaller, but a long and narrow one
+    // not by as much.
+    least_pixels_ = kLeastWholeSide * kLeastWholeSide *
+                    std::max(width, height) / std::min(width, height);
     return LibvpxVp9Encoder::InitEncode(&changed, settings);
+  }
+
+  int Encode(const webrtc::VideoFrame& frame,
+             const std::vector<webrtc::VideoFrameType>* types) override {
+    return too_small_ ? WEBRTC_VIDEO_CODEC_OK
+                      : LibvpxVp9Encoder::Encode(frame, types);
+  }
+
+  EncoderInfo GetEncoderInfo() const override {
+    EncoderInfo info = LibvpxVp9Encoder::GetEncoderInfo();
+    info.scaling_settings.min_pixels_per_frame =
+        std::max(info.scaling_settings.min_pixels_per_frame, least_pixels_);
+    return info;
   }
 
   // `most_` is the limit of the last InitEncode; whatever changes the limit
@@ -273,6 +309,9 @@ class LayeredVp9Encoder final : public webrtc::LibvpxVp9Encoder {
   // is too little for a moving screen. What the connection and the app's own
   // limit leave over goes to the biggest picture.
   void SetRates(const RateControlParameters& parameters) override {
+    if (too_small_) {
+      return;
+    }
     RateControlParameters raised = parameters;
     const size_t top = layers_ > 0 ? layers_ - 1 : 0;
     const int64_t given = parameters.bitrate.GetSpatialLayerSum(top);
@@ -296,6 +335,8 @@ class LayeredVp9Encoder final : public webrtc::LibvpxVp9Encoder {
  private:
   size_t layers_ = 1;
   int64_t most_ = 0;
+  int least_pixels_ = 0;
+  bool too_small_ = false;
 };
 
 }  // namespace

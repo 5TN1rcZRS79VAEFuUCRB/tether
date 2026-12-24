@@ -209,23 +209,53 @@ pub enum Update {
     },
 }
 
-/// The picture size asked for of one video.
+/// The picture size asked for of one video: all of it, half or a quarter.
 #[derive(Default)]
 struct Asked {
     quality: Option<VideoQuality>,
     /// Since when a smaller one would do.
     smaller: Option<Instant>,
+    /// The shorter side of the whole picture; 0 until it's known.
+    whole: i32,
 }
 
 impl Asked {
-    /// Whether to ask for `quality` now.
-    fn change(&mut self, quality: VideoQuality) -> bool {
-        let smaller = self.quality.is_some_and(|asked| (quality as i32) < asked as i32);
+    /// A shared window can be any size and change it, so its size is told by
+    /// what arrives. When that's small because of the connection, `whole` is
+    /// too, and at worst more is asked for than needed.
+    fn arrives(&mut self, size: i32) {
+        self.whole = size
+            * match self.quality {
+                Some(VideoQuality::Low) => 4,
+                Some(VideoQuality::Medium) => 2,
+                Some(VideoQuality::High) | None => 1,
+            };
+    }
+
+    /// What to ask for now, if it's something else, of a picture shown at `size`.
+    fn change(&mut self, size: i32, screen: bool) -> Option<VideoQuality> {
+        if self.whole == 0 {
+            return None;
+        }
+        // Cameras may be stretched a little; small text can't.
+        let needed = if screen { size } else { size * 3 / 4 };
+        let quality = if needed <= self.whole / 4 {
+            VideoQuality::Low
+        } else if needed <= self.whole / 2 {
+            VideoQuality::Medium
+        } else {
+            VideoQuality::High
+        };
+        let smaller = match self.quality {
+            Some(asked) => quality < asked,
+            // The first pictures of a screen may not be the size it'll get to.
+            None => screen && quality != VideoQuality::High,
+        };
         if smaller && self.smaller.get_or_insert_with(Instant::now).elapsed() < SMALLER_AFTER {
-            return false;
+            return None;
         }
         self.smaller = None;
-        self.quality.replace(quality) != Some(quality)
+        (self.quality.replace(quality) != Some(quality)).then_some(quality)
     }
 }
 
@@ -277,7 +307,7 @@ pub struct Engine {
     /// Hearing nobody: every sound coming in plays at nothing.
     deafened: AtomicBool,
     /// The picture size asked for, by the video's track.
-    asked: Mutex<HashMap<TrackSid, Asked>>,
+    asked: Arc<Mutex<HashMap<TrackSid, Asked>>>,
 }
 
 /// Test rigs without sound hardware send a tone and log what they hear.
@@ -370,7 +400,7 @@ impl Engine {
             receiving: Mutex::default(),
             sounds: Mutex::default(),
             deafened: AtomicBool::new(false),
-            asked: Mutex::default(),
+            asked: Arc::default(),
         });
         // People already in the room.
         for participant in engine.room.remote_participants().values() {
@@ -435,8 +465,15 @@ impl Engine {
                             if publication.is_muted() {
                                 send(Update::VideoPaused { identity: identity.clone(), screen, paused: true }).await;
                             }
-                            let handle =
-                                tokio::spawn(receive_video(video, identity.clone(), screen, slot, sender.clone()));
+                            let asked = self.asked.clone();
+                            let handle = tokio::spawn(receive_video(
+                                video,
+                                identity.clone(),
+                                screen,
+                                slot,
+                                asked,
+                                sender.clone(),
+                            ));
                             self.receiving.lock().unwrap().insert((identity, screen), handle);
                         }
                         RemoteTrack::Audio(audio) => {
@@ -928,27 +965,30 @@ impl Engine {
     /// it. Bigger at once, smaller only after a while.
     pub fn set_shown_size(&self, identity: &str, screen: bool, size: i32) {
         let _runtime = crate::rt::runtime().enter();
-        // Cameras come in 180, 360 and 720 lines and may be stretched a
-        // little; screens in 270, 540 and 1080, and small text can't.
-        let (low, medium) = if screen { (270, 540) } else { (240, 480) };
-        let quality = if size <= low {
-            VideoQuality::Low
-        } else if size <= medium {
-            VideoQuality::Medium
-        } else {
-            VideoQuality::High
-        };
         let Some(participant) = self.room.remote_participants().remove(&ParticipantIdentity::from(identity.to_owned()))
         else {
             return;
         };
         let source = if screen { TrackSource::Screenshare } else { TrackSource::Camera };
         for (sid, publication) in participant.track_publications() {
-            if publication.source() == source
-                && publication.is_subscribed()
-                && publication.simulcasted()
-                && self.asked.lock().unwrap().entry(sid).or_default().change(quality)
+            if publication.source() != source
+                || !publication.is_subscribed()
+                || !publication.simulcasted()
+                // The small size of a phone's screen is a slide show.
+                || (screen && !publication.mime_type().eq_ignore_ascii_case("video/vp9"))
             {
+                continue;
+            }
+            let quality = {
+                let mut all = self.asked.lock().unwrap();
+                let asked = all.entry(sid).or_default();
+                let TrackDimension(width, height) = publication.dimension();
+                if !screen && width.min(height) > 0 {
+                    asked.whole = width.min(height) as i32;
+                }
+                asked.change(size, screen)
+            };
+            if let Some(quality) = quality {
                 tracing::info!(identity, screen, size, ?quality, "asking for video");
                 publication.set_video_quality(quality);
             }
@@ -1004,6 +1044,7 @@ async fn receive_video(
     identity: String,
     screen: bool,
     slot: FrameSlot,
+    asked: Arc<Mutex<HashMap<TrackSid, Asked>>>,
     sender: async_channel::Sender<Update>,
 ) {
     let mut stream = NativeVideoStream::new(track.rtc_track());
@@ -1017,6 +1058,7 @@ async fn receive_video(
         // Again whenever it changes: with how it's shown, or how well it gets here.
         if std::mem::replace(&mut size, (width, height)) != (width, height) {
             tracing::info!(%identity, screen, width, height, "receiving video");
+            asked.lock().unwrap().entry(track.sid()).or_default().arrives(width.min(height) as i32);
         }
         let mut rgba = vec![0u8; (width * height * 4) as usize];
         // libyuv names formats by word order: its "ABGR" is R, G, B, A in memory.
@@ -1107,5 +1149,46 @@ async fn measure_audio(track: RemoteAudioTrack, identity: String, source: String
             tracing::info!(%identity, %source, rms = rms as i64, "test audio level");
             (sum, count) = (0.0, 0);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Asks at once, as if a smaller size had been enough for long.
+    fn settle(asked: &mut Asked, size: i32, screen: bool) -> Option<VideoQuality> {
+        asked.change(size, screen).or_else(|| {
+            asked.smaller = asked.smaller.map(|since| since - SMALLER_AFTER);
+            asked.change(size, screen)
+        })
+    }
+
+    #[test]
+    fn a_small_window_is_not_mistaken_for_a_full_screen() {
+        let mut asked = Asked::default();
+        assert_eq!(settle(&mut asked, 500, true), None, "nothing is known of it yet");
+        asked.arrives(600);
+        assert_eq!(settle(&mut asked, 500, true), Some(VideoQuality::High));
+        // Shown in a corner.
+        assert_eq!(asked.change(140, true), None, "it may be enlarged again right away");
+        assert_eq!(settle(&mut asked, 140, true), Some(VideoQuality::Low));
+        asked.arrives(150);
+        assert_eq!(settle(&mut asked, 140, true), None);
+        // The window grew.
+        asked.arrives(270);
+        assert_eq!(settle(&mut asked, 140, true), None);
+        assert_eq!(settle(&mut asked, 300, true), Some(VideoQuality::Medium));
+        asked.arrives(540);
+        assert_eq!(settle(&mut asked, 800, true), Some(VideoQuality::High));
+    }
+
+    #[test]
+    fn a_small_tile_asks_for_a_small_camera_picture_at_once() {
+        let mut asked = Asked { whole: 720, ..Default::default() };
+        assert_eq!(asked.change(240, false), Some(VideoQuality::Low));
+        assert_eq!(asked.change(480, false), Some(VideoQuality::Medium));
+        assert_eq!(asked.change(470, false), None);
+        assert_eq!(asked.change(500, false), Some(VideoQuality::High));
     }
 }
