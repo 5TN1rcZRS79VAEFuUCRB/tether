@@ -279,7 +279,9 @@ pub enum Change {
     Processing,
 }
 
-pub fn show(parent: &impl IsA<gtk::Widget>, changed: impl Fn(Change) + 'static) {
+/// The page about it in Settings. The microphone is only listened to while
+/// that's on screen.
+pub fn page(changed: impl Fn(Change) + 'static) -> adw::PreferencesPage {
     let current = settings();
     if let Err(error) = gst::init() {
         tracing::warn!("GStreamer: {error}");
@@ -333,16 +335,6 @@ pub fn show(parent: &impl IsA<gtk::Widget>, changed: impl Fn(Change) + 'static) 
     let page = adw::PreferencesPage::new();
     page.add(&input);
     page.add(&calls);
-    let toolbar = adw::ToolbarView::new();
-    toolbar.add_top_bar(&adw::HeaderBar::new());
-    toolbar.set_content(Some(&page));
-    let dialog = adw::Dialog::builder()
-        .title("Microphone Settings")
-        .content_width(480)
-        .content_height(560)
-        .child(&toolbar)
-        .build();
-
     let changed = Rc::new(changed);
     let meter: Rc<RefCell<Option<Meter>>> = Rc::default();
     let listen = Rc::new(clone!(
@@ -365,10 +357,11 @@ pub fn show(parent: &impl IsA<gtk::Widget>, changed: impl Fn(Change) + 'static) 
             }
         }
     ));
-    listen();
     device.connect_selected_notify(clone!(
         #[strong]
         changed,
+        #[strong]
+        listen,
         move |row| {
             let chosen = (row.selected() as usize).checked_sub(1).and_then(|place| names.get(place).cloned());
             save(&Settings { device: chosen, ..settings() });
@@ -416,35 +409,50 @@ pub fn show(parent: &impl IsA<gtk::Widget>, changed: impl Fn(Change) + 'static) 
             }
         ));
     }
-    let open = Rc::new(Cell::new(true));
-    glib::timeout_add_local(
-        Duration::from_millis(50),
-        clone!(
-            #[strong]
-            meter,
-            #[strong]
-            open,
-            move || {
-                if !open.get() {
-                    return glib::ControlFlow::Break;
-                }
-                let failed = meter.borrow().as_ref().is_some_and(Meter::failed);
-                if failed {
-                    meter.take();
-                    test.set_subtitle("Couldn't open this microphone");
-                }
-                let level = meter.borrow().as_ref().map_or(0.0, Meter::level);
-                // Up at once, down gently.
-                bar.set_value(level.max(bar.value() - 0.04));
-                glib::ControlFlow::Continue
+    let watching: Rc<Cell<Option<glib::SourceId>>> = Rc::default();
+    page.connect_map(clone!(
+        #[strong]
+        meter,
+        #[strong]
+        watching,
+        move |_| {
+            listen();
+            let watch = glib::timeout_add_local(
+                Duration::from_millis(50),
+                clone!(
+                    #[strong]
+                    meter,
+                    #[weak]
+                    test,
+                    #[weak]
+                    bar,
+                    #[upgrade_or]
+                    glib::ControlFlow::Break,
+                    move || {
+                        let failed = meter.borrow().as_ref().is_some_and(Meter::failed);
+                        if failed {
+                            meter.take();
+                            test.set_subtitle("Couldn't open this microphone");
+                        }
+                        let level = meter.borrow().as_ref().map_or(0.0, Meter::level);
+                        // Up at once, down gently.
+                        bar.set_value(level.max(bar.value() - 0.04));
+                        glib::ControlFlow::Continue
+                    }
+                ),
+            );
+            if let Some(before) = watching.replace(Some(watch)) {
+                before.remove();
             }
-        ),
-    );
-    dialog.connect_closed(move |_| {
-        open.set(false);
+        }
+    ));
+    page.connect_unmap(move |_| {
+        if let Some(watch) = watching.take() {
+            watch.remove();
+        }
         meter.take();
     });
-    dialog.present(Some(parent));
+    page
 }
 
 #[cfg(test)]

@@ -14,28 +14,38 @@ use gtk::{
 };
 use tether_core::{
     Album, Attachment, Conversation, ConversationKind, ConversationState, LinkPreview, Message, MessageBody,
-    MessageStatus,
+    MessageStatus, Person,
 };
 
 use crate::{
-    dialogs,
+    actions, clock,
+    details::{Details, Page},
+    dialogs, files, forward,
     media::{self, Video},
     pictures, rt,
     selection::{self, Piece, Selection, Spot},
     ui::Ui,
-    voice,
+    viewer::{self, Sight},
+    voice, words,
 };
 
-/// Pictures and videos up to this size are fetched without asking.
-const INLINE_LIMIT: u64 = 20 * 1024 * 1024;
+mod finding;
+mod mentions;
+mod request;
+
+use finding::Finding;
+use mentions::Mentions;
+
 /// How wide and tall an album's pages are at most.
 const ALBUM_PAGE: u32 = 320;
 
 /// How many messages are drawn at first: enough to fill a window, few enough
 /// that a conversation opens at once.
 const PAGE: u32 = 50;
-/// How far back following a reply goes, in messages.
-const JUMP: usize = 2000;
+/// A message at most this much further back than what's drawn is scrolled to
+/// through all that's between; for one before that, only those around it are
+/// drawn.
+const NEAR: u32 = 150;
 /// How many older ones come at a time when scrolling up: few enough that
 /// adding them doesn't hold up the scrolling.
 const OLDER: u32 = 25;
@@ -54,9 +64,19 @@ pub struct ConversationView {
     menu: gtk::MenuButton,
     call: gtk::Button,
     video_call: gtk::Button,
-    request: adw::Banner,
     warning: adw::Banner,
-    left: adw::Banner,
+    finding: Finding,
+    /// What stands in the composer's place when there's no writing here, and
+    /// what it was drawn from.
+    instead: adw::Bin,
+    instead_of: RefCell<Option<Instead>>,
+    /// The conversation can be written in.
+    active: Cell<bool>,
+    /// Everyone else in a group, to mention.
+    others: RefCell<Vec<Person>>,
+    mentions: Mentions,
+    /// Its details, while they're open.
+    details: RefCell<Weak<Details>>,
     /// Blocks of messages, each in a row of its own. Not a box: one added on
     /// top would move every block after it in the style tree, and GTK would
     /// work out the style of every message again.
@@ -65,7 +85,8 @@ pub struct ConversationView {
     blocks: RefCell<std::collections::VecDeque<gtk::Box>>,
     first_row: Cell<i32>,
     scroller: gtk::ScrolledWindow,
-    composer: gtk::Box,
+    /// The composer and what's over it.
+    bottom: adw::Clamp,
     input: gtk::TextView,
     /// "Message Alice", while the box is empty.
     hint: gtk::Label,
@@ -111,6 +132,11 @@ pub struct ConversationView {
     /// How many messages to draw, and whether there are older ones.
     limit: Cell<u32>,
     more: Cell<bool>,
+    /// After going far back: when the newest one that's drawn came. There
+    /// are newer ones, which are added on the way down.
+    until: Cell<Option<i64>>,
+    /// The anchor is where to go, not where it is.
+    jumping: Cell<bool>,
     /// A touchpad fling GTK is carrying on with (it may have ended since).
     flung: Cell<bool>,
     /// Older messages were just added, and aren't laid out yet.
@@ -134,6 +160,14 @@ pub struct ConversationView {
     picked: RefCell<Vec<Pending>>,
     picked_row: gtk::Box,
     picked_bar: gtk::ScrolledWindow,
+}
+
+#[derive(PartialEq)]
+struct Instead {
+    state: ConversationState,
+    title: String,
+    names: Vec<String>,
+    picture: Option<gdk::Texture>,
 }
 
 /// What was being written when a conversation was left, for coming back to.
@@ -214,11 +248,45 @@ enum Part {
     Alone,
     /// The whole album, in order (this one too).
     Leads(Vec<Message>),
+    /// The first of this many deleted one after another.
+    Gone(usize),
     Follows,
 }
 
+/// Of messages deleted right after another by the same person: the first
+/// of them, by where it is, with how many there are, and the rest with 0.
+/// The line over what's new (at `new_from`) stays where it is.
+fn deleted_runs(messages: &[Message], new_from: Option<&str>) -> HashMap<usize, usize> {
+    let mut runs = HashMap::new();
+    let mut first: Option<usize> = None;
+    for (at, message) in messages.iter().enumerate() {
+        if message.body != MessageBody::Deleted {
+            first = None;
+            continue;
+        }
+        let goes_on = first.filter(|_| {
+            let previous = &messages[at - 1];
+            previous.sender_user_id == message.sender_user_id
+                && same_day(previous.sent_at, message.sent_at)
+                && new_from != Some(message.id.as_str())
+        });
+        match goes_on {
+            Some(first) => {
+                *runs.entry(first).or_insert(1) += 1;
+                runs.insert(at, 0);
+            }
+            None => {
+                runs.insert(at, 1);
+                first = Some(at);
+            }
+        }
+    }
+    runs
+}
+
 /// Each message's part, among those loaded.
-fn parts(messages: &[Message]) -> Vec<Part> {
+fn parts(messages: &[Message], new_from: Option<&str>) -> Vec<Part> {
+    let gone = deleted_runs(messages, new_from);
     let key = |message: &Message| match &message.body {
         MessageBody::Attachment(Attachment { album: Some(album), voice: false, .. }) => {
             Some((message.sender_user_id.clone(), album.id.clone()))
@@ -233,7 +301,13 @@ fn parts(messages: &[Message]) -> Vec<Part> {
     }
     messages
         .iter()
-        .map(|message| {
+        .enumerate()
+        .map(|(at, message)| {
+            match gone.get(&at) {
+                Some(0) => return Part::Follows,
+                Some(count) => return Part::Gone(*count),
+                None => {}
+            }
             let Some(members) = key(message).and_then(|key| albums.get(&key)) else { return Part::Alone };
             if members.len() < 2 {
                 return Part::Alone;
@@ -281,8 +355,8 @@ impl ConversationView {
             label
         };
         let (title, subtitle) = (line("name"), line("detail"));
-        let menu = gtk::MenuButton::builder().icon_name("view-more-symbolic").tooltip_text("Conversation Menu").build();
-        let header = adw::HeaderBar::new();
+        let menu = gtk::MenuButton::builder().icon_name("view-more-symbolic").tooltip_text("More").build();
+        let header = adw::HeaderBar::builder().show_title(false).build();
         // Their picture and name: a click shows who's in it.
         let face = pictures::avatar(32, &conversation.title, None);
         let heading = gtk::Box::new(gtk::Orientation::Horizontal, 10);
@@ -293,22 +367,27 @@ impl ConversationView {
         heading.append(&words);
         let details = gtk::Button::builder()
             .child(&heading)
-            .tooltip_text("Conversation Details")
+            .tooltip_text("Details")
             .action_name("conv.details")
             .valign(gtk::Align::Center)
             .build();
         details.add_css_class("flat");
         details.add_css_class("title-button");
-        header.set_title_widget(Some(&details));
+        header.pack_start(&details);
         header.pack_end(&menu);
+        let find = gtk::Button::builder()
+            .icon_name("edit-find-symbolic")
+            .tooltip_text("Search in This Chat")
+            .action_name("conv.find")
+            .build();
+        header.pack_end(&find);
         let call = gtk::Button::builder().icon_name("call-start-symbolic").tooltip_text("Call").build();
         header.pack_end(&call);
         let video_call = gtk::Button::builder().icon_name("camera-web-symbolic").tooltip_text("Video Call").build();
         header.pack_end(&video_call);
 
-        let request = adw::Banner::builder().button_label("Accept").build();
         let warning = adw::Banner::new("");
-        let left = adw::Banner::new("You're no longer in this conversation.");
+        let finding = Finding::new();
 
         let messages = gtk::Grid::builder().margin_top(4).margin_bottom(12).valign(gtk::Align::End).build();
         let clamp = adw::Clamp::builder().maximum_size(1000).tightening_threshold(600).child(&messages).build();
@@ -431,13 +510,15 @@ impl ConversationView {
         bottom.append(&reply_bar);
         bottom.append(&picked_bar);
         bottom.append(&composer);
-        let composer_clamp = adw::Clamp::builder().maximum_size(860).child(&bottom).build();
+        // As wide as the messages.
+        let composer_clamp = adw::Clamp::builder().maximum_size(1000).tightening_threshold(600).child(&bottom).build();
+        let instead = adw::Bin::builder().visible(false).build();
+        let mentions = Mentions::new(&frame);
 
         let root = adw::ToolbarView::new();
         root.add_top_bar(&header);
-        root.add_top_bar(&request);
+        root.add_top_bar(&finding.bar);
         root.add_top_bar(&warning);
-        root.add_top_bar(&left);
         let over = gtk::Overlay::builder().child(&scroller).build();
         let down_count = gtk::Label::builder().visible(false).valign(gtk::Align::Center).build();
         down_count.add_css_class("unread-badge");
@@ -468,7 +549,7 @@ impl ConversationView {
         let tool_buttons = [
             (tool("reaction-add-symbolic", "React"), "react"),
             (tool("mail-reply-sender-symbolic", "Reply"), "reply"),
-            (tool("document-save-symbolic", "Save"), "save"),
+            (tool("mail-forward-symbolic", "Forward"), "forward"),
             (tool("view-more-horizontal-symbolic", "More"), "menu"),
         ];
         over.add_overlay(&tools);
@@ -483,6 +564,7 @@ impl ConversationView {
         over.add_overlay(&dropping);
         root.set_content(Some(&over));
         root.add_bottom_bar(&composer_clamp);
+        root.add_bottom_bar(&instead);
 
         let view = Rc::new(Self {
             id: id.to_owned(),
@@ -494,14 +576,19 @@ impl ConversationView {
             menu,
             call,
             video_call,
-            request,
             warning,
-            left,
+            finding,
+            instead,
+            instead_of: RefCell::default(),
+            active: Cell::new(true),
+            others: RefCell::default(),
+            mentions,
+            details: RefCell::default(),
             messages,
             blocks: RefCell::default(),
             first_row: Cell::new(0),
             scroller,
-            composer,
+            bottom: composer_clamp,
             input,
             hint,
             send: send.clone(),
@@ -534,6 +621,8 @@ impl ConversationView {
             offered: RefCell::default(),
             limit: Cell::new(PAGE),
             more: Cell::new(false),
+            until: Cell::new(None),
+            jumping: Cell::new(false),
             flung: Cell::new(false),
             loading: Cell::new(false),
             older: Cell::new(false),
@@ -550,6 +639,8 @@ impl ConversationView {
         view.add_selecting();
         view.add_tools(&over);
         view.add_dropping(&dropping);
+        view.add_finding();
+        view.add_mentions();
         to_newest.connect_clicked(clone!(
             #[weak]
             view,
@@ -664,12 +755,17 @@ impl ConversationView {
                 if person {
                     view.note_motion(adjustment.value());
                     let bottom = adjustment.upper() - adjustment.page_size();
-                    view.stick_to_bottom.set(adjustment.value() >= bottom - 24.0);
+                    view.stick_to_bottom.set(view.until.get().is_none() && adjustment.value() >= bottom - 24.0);
                     // A little ahead, so they're there before the top is.
-                    if view.more.get() && !view.loading.get() && adjustment.value() < adjustment.page_size() * 3.0 {
+                    let near = adjustment.page_size() * 3.0;
+                    if view.more.get() && !view.loading.get() && adjustment.value() < near {
                         view.more.set(false);
                         let view = view.clone();
                         glib::idle_add_local_once(move || view.load_older());
+                    } else if view.until.get().is_some() && !view.loading.get() && bottom - adjustment.value() < near {
+                        view.loading.set(true);
+                        let view = view.clone();
+                        glib::idle_add_local_once(move || view.load_newer());
                     }
                 }
                 // They belong to what was under the pointer.
@@ -718,6 +814,9 @@ impl ConversationView {
             #[upgrade_or]
             glib::Propagation::Proceed,
             move |_, key, _, state| {
+                if view.mention_key(key) {
+                    return glib::Propagation::Stop;
+                }
                 let enter = matches!(key, gdk::Key::Return | gdk::Key::KP_Enter);
                 if enter && !state.contains(gdk::ModifierType::SHIFT_MASK) {
                     view.send_text();
@@ -732,6 +831,7 @@ impl ConversationView {
                     gdk::ModifierType::SHIFT_MASK | gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::ALT_MASK,
                 );
                 if matches!(key, gdk::Key::Up | gdk::Key::KP_Up) && plain && view.input.buffer().char_count() == 0 {
+                    view.back_to_newest();
                     let last = view
                         .rows
                         .borrow()
@@ -775,41 +875,16 @@ impl ConversationView {
                 glib::spawn_future_local(async move { view.send_file().await });
             }
         ));
-        view.request.connect_button_clicked(clone!(
-            #[weak]
-            view,
-            move |_| {
-                if let Some(ui) = view.ui.upgrade() {
-                    match ui.client.accept_request(&view.id) {
-                        Ok(()) => {
-                            ui.read(&view.id);
-                            view.refresh_header();
-                            view.focus_composer();
-                        }
-                        Err(error) => ui.toast(&error.to_string()),
-                    }
-                }
-            }
-        ));
-        view.call.connect_clicked(clone!(
-            #[weak]
-            view,
-            move |_| {
-                if let Some(ui) = view.ui.upgrade() {
-                    ui.calls.start(&view.id, false);
-                }
-            }
-        ));
-        view.video_call.connect_clicked(clone!(
-            #[weak]
-            view,
-            move |_| {
-                if let Some(ui) = view.ui.upgrade() {
-                    ui.calls.start(&view.id, true);
-                }
-            }
-        ));
-        view.add_actions(&conversation);
+        for (button, video) in [(&view.call, false), (&view.video_call, true)] {
+            button.connect_clicked(clone!(
+                #[weak]
+                view,
+                move |_| view.start_call(video)
+            ));
+        }
+        let actions = actions::group(ui, id);
+        view.root.insert_action_group("conv", Some(&actions));
+        *view.actions.borrow_mut() = Some(actions);
         view.refresh_header();
         view.show_send();
         view.mark_new(ui, conversation.unread);
@@ -1002,7 +1077,7 @@ impl ConversationView {
             #[weak]
             ui,
             async move {
-                let Some(bytes) = fetch(&ui, &attachment).await else { return };
+                let Some(bytes) = files::fetch(&ui, &attachment).await else { return };
                 // Someone else started meanwhile.
                 if view.playing.borrow().is_some() {
                     return;
@@ -1124,53 +1199,76 @@ impl ConversationView {
         self.ui.upgrade()?.client.conversation(&self.id).ok()
     }
 
+    pub fn actions(&self) -> Option<gio::SimpleActionGroup> {
+        self.actions.borrow().clone()
+    }
+
+    pub fn start_call(&self, video: bool) {
+        if let Some(ui) = self.ui.upgrade() {
+            ui.calls.start(&self.id, video);
+        }
+    }
+
+    pub fn show_details(self: &Rc<Self>, ui: &Rc<Ui>, page: Page) {
+        *self.details.borrow_mut() = Rc::downgrade(&Details::show(ui, self, page));
+    }
+
+    /// It's not the open conversation any more.
+    pub fn close_details(&self) {
+        if let Some(details) = self.details.take().upgrade() {
+            details.close();
+        }
+    }
+
     pub fn refresh_header(&self) {
-        let Some(conversation) = self.conversation() else {
-            return;
-        };
+        let (Some(conversation), Some(ui)) = (self.conversation(), self.ui.upgrade()) else { return };
+        let picture = ui.picture_of(&conversation);
         self.title.set_label(&conversation.title);
         self.face.set_text(Some(&conversation.title));
-        self.face.set_custom_image(self.ui.upgrade().and_then(|ui| ui.picture_of(&conversation)).as_ref());
-        self.hint.set_label(&match conversation.state {
-            ConversationState::Active => format!("Message {}", conversation.title),
-            ConversationState::Request => "Accept to reply".to_owned(),
-            ConversationState::Left => "You can't write here any more".to_owned(),
-        });
+        self.face.set_custom_image(picture.as_ref());
+        self.hint.set_label(&format!("Message {}", conversation.title));
+        let group = conversation.kind == ConversationKind::Group;
+        let names: Vec<&str> = conversation.members.iter().map(|member| member.username.as_str()).collect();
         let subtitle = match conversation.kind {
             // Who's there, while they fit; the rest are in the details.
-            ConversationKind::Group if (1..=3).contains(&conversation.members.len()) => {
-                let names: Vec<&str> = conversation.members.iter().map(|member| member.username.as_str()).collect();
-                format!("{} and you", names.join(", "))
-            }
-            ConversationKind::Group => format!("{} people", conversation.members.len() + 1),
-            _ if conversation.members.iter().all(|member| member.verified) && !conversation.members.is_empty() => {
+            ConversationKind::Group if (1..=3).contains(&names.len()) => format!("{} and you", names.join(", ")),
+            ConversationKind::Group => format!("{} people", names.len() + 1),
+            _ if conversation.members.iter().all(|member| member.verified) && !names.is_empty() => {
                 "Safety number verified".into()
             }
             _ => String::new(),
         };
         let subtitle = match (conversation.muted, subtitle.is_empty()) {
-            (true, true) => muted_note(&conversation),
-            (true, false) => format!("{subtitle} · {}", muted_note(&conversation).to_lowercase()),
+            (true, true) => actions::muted_note(&conversation),
+            (true, false) => format!("{subtitle} · {}", actions::muted_note(&conversation).to_lowercase()),
             _ => subtitle,
         };
         self.subtitle.set_label(&subtitle);
         self.subtitle.set_visible(!subtitle.is_empty());
-        let names: Vec<&str> = conversation.members.iter().map(|member| member.username.as_str()).collect();
-        self.request.set_title(&format!(
-            "{} {} in your contacts. Accept to reply, or block from the menu.",
-            names.join(", "),
-            if names.len() == 1 { "isn't" } else { "aren't" }
-        ));
-        self.request.set_revealed(conversation.state == ConversationState::Request);
         self.warning.set_title(conversation.warning.as_deref().unwrap_or(""));
         self.warning.set_revealed(conversation.warning.is_some());
-        self.left.set_revealed(conversation.state == ConversationState::Left);
         // Replying waits for Accept; leaving ends it.
-        self.composer.set_sensitive(conversation.state == ConversationState::Active);
-        let has_picture = self.ui.upgrade().and_then(|ui| ui.picture(&self.id)).is_some();
-        self.menu.set_menu_model(Some(&menu_for(&conversation, has_picture)));
-        self.call.set_sensitive(conversation.state == ConversationState::Active);
-        self.video_call.set_sensitive(conversation.state == ConversationState::Active);
+        let active = conversation.state == ConversationState::Active;
+        self.active.set(active);
+        self.bottom.set_visible(active);
+        self.instead.set_visible(!active);
+        let instead = Instead {
+            state: conversation.state,
+            title: conversation.title.clone(),
+            names: names.iter().map(|name| (*name).to_owned()).collect(),
+            picture,
+        };
+        if self.instead_of.borrow().as_ref() != Some(&instead) {
+            self.instead.set_child(request::panel(&ui, &conversation).as_ref());
+            *self.instead_of.borrow_mut() = Some(instead);
+        }
+        self.call.set_visible(active);
+        self.video_call.set_visible(active);
+        self.menu.set_menu_model(Some(&actions::menu(&conversation, actions::From::Header)));
+        *self.others.borrow_mut() = if group { conversation.members } else { Vec::new() };
+        if let Some(details) = self.details.borrow().upgrade() {
+            details.refresh();
+        }
     }
 
     /// Stay at the newest message or, when the person scrolled up, keep what
@@ -1216,8 +1314,12 @@ impl ConversationView {
             let row = rows.iter().find(|row| row.shown.message.id == anchor.id)?;
             Some(self.top_of(&row.widget)? - anchor.y)
         });
+        let jumped = self.jumping.take();
         if let Some(moved) = moved {
             let value = (adjustment.value() + moved).clamp(0.0, bottom);
+            if jumped && self.until.get().is_none() && value >= bottom - 1.0 {
+                self.stick_to_bottom.set(true);
+            }
             if (value - adjustment.value()).abs() >= 1.0 {
                 // Looked at again after the layout this causes.
                 return self.place(value);
@@ -1490,7 +1592,8 @@ impl ConversationView {
 
     pub fn reload(self: &Rc<Self>) {
         let Some(ui) = self.ui.upgrade() else { return };
-        let messages = match ui.client.messages(&self.id, None, self.limit.get()) {
+        let before = self.until.get().map(|until| until.saturating_add(1));
+        let messages = match ui.client.messages(&self.id, before, self.limit.get()) {
             Ok(messages) => messages,
             Err(error) => return ui.toast(&error.to_string()),
         };
@@ -1515,9 +1618,10 @@ impl ConversationView {
         let mut above: Option<gtk::Widget> = None;
         let mut slow = false;
         // "Seen" goes under your newest message only.
-        let newest_mine = messages.iter().rposition(|message| message.outgoing);
+        let newest_mine =
+            if self.until.get().is_some() { None } else { messages.iter().rposition(|message| message.outgoing) };
         let mut previous: Option<&Message> = None;
-        let parts = parts(&messages);
+        let parts = parts(&messages, self.new_from.borrow().as_deref());
         for (index, message) in messages.iter().enumerate() {
             slow |= message.status == MessageStatus::Sending && !sending_slowly(message);
             let mut shown = shown(&ui, message, previous, newest_mine == Some(index), group, parts[index].clone());
@@ -1549,7 +1653,7 @@ impl ConversationView {
             self.bubbles.borrow_mut().remove(&id);
             self.videos.borrow_mut().remove(&id);
         }
-        if !first && !self.stick_to_bottom.get() && last.is_some() {
+        if !first && !self.older.get() && !self.stick_to_bottom.get() && last.is_some() {
             let known = rows.iter().rposition(|row| Some(&row.shown.message.id) == last.as_ref());
             let came = rows.iter().skip(known.map_or(rows.len(), |at| at + 1));
             let came = came.filter(|row| {
@@ -1558,7 +1662,11 @@ impl ConversationView {
             self.missed.set(self.missed.get() + came.count() as u32);
             self.show_down();
         }
-        if !first && self.gliding.get() == Glide::No && rows.last().map(|row| &row.shown.message.id) != last.as_ref() {
+        if !first
+            && !self.older.get()
+            && self.gliding.get() == Glide::No
+            && rows.last().map(|row| &row.shown.message.id) != last.as_ref()
+        {
             self.gliding.set(Glide::Wanted);
         }
         *self.rows.borrow_mut() = rows;
@@ -1615,7 +1723,7 @@ impl ConversationView {
         // In a block of their own, on top.
         let block = self.new_block(0);
         let mut previous: Option<&Message> = None;
-        let parts = parts(&older);
+        let parts = parts(&older, self.new_from.borrow().as_deref());
         for (index, message) in older.iter().enumerate() {
             let mut shown = shown(&ui, message, previous, newest_mine == Some(index), group, parts[index].clone());
             shown.new = self.new_from.borrow().as_ref() == Some(&message.id);
@@ -1663,6 +1771,61 @@ impl ConversationView {
         if let Some(speed) = fling.filter(|speed| *speed < 0.0) {
             self.keep_flinging(speed);
         }
+    }
+
+    /// On the way down after going far back: the next ones after those drawn.
+    fn load_newer(self: &Rc<Self>) {
+        let (Some(ui), Some(until)) = (self.ui.upgrade(), self.until.get()) else { return };
+        let newer = match ui.client.messages_after(&self.id, until, OLDER) {
+            Ok(messages) => messages,
+            Err(error) => return ui.toast(&error.to_string()),
+        };
+        self.until.set(newer.last().filter(|_| newer.len() == OLDER as usize).map(|last| last.received_at));
+        self.limit.set((self.rows.borrow().len() + newer.len()) as u32);
+        self.redraw();
+        // Not more until these have their places.
+        self.loading.set(true);
+    }
+
+    /// Draw what there is now, without anything coming in as if it were new.
+    fn redraw(self: &Rc<Self>) {
+        self.older.set(true);
+        self.reload();
+        self.older.set(false);
+    }
+
+    /// Draw the newest messages again after going far back.
+    fn back_to_newest(self: &Rc<Self>) {
+        if self.until.take().is_some() {
+            self.limit.set(PAGE);
+            self.redraw();
+        }
+    }
+
+    /// Draw only what's around a message far back.
+    fn draw_around(self: &Rc<Self>, ui: &Rc<Ui>, id: &str) {
+        let Ok(Some(message)) = ui.client.message(&self.id, id) else { return };
+        let after = ui.client.messages_after(&self.id, message.received_at, PAGE).unwrap_or_default();
+        self.until.set(after.last().filter(|_| after.len() == PAGE as usize).map(|last| last.received_at));
+        self.limit.set(PAGE + after.len() as u32);
+        self.redraw();
+        self.loading.set(true);
+    }
+
+    /// The row a message is shown in (another's, for the rest of an album),
+    /// and whose that is.
+    fn row_of(&self, id: &str) -> Option<(gtk::Widget, String)> {
+        let rows = self.rows.borrow();
+        let at = rows.iter().position(|row| row.shown.message.id == id)?;
+        let shows = |row: &&Row| match &row.shown.part {
+            Part::Follows => false,
+            Part::Leads(members) => members.iter().any(|member| member.id == id),
+            // One before it, for the rest of a run of deleted ones.
+            Part::Gone(_) => true,
+            Part::Alone => row.shown.message.id == id,
+        };
+        let row = rows[..=at].iter().rev().find(shows)?;
+        Some((row.widget.clone(), row.shown.message.id.clone()))
     }
 
     /// Drag across messages to select them, like text in a document;
@@ -2067,7 +2230,7 @@ impl ConversationView {
             let time = gtk::Label::builder().label(short_time(message.sent_at)).width_request(AVATAR).build();
             time.set_valign(gtk::Align::Start);
             time.add_css_class("gutter-time");
-            time.set_tooltip_text(Some(&full_time(message.sent_at)));
+            time.set_tooltip_text(Some(&clock::full(message.sent_at)));
             bubble.append(&time);
         }
         let content = gtk::Box::new(gtk::Orientation::Vertical, 2);
@@ -2084,7 +2247,7 @@ impl ConversationView {
             line.append(&sender);
             let time = gtk::Label::builder().label(time).valign(gtk::Align::Baseline).build();
             time.add_css_class("meta");
-            time.set_tooltip_text(Some(&full_time(message.sent_at)));
+            time.set_tooltip_text(Some(&clock::full(message.sent_at)));
             line.append(&time);
             content.append(&line);
         }
@@ -2134,7 +2297,7 @@ impl ConversationView {
         match &message.body {
             MessageBody::Text { text, link, .. } => {
                 let label = text_label(text);
-                if let Some(markup) = formatted(text) {
+                if let Some(markup) = words::formatted(text, &self.mentionable(ui)) {
                     label.set_markup(&markup);
                 }
                 label.add_css_class("message-text");
@@ -2161,46 +2324,60 @@ impl ConversationView {
                 content.append(&self.album_widget(ui, members));
             }
             MessageBody::Attachment(attachment) => {
-                content.append(&self.attachment_widget(ui, &message.id, attachment));
+                content.append(&self.attachment_widget(ui, message, attachment));
             }
-            MessageBody::Call { call_id, video, ended } => {
+            MessageBody::Call { call_id, video, ended, record } => {
+                let summary = record.summary(*video, *ended, message.outgoing);
                 let line = gtk::Box::new(gtk::Orientation::Horizontal, 10);
                 line.add_css_class("card-line");
+                line.add_css_class("call-card");
                 line.set_halign(gtk::Align::Start);
-                let icon = if *ended {
-                    "call-stop-symbolic"
-                } else if *video {
-                    "camera-web-symbolic"
-                } else {
-                    "call-start-symbolic"
+                let icon = match (summary.missed, video) {
+                    (true, _) => "call-missed-symbolic",
+                    (_, true) => "camera-web-symbolic",
+                    _ => "call-start-symbolic",
                 };
-                line.append(&gtk::Image::from_icon_name(icon));
-                let label = text_label(match (video, ended) {
-                    (true, true) => "Video call ended",
-                    (true, false) => "Video call",
-                    (false, true) => "Call ended",
-                    (false, false) => "Call",
+                let icon = gtk::Image::from_icon_name(icon);
+                icon.add_css_class(if summary.missed {
+                    "error"
+                } else if *ended {
+                    "dim-label"
+                } else {
+                    "accent"
                 });
+                line.append(&icon);
+                let label = text_label(&summary.text);
                 label.set_hexpand(false);
                 line.append(&label);
-                if *ended {
-                    line.add_css_class("dim-label");
-                } else {
-                    let join = gtk::Button::builder().label("Join").valign(gtk::Align::Center).build();
-                    join.add_css_class("suggested-action");
-                    join.add_css_class("small");
+                let button = |text: &str, class: &str| {
+                    let button = gtk::Button::builder().label(text).valign(gtk::Align::Center).build();
+                    button.add_css_class(class);
+                    button.add_css_class("small");
+                    line.append(&button);
+                    button
+                };
+                if !*ended {
                     let (conversation_id, call_id) = (self.id.clone(), call_id.clone());
-                    join.connect_clicked(clone!(
+                    button("Join", "suggested-action").connect_clicked(clone!(
                         #[weak]
                         ui,
                         move |_| ui.calls.join(&conversation_id, &call_id)
                     ));
-                    line.append(&join);
+                } else if summary.missed && self.active.get() {
+                    let video = *video;
+                    button("Call Back", "flat").connect_clicked(clone!(
+                        #[weak(rename_to = view)]
+                        self,
+                        move |_| view.start_call(video)
+                    ));
                 }
                 content.append(&line);
             }
             MessageBody::Deleted => {
-                let label = text_label("Message deleted");
+                let label = text_label(&match part {
+                    Part::Gone(count) if *count > 1 => format!("{count} messages deleted"),
+                    _ => "Message deleted".to_owned(),
+                });
                 label.add_css_class("dim-label");
                 content.append(&label);
             }
@@ -2266,10 +2443,19 @@ impl ConversationView {
             }
             content.append(&pills);
         }
-        self.add_message_menu(&bubble, message, unsent(message, part));
+        self.add_message_menu(&bubble, message, part);
         row.append(&bubble);
         self.bubbles.borrow_mut().insert(message.id.clone(), bubble);
         (row.upcast(), words)
+    }
+
+    /// Who can be mentioned here: nobody in a chat with one person.
+    fn mentionable(&self, ui: &Ui) -> Vec<String> {
+        let others = self.others.borrow();
+        if others.is_empty() {
+            return Vec::new();
+        }
+        others.iter().map(|person| person.username.clone()).chain([ui.client.username()]).collect()
     }
 
     /// Send (or with `None`, take back) this account's reaction.
@@ -2283,79 +2469,58 @@ impl ConversationView {
         });
     }
 
-    /// A picture, fetched and shown at most 320 pixels either way.
-    fn picture_widget(&self, ui: &Rc<Ui>, attachment: &Attachment) -> gtk::Widget {
-        let picture = gtk::Picture::builder()
-            .content_fit(gtk::ContentFit::Contain)
-            .can_shrink(true)
-            .halign(gtk::Align::Start)
-            .width_request(160)
-            .height_request(120)
-            .build();
-        // A click shows it on the whole screen, sharp.
-        picture.set_cursor_from_name(Some("zoom-in"));
+    /// A picture; a click shows it large. `sized` is called when it's here
+    /// and its size is known.
+    fn photo(&self, ui: &Rc<Ui>, sight: Sight, sized: impl Fn() + 'static) -> gtk::Picture {
+        let picture = gtk::Picture::builder().content_fit(gtk::ContentFit::Contain).can_shrink(true).build();
+        picture.set_cursor_from_name(Some("pointer"));
         picture.add_css_class("photo");
         picture.set_overflow(gtk::Overflow::Hidden);
+        let said = sight.attachment.caption.clone().unwrap_or_else(|| "Photo".into());
+        picture.set_alternative_text(Some(&said));
+        let attachment = sight.attachment.clone();
         let click = gtk::GestureClick::new();
-        let shown = attachment.clone();
         click.connect_released(clone!(
+            #[weak]
+            ui,
+            move |_, _, _, _| match &sight.message {
+                Some(message) => viewer::show(&ui, message),
+                None => viewer::open(&ui, vec![sight.clone()], 0),
+            }
+        ));
+        picture.add_controller(click);
+        if let Some(texture) = ui.thumbnails.get(&attachment.file_id()) {
+            picture.set_paintable(Some(&texture));
+            return picture;
+        }
+        // Room for it until it's here, so nothing moves when it comes.
+        if let Some((width, height)) = ui.client.media_size(&attachment) {
+            picture.set_paintable(Some(&gdk::Paintable::new_empty(width as i32, height as i32)));
+        } else {
+            picture.set_size_request(160, 120);
+        }
+        glib::spawn_future_local(clone!(
             #[weak]
             ui,
             #[weak]
             picture,
-            move |_, _, _, _| {
-                let attachment = shown.clone();
-                let save = clone!(
-                    #[weak]
-                    ui,
-                    #[strong]
-                    attachment,
-                    move || drop(glib::spawn_future_local(save_attachment(ui.clone(), attachment.clone())))
-                );
-                let parent = Some(ui.window.clone().upcast::<gtk::Window>());
-                let large = media::show_large(parent, picture.paintable().as_ref(), Some(Box::new(save)));
-                glib::spawn_future_local(clone!(
-                    #[weak]
-                    ui,
-                    async move {
-                        let Some(bytes) = fetch(&ui, &attachment).await else { return };
-                        if let Ok(Ok(texture)) = gio::spawn_blocking(move || pictures::large(&bytes)).await {
-                            large.set_paintable(Some(&texture));
-                        }
-                    }
-                ));
+            async move {
+                if let Some(texture) = files::thumbnail(&ui, &attachment).await {
+                    picture.set_size_request(-1, -1);
+                    picture.set_paintable(Some(&texture));
+                    sized();
+                }
             }
         ));
-        picture.add_controller(click);
+        picture
+    }
+
+    /// A picture on its own, at most 320 pixels either way.
+    fn picture_widget(&self, ui: &Rc<Ui>, sight: Sight) -> gtk::Widget {
+        let picture = self.photo(ui, sight, || ());
+        picture.set_halign(gtk::Align::Start);
         let tall =
             adw::Clamp::builder().orientation(gtk::Orientation::Vertical).maximum_size(320).child(&picture).build();
-        if let Some(texture) = ui.thumbnails.get(&attachment.file_id()) {
-            picture.set_size_request(-1, -1);
-            picture.set_paintable(Some(&texture));
-        } else {
-            // Room for it until it's here, so nothing moves when it comes.
-            if let Some((width, height)) = ui.client.media_size(attachment) {
-                picture.set_size_request(-1, -1);
-                picture.set_paintable(Some(&gdk::Paintable::new_empty(width as i32, height as i32)));
-            }
-            let attachment = attachment.clone();
-            glib::spawn_future_local(clone!(
-                #[weak]
-                ui,
-                #[weak]
-                picture,
-                async move {
-                    let Some(bytes) = fetch(&ui, &attachment).await else { return };
-                    // Large ones take a while: not on the thread that draws.
-                    let decoded = gio::spawn_blocking(move || pictures::thumbnail(&bytes)).await;
-                    if let Ok(Ok(texture)) = decoded {
-                        remember(&ui, &attachment, &texture);
-                        picture.set_size_request(-1, -1);
-                        picture.set_paintable(Some(&texture));
-                    }
-                }
-            ));
-        }
         adw::Clamp::builder()
             .maximum_size(320)
             .tightening_threshold(320)
@@ -2366,21 +2531,17 @@ impl ConversationView {
     }
 
     /// Pictures, videos and files sent together: the pictures and videos to
-    /// swipe through, the files under them, and one button to save them all.
+    /// swipe through, and the files under them.
     fn album_widget(self: &Rc<Self>, ui: &Rc<Ui>, members: &[Message]) -> gtk::Widget {
-        let attachments: Vec<(&str, &Attachment)> = members
+        let attachments: Vec<(&Message, &Attachment)> = members
             .iter()
             .filter_map(|member| match &member.body {
-                MessageBody::Attachment(attachment) => Some((member.id.as_str(), attachment)),
+                MessageBody::Attachment(attachment) => Some((member, attachment)),
                 _ => None,
             })
             .collect();
         let column = gtk::Box::new(gtk::Orientation::Vertical, 6);
-        let shown_in_grid = |attachment: &Attachment| {
-            let mime = mime_of(attachment);
-            (mime.starts_with("image/") && attachment.size <= INLINE_LIMIT) || mime.starts_with("video/")
-        };
-        let media: Vec<_> = attachments.iter().filter(|(_, attachment)| shown_in_grid(attachment)).collect();
+        let media: Vec<_> = attachments.iter().filter(|(_, attachment)| files::viewable(attachment)).collect();
         // One at a time, side by side: swipe, drag or use the arrows to see the next.
         let carousel = gtk::Box::new(gtk::Orientation::Vertical, 4);
         carousel.set_halign(gtk::Align::Start);
@@ -2395,7 +2556,7 @@ impl ConversationView {
         // whole and nothing moves while swiping.
         let holders: Rc<RefCell<Vec<(adw::Clamp, adw::Clamp)>>> = Rc::default();
         let shown: Vec<Attachment> = media.iter().map(|(_, attachment)| (*attachment).clone()).collect();
-        let fit: Rc<dyn Fn()> = Rc::new(clone!(
+        let fit = clone!(
             #[weak]
             ui,
             #[strong]
@@ -2410,12 +2571,13 @@ impl ConversationView {
                     wide.set_size_request(width, height);
                 }
             }
-        ));
-        for (id, attachment) in &media {
-            let cell = if mime_of(attachment).starts_with("video/") {
-                self.video_widget(ui, id, attachment)
+        );
+        for (message, attachment) in &media {
+            let cell: gtk::Widget = if files::is_video(attachment) {
+                self.video_widget(ui, &message.id, attachment)
             } else {
-                self.picture_cell(ui, attachment, fit.clone())
+                let sight = Sight { attachment: (*attachment).clone(), message: Some((*message).clone()) };
+                self.photo(ui, sight, fit.clone()).upcast()
             };
             let tall = adw::Clamp::builder().orientation(gtk::Orientation::Vertical).child(&cell).build();
             let wide = adw::Clamp::builder().child(&tall).build();
@@ -2451,8 +2613,17 @@ impl ConversationView {
         };
         let previous = arrow("go-previous-symbolic", "Previous", gtk::Align::Start, -1);
         let next = arrow("go-next-symbolic", "Next", gtk::Align::End, 1);
-        let count = gtk::Label::builder().xalign(0.0).build();
-        count.add_css_class("meta");
+        // "2/7", in the corner.
+        let count = gtk::Label::builder()
+            .halign(gtk::Align::End)
+            .valign(gtk::Align::Start)
+            .margin_top(8)
+            .margin_end(8)
+            .can_target(false)
+            .css_classes(["osd", "album-count", "numeric"])
+            .visible(media.len() > 1)
+            .build();
+        overlay.add_overlay(&count);
         let follow = clone!(
             #[weak]
             pages,
@@ -2467,7 +2638,7 @@ impl ConversationView {
                 let total = pages.n_pages();
                 previous.set_visible(at > 0);
                 next.set_visible(at + 1 < total);
-                count.set_label(&format!("· {} of {total}", at + 1));
+                count.set_label(&format!("{}/{total}", at + 1));
             }
         );
         follow();
@@ -2480,95 +2651,30 @@ impl ConversationView {
         if !media.is_empty() {
             column.append(&carousel);
         }
-        for (id, attachment) in attachments.iter().filter(|(_, attachment)| !shown_in_grid(attachment)) {
-            let file = self.attachment_widget(ui, id, &Attachment { caption: None, ..(*attachment).clone() });
+        for (message, attachment) in attachments.iter().filter(|(_, attachment)| !files::viewable(attachment)) {
+            let file = self.attachment_widget(ui, message, &Attachment { caption: None, ..(*attachment).clone() });
             column.append(&file);
         }
         // A caption goes on one of them (the last, from Tether).
         for caption in attachments.iter().filter_map(|(_, attachment)| attachment.caption.as_deref()) {
-            column.append(&gtk::Label::builder().label(caption).wrap(true).xalign(0.0).build());
+            column.append(&self.caption(ui, caption));
         }
-        let line = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-        let summary = gtk::Label::builder().label(album_summary(&attachments)).xalign(0.0).build();
-        summary.add_css_class("meta");
-        line.append(&summary);
-        if media.len() > 1 {
-            line.append(&count);
-        }
-        let save = gtk::Button::builder().icon_name("document-save-symbolic").tooltip_text("Save All").build();
-        save.add_css_class("flat");
-        save.add_css_class("circular");
-        save.update_property(&[gtk::accessible::Property::Label("Save All")]);
-        let all: Vec<Attachment> = attachments.iter().map(|(_, attachment)| (*attachment).clone()).collect();
-        save.connect_clicked(clone!(
-            #[weak]
-            ui,
-            move |_| drop(glib::spawn_future_local(save_all(ui, all.clone())))
-        ));
-        line.append(&save);
-        column.append(&line);
         column.upcast()
     }
 
-    /// One picture of an album; a click shows it large. `sized` is called
-    /// when it's here and its size is known.
-    fn picture_cell(&self, ui: &Rc<Ui>, attachment: &Attachment, sized: Rc<dyn Fn()>) -> gtk::Widget {
-        let picture = gtk::Picture::builder().content_fit(gtk::ContentFit::Contain).can_shrink(true).build();
-        picture.set_cursor_from_name(Some("zoom-in"));
-        picture.add_css_class("photo");
-        picture.set_overflow(gtk::Overflow::Hidden);
-        let click = gtk::GestureClick::new();
-        let shown = attachment.clone();
-        click.connect_released(clone!(
-            #[weak]
-            ui,
-            #[weak]
-            picture,
-            move |_, _, _, _| {
-                let attachment = shown.clone();
-                let save = clone!(
-                    #[weak]
-                    ui,
-                    #[strong]
-                    attachment,
-                    move || drop(glib::spawn_future_local(save_attachment(ui.clone(), attachment.clone())))
-                );
-                let parent = Some(ui.window.clone().upcast::<gtk::Window>());
-                let large = media::show_large(parent, picture.paintable().as_ref(), Some(Box::new(save)));
-                glib::spawn_future_local(clone!(
-                    #[weak]
-                    ui,
-                    async move {
-                        let Some(bytes) = fetch(&ui, &attachment).await else { return };
-                        if let Ok(Ok(texture)) = gio::spawn_blocking(move || pictures::large(&bytes)).await {
-                            large.set_paintable(Some(&texture));
-                        }
-                    }
-                ));
-            }
-        ));
-        picture.add_controller(click);
-        if let Some(texture) = ui.thumbnails.get(&attachment.file_id()) {
-            picture.set_paintable(Some(&texture));
-        } else {
-            let attachment = attachment.clone();
-            glib::spawn_future_local(clone!(
-                #[weak]
-                ui,
-                #[weak]
-                picture,
-                async move {
-                    let Some(bytes) = fetch(&ui, &attachment).await else { return };
-                    let decoded = gio::spawn_blocking(move || pictures::thumbnail(&bytes)).await;
-                    if let Ok(Ok(texture)) = decoded {
-                        remember(&ui, &attachment, &texture);
-                        picture.set_paintable(Some(&texture));
-                        sized();
-                    }
-                }
-            ));
+    /// What was written with a file, formatted like any other text.
+    fn caption(&self, ui: &Ui, text: &str) -> gtk::Label {
+        let label = gtk::Label::builder()
+            .label(text)
+            .wrap(true)
+            .wrap_mode(gtk::pango::WrapMode::WordChar)
+            .xalign(0.0)
+            .css_classes(["message-text"])
+            .build();
+        if let Some(markup) = words::formatted(text, &self.mentionable(ui)) {
+            label.set_markup(&markup);
         }
-        picture.upcast()
+        label
     }
 
     /// A video that plays in the conversation. It's the same one when its
@@ -2585,14 +2691,14 @@ impl ConversationView {
             let Some(ui) = weak.upgrade() else { return };
             let wanted = wanted.clone();
             glib::spawn_future_local(async move {
-                match fetch(&ui, &wanted).await {
+                match files::fetch(&ui, &wanted).await {
                     Some(bytes) => video.play(bytes),
                     None => video.reset(),
                 }
             });
         };
         let weak = Rc::downgrade(ui);
-        let video = Video::new(load, move |error| {
+        let video = Video::new(false, load, move |error| {
             if let Some(ui) = weak.upgrade() {
                 ui.toast(&format!("Couldn't play it: {error}"));
             }
@@ -2602,7 +2708,7 @@ impl ConversationView {
         }
         if let Some(texture) = ui.thumbnails.get(&attachment.file_id()) {
             video.show(&texture);
-        } else if attachment.size <= INLINE_LIMIT {
+        } else if attachment.size <= files::INLINE_LIMIT {
             let attachment = attachment.clone();
             glib::spawn_future_local(clone!(
                 #[weak]
@@ -2610,13 +2716,11 @@ impl ConversationView {
                 #[weak]
                 video,
                 async move {
-                    let Some(bytes) = fetch(&ui, &attachment).await else { return };
-                    let weak = Rc::downgrade(&ui);
-                    video.show_first_frame(bytes, move |texture| {
-                        if let Some(ui) = weak.upgrade() {
-                            remember(&ui, &attachment, texture);
-                        }
-                    });
+                    if let Some(first) = files::thumbnail(&ui, &attachment).await
+                        && !video.is_playing()
+                    {
+                        video.show(&first);
+                    }
                 }
             ));
         }
@@ -2668,34 +2772,31 @@ impl ConversationView {
                 card.append(&line(description, "meta", 3));
             }
         }
-        if let Some(media) = link.media.as_ref().filter(|media| media.size <= INLINE_LIMIT) {
+        if let Some(media) = link.media.as_ref().filter(|media| media.size <= files::INLINE_LIMIT) {
             card.append(&if media.mime.starts_with("video/") {
                 self.video_widget(ui, message_id, media)
             } else {
-                self.picture_widget(ui, media)
+                self.picture_widget(ui, Sight { attachment: media.clone(), message: None })
             });
         }
         card.upcast()
     }
 
-    fn attachment_widget(self: &Rc<Self>, ui: &Rc<Ui>, message_id: &str, attachment: &Attachment) -> gtk::Widget {
+    fn attachment_widget(self: &Rc<Self>, ui: &Rc<Ui>, message: &Message, attachment: &Attachment) -> gtk::Widget {
         let column = gtk::Box::new(gtk::Orientation::Vertical, 6);
-        let mime = mime_of(attachment);
-        let image = mime.starts_with("image/");
-        if image && attachment.size <= INLINE_LIMIT {
-            column.append(&self.picture_widget(ui, attachment));
-        } else if mime.starts_with("video/") {
-            column.append(&self.video_widget(ui, message_id, attachment));
-        } else if mime.starts_with("audio/") {
-            column.append(&self.voice_widget(ui, attachment));
-        }
-        // A picture or video speaks for itself; saving is on its buttons.
-        let shown = (image && attachment.size <= INLINE_LIMIT) || mime.starts_with("video/");
-        if !shown {
-            column.append(&file_card(ui, attachment));
+        if files::is_video(attachment) {
+            column.append(&self.video_widget(ui, &message.id, attachment));
+        } else if files::viewable(attachment) {
+            let sight = Sight { attachment: attachment.clone(), message: Some(message.clone()) };
+            column.append(&self.picture_widget(ui, sight));
+        } else {
+            if files::mime_of(attachment).starts_with("audio/") {
+                column.append(&self.voice_widget(ui, attachment));
+            }
+            column.append(&files::card(ui, attachment));
         }
         if let Some(caption) = &attachment.caption {
-            column.append(&gtk::Label::builder().label(caption).wrap(true).xalign(0.0).build());
+            column.append(&self.caption(ui, caption));
         }
         column.upcast()
     }
@@ -2731,10 +2832,11 @@ impl ConversationView {
 
     /// Remember where what's new starts: `unread` messages from others back.
     fn mark_new(&self, ui: &Rc<Ui>, unread: u32) {
-        if unread == 0 || unread >= PAGE {
+        if unread == 0 {
             return;
         }
-        let Ok(messages) = ui.client.messages(&self.id, None, PAGE) else { return };
+        // Your own (from another device) may be among them.
+        let Ok(messages) = ui.client.messages(&self.id, None, unread.min(1000) + PAGE) else { return };
         let theirs = messages
             .iter()
             .rev()
@@ -2750,14 +2852,16 @@ impl ConversationView {
             self.missed.set(0);
         }
         let missed = self.missed.get();
-        let show = !self.stick_to_bottom.get() && (away > adjustment.page_size() / 2.0 || missed > 0);
+        let far = away > adjustment.page_size() / 2.0 || missed > 0 || self.until.get().is_some();
+        let show = !self.stick_to_bottom.get() && far;
         self.down_count.set_label(&missed.min(99).to_string());
         self.down_count.set_visible(missed > 0);
         self.down.set_reveal_child(show);
         self.down.set_can_target(show);
     }
 
-    fn go_to_newest(&self) {
+    fn go_to_newest(self: &Rc<Self>) {
+        self.back_to_newest();
         self.momentum.set(false);
         self.stick_to_bottom.set(true);
         self.gliding.set(Glide::Wanted);
@@ -2864,7 +2968,7 @@ impl ConversationView {
             #[upgrade_or]
             gdk::DragAction::empty(),
             move |_, _, _| {
-                if !view.composer.is_sensitive() {
+                if !view.active.get() {
                     return gdk::DragAction::empty();
                 }
                 dropping.set_visible(true);
@@ -2886,7 +2990,7 @@ impl ConversationView {
             move |_, value, _, _| {
                 dropping.set_visible(false);
                 let (Some(ui), Ok(files)) = (view.ui.upgrade(), value.get::<gdk::FileList>()) else { return false };
-                if !view.composer.is_sensitive() {
+                if !view.active.get() {
                     return false;
                 }
                 let paths: Vec<_> = files.files().iter().filter_map(|file| file.path()).collect();
@@ -2897,171 +3001,38 @@ impl ConversationView {
         self.root.add_controller(target);
     }
 
-    /// Who's in the conversation, and what can be done with it.
-    fn show_details(self: &Rc<Self>, ui: &Rc<Ui>) {
-        let Some(conversation) = self.conversation() else { return };
-        let group = conversation.kind == ConversationKind::Group;
-        let dialog = adw::Dialog::builder().title("Details").content_width(400).build();
-        if let Some(actions) = self.actions.borrow().as_ref() {
-            dialog.insert_action_group("conv", Some(actions));
-        }
-        let column = gtk::Box::builder()
-            .orientation(gtk::Orientation::Vertical)
-            .spacing(18)
-            .margin_top(6)
-            .margin_bottom(24)
-            .margin_start(18)
-            .margin_end(18)
-            .build();
-        let face = pictures::avatar(96, &conversation.title, ui.picture_of(&conversation).as_ref());
-        face.set_halign(gtk::Align::Center);
-        column.append(&face);
-        let name = gtk::Label::builder()
-            .label(&conversation.title)
-            .wrap(true)
-            .wrap_mode(gtk::pango::WrapMode::WordChar)
-            .justify(gtk::Justification::Center)
-            .build();
-        name.add_css_class("details-name");
-        column.append(&name);
-        // A row that does one of the conversation's actions, and closes this.
-        let act = |title: &str, icon: &str, action: &'static str| {
-            let row = adw::ButtonRow::builder().title(title).start_icon_name(icon).build();
-            row.connect_activated(clone!(
-                #[weak]
-                dialog,
-                #[weak(rename_to = view)]
-                self,
-                move |_| {
-                    dialog.close();
-                    if let Some(actions) = view.actions.borrow().as_ref() {
-                        actions.activate_action(action, None);
-                    }
-                }
-            ));
-            row
-        };
-        let active = conversation.state == ConversationState::Active;
-        if group {
-            let people = adw::PreferencesGroup::builder().title("People").build();
-            let me = ui.client.account();
-            let row = adw::ActionRow::builder().title("You").build();
-            row.add_prefix(&pictures::avatar(32, &me.username, ui.picture(&me.user_id).as_ref()));
-            people.add(&row);
-            for person in &conversation.members {
-                let row = adw::ActionRow::builder()
-                    .title(glib::markup_escape_text(&person.username))
-                    .activatable(true)
-                    .tooltip_text(format!("Message {}", person.username))
-                    .build();
-                if person.verified {
-                    row.set_subtitle("Safety number verified");
-                }
-                row.add_prefix(&pictures::avatar(32, &person.username, ui.picture(&person.user_id).as_ref()));
-                row.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
-                let username = person.username.clone();
-                row.connect_activated(clone!(
-                    #[weak]
-                    dialog,
-                    #[weak]
-                    ui,
-                    move |_| {
-                        dialog.close();
-                        glib::spawn_future_local(ui.start_dm(username.clone()));
-                    }
-                ));
-                people.add(&row);
-            }
-            column.append(&people);
-        }
-        if conversation.state != ConversationState::Left {
-            let sounds = adw::PreferencesGroup::new();
-            let muted = adw::SwitchRow::builder().title("Mute").active(conversation.muted).build();
-            let explain = |row: &adw::SwitchRow, conversation: &Conversation| {
-                let note = muted_note(conversation);
-                let note = if conversation.muted_until.is_some() { note } else { MUTED_MEANS.to_owned() };
-                row.set_subtitle(&note);
-            };
-            explain(&muted, &conversation);
-            muted.connect_active_notify(clone!(
-                #[weak]
-                ui,
-                #[weak(rename_to = view)]
-                self,
-                move |row| {
-                    mute(&ui, &view.id, if row.is_active() { ALWAYS } else { 0 });
-                    if let Some(conversation) = view.conversation() {
-                        explain(row, &conversation);
-                    }
-                }
-            ));
-            sounds.add(&muted);
-            column.append(&sounds);
-        }
-        let more = adw::PreferencesGroup::new();
-        if group && active {
-            more.add(&act("Add People…", "contact-new-symbolic", "add-people"));
-            more.add(&act("Rename…", "document-edit-symbolic", "rename"));
-            more.add(&act("Change Picture…", "image-x-generic-symbolic", "picture"));
-        }
-        let numbers = if group { "Safety Numbers" } else { "Safety Number" };
-        more.add(&act(numbers, "security-high-symbolic", "safety"));
-        if !group || active {
-            let end = if group {
-                act("Leave Group…", "system-log-out-symbolic", "leave")
-            } else {
-                act("Block…", "action-unavailable-symbolic", "block")
-            };
-            end.add_css_class("destructive-action");
-            more.add(&end);
-        }
-        column.append(&more);
-        let scroller = gtk::ScrolledWindow::builder()
-            .child(&column)
-            .hscrollbar_policy(gtk::PolicyType::Never)
-            .propagate_natural_height(true)
-            .build();
-        let toolbar = adw::ToolbarView::new();
-        toolbar.add_top_bar(&adw::HeaderBar::builder().show_title(false).build());
-        toolbar.set_content(Some(&scroller));
-        dialog.set_child(Some(&toolbar));
-        dialog.present(Some(&ui.window));
-    }
-
     /// Scroll to a message and flash it, as when following a reply.
-    fn show_message(self: &Rc<Self>, id: &str) {
-        if !self.bubbles.borrow().contains_key(id) {
-            // Not drawn yet: get it, and go there once it has its place.
-            while self.more.get() && self.rows.borrow().len() < JUMP && !self.bubbles.borrow().contains_key(id) {
-                self.more.set(false);
-                self.load_older();
+    pub fn show_message(self: &Rc<Self>, id: &str) {
+        let Some(ui) = self.ui.upgrade() else { return };
+        if self.row_of(id).is_none() {
+            let Ok(Some(depth)) = ui.client.depth(&self.id, id) else {
+                return ui.toast("That message isn't here any more.");
+            };
+            if self.until.get().is_none() && depth <= self.rows.borrow().len() as u32 + NEAR {
+                while self.more.get() && self.row_of(id).is_none() {
+                    self.more.set(false);
+                    self.load_older();
+                }
             }
-            if self.bubbles.borrow().contains_key(id) {
-                let (view, id, laid_out) = (Rc::downgrade(self), id.to_owned(), Cell::new(false));
-                self.scroller.add_tick_callback(move |_, _| {
-                    // The first one comes before the layout.
-                    if !laid_out.replace(true) {
-                        return glib::ControlFlow::Continue;
-                    }
-                    if let Some(view) = view.upgrade() {
-                        view.show_message(&id);
-                    }
-                    glib::ControlFlow::Break
-                });
-                return;
+            if self.row_of(id).is_none() {
+                self.draw_around(&ui, id);
             }
         }
-        let Some(bubble) = self.bubbles.borrow().get(id).cloned() else {
-            if let Some(ui) = self.ui.upgrade() {
-                ui.toast("That message is too far back to show.");
-            }
-            return;
-        };
-        let Some(point) = bubble.compute_point(&self.messages, &gtk::graphene::Point::zero()) else { return };
-        let adjustment = self.scroller.vadjustment();
-        self.stick_to_bottom.set(false);
-        // A little below the top, so what led up to it shows too.
-        adjustment.set_value((f64::from(point.y()) - adjustment.page_size() / 4.0).max(0.0));
+        let Some((row, id)) = self.row_of(id) else { return };
+        let Some(bubble) = self.bubbles.borrow().get(&id).cloned() else { return };
+        self.momentum.set(false);
+        let page = self.scroller.vadjustment().page_size();
+        let height = f64::from(row.height());
+        let in_view = height > 0.0 && self.top_of(&row).is_some_and(|top| top >= 0.0 && top + height <= page);
+        if !in_view {
+            self.stick_to_bottom.set(false);
+            // A little below the top, so what led up to it shows too.
+            let value = self.scroller.vadjustment().value();
+            *self.anchor.borrow_mut() = Some(Anchor { id, y: page / 4.0, value });
+            self.jumping.set(true);
+            self.scroller.queue_allocate();
+        }
+        bubble.remove_css_class("found");
         bubble.add_css_class("found");
         glib::timeout_add_local_once(
             Duration::from_millis(1500),
@@ -3073,135 +3044,164 @@ impl ConversationView {
         );
     }
 
-    fn add_message_menu(self: &Rc<Self>, bubble: &gtk::Box, message: &Message, unsent: Vec<String>) {
+    fn add_message_menu(self: &Rc<Self>, bubble: &gtk::Box, message: &Message, part: &Part) {
         let actions = gio::SimpleActionGroup::new();
         let menu = gio::Menu::new();
-        let active = self.composer.is_sensitive();
+        let mut section = gio::Menu::new();
+        let active = self.active.get();
+        // What was sent together goes together.
+        let members = match part {
+            Part::Leads(members) => members.clone(),
+            _ => vec![message.clone()],
+        };
+        let ids: Vec<String> = members.iter().map(|member| member.id.clone()).collect();
+        let attachments: Vec<Attachment> = members
+            .iter()
+            .filter_map(|member| match &member.body {
+                MessageBody::Attachment(attachment) => Some(attachment.clone()),
+                _ => None,
+            })
+            .collect();
+        let unsent = unsent(message, part);
+        let sent = message.status != MessageStatus::Failed;
         let answerable = matches!(message.body, MessageBody::Text { .. } | MessageBody::Attachment(_));
+        let add = |section: &gio::Menu, name: &str, label: &str, run: Box<dyn Fn(Rc<Self>, Rc<Ui>)>| {
+            let action = gio::SimpleAction::new(name, None);
+            action.connect_activate(clone!(
+                #[weak(rename_to = view)]
+                self,
+                move |_, _| {
+                    if let Some(ui) = view.ui.upgrade() {
+                        run(view, ui);
+                    }
+                }
+            ));
+            actions.add_action(&action);
+            section.append(Some(label), Some(&format!("msg.{name}")));
+        };
+        let end = |section: &mut gio::Menu| {
+            if section.n_items() > 0 {
+                menu.append_section(None, section);
+                *section = gio::Menu::new();
+            }
+        };
         if !unsent.is_empty() {
             for (name, label, again) in [("resend", "Try Again", true), ("discard", "Delete", false)] {
                 if again && !active {
                     continue;
                 }
-                let action = gio::SimpleAction::new(name, None);
                 let ids = unsent.clone();
-                action.connect_activate(clone!(
-                    #[weak(rename_to = view)]
-                    self,
-                    move |_, _| {
-                        glib::spawn_future_local(view.handle_unsent(ids.clone(), again));
-                    }
-                ));
-                actions.add_action(&action);
-                menu.append(Some(label), Some(&format!("msg.{name}")));
+                add(
+                    &section,
+                    name,
+                    label,
+                    Box::new(move |view, _| drop(glib::spawn_future_local(view.handle_unsent(ids.clone(), again)))),
+                );
             }
+            end(&mut section);
         }
-        if active && answerable && message.status != MessageStatus::Failed {
+        if active && answerable && sent {
             // Any emoji, from GTK's picker.
-            let react = gio::SimpleAction::new("react", None);
             let (id, mine) = (
                 message.id.clone(),
                 message.reactions.iter().find(|reaction| reaction.mine).map(|reaction| reaction.emoji.clone()),
             );
-            react.connect_activate(clone!(
-                #[weak(rename_to = view)]
-                self,
-                #[weak]
-                bubble,
-                move |_, _| {
-                    let chooser = gtk::EmojiChooser::new();
-                    chooser.set_parent(&bubble);
-                    if let Some((x, y)) = view.menu_at.get() {
-                        chooser.set_pointing_to(Some(&gdk::Rectangle::new(x, y, 1, 1)));
+            let over = bubble.downgrade();
+            add(
+                &section,
+                "react",
+                "React…",
+                Box::new(move |view, _| {
+                    if let Some(bubble) = over.upgrade() {
+                        view.choose_reaction(&bubble, &id, mine.clone());
                     }
-                    let (id, mine) = (id.clone(), mine.clone());
-                    chooser.connect_emoji_picked(clone!(
-                        #[weak]
-                        view,
-                        move |_, emoji| {
-                            // Choosing your current reaction again takes it back.
-                            view.react(&id, (mine.as_deref() != Some(emoji)).then(|| emoji.to_owned()));
-                        }
-                    ));
-                    chooser.connect_closed(|chooser| {
-                        // Unparent once it's done closing, not from inside its own signal.
-                        let chooser = chooser.clone();
-                        glib::idle_add_local_once(move || chooser.unparent());
-                    });
-                    chooser.popup();
-                }
-            ));
-            actions.add_action(&react);
-            menu.append(Some("React…"), Some("msg.react"));
-
-            let reply = gio::SimpleAction::new("reply", None);
+                }),
+            );
             let message = message.clone();
-            reply.connect_activate(clone!(
-                #[weak(rename_to = view)]
-                self,
-                move |_, _| view.set_reply(Some(&message))
-            ));
-            actions.add_action(&reply);
-            menu.append(Some("Reply"), Some("msg.reply"));
+            add(&section, "reply", "Reply", Box::new(move |view, _| view.set_reply(Some(&message))));
         }
+        if answerable && sent {
+            let ids = ids.clone();
+            add(&section, "forward", "Forward…", Box::new(move |view, ui| forward::show(&ui, &view.id, ids.clone())));
+        }
+        end(&mut section);
         if let MessageBody::Text { text, .. } = &message.body {
-            let copy = gio::SimpleAction::new("copy", None);
             let (whole, id) = (text.clone(), message.id.clone());
-            copy.connect_activate(clone!(
-                #[weak(rename_to = view)]
-                self,
-                move |_, _| {
+            add(
+                &section,
+                "copy",
+                "Copy Text",
+                Box::new(move |view, _| {
                     // What's selected, if this message is part of it.
                     let selected = view.selected().iter().any(|(row, _)| *row == id);
                     let text = if selected { view.selected_text() } else { whole.clone() };
                     view.root.clipboard().set_text(&text);
-                }
-            ));
-            actions.add_action(&copy);
-            menu.append(Some("Copy Text"), Some("msg.copy"));
-            if editable(message) {
-                let edit = gio::SimpleAction::new("edit", None);
+                }),
+            );
+            if editable(message) && active {
                 let id = message.id.clone();
-                edit.connect_activate(clone!(
-                    #[weak(rename_to = view)]
-                    self,
-                    move |_, _| view.start_edit(&id)
-                ));
-                actions.add_action(&edit);
-                menu.append(Some("Edit"), Some("msg.edit"));
+                add(&section, "edit", "Edit", Box::new(move |view, _| view.start_edit(&id)));
             }
         }
-        if let MessageBody::Attachment(attachment) = &message.body
+        if let [attachment] = attachments.as_slice()
             && !attachment.voice
         {
-            let save = gio::SimpleAction::new("save", None);
+            if let Some(caption) = attachment.caption.clone() {
+                add(&section, "copy", "Copy Text", Box::new(move |view, _| view.root.clipboard().set_text(&caption)));
+            }
+            if files::viewable(attachment) && !files::is_video(attachment) {
+                let attachment = attachment.clone();
+                add(
+                    &section,
+                    "copy-picture",
+                    "Copy Picture",
+                    Box::new(move |view, ui| {
+                        let attachment = attachment.clone();
+                        glib::spawn_future_local(async move {
+                            let Some(bytes) = files::fetch(&ui, &attachment).await else { return };
+                            match gio::spawn_blocking(move || pictures::large(&bytes)).await {
+                                Ok(Ok(texture)) => {
+                                    view.root.clipboard().set_texture(&texture);
+                                    ui.toast("Picture copied.");
+                                }
+                                _ => ui.toast("Couldn't copy it."),
+                            }
+                        });
+                    }),
+                );
+            }
             let attachment = attachment.clone();
-            save.connect_activate(clone!(
-                #[weak(rename_to = view)]
-                self,
-                move |_, _| {
-                    if let Some(ui) = view.ui.upgrade() {
-                        glib::spawn_future_local(save_attachment(ui, attachment.clone()));
-                    }
-                }
-            ));
-            actions.add_action(&save);
-            menu.append(Some("Save…"), Some("msg.save"));
+            add(
+                &section,
+                "save",
+                "Save…",
+                Box::new(move |_, ui| {
+                    let window = ui.window.clone().upcast();
+                    glib::spawn_future_local(files::save(ui, window, attachment.clone()));
+                }),
+            );
+        } else if attachments.len() > 1 {
+            add(
+                &section,
+                "save",
+                "Save All…",
+                Box::new(move |_, ui| {
+                    let window = ui.window.clone().upcast();
+                    glib::spawn_future_local(files::save_all(ui, window, attachments.clone()));
+                }),
+            );
         }
-        if message.outgoing && message.body != MessageBody::Deleted && message.status != MessageStatus::Failed {
-            let delete = gio::SimpleAction::new("delete", None);
-            let id = message.id.clone();
-            delete.connect_activate(clone!(
-                #[weak(rename_to = view)]
-                self,
-                move |_, _| {
-                    let id = id.clone();
-                    glib::spawn_future_local(async move { view.delete(id).await });
-                }
-            ));
-            actions.add_action(&delete);
-            menu.append(Some("Delete for Everyone"), Some("msg.delete"));
+        end(&mut section);
+        if message.outgoing && message.body != MessageBody::Deleted && sent && !is_event(message) {
+            let ids = ids.clone();
+            add(
+                &section,
+                "delete",
+                "Delete for Everyone…",
+                Box::new(move |view, _| drop(glib::spawn_future_local(view.delete(ids.clone())))),
+            );
         }
+        end(&mut section);
         if menu.n_items() == 0 {
             return;
         }
@@ -3281,6 +3281,30 @@ impl ConversationView {
             }
         ));
         bubble.add_controller(keys);
+    }
+
+    /// Any emoji, for a reaction to that message. `mine` is there already.
+    fn choose_reaction(self: &Rc<Self>, bubble: &gtk::Box, id: &str, mine: Option<String>) {
+        let chooser = gtk::EmojiChooser::new();
+        chooser.set_parent(bubble);
+        if let Some((x, y)) = self.menu_at.get() {
+            chooser.set_pointing_to(Some(&gdk::Rectangle::new(x, y, 1, 1)));
+        }
+        let id = id.to_owned();
+        chooser.connect_emoji_picked(clone!(
+            #[weak(rename_to = view)]
+            self,
+            move |_, emoji| {
+                // Choosing your current reaction again takes it back.
+                view.react(&id, (mine.as_deref() != Some(emoji)).then(|| emoji.to_owned()));
+            }
+        ));
+        chooser.connect_closed(|chooser| {
+            // Unparent once it's done closing, not from inside its own signal.
+            let chooser = chooser.clone();
+            glib::idle_add_local_once(move || chooser.unparent());
+        });
+        chooser.popup();
     }
 
     /// Change a message of yours where it is: its text turns into a box.
@@ -3417,21 +3441,20 @@ impl ConversationView {
         }
     }
 
-    async fn delete(self: Rc<Self>, message_id: String) {
+    async fn delete(self: Rc<Self>, message_ids: Vec<String>) {
         let Some(ui) = self.ui.upgrade() else { return };
-        if !dialogs::confirm(
-            &ui.window,
-            "Delete for Everyone?",
-            "It disappears for everyone in this conversation.",
-            "Delete",
-        )
-        .await
-        {
+        let (heading, body) = match message_ids.len() {
+            1 => ("Delete Message?".to_owned(), "It disappears for everyone in this chat."),
+            several => (format!("Delete All {several}?"), "They disappear for everyone in this chat."),
+        };
+        if !dialogs::confirm(&ui.window, &heading, body, "Delete").await {
             return;
         }
-        let (client, id) = (ui.client.clone(), self.id.clone());
-        if let Err(error) = rt::run(async move { client.delete_message(&id, &message_id).await }).await {
-            ui.toast(&error.to_string());
+        for message_id in message_ids {
+            let (client, id) = (ui.client.clone(), self.id.clone());
+            if let Err(error) = rt::run(async move { client.delete_message(&id, &message_id).await }).await {
+                return ui.toast(&error.to_string());
+            }
         }
     }
 
@@ -3456,6 +3479,7 @@ impl ConversationView {
         }
         buffer.set_text("");
         self.new_from.take();
+        self.back_to_newest();
         self.stick_to_bottom.set(true);
         // Down to it, also from further up.
         self.gliding.set(Glide::Wanted);
@@ -3605,21 +3629,15 @@ impl ConversationView {
             ));
             tile.add_overlay(&remove);
             if let Some(picture) = pending.picture.clone() {
-                let bytes = pending.bytes.clone();
+                let (name, bytes) = (pending.name.clone(), pending.bytes.clone());
                 let click = gtk::GestureClick::new();
                 click.connect_released(clone!(
                     #[weak(rename_to = view)]
                     self,
                     move |_, _, _, _| {
-                        let Some(ui) = view.ui.upgrade() else { return };
-                        let parent = Some(ui.window.clone().upcast::<gtk::Window>());
-                        let large = media::show_large(parent, Some(picture.upcast_ref()), None);
-                        let bytes = bytes.clone();
-                        glib::spawn_future_local(async move {
-                            if let Ok(Ok(texture)) = gio::spawn_blocking(move || pictures::large(&bytes)).await {
-                                large.set_paintable(Some(&texture));
-                            }
-                        });
+                        if let Some(ui) = view.ui.upgrade() {
+                            viewer::preview(&ui, &name, picture.clone(), bytes.clone());
+                        }
                     }
                 ));
                 shown.add_controller(click);
@@ -3656,240 +3674,8 @@ impl ConversationView {
             }
         }
     }
-
-    /// Set (or with `None`, remove) this group's picture.
-    async fn set_group_picture(&self, ui: &Rc<Ui>, image: Option<Vec<u8>>) {
-        let (client, id) = (ui.client.clone(), self.id.clone());
-        match rt::run(async move { client.set_group_picture(&id, image.as_deref(), "image/png").await }).await {
-            Ok(()) => {
-                ui.pictures.forget(&self.id);
-                self.refresh_header();
-                ui.queue_refresh();
-            }
-            Err(error) => ui.toast(&format!("Couldn't change the group's picture: {error}")),
-        }
-    }
-
-    fn add_actions(self: &Rc<Self>, conversation: &Conversation) {
-        let actions = gio::SimpleActionGroup::new();
-        let add = |name: &str, run: fn(Rc<ConversationView>, Rc<Ui>)| {
-            let action = gio::SimpleAction::new(name, None);
-            action.connect_activate(clone!(
-                #[weak(rename_to = view)]
-                self,
-                move |_, _| {
-                    if let Some(ui) = view.ui.upgrade() {
-                        run(view, ui);
-                    }
-                }
-            ));
-            actions.add_action(&action);
-        };
-        add("safety", |view, ui| view.show_safety(&ui));
-        add("details", |view, ui| view.show_details(&ui));
-        add("add-people", |view, ui| {
-            glib::spawn_future_local(async move {
-                let there: HashSet<String> = view
-                    .conversation()
-                    .map(|conversation| conversation.members.into_iter().map(|member| member.user_id).collect())
-                    .unwrap_or_default();
-                let known = ui.people().into_iter().filter(|person| !there.contains(&person.user_id)).collect();
-                let Some(names) = dialogs::ask_people(&ui, known).await else {
-                    return;
-                };
-                let (client, id) = (ui.client.clone(), view.id.clone());
-                if let Err(error) = rt::run(async move { client.add_members(&id, &names).await }).await {
-                    ui.toast(&error.to_string());
-                }
-            });
-        });
-        add("rename", |view, ui| {
-            glib::spawn_future_local(async move {
-                let current = view.title();
-                let Some(name) =
-                    dialogs::ask_text(&ui.window, "Rename Group", "", "Group name", &current, "Rename").await
-                else {
-                    return;
-                };
-                let (client, id) = (ui.client.clone(), view.id.clone());
-                if let Err(error) = rt::run(async move { client.rename_group(&id, &name).await }).await {
-                    ui.toast(&error.to_string());
-                }
-            });
-        });
-        add("picture", |view, ui| {
-            glib::spawn_future_local(async move {
-                match crate::pictures::choose(&ui.window).await {
-                    Some(Ok(image)) => view.set_group_picture(&ui, Some(image.to_vec())).await,
-                    Some(Err(problem)) => ui.toast(&problem),
-                    None => {}
-                }
-            });
-        });
-        add("remove-picture", |view, ui| {
-            glib::spawn_future_local(async move { view.set_group_picture(&ui, None).await });
-        });
-        add("leave", |view, ui| {
-            glib::spawn_future_local(async move {
-                if !dialogs::confirm(&ui.window, "Leave Group?", "You won't get its messages any more.", "Leave").await
-                {
-                    return;
-                }
-                let (client, id) = (ui.client.clone(), view.id.clone());
-                match rt::run(async move { client.leave(&id).await }).await {
-                    Ok(()) => ui.close_conversation(),
-                    Err(error) => ui.toast(&error.to_string()),
-                }
-            });
-        });
-        add("block", |view, ui| {
-            glib::spawn_future_local(async move {
-                let Some(conversation) = view.conversation() else {
-                    return;
-                };
-                let Some(person) = conversation.members.first().cloned() else {
-                    return;
-                };
-                if !dialogs::confirm(
-                    &ui.window,
-                    &format!("Block {}?", person.username),
-                    "They won't be able to add you to conversations, and this conversation is hidden.",
-                    "Block",
-                )
-                .await
-                {
-                    return;
-                }
-                let client = ui.client.clone();
-                match rt::run(async move { client.block(&person.user_id).await }).await {
-                    Ok(()) => ui.close_conversation(),
-                    Err(error) => ui.toast(&error.to_string()),
-                }
-            });
-        });
-        let muting = gio::SimpleAction::new("mute", Some(glib::VariantTy::INT64));
-        muting.connect_activate(clone!(
-            #[weak(rename_to = view)]
-            self,
-            move |_, minutes| {
-                if let (Some(ui), Some(minutes)) = (view.ui.upgrade(), minutes.and_then(|minutes| minutes.get())) {
-                    mute(&ui, &view.id, minutes);
-                }
-            }
-        ));
-        actions.add_action(&muting);
-        let _ = conversation;
-        self.root.insert_action_group("conv", Some(&actions));
-        *self.actions.borrow_mut() = Some(actions);
-    }
-
-    fn show_safety(&self, ui: &Rc<Ui>) {
-        let Some(conversation) = self.conversation() else {
-            return;
-        };
-        let list = gtk::ListBox::new();
-        list.add_css_class("boxed-list");
-        list.set_selection_mode(gtk::SelectionMode::None);
-        for person in &conversation.members {
-            let number = ui.client.safety_number(&person.user_id).unwrap_or_else(|_| "Unknown".into());
-            let row = adw::ActionRow::builder().title(&person.username).subtitle(&number).build();
-            row.add_css_class("property");
-            let verified = gtk::Switch::builder()
-                .active(person.verified)
-                .valign(gtk::Align::Center)
-                .tooltip_text("Verified")
-                .build();
-            let user_id = person.user_id.clone();
-            verified.connect_active_notify(clone!(
-                #[weak]
-                ui,
-                move |switch| {
-                    if let Err(error) = ui.client.set_verified(&user_id, switch.is_active()) {
-                        ui.toast(&error.to_string());
-                    }
-                }
-            ));
-            row.add_suffix(&verified);
-            list.append(&row);
-        }
-        let dialog = adw::AlertDialog::new(
-            Some("Safety Numbers"),
-            Some(
-                "Compare these numbers with each person, in person or on a call. If they match, turn on Verified. You'll be warned if they ever change.",
-            ),
-        );
-        dialog.set_extra_child(Some(&list));
-        dialog.add_response("close", "Done");
-        dialog.present(Some(&ui.window));
-    }
 }
 
-fn menu_for(conversation: &Conversation, has_picture: bool) -> gio::Menu {
-    let menu = gio::Menu::new();
-    let left = conversation.state == ConversationState::Left;
-    match conversation.kind {
-        ConversationKind::Group => {
-            menu.append(Some("Safety Numbers"), Some("conv.safety"));
-            if !left {
-                menu.append(Some("Add People…"), Some("conv.add-people"));
-                menu.append(Some("Rename…"), Some("conv.rename"));
-                menu.append(Some("Change Picture…"), Some("conv.picture"));
-                if has_picture {
-                    menu.append(Some("Remove Picture"), Some("conv.remove-picture"));
-                }
-                menu.append(Some("Leave Group…"), Some("conv.leave"));
-            }
-        }
-        _ => {
-            menu.append(Some("Safety Number"), Some("conv.safety"));
-            menu.append(Some("Block…"), Some("conv.block"));
-        }
-    }
-    if !left {
-        let quiet = gio::Menu::new();
-        add_mute(&quiet, conversation, "conv.mute");
-        menu.prepend_section(None, &quiet);
-    }
-    menu
-}
-
-/// How long a conversation can be muted for, in minutes. `ALWAYS`: until
-/// it's turned back on.
-const MUTE_FOR: [(&str, i64); 4] =
-    [("For 1 Hour", 60), ("For 8 Hours", 8 * 60), ("For 1 Week", 7 * 24 * 60), ("Until You Turn It Back On", ALWAYS)];
-const ALWAYS: i64 = -1;
-const MUTED_MEANS: &str = "No notifications, except for calls";
-
-/// Muting a conversation, or having it notify again. `action` takes how
-/// many minutes, none to have it notify.
-pub fn add_mute(menu: &gio::Menu, conversation: &Conversation, action: &str) {
-    if conversation.muted {
-        menu.append(Some("Unmute"), Some(&format!("{action}(int64 0)")));
-        return;
-    }
-    let times = gio::Menu::new();
-    for (label, minutes) in MUTE_FOR {
-        times.append(Some(label), Some(&format!("{action}(int64 {minutes})")));
-    }
-    menu.append_submenu(Some("Mute"), &times);
-}
-
-pub fn mute(ui: &Ui, conversation_id: &str, minutes: i64) {
-    let until = (minutes > 0).then(|| crate::clock::now_ms() + minutes * 60_000);
-    if let Err(error) = ui.client.set_muted(conversation_id, minutes != 0, until) {
-        ui.toast(&error.to_string());
-    }
-}
-
-/// "Muted until 9:30 PM", or just "Muted".
-fn muted_note(conversation: &Conversation) -> String {
-    match conversation.muted_until {
-        Some(until) => format!("Muted until {}", crate::clock::brief_ahead(until)),
-        None => "Muted".to_owned(),
-    }
-}
-
-/// The attachment's type, guessed from its name when the sender didn't say.
 /// Sending usually takes a moment; only say so when it takes longer.
 const SLOW_SEND: Duration = Duration::from_millis(1500);
 
@@ -3897,7 +3683,7 @@ const SLOW_SEND: Duration = Duration::from_millis(1500);
 fn unsent(message: &Message, part: &Part) -> Vec<String> {
     let members = match part {
         Part::Leads(members) => members.as_slice(),
-        Part::Alone | Part::Follows => std::slice::from_ref(message),
+        Part::Alone | Part::Gone(_) | Part::Follows => std::slice::from_ref(message),
     };
     let failed = |member: &&Message| {
         member.status == MessageStatus::Failed
@@ -3911,6 +3697,11 @@ fn editable(message: &Message) -> bool {
     message.outgoing && matches!(message.body, MessageBody::Text { .. }) && message.status != MessageStatus::Failed
 }
 
+/// A call or a notice, rather than something someone wrote or sent.
+fn is_event(message: &Message) -> bool {
+    matches!(message.body, MessageBody::Call { .. } | MessageBody::Notice { .. })
+}
+
 fn sending_slowly(message: &Message) -> bool {
     let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as i64;
     message.status == MessageStatus::Sending && now - message.sent_at >= SLOW_SEND.as_millis() as i64
@@ -3921,24 +3712,16 @@ fn sending_slowly(message: &Message) -> bool {
 fn notes(message: &Message, newest: bool, group: bool) -> String {
     let mut notes = Vec::new();
     if message.edited {
-        notes.push("edited".to_owned());
+        notes.push("Edited".to_owned());
     }
     match message.status {
-        MessageStatus::Sending if sending_slowly(message) => notes.push("sending…".to_owned()),
-        MessageStatus::Failed => notes.push("not sent".to_owned()),
+        MessageStatus::Sending if sending_slowly(message) => notes.push("Sending…".to_owned()),
+        MessageStatus::Failed => notes.push("Not sent".to_owned()),
         // A group shows who instead, with their pictures.
-        MessageStatus::Sent if newest && message.seen_by > 0 && !group => notes.push("seen".to_owned()),
+        MessageStatus::Sent if newest && message.seen_by > 0 && !group => notes.push("Seen".to_owned()),
         _ => {}
     }
     notes.join(" · ")
-}
-
-fn mime_of(attachment: &Attachment) -> String {
-    if !attachment.mime.is_empty() && attachment.mime != "application/octet-stream" {
-        return attachment.mime.clone();
-    }
-    let (content_type, _) = gio::content_type_guess(Some(attachment.name.as_str()), None::<&[u8]>);
-    gio::content_type_get_mime_type(&content_type).map(|mime| mime.to_string()).unwrap_or_default()
 }
 
 fn text_of(message: &Message) -> String {
@@ -3985,7 +3768,7 @@ fn shown(ui: &Ui, message: &Message, previous: Option<&Message>, newest_mine: bo
         heading: !continues,
         notes: match &part {
             Part::Leads(_) if message.status != MessageStatus::Failed && !unsent(message, &part).is_empty() => {
-                "some not sent".to_owned()
+                "Some not sent".to_owned()
             }
             _ => notes(message, newest_mine, group),
         },
@@ -4006,56 +3789,6 @@ fn same_day(a: i64, b: i64) -> bool {
     day(a) == day(b)
 }
 
-/// The text as markup, formatted (see the core's `markup`) with its links
-/// clickable, unless it's plain. One label for it all, so selecting and
-/// copying work across it.
-fn formatted(text: &str) -> Option<String> {
-    use tether_core::markup::{Block, Span};
-    let blocks = tether_core::markup::format(text);
-    if let [Block::Paragraph(spans)] = blocks.as_slice()
-        && spans.iter().all(|span| Span { text: String::new(), ..span.clone() } == Span::default())
-    {
-        return None;
-    }
-    let shaded = "bgcolor=\"#808080\" bgalpha=\"18%\"";
-    let spans = |spans: &[Span]| {
-        let mut markup = String::new();
-        for span in spans {
-            let mut piece = glib::markup_escape_text(&span.text).to_string();
-            if let Some(link) = &span.link {
-                piece = format!("<a href=\"{}\" title=\"\">{piece}</a>", glib::markup_escape_text(link));
-            }
-            if span.code {
-                piece = format!("<span font_family=\"monospace\" {shaded}>{piece}</span>");
-            }
-            for (on, tag) in [(span.strike, "s"), (span.italic, "i"), (span.bold, "b")] {
-                if on {
-                    piece = format!("<{tag}>{piece}</{tag}>");
-                }
-            }
-            markup += &piece;
-        }
-        markup
-    };
-    let lines: Vec<String> = blocks
-        .iter()
-        .map(|block| match block {
-            Block::Paragraph(parts) => spans(parts),
-            Block::Code(code) => {
-                format!("<span font_family=\"monospace\" {shaded}>{}</span>", glib::markup_escape_text(code))
-            }
-            Block::Quote(parts) => {
-                let bar = "<span fgalpha=\"40%\">▎</span> ";
-                format!("<span fgalpha=\"75%\">{bar}{}</span>", spans(parts).replace('\n', &format!("\n{bar}")))
-            }
-            Block::Item { marker, indent, spans: parts } => {
-                format!("{}<span fgalpha=\"75%\">{marker}</span> {}", "    ".repeat(usize::from(*indent)), spans(parts))
-            }
-        })
-        .collect();
-    Some(lines.join("\n"))
-}
-
 /// "3:45 PM", or "15:45".
 fn clock_time(milliseconds: i64) -> String {
     glib::DateTime::from_unix_local(milliseconds / 1000).map(|time| crate::clock::time(&time)).unwrap_or_default()
@@ -4064,13 +3797,6 @@ fn clock_time(milliseconds: i64) -> String {
 /// The same without AM or PM, for the narrow space beside a message.
 fn short_time(milliseconds: i64) -> String {
     clock_time(milliseconds).split(' ').next().unwrap_or_default().to_owned()
-}
-
-/// "Monday, December 21, 3:45 PM".
-fn full_time(milliseconds: i64) -> String {
-    let Ok(time) = glib::DateTime::from_unix_local(milliseconds / 1000) else { return String::new() };
-    let day = time.format("%A, %B %-e").map(|day| day.to_string()).unwrap_or_default();
-    format!("{day}, {}", crate::clock::time(&time))
 }
 
 /// "Today", "Yesterday", "Monday, December 21", with the year when it's another.
@@ -4109,80 +3835,6 @@ fn add_dividers(row: &gtk::Box, day: Option<&str>, new: bool) {
     }
 }
 
-/// A file: what it is, how big, and a button to save it.
-fn file_card(ui: &Rc<Ui>, attachment: &Attachment) -> gtk::Widget {
-    let mime = mime_of(attachment);
-    let icon = match mime.split('/').next() {
-        Some("image") => "image-x-generic-symbolic",
-        Some("audio") => "audio-x-generic-symbolic",
-        _ => "text-x-generic-symbolic",
-    };
-    let icon = gtk::Image::from_icon_name(icon);
-    icon.add_css_class("file-icon");
-    let name = gtk::Label::builder()
-        .label(&attachment.name)
-        .ellipsize(gtk::pango::EllipsizeMode::Middle)
-        .max_width_chars(36)
-        .xalign(0.0)
-        .build();
-    let size = gtk::Label::builder().label(glib::format_size(attachment.size)).xalign(0.0).build();
-    size.add_css_class("meta");
-    let words = gtk::Box::builder().orientation(gtk::Orientation::Vertical).valign(gtk::Align::Center).build();
-    words.append(&name);
-    words.append(&size);
-    let save = gtk::Button::builder()
-        .icon_name("document-save-symbolic")
-        .tooltip_text("Save")
-        .valign(gtk::Align::Center)
-        .margin_start(8)
-        .build();
-    save.add_css_class("flat");
-    save.add_css_class("circular");
-    let attachment = attachment.clone();
-    save.connect_clicked(clone!(
-        #[weak]
-        ui,
-        move |_| drop(glib::spawn_future_local(save_attachment(ui, attachment.clone())))
-    ));
-    let card = gtk::Box::builder().spacing(10).halign(gtk::Align::Start).build();
-    card.add_css_class("card-line");
-    card.append(&icon);
-    card.append(&words);
-    card.append(&save);
-    card.upcast()
-}
-
-/// The decrypted bytes of an attachment, from the cache or the server.
-async fn fetch(ui: &Rc<Ui>, attachment: &Attachment) -> Option<glib::Bytes> {
-    if let Some(bytes) = ui.files.borrow().get(&attachment.file_id()) {
-        return Some(bytes.clone());
-    }
-    let (client, wanted) = (ui.client.clone(), attachment.clone());
-    match rt::run(async move { client.download_attachment(&wanted).await }).await {
-        Ok(bytes) => {
-            let bytes = glib::Bytes::from_owned(bytes);
-            ui.files.borrow_mut().insert(attachment.file_id(), bytes.clone());
-            Some(bytes)
-        }
-        Err(error) => {
-            ui.toast(&format!("Couldn't get {}: {error}", attachment.name));
-            None
-        }
-    }
-}
-
-/// Keep what's shown of a picture or video, and its size for next time.
-fn remember(ui: &Ui, attachment: &Attachment, texture: &gdk::Texture) {
-    ui.thumbnails.put(&attachment.file_id(), texture);
-    // Most are known already, from the file itself.
-    if ui.client.media_size(attachment).is_none()
-        && let Err(error) =
-            ui.client.set_media_size(attachment, Some((texture.width() as u32, texture.height() as u32)))
-    {
-        tracing::warn!("couldn't remember a picture's size: {error}");
-    }
-}
-
 /// How big an album's pages are: room for each picture whole, at most
 /// [`ALBUM_PAGE`] either way. Sizes not known yet don't count.
 fn album_page(sizes: impl Iterator<Item = Option<(u32, u32)>>) -> (i32, i32) {
@@ -4198,87 +3850,6 @@ fn album_page(sizes: impl Iterator<Item = Option<(u32, u32)>>) -> (i32, i32) {
         .map_or((ALBUM_PAGE as i32, ALBUM_PAGE as i32 * 3 / 4), |(width, height)| (width.max(160), height.max(120)))
 }
 
-/// "3 photos", "2 photos, 1 video", "4 files".
-fn album_summary(attachments: &[(&str, &Attachment)]) -> String {
-    let (mut photos, mut videos) = (0, 0);
-    for (_, attachment) in attachments {
-        let mime = mime_of(attachment);
-        if mime.starts_with("image/") {
-            photos += 1;
-        } else if mime.starts_with("video/") {
-            videos += 1;
-        }
-    }
-    let files = attachments.len() - photos - videos;
-    let count = |number: usize, one: &str, many: &str| match number {
-        0 => None,
-        1 => Some(format!("1 {one}")),
-        _ => Some(format!("{number} {many}")),
-    };
-    [count(photos, "photo", "photos"), count(videos, "video", "videos"), count(files, "file", "files")]
-        .into_iter()
-        .flatten()
-        .collect::<Vec<_>>()
-        .join(", ")
-}
-
-/// Save everything sent together into a folder, each under its own name.
-async fn save_all(ui: Rc<Ui>, attachments: Vec<Attachment>) {
-    let dialog = gtk::FileDialog::builder().title("Save All To").build();
-    let Ok(folder) = dialog.select_folder_future(Some(&ui.window)).await else {
-        return;
-    };
-    let Some(folder) = folder.path() else { return };
-    let mut saved = 0;
-    for attachment in &attachments {
-        let Some(bytes) = fetch(&ui, attachment).await else { continue };
-        let path = free_name(&folder, &attachment.name);
-        let data = bytes.to_vec();
-        match rt::run(async move { tokio::fs::write(&path, data).await }).await {
-            Ok(()) => saved += 1,
-            Err(error) => {
-                ui.toast(&format!("Couldn't save {}: {error}", attachment.name));
-                return;
-            }
-        }
-    }
-    ui.toast(&format!("Saved {saved} of {}", attachments.len()));
-}
-
-/// `name` in `folder`, numbered if something there has that name already.
-fn free_name(folder: &std::path::Path, name: &str) -> std::path::PathBuf {
-    // Only the name: what came in a message mustn't point anywhere else.
-    let name = std::path::Path::new(name).file_name().and_then(|name| name.to_str()).unwrap_or("file");
-    let path = folder.join(name);
-    if !path.exists() {
-        return path;
-    }
-    let (stem, extension) = match name.rsplit_once('.') {
-        Some((stem, extension)) if !stem.is_empty() => (stem, format!(".{extension}")),
-        _ => (name, String::new()),
-    };
-    (2..)
-        .map(|number| folder.join(format!("{stem} ({number}){extension}")))
-        .find(|path| !path.exists())
-        .expect("some number is free")
-}
-
-async fn save_attachment(ui: Rc<Ui>, attachment: Attachment) {
-    let dialog = gtk::FileDialog::builder().title("Save File").initial_name(attachment.name.as_str()).build();
-    let Ok(file) = dialog.save_future(Some(&ui.window)).await else {
-        return;
-    };
-    let Some(path) = file.path() else { return };
-    let Some(bytes) = fetch(&ui, &attachment).await else {
-        return;
-    };
-    let data = bytes.to_vec();
-    match rt::run(async move { tokio::fs::write(&path, data).await }).await {
-        Ok(()) => ui.toast(&format!("Saved {}", attachment.name)),
-        Err(error) => ui.toast(&format!("Couldn't save: {error}")),
-    }
-}
-
 #[cfg(test)]
 mod album_tests {
     use super::*;
@@ -4290,36 +3861,5 @@ mod album_tests {
         assert_eq!(album_page([Some((1920, 1080)), Some((1080, 2400)), None].into_iter()), (320, 320));
         assert_eq!(album_page([None, None].into_iter()), (320, 240));
         assert_eq!(album_page([Some((32, 32))].into_iter()), (160, 120));
-    }
-
-    #[test]
-    fn saving_all_never_overwrites_or_leaves_the_folder() {
-        let folder = std::env::temp_dir().join(format!("tether-save-all-{}", std::process::id()));
-        std::fs::create_dir_all(&folder).unwrap();
-        assert_eq!(free_name(&folder, "a.png"), folder.join("a.png"));
-        std::fs::write(folder.join("a.png"), b"x").unwrap();
-        assert_eq!(free_name(&folder, "a.png"), folder.join("a (2).png"));
-        std::fs::write(folder.join("a (2).png"), b"x").unwrap();
-        assert_eq!(free_name(&folder, "a.png"), folder.join("a (3).png"));
-        assert_eq!(free_name(&folder, "../../etc/passwd"), folder.join("passwd"));
-        std::fs::remove_dir_all(&folder).unwrap();
-    }
-}
-
-#[cfg(test)]
-mod format_tests {
-    use super::*;
-
-    #[test]
-    fn formatted_text_is_valid_markup() {
-        assert_eq!(formatted("just text"), None);
-        let text = "**bold <b>** _it_ ~~gone~~ `a&b` https://a.example/x_y\n> quote\n> two\n  - item\n```\nfn x() -> &'a T {}\n```";
-        let markup = formatted(text).unwrap();
-        // Links are GTK's own addition to Pango's markup.
-        let opening = markup.find("<a ").unwrap();
-        let closing = opening + markup[opening..].find('>').unwrap() + 1;
-        let markup = format!("{}{}", &markup[..opening], &markup[closing..]).replace("</a>", "");
-        let (_, shown, _) = gtk::pango::parse_markup(&markup, '\0').unwrap();
-        assert_eq!(shown, "bold <b> it gone a&b https://a.example/x_y\n▎ quote\n▎ two\n    • item\nfn x() -> &'a T {}");
     }
 }

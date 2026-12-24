@@ -156,6 +156,14 @@ async fn groups_add_remove_and_leave() {
     assert_eq!(members, ["dave"]);
     assert!(notices(&dave, &group).contains(&"bob left.".to_string()));
 
+    // It stays on his list until he takes it off.
+    let listed = |client: &tether_core::Client| client.conversations().unwrap().iter().any(|chat| chat.id == group);
+    assert!(listed(&bob));
+    bob.forget(&group).unwrap();
+    assert!(!listed(&bob) && texts(&bob, &group).is_empty());
+    assert!(matches!(alice.forget(&group), Err(Error::Invalid(_))), "only one that was left");
+    assert!(listed(&alice));
+
     // Carol can be added back.
     alice.add_members(&group, &["carol".into()]).await.unwrap();
     alice.send_text(&group, "welcome back").await.unwrap();
@@ -361,6 +369,10 @@ async fn blocking_stops_new_conversations() {
     let attempt = mallory.start_dm("alice").await;
     alice.sync().await.unwrap();
     assert!(alice.conversations().unwrap().is_empty(), "{attempt:?}");
+    let blocked: Vec<String> = alice.blocked().unwrap().into_iter().map(|person| person.username).collect();
+    assert_eq!(blocked, ["mallory"]);
+    alice.unblock(&found.user_id).await.unwrap();
+    assert!(alice.blocked().unwrap().is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread")]

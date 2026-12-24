@@ -7,7 +7,7 @@ use adw::prelude::*;
 use gtk::glib::{self, clone};
 use tether_core::{Client, ClientConfig};
 
-use crate::{default_server, platform, rt};
+use crate::{default_server, people, platform, rt};
 
 type Done = Rc<dyn Fn(Client)>;
 
@@ -58,10 +58,29 @@ fn column() -> gtk::Box {
 fn pill(label: &str, suggested: bool) -> gtk::Button {
     let button = gtk::Button::builder().label(label).halign(gtk::Align::Center).build();
     button.add_css_class("pill");
+    button.set_width_request(220);
     if suggested {
         button.add_css_class("suggested-action");
     }
     button
+}
+
+/// The button can be pressed once what's typed could be right.
+fn only_with(button: &gtk::Button, rows: &[&adw::EntryRow], fits: impl Fn(&[glib::GString]) -> bool + 'static) {
+    let all: Vec<_> = rows.iter().map(|row| (*row).downgrade()).collect();
+    let check = Rc::new(clone!(
+        #[weak]
+        button,
+        move || {
+            let texts: Vec<_> = all.iter().filter_map(|row| Some(row.upgrade()?.text())).collect();
+            button.set_sensitive(texts.len() == all.len() && fits(&texts));
+        }
+    ));
+    for row in rows {
+        let check = check.clone();
+        row.connect_changed(move |_| check());
+    }
+    check();
 }
 
 fn error_label() -> gtk::Label {
@@ -80,8 +99,8 @@ pub fn show(window: &adw::ApplicationWindow, config: ClientConfig, done: impl Fn
         .description("Private messages and calls, encrypted end to end.")
         .build();
     let buttons = gtk::Box::new(gtk::Orientation::Vertical, 12);
-    let create = pill("Create Account", true);
-    let link = pill("Link This Device", false);
+    let create = pill("Create an Account", true);
+    let link = pill("I Already Have One", false);
     let restore = gtk::Button::builder().label("Restore with Recovery Key").halign(gtk::Align::Center).build();
     restore.add_css_class("flat");
     buttons.append(&create);
@@ -120,9 +139,7 @@ fn create_page(config: ClientConfig, done: Done) -> adw::NavigationPage {
     let server = entry_row("Server", &default_server());
     let content = column();
     let account = group("Your account", &[&username]);
-    account.set_description(Some(
-        "3 to 32 lowercase letters, digits, _ or ., starting with a letter. People find you by it.",
-    ));
+    account.set_description(Some(&format!("People find you by it. {}", people::USERNAMES)));
     content.append(&account);
     content.append(&options(&device, &server));
     let error = error_label();
@@ -140,11 +157,16 @@ fn create_page(config: ClientConfig, done: Done) -> adw::NavigationPage {
     content.append(&terms);
     let button = pill("Agree and Create Account", true);
     content.append(&button);
+    only_with(&button, &[&username], |texts| people::username(&texts[0]).is_some());
     // Enter does it too, and the box is ready to type in.
     username.connect_entry_activated(clone!(
         #[weak]
         button,
-        move |_| button.emit_clicked()
+        move |_| {
+            if button.is_sensitive() {
+                button.emit_clicked();
+            }
+        }
     ));
     username.connect_map(|username| {
         username.grab_focus();
@@ -187,7 +209,7 @@ fn create_page(config: ClientConfig, done: Done) -> adw::NavigationPage {
             ));
         }
     ));
-    page("Create Account", &content)
+    page("Create an Account", &content)
 }
 
 fn restore_page(config: ClientConfig, done: Done) -> adw::NavigationPage {
@@ -198,9 +220,8 @@ fn restore_page(config: ClientConfig, done: Done) -> adw::NavigationPage {
     let content = column();
     let explain = gtk::Label::builder()
         .label(
-            "Use this if you've lost every device with Tether on it. Your conversations come back, and the \
-             people in them add this device back as they come online. Any other device still signed in to \
-             your account is signed out.",
+            "For when you've lost every device with Tether on it. Your chats come back, and you can write in each \
+             of them once someone in it comes online. Devices still signed in to your account are signed out.",
         )
         .wrap(true)
         .build();
@@ -214,10 +235,27 @@ fn restore_page(config: ClientConfig, done: Done) -> adw::NavigationPage {
     content.append(&error);
     let button = pill("Restore Account", true);
     content.append(&button);
+    only_with(&button, &[&username, key.upcast_ref()], |texts| {
+        people::username(&texts[0]).is_some() && !texts[1].trim().is_empty()
+    });
+    username.connect_map(|username| {
+        username.grab_focus();
+    });
+    username.connect_entry_activated(clone!(
+        #[weak]
+        key,
+        move |_| {
+            key.grab_focus();
+        }
+    ));
     key.connect_entry_activated(clone!(
         #[weak]
         button,
-        move |_| button.emit_clicked()
+        move |_| {
+            if button.is_sensitive() {
+                button.emit_clicked();
+            }
+        }
     ));
     button.connect_clicked(clone!(
         #[weak]
@@ -262,7 +300,7 @@ fn restore_page(config: ClientConfig, done: Done) -> adw::NavigationPage {
             ));
         }
     ));
-    page("Restore Account", &content)
+    page("Restore Your Account", &content)
 }
 
 fn link_page(config: ClientConfig, done: Done) -> adw::NavigationPage {
@@ -270,42 +308,46 @@ fn link_page(config: ClientConfig, done: Done) -> adw::NavigationPage {
     let server = entry_row("Server", &default_server());
     let content = column();
     let explain = gtk::Label::builder()
-        .label("Use this if you already have Tether on another device. You'll get a code to approve there.")
+        .label("Use the account you have on another device. You get a code here, to type in there.")
         .wrap(true)
         .build();
     // The form hides while the code shows, so the code is never below the fold.
     let form = gtk::Box::new(gtk::Orientation::Vertical, 24);
     form.append(&explain);
     form.append(&options(&device, &server));
-    let button = pill("Get Link Code", true);
+    let button = pill("Get a Code", true);
     form.append(&button);
     content.append(&form);
     let error = error_label();
     content.append(&error);
 
-    let code_group = adw::PreferencesGroup::builder()
-        .title("Link code")
-        .description("On your other device, open the menu, choose Link Another Device, and type this code. It works for 10 minutes.")
-        .visible(false)
+    let code_group = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(18).visible(false).build();
+    let how = gtk::Label::builder()
+        .label(
+            "On a device that's already signed in, choose Link a Device and enter this code. It works for 10 minutes.",
+        )
+        .wrap(true)
+        .justify(gtk::Justification::Center)
         .build();
-    let code =
-        gtk::Label::builder().selectable(true).wrap(true).wrap_mode(gtk::pango::WrapMode::Char).xalign(0.0).build();
-    code.add_css_class("link-code");
-    code.add_css_class("title-1");
-    let copy = gtk::Button::builder().label("Copy Code").halign(gtk::Align::Start).build();
-    let waiting = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    let code = gtk::Label::builder().selectable(true).css_classes(["link-code", "title-1"]).build();
+    let copy = pill("Copy Code", false);
+    let waiting = gtk::Box::builder().spacing(8).halign(gtk::Align::Center).margin_top(12).build();
     waiting.append(&adw::Spinner::new());
-    waiting.append(&gtk::Label::new(Some("Waiting for approval…")));
-    let code_box = gtk::Box::new(gtk::Orientation::Vertical, 12);
-    code_box.append(&code);
-    code_box.append(&copy);
-    code_box.append(&waiting);
-    code_group.add(&code_box);
+    let wait = gtk::Label::new(Some("Waiting for your other device…"));
+    wait.add_css_class("dim-label");
+    waiting.append(&wait);
+    code_group.append(&how);
+    code_group.append(&code);
+    code_group.append(&copy);
+    code_group.append(&waiting);
     content.append(&code_group);
     copy.connect_clicked(clone!(
         #[weak]
         code,
-        move |button| button.clipboard().set_text(&code.text())
+        move |button| {
+            button.clipboard().set_text(&code.text());
+            button.set_label("Copied");
+        }
     ));
 
     button.connect_clicked(clone!(
@@ -321,6 +363,8 @@ fn link_page(config: ClientConfig, done: Done) -> adw::NavigationPage {
         code_group,
         #[weak]
         form,
+        #[weak]
+        copy,
         move |button| {
             let mut config = config.clone();
             config.server_url = server.text().trim().to_owned();
@@ -339,6 +383,8 @@ fn link_page(config: ClientConfig, done: Done) -> adw::NavigationPage {
                 code_group,
                 #[weak]
                 form,
+                #[weak]
+                copy,
                 async move {
                     let begun =
                         rt::run(async move { Client::begin_link(config, &device_name, platform()).await }).await;
@@ -352,8 +398,11 @@ fn link_page(config: ClientConfig, done: Done) -> adw::NavigationPage {
                         }
                     };
                     code.set_label(&pending.code());
+                    copy.set_label("Copy Code");
                     code_group.set_visible(true);
                     form.set_visible(false);
+                    // Not the code: a selectable label that's focused shows up selected.
+                    copy.grab_focus();
                     match rt::run(pending.wait()).await {
                         Ok(client) => done(client),
                         Err(problem) => {
@@ -368,5 +417,5 @@ fn link_page(config: ClientConfig, done: Done) -> adw::NavigationPage {
             ));
         }
     ));
-    page("Link This Device", &content)
+    page("Link This Computer", &content)
 }

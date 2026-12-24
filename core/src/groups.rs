@@ -413,6 +413,19 @@ impl Client {
         Err(Error::Invalid("The conversation kept changing. Try again.".into()))
     }
 
+    /// Take a conversation you're no longer in off the list, with everything
+    /// in it on this device.
+    pub fn forget(&self, conversation_id: &str) -> Result<()> {
+        if self.conversation(conversation_id)?.state != ConversationState::Left {
+            return Err(Error::Invalid("Leave it first.".into()));
+        }
+        self.db().execute("DELETE FROM messages WHERE group_id = ?1", params![conversation_id])?;
+        self.db()
+            .execute("UPDATE conversations SET unread = 0, pinned = 0 WHERE group_id = ?1", params![conversation_id])?;
+        self.emit(Event::ConversationsChanged);
+        Ok(())
+    }
+
     /// Accept a message request: its people become contacts.
     pub fn accept_request(&self, conversation_id: &str) -> Result<()> {
         let users: Vec<String> = {
@@ -1282,6 +1295,9 @@ impl Client {
                 // Not a new chat that didn't get anywhere: starting it again picks it up.
                 "SELECT group_id FROM conversations WHERE merged_into IS NULL AND (dm_peer IS NULL OR EXISTS
                  (SELECT 1 FROM messages WHERE messages.group_id = conversations.group_id))
+                 -- Nor one that was left, with nothing (any more) to read in it.
+                 AND (state != 'left' OR EXISTS (SELECT 1 FROM messages WHERE messages.group_id = conversations.group_id
+                     AND json_extract(body, '$.type') != 'notice'))
                  ORDER BY pinned DESC, COALESCE((SELECT MAX(received_at) FROM messages
                      WHERE messages.group_id = conversations.group_id), last_activity) DESC",
             )?
@@ -1402,6 +1418,16 @@ impl Client {
         )?;
         messages.reverse();
         Ok(messages)
+    }
+
+    /// The ones that came after `after` (a `received_at` time), oldest first:
+    /// to go on from a place further back.
+    pub fn messages_after(&self, conversation_id: &str, after: i64, limit: u32) -> Result<Vec<Message>> {
+        self.stored(
+            conversation_id,
+            "received_at > ?2 ORDER BY received_at LIMIT ?3",
+            params![conversation_id, after, limit],
+        )
     }
 
     /// The conversation's messages that `which` (the rest of the query)

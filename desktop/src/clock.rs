@@ -93,6 +93,15 @@ pub fn brief_ahead(milliseconds: i64) -> String {
     format!("{day}, {}", time(&at))
 }
 
+/// "Monday, December 21, 3:45 PM", with the year when it's another.
+pub fn full(milliseconds: i64) -> String {
+    let (Ok(at), Ok(now)) = (glib::DateTime::from_unix_local(milliseconds / 1000), glib::DateTime::now_local()) else {
+        return String::new();
+    };
+    let format = if at.year() == now.year() { "%A, %B %-e" } else { "%A, %B %-e, %Y" };
+    format!("{}, {}", at.format(format).map(|day| day.to_string()).unwrap_or_default(), time(&at))
+}
+
 /// Now, in milliseconds since 1970, like message times.
 pub fn now_ms() -> i64 {
     std::time::SystemTime::now()

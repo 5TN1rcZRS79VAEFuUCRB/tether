@@ -755,6 +755,17 @@ impl Client {
         Ok(())
     }
 
+    /// Everyone blocked here, by name: their chats are hidden, so this is
+    /// where to find them again.
+    pub fn blocked(&self) -> Result<Vec<Person>> {
+        let connection = self.db();
+        let ids: Vec<String> = connection
+            .prepare("SELECT user_id FROM users WHERE blocked = 1 ORDER BY username")?
+            .query_map([], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        ids.iter().filter_map(|id| person(&connection, id).transpose()).collect()
+    }
+
     /// Say whether someone is using Tether on this device right now. While
     /// they are, the account's other devices don't notify them of messages.
     pub fn set_in_use(&self, in_use: bool) {

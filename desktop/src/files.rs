@@ -1,0 +1,357 @@
+//! Files in messages: getting them, showing what they are, opening them with
+//! other programs and saving them.
+
+use std::{
+    path::{Path, PathBuf},
+    rc::Rc,
+};
+
+use adw::prelude::*;
+use gtk::{
+    gdk, gio,
+    glib::{self, clone},
+};
+use tether_core::Attachment;
+
+use crate::{media, pictures, rt, ui::Ui};
+
+/// Pictures and videos up to this size are fetched without asking.
+pub const INLINE_LIMIT: u64 = 20 * 1024 * 1024;
+
+/// The attachment's type, guessed from its name when the sender didn't say.
+pub fn mime_of(attachment: &Attachment) -> String {
+    if !attachment.mime.is_empty() && attachment.mime != "application/octet-stream" {
+        return attachment.mime.clone();
+    }
+    let (content_type, _) = gio::content_type_guess(Some(attachment.name.as_str()), None::<&[u8]>);
+    gio::content_type_get_mime_type(&content_type).map(|mime| mime.to_string()).unwrap_or_default()
+}
+
+pub fn is_video(attachment: &Attachment) -> bool {
+    mime_of(attachment).starts_with("video/")
+}
+
+/// Shown as itself, rather than as a file: a video, or a picture that isn't
+/// huge.
+pub fn viewable(attachment: &Attachment) -> bool {
+    let mime = mime_of(attachment);
+    (mime.starts_with("image/") && attachment.size <= INLINE_LIMIT) || mime.starts_with("video/")
+}
+
+/// The decrypted bytes of an attachment, from the cache or the server.
+pub async fn fetch(ui: &Rc<Ui>, attachment: &Attachment) -> Option<glib::Bytes> {
+    match try_fetch(ui, attachment).await {
+        Ok(bytes) => Some(bytes),
+        Err(error) => {
+            ui.toast(&format!("Couldn't get {}: {error}", attachment.name));
+            None
+        }
+    }
+}
+
+async fn try_fetch(ui: &Rc<Ui>, attachment: &Attachment) -> tether_core::Result<glib::Bytes> {
+    if let Some(bytes) = ui.files.borrow().get(&attachment.file_id()) {
+        return Ok(bytes.clone());
+    }
+    let (client, wanted) = (ui.client.clone(), attachment.clone());
+    let bytes = rt::run(async move { client.download_attachment(&wanted).await }).await?;
+    let bytes = glib::Bytes::from_owned(bytes);
+    ui.files.borrow_mut().insert(attachment.file_id(), bytes.clone());
+    Ok(bytes)
+}
+
+/// Keep what's shown of a picture or video, and its size for next time.
+pub fn remember(ui: &Ui, attachment: &Attachment, texture: &gdk::Texture) {
+    ui.thumbnails.put(&attachment.file_id(), texture);
+    // Most are known already, from the file itself.
+    if ui.client.media_size(attachment).is_none()
+        && let Err(error) =
+            ui.client.set_media_size(attachment, Some((texture.width() as u32, texture.height() as u32)))
+    {
+        tracing::warn!("couldn't remember a picture's size: {error}");
+    }
+}
+
+/// A picture, or a video's first frame, as conversations show it. Nothing
+/// is said when it can't be had.
+pub async fn thumbnail(ui: &Rc<Ui>, attachment: &Attachment) -> Option<gdk::Texture> {
+    if let Some(texture) = ui.thumbnails.get(&attachment.file_id()) {
+        return Some(texture);
+    }
+    if attachment.size > INLINE_LIMIT {
+        return None;
+    }
+    let bytes = try_fetch(ui, attachment).await.ok()?;
+    let texture = if is_video(attachment) {
+        media::first_frame(bytes).await?
+    } else {
+        // Large ones take a while: not on the thread that draws.
+        gio::spawn_blocking(move || pictures::thumbnail(&bytes)).await.ok()?.ok()?
+    };
+    remember(ui, attachment, &texture);
+    Some(texture)
+}
+
+pub fn icon_of(attachment: &Attachment) -> &'static str {
+    match mime_of(attachment).split('/').next() {
+        Some("image") => "image-x-generic-symbolic",
+        Some("video") => "video-x-generic-symbolic",
+        Some("audio") => "audio-x-generic-symbolic",
+        _ => "text-x-generic-symbolic",
+    }
+}
+
+/// What other programs may be handed: documents, pictures, sound and video.
+/// Never anything the computer would run, whatever a message calls it.
+const OPENED: &[&str] = &[
+    "pdf", "txt", "md", "csv", "log", "json", "epub", "rtf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "odt", "ods",
+    "odp", "ics", "vcf", "gpx", "png", "jpg", "jpeg", "gif", "webp", "avif", "heic", "bmp", "tif", "tiff", "mp3",
+    "ogg", "oga", "opus", "flac", "wav", "m4a", "aac", "mp4", "m4v", "mkv", "webm", "mov", "avi", "zip", "7z", "tar",
+    "gz", "xz", "zst", "rar",
+];
+
+pub fn can_open(attachment: &Attachment) -> bool {
+    let name = plain_name(&attachment.name);
+    name.rsplit_once('.')
+        .is_some_and(|(stem, extension)| !stem.is_empty() && OPENED.contains(&extension.to_ascii_lowercase().as_str()))
+}
+
+/// Where opened files are while Tether runs: they aren't encrypted there.
+fn opened() -> PathBuf {
+    let profile = std::env::var("TETHER_PROFILE").unwrap_or_default();
+    // On Linux that's memory rather than a disk, and gone after signing out.
+    let folder = if cfg!(windows) { std::env::temp_dir() } else { glib::user_runtime_dir() };
+    folder.join(format!("tether-opened{profile}"))
+}
+
+/// Remove what was opened: when starting, and when quitting.
+pub fn forget_opened() {
+    let folder = opened();
+    if folder.exists()
+        && let Err(error) = std::fs::remove_dir_all(&folder)
+    {
+        tracing::info!("couldn't remove opened files: {error}");
+    }
+}
+
+/// Show a file in the program for it, or offer to save it if it's nothing
+/// to open.
+pub async fn open(ui: Rc<Ui>, attachment: Attachment) {
+    let window: gtk::Window = ui.window.clone().upcast();
+    if !can_open(&attachment) {
+        return save(ui, window, attachment).await;
+    }
+    let Some(bytes) = fetch(&ui, &attachment).await else { return };
+    let folder = opened().join(format!("{:016x}", rand::random::<u64>()));
+    let path = folder.join(plain_name(&attachment.name));
+    let written = path.clone();
+    let result = rt::run(async move {
+        tokio::fs::create_dir_all(&folder).await?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            tokio::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700)).await?;
+        }
+        tokio::fs::write(&written, &bytes[..]).await
+    })
+    .await;
+    if let Err(error) = result {
+        return ui.toast(&format!("Couldn't open {}: {error}", attachment.name));
+    }
+    let launcher = gtk::FileLauncher::new(Some(&gio::File::for_path(&path)));
+    if let Err(error) = launcher.launch_future(Some(&window)).await
+        && !error.matches(gtk::DialogError::Dismissed)
+    {
+        tracing::info!("couldn't open a file: {error}");
+        ui.toast("No program here opens files like this. You can save it instead.");
+    }
+}
+
+/// Ask where to save a file, over `parent`, and save it.
+pub async fn save(ui: Rc<Ui>, parent: gtk::Window, attachment: Attachment) {
+    let name = plain_name(&attachment.name);
+    let dialog = gtk::FileDialog::builder().title("Save File").initial_name(name).build();
+    let Ok(file) = dialog.save_future(Some(&parent)).await else { return };
+    let Some(path) = file.path() else { return };
+    let Some(bytes) = fetch(&ui, &attachment).await else { return };
+    let to = path.clone();
+    match rt::run(async move { tokio::fs::write(&to, &bytes[..]).await }).await {
+        Ok(()) => said_saved(&ui, &format!("Saved to {}.", place(&path)), path),
+        Err(error) => ui.toast(&format!("Couldn't save it: {error}")),
+    }
+}
+
+/// Save everything sent together into a folder, each under its own name.
+pub async fn save_all(ui: Rc<Ui>, parent: gtk::Window, attachments: Vec<Attachment>) {
+    let dialog = gtk::FileDialog::builder().title("Save All To").accept_label("Save Here").build();
+    let Ok(folder) = dialog.select_folder_future(Some(&parent)).await else { return };
+    let Some(folder) = folder.path() else { return };
+    let mut saved = Vec::new();
+    for attachment in &attachments {
+        let Some(bytes) = fetch(&ui, attachment).await else { continue };
+        let path = free_name(&folder, &attachment.name);
+        let to = path.clone();
+        if let Err(error) = rt::run(async move { tokio::fs::write(&to, &bytes[..]).await }).await {
+            return ui.toast(&format!("Couldn't save {}: {error}", attachment.name));
+        }
+        saved.push(path);
+    }
+    let Some(last) = saved.last().cloned() else { return };
+    let where_to = place(&last);
+    let text = if saved.len() == attachments.len() {
+        format!("Saved all {} to {where_to}.", saved.len())
+    } else {
+        format!("Saved {} of {} to {where_to}.", saved.len(), attachments.len())
+    };
+    said_saved(&ui, &text, last);
+}
+
+/// The folder a file is in, by its name.
+fn place(path: &Path) -> String {
+    let folder = path.parent().and_then(|folder| folder.file_name()).and_then(|name| name.to_str());
+    folder.unwrap_or("that folder").to_owned()
+}
+
+/// Say it's saved, with a way to where it is.
+fn said_saved(ui: &Rc<Ui>, text: &str, path: PathBuf) {
+    let toast = adw::Toast::builder().title(glib::markup_escape_text(text)).button_label("Show").build();
+    let window = ui.window.clone();
+    toast.connect_button_clicked(move |_| {
+        let launcher = gtk::FileLauncher::new(Some(&gio::File::for_path(&path)));
+        launcher.open_containing_folder(Some(&window), gio::Cancellable::NONE, |_| {});
+    });
+    ui.add_toast(toast);
+}
+
+/// Only the name: what came in a message mustn't point anywhere else.
+fn plain_name(name: &str) -> &str {
+    let last = name.rsplit(['/', '\\']).next().unwrap_or_default();
+    if matches!(last, "" | "." | "..") { "file" } else { last }
+}
+
+/// `name` in `folder`, numbered if something there has that name already.
+fn free_name(folder: &Path, name: &str) -> PathBuf {
+    let name = plain_name(name);
+    let path = folder.join(name);
+    if !path.exists() {
+        return path;
+    }
+    let (stem, extension) = match name.rsplit_once('.') {
+        Some((stem, extension)) if !stem.is_empty() => (stem, format!(".{extension}")),
+        _ => (name, String::new()),
+    };
+    (2..)
+        .map(|number| folder.join(format!("{stem} ({number}){extension}")))
+        .find(|path| !path.exists())
+        .expect("some number is free")
+}
+
+/// A file in a message: what it is and how big. A click opens it, or saves
+/// what can't be opened; there's a button to save it too.
+pub fn card(ui: &Rc<Ui>, attachment: &Attachment) -> gtk::Widget {
+    let opens = can_open(attachment);
+    let icon = gtk::Image::from_icon_name(icon_of(attachment));
+    icon.add_css_class("file-icon");
+    let name = gtk::Label::builder()
+        .label(&attachment.name)
+        .ellipsize(gtk::pango::EllipsizeMode::Middle)
+        .max_width_chars(36)
+        .xalign(0.0)
+        .build();
+    let size = gtk::Label::builder().label(glib::format_size(attachment.size)).xalign(0.0).build();
+    size.add_css_class("meta");
+    let words = gtk::Box::builder().orientation(gtk::Orientation::Vertical).valign(gtk::Align::Center).build();
+    words.append(&name);
+    words.append(&size);
+    let inside = gtk::Box::builder().spacing(10).build();
+    inside.append(&icon);
+    inside.append(&words);
+    let open_button = gtk::Button::builder()
+        .child(&inside)
+        .tooltip_text(if opens { "Open" } else { "Save" })
+        .css_classes(["flat", "file-open"])
+        .build();
+    open_button.connect_clicked(clone!(
+        #[weak]
+        ui,
+        #[strong]
+        attachment,
+        move |button| {
+            // Fetching a large one takes a while: not twice.
+            button.set_sensitive(false);
+            glib::spawn_future_local(clone!(
+                #[weak]
+                button,
+                #[strong]
+                attachment,
+                async move {
+                    open(ui, attachment).await;
+                    button.set_sensitive(true);
+                }
+            ));
+        }
+    ));
+    let card = gtk::Box::builder().halign(gtk::Align::Start).css_classes(["card-line", "file-card"]).build();
+    card.append(&open_button);
+    if opens {
+        card.append(&save_button(ui, attachment));
+    } else {
+        let save = gtk::Image::from_icon_name("document-save-symbolic");
+        save.set_margin_start(8);
+        inside.append(&save);
+    }
+    card.upcast()
+}
+
+/// A round button that saves a file.
+pub fn save_button(ui: &Rc<Ui>, attachment: &Attachment) -> gtk::Button {
+    let button = gtk::Button::builder()
+        .icon_name("document-save-symbolic")
+        .tooltip_text("Save")
+        .valign(gtk::Align::Center)
+        .css_classes(["flat", "circular"])
+        .build();
+    let attachment = attachment.clone();
+    button.connect_clicked(clone!(
+        #[weak]
+        ui,
+        move |_| {
+            let window = ui.window.clone().upcast();
+            glib::spawn_future_local(save(ui, window, attachment.clone()));
+        }
+    ));
+    button
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn saving_never_overwrites_or_leaves_the_folder() {
+        let folder = std::env::temp_dir().join(format!("tether-save-all-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        assert_eq!(free_name(&folder, "a.png"), folder.join("a.png"));
+        std::fs::write(folder.join("a.png"), b"x").unwrap();
+        assert_eq!(free_name(&folder, "a.png"), folder.join("a (2).png"));
+        std::fs::write(folder.join("a (2).png"), b"x").unwrap();
+        assert_eq!(free_name(&folder, "a.png"), folder.join("a (3).png"));
+        assert_eq!(free_name(&folder, "../../etc/passwd"), folder.join("passwd"));
+        assert_eq!(free_name(&folder, "..\\..\\boot.ini"), folder.join("boot.ini"));
+        assert_eq!(free_name(&folder, ".."), folder.join("file"));
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn only_documents_and_media_are_opened() {
+        let named = |name: &str| Attachment::file(String::new(), Vec::new(), Vec::new(), 0, "", name);
+        for name in ["a.pdf", "Photo.JPG", "notes.txt", "x.tar.gz"] {
+            assert!(can_open(&named(name)), "{name}");
+        }
+        for name in
+            ["setup.exe", "a.pdf.exe", "run.sh", "x.desktop", "a.docm", "pdf", ".pdf", "page.html", "a.pdf/b.bat"]
+        {
+            assert!(!can_open(&named(name)), "{name}");
+        }
+    }
+}

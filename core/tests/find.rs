@@ -56,6 +56,10 @@ async fn messages_are_found_by_their_words() {
     let depth = bob.depth(&dm, &first.id).unwrap().unwrap();
     assert_eq!(bob.messages(&dm, None, depth).unwrap()[0].id, first.id);
     assert_eq!(bob.depth(&dm, "nothing").unwrap(), None);
+    // And from there on, towards the newest.
+    let from = bob.messages(&dm, None, depth).unwrap()[0].received_at;
+    let next = bob.messages_after(&dm, from, 2).unwrap();
+    assert_eq!(next, bob.messages(&dm, None, depth).unwrap()[1..3]);
 
     // What was shared, the newest first.
     let names = |kind| {

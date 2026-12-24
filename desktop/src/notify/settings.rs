@@ -44,7 +44,8 @@ const CONTENTS: [(NotificationContent, &str, &str); 3] = [
     (NotificationContent::Nothing, "Neither", "Tether: New message"),
 ];
 
-pub fn show(ui: &Rc<Ui>) {
+/// The page about them in Settings.
+pub fn page(ui: &Rc<Ui>) -> adw::PreferencesPage {
     let now = ui.client.notification_settings();
     let names: Vec<&str> = CONTENTS.iter().map(|(_, name, _)| *name).collect();
     let content = adw::ComboRow::builder().title("Show").model(&gtk::StringList::new(&names)).build();
@@ -67,10 +68,6 @@ pub fn show(ui: &Rc<Ui>) {
     let page = adw::PreferencesPage::new();
     page.add(&look);
     page.add(&what);
-    let toolbar = adw::ToolbarView::new();
-    toolbar.add_top_bar(&adw::HeaderBar::new());
-    toolbar.set_content(Some(&page));
-    let dialog = adw::Dialog::builder().title("Notifications").content_width(480).child(&toolbar).build();
 
     let change = clone!(
         #[weak]
@@ -107,5 +104,5 @@ pub fn show(ui: &Rc<Ui>) {
         move |row| change(&|settings| settings.reactions = row.is_active())
     ));
     mentions.connect_active_notify(move |row| change(&|settings| settings.mentions = row.is_active()));
-    dialog.present(Some(&ui.window));
+    page
 }

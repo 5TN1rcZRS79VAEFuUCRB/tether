@@ -247,8 +247,10 @@ pub struct Video {
 }
 
 impl Video {
-    /// `load` gets the file when it's first played.
-    pub fn new(load: impl Fn(Rc<Self>) + 'static, on_error: impl Fn(&str) + 'static) -> Rc<Self> {
+    /// `load` gets the file when it's first played. With `whole` it fills
+    /// the space it has (as pictures shown large do), otherwise it's as big
+    /// as a message has room for.
+    pub fn new(whole: bool, load: impl Fn(Rc<Self>) + 'static, on_error: impl Fn(&str) + 'static) -> Rc<Self> {
         let picture = gtk::Picture::builder()
             .content_fit(gtk::ContentFit::Contain)
             .can_shrink(true)
@@ -282,18 +284,33 @@ impl Video {
         time.add_css_class("numeric");
         time.add_css_class("meta");
         let enlarge = button("view-fullscreen-symbolic", "Full Screen");
+        enlarge.set_visible(!whole);
         let controls = gtk::Box::builder().spacing(4).visible(false).build();
         controls.append(&toggle);
         controls.append(&place);
         controls.append(&time);
         controls.append(&enlarge);
-        let tall =
-            adw::Clamp::builder().orientation(gtk::Orientation::Vertical).maximum_size(400).child(&stack).build();
         let column = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        column.append(&tall);
-        column.append(&controls);
-        let root = gtk::Box::builder().halign(gtk::Align::Start).build();
-        root.append(&adw::Clamp::builder().maximum_size(480).tightening_threshold(480).child(&column).build());
+        let root = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        if whole {
+            stack.set_vexpand(true);
+            stack.set_hexpand(true);
+            controls.add_css_class("osd");
+            controls.add_css_class("video-controls");
+            // Over the picture: it doesn't change size when they come.
+            controls.set_valign(gtk::Align::End);
+            controls.set_halign(gtk::Align::Center);
+            stack.add_overlay(&controls);
+            column.append(&stack);
+            root.append(&column);
+        } else {
+            let tall =
+                adw::Clamp::builder().orientation(gtk::Orientation::Vertical).maximum_size(400).child(&stack).build();
+            column.append(&tall);
+            column.append(&controls);
+            root.set_halign(gtk::Align::Start);
+            root.append(&adw::Clamp::builder().maximum_size(480).tightening_threshold(480).child(&column).build());
+        }
 
         let video = Rc::new(Self {
             root,
@@ -368,42 +385,6 @@ impl Video {
         }
     }
 
-    /// Show the first frame, without keeping a player around for it;
-    /// `shown` gets it too.
-    pub fn show_first_frame(self: &Rc<Self>, bytes: glib::Bytes, shown: impl Fn(&gdk::Texture) + 'static) {
-        let holder: Rc<RefCell<Option<Player>>> = Rc::default();
-        // Dropped from an idle callback: not from inside its own.
-        let finish = |holder: &Rc<RefCell<Option<Player>>>| {
-            let holder = holder.clone();
-            glib::idle_add_local_once(move || drop(holder.take()));
-        };
-        let player = Player::video(
-            bytes,
-            clone!(
-                #[weak(rename_to = video)]
-                self,
-                #[strong]
-                holder,
-                move |texture| {
-                    if video.player.borrow().is_none() {
-                        video.show(&texture);
-                    }
-                    shown(&texture);
-                    finish(&holder);
-                }
-            ),
-            clone!(
-                #[strong]
-                holder,
-                move |_| finish(&holder)
-            ),
-        );
-        if let Ok(player) = player {
-            player.pause();
-            *holder.borrow_mut() = Some(player);
-        }
-    }
-
     pub fn play(self: &Rc<Self>, bytes: glib::Bytes) {
         let player = Player::video(
             bytes,
@@ -461,6 +442,19 @@ impl Video {
         self.controls.set_visible(false);
         self.start.set_visible(true);
         self.start.set_sensitive(true);
+    }
+
+    /// Pause or go on, or start if it hasn't yet.
+    pub fn press(&self) {
+        if self.player.borrow().is_some() {
+            self.set_playing(!self.playing.get());
+        } else if self.start.is_sensitive() {
+            self.start.emit_clicked();
+        }
+    }
+
+    pub fn is_playing(&self) -> bool {
+        self.playing.get()
     }
 
     pub fn set_playing(&self, playing: bool) {
@@ -553,71 +547,16 @@ impl Video {
     }
 }
 
-/// A picture on the whole screen, until Escape, a click, or the button.
-/// Gives the picture shown, so a sharper one can take its place.
-pub fn show_large(
-    parent: Option<gtk::Window>,
-    paintable: Option<&gdk::Paintable>,
-    on_save: Option<Box<dyn Fn()>>,
-) -> gtk::Picture {
-    let picture = gtk::Picture::builder().content_fit(gtk::ContentFit::Contain).can_shrink(true).build();
-    picture.set_paintable(paintable);
-    let corner_button = |icon: &str, tip: &str| {
-        let button = gtk::Button::builder().icon_name(icon).tooltip_text(tip).build();
-        button.add_css_class("circular");
-        button.add_css_class("osd");
-        button
-    };
-    let save = corner_button("document-save-symbolic", "Save");
-    let close = corner_button("window-close-symbolic", "Close");
-    let buttons = gtk::Box::builder()
-        .spacing(8)
-        .halign(gtk::Align::End)
-        .valign(gtk::Align::Start)
-        .margin_top(16)
-        .margin_end(16)
-        .build();
-    buttons.append(&save);
-    buttons.append(&close);
-    let overlay = gtk::Overlay::builder().child(&picture).build();
-    overlay.add_overlay(&buttons);
-    let window = gtk::Window::builder().title("Picture").child(&overlay).decorated(false).build();
-    window.add_css_class("video-window");
-    window.set_transient_for(parent.as_ref());
-    close.connect_clicked(clone!(
-        #[weak]
-        window,
-        move |_| window.close()
-    ));
-    match on_save {
-        Some(on_save) => drop(save.connect_clicked(move |_| on_save())),
-        None => save.set_visible(false),
-    }
-    let keys = gtk::EventControllerKey::builder().propagation_phase(gtk::PropagationPhase::Capture).build();
-    keys.connect_key_pressed(clone!(
-        #[weak]
-        window,
-        #[upgrade_or]
-        glib::Propagation::Proceed,
-        move |_, key, _, _| {
-            if key != gdk::Key::Escape {
-                return glib::Propagation::Proceed;
-            }
-            window.close();
-            glib::Propagation::Stop
-        }
-    ));
-    window.add_controller(keys);
-    let click = gtk::GestureClick::new();
-    click.connect_released(clone!(
-        #[weak]
-        window,
-        move |_, _, _, _| window.close()
-    ));
-    picture.add_controller(click);
-    window.fullscreen();
-    window.present();
-    picture
+/// A video's first frame, without keeping a player around for it.
+pub async fn first_frame(bytes: glib::Bytes) -> Option<gdk::Texture> {
+    let (sender, frames) = async_channel::unbounded();
+    let ended = sender.clone();
+    let player =
+        Player::video(bytes, move |texture| drop(sender.try_send(Some(texture))), move |_| drop(ended.try_send(None)))
+            .ok()?;
+    player.pause();
+    // Not every one has pictures in it.
+    glib::future_with_timeout(Duration::from_secs(10), frames.recv()).await.ok()?.ok().flatten()
 }
 
 #[cfg(test)]

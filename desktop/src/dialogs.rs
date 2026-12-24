@@ -1,12 +1,76 @@
 //! Small dialogs: questions, confirmations, about.
 
-use std::{cell::RefCell, collections::BTreeSet, rc::Rc};
-
 use adw::prelude::*;
-use gtk::glib::{self, clone};
-use tether_core::Person;
+use gtk::{
+    gdk, gio,
+    glib::{self, clone},
+};
 
-use crate::{pictures, ui::Ui};
+use crate::people;
+
+/// A menu on a right click, a long press, or the Menu key; `menu` gives what
+/// it says then.
+pub fn add_context_menu(widget: &gtk::Widget, menu: impl Fn() -> Option<gio::Menu> + 'static) {
+    let widget = widget.clone();
+    let popup = std::rc::Rc::new(clone!(
+        #[weak]
+        widget,
+        move |x: f64, y: f64| {
+            let Some(menu) = menu() else { return };
+            let popover = gtk::PopoverMenu::from_model(Some(&menu));
+            popover.set_parent(&widget);
+            popover.set_has_arrow(false);
+            popover.set_halign(gtk::Align::Start);
+            popover.set_pointing_to(Some(&gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
+            popover.connect_closed(|popover| {
+                // Unparent after any chosen action has run.
+                glib::idle_add_local_once(clone!(
+                    #[weak]
+                    popover,
+                    move || popover.unparent()
+                ));
+            });
+            popover.popup();
+        }
+    ));
+    let click = gtk::GestureClick::builder()
+        .button(gdk::BUTTON_SECONDARY)
+        .propagation_phase(gtk::PropagationPhase::Capture)
+        .build();
+    click.connect_pressed(clone!(
+        #[strong]
+        popup,
+        move |gesture, _, x, y| {
+            gesture.set_state(gtk::EventSequenceState::Claimed);
+            popup(x, y);
+        }
+    ));
+    widget.add_controller(click);
+    let hold = gtk::GestureLongPress::builder().touch_only(true).build();
+    hold.connect_pressed(clone!(
+        #[strong]
+        popup,
+        move |_, x, y| popup(x, y)
+    ));
+    widget.add_controller(hold);
+    let keys = gtk::EventControllerKey::new();
+    keys.connect_key_pressed(clone!(
+        #[weak]
+        widget,
+        #[upgrade_or]
+        glib::Propagation::Proceed,
+        move |_, key, _, state| {
+            let menu_key =
+                key == gdk::Key::Menu || (key == gdk::Key::F10 && state.contains(gdk::ModifierType::SHIFT_MASK));
+            if !menu_key {
+                return glib::Propagation::Proceed;
+            }
+            popup(f64::from(widget.width()) / 2.0, f64::from(widget.height()) / 2.0);
+            glib::Propagation::Stop
+        }
+    ));
+    widget.add_controller(keys);
+}
 
 /// Ask for one line of text. `None` if cancelled or empty.
 pub async fn ask_text(
@@ -34,107 +98,108 @@ pub async fn ask_text(
     (response == "ok" && !text.is_empty()).then_some(text)
 }
 
-/// People to tick, and a box for usernames that aren't among them.
-struct Picker {
-    root: gtk::Box,
-    others: gtk::Entry,
-    ticked: Rc<RefCell<BTreeSet<String>>>,
-}
-
-impl Picker {
-    fn new(ui: &Rc<Ui>, known: Vec<Person>) -> Self {
-        let ticked: Rc<RefCell<BTreeSet<String>>> = Rc::default();
-        let root = gtk::Box::new(gtk::Orientation::Vertical, 12);
-        if !known.is_empty() {
-            let list = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::None).build();
-            list.add_css_class("boxed-list");
-            for person in known {
-                let tick = gtk::CheckButton::builder().valign(gtk::Align::Center).build();
-                tick.add_css_class("selection-mode");
-                let row = adw::ActionRow::builder()
-                    .title(glib::markup_escape_text(&person.username))
-                    .activatable_widget(&tick)
-                    .build();
-                row.add_prefix(&pictures::avatar(32, &person.username, ui.picture(&person.user_id).as_ref()));
-                row.add_suffix(&tick);
-                tick.connect_toggled(clone!(
-                    #[strong]
-                    ticked,
-                    move |tick| {
-                        if tick.is_active() {
-                            ticked.borrow_mut().insert(person.username.clone());
-                        } else {
-                            ticked.borrow_mut().remove(&person.username);
-                        }
-                    }
-                ));
-                list.append(&row);
-            }
-            let scroller = gtk::ScrolledWindow::builder()
-                .child(&list)
-                .hscrollbar_policy(gtk::PolicyType::Never)
-                .propagate_natural_height(true)
-                .max_content_height(260)
-                .build();
-            scroller.add_css_class("people-picker");
-            root.append(&scroller);
-        }
-        let others = gtk::Entry::builder().placeholder_text("Other usernames").activates_default(true).build();
-        others.update_property(&[gtk::accessible::Property::Label("Other usernames, separated by spaces")]);
-        root.append(&others);
-        Self { root, others, ticked }
-    }
-
-    fn chosen(&self) -> Vec<String> {
-        let mut names = self.ticked.borrow().clone();
-        let text = self.others.text().to_lowercase();
-        let typed = text.split(|c: char| c.is_whitespace() || c == ',').map(|name| name.trim_start_matches('@'));
-        names.extend(typed.filter(|name| !name.is_empty()).map(str::to_owned));
-        names.into_iter().collect()
-    }
-}
-
-/// Ask for a group's name and members.
-pub async fn ask_group(ui: &Rc<Ui>, known: Vec<Person>) -> Option<(String, Vec<String>)> {
-    let name = gtk::Entry::builder().placeholder_text("Group name").activates_default(true).build();
-    name.update_property(&[gtk::accessible::Property::Label("Group name")]);
-    let picker = Picker::new(ui, known);
-    let fields = gtk::Box::new(gtk::Orientation::Vertical, 12);
-    fields.append(&name);
-    fields.append(&picker.root);
-    let dialog = adw::AlertDialog::new(Some("New Group"), None);
-    dialog.add_responses(&[("cancel", "Cancel"), ("ok", "Create")]);
+/// Ask for a username, saying what it has to look like while it doesn't.
+pub async fn ask_username(
+    parent: &impl IsA<gtk::Widget>,
+    heading: &str,
+    body: &str,
+    current: &str,
+    confirm: &str,
+) -> Option<String> {
+    let row = adw::EntryRow::builder().title("Username").text(current).activates_default(true).build();
+    row.set_input_hints(gtk::InputHints::LOWERCASE | gtk::InputHints::NO_SPELLCHECK);
+    let rows = adw::PreferencesGroup::new();
+    rows.add(&row);
+    let rules = gtk::Label::builder()
+        .label(people::USERNAMES)
+        .wrap(true)
+        .xalign(0.0)
+        .margin_top(8)
+        .margin_start(12)
+        .css_classes(["caption", "dim-label"])
+        .build();
+    let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    content.append(&rows);
+    content.append(&rules);
+    let dialog = adw::AlertDialog::new(Some(heading), Some(body));
+    dialog.add_responses(&[("cancel", "Cancel"), ("ok", confirm)]);
     dialog.set_response_appearance("ok", adw::ResponseAppearance::Suggested);
     dialog.set_default_response(Some("ok"));
     dialog.set_close_response("cancel");
-    dialog.set_extra_child(Some(&fields));
-    // A group needs a name before it can be made.
     dialog.set_response_enabled("ok", false);
-    name.connect_changed(clone!(
+    dialog.set_extra_child(Some(&content));
+    let current = current.to_owned();
+    row.connect_changed(clone!(
         #[weak]
         dialog,
-        move |name| dialog.set_response_enabled("ok", !name.text().trim().is_empty())
+        move |row| {
+            let wanted = people::username(&row.text());
+            dialog.set_response_enabled("ok", wanted.as_ref().is_some_and(|wanted| *wanted != current));
+        }
     ));
-    name.connect_map(|name| {
-        name.grab_focus();
+    row.connect_map(|row| {
+        row.grab_focus();
     });
-    let response = dialog.choose_future(Some(&ui.window)).await;
-    let name = name.text().trim().to_owned();
-    (response == "ok" && !name.is_empty()).then(|| (name, picker.chosen()))
+    let response = dialog.choose_future(Some(parent)).await;
+    (response == "ok").then(|| people::username(&row.text())).flatten()
 }
 
-/// Ask who to add to a group. `None` if cancelled or nobody.
-pub async fn ask_people(ui: &Rc<Ui>, known: Vec<Person>) -> Option<Vec<String>> {
-    let picker = Picker::new(ui, known);
-    let dialog = adw::AlertDialog::new(Some("Add People"), None);
-    dialog.add_responses(&[("cancel", "Cancel"), ("ok", "Add")]);
+/// The code a new device shows, which lets it into this account.
+pub async fn ask_link_code(parent: &impl IsA<gtk::Widget>) -> Option<String> {
+    let entry = gtk::Entry::builder()
+        .placeholder_text("0000-0000-0000")
+        .max_length(14)
+        .input_purpose(gtk::InputPurpose::Digits)
+        .activates_default(true)
+        .halign(gtk::Align::Center)
+        .width_chars(16)
+        .css_classes(["link-entry"])
+        .build();
+    gtk::prelude::EntryExt::set_alignment(&entry, 0.5);
+    entry.update_property(&[gtk::accessible::Property::Label("Code")]);
+    let dialog = adw::AlertDialog::new(
+        Some("Link a Device"),
+        Some(
+            "On the new device, choose “I Already Have One”, then type the 12-digit code it shows.\n\nOnly do this for \
+             your own devices: they can read your messages.",
+        ),
+    );
+    dialog.add_responses(&[("cancel", "Cancel"), ("ok", "Link")]);
     dialog.set_response_appearance("ok", adw::ResponseAppearance::Suggested);
     dialog.set_default_response(Some("ok"));
     dialog.set_close_response("cancel");
-    dialog.set_extra_child(Some(&picker.root));
-    let response = dialog.choose_future(Some(&ui.window)).await;
-    let names = picker.chosen();
-    (response == "ok" && !names.is_empty()).then_some(names)
+    dialog.set_response_enabled("ok", false);
+    dialog.set_extra_child(Some(&entry));
+    entry.connect_changed(clone!(
+        #[weak]
+        dialog,
+        move |entry| {
+            let typed = entry.text();
+            let shown = grouped(&typed);
+            dialog.set_response_enabled("ok", shown.len() == 14);
+            if shown != typed {
+                // Not from inside its own change, and with the cursor after
+                // as many digits as before.
+                let digits = typed.chars().take(entry.position() as usize).filter(char::is_ascii_digit).count();
+                let entry = entry.clone();
+                glib::idle_add_local_once(move || {
+                    entry.set_text(&shown);
+                    entry.set_position((digits + digits.saturating_sub(1) / 4) as i32);
+                });
+            }
+        }
+    ));
+    entry.connect_map(|entry| {
+        entry.grab_focus();
+    });
+    let response = dialog.choose_future(Some(parent)).await;
+    (response == "ok").then(|| entry.text().to_string())
+}
+
+/// A code in groups of four digits: "1234-5678-9012".
+fn grouped(typed: &str) -> String {
+    let digits: Vec<char> = typed.chars().filter(char::is_ascii_digit).take(12).collect();
+    digits.chunks(4).map(|group| group.iter().collect::<String>()).collect::<Vec<_>>().join("-")
 }
 
 /// A shortcut drawn as its keys: "Ctrl+K".
@@ -154,7 +219,7 @@ pub fn shortcuts(parent: &impl IsA<gtk::Widget>) {
         (
             "Chats",
             [
-                ("Search", "Ctrl+K"),
+                ("Search chats and messages", "Ctrl+K"),
                 ("New chat", "Ctrl+N"),
                 ("New group", "Ctrl+Shift+N"),
                 ("Next chat", "Alt+↓"),
@@ -167,6 +232,7 @@ pub fn shortcuts(parent: &impl IsA<gtk::Widget>) {
             &[
                 ("Send", "Enter"),
                 ("New line", "Shift+Enter"),
+                ("Search in this chat", "Ctrl+F"),
                 ("Edit your last message", "↑"),
                 ("Paste a picture or file", "Ctrl+V"),
                 ("Select all messages", "Ctrl+A"),
@@ -183,7 +249,7 @@ pub fn shortcuts(parent: &impl IsA<gtk::Widget>) {
                 ("Leave the call", "Ctrl+Shift+H"),
             ],
         ),
-        ("Tether", &[("Your account", "Ctrl+,"), ("Close the window", "Ctrl+W"), ("Quit", "Ctrl+Q")]),
+        ("Tether", &[("Settings", "Ctrl+,"), ("Close the window", "Ctrl+W"), ("Quit", "Ctrl+Q")]),
     ] {
         let group = adw::PreferencesGroup::builder().title(title).build();
         for (what, shortcut) in rows {
@@ -291,4 +357,17 @@ pub fn about(parent: &impl IsA<gtk::Widget>) {
         .license_type(gtk::License::Agpl30Only)
         .build();
     dialog.present(Some(parent));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn codes_are_shown_in_groups() {
+        assert_eq!(grouped(""), "");
+        assert_eq!(grouped("1234"), "1234");
+        assert_eq!(grouped("12345"), "1234-5");
+        assert_eq!(grouped("1234 5678 9012 34"), "1234-5678-9012");
+    }
 }

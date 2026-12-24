@@ -18,7 +18,7 @@ use tether_core::{Announcement, AnnouncementKind, Attachment, Client, Conversati
 use crate::{call::ring, pictures, rt, ui::Ui};
 
 mod settings;
-pub use settings::show as show_settings;
+pub use settings::page as settings_page;
 
 #[cfg(target_os = "linux")]
 #[path = "linux.rs"]

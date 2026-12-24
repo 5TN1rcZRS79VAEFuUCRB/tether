@@ -3,11 +3,15 @@
 // No console window behind the app in Windows release builds.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod actions;
 mod autostart;
 mod call;
 mod clock;
 mod conversation;
+mod details;
 mod dialogs;
+mod files;
+mod forward;
 mod keystore;
 mod media;
 mod microphone;
@@ -15,17 +19,22 @@ mod notify;
 mod onboarding;
 #[cfg(windows)]
 mod one_copy;
+mod people;
 mod pictures;
 mod rt;
 mod selection;
+mod settings;
 #[cfg(target_os = "linux")]
 mod share_picker;
+mod shared;
 mod style;
 #[cfg(windows)]
 mod taskbar;
 mod tray;
 mod ui;
+mod viewer;
 mod voice;
+mod words;
 
 use adw::prelude::*;
 use gtk::{gio, glib};
@@ -103,6 +112,8 @@ fn main() -> glib::ExitCode {
     tracing::info!(version = env!("CARGO_PKG_VERSION"), "starting");
     #[cfg(windows)]
     set_windows_app_id();
+    // In case the last run ended without getting to it.
+    files::forget_opened();
     // TETHER_PROFILE runs a separate account (for testing several on one machine).
     let flags = if profile.is_some() { gio::ApplicationFlags::NON_UNIQUE } else { gio::ApplicationFlags::empty() };
     let application = adw::Application::builder().application_id(APP_ID).flags(flags).build();
@@ -120,6 +131,7 @@ fn main() -> glib::ExitCode {
     });
     application.connect_activate(move |application| ui::activate(application, profile.clone(), background.take()));
     let code = application.run_with_args::<&str>(&[]);
+    files::forget_opened();
     if START_OVER.load(std::sync::atomic::Ordering::Relaxed) {
         // This copy mustn't be found running.
         #[cfg(windows)]

@@ -538,6 +538,130 @@ button.small {
 .link-code {
     font-family: monospace;
 }
+entry.link-entry {
+    font-family: monospace;
+    font-size: 1.4em;
+    padding: 8px 12px;
+}
+toastoverlay.over-call > toast {
+    margin-bottom: 104px;
+}
+/* Headings in the list of chats, while searching. */
+.list-heading {
+    margin: 10px 18px 2px 18px;
+    font-size: 0.85em;
+    font-weight: 600;
+    opacity: 0.65;
+}
+/* Finding a message in the open chat. */
+.finding {
+    padding: 4px 12px 8px 12px;
+}
+.mentions > contents {
+    padding: 4px;
+}
+.picker > row {
+    border-radius: 10px;
+}
+.picker row.activatable {
+    padding: 2px 4px;
+}
+/* In the composer's place: a request to accept, or that it's over. */
+.request {
+    margin: 12px;
+    padding: 20px;
+    border-radius: 18px;
+    background-color: alpha(currentColor, 0.06);
+}
+.left-note {
+    margin: 14px;
+}
+.call-card {
+    padding: 9px 14px;
+}
+button.file-open {
+    padding: 0;
+    font-weight: normal;
+    background: none;
+}
+.file-card button.circular {
+    margin-left: 8px;
+}
+.album-count {
+    padding: 2px 9px;
+    border-radius: 999px;
+    font-size: 0.8em;
+}
+/* Photos and files in a conversation's details. */
+button.tile {
+    padding: 0;
+    border-radius: 8px;
+    background-color: alpha(currentColor, 0.08);
+}
+button.tile:hover {
+    filter: brightness(1.08);
+}
+.tile-mark {
+    padding: 2px 6px;
+    border-radius: 999px;
+    font-size: 0.75em;
+}
+button.quick,
+.quick > button {
+    padding: 10px 6px;
+    border-radius: 14px;
+    font-weight: normal;
+}
+button.picture-button {
+    padding: 4px;
+}
+.picture-badge {
+    padding: 7px;
+    border-radius: 999px;
+    background-color: var(--accent-bg-color);
+    color: var(--accent-fg-color);
+    box-shadow: 0 0 0 3px var(--dialog-bg-color);
+}
+.round-icon {
+    min-width: 36px;
+    min-height: 36px;
+    border-radius: 999px;
+    background-color: alpha(var(--accent-bg-color), 0.18);
+    color: var(--accent-color);
+}
+row.danger {
+    color: var(--error-color);
+}
+.safety-number {
+    font-family: monospace;
+    font-size: 1.15em;
+    line-height: 1.5;
+}
+/* Photos and videos on the whole screen. */
+.viewer {
+    color: white;
+}
+.viewer-top {
+    padding: 12px 12px 36px 16px;
+    background-image: linear-gradient(to bottom, rgba(0, 0, 0, 0.7), rgba(0, 0, 0, 0));
+}
+.viewer-caption {
+    margin: 24px;
+    padding: 8px 16px;
+    border-radius: 14px;
+    background-color: rgba(0, 0, 0, 0.6);
+}
+button.viewer-step {
+    margin: 16px;
+    min-width: 44px;
+    min-height: 44px;
+}
+.video-controls {
+    margin: 24px;
+    padding: 4px 10px;
+    min-width: 420px;
+    border-radius: 999px;
+}
 "#;
 
 pub fn load() {

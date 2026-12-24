@@ -387,6 +387,11 @@ impl TetherClient {
         call!(self, |client| client.unblock(&user_id))
     }
 
+    /// Everyone blocked here, by name.
+    pub fn blocked(&self) -> Result<Vec<Person>, TetherError> {
+        Ok(self.client.blocked()?.into_iter().map(Into::into).collect())
+    }
+
     /// Say whether someone is using Tether on this device right now. While
     /// they are, the account's other devices don't notify them of messages.
     pub fn set_in_use(&self, in_use: bool) {
@@ -443,6 +448,12 @@ impl TetherClient {
 
     pub async fn leave(&self, conversation_id: String) -> Result<(), TetherError> {
         call!(self, |client| client.leave(&conversation_id))
+    }
+
+    /// Take a conversation you're no longer in off the list, with everything
+    /// in it on this device.
+    pub fn forget(&self, conversation_id: String) -> Result<(), TetherError> {
+        Ok(self.client.forget(&conversation_id)?)
     }
 
     pub fn accept_request(&self, conversation_id: String) -> Result<(), TetherError> {
