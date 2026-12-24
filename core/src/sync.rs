@@ -439,10 +439,13 @@ impl Client {
             });
         let state = if trusted { "active" } else { "request" };
         let now = crate::now_ms();
+        // Another of your own devices adds this one to requests too: they're
+        // still that, as the history it was linked with says.
         connection.execute(
             "INSERT INTO conversations (group_id, kind, state, created_at, last_activity) VALUES (?1, 'pending', ?2, ?3, ?3)
-             ON CONFLICT (group_id) DO UPDATE SET state = ?2, last_activity = ?3",
-            params![id, state, now],
+             ON CONFLICT (group_id) DO UPDATE SET
+                 state = CASE WHEN ?4 AND state = 'request' THEN state ELSE ?2 END, last_activity = ?3",
+            params![id, state, now, item.sender_user_id == *me],
         )?;
         let mut follow_ups = self.follow_ups();
         if trusted && item.sender_user_id != *me {
@@ -537,8 +540,10 @@ impl Client {
     ) -> Result<()> {
         let me = self.account().user_id.clone();
         let outgoing = sender == me;
-        // Something from another of your devices: you accepted it there.
+        // Something from another of your devices: you accepted it there. Not
+        // what a device says by itself after adding a new one to it.
         if outgoing
+            && !matches!(envelope.body, Body::Meta { .. })
             && connection.execute(
                 "UPDATE conversations SET state = 'active' WHERE group_id = ?1 AND state = 'request'",
                 params![conversation_id],

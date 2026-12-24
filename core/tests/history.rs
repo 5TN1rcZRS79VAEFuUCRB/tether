@@ -1,7 +1,7 @@
 mod common;
 
 use common::{server, sync_all};
-use tether_core::{Client, MessageBody};
+use tether_core::{Client, ConversationState, MessageBody};
 
 fn texts(client: &Client, conversation: &str) -> Vec<String> {
     client
@@ -69,4 +69,32 @@ async fn linked_devices_get_the_history() {
     assert_eq!(texts(&phone, &group), vec!["hello pals", "and in the group"]);
     // Nothing doubled up when the conversations joined.
     assert_eq!(texts(&phone, &dm), vec!["hi bob", "hi alice", "from my phone"]);
+}
+
+/// A request nobody answered yet is still one on a device linked later, and
+/// accepting it there counts on them all.
+#[tokio::test(flavor = "multi_thread")]
+async fn requests_stay_requests_on_a_linked_device() {
+    let server = server("").await;
+    let alice = server.register("alice", "laptop").await;
+    let bob = server.register("bob", "phone").await;
+    let dm = alice.start_dm("bob").await.unwrap();
+    alice.send_text(&dm, "hi, it's me").await.unwrap();
+    bob.sync().await.unwrap();
+    let state = |client: &Client| client.conversation(&dm).unwrap().state;
+    assert_eq!(state(&bob), ConversationState::Request);
+
+    let tablet = server.link(&bob, "tablet").await;
+    sync_all(&[&bob, &tablet, &alice]).await;
+    sync_all(&[&bob, &tablet, &alice]).await;
+    assert_eq!(state(&tablet), ConversationState::Request);
+    assert_eq!(texts(&tablet, &dm), vec!["hi, it's me"]);
+
+    tablet.accept_request(&dm).unwrap();
+    sync_all(&[&tablet, &bob, &alice]).await;
+    assert_eq!(state(&tablet), ConversationState::Active);
+    assert_eq!(state(&bob), ConversationState::Active, "accepted on the tablet, so on the phone too");
+    tablet.send_text(&dm, "hello!").await.unwrap();
+    alice.sync().await.unwrap();
+    assert_eq!(texts(&alice, &dm), vec!["hi, it's me", "hello!"]);
 }
