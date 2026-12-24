@@ -1,0 +1,215 @@
+package xyz.t3500000.tether
+
+import android.app.Application
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageInstaller
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
+import android.util.Log
+import android.widget.Toast
+import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.IntentCompat
+import androidx.core.content.edit
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import xyz.t3500000.tether.core.Release
+import xyz.t3500000.tether.core.TetherException
+import java.io.File
+
+/** Finding, getting and installing a newer Tether. */
+class Updates(private val app: Application, private val scope: CoroutineScope, private val tether: Tether) {
+    /** @property percent how much of it is here, while it's coming
+     *  @property file the whole of it */
+    data class State(val release: Release, val percent: Int? = null, val file: File? = null, val problem: String? = null)
+
+    private val found = MutableStateFlow<State?>(null)
+    val state: StateFlow<State?> = found
+    private var checked = 0L
+    /** Off in Android's settings, to let Tether install things. */
+    private var allowing = false
+    private val folder get() = File(app.cacheDir, "update")
+    private val settings get() = app.getSharedPreferences("updates", Context.MODE_PRIVATE)
+
+    /**
+     * Look for one, a few times a day at most. Asked of the Tether server,
+     * which watches the releases: the phone never contacts GitHub just to check.
+     */
+    fun check() {
+        NotificationManagerCompat.from(app).cancel(ID)
+        if (allowing) {
+            allowing = false
+            if (app.packageManager.canRequestPackageInstalls()) return go()
+        }
+        val client = tether.client.value ?: return
+        val now = System.currentTimeMillis()
+        if (now - checked < EVERY || found.value.let { it?.percent != null || it?.file != null }) return
+        checked = now
+        scope.launch {
+            val version = app.packageManager.getPackageInfo(app.packageName, 0).versionName ?: return@launch
+            runCatching { client.newerRelease(version) }
+                .onSuccess { release ->
+                    found.value = release?.let { State(it) }
+                    if (release == null) withContext(Dispatchers.IO) { folder.deleteRecursively() }
+                }
+                .onFailure { checked = 0 }
+        }
+    }
+
+    /** The banner's button: get it, or install it once it's here. */
+    fun go() {
+        val now = found.value ?: return
+        if (now.percent != null) return
+        scope.launch {
+            val file = now.file ?: get(now.release) ?: return@launch
+            // Installing closes Tether: only right away if nothing else has been started meanwhile.
+            val busy = !tether.foreground || tether.visibleConversation.value != null || tether.calls.active.value != null
+            if (now.file == null && busy) return@launch
+            if (tether.calls.active.value != null) {
+                return@launch Toast.makeText(app, "Installing closes Tether. Hang up first.", Toast.LENGTH_LONG).show()
+            }
+            if (app.packageManager.canRequestPackageInstalls()) install(now.release, file) else allow()
+        }
+    }
+
+    /** Android has every app allowed by hand to install things, once. It goes on from there when you're back. */
+    private fun allow() {
+        val page = Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.fromParts("package", app.packageName, null))
+        runCatching { app.startActivity(page.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }.onSuccess {
+            allowing = true
+            Toast.makeText(app, "Allow Tether to install its update, then go back.", Toast.LENGTH_LONG).show()
+        }.onFailure { failed(it.message) }
+    }
+
+    private suspend fun get(release: Release): File? {
+        val client = tether.client.value ?: return null
+        found.value = State(release, percent = 0)
+        val watching = scope.launch {
+            while (true) {
+                delay(250)
+                val percent = client.releaseDownloaded()?.toInt() ?: continue
+                if (found.value?.percent != null) found.value = State(release, percent = percent)
+            }
+        }
+        val got = runCatching { File(client.downloadRelease(release, folder.path)) }
+        watching.cancel()
+        found.value = got.fold({ State(release, file = it) }) { error ->
+            Log.w("Tether", "couldn't get the new version", error)
+            when (error) {
+                // Not signed for this: by hand, then.
+                is TetherException.Server, is TetherException.NotFound -> {
+                    val page = Uri.parse(release.androidUrl ?: release.pageUrl)
+                    runCatching { app.startActivity(Intent(Intent.ACTION_VIEW, page).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+                    State(release)
+                }
+                is TetherException.Network -> State(release, problem = "Couldn't get Tether ${release.version}.")
+                else -> State(release, problem = error.message)
+            }
+        }
+        return got.getOrNull()
+    }
+
+    private suspend fun install(release: Release, file: File) {
+        runCatching {
+            withContext(Dispatchers.IO) {
+                val installer = app.packageManager.packageInstaller
+                // Any that weren't finished.
+                installer.mySessions.forEach { runCatching { installer.abandonSession(it.sessionId) } }
+                val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
+                params.setAppPackageName(app.packageName)
+                // Once Tether has installed itself, Android needn't ask again.
+                if (Build.VERSION.SDK_INT >= 31) {
+                    params.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
+                }
+                val id = installer.createSession(params)
+                installer.openSession(id).use { session ->
+                    session.openWrite("tether", 0, file.length()).use { out ->
+                        file.inputStream().use { it.copyTo(out) }
+                        session.fsync(out)
+                    }
+                    settings.edit(commit = true) { putString(INSTALLING, release.version) }
+                    // Android fills in how it went.
+                    val mutable = if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0
+                    val answer = Intent(app, UpdateReceiver::class.java).setAction(UpdateReceiver.ANSWER)
+                    session.commit(
+                        PendingIntent.getBroadcast(app, 0, answer, PendingIntent.FLAG_UPDATE_CURRENT or mutable).intentSender,
+                    )
+                }
+            }
+        }.onFailure { failed(it.message) }
+    }
+
+    /** What Android says about installing it. Nothing once it's done: that ends Tether. */
+    fun answered(intent: Intent) {
+        when (intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)) {
+            PackageInstaller.STATUS_PENDING_USER_ACTION -> {
+                val ask = IntentCompat.getParcelableExtra(intent, Intent.EXTRA_INTENT, Intent::class.java) ?: return
+                runCatching { app.startActivity(ask.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }.onFailure { failed(it.message) }
+            }
+            PackageInstaller.STATUS_SUCCESS -> Unit
+            // You said no: it's still there for later.
+            PackageInstaller.STATUS_FAILURE_ABORTED -> settings.edit { remove(INSTALLING) }
+            else -> failed(intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE))
+        }
+    }
+
+    private fun failed(why: String?) {
+        Log.w("Tether", "couldn't install the new version: $why")
+        settings.edit { remove(INSTALLING) }
+        found.value = found.value?.copy(problem = "Android couldn't install it. Is there enough space?")
+    }
+
+    /** This is the new version. Android has closed Tether for it, so say that it's done. */
+    fun installed() {
+        if (settings.getString(INSTALLING, null) == null) return
+        settings.edit { remove(INSTALLING) }
+        val manager = NotificationManagerCompat.from(app)
+        manager.createNotificationChannel(
+            NotificationChannel(CHANNEL, "Updates", NotificationManager.IMPORTANCE_DEFAULT).apply { setSound(null, null) },
+        )
+        val version = app.packageManager.getPackageInfo(app.packageName, 0).versionName
+        val open = Intent(app, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val notification = NotificationCompat.Builder(app, CHANNEL)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setColor(Notifications.COLOR)
+            .setContentTitle("Tether $version is installed")
+            .setContentText("Tap to open it again.")
+            .setAutoCancel(true)
+            .setContentIntent(PendingIntent.getActivity(app, 9, open, PendingIntent.FLAG_IMMUTABLE))
+            .build()
+        runCatching { manager.notify(ID, notification) }
+    }
+
+    private companion object {
+        const val EVERY = 6 * 60 * 60 * 1000L
+        const val INSTALLING = "installing"
+        const val CHANNEL = "updates"
+        const val ID = 3
+    }
+}
+
+/** How installing went, and the first thing the new version hears. */
+class UpdateReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        val updates = (context.applicationContext as TetherApp).tether.updates
+        when (intent.action) {
+            ANSWER -> updates.answered(intent)
+            Intent.ACTION_MY_PACKAGE_REPLACED -> updates.installed()
+        }
+    }
+
+    companion object {
+        const val ANSWER = "xyz.t3500000.tether.INSTALLED"
+    }
+}

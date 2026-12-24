@@ -98,6 +98,8 @@ pub(crate) struct Inner {
     /// How many percent of the files being downloaded are here, by where
     /// they'll be kept.
     pub downloaded: Mutex<HashMap<PathBuf, u8>>,
+    /// And of a new version of the app.
+    pub updating: Mutex<Option<u8>>,
     /// Tests only: preview links to this computer.
     pub local_links: std::sync::atomic::AtomicBool,
 }
@@ -424,6 +426,7 @@ impl Client {
                 uploading: tokio::sync::Mutex::default(),
                 uploaded: Mutex::default(),
                 downloaded: Mutex::default(),
+                updating: Mutex::default(),
                 typing: Mutex::default(),
                 backup: tokio::sync::Mutex::default(),
                 in_use: tokio::sync::watch::Sender::new(false),

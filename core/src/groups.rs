@@ -497,6 +497,7 @@ impl Client {
         )?;
         transaction.execute("DELETE FROM messages WHERE group_id = ?1", params![conversation_id])?;
         transaction.execute("DELETE FROM reactions WHERE group_id = ?1", params![conversation_id])?;
+        transaction.execute("DELETE FROM drafts WHERE group_id = ?1", params![conversation_id])?;
         transaction.commit()?;
         drop(connection);
         self.emit(Event::ConversationsChanged);

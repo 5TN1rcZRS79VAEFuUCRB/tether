@@ -76,6 +76,8 @@ Root: HKCU; Subkey: "Software\Classes\CLSID\{{BBA6F876-ABE2-44F9-802E-3E53BD94C3
 
 [Run]
 Filename: "{app}\bin\tether.exe"; Description: "Open Tether"; Flags: nowait postinstall skipifsilent
+; Tether updating itself (desktop/src/update.rs) runs this silently.
+Filename: "{app}\bin\tether.exe"; Flags: nowait skipifnotsilent
 
 [Code]
 // Each update deletes the folders bin, lib, libexec, share and etc in the

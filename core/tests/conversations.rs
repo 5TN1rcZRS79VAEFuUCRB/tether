@@ -391,6 +391,23 @@ async fn reopening_keeps_everything() {
     assert_eq!(texts(&bob, &dm), ["alice: one", "alice: two"]);
     assert_eq!(texts(&alice, &dm), ["alice: one", "alice: two"]);
 
+    // What was being written, too.
+    let draft = |text: &str, reply_to: Option<&str>| tether_core::Draft {
+        conversation_id: dm.clone(),
+        text: text.into(),
+        reply_to: reply_to.map(Into::into),
+    };
+    alice.keep_draft(&draft("thr", None)).unwrap();
+    alice.keep_draft(&draft("three", Some("one's id"))).unwrap();
+    drop(alice);
+    let alice = tether_core::Client::open(config.clone()).await.unwrap();
+    assert_eq!(alice.drafts().unwrap(), [draft("three", Some("one's id"))]);
+    alice.keep_draft(&draft(" ", None)).unwrap();
+    assert_eq!(alice.drafts().unwrap(), []);
+    alice.keep_draft(&draft("four", None)).unwrap();
+    alice.leave(&dm).await.unwrap();
+    assert_eq!(alice.drafts().unwrap(), [], "nothing can be sent there");
+
     let mut wrong = config;
     wrong.db_key = [9; 32];
     assert!(matches!(tether_core::Client::open(wrong).await, Err(Error::Storage(_))));

@@ -293,6 +293,31 @@ impl TetherClient {
         Ok(call!(self, |client| client.newer_release(&current_version))?.map(Into::into))
     }
 
+    /// Download a newer release's app for Android into `folder`, which is for
+    /// this alone, and return where it is. Fails unless it's a real release.
+    pub async fn download_release(&self, release: Release, folder: String) -> Result<String, TetherError> {
+        let release = tether_core::Release::from(release);
+        let url = release.android_url.clone().ok_or(TetherError::NotFound { message: "The app".into() })?;
+        let path = call!(self, |client| client.download_release(&release, &url, folder.as_ref()))?;
+        Ok(path.display().to_string())
+    }
+
+    /// How many percent of it are here, meanwhile.
+    pub fn release_downloaded(&self) -> Option<u8> {
+        self.client.release_downloaded()
+    }
+
+    /// What's written but not sent, in every conversation.
+    pub fn drafts(&self) -> Result<Vec<Draft>, TetherError> {
+        Ok(self.client.drafts()?.into_iter().map(Into::into).collect())
+    }
+
+    /// Keep a draft in place of the conversation's last one; an empty one
+    /// takes that away.
+    pub fn keep_draft(&self, draft: Draft) -> Result<(), TetherError> {
+        Ok(self.client.keep_draft(&draft.into())?)
+    }
+
     pub fn conversations(&self) -> Result<Vec<Conversation>, TetherError> {
         Ok(self.client.conversations()?.into_iter().map(Into::into).collect())
     }
@@ -309,6 +334,11 @@ impl TetherClient {
         limit: u32,
     ) -> Result<Vec<Message>, TetherError> {
         Ok(self.client.messages(&conversation_id, before, limit)?.into_iter().map(Into::into).collect())
+    }
+
+    /// One message, if it's here.
+    pub fn message(&self, conversation_id: String, message_id: String) -> Result<Option<Message>, TetherError> {
+        Ok(self.client.message(&conversation_id, &message_id)?.map(Into::into))
     }
 
     /// Messages with all of these words (or parts of words) in them, the

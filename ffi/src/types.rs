@@ -91,6 +91,38 @@ impl From<core::Release> for Release {
     }
 }
 
+impl From<Release> for core::Release {
+    fn from(release: Release) -> Self {
+        Self {
+            version: release.version,
+            page_url: release.page_url,
+            windows_url: None,
+            android_url: release.android_url,
+        }
+    }
+}
+
+/// What's written in a conversation but not sent.
+#[derive(uniffi::Record)]
+pub struct Draft {
+    pub conversation_id: String,
+    pub text: String,
+    /// The message it answers.
+    pub reply_to: Option<String>,
+}
+
+impl From<core::Draft> for Draft {
+    fn from(draft: core::Draft) -> Self {
+        Self { conversation_id: draft.conversation_id, text: draft.text, reply_to: draft.reply_to }
+    }
+}
+
+impl From<Draft> for core::Draft {
+    fn from(draft: Draft) -> Self {
+        Self { conversation_id: draft.conversation_id, text: draft.text, reply_to: draft.reply_to }
+    }
+}
+
 #[derive(uniffi::Record)]
 pub struct Person {
     pub user_id: String,

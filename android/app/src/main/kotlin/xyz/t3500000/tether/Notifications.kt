@@ -645,7 +645,7 @@ class Notifications(
         private const val QUIET_MS = 3_000L
         /** How long the answer shows. Android needs some of it to take the update in. */
         private const val ANSWERED_MS = 1_000L
-        private const val COLOR = 0xFF2B4C7E.toInt()
+        const val COLOR = 0xFF2B4C7E.toInt()
         /** What the core says of one without a caption. */
         private const val PHOTO = "📷 Photo"
         /** Stands for the chat when the settings say to show none. */

@@ -106,6 +106,8 @@ fn merge(connection: &Connection, keep: &str, duplicate: &str) -> Result<()> {
         params![keep, duplicate],
     )?;
     transaction.execute("DELETE FROM read_marks WHERE group_id = ?1", params![duplicate])?;
+    transaction.execute("UPDATE OR IGNORE drafts SET group_id = ?1 WHERE group_id = ?2", params![keep, duplicate])?;
+    transaction.execute("DELETE FROM drafts WHERE group_id = ?1", params![duplicate])?;
     transaction.execute(
         "UPDATE conversations SET
             unread = unread + (SELECT unread FROM conversations WHERE group_id = ?2),

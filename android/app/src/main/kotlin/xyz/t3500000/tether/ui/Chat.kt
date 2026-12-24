@@ -151,6 +151,8 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.emoji2.emojipicker.EmojiPickerView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import java.text.DateFormat
 import java.util.Calendar
@@ -160,6 +162,8 @@ import kotlin.math.abs
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -200,10 +204,13 @@ fun Chat(
     var messages by remember { mutableStateOf<List<Message>>(emptyList()) }
     /** How many messages to show: more load as you scroll up to the oldest. */
     var limit by remember(conversationId) { mutableStateOf(PAGE) }
-    var draft by rememberSaveable(conversationId) { mutableStateOf(tether.drafts.value[conversationId] ?: "") }
+    var draft by remember(conversationId) { mutableStateOf(tether.drafts.value[conversationId]?.text ?: "") }
     var error by remember { mutableStateOf<String?>(null) }
     var typing by remember { mutableStateOf<List<String>>(emptyList()) }
     var replyingTo by remember(conversationId) { mutableStateOf<Message?>(null) }
+    /** What the draft answers, until it's been looked up. */
+    var draftAnswers by remember(conversationId) { mutableStateOf(tether.drafts.value[conversationId]?.replyTo) }
+    fun keepDraft() = tether.keepDraft(conversationId, draft, replyingTo?.id ?: draftAnswers)
     /** The message being changed, where it is in the chat. */
     var editing by remember(conversationId) { mutableStateOf<Message?>(null) }
     /** To delete for everyone, once that's been confirmed: a message, or all of an album. */
@@ -329,9 +336,22 @@ fun Chat(
         tether.notifications.clearMessages(conversationId)
         onDispose {
             if (tether.visibleConversation.value == conversationId) tether.visibleConversation.value = null
-            tether.leaveChat(conversationId, draft)
+            keepDraft()
+            if (draft.isNotEmpty()) tether.stopTyping(conversationId)
         }
     }
+    LaunchedEffect(conversationId) {
+        draftAnswers?.let { id ->
+            val answered = withContext(Dispatchers.IO) { runCatching { client.message(conversationId, id) }.getOrNull() }
+            if (replyingTo == null) replyingTo = answered?.takeUnless { it.body is MessageBody.Deleted }
+            draftAnswers = null
+        }
+        snapshotFlow { draft to replyingTo?.id }.drop(1).collectLatest {
+            delay(500)
+            keepDraft()
+        }
+    }
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) { keepDraft() }
     val screen = context.resources.displayMetrics.heightPixels
     val density = LocalDensity.current
     LaunchedEffect(conversationId, limit) {
@@ -601,11 +621,13 @@ fun Chat(
                             val picked = outgoing
                             outgoing = emptyList()
                             draft = ""
+                            keepDraft()
                             sendOutgoing(picked, text)
                         } else if (text.isNotEmpty()) {
                             draft = ""
                             val reply = replyingTo?.id
                             replyingTo = null
+                            keepDraft()
                             scope.launch {
                                 try {
                                     client.sendReply(conversationId, text, reply)

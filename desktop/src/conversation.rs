@@ -128,6 +128,9 @@ pub struct ConversationView {
     reply_label: gtk::Label,
     /// The message the next one answers.
     replying_to: RefCell<Option<Message>>,
+    /// The draft as last written down: its text, and what it answers.
+    kept_draft: RefCell<(String, Option<String>)>,
+    edits: Cell<u32>,
     frame: gtk::Box,
     mic: gtk::Button,
     recording: gtk::Box,
@@ -180,11 +183,33 @@ struct Instead {
 }
 
 /// What was being written when a conversation was left, for coming back to.
+/// Files are only kept until Tether quits.
 #[derive(Default)]
 pub struct Draft {
     pub text: String,
-    reply: Option<Message>,
+    /// The message it answers.
+    reply: Option<String>,
     picked: Vec<Pending>,
+}
+
+impl Draft {
+    /// Every conversation's from the last time Tether ran.
+    pub fn kept(client: &tether_core::Client) -> HashMap<String, Self> {
+        let drafts = client.drafts().unwrap_or_else(|error| {
+            tracing::warn!("couldn't read the drafts: {error}");
+            Vec::new()
+        });
+        let kept = |draft: tether_core::Draft| {
+            (draft.conversation_id, Self { text: draft.text, reply: draft.reply_to, picked: Vec::new() })
+        };
+        drafts.into_iter().map(kept).collect()
+    }
+
+    /// What the list of chats says about it.
+    pub fn summary(&self) -> Option<String> {
+        let text = self.text.trim().replace('\n', " ");
+        (!text.is_empty() || !self.picked.is_empty()).then_some(text)
+    }
 }
 
 /// A file waiting above the box to be sent.
@@ -637,6 +662,8 @@ impl ConversationView {
             reply_bar,
             reply_label,
             replying_to: RefCell::default(),
+            kept_draft: RefCell::default(),
+            edits: Cell::default(),
             frame,
             mic,
             recording,
@@ -673,11 +700,14 @@ impl ConversationView {
             move |_| view.go_to_newest()
         ));
         // Back to what was being written here, before anyone's told of typing.
-        if let Some(draft) = ui.drafts.borrow_mut().remove(id) {
+        let draft = ui.drafts.borrow_mut().remove(id);
+        if let Some(draft) = draft {
+            *view.kept_draft.borrow_mut() = (draft.text.clone(), draft.reply.clone());
             view.input.buffer().set_text(&draft.text);
             *view.picked.borrow_mut() = draft.picked;
             view.show_picked();
-            view.set_reply(draft.reply.as_ref());
+            let answered = draft.reply.and_then(|reply| ui.client.message(id, &reply).ok()?);
+            view.set_reply(answered.as_ref().filter(|message| message.body != MessageBody::Deleted));
         }
         view.input.connect_preedit_changed(clone!(
             #[weak]
@@ -709,6 +739,7 @@ impl ConversationView {
                 let Some(ui) = view.ui.upgrade() else { return };
                 let typing = buffer.char_count() > 0;
                 view.show_send();
+                view.keep_draft_soon();
                 let (client, id) = (ui.client.clone(), view.id.clone());
                 rt::runtime().spawn(async move {
                     let _ = client.set_typing(&id, typing).await;
@@ -2898,7 +2929,9 @@ impl ConversationView {
         let buffer = self.input.buffer();
         let (start, end) = buffer.bounds();
         let text = buffer.text(&start, &end, false).to_string();
-        let draft = Draft { text, reply: self.replying_to.take(), picked: self.picked.take() };
+        self.keep_draft();
+        let reply = self.replying_to.take().map(|message| message.id);
+        let draft = Draft { text, reply, picked: self.picked.take() };
         if !draft.text.is_empty() {
             // Nobody's typing here any more.
             let (client, id) = (ui.client.clone(), self.id.clone());
@@ -2906,9 +2939,45 @@ impl ConversationView {
                 let _ = client.set_typing(&id, false).await;
             });
         }
-        if !draft.text.trim().is_empty() || !draft.picked.is_empty() {
+        if draft.reply.is_some() || draft.summary().is_some() {
             ui.drafts.borrow_mut().insert(self.id.clone(), draft);
         }
+    }
+
+    /// Write down what's being written, for the next time Tether runs.
+    pub fn keep_draft(&self) {
+        let Some(ui) = self.ui.upgrade() else { return };
+        let buffer = self.input.buffer();
+        let (start, end) = buffer.bounds();
+        let text = buffer.text(&start, &end, false).to_string();
+        let now = (text, self.replying_to.borrow().as_ref().map(|message| message.id.clone()));
+        if *self.kept_draft.borrow() == now {
+            return;
+        }
+        let (text, reply_to) = now.clone();
+        let draft = tether_core::Draft { conversation_id: self.id.clone(), text, reply_to };
+        match ui.client.keep_draft(&draft) {
+            Ok(()) => *self.kept_draft.borrow_mut() = now,
+            Err(error) => tracing::warn!("couldn't keep a draft: {error}"),
+        }
+    }
+
+    /// The same, once nothing has been typed for a moment.
+    fn keep_draft_soon(self: &Rc<Self>) {
+        let edits = self.edits.get().wrapping_add(1);
+        self.edits.set(edits);
+        glib::timeout_add_local_once(
+            std::time::Duration::from_secs(1),
+            clone!(
+                #[weak(rename_to = view)]
+                self,
+                move || {
+                    if view.edits.get() == edits {
+                        view.keep_draft();
+                    }
+                }
+            ),
+        );
     }
 
     /// Remember where what's new starts: `unread` messages from others back.
@@ -3683,6 +3752,7 @@ impl ConversationView {
             buffer.set_text("");
             let picked = self.picked.take();
             self.show_picked();
+            self.keep_draft();
             glib::spawn_future_local(self.clone().send_picked(ui, picked, text));
             return;
         }
@@ -3698,6 +3768,7 @@ impl ConversationView {
         self.scroller.queue_allocate();
         let reply_to = self.replying_to.borrow().as_ref().map(|message| message.id.clone());
         self.set_reply(None);
+        self.keep_draft();
         let (client, id) = (ui.client.clone(), self.id.clone());
         glib::spawn_future_local(async move {
             let sent = rt::run(async move { client.send_reply(&id, &text, reply_to.as_deref()).await }).await;

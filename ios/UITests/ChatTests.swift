@@ -311,6 +311,30 @@ final class ChatTests: XCTestCase {
         shot("3-reacted")
     }
 
+    /// What's being written is still there after the app was ended.
+    private func draftStays() {
+        let message = app.textViews["message"]
+        message.tap()
+        message.typeText("not done yet")
+        sleep(1)
+        app.terminate()
+        app.launch()
+        let listed = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'Draft: not done yet'")).firstMatch
+        wait(listed)
+        shot("3-draft")
+        app.staticTexts["bob"].firstMatch.tap()
+        wait(message)
+        XCTAssertEqual(message.value as? String, "not done yet")
+        message.tap()
+        message.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 12))
+        XCTAssertEqual(message.value as? String ?? "", "")
+        sleep(1)
+        app.terminate()
+        app.launch()
+        wait(app.staticTexts["bob"])
+        XCTAssertFalse(listed.exists, "nothing is left of it")
+    }
+
     /// From the list: a chat pinned by swiping, muted by holding it.
     private func pinAndMute() {
         let row = app.staticTexts["bob"].firstMatch
@@ -454,9 +478,7 @@ final class ChatTests: XCTestCase {
     func testQuickly() {
         signUpAndChat()
         answerAndReact()
-        app.terminate()
-        app.launch()
-        wait(app.staticTexts["bob"])
+        draftStays()
         pinAndMute()
         findThings()
         group()
@@ -617,9 +639,7 @@ final class ChatTests: XCTestCase {
         wait(message)
 
         // The account is still there after a restart.
-        app.terminate()
-        app.launch()
-        wait(app.staticTexts["bob"])
+        draftStays()
         scrollThroughPictures()
         sendPhotos()
         openAtTheBottomOfALongMessage()

@@ -61,8 +61,8 @@ See the [privacy policy](PRIVACY.md) for what the server keeps.
 - **Finding your way**: the box over the chats finds them by name or by who's
   in them, finds messages in all of them by their words, and starts a chat
   with a username you haven't talked to yet. What
-  you were writing stays in its chat (on iPhones even after the app was
-  closed), lines mark each day and what's new, and a chat's name at the top
+  you were writing stays in its chat, also after the app was closed (in the
+  same encrypted database), lines mark each day and what's new, and a chat's name at the top
   opens its details: who's in it, a search of just that chat, every photo,
   file and link in it, safety numbers, leaving and blocking.
   A chat can be muted for an hour, eight hours, a week, or until you turn it
@@ -79,6 +79,11 @@ See the [privacy policy](PRIVACY.md) for what the server keeps.
   press Ctrl+? for the keyboard shortcuts.
   Searching happens on the device, in its encrypted database: the server never
   hears what you look for.
+- **Updates**: the apps ask their own Tether server about newer versions, not
+  GitHub. On Android and Windows a banner over the chats gets and installs
+  one; Linux gets a link to what's new, and Apple updates iPhones. An app
+  only takes a version signed with the project's key, which neither the
+  server nor GitHub has (`core/src/update.rs`).
 - **Formatting**: messages are sent as typed, and shown with the part of
   Markdown that suits chat (`**bold**`, `*italic*`, `~~struck~~`, `` `code` ``,
   code blocks, `> ` quotes and lists). The core works it out
@@ -209,6 +214,10 @@ iscc /DVersion=0.2.48 desktop\windows\tether.iss
 
 It installs for the current user, without an administrator prompt, and
 upgrading or uninstalling keeps your account and messages.
+
+`tools/sign-release.sh VERSION FILE...` signs the installer and the APK; the
+`.sig` files go into the release next to them. Without those, the apps open
+the download in the browser instead of updating themselves.
 
 The database key is sealed with Windows' own data protection for your user
 account. Screen sharing shows Tether's own list of screens and windows; the

@@ -30,6 +30,7 @@ import kotlinx.coroutines.withContext
 import xyz.t3500000.tether.calls.Calls
 import xyz.t3500000.tether.core.ClientConfig
 import xyz.t3500000.tether.core.Conversation
+import xyz.t3500000.tether.core.Draft
 import xyz.t3500000.tether.core.Event
 import xyz.t3500000.tether.core.EventListener
 import xyz.t3500000.tether.core.PendingLink
@@ -73,6 +74,7 @@ class Tether(private val app: Application) {
     val problem: StateFlow<String?> = problemState
     val events: SharedFlow<Event> = eventFlow
     val calls = Calls(app, this, scope)
+    val updates = Updates(app, scope, this)
     val pictures = Pictures { clientState.value }
     // Straight from the core, not the cache: notifications aren't made on the main thread.
     val notifications = Notifications(
@@ -96,13 +98,24 @@ class Tether(private val app: Application) {
     /** The chats as last listed, to show at once while they're read again. */
     var listed: List<Conversation>? = null
 
-    /** What's written in each chat but not sent, kept while the app runs. */
-    val drafts = MutableStateFlow<Map<String, String>>(emptyMap())
+    /** What's written in each chat but not sent. */
+    val drafts = MutableStateFlow<Map<String, Draft>>(emptyMap())
+    private val draftWriter = Dispatchers.IO.limitedParallelism(1)
 
-    /** Left a chat: keep what was being written, and stop saying you're typing. */
-    fun leaveChat(conversationId: String, draft: String) {
-        drafts.value = if (draft.isBlank()) drafts.value - conversationId else drafts.value + (conversationId to draft)
-        if (draft.isEmpty()) return
+    /** Keep what's being written, for when the chat is opened again: also after Android has ended Tether. */
+    fun keepDraft(conversationId: String, text: String, replyTo: String?) {
+        val draft = Draft(conversationId, text, replyTo).takeIf { text.isNotBlank() || replyTo != null }
+        if (drafts.value[conversationId] == draft) return
+        drafts.value = if (draft == null) drafts.value - conversationId else drafts.value + (conversationId to draft)
+        val client = clientState.value ?: return
+        scope.launch(draftWriter) {
+            runCatching { client.keepDraft(draft ?: Draft(conversationId, "", null)) }
+                .onFailure { Log.w("Tether", "couldn't keep a draft", it) }
+        }
+    }
+
+    /** Left a chat with something written: stop saying you're typing. */
+    fun stopTyping(conversationId: String) {
         scope.launch { runCatching { clientState.value?.setTyping(conversationId, false) } }
     }
 
@@ -331,7 +344,9 @@ class Tether(private val app: Application) {
         }
     }
 
-    private fun signedIn(client: TetherClient) {
+    private suspend fun signedIn(client: TetherClient) {
+        drafts.value = withContext(Dispatchers.IO) { runCatching { client.drafts() }.getOrDefault(emptyList()) }
+            .associateBy { it.conversationId }
         client.listen(object : EventListener {
             override fun onEvent(event: Event) {
                 notify(event)

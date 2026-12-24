@@ -209,6 +209,14 @@ CREATE TABLE todo (
     UNIQUE (task, group_id, about, detail)
 );
 "#,
+    r#"
+-- What's written but not sent (see drafts.rs).
+CREATE TABLE drafts (
+    group_id TEXT PRIMARY KEY,
+    text TEXT NOT NULL,
+    reply_to TEXT
+);
+"#,
 ];
 
 /// Open (or create) the database at `path`, unlocked with `key`.

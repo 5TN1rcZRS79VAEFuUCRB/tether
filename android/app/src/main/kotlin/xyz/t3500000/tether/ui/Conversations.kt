@@ -16,6 +16,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -27,6 +28,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -54,6 +56,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
@@ -86,7 +89,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -102,6 +107,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LifecycleResumeEffect
+import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import java.io.ByteArrayOutputStream
 import kotlinx.coroutines.Dispatchers
@@ -109,12 +115,12 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import xyz.t3500000.tether.Tether
+import xyz.t3500000.tether.Updates
 import xyz.t3500000.tether.core.Conversation
 import xyz.t3500000.tether.core.ConversationKind
 import xyz.t3500000.tether.core.ConversationState
 import xyz.t3500000.tether.core.Event
 import xyz.t3500000.tether.core.Hit
-import xyz.t3500000.tether.core.Release
 import xyz.t3500000.tether.core.TetherClient
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -140,13 +146,10 @@ fun Conversations(
     val scope = rememberCoroutineScope()
     val haptics = LocalHapticFeedback.current
     val me = remember(client) { client.account() }
-    var update by remember { mutableStateOf<Release?>(null) }
-    val context = LocalContext.current
-    LaunchedEffect(client) {
-        // Asked of the Tether server, which watches the releases; the phone
-        // never contacts GitHub just to check.
-        val version = context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: return@LaunchedEffect
-        update = runCatching { client.newerRelease(version) }.getOrNull()
+    val update by tether.updates.state.collectAsStateWithLifecycle()
+    LifecycleStartEffect(client) {
+        tether.updates.check()
+        onStopOrDispose { }
     }
     suspend fun reload() {
         conversations = withContext(Dispatchers.IO) { runCatching { client.conversations() }.getOrDefault(conversations) }
@@ -188,7 +191,7 @@ fun Conversations(
     ) { padding ->
         Column(Modifier.fillMaxSize().padding(padding)) {
             OfflineBar(tether)
-            update?.let { release -> UpdateBanner(release) { update = null } }
+            update?.let { UpdateBanner(it, tether.updates) }
             NotificationsBanner()
             val all = conversations
             if (all == null) {
@@ -217,7 +220,8 @@ fun Conversations(
                         ConversationRow(
                             conversation, picture,
                             typing = typing[conversation.id].orEmpty(),
-                            draft = drafts[conversation.id],
+                            draft = drafts[conversation.id]?.text?.trim()
+                                ?.takeIf { it.isNotEmpty() && conversation.id != selected },
                             selected = conversation.id == selected,
                             modifier = Modifier.animateItem(),
                             onHold = {
@@ -440,22 +444,37 @@ private fun StartWith(client: TetherClient, username: String, onStarted: (String
     }
 }
 
-/** A newer Tether is out: download the APK (or open its page). */
+/** A newer Tether is out: get and install it. */
 @Composable
-private fun UpdateBanner(release: Release, onDone: () -> Unit) {
-    val uris = LocalUriHandler.current
-    Row(
-        Modifier.fillMaxWidth()
-            .background(MaterialTheme.colorScheme.secondaryContainer)
-            .padding(start = 16.dp, end = 8.dp, top = 4.dp, bottom = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
+private fun UpdateBanner(update: Updates.State, updates: Updates) {
+    val version = update.release.version
+    val percent = update.percent
+    Column(
+        Modifier.fillMaxWidth().padding(bottom = 8.dp)
+            .background(MaterialTheme.colorScheme.secondaryContainer).animateContentSize(),
     ) {
-        Text(
-            "Tether ${release.version} is out.",
-            Modifier.weight(1f),
-            color = MaterialTheme.colorScheme.onSecondaryContainer,
-        )
-        TextButton({ uris.openUri(release.androidUrl ?: release.pageUrl); onDone() }) { Text("Download") }
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(start = 16.dp, end = 8.dp, top = 4.dp, bottom = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                update.problem ?: when {
+                    percent != null -> "Getting Tether $version…"
+                    update.file != null -> "Tether $version is ready."
+                    else -> "Tether $version is out."
+                },
+                Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite },
+                color = MaterialTheme.colorScheme.onSecondaryContainer,
+            )
+            if (percent != null) {
+                Text("$percent%", Modifier.padding(end = 8.dp), color = MaterialTheme.colorScheme.onSecondaryContainer)
+            } else {
+                TextButton({ updates.go() }) {
+                    Text(if (update.problem != null) "Try Again" else if (update.file != null) "Install" else "Update")
+                }
+            }
+        }
+        if (percent != null) LinearProgressIndicator({ percent / 100f }, Modifier.fillMaxWidth())
     }
 }
 

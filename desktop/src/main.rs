@@ -32,6 +32,7 @@ mod style;
 mod taskbar;
 mod tray;
 mod ui;
+mod update;
 mod viewer;
 mod voice;
 mod words;

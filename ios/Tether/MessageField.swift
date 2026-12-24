@@ -4,7 +4,7 @@ import SwiftUI
 /// SwiftUI's own field, a pending autocorrection could put a message back in
 /// the box just after it was sent.
 @MainActor @Observable
-final class Draft {
+final class Writing {
     /// Nothing but spaces so far.
     fileprivate(set) var blank = true
     fileprivate(set) var empty = true
@@ -72,25 +72,62 @@ final class Draft {
 }
 
 /// Unsent messages, per chat: they're still there when you come back, even
-/// after the app was closed.
+/// after the app was closed. They're in the encrypted database.
 @MainActor
 enum Drafts {
-    private static let key = "drafts"
-    private static var all = UserDefaults.standard.dictionary(forKey: key) as? [String: String] ?? [:]
+    private static var all: [String: Draft] = [:]
+    private static var client: TetherClient?
+    /// Changed since they were last written down, and when that will be.
+    private static var changed: [String: Draft] = [:]
+    private static var saving: Task<Void, Never>?
+    private static let writer = DispatchQueue(label: "drafts")
+    /// Where they were until 0.2.48: the app's settings, unencrypted.
+    private static let before = "drafts"
 
-    static subscript(conversation: String) -> String {
-        get { all[conversation] ?? "" }
-        set {
-            guard all[conversation, default: ""] != newValue else { return }
-            all[conversation] = newValue.isEmpty ? nil : newValue
-            UserDefaults.standard.set(all, forKey: key)
+    /// This account's, or nobody's.
+    static func open(_ client: TetherClient?) {
+        self.client = client
+        (all, changed) = ([:], [:])
+        for draft in (try? client?.drafts()) ?? [] { all[draft.conversationId] = draft }
+        guard let texts = UserDefaults.standard.dictionary(forKey: before) as? [String: String] else { return }
+        if client != nil {
+            for (conversation, text) in texts where all[conversation] == nil { keep(text, in: conversation) }
+            save()
         }
+        UserDefaults.standard.removeObject(forKey: before)
+    }
+
+    static subscript(conversation: String) -> String { all[conversation]?.text ?? "" }
+
+    /// The message a draft answers.
+    static func answered(in conversation: String) -> String? { all[conversation]?.replyTo }
+
+    static func keep(_ text: String, answering reply: String? = nil, in conversation: String) {
+        let empty = reply == nil && text.allSatisfy(\.isWhitespace)
+        let draft = Draft(conversationId: conversation, text: empty ? "" : text, replyTo: reply)
+        guard all[conversation] != (empty ? nil : draft) else { return }
+        all[conversation] = empty ? nil : draft
+        changed[conversation] = draft
+        saving?.cancel()
+        saving = Task {
+            try? await Task.sleep(for: .milliseconds(500))
+            if !Task.isCancelled { save() }
+        }
+    }
+
+    /// Write them down now: the chat is left, or the app.
+    static func save() {
+        saving?.cancel()
+        guard let client, !changed.isEmpty else { return }
+        let drafts = Array(changed.values)
+        changed = [:]
+        writer.async { for draft in drafts { try? client.keepDraft(draft: draft) } }
     }
 }
 
 /// Where a message is written: grows up to six lines, then scrolls.
 struct MessageField: UIViewRepresentable {
-    let draft: Draft
+    let draft: Writing
     let onEdit: () -> Void
     /// Up arrow on a keyboard while the box is empty.
     var onUp: () -> Void = {}
@@ -120,7 +157,7 @@ struct MessageField: UIViewRepresentable {
 
     @MainActor
     final class Coordinator: NSObject, UITextViewDelegate {
-        var draft: Draft?
+        var draft: Writing?
         var onEdit: () -> Void = {}
 
         func textViewDidChange(_ view: UITextView) {

@@ -1260,7 +1260,9 @@ private struct Composer: View {
     /// Up on a keyboard, in an empty box: change your last message.
     let onEditLast: () -> Void
     @Environment(AppModel.self) private var model
-    @State private var draft = Draft()
+    @State private var draft = Writing()
+    /// What the draft from last time answers, until that's been looked up.
+    @State private var answered: String?
     @State private var recorder: VoiceRecorder?
     @State private var takingPhoto = false
     @State private var choosingPhoto = false
@@ -1298,12 +1300,21 @@ private struct Composer: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
-        .onChange(of: replyingTo?.id) { if replyingTo != nil { draft.focus() } }
+        .onChange(of: replyingTo?.id) {
+            keepDraft()
+            if replyingTo != nil, answered == nil { draft.focus() }
+        }
         // What you were writing is still there when you come back.
-        .onAppear { if draft.empty, !Drafts[id].isEmpty { draft.put(Drafts[id]) } }
+        .onAppear {
+            guard draft.empty else { return }
+            if !Drafts[id].isEmpty { draft.put(Drafts[id]) }
+            if replyingTo == nil { answered = Drafts.answered(in: id) }
+        }
+        .task(id: answered) { await findAnswered() }
         .onDisappear {
             recorder?.cancel()
-            Drafts[id] = draft.text
+            keepDraft()
+            Drafts.save()
             if !draft.empty { Task { try? await client.setTyping(conversationId: id, typing: false) } }
         }
         .fullScreenCover(isPresented: $takingPhoto) {
@@ -1460,14 +1471,30 @@ private struct Composer: View {
 
     private func edited() {
         if !draft.empty { error = nil }
-        Drafts[id] = draft.text
+        keepDraft()
         let typing = !draft.empty
         Task { try? await client.setTyping(conversationId: id, typing: typing) }
     }
 
+    private func keepDraft() { Drafts.keep(draft.text, answering: replyingTo?.id ?? answered, in: id) }
+
+    private func findAnswered() async {
+        guard let message = answered else { return }
+        let (client, id) = (client, id)
+        let found = try? await offMain { try client.message(conversationId: id, messageId: message) }
+        if replyingTo == nil, let found, found.body != .deleted { replyingTo = found }
+        // Once the change above has been seen: only choosing Reply brings up the keyboard.
+        try? await Task.sleep(for: .milliseconds(50))
+        answered = nil
+        keepDraft()
+    }
+
     private func sendText() {
         let text = draft.take().trimmingCharacters(in: .whitespacesAndNewlines)
-        Drafts[id] = ""
+        defer {
+            keepDraft()
+            Drafts.save()
+        }
         if !picked.isEmpty {
             // What's written goes with them, as their caption.
             let files = picked.map(\.file)

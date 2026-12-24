@@ -174,6 +174,7 @@ final class AppModel {
             }
         case .background:
             notifications.count()
+            Drafts.save()
             if !calls.busy { client?.disconnect() }
             sendLater.left()
         default:
@@ -209,6 +210,7 @@ final class AppModel {
         calls.hangUp()
         client.disconnect()
         self.client = nil
+        Drafts.open(nil)
         pictures = [:]
         DatabaseKey.delete()
         try? FileManager.default.removeItem(at: Self.folder)
@@ -220,6 +222,7 @@ final class AppModel {
             // In order, unlike a Task for each.
             DispatchQueue.main.async { MainActor.assumeIsolated { self?.heard(event) } }
         })
+        Drafts.open(client)
         self.client = client
         useChanged()
         if active || calls.busy { client.connect() }
