@@ -273,6 +273,8 @@ impl Engine {
                 Ok(audio) => {
                     microphone::choose(&audio);
                     microphone::process();
+                    // Not worth waiting for: joining goes on meanwhile.
+                    tokio::task::spawn_blocking(microphone::prepare_cleaner);
                     Some(audio)
                 }
                 Err(error) => {
@@ -315,12 +317,15 @@ impl Engine {
         };
         let microphone = match microphone {
             Some(track) => {
-                // Full quality: 96 kbit/s (the default is 48), and no DTX,
-                // which thins quiet speech and breathing into comfort noise.
+                // Full quality: Opus at 64 kbit/s (the default is 48) loses
+                // nothing of a voice, and no DTX, which thins quiet speech and
+                // breathing into comfort noise. Each packet carries the two
+                // before it as well, for when some don't arrive, so this
+                // sends three times that.
                 let options = TrackPublishOptions {
                     source: TrackSource::Microphone,
                     dtx: false,
-                    audio_encoding: Some(AudioEncoding { max_bitrate: 96_000 }),
+                    audio_encoding: Some(AudioEncoding { max_bitrate: 64_000 }),
                     ..Default::default()
                 };
                 Some(room.local_participant().publish_track(LocalTrack::Audio(track), options).await?)

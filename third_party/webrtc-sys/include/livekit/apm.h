@@ -46,6 +46,10 @@ struct AudioProcessingConfig {
 class AudioProcessingModule {
  public:
   AudioProcessingModule(const AudioProcessingConfig& config);
+  // Tether
+  AudioProcessingModule(bool echo_cancellation,
+                        bool noise_suppression,
+                        bool auto_gain_control);
 
   int process_stream(const int16_t* src,
                      size_t src_len,
@@ -66,6 +70,12 @@ class AudioProcessingModule {
  private:
   webrtc::scoped_refptr<webrtc::AudioProcessing> apm_;
 };
+
+// Tether: the microphone's processing in calls, by itself.
+std::unique_ptr<AudioProcessingModule> create_microphone_apm(
+    bool echo_cancellation,
+    bool noise_suppression,
+    bool auto_gain_control);
 
 std::unique_ptr<AudioProcessingModule> create_apm(
     bool echo_canceller_enabled,

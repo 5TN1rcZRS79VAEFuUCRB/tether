@@ -1,0 +1,83 @@
+//! What calls do to the microphone's sound, without a microphone.
+
+use std::sync::Mutex;
+
+use livekit::webrtc::native::{apm::AudioProcessingModule, microphone};
+use tether_voice::Cleaner;
+
+const RATE: usize = 48_000;
+
+/// Something like a voice: a pitch that wanders with many overtones, in
+/// syllables. Made with the same numbers every time.
+fn voice(seconds: usize, loudness: f32) -> Vec<f32> {
+    let mut phase = 0f32;
+    (0..seconds * RATE)
+        .map(|n| {
+            let time = n as f32 / RATE as f32;
+            phase += (140. + 25. * (time * 2.1).sin()) / RATE as f32;
+            let sound: f32 = (1..40).map(|k| (phase * k as f32 * std::f32::consts::TAU).sin() / k as f32).sum();
+            sound * (time * 4. * std::f32::consts::PI).sin().max(0.) * loudness
+        })
+        .collect()
+}
+
+fn hiss(seconds: usize, loudness: f32) -> Vec<f32> {
+    let mut state = 1u32;
+    (0..seconds * RATE)
+        .map(|_| {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            ((state >> 8) as f32 / (1 << 23) as f32 - 1.) * loudness
+        })
+        .collect()
+}
+
+fn process(sound: &[f32], noise: bool, gain: bool) -> Vec<f32> {
+    let mut processing = AudioProcessingModule::microphone(false, noise, gain);
+    let mut samples: Vec<i16> = sound.iter().map(|sample| (sample * 32_768.) as i16).collect();
+    processing.process_stream(&mut samples, RATE as i32, 1).unwrap();
+    samples.iter().map(|sample| f32::from(*sample) / 32_768.).collect()
+}
+
+/// In dB, over the last second.
+fn level(sound: &[f32]) -> f32 {
+    let end = &sound[sound.len() - RATE..];
+    10. * (end.iter().map(|sample| sample * sample).sum::<f32>() / end.len() as f32 + 1e-12).log10()
+}
+
+static CLEANER: Mutex<Option<Cleaner>> = Mutex::new(None);
+
+fn clean(frame: &mut [f32], _rate: u32) -> bool {
+    CLEANER.lock().unwrap().as_mut().is_some_and(|cleaner| cleaner.clean(frame))
+}
+
+/// One test: there's one cleaner for the whole process.
+#[test]
+fn a_voice_comes_out_loud_whole_and_without_noise() {
+    // The highest sounds are still there: WebRTC's default cuts them off.
+    let high: Vec<f32> =
+        (0..2 * RATE).map(|n| (n as f32 * 18_000. / RATE as f32 * std::f32::consts::TAU).sin() * 0.1).collect();
+    let kept = level(&process(&high, false, true)) - level(&high);
+    assert!(kept > -6., "18 kHz changed by {kept} dB");
+
+    // A quiet microphone's voice becomes about as loud as a good one's.
+    let (quiet, good) = (process(&voice(12, 0.01), false, true), process(&voice(12, 0.2), false, true));
+    let apart = level(&good) - level(&quiet);
+    assert!(apart.abs() < 8., "{apart} dB apart");
+    assert!(level(&quiet) > -32., "{} dB", level(&quiet));
+
+    // With the switch off it's left as loud as it was.
+    let change = level(&process(&voice(3, 0.05), false, false)) - level(&voice(3, 0.05));
+    assert!(change.abs() < 1.5, "changed by {change} dB");
+
+    // Noise goes: some without the cleaner, nearly all with it.
+    let noise = hiss(4, 0.03);
+    let without = level(&process(&noise, true, false)) - level(&noise);
+    assert!(without < -8., "WebRTC's own: {without} dB");
+    *CLEANER.lock().unwrap() = Cleaner::new(RATE as u32);
+    microphone::set_cleaner(clean);
+    let with = level(&process(&noise, true, false)) - level(&noise);
+    assert!(with < -30., "ours: {with} dB");
+    // And stays when that's wanted.
+    let kept = level(&process(&noise, false, false)) - level(&noise);
+    assert!(kept > -3., "switched off: {kept} dB");
+}

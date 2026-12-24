@@ -31,6 +31,7 @@ gst-video = { package = "gstreamer-video", version = "0.25" }
 gtk = { package = "gtk4", version = "0.11", features = ["v4_14"] }
 rand = "0.8"
 tether-core = { path = "../core" }
+tether-voice = { path = "../voice" }
 tokio = { workspace = true }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }

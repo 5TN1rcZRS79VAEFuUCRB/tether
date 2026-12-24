@@ -74,6 +74,7 @@ See the [privacy policy](PRIVACY.md) for what the server keeps.
 | `server/`     | The server: accounts, delivery, attachments, call tokens (axum + SQLite) |
 | `core/`       | The client core every app uses: keys, MLS, storage, sync, calls      |
 | `tools/cli/`  | `tether-cli`, a terminal client for testing and for bots             |
+| `voice/`      | Takes the noise out of the desktop app's microphone                  |
 | `desktop/`    | The Linux and Windows app (GTK 4 + libadwaita)                       |
 | `ffi/`        | The core for the phone apps, through UniFFI (Kotlin, Swift)          |
 | `android/`    | The Android app (Kotlin + Jetpack Compose)                           |
@@ -152,6 +153,13 @@ call window. Click someone to make them large, or double-click for full
 screen, where the buttons hide until the mouse moves. The shortcuts, such as
 Ctrl+M to mute, are listed under Keyboard Shortcuts.
 
+The microphone is cleaned of echo and noise, and brought to an even level, on
+the computer itself. The noise is removed by
+[DeepFilterNet](https://github.com/Rikorose/DeepFilterNet), a small neural
+network built into the app; a computer too slow for it falls back to WebRTC's
+simpler noise suppression. Every packet of sound also carries copies of the
+two before it, so a poor connection is heard much less.
+
 Screen sharing goes through the desktop's screen-cast portal, so the system
 asks which screen or window to share. The sound of every app on the computer
 goes along with it, except Tether's own (so nobody hears themselves back). A
@@ -176,7 +184,7 @@ every push and keeps the result as a download on the run.
 
 ```powershell
 desktop\windows\bundle.ps1
-iscc /DVersion=0.2.44 desktop\windows\tether.iss
+iscc /DVersion=0.2.45 desktop\windows\tether.iss
 ```
 
 It installs for the current user, without an administrator prompt, and

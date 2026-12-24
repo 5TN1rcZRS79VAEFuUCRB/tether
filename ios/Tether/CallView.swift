@@ -1,3 +1,4 @@
+import AVFoundation
 import LiveKit
 import SwiftUI
 
@@ -375,6 +376,12 @@ struct CallView: View {
                 call.microphone ? "Mute" : "Unmute", call.microphone ? "mic.fill" : "mic.slash.fill",
                 fill: call.microphone ? nil : offRed, caption: captions ? (call.microphone ? "Mute" : "Unmute") : nil, calls.toggleMicrophone
             )
+            // The system's own choice of Standard, Voice Isolation or Wide Spectrum.
+            .contextMenu {
+                Button("Microphone Mode…", systemImage: "waveform") {
+                    AVCaptureDevice.showSystemUserInterface(.microphoneModes)
+                }
+            }
             button(
                 call.deafened ? "Undeafen" : "Deafen", "headphones",
                 fill: call.deafened ? offRed : nil, slashed: call.deafened,

@@ -1,0 +1,11 @@
+[package]
+name = "tether-voice"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Takes the background noise out of a voice, for calls."
+
+[dependencies]
+anyhow = "1"
+deep_filter = { path = "../third_party/deep_filter" }
+ndarray = "0.15"

@@ -1,0 +1,37 @@
+# Tether: only what running the model needs, from libDF/Cargo.toml.
+[package]
+name = "deep_filter"
+version = "0.5.7-pre"
+authors = ["Hendrik Schröter"]
+edition = "2021"
+description = "Noise suppression using deep filtering"
+repository = "https://github.com/Rikorose/DeepFilterNet"
+license = "MIT OR Apache-2.0"
+
+[lib]
+name = "df"
+
+[lints.rust]
+mismatched_lifetime_syntaxes = "allow"
+
+[dependencies]
+anyhow = "1"
+flate2 = "1.0.24"
+itertools = "0.12"
+log = { version = "0.4", features = ["std"] }
+ndarray = "0.15"
+num-complex = "0.4"
+realfft = "3.1"
+rust-ini = "0.21"
+rustfft = "6.1"
+tar = { version = "0.4.38", default-features = false }
+# The versions the model was made to run on; later ones changed their API.
+tract-core = "=0.21.4"
+tract-data = "=0.21.4"
+tract-hir = "=0.21.4"
+tract-linalg = "=0.21.4"
+tract-nnef = "=0.21.4"
+tract-onnx = "=0.21.4"
+tract-onnx-opl = "=0.21.4"
+tract-pulse = "=0.21.4"
+tract-pulse-opl = "=0.21.4"

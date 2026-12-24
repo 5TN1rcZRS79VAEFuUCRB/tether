@@ -38,6 +38,21 @@ impl AudioProcessingModule {
         }
     }
 
+    /// Tether: the microphone's processing in calls, by itself.
+    pub fn microphone(
+        echo_cancellation: bool,
+        noise_suppression: bool,
+        auto_gain_control: bool,
+    ) -> Self {
+        Self {
+            sys_handle: sys_apm::create_microphone_apm(
+                echo_cancellation,
+                noise_suppression,
+                auto_gain_control,
+            ),
+        }
+    }
+
     pub fn process_stream(
         &mut self,
         data: &mut [i16],

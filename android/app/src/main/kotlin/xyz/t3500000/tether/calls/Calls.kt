@@ -45,6 +45,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
+import livekit.org.webrtc.PeerConnectionFactory
 import xyz.t3500000.tether.Tether
 import xyz.t3500000.tether.core.CallJoin
 import xyz.t3500000.tether.core.ConversationKind
@@ -192,11 +193,26 @@ class Calls(private val app: Application, val tether: Tether, private val scope:
         }
     }
 
+    /**
+     * Each packet of a voice carries the two before it as well (the default
+     * is one), as on the desktop, so it takes three lost in a row to hear a
+     * gap. WebRTC takes these switches as a whole, so LiveKit's own is in there.
+     */
+    private fun sendSpareCopies() {
+        PeerConnectionFactory.initialize(
+            PeerConnectionFactory.InitializationOptions.builder(app)
+                .setNativeLibraryName("lkjingle_peerconnection_so")
+                .setFieldTrials("WebRTC-IceHandshakeDtls/Enabled/WebRTC-Audio-Red-For-Opus/Enabled-2/")
+                .createInitializationOptions(),
+        )
+    }
+
     /** Get into the call's room, with the microphone and camera as they should be. */
     private suspend fun enter(call: Call, join: CallJoin) {
         // Loads WebRTC, which the keys live in.
         LiveKit.loggingLevel = io.livekit.android.util.LoggingLevel.INFO
         LiveKit.init(app)
+        sendSpareCopies()
         val keys = CallKeys(join.key, join.keyIndex.toInt())
         val room = LiveKit.create(
             app,

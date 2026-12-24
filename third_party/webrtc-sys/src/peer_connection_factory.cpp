@@ -24,7 +24,6 @@
 
 #include "api/audio_codecs/builtin_audio_decoder_factory.h"
 #include "api/audio_codecs/builtin_audio_encoder_factory.h"
-#include "api/audio/builtin_audio_processing_builder.h"
 #include "api/create_modular_peer_connection_factory.h"
 #include "api/environment/environment_factory.h"
 #include "api/field_trials_view.h"
@@ -41,6 +40,7 @@
 #include "livekit/adm_proxy.h"
 #include "pc/local_audio_source.h"
 #include "livekit/audio_track.h"
+#include "livekit/microphone_processing.h"
 #include "livekit/peer_connection.h"
 #include "livekit/rtc_error.h"
 #include "livekit/rtp_parameters.h"
@@ -73,19 +73,13 @@ Microphone& microphone() {
   return *settings;
 }
 
-// Tether: WebRTC's own processing, with a volume after it.
+// Tether: see microphone_processing.h.
 class MicrophoneProcessingBuilder final
     : public webrtc::AudioProcessingBuilderInterface {
  public:
   webrtc::scoped_refptr<webrtc::AudioProcessing> Build(
       const webrtc::Environment& env) override {
-    auto processing = webrtc::BuiltinAudioProcessingBuilder().Build(env);
-    if (processing) {
-      webrtc::AudioProcessing::Config config = processing->GetConfig();
-      config.capture_level_adjustment.enabled = true;
-      config.capture_level_adjustment.post_gain_factor = microphone().volume;
-      processing->ApplyConfig(config);
-    }
+    auto processing = CreateMicrophoneProcessing(env, microphone().volume);
     std::lock_guard<std::mutex> lock(microphone().mutex);
     microphone().processing = processing;
     return processing;
@@ -141,6 +135,19 @@ class EnableWarpFieldTrials final : public webrtc::FieldTrialsView {
   }
 };
 
+// Tether: each packet of a voice carries the two before it as well (the
+// default is one), so it takes three lost in a row to hear a gap.
+class SpareCopiesFieldTrials final : public webrtc::FieldTrialsView {
+ public:
+  std::string Lookup(absl::string_view key) const override {
+    return key == "WebRTC-Audio-Red-For-Opus" ? "Enabled-2" : "";
+  }
+
+  std::unique_ptr<webrtc::FieldTrialsView> CreateCopy() const override {
+    return std::make_unique<SpareCopiesFieldTrials>();
+  }
+};
+
 // An Environment accepts a single FieldTrialsView, so to enable several
 // independent trial groups (e.g. zero-playout-delay AND WARP) we combine their
 // views into one: Lookup delegates to each sub-view and returns the first
@@ -179,6 +186,7 @@ class CompositeFieldTrials final : public webrtc::FieldTrialsView {
 webrtc::Environment CreateEnvironment(bool zero_playout_delay,
                                       bool enable_warp) {
   std::vector<std::unique_ptr<webrtc::FieldTrialsView>> views;
+  views.push_back(std::make_unique<SpareCopiesFieldTrials>());  // Tether
   if (zero_playout_delay) {
     views.push_back(std::make_unique<ZeroPlayoutDelayFieldTrials>());
   }
@@ -186,9 +194,6 @@ webrtc::Environment CreateEnvironment(bool zero_playout_delay,
     views.push_back(std::make_unique<EnableWarpFieldTrials>());
   }
 
-  if (views.empty()) {
-    return webrtc::CreateEnvironment();
-  }
   return webrtc::CreateEnvironment(
       std::make_unique<CompositeFieldTrials>(std::move(views)));
 }

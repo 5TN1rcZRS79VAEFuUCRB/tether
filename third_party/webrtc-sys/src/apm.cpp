@@ -15,6 +15,7 @@
  */
 
 #include "livekit/apm.h"
+#include "livekit/microphone_processing.h"
 
 #include "api/audio/builtin_audio_processing_builder.h"
 #include "api/environment/environment_factory.h"
@@ -55,6 +56,29 @@ int AudioProcessingModule::process_reverse_stream(const int16_t* src,
 
 int AudioProcessingModule::set_stream_delay_ms(int delay_ms) {
   return apm_->set_stream_delay_ms(delay_ms);
+}
+
+// Tether: set up as calls set it up, for tests.
+AudioProcessingModule::AudioProcessingModule(bool echo_cancellation,
+                                             bool noise_suppression,
+                                             bool auto_gain_control) {
+  apm_ = CreateMicrophoneProcessing(webrtc::CreateEnvironment(), 1.0f);
+  webrtc::AudioProcessing::Config config = apm_->GetConfig();
+  config.high_pass_filter.enabled = true;
+  config.echo_canceller.enabled = echo_cancellation;
+  config.noise_suppression.enabled = noise_suppression;
+  config.noise_suppression.level =
+      webrtc::AudioProcessing::Config::NoiseSuppression::kHigh;
+  config.gain_controller1.enabled = auto_gain_control;
+  apm_->ApplyConfig(config);
+}
+
+std::unique_ptr<AudioProcessingModule> create_microphone_apm(
+    bool echo_cancellation,
+    bool noise_suppression,
+    bool auto_gain_control) {
+  return std::make_unique<AudioProcessingModule>(
+      echo_cancellation, noise_suppression, auto_gain_control);
 }
 
 std::unique_ptr<AudioProcessingModule> create_apm(

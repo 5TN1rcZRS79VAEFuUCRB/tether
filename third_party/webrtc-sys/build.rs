@@ -67,6 +67,7 @@ fn main() {
     builder.files(&[
         "src/peer_connection.cpp",
         "src/peer_connection_factory.cpp",
+        "src/microphone_processing.cpp", // Tether
         "src/audio_device_controller.cpp",
         "src/media_stream.cpp",
         "src/media_stream_track.cpp",

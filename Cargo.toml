@@ -1,10 +1,10 @@
 [workspace]
 resolver = "3"
-members = ["core", "desktop", "ffi", "proto", "server", "tools/cli"]
+members = ["core", "desktop", "ffi", "proto", "server", "tools/cli", "voice"]
 exclude = ["third_party"]
 
 [workspace.package]
-version = "0.2.44"
+version = "0.2.45"
 edition = "2024"
 license = "AGPL-3.0-only"
 
@@ -24,3 +24,35 @@ tokio = { version = "1", features = ["full"] }
 [patch.crates-io]
 webrtc-sys = { path = "third_party/webrtc-sys" }
 libwebrtc = { path = "third_party/libwebrtc" }
+livekit = { path = "third_party/livekit" }
+
+# Cleaning a voice has to keep up with it, also in a build for debugging.
+[profile.dev.package.deep_filter]
+opt-level = 3
+
+[profile.dev.package.ndarray]
+opt-level = 3
+
+[profile.dev.package.realfft]
+opt-level = 3
+
+[profile.dev.package.rustfft]
+opt-level = 3
+
+[profile.dev.package.tether-voice]
+opt-level = 3
+
+[profile.dev.package.tract-core]
+opt-level = 3
+# Its own checks fail on padding it never reads.
+debug-assertions = false
+
+[profile.dev.package.tract-data]
+opt-level = 3
+# Its own checks fail on padding it never reads.
+debug-assertions = false
+
+[profile.dev.package.tract-linalg]
+opt-level = 3
+# Its own checks fail on padding it never reads.
+debug-assertions = false

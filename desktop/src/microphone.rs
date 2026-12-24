@@ -16,6 +16,7 @@ use adw::prelude::*;
 use gst::prelude::{DeviceExt as _, *};
 use gtk::glib::{self, clone};
 use livekit::{prelude::PlatformAudio, webrtc::native::microphone as webrtc};
+use tether_voice::Cleaner;
 
 /// Twice as loud, at most.
 const LOUDEST: f64 = 2.0;
@@ -117,6 +118,35 @@ pub fn process() {
     let settings = settings();
     webrtc::set_processing(settings.echo_cancellation, settings.noise_suppression, settings.auto_gain);
     webrtc::set_volume(settings.volume as f32);
+}
+
+static CLEANER: Mutex<Option<Cleaner>> = Mutex::new(None);
+
+/// Have the noise taken out of the microphone's sound. Takes a moment the
+/// first time; until it's done, and on a computer too slow for it, WebRTC's
+/// own noise suppression does what it can.
+pub fn prepare_cleaner() {
+    // Afresh for each call: nothing of the last one is left in it, and a
+    // computer that was too busy then gets another chance.
+    *CLEANER.lock().unwrap() = Cleaner::new(48_000);
+    webrtc::set_cleaner(clean);
+}
+
+/// On the thread with the microphone's sound.
+fn clean(frame: &mut [f32], rate: u32) -> bool {
+    let Ok(mut cleaner) = CLEANER.try_lock() else { return false };
+    let Some(cleaner) = cleaner.as_mut() else { return false };
+    if cleaner.rate() != rate {
+        // Quick, now the model has been read.
+        let Some(other) = Cleaner::new(rate) else { return false };
+        *cleaner = other;
+    }
+    let before = cleaner.gave_up();
+    let cleaned = cleaner.clean(frame);
+    if cleaner.gave_up() && !before {
+        tracing::warn!("this computer is too slow for the better noise removal");
+    }
+    cleaned
 }
 
 /// The microphones there are, by name.
