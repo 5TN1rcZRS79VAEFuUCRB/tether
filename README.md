@@ -55,18 +55,26 @@ See the [privacy policy](PRIVACY.md) for what the server keeps.
   name, or neither. A missed call offers to call back. Push notifications
   only wake the app and carry nothing but ids.
 - **Finding your way**: the box over the chats finds them by name or by who's
-  in them, and starts a chat with a username you haven't talked to yet. What
+  in them, finds messages in all of them by their words, and starts a chat
+  with a username you haven't talked to yet. What
   you were writing stays in its chat (on iPhones even after the app was
   closed), lines mark each day and what's new, and a chat's name at the top
-  opens its details: who's in it, safety numbers, leaving and blocking.
+  opens its details: who's in it, a search of just that chat, every photo,
+  file and link in it, safety numbers, leaving and blocking.
   A chat can be muted for an hour, eight hours, a week, or until you turn it
-  back on. On the phones, hold a chat to pin or mute it, drag a message
+  back on. Messages can be sent on to other chats, and photos and videos open
+  on the whole screen, to swipe through and save. Typing `@` in a group offers
+  the people in it. People you blocked are listed in the settings, to let back
+  in, and a group you're no longer in can be deleted from the list.
+  On the phones, hold a chat to pin or mute it, drag a message
   sideways to answer it (to the right on Android, to the left on iPhones and
   iPads), hold one to react, and tap one for its time. Pinning and muting are
   kept on that device alone. Other
   Android apps can share pictures, files and text into a chat. On the desktop,
   point at a message for its buttons, drop files on a chat to send them, and
   press Ctrl+? for the keyboard shortcuts.
+  Searching happens on the device, in its encrypted database: the server never
+  hears what you look for.
 - **Formatting**: messages are sent as typed, and shown with the part of
   Markdown that suits chat (`**bold**`, `*italic*`, `~~struck~~`, `` `code` ``,
   code blocks, `> ` quotes and lists). The core works it out
