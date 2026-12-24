@@ -116,8 +116,9 @@ async fn typing_reaches_connected_devices_only_while_it_lasts() {
     assert!(ana.typing(&dm).is_empty());
 
     // Saying it again within a few seconds sends nothing; "stopped" clears it.
-    ben.set_typing(&dm, true).await.unwrap();
-    wait_for(&ana, |event| matches!(event, Event::Typing { .. })).await;
+    let typing = wait_for(&ana, |event| matches!(event, Event::Typing { .. }));
+    let (_, sent) = tokio::join!(typing, ben.set_typing(&dm, true));
+    sent.unwrap();
     ben.set_typing(&dm, true).await.unwrap();
     let typing = wait_for(&ana, |event| matches!(event, Event::Typing { .. }));
     let (_, sent) = tokio::join!(typing, ben.set_typing(&dm, false));
@@ -125,8 +126,9 @@ async fn typing_reaches_connected_devices_only_while_it_lasts() {
     assert!(ana.typing(&dm).is_empty());
 
     // Without "stopped", it runs out by itself.
-    ben.set_typing(&dm, true).await.unwrap();
-    wait_for(&ana, |event| matches!(event, Event::Typing { .. })).await;
+    let typing = wait_for(&ana, |event| matches!(event, Event::Typing { .. }));
+    let (_, sent) = tokio::join!(typing, ben.set_typing(&dm, true));
+    sent.unwrap();
     assert_eq!(ana.typing(&dm), ["ben"]);
     wait_for(&ana, |event| matches!(event, Event::Typing { .. })).await;
     assert!(ana.typing(&dm).is_empty());

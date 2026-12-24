@@ -1,8 +1,13 @@
 //! Conversations: creating them, changing who's in them, and sending.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
-use openmls::prelude::{tls_codec::Deserialize as _, tls_codec::Serialize as _, *};
+use openmls::{
+    group::GroupContext,
+    prelude::{tls_codec::Deserialize as _, tls_codec::Serialize as _, *},
+};
+use openmls_traits::storage::StorageProvider as _;
+use parking_lot::Mutex;
 use rand::RngCore;
 use rusqlite::{Connection, OptionalExtension, params};
 use tether_proto::{
@@ -1857,9 +1862,27 @@ impl Client {
 /// Everyone in a conversation (user ids, this account's included): from its
 /// group, or before this device has joined it, from another device's history.
 pub(crate) fn member_ids(provider: &Provider, connection: &Connection, conversation_id: &str) -> Vec<String> {
+    // Showing the list of conversations asks this of every one of them, and
+    // loading a group reads and decodes all of its state.
+    type Known = BTreeMap<String, (Vec<u8>, Vec<String>)>;
+    static KNOWN: Mutex<Known> = Mutex::new(BTreeMap::new());
+    let tree = group_id_from_hex(conversation_id).ok().and_then(|id| {
+        let context: Option<GroupContext> = provider.storage().group_context(&id).ok().flatten();
+        Some(context?.tree_hash().to_vec())
+    });
+    // The hash covers everyone in it: it's another one when that changes.
+    if let Some((known, users)) = KNOWN.lock().get(conversation_id)
+        && Some(known) == tree.as_ref()
+    {
+        return users.clone();
+    }
     if let Ok(group) = load_group(provider, conversation_id) {
         let users: BTreeSet<String> = group_devices(&group).into_iter().map(|(user, _)| user).collect();
-        return users.into_iter().collect();
+        let users: Vec<String> = users.into_iter().collect();
+        if let Some(tree) = tree {
+            KNOWN.lock().insert(conversation_id.to_owned(), (tree, users.clone()));
+        }
+        return users;
     }
     connection
         .query_row("SELECT members_hint FROM conversations WHERE group_id = ?1", params![conversation_id], |row| {
