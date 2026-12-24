@@ -21,6 +21,9 @@ use crate::{
 
 /// Calls older than this when they arrive don't ring.
 const RING_WINDOW_MS: i64 = 60_000;
+/// Two calls started in a conversation this close together are one: neither
+/// knew of the other yet.
+const AT_ONCE_MS: i64 = 10_000;
 
 /// How often the live connection is pinged, and how long it may stay
 /// silent before it counts as dead (much less in tests that ask).
@@ -706,7 +709,8 @@ impl Client {
             }
             Body::Call { call_id, action } => match action {
                 CallAction::Start { video } => {
-                    if blocked {
+                    // Who started the later of two joins the first (`start_call`).
+                    if blocked || first_call(connection, conversation_id, call_id, sender, server_time)?.is_some() {
                         return Ok(());
                     }
                     let message = message(MessageBody::Call {
@@ -1287,6 +1291,29 @@ impl StoredCall {
             self.record.joined |= me;
         }
     }
+}
+
+/// The call that someone else had just started when this one began (`at`, by
+/// the server's clock): people calling each other at the same moment. That one
+/// counts, on everyone's devices.
+pub(crate) fn first_call(
+    connection: &Connection,
+    conversation_id: &str,
+    call_id: &str,
+    starter: &str,
+    at: i64,
+) -> Result<Option<String>> {
+    Ok(connection
+        .query_row(
+            "SELECT json_extract(body, '$.call_id') AS first FROM messages
+             WHERE group_id = ?1 AND json_extract(body, '$.type') = 'call' AND json_extract(body, '$.ended') IS NOT 1
+             AND sender_user_id != ?3 AND status NOT IN ('sending', 'failed')
+             AND received_at BETWEEN ?4 - ?5 AND ?4 AND (received_at, first) < (?4, ?2)
+             ORDER BY received_at, first LIMIT 1",
+            params![conversation_id, call_id, starter, at, AT_ONCE_MS],
+            |row| row.get(0),
+        )
+        .optional()?)
 }
 
 /// This account answered a call or turned it down, on some device, so it isn't

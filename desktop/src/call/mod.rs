@@ -794,7 +794,12 @@ impl Calls {
             caller.clone()
         };
         if let Some(active) = self.active.borrow().as_ref() {
-            if active.call_id.borrow().as_deref() != Some(call_id) {
+            // Calling each other at once makes one call of it (`start_call`).
+            let same = match active.call_id.borrow().as_deref() {
+                Some(active) => active == call_id,
+                None => active.conversation_id == conversation_id,
+            };
+            if !same {
                 ui.notifications.missed_call(&ui, conversation_id, "Called while you were in a call", video);
             }
             return;

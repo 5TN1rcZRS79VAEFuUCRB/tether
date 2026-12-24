@@ -644,6 +644,59 @@ async fn a_call_you_answered_or_declined_isnt_unread() {
     assert_eq!(unread(&alice), 1);
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn calling_each_other_at_once_makes_one_call() {
+    let livekit = fake_livekit().await;
+    let server = server(&format!(
+        "[livekit]\nws_url = \"wss://calls.example\"\napi_url = \"{livekit}\"\napi_key = \"key\"\napi_secret = \"{}\"\n",
+        "s".repeat(32)
+    ))
+    .await;
+    let alice = server.register("alice", "phone").await;
+    let bob = server.register("bob", "phone").await;
+    let carol = server.register("carol", "phone").await;
+    let group = alice.create_group("Friends", &["bob".into(), "carol".into()]).await.unwrap();
+    sync_all(&[&bob, &carol]).await;
+    for client in [&bob, &carol] {
+        client.accept_request(&group).unwrap();
+    }
+    let calls = |client: &Client| -> Vec<(String, bool)> {
+        let messages = client.messages(&group, None, 50).unwrap();
+        messages
+            .iter()
+            .filter_map(|message| match &message.body {
+                MessageBody::Call { call_id, ended, .. } => Some((call_id.clone(), *ended)),
+                _ => None,
+            })
+            .collect()
+    };
+    let mut raced = 0;
+    for round in 0..8 {
+        let mut events = carol.events();
+        let (one, other) = tokio::join!(alice.start_call(&group, false), bob.start_call(&group, true));
+        let (one, other) = (one.unwrap(), other.unwrap());
+        assert_eq!(one.call_id, other.call_id, "round {round}");
+        assert_eq!(one.key, other.key);
+        assert!(one.started != other.started, "one of them started it");
+        // Whatever the one that isn't there still sends.
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        sync_all(&[&alice, &bob, &carol]).await;
+        for client in [&alice, &bob, &carol] {
+            let here = calls(client);
+            assert_eq!(here.len(), round + 1, "round {round}: {here:?}");
+            assert!(here.contains(&(one.call_id.clone(), false)), "round {round}: {here:?}");
+        }
+        let heard: Vec<Event> = std::iter::from_fn(|| events.try_recv().ok()).collect();
+        assert_eq!(heard.iter().filter(|event| matches!(event, Event::Ring { .. })).count(), 1);
+        raced += heard.iter().any(|event| matches!(event, Event::CallEnded { .. })) as usize;
+        alice.end_call(&group, &one.call_id, false).await.unwrap();
+        sync_all(&[&bob, &carol]).await;
+        // Out of the way of the next.
+        reqwest::get(format!("{livekit}/everyone-left")).await.unwrap();
+    }
+    eprintln!("raced {raced} times");
+}
+
 #[tokio::test]
 async fn apps_hear_of_newer_releases_from_the_server() {
     let server = common::server("").await;

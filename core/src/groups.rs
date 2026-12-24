@@ -1401,7 +1401,23 @@ impl Client {
             )
             .await;
         let joined = match rung {
-            Ok(_) => self.join_call(conversation_id, &call_id).await,
+            Ok(call) => {
+                let (joined, looked) = tokio::join!(self.join_call(conversation_id, &call_id), async {
+                    let _op = self.inner.op.lock().await;
+                    self.sync_inbox_locked().await
+                });
+                if let Err(error) = looked {
+                    tracing::info!("couldn't look for another call: {error}");
+                }
+                let me = &self.account().user_id;
+                let first = crate::sync::first_call(&self.db(), conversation_id, &call_id, me, call.received_at)?;
+                if let Some(first) = first {
+                    // Called each other at the same moment: theirs came first.
+                    self.drop_call(conversation_id, &call_id)?;
+                    return self.join_call(conversation_id, &first).await;
+                }
+                joined
+            }
             Err(error) => Err(error),
         };
         match joined {
@@ -1409,16 +1425,34 @@ impl Client {
             Err(error) => {
                 // Nothing to join, then; and nobody should keep ringing. (On a
                 // bad connection it may have got through all the same.)
-                let (client, conversation_id) = (self.clone(), conversation_id.to_owned());
-                self.update_call(&conversation_id, &call_id, |call| call.end(crate::now_ms()))?;
-                tokio::spawn(async move {
-                    if let Err(error) = client.end_call(&conversation_id, &call_id, false).await {
-                        tracing::info!("couldn't call off the call: {error}");
-                    }
-                });
+                self.update_call(conversation_id, &call_id, |call| call.end(crate::now_ms()))?;
+                self.call_off(conversation_id, &call_id);
                 Err(error)
             }
         }
+    }
+
+    /// Tell the others that a call which just started is over, without waiting
+    /// for that.
+    fn call_off(&self, conversation_id: &str, call_id: &str) {
+        let (client, conversation_id, call_id) = (self.clone(), conversation_id.to_owned(), call_id.to_owned());
+        tokio::spawn(async move {
+            if let Err(error) = client.end_call(&conversation_id, &call_id, false).await {
+                tracing::info!("couldn't call off the call: {error}");
+            }
+        });
+    }
+
+    /// Call off a call that there's another one instead of, as if it never was.
+    fn drop_call(&self, conversation_id: &str, call_id: &str) -> Result<()> {
+        self.db().execute(
+            "DELETE FROM messages WHERE group_id = ?1
+             AND json_extract(body, '$.type') = 'call' AND json_extract(body, '$.call_id') = ?2",
+            params![conversation_id, call_id],
+        )?;
+        self.emit(Event::ConversationsChanged);
+        self.call_off(conversation_id, call_id);
+        Ok(())
     }
 
     /// Join a call someone started.

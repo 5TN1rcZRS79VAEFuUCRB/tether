@@ -740,7 +740,9 @@ class Calls(private val app: Application, val tether: Tether, private val scope:
         val heading = if (conversation.kind == ConversationKind.GROUP) "$caller in ${conversation.title}" else caller
         val active = activeState.value
         if (active != null) {
-            if (active.callId != callId) missed(conversationId, heading, video, "Called while you were in a call")
+            // Calling each other at once makes one call of it (the core's `start_call`).
+            val same = if (active.callId == null) active.conversationId == conversationId else active.callId == callId
+            if (!same) missed(conversationId, heading, video, "Called while you were in a call")
             return
         }
         stopRinging()

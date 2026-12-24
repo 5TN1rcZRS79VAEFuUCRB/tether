@@ -710,7 +710,9 @@ final class Calls: NSObject {
         let person = (try? client.person(userId: from).username) ?? "Someone"
         let caller = conversation.kind == .group ? "\(person) in \(conversation.title)" : person
         if let active {
-            if active.callId != callId {
+            // Calling each other at once makes one call of it (the core's `start_call`).
+            let same = active.callId == nil ? active.conversationId == conversationId : active.callId == callId
+            if !same {
                 model.notifications.missedCall(conversationId, callId, from: from, "Called while you were in a call", video: video)
             }
             return
