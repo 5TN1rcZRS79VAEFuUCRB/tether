@@ -12,6 +12,8 @@ final class Writing {
     /// The start of an @name being typed, without its @.
     fileprivate(set) var mention: String?
     @ObservationIgnored fileprivate lazy var view = GrowingTextView()
+    /// Put there, and not written in since.
+    @ObservationIgnored private var restored = false
 
     var text: String { view.text ?? "" }
 
@@ -28,9 +30,29 @@ final class Writing {
 
     func put(_ text: String) {
         view.text = text
-        // To go on writing after it, not before.
-        view.selectedRange = NSRange(location: (text as NSString).length, length: 0)
+        restored = !text.isEmpty
+        cursorToEnd()
         changed()
+    }
+
+    private func cursorToEnd() {
+        view.selectedRange = NSRange(location: ((view.text ?? "") as NSString).length, length: 0)
+    }
+
+    /// The box was tapped. To go on writing after what was put there, not
+    /// before: the tap itself places the cursor too, a moment later.
+    fileprivate func began() {
+        guard restored else { return }
+        restored = false
+        let before = text
+        cursorToEnd()
+        Task {
+            for wait in [50, 200] {
+                try? await Task.sleep(for: .milliseconds(wait))
+                guard text == before, view.selectedRange.length == 0 else { return }
+                cursorToEnd()
+            }
+        }
     }
 
     func focus() { view.becomeFirstResponder() }
@@ -162,6 +184,8 @@ struct MessageField: UIViewRepresentable {
     final class Coordinator: NSObject, UITextViewDelegate {
         var draft: Writing?
         var onEdit: () -> Void = {}
+
+        func textViewDidBeginEditing(_ view: UITextView) { draft?.began() }
 
         func textViewDidChange(_ view: UITextView) {
             draft?.changed()
