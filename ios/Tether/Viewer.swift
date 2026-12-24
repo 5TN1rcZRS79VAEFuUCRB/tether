@@ -61,10 +61,11 @@ struct Viewer: View {
     private var sight: Sight { sights.first { $0.id == showing } ?? start }
 
     var body: some View {
+        let here = sights.firstIndex { $0.id == showing } ?? 0
         ZStack {
             Color.black.opacity(1 - min(0.7, pull / 400)).ignoresSafeArea()
             TabView(selection: $showing) {
-                ForEach(sights) { sight in
+                ForEach(Array(sights.enumerated()), id: \.element.id) { index, sight in
                     Group {
                         if sight.attachment.isVideo {
                             VideoPage(
@@ -73,7 +74,7 @@ struct Viewer: View {
                             )
                         } else {
                             PicturePage(
-                                client: client, attachment: sight.attachment, current: showing == sight.id,
+                                client: client, attachment: sight.attachment, current: showing == sight.id, near: abs(index - here) <= 1,
                                 onTap: { bars.toggle() }, onPull: pulled, onLetGo: letGo
                             )
                         }
@@ -205,6 +206,9 @@ private struct PicturePage: View {
     let client: TetherClient
     let attachment: Attachment
     let current: Bool
+    /// Showing, or a swipe away. Further off it doesn't keep its sharp copy:
+    /// those take tens of megabytes each.
+    let near: Bool
     let onTap: () -> Void
     let onPull: (CGFloat) -> Void
     let onLetGo: (CGFloat) -> Void
@@ -226,13 +230,19 @@ private struct PicturePage: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .task(id: attachment.fileId) {
+        .task(id: near) {
+            guard near else {
+                large = nil
+                return
+            }
             small = await Thumbnails.load(client, attachment)
             guard !Task.isCancelled, let data = try? await client.downloadAttachment(attachment: attachment) else {
                 failed = small == nil && !Task.isCancelled
                 return
             }
-            large = (try? await offMain({ thumbnail(data, longest: 4096) })).flatMap { $0 }
+            let sharp = (try? await offMain({ thumbnail(data, longest: 4096) })).flatMap { $0 }
+            guard !Task.isCancelled else { return }
+            large = sharp
             failed = large == nil && small == nil
         }
     }
@@ -375,6 +385,8 @@ private struct VideoPage: View {
     @State private var file: SharedFile?
     @State private var poster: UIImage?
     @State private var loading = false
+    /// It plays once it's loaded, unless you've gone on to another by then.
+    @State private var wanted = false
     @State private var failed = false
     @State private var started = false
     /// Where the slider is while it's dragged.
@@ -389,7 +401,11 @@ private struct VideoPage: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .task(id: attachment.fileId) { poster = await Thumbnails.load(client, attachment) }
         .onAppear { if atOnce, current, player == nil { play() } }
-        .onChange(of: current) { if !current { player?.pause() } }
+        .onChange(of: current) {
+            guard !current else { return }
+            wanted = false
+            player?.pause()
+        }
         .onDisappear(perform: close)
         .onReceive(NotificationCenter.default.publisher(for: AVPlayerItem.didPlayToEndTimeNotification)) { note in
             guard let item = player?.currentItem, note.object as? AVPlayerItem === item else { return }
@@ -456,10 +472,17 @@ private struct VideoPage: View {
             begin(player)
             return
         }
+        wanted = true
+        guard !loading else { return }
         loading = true
         Task {
             do {
                 let copy = try await Videos.file(client, attachment)
+                guard wanted else {
+                    copy.delete()
+                    loading = false
+                    return
+                }
                 file = copy
                 let made = AVPlayer(url: copy.url)
                 player = made
@@ -484,6 +507,7 @@ private struct VideoPage: View {
     }
 
     private func close() {
+        wanted = false
         player?.pause()
         if player != nil { VoicePlayer.doneWithSpeaker() }
         player = nil
