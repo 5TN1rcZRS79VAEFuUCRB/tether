@@ -1,6 +1,11 @@
 #!/bin/sh
-# Builds Tether and installs it for the current user, with a launcher entry
-# and icon:
+# Installs Tether for the current user, with a launcher entry and icon.
+#
+# From a release's archive for Linux, where it is next to the programs:
+#
+#   ./install.sh
+#
+# From the source code, which it builds first:
 #
 #   desktop/linux/install.sh              # into ~/.local
 #   sudo PREFIX=/usr/local desktop/linux/install.sh --no-build
@@ -9,21 +14,35 @@
 set -eu
 
 prefix=${PREFIX:-$HOME/.local}
-root=$(cd "$(dirname "$0")/../.." && pwd)
-target=${CARGO_TARGET_DIR:-$root/target}
-
-if [ "${1:-}" != "--no-build" ]; then
-    cargo build --release -p tether-desktop --manifest-path "$root/Cargo.toml"
+here=$(cd "$(dirname "$0")" && pwd)
+if [ -x "$here/tether" ]; then
+    programs=$here data=$here
+    if ! "$here/tether" --version > /dev/null; then
+        echo "This Tether doesn't run here. It needs GTK 4.14, libadwaita 1.7, GStreamer, PipeWire" >&2
+        echo "and glibc 2.41 or newer: a recent version of your Linux, or build it from the source code." >&2
+        exit 1
+    fi
+else
+    root=$(cd "$here/../.." && pwd)
+    programs=${CARGO_TARGET_DIR:-$root/target}/release data=$root/desktop/data
+    if [ "${1:-}" != "--no-build" ]; then
+        cargo build --release -p tether-desktop --manifest-path "$root/Cargo.toml"
+    fi
 fi
+
+# In one step each: Tether may be running, and updates itself with this.
+put() {
+    install -Dm"$1" "$2" "$3.new"
+    mv -f "$3.new" "$3"
+}
 
 # tether-sound captures the computer's sound for screen sharing; tether
 # looks for it in its own folder.
-install -Dm755 "$target/release/tether" "$prefix/bin/tether"
-install -Dm755 "$target/release/tether-sound" "$prefix/bin/tether-sound"
-install -Dm644 "$root/desktop/data/tether.svg" \
-    "$prefix/share/icons/hicolor/scalable/apps/xyz._3500000.Tether.svg"
+put 755 "$programs/tether-sound" "$prefix/bin/tether-sound"
+put 755 "$programs/tether" "$prefix/bin/tether"
+put 644 "$data/tether.svg" "$prefix/share/icons/hicolor/scalable/apps/xyz._3500000.Tether.svg"
 mkdir -p "$prefix/share/applications"
-sed "s|@BINDIR@|$prefix/bin|" "$root/desktop/data/xyz._3500000.Tether.desktop.in" \
+sed "s|@BINDIR@|$prefix/bin|" "$data/xyz._3500000.Tether.desktop.in" \
     > "$prefix/share/applications/xyz._3500000.Tether.desktop"
 
 # wlroots desktops (Mango, Sway, river and others) share screens through

@@ -95,6 +95,7 @@ fn release_from(github: GithubRelease) -> Option<Release> {
         page_url: github.html_url.clone(),
         windows_url: find(&|name| name.ends_with("-setup.exe")),
         android_url: find(&|name| apk(name) && name.contains("arm64")).or_else(|| find(&apk)),
+        linux_url: find(&|name| name.ends_with("-linux-x86_64.tar.gz")),
     })
 }
 
@@ -113,6 +114,8 @@ mod tests {
                 { "name": "Tether-0.2.0-x86_64.apk", "browser_download_url": "https://d/x86.apk" },
                 { "name": "Tether-0.2.0-arm64-v8a.apk", "browser_download_url": "https://d/arm.apk" },
                 { "name": "Tether-0.2.0-setup.exe", "browser_download_url": "https://d/setup.exe" },
+                { "name": "Tether-0.2.0-linux-x86_64.tar.gz.sig", "browser_download_url": "https://d/linux.sig" },
+                { "name": "Tether-0.2.0-linux-x86_64.tar.gz", "browser_download_url": "https://d/linux.tar.gz" },
             ],
         }))
         .unwrap();
@@ -123,6 +126,7 @@ mod tests {
                 page_url: "https://github.com/o/r/releases/tag/v0.2.0".into(),
                 windows_url: Some("https://d/setup.exe".into()),
                 android_url: Some("https://d/arm.apk".into()),
+                linux_url: Some("https://d/linux.tar.gz".into()),
             })
         );
     }

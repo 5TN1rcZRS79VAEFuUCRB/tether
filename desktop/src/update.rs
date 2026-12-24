@@ -1,5 +1,6 @@
-//! The banner about a newer Tether. On Windows its button gets it and then
-//! installs it; elsewhere it opens the release's page.
+//! The banner about a newer Tether. Its button gets it and then installs it,
+//! on Windows and on Linux where Tether is in the user's own folders; one
+//! that came some other way gets the release's page.
 
 use std::{
     cell::{Cell, RefCell},
@@ -19,8 +20,6 @@ use tokio::task::AbortHandle;
 
 use crate::{rt, ui::Ui};
 
-/// Whether this Tether can install a newer one itself.
-const INSTALLS: bool = cfg!(windows);
 /// A click this soon after the button became another one was a double click
 /// on the one before.
 const NOT_MEANT: Duration = Duration::from_millis(600);
@@ -37,6 +36,25 @@ pub struct Updates {
 
 fn folder() -> PathBuf {
     glib::user_data_dir().join("tether").join("update")
+}
+
+/// Where install.sh put this Tether, if it's this user who may change it.
+#[cfg(not(windows))]
+fn prefix() -> Option<PathBuf> {
+    let program = crate::program().ok()?;
+    let bin = program.parent().filter(|folder| folder.ends_with("bin"))?;
+    let writable = gio::FILE_ATTRIBUTE_ACCESS_CAN_WRITE;
+    let info = gio::File::for_path(bin).query_info(writable, gio::FileQueryInfoFlags::NONE, gio::Cancellable::NONE);
+    info.ok().filter(|info| info.boolean(writable))?;
+    bin.parent().map(PathBuf::from)
+}
+
+/// What to get to install this release from here, if that's possible.
+fn download(release: &Release) -> Option<String> {
+    #[cfg(windows)]
+    return release.windows_url.clone();
+    #[cfg(not(windows))]
+    release.linux_url.clone().filter(|_| cfg!(target_arch = "x86_64") && prefix().is_some())
 }
 
 impl Updates {
@@ -60,7 +78,7 @@ impl Updates {
     }
 
     fn say_out(&self, release: &Release) {
-        let button = if INSTALLS && release.windows_url.is_some() { "Update" } else { "See What's New" };
+        let button = if download(release).is_some() { "Update" } else { "See What's New" };
         self.say(&format!("Tether {} is out.", release.version), button);
     }
 }
@@ -115,11 +133,10 @@ async fn go(ui: Rc<Ui>) {
     }
     let installer = updates.installer.borrow().clone();
     if let Some(installer) = installer {
-        return install(&ui, installer);
+        return install(&ui, installer).await;
     }
     let Some(release) = updates.found.borrow().clone() else { return };
-    let url = if cfg!(windows) { release.windows_url.clone() } else { None };
-    let Some(url) = url.filter(|_| INSTALLS) else {
+    let Some(url) = download(&release) else {
         updates.banner.set_revealed(false);
         return open(&ui, &release.page_url);
     };
@@ -167,19 +184,50 @@ async fn go(ui: Rc<Ui>) {
     }
 }
 
-/// Run the installer, which starts the new Tether when it's done.
-fn install(ui: &Rc<Ui>, installer: PathBuf) {
+async fn install(ui: &Rc<Ui>, installer: PathBuf) {
     if ui.calls.in_call() {
         return ui.toast("Updating restarts Tether. Hang up first.");
     }
-    match Command::new(&installer).args(["/SILENT", "/SP-", "/SUPPRESSMSGBOXES", "/NORESTART"]).spawn() {
-        Ok(_) => ui.application.quit(),
+    match put_in_place(installer).await {
+        Ok(()) => ui.application.quit(),
         Err(error) => {
-            tracing::warn!("couldn't start the installer: {error}");
+            tracing::warn!("couldn't install the new version: {error:#}");
             ui.updates.installer.take();
-            ui.updates.say("Couldn't start the installer.", "Try Again");
+            ui.updates.say("Couldn't install it.", "Try Again");
         }
     }
+}
+
+/// Run the installer, which starts the new Tether when it's done.
+#[cfg(windows)]
+async fn put_in_place(installer: PathBuf) -> anyhow::Result<()> {
+    Command::new(&installer).args(["/SILENT", "/SP-", "/SUPPRESSMSGBOXES", "/NORESTART"]).spawn()?;
+    Ok(())
+}
+
+/// Unpack the archive and have its install.sh put the new Tether where this
+/// one is, then start that.
+#[cfg(not(windows))]
+async fn put_in_place(archive: PathBuf) -> anyhow::Result<()> {
+    use anyhow::Context;
+
+    let prefix = prefix().context("it isn't in a folder of this user's")?;
+    let work = move || {
+        let unpacked = archive.with_file_name("unpacked");
+        let _ = std::fs::remove_dir_all(&unpacked);
+        std::fs::create_dir_all(&unpacked)?;
+        let run = |command: &mut Command| {
+            let done = command.output()?;
+            let said = String::from_utf8_lossy(&done.stderr);
+            anyhow::ensure!(done.status.success(), "{:?}: {}", command.get_program(), said.trim());
+            anyhow::Ok(())
+        };
+        run(Command::new("tar").arg("-xzf").arg(&archive).arg("-C").arg(&unpacked).arg("--strip-components=1"))?;
+        run(Command::new("sh").arg(unpacked.join("install.sh")).env("PREFIX", prefix))
+    };
+    gio::spawn_blocking(work).await.map_err(|_| anyhow::anyhow!("installing it crashed"))??;
+    crate::start_over();
+    Ok(())
 }
 
 fn open(ui: &Rc<Ui>, url: &str) {

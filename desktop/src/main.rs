@@ -84,6 +84,14 @@ fn start_logging(profile: Option<&str>) {
     tracing_subscriber::registry().with(tracing_subscriber::fmt::layer().with_filter(filter())).with(to_file).init();
 }
 
+/// Where this program is. Asked once, at the start: an update puts another
+/// in its place while it runs.
+pub fn program() -> std::io::Result<std::path::PathBuf> {
+    static PROGRAM: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
+    let found = PROGRAM.get_or_init(|| std::env::current_exe().ok());
+    found.clone().ok_or_else(|| std::io::ErrorKind::NotFound.into())
+}
+
 static START_OVER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Once Tether has quit, start it afresh.
@@ -92,7 +100,13 @@ pub fn start_over() {
 }
 
 fn main() -> glib::ExitCode {
+    let _ = program();
     let arguments: Vec<String> = std::env::args().skip(1).collect();
+    // Also how install.sh finds out whether it runs on this system at all.
+    if arguments.iter().any(|argument| argument == "--version") {
+        println!("Tether {}", env!("CARGO_PKG_VERSION"));
+        return glib::ExitCode::SUCCESS;
+    }
     // The screen-share picker the wlroots portal runs (see share_picker.rs).
     #[cfg(target_os = "linux")]
     if arguments.iter().any(|argument| argument == share_picker::ARGUMENT) {
@@ -138,7 +152,14 @@ fn main() -> glib::ExitCode {
         // This copy mustn't be found running.
         #[cfg(windows)]
         one_copy::release();
-        let started = std::env::current_exe().and_then(|program| std::process::Command::new(program).spawn());
+        // Where it can, as this same process: systemd ends what a service
+        // started when the service itself is over.
+        #[cfg(unix)]
+        let started = program().and_then(|program| {
+            Err::<(), _>(std::os::unix::process::CommandExt::exec(&mut std::process::Command::new(program)))
+        });
+        #[cfg(not(unix))]
+        let started = program().and_then(|program| std::process::Command::new(program).spawn());
         if let Err(error) = started {
             tracing::warn!("couldn't start again: {error}");
         }

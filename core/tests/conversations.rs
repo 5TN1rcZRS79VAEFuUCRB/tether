@@ -587,6 +587,7 @@ async fn apps_hear_of_newer_releases_from_the_server() {
         version: "0.2.0".into(),
         page_url: "https://example.org/releases/v0.2.0".into(),
         windows_url: Some("https://example.org/Tether-0.2.0-setup.exe".into()),
+        linux_url: None,
         android_url: None,
     }));
     let newer = ana.newer_release("0.1.0").await.unwrap().expect("0.2.0 is newer");

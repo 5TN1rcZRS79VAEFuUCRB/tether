@@ -41,7 +41,7 @@ mod imp {
     }
 
     pub fn set(on: bool) -> anyhow::Result<()> {
-        let program = std::env::current_exe().context("finding Tether's program")?;
+        let program = crate::program().context("finding Tether's program")?;
         // systemd and desktop files both split on spaces; quote the path.
         let program = format!("\"{}\"", program.display().to_string().replace('"', "\\\""));
         if systemd() {

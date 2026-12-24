@@ -46,6 +46,9 @@ pub struct Release {
     pub windows_url: Option<String>,
     /// The Android APK.
     pub android_url: Option<String>,
+    /// The archive for Linux on x86-64.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub linux_url: Option<String>,
 }
 
 /// Whether version `candidate` (like "0.10.1", maybe with a leading "v")

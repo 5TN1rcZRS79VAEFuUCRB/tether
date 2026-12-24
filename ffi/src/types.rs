@@ -98,6 +98,7 @@ impl From<Release> for core::Release {
             page_url: release.page_url,
             windows_url: None,
             android_url: release.android_url,
+            linux_url: None,
         }
     }
 }

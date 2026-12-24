@@ -85,8 +85,8 @@ See the [privacy policy](PRIVACY.md) for what the server keeps.
   Searching happens on the device, in its encrypted database: the server never
   hears what you look for.
 - **Updates**: the apps ask their own Tether server about newer versions, not
-  GitHub. On Android and Windows a banner by the chats gets and installs
-  one; Linux gets a link to what's new, and Apple updates iPhones. An app
+  GitHub. On Android, Windows and Linux a banner by the chats gets and
+  installs one, and Apple updates iPhones. An app
   only takes a version signed with the project's key, which neither the
   server nor GitHub has (`core/src/update.rs`).
 - **Formatting**: messages are sent as typed, and shown with the part of
@@ -166,6 +166,11 @@ cargo run -p tether-desktop --release
 
 To install it for your user, with a launcher entry and icon, run
 `desktop/linux/install.sh` (it builds first; files go under `~/.local`).
+Without building: releases have an archive for Linux (`linux-x86_64.tar.gz`)
+to unpack and install with the `install.sh` in it. It runs on Debian 13,
+Ubuntu 25.04, Fedora 42, Arch and anything newer. Installed either way, Tether
+then updates itself from its banner. `desktop/linux/bundle.sh` makes that
+archive, with Docker.
 
 The local database key is kept in the system keyring (GNOME Keyring, KWallet
 or any Secret Service). To try several accounts on one machine, give each a
@@ -222,8 +227,8 @@ iscc /DVersion=0.2.48 desktop\windows\tether.iss
 It installs for the current user, without an administrator prompt, and
 upgrading or uninstalling keeps your account and messages.
 
-`tools/sign-release.sh VERSION FILE...` signs the installer and the APK; the
-`.sig` files go into the release next to them. Without those, the apps open
+`tools/sign-release.sh VERSION FILE...` signs the installer, the APK and the
+archive for Linux; the `.sig` files go into the release next to them. Without those, the apps open
 the download in the browser instead of updating themselves.
 
 The database key is sealed with Windows' own data protection for your user
