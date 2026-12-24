@@ -343,6 +343,44 @@ final class ChatTests: XCTestCase {
         shot("3-reacted")
     }
 
+    /// With more unread than fits on the screen, a chat opens where you left
+    /// off; with less, at its end.
+    private func opensWhereYouLeftOff() {
+        let message = app.textViews["message"]
+        let said = app.scrollViews.staticTexts
+        func leave(saying text: String, until last: String) {
+            message.tap()
+            message.typeText(text)
+            app.buttons["Send"].tap()
+            wait(said[text], 10)
+            sleep(2)
+            app.terminate()
+            sleep(30)
+            app.launch()
+            wait(app.staticTexts[last], 60)
+            app.staticTexts["bob"].firstMatch.tap()
+            wait(message)
+            sleep(4)
+        }
+        leave(saying: "leaving for a bit", until: "missed 60")
+        shot("9-left-off")
+        let first = said["missed 1"], before = said["leaving for a bit"]
+        XCTAssert(first.exists && first.isHittable, "the first one you missed is on the screen")
+        XCTAssert(before.exists && before.isHittable, "and the last one you had read")
+        XCTAssertLessThan(first.frame.maxY, app.frame.height / 2, "it's near the top")
+        XCTAssertFalse(said["missed 60"].exists && said["missed 60"].isHittable, "the newest is further down")
+        app.buttons["Go to the Newest Message"].tap()
+        let there = expectation(for: NSPredicate(format: "exists == true AND isHittable == true"), evaluatedWith: said["missed 60"])
+        XCTAssertEqual(XCTWaiter().wait(for: [there], timeout: 10), .completed, "one tap goes to the newest")
+        shot("9-newest")
+
+        leave(saying: "leaving again", until: "missed 62")
+        shot("9-few-unread")
+        let last = said["missed 62"]
+        XCTAssert(last.exists && last.isHittable, "a few are all on the screen")
+        XCTAssertGreaterThan(last.frame.maxY, message.frame.minY - 120, "with the newest at the bottom")
+    }
+
     /// What's being written is still there after the app was ended.
     private func draftStays() {
         let message = app.textViews["message"]
@@ -735,6 +773,7 @@ final class ChatTests: XCTestCase {
         voiceKeepsPlaying()
         olderMessagesLoad()
         gifMoves()
+        opensWhereYouLeftOff()
         app.terminate()
         app.launch()
         wait(app.staticTexts["bob"])

@@ -40,6 +40,8 @@ struct ChatView: View {
     @State private var showingDetails = false
     /// The first message you hadn't read when you came in: the line over it stays while you're here.
     @State private var newFrom: String?
+    /// The row with that line, where the chat opens.
+    @State private var leftOff: String?
     /// The newest message is kept in view as more come.
     @State private var following = true
     /// Well up from the newest message, and what was newest when you left it.
@@ -49,7 +51,13 @@ struct ChatView: View {
     @State private var limit: UInt32 = Self.page
     @State private var loadingOlder = false
     @State private var openedAt = Date.now
+    /// Still finding its place: a chat opens there without gliding, and
+    /// laying out a long one can take seconds. Only from iOS 18 on is there
+    /// a way to tell when it has.
+    @State private var opening = true
     private static let page: UInt32 = 300
+    /// Opening a chat, at most this many are loaded to show where you left off.
+    private static let mostUnread: UInt32 = 2000
 
     var body: some View {
         ScrollViewReader { scroll in
@@ -59,7 +67,7 @@ struct ChatView: View {
                     LazyVStack(alignment: .leading, spacing: 0) {
                         if messages.count >= Int(limit) {
                             ProgressView().frame(maxWidth: .infinity).padding(8)
-                                .onAppear { loadOlder(scroll) }
+                                .task(id: loadingOlder) { await loadOlder(scroll) }
                         }
                         let newestMine = messages.last { $0.outgoing }?.id
                         // One view for each, whatever it has over it: SwiftUI
@@ -89,7 +97,7 @@ struct ChatView: View {
             }
             .defaultScrollAnchor(.bottom)
             .scrollDismissesKeyboard(.interactively)
-            .modifier(FollowNewest(newest: messages.last, scroll: scroll, following: $following, away: $away))
+            .modifier(FollowNewest(newest: messages.last, leftOff: leftOff, scroll: scroll, following: $following, away: $away, opening: $opening))
             .overlay(alignment: .bottomTrailing) { if away { downButton(scroll) } }
             .animation(.snappy(duration: 0.2), value: away)
             .onChange(of: away, initial: true) { lastSeen = messages.last?.id }
@@ -372,6 +380,7 @@ struct ChatView: View {
         // Asked for while the chat is still opening.
         for _ in 0..<100 where conversation == nil { try? await Task.sleep(for: .milliseconds(50)) }
         following = false
+        opening = false
         let far = !messages.contains { $0.id == wanted }
         if far {
             let (client, id) = (client, id)
@@ -465,17 +474,26 @@ struct ChatView: View {
         }
     }
 
-    /// Scrolled up to the oldest message shown: the ones before it load,
-    /// and the one you were at stays where it was.
-    private func loadOlder(_ scroll: ScrollViewProxy) {
-        // Not while the chat is still opening at the newest message.
-        guard !loadingOlder, messages.count >= Int(limit), Date.now.timeIntervalSince(openedAt) > 1 else { return }
+    /// The top of what's loaded shows, scrolled up to or because all of it
+    /// fits on the screen: the messages before it load, and the one you were
+    /// at stays where it was.
+    private func loadOlder(_ scroll: ScrollViewProxy) async {
+        // It can show for a moment while the chat is still opening.
+        if #available(iOS 18, *) {
+            while opening, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(100)) }
+        } else {
+            try? await Task.sleep(for: .seconds(max(0, 1 - Date.now.timeIntervalSince(openedAt))))
+        }
+        try? await Task.sleep(for: .milliseconds(50))
+        guard !Task.isCancelled, !loadingOlder, messages.count >= Int(limit) else { return }
         loadingOlder = true
         let oldest = messages.first?.id
         limit += Self.page
         Task {
             await reload()
-            if let oldest { scroll.scrollTo(oldest, anchor: .top) }
+            var stays = true
+            if #available(iOS 18, *) { stays = !following }
+            if stays, let oldest { scroll.scrollTo(oldest, anchor: .top) }
             loadingOlder = false
         }
     }
@@ -496,29 +514,44 @@ struct ChatView: View {
     }
 
     private func reload() async {
-        let (client, id, limit) = (client, id, limit)
+        let (client, id) = (client, id)
+        var limit = limit
         // Only what's on screen counts as read.
         let reading = model.active
-        let opening = conversation == nil
+        let firstTime = conversation == nil
+        var left: String?
+        if firstTime {
+            // From where you left off, unless that's very far.
+            let found = try? await offMain { () -> (String, UInt32)? in
+                guard let left = try client.firstUnread(conversationId: id) else { return nil }
+                return (left, try client.depth(conversationId: id, messageId: left) ?? 0)
+            }
+            if let (first, depth) = found {
+                left = first
+                if depth >= limit, depth <= Self.mostUnread { limit = depth + 50 }
+            }
+            self.limit = max(self.limit, limit)
+        }
+        let most = limit
         let loaded = try? await offMain {
-            let left = try opening ? client.firstUnread(conversationId: id) : nil
-            let loaded = (try client.conversation(conversationId: id), try client.messages(conversationId: id, before: nil, limit: limit))
+            let loaded = (try client.conversation(conversationId: id), try client.messages(conversationId: id, before: nil, limit: most))
             if reading { try client.markRead(conversationId: id) }
-            return (loaded.0, loaded.1, left)
+            return loaded
         }
         if reading { model.notifications.count() }
         // More were asked for meanwhile: those are on their way.
-        if let loaded, limit == self.limit {
+        if let loaded, most == self.limit {
             // What's under messages eases in. New messages don't: scrolling
             // to them is the movement, and the two animated together made
             // the chat drop and spring back when you sent one.
             let arrived = loaded.1.last?.id != messages.last?.id || loaded.1.count != messages.count
-            if opening {
-                newFrom = loaded.2
+            if firstTime {
+                newFrom = left
             } else if arrived, loaded.1.last?.outgoing == true {
                 newFrom = nil
             }
-            let rows = shownMessages(loaded.1, newFrom: newFrom, all: loaded.1.count < Int(limit))
+            let rows = shownMessages(loaded.1, newFrom: newFrom, all: loaded.1.count < Int(most))
+            if firstTime { leftOff = rows.first(where: \.new)?.id }
             if conversation != loaded.0 || messages != loaded.1 || self.rows != rows {
                 withAnimation(arrived ? nil : .snappy(duration: 0.25)) {
                     (conversation, messages) = (loaded.0, loaded.1)
@@ -535,15 +568,17 @@ struct ChatView: View {
 private struct FollowNewest: ViewModifier {
     static let end = "end of the chat"
     let newest: Message?
+    /// Where to open instead, with what's new under it: the row the line is
+    /// over. When all of that fits, the newest message is at the bottom all
+    /// the same.
+    let leftOff: String?
     let scroll: ScrollViewProxy
     @Binding var following: Bool
     /// Well up from the newest message.
     @Binding var away: Bool
+    @Binding var opening: Bool
     /// The first messages came.
     @State private var begun = false
-    /// Still finding its place: a chat opens at the newest message without
-    /// gliding there, and laying out a long one can take seconds.
-    @State private var opening = true
     @State private var place = Place()
     /// When going to the newest message was last asked for from here.
     @State private var asked = Date.distantPast
@@ -560,8 +595,11 @@ private struct FollowNewest: ViewModifier {
             // Not while reading further up, unless you sent it.
             guard following || newest?.outgoing == true else { return }
             following = true
-            if old == nil { begun = true }
-            toNewest(animated: !opening)
+            if old == nil {
+                begun = true
+                if #available(iOS 18, *), leftOff != nil { following = false }
+            }
+            if following { toNewest(animated: !opening) }
         }
         if #available(iOS 18, *) {
             moved
@@ -581,7 +619,7 @@ private struct FollowNewest: ViewModifier {
                         if gliding, following {
                             // A picture loading halfway can leave it short.
                             toNewest(animated: false)
-                        } else if old != .tracking {
+                        } else if old != .tracking, !opening {
                             following = context.geometry.contentSize.height - context.geometry.visibleRect.maxY < 60
                             // A glide that took long can end a little short too.
                             if following, old == .animating { toNewest(animated: false) }
@@ -617,6 +655,7 @@ private struct FollowNewest: ViewModifier {
                 }
                 .task(id: begun) {
                     guard begun else { return }
+                    if let leftOff { return await open(at: leftOff) }
                     // Until it has stayed at its end for a second, but not forever.
                     var steady = 0
                     for _ in 0..<200 where steady < 10 && opening && following {
@@ -644,8 +683,32 @@ private struct FollowNewest: ViewModifier {
                     if phase == .active, pastEnd { toNewest(animated: false) }
                 }
         } else {
-            moved
+            moved.task(id: begun) {
+                guard begun, let leftOff else { return }
+                for _ in 0..<4 {
+                    scroll.scrollTo(leftOff, anchor: Self.leftOffAt)
+                    try? await Task.sleep(for: .milliseconds(80))
+                }
+            }
         }
+    }
+
+    /// Near the top, with the end of what you had read over it.
+    private static let leftOffAt = UnitPoint(x: 0.5, y: 0.12)
+
+    private func open(at row: String) async {
+        // What's on the way there isn't laid out yet, so where it is only
+        // shows as it gets there: until it has stayed put for a second.
+        var steady = 0, before: CGFloat = .infinity
+        for _ in 0..<200 where steady < 10 && opening && !following {
+            scroll.scrollTo(row, anchor: Self.leftOffAt)
+            try? await Task.sleep(for: .milliseconds(100))
+            steady = abs(place.short - before) < 1 ? steady + 1 : 0
+            before = place.short
+        }
+        guard !Task.isCancelled, opening else { return }
+        opening = false
+        following = place.short < 60
     }
 
     /// Written at every step of a scroll, which draws nothing anew.

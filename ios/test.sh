@@ -123,6 +123,13 @@ bob() {
     "$cli" send alice "end of the filler"
     until "$cli" read alice | grep -q "send a gif"; do sleep 1; done
     "$cli" send-file alice ios/Tests/moving.gif
+    # Sent while the app isn't running: more than fits on a screen, then a few.
+    until "$cli" read alice | grep -q "leaving for a bit"; do sleep 1; done
+    sleep 5
+    for n in $(seq 1 60); do "$cli" send alice "missed $n"; done
+    until "$cli" read alice | grep -q "leaving again"; do sleep 1; done
+    sleep 5
+    for n in 61 62; do "$cli" send alice "missed $n"; done
     laptop
 }
 bob > "$work/bob.log" 2>&1 &
