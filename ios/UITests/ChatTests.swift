@@ -270,7 +270,8 @@ final class ChatTests: XCTestCase {
         shot("4-held")
         app.buttons["Mute"].tap()
         wait(app.images["Muted"], 10)
-        row.swipeRight(velocity: .slow)
+        // Across the whole row: along just the name is short enough to be a tap.
+        app.cells.containing(.staticText, identifier: "bob").firstMatch.swipeRight(velocity: .slow)
         if app.buttons["Pin"].waitForExistence(timeout: 5) { app.buttons["Pin"].tap() }
         wait(app.images["Pinned"], 10)
         shot("4-pinned-and-muted")

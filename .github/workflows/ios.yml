@@ -101,7 +101,7 @@ jobs:
         env:
           ONLY: ${{ inputs.only || matrix.part == 'quick' && 'TetherTests TetherUITests/ChatTests/testQuickly' || '' }}
       - uses: actions/cache/save@v4
-        if: matrix.part == 'quick' && steps.packages.outputs.cache-hit != 'true'
+        if: ${{ !cancelled() && matrix.part == 'quick' && steps.packages.outputs.cache-hit != 'true' }}
         with:
           path: ios/build/derived
           key: ${{ steps.packages.outputs.cache-primary-key }}
