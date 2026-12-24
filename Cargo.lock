@@ -5814,6 +5814,7 @@ dependencies = [
  "hex",
  "hkdf 0.12.4",
  "httpdate",
+ "memchr",
  "openmls",
  "openmls_basic_credential",
  "openmls_rust_crypto",

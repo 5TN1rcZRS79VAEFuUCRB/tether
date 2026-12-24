@@ -13,8 +13,8 @@ use gtk::{
     glib::{self, clone},
 };
 use tether_core::{
-    Attachment, Conversation, ConversationKind, ConversationState, LinkPreview, Message, MessageBody, MessageStatus,
-    NewFile, Person,
+    Attachment, Conversation, ConversationKind, ConversationState, LinkPreview, MAX_FILE_SIZE, Message, MessageBody,
+    MessageStatus, NewFile, Person,
 };
 
 use crate::{
@@ -3265,6 +3265,8 @@ impl ConversationView {
 
     fn add_dropping(self: &Rc<Self>, dropping: &adw::StatusPage) {
         let target = gtk::DropTarget::new(gdk::FileList::static_type(), gdk::DragAction::COPY);
+        // Before the message field, which would take a file's path as text.
+        target.set_propagation_phase(gtk::PropagationPhase::Capture);
         target.connect_enter(clone!(
             #[weak(rename_to = view)]
             self,
@@ -3298,7 +3300,15 @@ impl ConversationView {
                 if !view.active.get() {
                     return false;
                 }
-                let paths: Vec<_> = files.files().iter().filter_map(|file| file.path()).collect();
+                let files = files.files();
+                // A link, or a picture on a page, comes from a browser as its address.
+                let (local, elsewhere): (Vec<_>, Vec<_>) = files.iter().partition(|file| file.path().is_some());
+                let addresses: Vec<_> = elsewhere.iter().map(|file| file.uri()).filter(|uri| is_address(uri)).collect();
+                if !addresses.is_empty() {
+                    view.input.buffer().insert_at_cursor(&addresses.join("\n"));
+                    view.input.grab_focus();
+                }
+                let paths = local.iter().filter_map(|file| file.path()).collect();
                 glib::spawn_future_local(async move { view.add_files(&ui, paths).await });
                 true
             }
@@ -3951,16 +3961,17 @@ impl ConversationView {
     }
 
     async fn add_files(self: &Rc<Self>, ui: &Rc<Ui>, paths: Vec<std::path::PathBuf>) {
+        let mut failed = Vec::new();
         for path in paths {
-            let name = path.file_name().and_then(|name| name.to_str()).unwrap_or("file").to_owned();
+            let name = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned();
             let (content_type, _) = gio::content_type_guess(Some(&path), None::<&[u8]>);
             let mime = gio::content_type_get_mime_type(&content_type)
                 .map(|mime| mime.to_string())
                 .unwrap_or_else(|| "application/octet-stream".into());
-            let bytes = match rt::run(tokio::fs::read(path)).await {
+            let bytes = match rt::run(read_sendable(path)).await {
                 Ok(bytes) => glib::Bytes::from_owned(bytes),
                 Err(error) => {
-                    ui.toast(&format!("Couldn't read {name}: {error}"));
+                    failed.push(format!("Couldn't attach {name}: {error}"));
                     continue;
                 }
             };
@@ -3971,6 +3982,11 @@ impl ConversationView {
                 None
             };
             self.add_picked(Pending { name, mime, bytes, picture });
+        }
+        match failed.as_slice() {
+            [] => {}
+            [one] => ui.toast(one),
+            [first, others @ ..] => ui.toast(&format!("{first} (And {} more.)", others.len())),
         }
     }
 
@@ -4355,6 +4371,16 @@ fn show_playing(button: &gtk::Button, playing: bool) {
         if playing { ("media-playback-pause-symbolic", "Pause") } else { ("media-playback-start-symbolic", "Play") };
     button.set_icon_name(icon);
     button.set_tooltip_text(Some(does));
+}
+
+/// A file's contents, unless it can't be sent anyway: looking first, as a
+/// film may not even fit into memory.
+async fn read_sendable(path: std::path::PathBuf) -> anyhow::Result<Vec<u8>> {
+    let about = tokio::fs::metadata(&path).await?;
+    anyhow::ensure!(!about.is_dir(), "it's a folder. Put what's in it into a ZIP file first.");
+    anyhow::ensure!(about.is_file(), "it isn't a file.");
+    anyhow::ensure!(about.len() <= MAX_FILE_SIZE as u64, "files can be at most 100 MB.");
+    Ok(tokio::fs::read(path).await?)
 }
 
 /// Whether all of it is one link.

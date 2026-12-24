@@ -756,6 +756,21 @@ async fn apps_hear_of_newer_releases_from_the_server() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn photos_go_without_the_place() {
+    let server = server("").await;
+    let alice = server.register("alice", "laptop").await;
+    let bob = server.register("bob", "phone").await;
+    let dm = alice.start_dm("bob").await.unwrap();
+    let photo = |place: &str| {
+        let about = format!(r#"<x exif:GPSLatitude="{place}" tiff:Make="Pear">"#);
+        [b"\xff\xd8\xff\xe1", &(about.len() as u16 + 2).to_be_bytes()[..], about.as_bytes(), b"\xff\xd9"].concat()
+    };
+    let taken = alice.send_attachment(&dm, &photo("52,31.2N"), "image/jpeg", "lake.jpg", None).await.unwrap();
+    let MessageBody::Attachment(taken) = &taken.body else { panic!("not an attachment") };
+    assert_eq!(bob.download_attachment(taken).await.unwrap(), photo("        "));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn devices_keep_files() {
     let server = server("").await;
     let alice = server.register("alice", "laptop").await;

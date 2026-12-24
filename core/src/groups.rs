@@ -1881,16 +1881,20 @@ fn cant_be_reached(names: &str) -> Error {
     Error::Invalid(format!("{names} can't be reached right now. Try again later."))
 }
 
-/// Whether the server takes a file of this size, once it's encrypted.
+/// The longest file the server takes, once it's encrypted.
+pub const MAX_FILE_SIZE: usize = proto::MAX_BLOB_SIZE - 12 - 16;
+
 fn fits(bytes: &[u8]) -> bool {
-    bytes.len() + 12 + 16 <= proto::MAX_BLOB_SIZE
+    bytes.len() <= MAX_FILE_SIZE
 }
 
-/// Encrypt a file. Its message can't go until it has a real `blob_id`.
+/// Encrypt a file, without the place a photo or video was taken at. Its
+/// message can't go until it has a real `blob_id`.
 fn encrypt_file(bytes: &[u8], mime: &str, name: &str) -> Result<(Attachment, Vec<u8>)> {
     if !fits(bytes) {
         return Err(Error::Invalid("Files can be at most 100 MB.".into()));
     }
+    let bytes = &*crate::place::without_place(bytes);
     let (ciphertext, key, sha256) = seal::encrypt_attachment(bytes)?;
     let blob_id = crate::outbox::placeholder_blob_id();
     let mut attachment = Attachment::file(blob_id, key, sha256, bytes.len() as u64, mime, name);

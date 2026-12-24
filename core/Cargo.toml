@@ -16,6 +16,7 @@ futures-util = "0.3"
 hex = "0.4"
 hkdf = "0.12"
 httpdate = "1"
+memchr = "2"
 openmls.workspace = true
 openmls_basic_credential.workspace = true
 openmls_rust_crypto.workspace = true

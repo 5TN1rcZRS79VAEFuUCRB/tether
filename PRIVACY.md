@@ -54,7 +54,8 @@ can't be, because the server doesn't have the keys.
 
 Messages are stored in an encrypted database. Tether uses the camera,
 microphone, photos and notifications only for calls and for what you choose to
-send.
+send. The place a photo or video was taken at, which phones and cameras note
+in the file, is removed before it's sent.
 
 ## Deleting your account
 
