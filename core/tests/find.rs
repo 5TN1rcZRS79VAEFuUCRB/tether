@@ -31,7 +31,7 @@ async fn messages_are_found_by_their_words() {
     alice.send_text(&group, "Lake or pool? https://example.com/pool and https://example.com/lake").await.unwrap();
     alice.send_attachment(&group, b"route", "application/gpx+xml", "lake-loop.gpx", None).await.unwrap();
     alice.send_attachment(&group, b"picture", "image/jpeg", "IMG_1.jpg", Some("Sunset at the lake")).await.unwrap();
-    alice.send_voice(&group, b"voice", "audio/ogg", 2000).await.unwrap();
+    alice.send_voice(&group, b"voice", "audio/ogg", 2000, None).await.unwrap();
     sync_all(&[&bob, &carol]).await;
 
     let found = bob.search("LAKE", None, 100).unwrap();
@@ -113,7 +113,8 @@ async fn messages_are_sent_on() {
         alice.send_attachment(&from, b"first", "image/png", "1.png", None).await.unwrap(),
         alice.send_attachment(&from, b"second", "image/png", "2.png", Some("Both")).await.unwrap(),
     ];
-    let voice = alice.send_voice(&from, b"voice", "audio/ogg", 2000).await.unwrap();
+    let voice = alice.send_voice(&from, b"voice", "audio/ogg", 2000, Some(&photos[0].id)).await.unwrap();
+    assert!(voice.reply.is_some());
     bob.sync().await.unwrap();
 
     let to = bob.start_dm("carol").await.unwrap();
@@ -126,6 +127,7 @@ async fn messages_are_sent_on() {
     let mut contents = Vec::new();
     for message in carol.messages(&to, None, 50).unwrap() {
         assert_eq!(message.sender_username, "bob");
+        assert!(message.reply.is_none(), "what it answered isn't in this chat");
         if let MessageBody::Attachment(file) = message.body {
             contents.push((
                 carol.download_attachment(&file).await.unwrap(),

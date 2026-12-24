@@ -616,7 +616,7 @@ async fn files_sent_together_all_wait_and_all_go() {
     let config = ClientConfig { server_url: line.url.clone(), ..server.client_config("alice-laptop") };
     let file = |name: &str| NewFile { name: name.into(), mime: "image/png".into(), bytes: name.into() };
     line.set_offline(true);
-    alice.send_files(&dm, vec![file("1.png"), file("2.png"), file("3.png")], Some("The lake")).await.unwrap();
+    alice.send_files(&dm, vec![file("1.png"), file("2.png"), file("3.png")], Some("The lake"), None).await.unwrap();
     // All of them are there, and still are when the app was closed meanwhile.
     drop(alice);
     let alice = Client::open(config).await.unwrap();
@@ -649,7 +649,7 @@ async fn files_sent_together_all_wait_and_all_go() {
 
     // One that's too big doesn't keep the others from going.
     let big = NewFile { bytes: vec![0; 101 * 1024 * 1024], ..file("big.png") };
-    let refused = alice.send_files(&dm, vec![file("4.png"), big], None).await.unwrap_err();
+    let refused = alice.send_files(&dm, vec![file("4.png"), big], None, None).await.unwrap_err();
     assert!(refused.to_string().contains("big.png is too big"), "{refused}");
     bob.sync().await.unwrap();
     let MessageBody::Attachment(last) = newest(&bob, &dm).body else { panic!() };

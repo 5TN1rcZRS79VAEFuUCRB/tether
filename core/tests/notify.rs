@@ -68,7 +68,7 @@ async fn messages_say_all_there_is() {
     bob.send_attachment(&dm, b"not really", "image/jpeg", "IMG_1.jpg", Some("the lake")).await.unwrap();
     bob.send_attachment(&dm, b"not really", "video/mp4", "clip.mp4", None).await.unwrap();
     bob.send_attachment(&dm, b"not really", "application/pdf", "plan.pdf", None).await.unwrap();
-    bob.send_voice(&dm, b"not really", "audio/ogg", 7000).await.unwrap();
+    bob.send_voice(&dm, b"not really", "audio/ogg", 7000, None).await.unwrap();
     let news = news(&alice).await;
     assert_eq!(texts(&news), ["Two lines\nof it", "📷 the lake", "🎥 Video", "📎 plan.pdf", "🎤 Voice message (0:07)"]);
     let one = &news.announced[0];
@@ -94,12 +94,12 @@ async fn photos_sent_together_are_one_piece_of_news() {
     let preview = |client: &Client| client.conversation(&dm).unwrap().last_message.unwrap();
 
     // All at once.
-    bob.send_files(&dm, vec![photo("a"), photo("b"), photo("c")], None).await.unwrap();
+    bob.send_files(&dm, vec![photo("a"), photo("b"), photo("c")], None, None).await.unwrap();
     let all = news(&alice).await;
     assert_eq!((texts(&all), all.changed.len()), (vec!["📷 3 photos"], 0));
     assert!(all.announced[0].picture.is_some());
     assert_eq!((preview(&alice).as_str(), preview(&bob).as_str()), ("📷 3 photos", "📷 3 photos"));
-    bob.send_files(&dm, vec![photo("d"), video.clone()], Some("the **lake**\nand us")).await.unwrap();
+    bob.send_files(&dm, vec![photo("d"), video.clone()], Some("the **lake**\nand us"), None).await.unwrap();
     let all = news(&alice).await;
     assert_eq!((texts(&all), all.changed.len()), (vec!["📷 the lake\nand us"], 0));
     assert_eq!((preview(&alice).as_str(), alice.unread_total().unwrap()), ("📷 the lake", 5));
@@ -221,9 +221,11 @@ async fn muted_groups_only_speak_up_when_its_for_you() {
     bob.send_text(&group, "or not").await.unwrap();
     bob.send_text(&group, "what does @Alice say").await.unwrap();
     bob.send_reply(&group, "the lake!", Some(&hers.id)).await.unwrap();
+    let photo = |name: &str| NewFile { name: name.into(), mime: "image/jpeg".into(), bytes: name.into() };
+    bob.send_files(&group, vec![photo("a"), photo("b")], None, Some(&hers.id)).await.unwrap();
     bob.react(&group, &hers.id, Some("👍")).await.unwrap();
     let told = news(&alice).await;
-    assert_eq!(texts(&told), ["what does @Alice say", "the lake!"]);
+    assert_eq!(texts(&told), ["what does @Alice say", "the lake!", "📷 2 photos"]);
     assert!(told.announced.iter().all(|one| one.mention));
     assert_eq!(alice.unread_total().unwrap(), 0, "muted ones don't count");
 

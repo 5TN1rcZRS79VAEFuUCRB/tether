@@ -98,6 +98,8 @@ bob() {
     until "$cli" read alice | grep -q "send lots"; do sleep 1; done
     for n in $(seq 1 260); do "$cli" send alice "filler $n"; done
     "$cli" send alice "end of the filler"
+    until "$cli" read alice | grep -q "send a gif"; do sleep 1; done
+    "$cli" send-file alice ios/Tests/moving.gif
 }
 bob > "$work/bob.log" 2>&1 &
 pids+=($!)

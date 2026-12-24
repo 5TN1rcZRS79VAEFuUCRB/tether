@@ -171,6 +171,41 @@ pub async fn thumbnail(ui: &Rc<Ui>, attachment: &Attachment, wanted: impl Fn() -
     Some(texture)
 }
 
+/// A small square of a picture, beside what answers it.
+pub fn square(ui: &Rc<Ui>, attachment: &Attachment, side: i32) -> gtk::Widget {
+    let picture = gtk::Picture::builder().content_fit(gtk::ContentFit::Cover).can_shrink(true).build();
+    picture.set_accessible_role(gtk::AccessibleRole::Presentation);
+    let square = gtk::Box::builder()
+        .width_request(side)
+        .height_request(side)
+        .valign(gtk::Align::Center)
+        // What's in it wants room; it doesn't.
+        .hexpand(false)
+        .vexpand(false)
+        .overflow(gtk::Overflow::Hidden)
+        .css_classes(["square"])
+        .build();
+    // The box alone says how big it is, not the picture in it.
+    let over = gtk::Overlay::builder().child(&gtk::Box::builder().hexpand(true).vexpand(true).build()).build();
+    over.add_overlay(&picture);
+    square.append(&over);
+    let attachment = attachment.clone();
+    glib::spawn_future_local(clone!(
+        #[weak]
+        ui,
+        #[weak]
+        picture,
+        async move {
+            let there = picture.downgrade();
+            let wanted = || there.upgrade().is_some_and(|picture| picture.root().is_some());
+            if let Some(texture) = thumbnail(&ui, &attachment, wanted).await {
+                picture.set_paintable(Some(&texture));
+            }
+        }
+    ));
+    square.upcast()
+}
+
 pub fn icon_of(attachment: &Attachment) -> &'static str {
     match mime_of(attachment).split('/').next() {
         Some("image") => "image-x-generic-symbolic",

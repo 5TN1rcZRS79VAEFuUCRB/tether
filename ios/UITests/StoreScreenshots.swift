@@ -62,7 +62,7 @@ final class StoreScreenshots: XCTestCase {
         open("maya")
         say("Yes! 10 at the usual place?")
         wait(app.staticTexts["Perfect, see you there ☕"])
-        wait(app.buttons["👍"])
+        wait(app.buttons.matching(NSPredicate(format: "label BEGINSWITH '👍 from'")).firstMatch)
         say("on my way soon")
         // Again, without the keyboard.
         open("maya")

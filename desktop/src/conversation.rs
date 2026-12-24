@@ -126,6 +126,8 @@ pub struct ConversationView {
     typing: gtk::Label,
     reply_bar: gtk::Revealer,
     reply_label: gtk::Label,
+    /// The picture being answered, small.
+    reply_picture: adw::Bin,
     /// The message the next one answers.
     replying_to: RefCell<Option<Message>>,
     /// The draft as last written down: its text, and what it answers.
@@ -539,6 +541,8 @@ impl ConversationView {
         cancel_reply.add_css_class("circular");
         let reply_line = gtk::Box::builder().spacing(6).margin_start(12).margin_end(12).margin_top(6).build();
         reply_line.add_css_class("replying");
+        let reply_picture = adw::Bin::new();
+        reply_line.append(&reply_picture);
         reply_line.append(&reply_label);
         reply_line.append(&cancel_reply);
         let reply_bar = gtk::Revealer::builder().child(&reply_line).build();
@@ -661,6 +665,7 @@ impl ConversationView {
             typing,
             reply_bar,
             reply_label,
+            reply_picture,
             replying_to: RefCell::default(),
             kept_draft: RefCell::default(),
             edits: Cell::default(),
@@ -995,7 +1000,9 @@ impl ConversationView {
         if recorder.elapsed() < voice::SHORTEST {
             return ui.toast("Too short to send.");
         }
-        self.stick_to_bottom.set(true);
+        self.down_to_what_goes();
+        let reply_to = self.answered();
+        self.keep_draft();
         let (client, id) = (ui.client.clone(), self.id.clone());
         glib::spawn_future_local(async move {
             let result = rt::run(async move {
@@ -1003,7 +1010,7 @@ impl ConversationView {
                     .await
                     .map_err(|error| tether_core::Error::Invalid(error.to_string()))?
                     .map_err(|error| tether_core::Error::Invalid(error.to_string()))?;
-                client.send_voice(&id, &bytes, "audio/ogg", duration.as_millis() as u64).await
+                client.send_voice(&id, &bytes, "audio/ogg", duration.as_millis() as u64, reply_to.as_deref()).await
             })
             .await;
             if let Err(error) = result {
@@ -1228,6 +1235,14 @@ impl ConversationView {
                     glib::markup_escape_text(&who),
                     glib::markup_escape_text(&message.body.preview())
                 ));
+                let picture = match (&message.body, self.ui.upgrade()) {
+                    (MessageBody::Attachment(file), Some(ui)) if file.mime.starts_with("image/") => {
+                        Some(files::square(&ui, file, 36))
+                    }
+                    _ => None,
+                };
+                self.reply_picture.set_visible(picture.is_some());
+                self.reply_picture.set_child(picture.as_ref());
                 *self.replying_to.borrow_mut() = Some(message.clone());
                 self.reply_bar.set_reveal_child(true);
                 self.input.grab_focus();
@@ -2345,14 +2360,20 @@ impl ConversationView {
             content.append(&line);
         }
         if let Some(quote) = &message.reply {
-            let quoted = gtk::Box::new(gtk::Orientation::Vertical, 0);
+            let words = gtk::Box::new(gtk::Orientation::Vertical, 0);
+            words.set_valign(gtk::Align::Center);
+            let quoted = gtk::Box::new(gtk::Orientation::Horizontal, 8);
             quoted.add_css_class("quote");
+            if let Some(picture) = &quote.picture {
+                quoted.append(&files::square(ui, picture, 36));
+            }
+            quoted.append(&words);
             if !quote.sender_username.is_empty() {
                 let who = gtk::Label::builder().label(&quote.sender_username).xalign(0.0).build();
                 who.add_css_class("sender");
-                quoted.append(&who);
+                words.append(&who);
             }
-            quoted.append(
+            words.append(
                 &gtk::Label::builder()
                     .label(&quote.preview)
                     .xalign(0.0)
@@ -3761,22 +3782,18 @@ impl ConversationView {
             buffer.set_text("");
             let picked = self.picked.take();
             self.show_picked();
+            self.down_to_what_goes();
+            let reply_to = self.answered();
             self.keep_draft();
-            glib::spawn_future_local(self.clone().send_picked(ui, picked, text));
+            glib::spawn_future_local(self.clone().send_picked(ui, picked, text, reply_to));
             return;
         }
         if text.is_empty() {
             return;
         }
         buffer.set_text("");
-        self.new_from.take();
-        self.back_to_newest();
-        self.stick_to_bottom.set(true);
-        // Down to it, also from further up.
-        self.gliding.set(Glide::Wanted);
-        self.scroller.queue_allocate();
-        let reply_to = self.replying_to.borrow().as_ref().map(|message| message.id.clone());
-        self.set_reply(None);
+        self.down_to_what_goes();
+        let reply_to = self.answered();
         self.keep_draft();
         let (client, id) = (ui.client.clone(), self.id.clone());
         glib::spawn_future_local(async move {
@@ -3785,6 +3802,22 @@ impl ConversationView {
                 ui.toast(&format!("Not sent: {error}"));
             }
         });
+    }
+
+    /// Down to what's being sent, also from further up.
+    fn down_to_what_goes(self: &Rc<Self>) {
+        self.new_from.take();
+        self.back_to_newest();
+        self.stick_to_bottom.set(true);
+        self.gliding.set(Glide::Wanted);
+        self.scroller.queue_allocate();
+    }
+
+    /// The message that what's being sent answers; the next one doesn't.
+    fn answered(&self) -> Option<String> {
+        let id = self.replying_to.borrow().as_ref().map(|message| message.id.clone());
+        self.set_reply(None);
+        id
     }
 
     /// Put the files someone picks above the box, to go with the next message.
@@ -3943,15 +3976,15 @@ impl ConversationView {
 
     /// Send files in the order they were picked; the caption goes with the
     /// last, right under them all.
-    async fn send_picked(self: Rc<Self>, ui: Rc<Ui>, picked: Vec<Pending>, caption: String) {
-        self.stick_to_bottom.set(true);
+    async fn send_picked(self: Rc<Self>, ui: Rc<Ui>, picked: Vec<Pending>, caption: String, reply_to: Option<String>) {
         let files = picked
             .into_iter()
             .map(|Pending { name, mime, bytes, .. }| NewFile { name, mime, bytes: bytes.to_vec() })
             .collect();
         let caption = (!caption.is_empty()).then_some(caption);
         let (client, id) = (ui.client.clone(), self.id.clone());
-        let result = rt::run(async move { client.send_files(&id, files, caption.as_deref()).await }).await;
+        let result =
+            rt::run(async move { client.send_files(&id, files, caption.as_deref(), reply_to.as_deref()).await }).await;
         if let Err(error) = result {
             ui.toast(&error.to_string());
         }

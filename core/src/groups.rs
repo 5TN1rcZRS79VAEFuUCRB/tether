@@ -171,7 +171,7 @@ pub(crate) fn decorate(connection: &Connection, me: &str, message: &mut Message)
             .collect::<rusqlite::Result<_>>()?;
         message.seen_by = message.readers.len() as u32;
     }
-    if let MessageBody::Text { reply_to: Some(target), .. } = &message.body {
+    if let Some(target) = message.body.reply_to() {
         message.reply = Some(quote(connection, me, &message.conversation_id, target)?);
     }
     // Ones from before sizes were sent along, measured by this device.
@@ -193,6 +193,7 @@ fn quote(connection: &Connection, me: &str, conversation_id: &str, message_id: &
             message_id: message_id.to_owned(),
             sender_username: String::new(),
             preview: "An earlier message".into(),
+            picture: None,
         });
     };
     let body = if deleted {
@@ -204,6 +205,10 @@ fn quote(connection: &Connection, me: &str, conversation_id: &str, message_id: &
         message_id: message_id.to_owned(),
         sender_username: if sender == me { "You".into() } else { username(connection, &sender) },
         preview: body.preview(),
+        picture: match body {
+            MessageBody::Attachment(file) if file.mime.starts_with("image/") => Some(file),
+            _ => None,
+        },
     })
 }
 
@@ -1149,12 +1154,19 @@ impl Client {
     }
 
     /// Send files in this order, shown together if there are several; the
-    /// caption goes with the last, right under them all.
+    /// caption goes with the last, right under them all, and what they answer
+    /// (`reply_to`) with the first.
     ///
     /// They're all in the conversation before the first is uploaded, and go
     /// by themselves from there, even if the app is closed meanwhile. One
     /// that's too big is left out, and said so once the others have gone.
-    pub async fn send_files(&self, conversation_id: &str, files: Vec<NewFile>, caption: Option<&str>) -> Result<()> {
+    pub async fn send_files(
+        &self,
+        conversation_id: &str,
+        files: Vec<NewFile>,
+        caption: Option<&str>,
+        reply_to: Option<&str>,
+    ) -> Result<()> {
         self.check_joined(conversation_id)?;
         let (files, too_big): (Vec<_>, Vec<_>) = files.into_iter().partition(|file| fits(&file.bytes));
         let album = (files.len() > 1).then(|| uuid::Uuid::new_v4().simple().to_string());
@@ -1164,6 +1176,7 @@ impl Client {
             let mut attachment = self.prepare_attachment(&bytes, &mime, &name).await?;
             drop(bytes);
             attachment.caption = caption.filter(|_| index + 1 == count).map(str::to_owned);
+            attachment.reply_to = reply_to.filter(|_| index == 0).map(str::to_owned);
             attachment.album = album.clone().map(|id| Album { id, index, count });
             let envelope = Envelope::new(Body::Attachment(attachment.clone()));
             unsent.push(self.show_unsent(conversation_id, &envelope, MessageBody::Attachment(attachment))?.id);
@@ -1210,18 +1223,20 @@ impl Client {
     }
 
     /// Send a voice message: a recording (Ogg Opus, or MP4 AAC from older
-    /// phones) lasting `duration_ms`.
+    /// phones) lasting `duration_ms`, answering message `reply_to` when given.
     pub async fn send_voice(
         &self,
         conversation_id: &str,
         bytes: &[u8],
         mime: &str,
         duration_ms: u64,
+        reply_to: Option<&str>,
     ) -> Result<Message> {
         let extension = if mime.contains("mp4") { "m4a" } else { "ogg" };
         let mut attachment = self.prepare_attachment(bytes, mime, &format!("Voice message.{extension}")).await?;
         attachment.voice = true;
         attachment.duration_ms = Some(duration_ms);
+        attachment.reply_to = reply_to.map(str::to_owned);
         self.send_attached(conversation_id, attachment).await
     }
 
@@ -1236,6 +1251,8 @@ impl Client {
             sha256: fresh.sha256,
             size: fresh.size,
             album,
+            // That's in the conversation it comes from.
+            reply_to: None,
             ..file
         };
         self.send_attached(conversation_id, attachment).await?;

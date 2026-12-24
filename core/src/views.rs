@@ -296,6 +296,8 @@ pub struct Quote {
     /// "You" for your own; empty when the message isn't on this device.
     pub sender_username: String,
     pub preview: String,
+    /// The picture it is, if it's one.
+    pub picture: Option<Attachment>,
 }
 
 impl CallRecord {
@@ -330,6 +332,14 @@ impl Message {
 }
 
 impl MessageBody {
+    /// The message it answers.
+    pub fn reply_to(&self) -> Option<&str> {
+        match self {
+            Self::Text { reply_to, .. } | Self::Attachment(Attachment { reply_to, .. }) => reply_to.as_deref(),
+            _ => None,
+        }
+    }
+
     /// Like `preview`, for the one who sent it (`outgoing`) or the others:
     /// they see a call differently.
     pub fn preview_for(&self, outgoing: bool) -> String {

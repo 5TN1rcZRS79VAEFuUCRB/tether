@@ -256,6 +256,16 @@ internal fun rememberSmall(client: TetherClient, attachment: Attachment): ImageB
     return image
 }
 
+/** A picture as a small square, beside what answers it. */
+@Composable
+internal fun QuotedPicture(client: TetherClient, attachment: Attachment) {
+    val square = Modifier.padding(end = 8.dp).size(36.dp).clip(RoundedCornerShape(6.dp))
+        .background(MaterialTheme.colorScheme.surfaceVariant)
+    Box(square) {
+        rememberSmall(client, attachment)?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
+    }
+}
+
 /** Small copies of pictures, for grids of them. */
 private val small = object : LruCache<String, ImageBitmap>(24_000_000) {
     override fun sizeOf(key: String, value: ImageBitmap) = value.asAndroidBitmap().allocationByteCount

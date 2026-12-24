@@ -279,6 +279,8 @@ impl From<Attachment> for core::Attachment {
             width: attachment.width,
             height: attachment.height,
             album: attachment.album.map(Into::into),
+            // The message says it, in `reply`.
+            reply_to: None,
         }
     }
 }
@@ -455,6 +457,8 @@ pub struct Quote {
     /// "You" for your own; empty when the message isn't on this device.
     pub sender_username: String,
     pub preview: String,
+    /// The picture it is, if it's one.
+    pub picture: Option<Attachment>,
 }
 
 impl From<core::Message> for Message {
@@ -517,6 +521,7 @@ impl From<core::Message> for Message {
                 message_id: quote.message_id,
                 sender_username: quote.sender_username,
                 preview: quote.preview,
+                picture: quote.picture.map(Into::into),
             }),
             link,
         }

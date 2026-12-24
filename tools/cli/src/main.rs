@@ -458,7 +458,7 @@ async fn main() -> Result<()> {
             let bytes = std::fs::read(&path)?;
             let mime =
                 if path.extension().is_some_and(|extension| extension == "m4a") { "audio/mp4" } else { "audio/ogg" };
-            note_waiting(&client.send_voice(&id, &bytes, mime, ms).await?);
+            note_waiting(&client.send_voice(&id, &bytes, mime, ms, None).await?);
         }
         Command::SendFile { conversation, paths, caption } => {
             let id = resolve(&client, &conversation)?;

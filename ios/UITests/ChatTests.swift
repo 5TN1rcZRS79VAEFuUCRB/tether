@@ -285,6 +285,34 @@ final class ChatTests: XCTestCase {
         XCTAssert(first.exists, "scrolling up reaches the first message")
     }
 
+    /// A GIF plays by itself, and what answers it shows it small.
+    private func gifMoves() {
+        let message = app.textViews["message"]
+        message.tap()
+        message.typeText("send a gif")
+        app.buttons["Send"].tap()
+        let gif = app.buttons["moving.gif"]
+        wait(gif, 60)
+        sleep(3)
+        let first = gif.screenshot().pngRepresentation
+        let moved = (1...5).contains { _ in
+            usleep(300_000)
+            return gif.screenshot().pngRepresentation != first
+        }
+        XCTAssert(moved, "it plays")
+        hold(gif, for: app.buttons["Reply"])
+        app.buttons["Reply"].tap()
+        wait(app.buttons["Cancel Reply"], 10)
+        sleep(1)
+        shot("8-answering-a-gif")
+        message.typeText("that counts")
+        app.buttons["Send"].tap()
+        wait(app.scrollViews.staticTexts["that counts"])
+        XCTAssertFalse(app.buttons["Cancel Reply"].exists, "the next one is no answer")
+        sleep(1)
+        shot("8-answered-a-gif")
+    }
+
     /// Dragging a message to the left answers it, holding it has reactions a
     /// tap away, and a tap says when it was sent.
     private func answerAndReact() {
@@ -307,7 +335,7 @@ final class ChatTests: XCTestCase {
         shot("3-quick-reactions")
         loves.firstMatch.tap()
         XCTAssert(app.buttons["Reply"].waitForNonExistence(timeout: 10), "the menu closes")
-        wait(app.scrollViews.buttons["❤️"], 10)
+        wait(app.scrollViews.buttons["❤️ from You"], 10)
         shot("3-reacted")
     }
 
@@ -514,7 +542,7 @@ final class ChatTests: XCTestCase {
         // Bob accepts, then sends a text, a reply, a reaction, a picture and a voice message.
         wait(app.staticTexts["hi from bob"], 60)
         wait(app.staticTexts["answering you"], 60)
-        wait(app.buttons["👍"], 60)
+        wait(app.buttons["👍 from bob"], 60)
         wait(app.buttons["a picture"], 60)
         wait(app.buttons["Play"], 60)
         // The newest message stays in view while the picture above it loads.
@@ -645,6 +673,7 @@ final class ChatTests: XCTestCase {
         openAtTheBottomOfALongMessage()
         voiceKeepsPlaying()
         olderMessagesLoad()
+        gifMoves()
         app.terminate()
         app.launch()
         wait(app.staticTexts["bob"])

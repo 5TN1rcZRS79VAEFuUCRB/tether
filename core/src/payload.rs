@@ -166,6 +166,10 @@ pub struct Attachment {
     /// Apps from before albums show each on its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub album: Option<Album>,
+    /// The message it answers; the first has it for a whole album. Apps from
+    /// before that show the file without it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_to: Option<String>,
 }
 
 /// Where an attachment belongs among those sent together.
@@ -201,6 +205,7 @@ impl Attachment {
             width: None,
             height: None,
             album: None,
+            reply_to: None,
         }
     }
 
@@ -327,6 +332,7 @@ mod tests {
                 width: Some(640),
                 height: Some(480),
                 album: Some(Album { id: "x1".into(), index: 1, count: 3 }),
+                reply_to: Some("ab".repeat(16)),
             })),
             Envelope::new(Body::Attachment(Attachment {
                 blob_id: "v".into(),
@@ -341,6 +347,7 @@ mod tests {
                 width: None,
                 height: None,
                 album: None,
+                reply_to: None,
             })),
         ];
         for envelope in envelopes {

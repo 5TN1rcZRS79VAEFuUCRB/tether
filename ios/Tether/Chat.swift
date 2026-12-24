@@ -805,7 +805,7 @@ struct MessageRow: View {
                             Text(message.date, style: .time).font(.caption2).foregroundStyle(.secondary)
                         }
                     }
-                    if let quote = message.reply { QuoteView(quote: quote) { actions.quote(quote.messageId) } }
+                    if let quote = message.reply { QuoteView(client: client, quote: quote) { actions.quote(quote.messageId) } }
                     content
                     if !notes.isEmpty || !seen.isEmpty {
                         HStack(spacing: 6) {
@@ -1155,14 +1155,20 @@ private struct SidewaysPan: UIGestureRecognizerRepresentable {
 }
 
 private struct QuoteView: View {
+    let client: TetherClient
     let quote: Quote
     let onTap: () -> Void
 
     var body: some View {
         Button(action: onTap) {
-            VStack(alignment: .leading) {
-                if !quote.senderUsername.isEmpty { Text(quote.senderUsername).font(.caption.weight(.semibold)) }
-                Text(quote.preview).font(.caption).lineLimit(2).multilineTextAlignment(.leading)
+            HStack(spacing: 8) {
+                if let picture = quote.picture {
+                    SmallPicture(client: client, attachment: picture).frame(width: 36).accessibilityHidden(true)
+                }
+                VStack(alignment: .leading) {
+                    if !quote.senderUsername.isEmpty { Text(quote.senderUsername).font(.caption.weight(.semibold)) }
+                    Text(quote.preview).font(.caption).lineLimit(2).multilineTextAlignment(.leading)
+                }
             }
             .padding(.leading, 10)
             .overlay(alignment: .leading) { Capsule().fill(.tint).frame(width: 3).opacity(0.6) }
@@ -1316,11 +1322,16 @@ private struct Composer: View {
         VStack(alignment: .leading, spacing: 4) {
             if let message = replyingTo {
                 HStack {
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text("Replying to \(message.outgoing ? "yourself" : message.senderUsername)")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.tint)
-                        Text(message.preview).font(.caption).foregroundStyle(.secondary)
+                    HStack(spacing: 8) {
+                        if case .attachment(let file) = message.body, file.mime.hasPrefix("image/") {
+                            SmallPicture(client: client, attachment: file).frame(width: 36).accessibilityHidden(true)
+                        }
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text("Replying to \(message.outgoing ? "yourself" : message.senderUsername)")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.tint)
+                            Text(message.preview).font(.caption).foregroundStyle(.secondary)
+                        }
                     }
                     .lineLimit(1)
                     .padding(.leading, 10)
@@ -1536,17 +1547,22 @@ private struct Composer: View {
             // What's written goes with them, as their caption.
             let files = picked.map(\.file)
             picked = []
-            return send(files, caption: text)
+            return send(files, caption: text, answering: answeredNow())
         }
         guard !text.isEmpty else { return }
-        let reply = replyingTo?.id
-        replyingTo = nil
+        let reply = answeredNow()
         Task {
             do { _ = try await client.sendReply(conversationId: id, text: text, replyTo: reply) } catch {
                 // It's in the chat as "Not sent", to try again there.
                 self.error = error.text
             }
         }
+    }
+
+    /// The message that what's being sent answers; the next one doesn't.
+    private func answeredNow() -> String? {
+        defer { replyingTo = nil }
+        return replyingTo?.id
     }
 
     /// Read what was picked, to show it before it goes.
@@ -1568,13 +1584,14 @@ private struct Composer: View {
 
     /// Send files in the order they were picked, shown together; the caption
     /// goes with the last, right under them all.
-    private func send(_ files: [Outgoing], caption: String) {
+    private func send(_ files: [Outgoing], caption: String, answering reply: String?) {
         Task {
             do {
                 try await client.sendFiles(
                     conversationId: id,
                     files: files.map { NewFile(name: $0.name, mime: $0.mime, bytes: $0.data) },
-                    caption: caption.isEmpty ? nil : caption
+                    caption: caption.isEmpty ? nil : caption,
+                    replyTo: reply
                 )
             } catch {
                 self.error = error.text
@@ -1605,7 +1622,9 @@ private struct Composer: View {
                     error = "Too short to send."
                     return
                 }
-                _ = try await client.sendVoice(conversationId: id, bytes: sound, mime: "audio/ogg", durationMs: length)
+                let reply = answeredNow()
+                keepDraft()
+                _ = try await client.sendVoice(conversationId: id, bytes: sound, mime: "audio/ogg", durationMs: length, replyTo: reply)
             } catch {
                 self.error = error.text
             }

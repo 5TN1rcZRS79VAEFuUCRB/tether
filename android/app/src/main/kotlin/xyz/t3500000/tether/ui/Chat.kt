@@ -273,13 +273,16 @@ fun Chat(
         }
         sendPicked(shared.files)
     }
+    /** The message that what's being sent answers; the next one doesn't. */
+    fun answered(): String? = replyingTo?.id.also { replyingTo = null }
+
     // Sent encrypted, in the order they were picked and shown together; the
     // caption goes with the last, right under them all.
-    fun sendOutgoing(picked: List<Outgoing>, caption: String) {
+    fun sendOutgoing(picked: List<Outgoing>, caption: String, reply: String?) {
         scope.launch {
             try {
                 val files = picked.map { NewFile(it.name, it.mime, it.bytes) }
-                client.sendFiles(conversationId, files, caption.takeIf { it.isNotEmpty() })
+                client.sendFiles(conversationId, files, caption.takeIf { it.isNotEmpty() }, reply)
             } catch (stopped: CancellationException) {
                 // They go on without this screen.
                 throw stopped
@@ -590,6 +593,7 @@ fun Chat(
                 }, onDeclined = onBack)
                 ConversationState.LEFT -> LeftBar(current, client, onDeleted = onBack)
                 else -> Composer(
+                    client = client,
                     field = field,
                     error = error,
                     picked = outgoing,
@@ -622,8 +626,10 @@ fun Chat(
                                 error = "Too short to send."
                                 return@launch
                             }
+                            val reply = answered()
+                            keepDraft()
                             try {
-                                client.sendVoice(conversationId, recording.first, finished!!.mime, recording.second.toULong())
+                                client.sendVoice(conversationId, recording.first, finished!!.mime, recording.second.toULong(), reply)
                             } catch (failure: Exception) {
                                 error = failure.message
                             }
@@ -645,12 +651,12 @@ fun Chat(
                             val picked = outgoing
                             outgoing = emptyList()
                             field.clearText()
+                            val reply = answered()
                             keepDraft()
-                            sendOutgoing(picked, text)
+                            sendOutgoing(picked, text, reply)
                         } else if (text.isNotEmpty()) {
                             field.clearText()
-                            val reply = replyingTo?.id
-                            replyingTo = null
+                            val reply = answered()
                             keepDraft()
                             scope.launch {
                                 try {
@@ -1045,13 +1051,15 @@ private fun MessageItem(
             message.reply?.let { quote ->
                 Row(
                     Modifier
-                        .padding(vertical = 2.dp)
+                        .padding(top = 2.dp, bottom = 4.dp)
                         .clickable { onShowQuote(quote.messageId) }
                         .semantics { contentDescription = "Show the message" }
                         .height(IntrinsicSize.Min),
                 ) {
                     Box(Modifier.width(3.dp).fillMaxHeight().background(MaterialTheme.colorScheme.primary.copy(alpha = 0.6f), CircleShape))
-                    Column(Modifier.padding(start = 8.dp)) {
+                    Spacer(Modifier.width(8.dp))
+                    quote.picture?.let { QuotedPicture(client, it) }
+                    Column(Modifier.align(Alignment.CenterVertically)) {
                         if (quote.senderUsername.isNotEmpty()) {
                             Text(quote.senderUsername, style = MaterialTheme.typography.labelMedium, color = dim)
                         }
@@ -1498,6 +1506,7 @@ internal fun size(bytes: ULong): String = when {
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun Composer(
+    client: TetherClient,
     field: TextFieldState,
     error: String?,
     picked: List<Outgoing>,
@@ -1547,7 +1556,10 @@ private fun Composer(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Box(Modifier.width(3.dp).fillMaxHeight().padding(vertical = 4.dp).background(MaterialTheme.colorScheme.primary, CircleShape))
-                Column(Modifier.weight(1f).padding(start = 10.dp)) {
+                Spacer(Modifier.width(10.dp))
+                (message.body as? MessageBody.Attachment)?.attachment?.takeIf { it.mime.startsWith("image/") }
+                    ?.let { QuotedPicture(client, it) }
+                Column(Modifier.weight(1f)) {
                     Text(
                         "Replying to ${if (message.outgoing) "yourself" else message.senderUsername}",
                         style = MaterialTheme.typography.labelMedium,

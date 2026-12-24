@@ -270,6 +270,10 @@ button.quote-button {
 .message .quote .sender {
     font-weight: 600;
 }
+.square {
+    border-radius: 6px;
+    background-color: alpha(currentColor, 0.08);
+}
 button.reaction {
     padding: 1px 9px;
     min-height: 24px;

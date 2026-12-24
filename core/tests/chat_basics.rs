@@ -5,7 +5,7 @@ mod common;
 use std::time::Duration;
 
 use common::{server, sync_all};
-use tether_core::{Client, ConversationState, Event, Reaction};
+use tether_core::{Client, ConversationState, Event, MessageBody, NewFile, Reaction};
 
 async fn wait_for(client: &Client, mut test: impl FnMut(&Event) -> bool) {
     let mut events = client.events();
@@ -151,4 +151,36 @@ async fn accepting_on_one_device_accepts_on_all() {
     laptop.sync().await.unwrap();
     phone.sync().await.unwrap();
     assert_eq!(phone.conversation(&dm).unwrap().state, ConversationState::Active, "accepted on the phone too");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn pictures_and_recordings_answer_messages_too() {
+    let server = server("").await;
+    let ana = server.register("ana", "phone").await;
+    let ben = server.register("ben", "phone").await;
+    let dm = ana.start_dm("ben").await.unwrap();
+    let question = ana.send_text(&dm, "how's the view?").await.unwrap();
+    ben.sync().await.unwrap();
+    ben.accept_request(&dm).unwrap();
+
+    let photo = |name: &str| NewFile { name: name.into(), mime: "image/jpeg".into(), bytes: name.into() };
+    ben.send_files(&dm, vec![photo("a"), photo("b")], Some("this"), Some(&question.id)).await.unwrap();
+    sync_all(&[&ana, &ben]).await;
+    let [first, second] = ana.messages(&dm, None, 2).unwrap().try_into().unwrap();
+    let quote = first.reply.expect("the first says it for both");
+    assert_eq!((quote.message_id.as_str(), quote.preview.as_str()), (question.id.as_str(), "how's the view?"));
+    assert!(quote.picture.is_none() && second.reply.is_none());
+
+    // Of a picture, there's a small one beside the answer.
+    ana.send_voice(&dm, b"wow", "audio/ogg", 900, Some(&first.id)).await.unwrap();
+    ben.sync().await.unwrap();
+    let quote = ben.messages(&dm, None, 1).unwrap().pop().unwrap().reply.expect("a reply");
+    let MessageBody::Attachment(file) = &first.body else { panic!("not a picture") };
+    assert_eq!((quote.sender_username.as_str(), quote.preview.as_str()), ("You", "📷 Photo"));
+    assert_eq!(quote.picture.expect("the picture").file_id(), file.file_id());
+
+    // And none once it's deleted.
+    ben.delete_message(&dm, &first.id).await.unwrap();
+    let quote = ben.messages(&dm, None, 1).unwrap().pop().unwrap().reply.expect("a reply");
+    assert_eq!((quote.preview.as_str(), quote.picture.is_none()), ("Message deleted", true));
 }

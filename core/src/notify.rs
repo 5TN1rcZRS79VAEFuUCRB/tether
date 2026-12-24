@@ -207,13 +207,11 @@ pub(crate) fn of_message(
     }
     let (text, mention, picture, kind) = match serde_json::from_str(&body).ok()? {
         MessageBody::Text { text, reply_to, .. } => {
-            let to_me = reply_to.is_some_and(|target| {
-                sender_of(connection, conversation_id, &target).as_deref() == Some(me.user_id.as_str())
-            });
-            let mention = to_me || !mentions(&text, &me.username).is_empty();
+            let mention = is_mine(connection, me, conversation_id, reply_to.as_deref())
+                || !mentions(&text, &me.username).is_empty();
             (crate::markup::plain(&text), mention, None, AnnouncementKind::Message)
         }
-        MessageBody::Attachment(file) => of_files(me, &[&file], 1),
+        MessageBody::Attachment(file) => of_files(connection, me, conversation_id, &[&file], 1),
         MessageBody::Call { video, ended, .. } => {
             let text = match (ended, video) {
                 (true, false) => "📞 Missed call",
@@ -232,10 +230,17 @@ pub(crate) fn of_message(
 /// picture with it.
 type Said = (String, bool, Option<Attachment>, AnnouncementKind);
 
+/// Whether what someone answers is something you sent.
+fn is_mine(connection: &Connection, me: &Me, conversation_id: &str, reply_to: Option<&str>) -> bool {
+    reply_to
+        .is_some_and(|target| sender_of(connection, conversation_id, target).as_deref() == Some(me.user_id.as_str()))
+}
+
 /// `count` files that were sent together, of which `files` are here.
-fn of_files(me: &Me, files: &[&Attachment], count: usize) -> Said {
+fn of_files(connection: &Connection, me: &Me, conversation_id: &str, files: &[&Attachment], count: usize) -> Said {
     let caption = files.iter().find_map(|file| file.caption.as_deref()).map(crate::markup::plain);
-    let mention = caption.as_deref().is_some_and(|caption| !mentions(caption, &me.username).is_empty());
+    let mention = caption.as_deref().is_some_and(|caption| !mentions(caption, &me.username).is_empty())
+        || files.iter().any(|file| is_mine(connection, me, conversation_id, file.reply_to.as_deref()));
     let picture = files.first().filter(|file| file.mime.starts_with("image/")).map(|file| (*file).clone());
     let text = Attachment::summary_of_all(files, count, caption.as_deref());
     (text, mention, picture, AnnouncementKind::Message)
@@ -258,7 +263,8 @@ fn of_album_item(connection: &Connection, me: &Me, message: &Message, album: &Al
     let of = |items: &[AlbumItem]| {
         let first = items.first()?;
         let files: Vec<&Attachment> = items.iter().map(|item| &item.file).collect();
-        let said = of_files(me, &files, files.len().max(album.count.min(100) as usize));
+        let count = files.len().max(album.count.min(100) as usize);
+        let said = of_files(connection, me, conversation_id, &files, count);
         announce(connection, conversation_id, &first.message_id, sender, first.received_at, said)
     };
     let now = of(&items[..=place])?;

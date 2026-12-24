@@ -552,16 +552,17 @@ impl TetherClient {
     }
 
     /// Send files in this order, shown together if there are several; the
-    /// caption goes with the last. They go on by themselves, also when
-    /// nobody waits for this any more.
+    /// caption goes with the last, and what they answer with the first. They
+    /// go on by themselves, also when nobody waits for this any more.
     pub async fn send_files(
         &self,
         conversation_id: String,
         files: Vec<NewFile>,
         caption: Option<String>,
+        reply_to: Option<String>,
     ) -> Result<(), TetherError> {
         let files = files.into_iter().map(Into::into).collect();
-        call!(self, |client| client.send_files(&conversation_id, files, caption.as_deref()))
+        call!(self, |client| client.send_files(&conversation_id, files, caption.as_deref(), reply_to.as_deref()))
     }
 
     /// Send a voice message: an Ogg Opus (or MP4 AAC) recording.
@@ -571,8 +572,10 @@ impl TetherClient {
         bytes: Vec<u8>,
         mime: String,
         duration_ms: u64,
+        reply_to: Option<String>,
     ) -> Result<Message, TetherError> {
-        Ok(call!(self, |client| client.send_voice(&conversation_id, &bytes, &mime, duration_ms))?.into())
+        Ok(call!(self, |client| client.send_voice(&conversation_id, &bytes, &mime, duration_ms, reply_to.as_deref()))?
+            .into())
     }
 
     /// A new recovery key, to show once; any earlier one stops working.
