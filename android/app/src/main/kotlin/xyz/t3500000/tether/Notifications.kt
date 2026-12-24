@@ -322,9 +322,10 @@ class Notifications(
         val style = NotificationCompat.MessagingStyle(ME).setGroupConversation(chat.group)
         if (chat.group) style.conversationTitle = chat.title
         for (line in chat.lines) {
-            // A photo takes the place of its text, unless that says more.
-            if (line.photo == null || line.text != PHOTO) style.addMessage(message(line, null))
+            // A photo takes the place of its text, unless that says more:
+            // under it then, or Android has no room left for the words.
             if (line.photo != null) style.addMessage(message(line, line.photo))
+            if (line.photo == null || line.text != PHOTO) style.addMessage(message(line, null))
         }
         val last = chat.lines.last()
         val request = !chat.canReply
@@ -437,8 +438,11 @@ class Notifications(
                 val lines = LinkedHashMap<String, Line>()
                 style.messages.forEachIndexed { index, message ->
                     val id = message.extras.getString(EXTRA_ID).orEmpty()
+                    val key = id.ifEmpty { "$index" }
                     val text = message.extras.getString(EXTRA_TEXT) ?: message.text?.toString().orEmpty()
-                    lines[id.ifEmpty { "$index" }] = Line(id, up.tag!!, text, message.timestamp, message.person, message.dataUri)
+                    // A photo with words is two of them.
+                    val photo = message.dataUri ?: lines[key]?.photo
+                    lines[key] = Line(id, up.tag!!, text, message.timestamp, message.person, photo)
                 }
                 val title = style.conversationTitle ?: lines.values.firstNotNullOfOrNull { it.sender?.name } ?: continue
                 val canReply = NotificationCompat.getActionCount(notification) > 0
