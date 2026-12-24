@@ -125,9 +125,9 @@ struct ConversationsView: View {
                 ChatView(client: client, id: open, goTo: $goTo) { self.open = nil }.id(open)
             } else {
                 ContentUnavailableView {
-                    Label("Choose a Chat", systemImage: "bubble.left.and.bubble.right")
+                    Label("Pick Up Where You Left Off", systemImage: "bubble.left.and.bubble.right")
                 } description: {
-                    Text("Pick one from the list, or start a new one.")
+                    Text("Choose a chat from the list, or start a new one.")
                 } actions: {
                     Button("New Chat") { sheet = .new }.buttonStyle(.bordered)
                 }
