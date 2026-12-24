@@ -234,8 +234,9 @@ It installs for the current user, without an administrator prompt, and
 upgrading or uninstalling keeps your account and messages.
 
 `tools/sign-release.sh VERSION FILE...` signs the installer, the APK and the
-archive for Linux; the `.sig` files go into the release next to them. Without those, the apps open
-the download in the browser instead of updating themselves.
+archive for Linux. Publish a release with those three and their `.sig` files
+at once (`gh release create` takes them all): a file without one opens in the
+browser, where the app would have updated itself.
 
 The database key is sealed with Windows' own data protection for your user
 account. Screen sharing shows Tether's own list of screens and windows; the
