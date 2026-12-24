@@ -42,6 +42,17 @@ final class ChatTests: XCTestCase {
         }
     }
 
+    /// Hold something until its menu is there: a Mac that's busy can take
+    /// the whole press for a tap.
+    private func hold(_ element: XCUIElement, for item: XCUIElement, line: UInt = #line) {
+        for seconds in [1.0, 2.0] {
+            element.press(forDuration: seconds)
+            if item.waitForExistence(timeout: 8) { return }
+        }
+        element.press(forDuration: 3)
+        wait(item, line: line)
+    }
+
     /// A tap that many points off the middle of a button.
     private func tapBeside(_ button: XCUIElement, dx: CGFloat, dy: CGFloat) {
         button.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).withOffset(CGVector(dx: dx, dy: dy)).tap()
@@ -155,8 +166,7 @@ final class ChatTests: XCTestCase {
         wait(app.scrollViews.staticTexts["2 of \(count)"], 10)
         shot("5-album-swiped")
         // Held, there's more to do with all of them.
-        app.scrollViews.staticTexts["our photos"].press(forDuration: 1)
-        wait(app.buttons["Save All \(count)"], 10)
+        hold(app.scrollViews.staticTexts["our photos"], for: app.buttons["Save All \(count)"])
         shot("5-album-held")
         app.buttons["Forward…"].tap()
         wait(app.navigationBars["Forward to…"], 10)
@@ -284,8 +294,7 @@ final class ChatTests: XCTestCase {
         shot("3-dragged-to-answer")
         app.buttons["Cancel Reply"].tap()
         let loves = app.buttons.matching(NSPredicate(format: "label == '❤️'"))
-        theirs.press(forDuration: 1)
-        wait(loves.firstMatch, 10)
+        hold(theirs, for: loves.firstMatch)
         sleep(1)
         shot("3-quick-reactions")
         loves.firstMatch.tap()
@@ -297,8 +306,7 @@ final class ChatTests: XCTestCase {
     /// From the list: a chat pinned by swiping, muted by holding it.
     private func pinAndMute() {
         let row = app.staticTexts["bob"].firstMatch
-        row.press(forDuration: 1)
-        wait(app.buttons["Mute"], 10)
+        hold(row, for: app.buttons["Mute"])
         shot("4-held")
         app.buttons["Mute"].tap()
         wait(app.buttons["For 1 Hour"], 10)
@@ -427,8 +435,7 @@ final class ChatTests: XCTestCase {
         let row = app.cells.containing(.staticText, identifier: "Lake trip").firstMatch
         wait(row, 30)
         wait(app.staticTexts["You're no longer in it"].firstMatch, 30)
-        row.press(forDuration: 1)
-        wait(app.buttons["Delete Chat"], 10)
+        hold(row, for: app.buttons["Delete Chat"])
         shot("10-left")
         app.buttons["Delete Chat"].firstMatch.tap()
         wait(app.staticTexts["Delete Lake trip?"], 10)
@@ -502,9 +509,7 @@ final class ChatTests: XCTestCase {
         sleep(2)
         shot("3-sent")
         XCTAssertLessThanOrEqual(mine.frame.maxY, message.frame.minY, "what you send is in view")
-        mine.press(forDuration: 1)
-        shot("3-pressed")
-        wait(app.buttons["Edit"])
+        hold(mine, for: app.buttons["Edit"])
         shot("3-menu")
         app.buttons["Edit"].tap()
         // Changed where it is, not down in the message box.
@@ -517,8 +522,7 @@ final class ChatTests: XCTestCase {
         app.buttons["Save"].tap()
         wait(app.scrollViews.staticTexts["my message fixed"])
         XCTAssertFalse(editor.exists)
-        app.scrollViews.staticTexts["my message fixed"].press(forDuration: 1)
-        wait(app.buttons["Delete"])
+        hold(app.scrollViews.staticTexts["my message fixed"], for: app.buttons["Delete"])
         app.buttons["Delete"].tap()
         wait(app.staticTexts["Delete for everyone?"])
         app.buttons["Delete"].firstMatch.tap()
