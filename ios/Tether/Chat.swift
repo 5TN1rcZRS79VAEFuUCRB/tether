@@ -913,7 +913,8 @@ struct MessageRow: View {
         if answerable {
             let mine = message.reactions.first { $0.mine }?.emoji
             ControlGroup {
-                ForEach(commonReactions, id: \.self) { emoji in
+                // An iPad's menu is narrower: a sixth would be cut in half.
+                ForEach(commonReactions.prefix(UIDevice.current.userInterfaceIdiom == .pad ? 5 : 6), id: \.self) { emoji in
                     // Choosing your current reaction again takes it back.
                     Button { onReact(emoji == mine ? nil : emoji) } label: {
                         Label { Text(emoji) } icon: { reactionPictures[emoji]?.renderingMode(.original) }
