@@ -114,3 +114,33 @@ async fn signing_out_never_loses_the_account() {
     again.sync().await.unwrap();
     assert_eq!(texts(&again, &dm).last().unwrap(), "bob: you're back");
 }
+
+/// Your other devices would add this one back, if they weren't out as well.
+#[tokio::test(flavor = "multi_thread")]
+async fn leaving_a_group_counts_for_all_your_devices() {
+    let server = server("").await;
+    let phone = server.register("alice", "phone").await;
+    let bob = server.register("bob", "phone").await;
+    let laptop = server.link(&phone, "laptop").await;
+    let group = phone.create_group("Trip", &["bob".into()]).await.unwrap();
+    sync_all(&[&phone, &bob, &laptop]).await;
+    laptop.send_text(&group, "from the laptop").await.unwrap();
+
+    phone.leave(&group).await.unwrap();
+    sync_all(&[&bob, &laptop, &phone]).await;
+    drop(laptop);
+    let laptop = tether_core::Client::open(server.client_config("alice-laptop")).await.unwrap();
+    sync_all(&[&laptop, &bob, &phone, &laptop]).await;
+    for client in [&phone, &laptop] {
+        assert_eq!(client.conversation(&group).unwrap().state, tether_core::ConversationState::Left);
+    }
+    assert!(bob.conversation(&group).unwrap().members.is_empty());
+
+    bob.add_members(&group, &["alice".into()]).await.unwrap();
+    bob.send_text(&group, "both of you").await.unwrap();
+    sync_all(&[&phone, &laptop]).await;
+    for client in [&phone, &laptop] {
+        assert_eq!(client.messages(&group, None, 1).unwrap()[0].sender_username, "bob");
+        assert_eq!(client.conversation(&group).unwrap().state, tether_core::ConversationState::Active);
+    }
+}

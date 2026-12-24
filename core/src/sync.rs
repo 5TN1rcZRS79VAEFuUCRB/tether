@@ -1,6 +1,6 @@
 //! Receiving: the inbox, the live stream, and the follow-up work they cause.
 
-use std::{collections::BTreeSet, time::Duration};
+use std::{collections::BTreeSet, sync::atomic::Ordering, time::Duration};
 
 use futures_util::{SinkExt, StreamExt};
 use openmls::prelude::{tls_codec::Deserialize as _, *};
@@ -41,17 +41,22 @@ const STREAM_CHECK_EVERY: Duration = Duration::from_secs(300);
 /// How long a call has to join, before nobody being in it means it's over.
 const CALL_STARTS_WITHIN_MS: i64 = 2 * 60 * 1000;
 
+/// Change what a message says. `at` is the server's time of that, `None` for
+/// a change made here: the last one counts, in the server's order, so every
+/// device ends up with the same.
 pub(crate) fn apply_edit(
     connection: &Connection,
     conversation_id: &str,
     message_id: &str,
     editor: &str,
     text: &str,
+    at: Option<i64>,
 ) -> Result<bool> {
     let body: Option<String> = connection
         .query_row(
-            "SELECT body FROM messages WHERE group_id = ?1 AND id = ?2 AND sender_user_id = ?3 AND deleted = 0",
-            params![conversation_id, message_id, editor],
+            "SELECT body FROM messages WHERE group_id = ?1 AND id = ?2 AND sender_user_id = ?3 AND deleted = 0
+             AND (?4 IS NULL OR edited_at IS NULL OR edited_at <= ?4)",
+            params![conversation_id, message_id, editor, at],
             |row| row.get(0),
         )
         .optional()?;
@@ -66,12 +71,13 @@ pub(crate) fn apply_edit(
         .map_err(|error| Error::Invalid(error.to_string()))?;
     connection.execute(
         "UPDATE messages SET body = ?3, edited_at = ?4 WHERE group_id = ?1 AND id = ?2",
-        params![conversation_id, message_id, body, crate::now_ms()],
+        params![conversation_id, message_id, body, at.unwrap_or_else(crate::now_ms)],
     )?;
     Ok(true)
 }
 
-/// Store (or with `remove`, take back) `user`'s reaction to a message.
+/// Store (or with `remove`, take back) `user`'s reaction to a message. `at`
+/// as for `apply_edit`.
 pub(crate) fn apply_reaction(
     connection: &Connection,
     conversation_id: &str,
@@ -79,14 +85,16 @@ pub(crate) fn apply_reaction(
     user: &str,
     emoji: &str,
     remove: bool,
+    at: Option<i64>,
 ) -> Result<bool> {
+    let time = at.unwrap_or_else(crate::now_ms);
     let changed = if remove {
         // Kept as an empty one, so that an older history from another device
         // doesn't bring it back.
         connection.execute(
-            "UPDATE reactions SET emoji = '', at = ?5
-             WHERE group_id = ?1 AND message_id = ?2 AND user_id = ?3 AND emoji = ?4",
-            params![conversation_id, message_id, user, emoji, crate::now_ms()],
+            "UPDATE reactions SET emoji = '', at = ?4
+             WHERE group_id = ?1 AND message_id = ?2 AND user_id = ?3 AND emoji != '' AND (?5 OR at <= ?4)",
+            params![conversation_id, message_id, user, time, at.is_none()],
         )?
     } else {
         if !crate::groups::valid_reaction(emoji) {
@@ -105,8 +113,9 @@ pub(crate) fn apply_reaction(
         }
         connection.execute(
             "INSERT INTO reactions (group_id, message_id, user_id, emoji, at) VALUES (?1, ?2, ?3, ?4, ?5)
-             ON CONFLICT (group_id, message_id, user_id) DO UPDATE SET emoji = excluded.emoji, at = excluded.at",
-            params![conversation_id, message_id, user, emoji, crate::now_ms()],
+             ON CONFLICT (group_id, message_id, user_id) DO UPDATE SET emoji = excluded.emoji, at = excluded.at
+             WHERE ?6 OR at <= excluded.at",
+            params![conversation_id, message_id, user, emoji, time, at.is_none()],
         )?
     };
     Ok(changed > 0)
@@ -177,25 +186,36 @@ fn sender_of(credential: &Credential) -> Option<(String, String)> {
         .and_then(|credential| proto::parse_credential_identity(credential.identity()))
 }
 
+/// This device isn't in a conversation any more: nobody there is waiting for
+/// anything from it.
+pub(crate) fn leave_behind(connection: &Connection, conversation_id: &str) -> Result<()> {
+    connection.execute("UPDATE conversations SET state = 'left' WHERE group_id = ?1", params![conversation_id])?;
+    todo::drop_for(connection, conversation_id)
+}
+
 pub(crate) fn add_notice(
     connection: &Connection,
     conversation_id: &str,
     text: String,
+    at: Option<i64>,
     events: &mut Vec<Event>,
 ) -> Result<()> {
     // Who joins or leaves a merged conversation doesn't matter to the one shown.
     if crate::merge::is_merged(connection, conversation_id)? {
         return Ok(());
     }
-    let now = crate::now_ms();
+    let time = match at {
+        Some(at) => crate::groups::free_time(connection, conversation_id, at)?,
+        None => crate::groups::time_for_new(connection, conversation_id)?,
+    };
     let message = Message {
         id: uuid::Uuid::new_v4().simple().to_string(),
         conversation_id: conversation_id.to_owned(),
         sender_user_id: String::new(),
         sender_username: String::new(),
         outgoing: false,
-        sent_at: now,
-        received_at: now,
+        sent_at: time,
+        received_at: time,
         body: MessageBody::Notice { text },
         status: MessageStatus::Received,
         edited: false,
@@ -206,11 +226,6 @@ pub(crate) fn add_notice(
         uploaded: None,
     };
     store_message(connection, &message)?;
-    // Notices don't count as unread.
-    connection.execute(
-        "UPDATE conversations SET unread = MAX(unread - 1, 0) WHERE group_id = ?1",
-        params![conversation_id],
-    )?;
     events.push(Event::Message { message, silent: false });
     Ok(())
 }
@@ -283,6 +298,16 @@ impl Client {
     }
 
     async fn drain_inbox(&self, waiting: &mut Waiting) -> Result<()> {
+        // What another process applied, this one's app hasn't been told.
+        if self.inbox_seq()? > self.inner.applied.load(Ordering::SeqCst) {
+            self.emit(Event::ConversationsChanged);
+        }
+        let result = self.drain_pages(waiting).await;
+        self.inner.applied.store(self.inbox_seq()?, Ordering::SeqCst);
+        result
+    }
+
+    async fn drain_pages(&self, waiting: &mut Waiting) -> Result<()> {
         loop {
             let after = self.inbox_seq()?;
             // A connection that died unnoticed would otherwise hold this up for minutes.
@@ -317,8 +342,9 @@ impl Client {
 
     /// Apply one item and record that it's done, all or nothing. An item that
     /// can't be applied is logged and skipped, so it can't block the inbox.
-    /// Fails only if not even that can be recorded (a full disk, say): then
-    /// the item stays on the server, for later.
+    /// Fails only when the database can't be written (a full disk, say): then
+    /// the item stays on the server, for later. Skipping a change to a group
+    /// for that would leave this device out of it for good.
     fn apply_item(&self, item: &InboxItem) -> Result<Vec<Event>> {
         let mut events = Vec::new();
         let mut connection = self.db();
@@ -330,6 +356,9 @@ impl Client {
             Ok(())
         })();
         if let Err(error) = result {
+            if matches!(error, Error::StorageUnavailable(_)) {
+                return Err(error);
+            }
             tracing::warn!(seq = item.seq, kind = ?item.kind, group = %item.group_id, "skipping an inbox item: {error}");
             events.clear();
             connection.execute("UPDATE account SET inbox_seq = ?1 WHERE id = 1", params![item.seq as i64])?;
@@ -414,7 +443,6 @@ impl Client {
                     .unwrap_or(false)
             });
         let state = if trusted { "active" } else { "request" };
-        let now = crate::now_ms();
         let back = item.sender_user_id != *me
             && connection
                 .query_row(
@@ -430,7 +458,7 @@ impl Client {
             "INSERT INTO conversations (group_id, kind, state, created_at, last_activity) VALUES (?1, 'pending', ?2, ?3, ?3)
              ON CONFLICT (group_id) DO UPDATE SET
                  state = CASE WHEN ?4 AND state = 'request' THEN state ELSE ?2 END, last_activity = ?3",
-            params![id, state, now, item.sender_user_id == *me],
+            params![id, state, item.server_time, item.sender_user_id == *me],
         )?;
         if trusted && item.sender_user_id != *me {
             todo::for_group(connection, Task::Profile, &id)?;
@@ -438,7 +466,7 @@ impl Client {
         if back {
             // The last thing in it says you left.
             let who = username_or(connection, &item.sender_user_id, "Someone");
-            add_notice(connection, &id, format!("{who} added you back."), events)?;
+            add_notice(connection, &id, format!("{who} added you back."), Some(item.server_time), events)?;
         }
         todo::for_group(connection, Task::Verify, &id)?;
         todo::add(connection, Task::KeyPackages, "", "", "")?;
@@ -478,7 +506,17 @@ impl Client {
             }
             ProcessedMessageContent::ProposalMessage(proposal) => {
                 group.store_pending_proposal(provider.storage(), *proposal).map_err(Error::crypto)?;
-                todo::for_group(connection, Task::Proposals, &item.group_id)?;
+                // Whoever leaves can't commit that themselves; the others do.
+                let left: Option<bool> = connection
+                    .query_row(
+                        "SELECT state = 'left' FROM conversations WHERE group_id = ?1",
+                        params![item.group_id],
+                        |row| row.get(0),
+                    )
+                    .optional()?;
+                if left != Some(true) {
+                    todo::for_group(connection, Task::Proposals, &item.group_id)?;
+                }
                 Ok(())
             }
             ProcessedMessageContent::ExternalJoinProposalMessage(_)
@@ -489,21 +527,20 @@ impl Client {
                 let removed_me = staged.self_removed();
                 group.merge_staged_commit(&provider, *staged).map_err(Error::crypto)?;
                 if removed_me {
-                    connection.execute(
-                        "UPDATE conversations SET state = 'left' WHERE group_id = ?1",
-                        params![item.group_id],
-                    )?;
-                    add_notice(connection, &item.group_id, "You're no longer in this conversation.".into(), events)?;
+                    leave_behind(connection, &item.group_id)?;
+                    let text = "You're no longer in this conversation.".into();
+                    add_notice(connection, &item.group_id, text, Some(item.server_time), events)?;
                     events.push(Event::ConversationsChanged);
                     return Ok(());
                 }
                 let after: BTreeSet<String> = group_devices(&group).into_iter().map(|(user, _)| user).collect();
+                let time = item.server_time.to_string();
                 for user in after.difference(&before) {
-                    todo::add(connection, Task::Joined, &item.group_id, user, "")?;
+                    todo::add(connection, Task::Joined, &item.group_id, user, &time)?;
                     todo::for_group(connection, Task::Profile, &item.group_id)?;
                 }
                 for user in before.difference(&after) {
-                    todo::add(connection, Task::Left, &item.group_id, user, "")?;
+                    todo::add(connection, Task::Left, &item.group_id, user, &time)?;
                 }
                 todo::for_group(connection, Task::Verify, &item.group_id)?;
                 events.push(Event::EpochChanged {
@@ -612,7 +649,12 @@ impl Client {
                 }
             }
             Body::Reaction { target, emoji, remove } => {
-                if !blocked && apply_reaction(connection, conversation_id, target, sender, emoji, *remove)? {
+                // One made here goes after it, and counts.
+                let later_one = outgoing && todo::to_say(connection, target, "reaction")?;
+                if !blocked
+                    && !later_one
+                    && apply_reaction(connection, conversation_id, target, sender, emoji, *remove, Some(server_time))?
+                {
                     changed(events, target);
                     if *remove {
                         events.push(Event::AnnouncementGone {
@@ -637,7 +679,8 @@ impl Client {
                 }
             }
             Body::Edit { target, text } => {
-                if apply_edit(connection, conversation_id, target, sender, text)? {
+                let later_one = outgoing && todo::to_say(connection, target, "edit")?;
+                if !later_one && apply_edit(connection, conversation_id, target, sender, text, Some(server_time))? {
                     changed(events, target);
                     if let Some(announcement) =
                         crate::notify::of_message(connection, &self.me(), conversation_id, target)
@@ -661,7 +704,7 @@ impl Client {
                     }
                 }
             }
-            Body::Meta { kind, name, picture } => {
+            Body::Meta { kind, name, named_at, picture } => {
                 let current: String = connection
                     .query_row("SELECT kind FROM conversations WHERE group_id = ?1", params![conversation_id], |row| {
                         row.get(0)
@@ -674,18 +717,22 @@ impl Client {
                 };
                 // A conversation's kind is set once; only groups have names.
                 if current == "pending" || current == kind {
-                    let old_name: Option<String> = connection
-                        .query_row(
-                            "SELECT name FROM conversations WHERE group_id = ?1",
-                            params![conversation_id],
-                            |row| row.get(0),
-                        )
-                        .optional()?
-                        .flatten();
+                    let (old_name, old_named_at): (Option<String>, i64) = connection.query_row(
+                        "SELECT name, named_at FROM conversations WHERE group_id = ?1",
+                        params![conversation_id],
+                        |row| Ok((row.get(0)?, row.get(1)?)),
+                    )?;
                     let name = if kind == "group" { name.clone() } else { None };
+                    // Whoever sends this may not have heard of a newer name.
+                    let (name, named_at) = match named_at {
+                        Some(named_at) if *named_at < old_named_at => (old_name.clone(), old_named_at),
+                        Some(named_at) => (name, *named_at),
+                        None if name == old_name => (name, old_named_at),
+                        None => (name, old_named_at.max(server_time)),
+                    };
                     connection.execute(
-                        "UPDATE conversations SET kind = ?2, name = ?3 WHERE group_id = ?1",
-                        params![conversation_id, kind, name],
+                        "UPDATE conversations SET kind = ?2, name = ?3, named_at = ?4 WHERE group_id = ?1",
+                        params![conversation_id, kind, name, named_at],
                     )?;
                     if current == "group"
                         && old_name != name
@@ -697,6 +744,7 @@ impl Client {
                             connection,
                             conversation_id,
                             format!("{who} renamed the group to “{name}”."),
+                            Some(server_time),
                             events,
                         )?;
                     }
@@ -717,7 +765,13 @@ impl Client {
                         // Only when it changes in a group you're already in.
                         if !notice.is_empty() && current == "group" && !outgoing {
                             let who = username_or(connection, sender, "Someone");
-                            add_notice(connection, conversation_id, format!("{who} {notice}."), events)?;
+                            add_notice(
+                                connection,
+                                conversation_id,
+                                format!("{who} {notice}."),
+                                Some(server_time),
+                                events,
+                            )?;
                         }
                     }
                     events.push(Event::ConversationsChanged);
@@ -829,6 +883,7 @@ impl Client {
             .run_tasks(
                 &[
                     &[Task::Settle],
+                    &[Task::Leave],
                     &[Task::AddPerson],
                     &[Task::OwnDevices],
                     &[Task::GoneDevice],
@@ -917,13 +972,15 @@ impl Client {
         let (id, about) = (&todo.group_id, &todo.about);
         match todo.task {
             Task::Settle => self.settle_pending_commit(id).await,
+            Task::Leave => self.finish_leaving(todo).await,
             Task::AddPerson => self.finish_group(id).await,
             Task::Meta => self.send_meta(id).await,
             Task::Say => {
                 let envelope: Envelope =
                     serde_json::from_str(&todo.detail).map_err(|error| Error::Invalid(error.to_string()))?;
                 let quiet = matches!(envelope.body, Body::Preview { .. });
-                self.send_envelope_with(id, &envelope, false, quiet).await.map(drop)
+                let time = self.send_envelope_with(id, &envelope, false, quiet).await?;
+                self.note_said(&envelope.body, time)
             }
             Task::Read => self.send_read(id, todo.detail.parse().unwrap_or_default()).await,
             Task::OwnDevices => self.add_own_devices().await,
@@ -950,6 +1007,24 @@ impl Client {
         }
     }
 
+    /// The server's time of what this device did to a message, to compare
+    /// with what the account's other devices did.
+    fn note_said(&self, body: &Body, time: i64) -> Result<()> {
+        let me = &self.account().user_id;
+        match body {
+            Body::Edit { target, .. } => self.db().execute(
+                "UPDATE messages SET edited_at = ?2 WHERE id = ?1 AND sender_user_id = ?3 AND edited_at IS NOT NULL",
+                params![target, time, me],
+            )?,
+            Body::Reaction { target, .. } => self.db().execute(
+                "UPDATE reactions SET at = ?2 WHERE message_id = ?1 AND user_id = ?3",
+                params![target, time, me],
+            )?,
+            _ => 0,
+        };
+        Ok(())
+    }
+
     /// Write "bob joined." (or left) in a conversation, once.
     async fn say_who_came_or_went(&self, todo: &Todo) -> Result<()> {
         let known = crate::client::person(&self.db(), &todo.about)?.is_some();
@@ -966,7 +1041,8 @@ impl Client {
             let name = username_or(&transaction, &todo.about, "Someone");
             let what = if todo.task == Task::Joined { "joined" } else { "left" };
             let text = format!("{name} {what}.");
-            add_notice(&transaction, &todo.group_id, text, &mut events)?;
+            // A version before this one didn't write down when.
+            add_notice(&transaction, &todo.group_id, text, todo.detail.parse().ok(), &mut events)?;
             todo::done(&transaction, todo)?;
             transaction.commit()?;
         }
@@ -1019,7 +1095,7 @@ impl Client {
     }
 
     /// Commit proposals waiting in a group (such as someone leaving).
-    async fn commit_proposals(&self, conversation_id: &str) -> Result<()> {
+    pub(crate) async fn commit_proposals(&self, conversation_id: &str) -> Result<()> {
         self.commit_with_retry(conversation_id, |group, provider, signer| {
             if !group.is_active() || group.pending_proposals().next().is_none() {
                 return Ok(None);
@@ -1041,13 +1117,20 @@ impl Client {
         let me = self.account().user_id.clone();
         // Once, rather than for every conversation.
         self.refresh_user(&me).await?;
+        let mut added = false;
         for id in ids {
             if self.not_in_group(&id, std::slice::from_ref(&me))?.is_empty() {
                 continue;
             }
             if self.add_devices(&id, std::slice::from_ref(&me)).await? {
                 todo::for_group(&self.db(), Task::Meta, &id)?;
+                added = true;
             }
+        }
+        if added {
+            // What came between the history it was given and now, it can
+            // only get from there.
+            self.backup_soon()?;
         }
         Ok(())
     }
@@ -1163,7 +1246,7 @@ impl Client {
             let mut backoff = Duration::from_secs(1);
             while let Err(error) = self.sync().await {
                 tracing::warn!("sync failed: {error}");
-                if !matches!(error, Error::Network(_) | Error::Server { status: 500.., .. }) {
+                if !error.is_temporary() {
                     break;
                 }
                 tokio::select! {

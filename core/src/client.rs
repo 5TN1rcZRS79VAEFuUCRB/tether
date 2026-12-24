@@ -89,6 +89,9 @@ pub(crate) struct Inner {
     pub in_use: tokio::sync::watch::Sender<bool>,
     /// This device's copies of files.
     pub kept: crate::attachments::Kept,
+    /// How far this process knows the inbox was applied. Another (the
+    /// iPhone's notification extension) may have gone further.
+    pub applied: std::sync::atomic::AtomicU64,
     /// Something is waiting to be sent, or might go now.
     pub outbox: tokio::sync::Notify,
     /// Something has arrived, or is to be told (see todo.rs).
@@ -426,6 +429,7 @@ impl Client {
                 // couldn't hear about it shows up here at the next start.
                 local_links: Default::default(),
                 kept: crate::attachments::Kept::new(data_dir),
+                applied: row.inbox_seq.into(),
                 news: tokio::sync::Notify::new(),
                 outbox: tokio::sync::Notify::new(),
                 uploading: tokio::sync::Mutex::default(),
@@ -554,16 +558,14 @@ impl Client {
             return Ok(());
         }
         let wanted = KEY_PACKAGE_TARGET.saturating_sub(count.count) as usize;
-        let (key_packages, last_resort) = {
-            let connection = self.db();
-            let provider = Provider::new(self.crypto(), &connection);
+        let (key_packages, last_resort) = self.change_groups(|_, provider| {
             let mut key_packages = Vec::with_capacity(wanted);
             for _ in 0..wanted {
-                key_packages.push(self.new_key_package(&provider, false)?);
+                key_packages.push(self.new_key_package(provider, false)?);
             }
-            let last_resort = (!count.has_last_resort).then(|| self.new_key_package(&provider, true)).transpose()?;
-            (key_packages, last_resort)
-        };
+            let last_resort = (!count.has_last_resort).then(|| self.new_key_package(provider, true)).transpose()?;
+            Ok((key_packages, last_resort))
+        })?;
         self.api().post_empty("/v1/keypackages", &UploadKeyPackages { key_packages, last_resort }).await
     }
 

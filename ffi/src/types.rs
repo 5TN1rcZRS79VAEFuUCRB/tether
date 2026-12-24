@@ -29,7 +29,7 @@ impl From<core::Error> for TetherError {
         match error {
             core::Error::Server { status, code, message, .. } => Self::Server { status, code, message },
             core::Error::Network(message) => Self::Network { message },
-            core::Error::Storage(message) => Self::Storage { message },
+            core::Error::Storage(message) | core::Error::StorageUnavailable(message) => Self::Storage { message },
             core::Error::Crypto(message) => Self::Crypto { message },
             core::Error::Invalid(message) => Self::Invalid { message },
             core::Error::NotFound(message) => Self::NotFound { message },

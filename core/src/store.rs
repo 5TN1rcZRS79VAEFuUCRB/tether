@@ -225,6 +225,10 @@ ALTER TABLE conversations ADD COLUMN marked INTEGER NOT NULL DEFAULT 0;
 -- The server said that this device isn't part of the account any more.
 ALTER TABLE account ADD COLUMN signed_out INTEGER NOT NULL DEFAULT 0;
 "#,
+    r#"
+-- When a group got its name.
+ALTER TABLE conversations ADD COLUMN named_at INTEGER NOT NULL DEFAULT 0;
+"#,
 ];
 
 /// Open (or create) the database at `path`, unlocked with `key`.
@@ -241,6 +245,9 @@ pub fn open(path: &Path, key: &[u8; 32]) -> Result<Connection> {
     // Another process (the iPhone app's notification extension) can be
     // writing for a moment: wait for it rather than fail.
     connection.busy_timeout(std::time::Duration::from_secs(10))?;
+    // It only waits before a change has begun: one that starts out reading
+    // and then finds someone else writing fails at once.
+    connection.set_transaction_behavior(rusqlite::TransactionBehavior::Immediate);
     // On iPhones the database is shared with the notification extension,
     // in a folder iOS ends the app for holding a file lock in when it
     // suspends it. A WAL database is locked as long as it's open; a

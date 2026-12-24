@@ -20,6 +20,9 @@ const TRIES: i64 = 5;
 pub(crate) enum Task {
     /// A group with a change of this device's whose answer never came.
     Settle,
+    /// A conversation left here, which the others in it haven't heard.
+    /// `detail` is what was sent to say so, if it may have got through.
+    Leave,
     /// Someone a new group was made with, to be added to it.
     AddPerson,
     /// A conversation whose members haven't heard what it is (now).
@@ -62,6 +65,7 @@ impl Task {
     fn name(self) -> &'static str {
         match self {
             Self::Settle => "settle",
+            Self::Leave => "leave",
             Self::AddPerson => "add_person",
             Self::Meta => "meta",
             Self::Say => "say",
@@ -109,6 +113,16 @@ pub(crate) fn for_group(connection: &Connection, task: Task, group_id: &str) -> 
     add(connection, task, group_id, "", "")
 }
 
+/// Nothing is left to do for a conversation, but to write there who came and
+/// went before that.
+pub(crate) fn drop_for(connection: &Connection, group_id: &str) -> Result<()> {
+    connection.execute(
+        "DELETE FROM todo WHERE group_id = ?1 AND task NOT IN (?2, ?3)",
+        params![group_id, Task::Joined.name(), Task::Left.name()],
+    )?;
+    Ok(())
+}
+
 /// Tell a conversation what changed about a message.
 pub(crate) fn say(connection: &Connection, group_id: &str, message_id: &str, body: Body) -> Result<()> {
     if matches!(body, Body::Delete { .. }) {
@@ -120,6 +134,16 @@ pub(crate) fn say(connection: &Connection, group_id: &str, message_id: &str, bod
     }
     let envelope = serde_json::to_string(&Envelope::new(body)).map_err(|error| Error::Invalid(error.to_string()))?;
     add(connection, Task::Say, group_id, message_id, &envelope)
+}
+
+/// Whether something done to a message here (`edit` or `reaction`) is still
+/// to be told.
+pub(crate) fn to_say(connection: &Connection, message_id: &str, what: &str) -> Result<bool> {
+    Ok(connection.query_row(
+        "SELECT EXISTS (SELECT 1 FROM todo WHERE task = ?1 AND about = ?2 AND json_extract(detail, '$.body.t') = ?3)",
+        params![Task::Say.name(), message_id, what],
+        |row| row.get(0),
+    )?)
 }
 
 /// Tell a conversation that you've read up to here.
@@ -159,7 +183,8 @@ pub(crate) fn anything_about(connection: &Connection, group_id: &str, message_id
 /// Whether others still have to hear of something. Not of what was done to a
 /// message that couldn't be sent itself.
 pub(crate) fn anything_to_tell(connection: &Connection) -> Result<bool> {
-    let tasks = [Task::AddPerson, Task::Meta, Task::Say, Task::Read, Task::Profile, Task::Renamed, Task::Accepted];
+    let tasks =
+        [Task::Leave, Task::AddPerson, Task::Meta, Task::Say, Task::Read, Task::Profile, Task::Renamed, Task::Accepted];
     let names: Vec<&str> = tasks.iter().map(|task| task.name()).collect();
     Ok(connection.query_row(
         "SELECT EXISTS (SELECT 1 FROM todo WHERE task IN (SELECT value FROM json_each(?1)) AND NOT EXISTS (
@@ -167,6 +192,12 @@ pub(crate) fn anything_to_tell(connection: &Connection) -> Result<bool> {
         params![serde_json::json!(names).to_string()],
         |row| row.get(0),
     )?)
+}
+
+/// Remember more about something that's being done.
+pub(crate) fn keep_detail(connection: &Connection, todo: &Todo, detail: &str) -> Result<()> {
+    connection.execute("UPDATE todo SET detail = ?2 WHERE id = ?1", params![todo.id, detail])?;
+    Ok(())
 }
 
 /// It's done, or can't be. One written down again meanwhile stays.

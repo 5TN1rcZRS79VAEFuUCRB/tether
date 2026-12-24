@@ -945,3 +945,34 @@ async fn pinned_chats_come_first_and_muting_is_remembered() {
     alice.set_muted(&carol, false, None).unwrap();
     assert!(!alice.conversation(&carol).unwrap().muted);
 }
+
+/// Someone coming back after a while reads what happened in the order it did.
+#[tokio::test(flavor = "multi_thread")]
+async fn who_left_is_written_where_it_happened() {
+    let server = server("").await;
+    let alice = server.register("alice", "laptop").await;
+    let bob = server.register("bob", "phone").await;
+    let carol = server.register("carol", "phone").await;
+    let group = alice.create_group("Trip", &["bob".into(), "carol".into()]).await.unwrap();
+    alice.send_text(&group, "hi").await.unwrap();
+    sync_all(&[&alice, &bob, &carol]).await;
+    alice.mark_read(&group).unwrap();
+
+    carol.leave(&group).await.unwrap();
+    bob.sync().await.unwrap();
+    bob.rename_group(&group, "Shorter trip").await.unwrap();
+    bob.send_text(&group, "just us two").await.unwrap();
+
+    alice.sync().await.unwrap();
+    let shown: Vec<String> = alice
+        .messages(&group, None, 10)
+        .unwrap()
+        .into_iter()
+        .filter_map(|message| match message.body {
+            MessageBody::Text { text, .. } | MessageBody::Notice { text } => Some(text),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(shown, ["hi", "carol left.", "bob renamed the group to “Shorter trip”.", "just us two"]);
+    assert_eq!(alice.conversation(&group).unwrap().unread, 1, "only the message is to be read");
+}

@@ -21,14 +21,14 @@ enum Film {
         /// What looks good with a short side of that: 8 Mbit/s for full HD.
         func good(_ side: Double) -> Double { side * side * max(width, height) / short * 3.9 }
         var bits = Double(most) * 0.92 * 8 / length.seconds - (sound == nil ? 0 : Double(soundBits))
-        var largest = short
-        for _ in 0..<3 {
-            // As sharp as that many bits allow, and no sharper than it was.
-            let sides: [Double] = [1080, 720, 540, 360]
-            let side = sides.first { $0 <= largest && bits >= good($0) / 2 } ?? min(short, 360)
-            guard bits >= good(side) / 6 else {
-                throw Outgoing.Failure(errorDescription: "That video is too long to send (100 MB at most).")
-            }
+        // As sharp as that many bits allow, and no sharper than it was.
+        let sides: [Double] = [1080, 720, 540, 360, 240, 180]
+        let decent = min(short, 360)
+        guard bits >= good(decent) / 6 else {
+            throw Outgoing.Failure(errorDescription: "That video is too long to send (100 MB at most).")
+        }
+        var side = sides.first { $0 <= short && $0 >= decent && bits >= good($0) / 2 } ?? decent
+        for _ in 0..<5 {
             bits = min(bits, good(side))
             let scale = side / short
             // Moved to where it starts at the corner, then as small as it gets.
@@ -55,7 +55,7 @@ enum Film {
             if got <= most { return }
             bits *= Double(most) * 0.9 / Double(got)
             // Some won't go below a quality they think decent: fewer pixels then.
-            if Double(got) > Double(most) * 1.1 { largest = side - 1 }
+            if Double(got) > Double(most) * 1.1, let fewer = sides.first(where: { $0 < side }) { side = fewer }
         }
         throw Outgoing.Failure.tooBig
     }

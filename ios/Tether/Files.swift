@@ -117,6 +117,8 @@ struct AttachmentView: View {
                     .chatSize(pixels)
                     .overlay { if let moving { MovingPicture(data: moving).id(attachment.fileId).allowsHitTesting(false).accessibilityHidden(true) } }
                     .clipShape(.rect(cornerRadius: 12))
+                    // Else the moving picture over it is there once more.
+                    .accessibilityElement()
                     .accessibilityLabel(attachment.spoken)
                     .accessibilityIdentifier(attachment.name)
                     .accessibilityAddTraits(.isButton)
@@ -355,6 +357,7 @@ private struct AlbumSquare: View {
         .frame(width: side, height: side)
         .clipShape(.rect(cornerRadius: 12))
         .contentShape(.rect)
+        .accessibilityElement()
         .accessibilityLabel(attachment.spoken)
         .accessibilityIdentifier(attachment.name)
         .accessibilityAddTraits(.isButton)

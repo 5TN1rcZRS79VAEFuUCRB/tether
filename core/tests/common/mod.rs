@@ -187,6 +187,8 @@ pub struct BadConnection {
     offline: std::sync::Arc<std::sync::atomic::AtomicBool>,
     slow: std::sync::Arc<std::sync::atomic::AtomicBool>,
     lose: std::sync::Arc<std::sync::Mutex<Vec<(String, Lost)>>>,
+    /// How many requests in a hundred go wrong, one way or another.
+    flaky: std::sync::Arc<std::sync::atomic::AtomicU32>,
     sent: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     asked: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
 }
@@ -199,6 +201,7 @@ impl BadConnection {
             offline: Default::default(),
             slow: Default::default(),
             lose: Default::default(),
+            flaky: Default::default(),
             sent: Default::default(),
             asked: Default::default(),
         };
@@ -227,6 +230,11 @@ impl BadConnection {
         self.lose.lock().unwrap().push((path.to_owned(), what));
     }
 
+    /// Lose so many requests in a hundred, at random.
+    pub fn set_flaky(&self, percent: u32) {
+        self.flaky.store(percent, std::sync::atomic::Ordering::SeqCst);
+    }
+
     /// How many bytes of answers have come through.
     pub fn sent(&self) -> usize {
         self.sent.load(std::sync::atomic::Ordering::SeqCst)
@@ -245,6 +253,9 @@ impl BadConnection {
     fn fate(&self, path: &str) -> Option<Lost> {
         if self.offline.load(std::sync::atomic::Ordering::SeqCst) {
             return Some(Lost::Request);
+        }
+        if rand::random::<u32>() % 100 < self.flaky.load(std::sync::atomic::Ordering::SeqCst) {
+            return Some([Lost::Request, Lost::Reply, Lost::Rest][rand::random::<usize>() % 3]);
         }
         let mut lose = self.lose.lock().unwrap();
         let at = lose.iter().position(|(wanted, _)| {

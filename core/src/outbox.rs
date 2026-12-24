@@ -404,10 +404,11 @@ impl Client {
             _ => return Err(Error::Invalid("That can't be sent again.".into())),
         }
         let body = serde_json::to_string(&body).map_err(|error| Error::Invalid(error.to_string()))?;
+        let time = crate::groups::time_for_new(&self.db(), conversation_id)?;
         self.db().execute(
-            "UPDATE messages SET status = 'sending', sent_at = ?3, received_at = ?3, body = ?4
+            "UPDATE messages SET status = 'sending', sent_at = ?3, received_at = ?5, body = ?4
              WHERE group_id = ?1 AND id = ?2 AND status = 'failed'",
-            params![conversation_id, message_id, crate::now_ms(), body],
+            params![conversation_id, message_id, crate::now_ms(), body, time],
         )?;
         self.changed(conversation_id, message_id);
         self.send_stored(conversation_id, message_id).await
@@ -420,7 +421,7 @@ impl Client {
         let unsent =
             matches!(status_of(&connection, conversation_id, message_id)?.as_deref(), Some("sending" | "failed"));
         if unsent {
-            crate::sync::apply_edit(&connection, conversation_id, message_id, &self.inner.account.user_id, text)?;
+            crate::sync::apply_edit(&connection, conversation_id, message_id, &self.inner.account.user_id, text, None)?;
         }
         Ok(unsent)
     }

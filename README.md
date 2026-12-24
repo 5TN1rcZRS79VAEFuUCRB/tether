@@ -52,7 +52,10 @@ See the [privacy policy](PRIVACY.md) for what the server keeps.
   phone does that with the app closed, too (an iPhone when it sees fit).
   Any that still weren't sent say so, also in the chat list and with a
   notification, and one tap tries them again. Reactions, edits and deletions
-  show at once and reach the others the same way.
+  show at once and reach the others the same way, and a group you leave is
+  left at once, on all your devices; the others hear of it when they can. When
+  two of your devices edit a message or react to it at about the same time,
+  the later one counts everywhere.
 - **Files** are encrypted on the device before upload; the key travels inside
   the encrypted message. The app says how far a transfer is, and a download that
   broke off goes on from where it was. Photos and videos go without the place
@@ -78,10 +81,9 @@ See the [privacy policy](PRIVACY.md) for what the server keeps.
   in them, finds messages in all of them by their words, and starts a chat
   with a username you haven't talked to yet. Someone who isn't here can be
   sent an invitation from a new chat, or from the account page on the phones.
-  What
-  you were writing stays in its chat, also after the app was closed (in the
-  same encrypted database), lines mark each day and what's new, a chat with a lot
-  unread opens where you left off, and a chat's name at the top
+  What you were writing stays in its chat, also after the app was closed (in
+  the same encrypted database), lines mark each day and what's new, a chat
+  with a lot unread opens where you left off, and a chat's name at the top
   opens its details: who's in it, a search of just that chat, every photo,
   file and link in it, safety numbers, leaving and blocking.
   A chat can be muted for an hour, eight hours, a week, or until you turn it
@@ -329,6 +331,11 @@ database and check, among other things, that several people and devices can
 all read each other, that racing group changes both land, that offline
 devices catch up, and that no message text or file content can be found in
 the server's files.
+
+`core/tests/chaos.rs` has four people do things at random over connections
+that lose requests and answers, on devices that get restarted, and checks
+that everyone ends up with the same chats. `CHAOS_SEED=7` has it do others,
+`CHAOS_STEPS=500` more of them.
 
 CI builds pushes to `main` on the project's own server: Linux and Android
 jobs on runners labelled `tether-arch`, and the Windows build in a Windows

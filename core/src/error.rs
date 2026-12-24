@@ -9,6 +9,10 @@ pub enum Error {
     Network(String),
     #[error("Local storage failed: {0}")]
     Storage(String),
+    /// The database can't be read or written right now: the disk is full,
+    /// say. Nothing is wrong with what was to be stored.
+    #[error("Local storage isn't available: {0}")]
+    StorageUnavailable(String),
     #[error("Encryption failed: {0}")]
     Crypto(String),
     #[error("{0}")]
@@ -53,20 +57,40 @@ impl Error {
     }
 
     /// Whether trying again later may well work: the server couldn't be
-    /// reached or is in trouble. It may also have done what was asked, with
-    /// only its answer lost.
+    /// reached or is in trouble, or this device's storage is. The server may
+    /// also have done what was asked, with only its answer lost.
     pub fn is_temporary(&self) -> bool {
-        matches!(self, Self::Network(_) | Self::Server { status: 500.., .. })
+        matches!(self, Self::Network(_) | Self::Server { status: 500.., .. } | Self::StorageUnavailable(_))
     }
 
-    pub(crate) fn crypto(error: impl std::fmt::Display) -> Self {
+    /// From OpenMLS, whose errors say only in their details that it was the
+    /// database that failed.
+    pub(crate) fn crypto(error: impl std::fmt::Display + std::fmt::Debug) -> Self {
+        let details = format!("{error:?}");
+        if UNAVAILABLE.iter().any(|code| details.contains(&format!("code: {code:?},"))) {
+            return Self::StorageUnavailable(error.to_string());
+        }
         Self::Crypto(error.to_string())
     }
 }
 
+/// What SQLite says when it isn't about what was asked.
+const UNAVAILABLE: [rusqlite::ErrorCode; 7] = [
+    rusqlite::ErrorCode::DatabaseBusy,
+    rusqlite::ErrorCode::DatabaseLocked,
+    rusqlite::ErrorCode::DiskFull,
+    rusqlite::ErrorCode::SystemIoFailure,
+    rusqlite::ErrorCode::CannotOpen,
+    rusqlite::ErrorCode::ReadOnly,
+    rusqlite::ErrorCode::OutOfMemory,
+];
+
 impl From<rusqlite::Error> for Error {
     fn from(error: rusqlite::Error) -> Self {
-        Self::Storage(error.to_string())
+        match error.sqlite_error_code() {
+            Some(code) if UNAVAILABLE.contains(&code) => Self::StorageUnavailable(error.to_string()),
+            _ => Self::Storage(error.to_string()),
+        }
     }
 }
 

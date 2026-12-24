@@ -70,6 +70,8 @@ pub struct AppState {
     /// When each person last sent anything (a read receipt counts) to each
     /// conversation: whether they looked at a held message. In memory only.
     pub activity: Activity,
+    /// What devices sent lately, in case one sends it again.
+    pub accepted: Accepted,
     /// Which conversations each phone was woken to notify about, so that
     /// reading one elsewhere can take those notifications back.
     pub shown: Shown,
@@ -98,6 +100,31 @@ impl Shown {
     /// forgetting it: it's dealt with either way.
     fn take(&self, device_id: &str, group_id: &str) -> bool {
         self.lock().remove(&(device_id.to_owned(), group_id.to_owned())).is_some_and(|at| at.elapsed() < Self::KEPT)
+    }
+}
+
+/// When what a device sent was accepted, by `SendMessage::once`. In memory
+/// only: after a restart, something may get passed on a second time, which
+/// the apps notice themselves.
+#[derive(Clone, Default)]
+pub struct Accepted(Arc<std::sync::Mutex<std::collections::HashMap<(String, String), i64>>>);
+
+impl Accepted {
+    /// Longer than the apps keep trying.
+    const KEPT_MS: i64 = 25 * 3600 * 1000;
+
+    fn find(&self, device_id: &str, once: &str) -> Option<i64> {
+        let accepted = self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        accepted.get(&(device_id.to_owned(), once.to_owned())).copied()
+    }
+
+    fn add(&self, device_id: &str, once: &str, at: i64) {
+        let mut accepted = self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        // Not all of them each time, however many there are.
+        if accepted.len() >= 10_000 && accepted.len() == accepted.capacity() {
+            accepted.retain(|_, when| at - *when < Self::KEPT_MS);
+        }
+        accepted.insert((device_id.to_owned(), once.to_owned()), at);
     }
 }
 
@@ -959,6 +986,10 @@ async fn send_message(
     let inbox_limit = state.config.quota.inbox_items as i64;
     let sender = (caller.user_id.clone(), group_id.clone());
     let device_id = caller.device_id.clone();
+    let once = request.once.clone().filter(|once| once.len() <= proto::MAX_ONCE);
+    if let Some(server_time) = once.as_ref().and_then(|once| state.accepted.find(&device_id, once)) {
+        return Ok(Json(MessageAccepted { server_time }));
+    }
     let (deliveries, server_time) = state
         .db
         .call(move |connection| {
@@ -981,6 +1012,9 @@ async fn send_message(
             Ok((deliveries, server_time))
         })
         .await?;
+    if let Some(once) = &once {
+        state.accepted.add(&device_id, once, server_time);
+    }
     state.activity.record(&sender.0, &sender.1, server_time);
     // Sending there means it was looked at here.
     state.shown.take(&device_id, &sender.1);

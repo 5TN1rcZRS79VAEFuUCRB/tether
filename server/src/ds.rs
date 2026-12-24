@@ -158,6 +158,15 @@ pub fn enqueue(
     enqueue_at(connection, device_id, kind, group_id, sender, payload, ring, now_ms())
 }
 
+/// The time to stamp a message with: never the same twice, and never earlier
+/// than the last one's, because everyone puts messages in this order.
+fn message_time() -> i64 {
+    static LAST: std::sync::Mutex<i64> = std::sync::Mutex::new(0);
+    let mut last = LAST.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    *last = now_ms().max(*last + 1);
+    *last
+}
+
 /// Like `enqueue`, stamped `server_time`: every copy of one message carries
 /// the same time, which the sender is told too.
 #[allow(clippy::too_many_arguments)]
@@ -490,7 +499,7 @@ pub fn application_message(
         )?
         .query_map(params![group_id_hex, caller.device_id], |row| Ok((row.get(0)?, row.get(1)?)))?
         .collect::<Result<_, _>>()?;
-    let server_time = now_ms();
+    let server_time = message_time();
     let mut deliveries = Vec::new();
     for (device_id, user_id) in recipients {
         let own = user_id.as_ref() == Some(&caller.user_id);

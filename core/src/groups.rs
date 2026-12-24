@@ -10,6 +10,7 @@ use openmls_traits::storage::StorageProvider as _;
 use parking_lot::Mutex;
 use rand::RngCore;
 use rusqlite::{Connection, OptionalExtension, params};
+use sha2::{Digest, Sha256};
 use tether_proto::{
     self as proto, BlobUploaded, CallToken, CallTokenRequest, ClaimKeyPackages, ClaimedKeyPackages, CommitAccepted,
     CreateGroup, GroupStatus, MessageAccepted, OngoingCall, OngoingCallRequest, SendCommit, SendMessage, SendProposal,
@@ -21,7 +22,7 @@ use crate::{
     payload::{self, Album, Attachment, Body, CallAction, Envelope},
     provider::Provider,
     seal,
-    todo::{self, Task},
+    todo::{self, Task, Todo},
     views::{
         CallJoin, Content, Conversation, ConversationKind, ConversationState, Event, Message, MessageBody,
         MessageStatus, NewFile, Person, Quote, Reaction, Reader,
@@ -100,12 +101,36 @@ pub(crate) fn store_message(connection: &Connection, message: &Message) -> Resul
         ],
     )?;
     if inserted > 0 {
+        // Who came and went is no message to be read.
+        let notice = matches!(message.body, MessageBody::Notice { .. });
         connection.execute(
             "UPDATE conversations SET last_activity = MAX(last_activity, ?2), unread = unread + ?3 WHERE group_id = ?1",
-            params![message.conversation_id, message.received_at, i64::from(!message.outgoing)],
+            params![message.conversation_id, message.received_at, i64::from(!message.outgoing && !notice)],
         )?;
     }
     Ok(inserted > 0)
+}
+
+/// The time for something written on this device now: after everything
+/// that's there, even if this device's clock is behind the server's.
+pub(crate) fn time_for_new(connection: &Connection, conversation_id: &str) -> Result<i64> {
+    let latest: Option<i64> = connection.query_row(
+        "SELECT MAX(received_at) FROM messages WHERE group_id = ?1",
+        params![conversation_id],
+        |row| row.get(0),
+    )?;
+    Ok(crate::now_ms().max(latest.unwrap_or_default() + 1))
+}
+
+/// The first time from `at` on that nothing in the conversation has yet, as
+/// messages are looked up by their time.
+pub(crate) fn free_time(connection: &Connection, conversation_id: &str, at: i64) -> Result<i64> {
+    let mut statement = connection.prepare_cached("SELECT 1 FROM messages WHERE group_id = ?1 AND received_at = ?2")?;
+    let mut time = at;
+    while statement.exists(params![conversation_id, time])? {
+        time += 1;
+    }
+    Ok(time)
 }
 
 fn set_status(connection: &Connection, conversation_id: &str, message_id: &str, status: MessageStatus) -> Result<()> {
@@ -392,7 +417,7 @@ impl Client {
     /// Write something in a conversation, only on this device.
     fn notice(&self, conversation_id: &str, text: String) -> Result<()> {
         let mut events = Vec::new();
-        crate::sync::add_notice(&self.db(), conversation_id, text, &mut events)?;
+        crate::sync::add_notice(&self.db(), conversation_id, text, None, &mut events)?;
         events.into_iter().for_each(|event| self.emit(event));
         Ok(())
     }
@@ -430,8 +455,8 @@ impl Client {
             let mut connection = self.db();
             let transaction = connection.transaction()?;
             transaction.execute(
-                "UPDATE conversations SET name = ?2 WHERE group_id = ?1 AND kind = 'group'",
-                params![conversation_id, name],
+                "UPDATE conversations SET name = ?2, named_at = MAX(?3, named_at + 1) WHERE group_id = ?1 AND kind = 'group'",
+                params![conversation_id, name, crate::now_ms()],
             )?;
             todo::for_group(&transaction, Task::Meta, conversation_id)?;
             transaction.commit()?;
@@ -446,16 +471,7 @@ impl Client {
         let _op = self.inner.op.lock().await;
         let user_id = user_id.to_owned();
         self.commit_with_retry(conversation_id, move |group, provider, signer| {
-            let leaves: Vec<LeafNodeIndex> = group
-                .members()
-                .filter(|member| {
-                    BasicCredential::try_from(member.credential.clone())
-                        .ok()
-                        .and_then(|credential| proto::parse_credential_identity(credential.identity()))
-                        .is_some_and(|(user, _)| user == user_id)
-                })
-                .map(|member| member.index)
-                .collect();
+            let leaves = leaves_of(group, &user_id);
             if leaves.is_empty() {
                 return Ok(None);
             }
@@ -467,38 +483,89 @@ impl Client {
         Ok(())
     }
 
-    /// Leave a conversation. Another member's device finishes the removal.
+    /// Leave a conversation, on all of this account's devices; without a
+    /// connection, the others in it hear of that later.
     pub async fn leave(&self, conversation_id: &str) -> Result<()> {
         let _op = self.inner.op.lock().await;
-        for _ in 0..ATTEMPTS {
-            let proposal = {
-                let connection = self.db();
-                let provider = Provider::new(self.crypto(), &connection);
-                let mut group = load_group(&provider, conversation_id)?;
-                group
-                    .leave_group(&provider, self.signer())
-                    .map_err(Error::crypto)?
-                    .tls_serialize_detached()
-                    .map_err(Error::crypto)?
-            };
-            match self
-                .api()
-                .post_empty(&format!("/v1/groups/{conversation_id}/proposals"), &SendProposal { proposal })
-                .await
-            {
-                Ok(()) => {
-                    self.db().execute(
-                        "UPDATE conversations SET state = 'left' WHERE group_id = ?1",
-                        params![conversation_id],
-                    )?;
-                    self.emit(Event::ConversationsChanged);
-                    return Ok(());
+        self.check_active(conversation_id)?;
+        {
+            let mut connection = self.db();
+            let transaction = connection.transaction()?;
+            crate::sync::leave_behind(&transaction, conversation_id)?;
+            todo::for_group(&transaction, Task::Leave, conversation_id)?;
+            transaction.commit()?;
+        }
+        self.emit(Event::ConversationsChanged);
+        self.do_soon(Task::Leave, conversation_id).await
+    }
+
+    /// Take this account out of a conversation it left: first its other
+    /// devices, which would add this one back, then this one, for which
+    /// another member's device has to finish it. Caller holds the op lock.
+    pub(crate) async fn finish_leaving(&self, todo: &Todo) -> Result<()> {
+        let id = &todo.group_id;
+        // Added back meanwhile?
+        if !self.is_left(id)? {
+            return Ok(());
+        }
+        let out = |error: &Error| matches!(error, Error::Server { status: 403 | 404, .. });
+        // The same one again, if it's not known whether an earlier try got
+        // through.
+        let mut proposal = hex::decode(&todo.detail).ok().filter(|proposal| !proposal.is_empty());
+        if proposal.is_none() {
+            let me = self.account().user_id.clone();
+            let others = self.commit_with_retry(id, |group, provider, signer| {
+                let own = group.own_leaf_index();
+                let leaves: Vec<LeafNodeIndex> =
+                    leaves_of(group, &me).into_iter().filter(|leaf| *leaf != own).collect();
+                if leaves.is_empty() || !group.is_active() {
+                    return Ok(None);
                 }
+                let (commit, welcome, _) = group.remove_members(provider, signer, &leaves).map_err(Error::crypto)?;
+                Ok(Some((commit, welcome)))
+            });
+            match others.await {
+                Err(error) if out(&error) => return Ok(()),
+                others => others?,
+            };
+        }
+        for _ in 0..ATTEMPTS {
+            let made = match proposal.take() {
+                Some(proposal) => Some(proposal),
+                None => self.change_groups(|connection, provider| {
+                    let mut group = load_group(provider, id)?;
+                    if !group.is_active() {
+                        return Ok(None);
+                    }
+                    let proposal = group
+                        .leave_group(provider, self.signer())
+                        .map_err(Error::crypto)?
+                        .tls_serialize_detached()
+                        .map_err(Error::crypto)?;
+                    todo::keep_detail(connection, todo, &hex::encode(&proposal))?;
+                    Ok(Some(proposal))
+                })?,
+            };
+            let Some(proposal) = made else { return Ok(()) };
+            let path = format!("/v1/groups/{id}/proposals");
+            match self.api().post_empty(&path, &SendProposal { proposal }).await {
+                Ok(()) => return Ok(()),
                 Err(error) if is_stale(&error) => self.sync_inbox_locked().await?,
+                Err(error) if out(&error) => return Ok(()),
                 Err(error) => return Err(error),
             }
         }
         Err(Error::Invalid("The conversation kept changing. Try again.".into()))
+    }
+
+    fn is_left(&self, conversation_id: &str) -> Result<bool> {
+        let state: Option<String> = self
+            .db()
+            .query_row("SELECT state FROM conversations WHERE group_id = ?1", params![conversation_id], |row| {
+                row.get(0)
+            })
+            .optional()?;
+        Ok(state.as_deref() == Some("left"))
     }
 
     /// Take a conversation you're no longer in off the list, with everything
@@ -602,16 +669,24 @@ impl Client {
         Ok(serde_json::from_value(serde_json::Value::String(kind)).unwrap_or(ConversationKind::Pending))
     }
 
+    /// Change MLS state in the database, all or nothing: the app can be ended
+    /// at any moment, and a group written by halves is lost to this device.
+    pub(crate) fn change_groups<T>(&self, change: impl FnOnce(&Connection, &Provider) -> Result<T>) -> Result<T> {
+        let mut connection = self.db();
+        let transaction = connection.transaction()?;
+        let done = change(&transaction, &Provider::new(self.crypto(), &transaction))?;
+        transaction.commit()?;
+        Ok(done)
+    }
+
     /// Make a new MLS group holding only this device, and register it.
     async fn new_group(&self, kind: ConversationKind, name: Option<&str>) -> Result<String> {
         let mut raw = [0u8; 16];
         rand::thread_rng().fill_bytes(&mut raw);
         let id = hex::encode(raw);
-        let group_info = {
-            let connection = self.db();
-            let provider = Provider::new(self.crypto(), &connection);
+        let group_info = self.change_groups(|_, provider| {
             let group = MlsGroup::new_with_group_id(
-                &provider,
+                provider,
                 self.signer(),
                 &create_config(),
                 GroupId::from_slice(&raw),
@@ -622,8 +697,8 @@ impl Client {
                 .export_group_info(provider.crypto(), self.signer(), true)
                 .map_err(Error::crypto)?
                 .tls_serialize_detached()
-                .map_err(Error::crypto)?
-        };
+                .map_err(Error::crypto)
+        })?;
         self.api().post_empty("/v1/groups", &CreateGroup { group_info }).await?;
         let kind = serde_json::to_value(kind).ok().and_then(|value| value.as_str().map(str::to_owned));
         let now = crate::now_ms();
@@ -648,25 +723,17 @@ impl Client {
     {
         self.settle_pending_commit(conversation_id).await?;
         for _ in 0..ATTEMPTS {
-            let built = {
-                let connection = self.db();
-                let provider = Provider::new(self.crypto(), &connection);
-                let mut group = load_group(&provider, conversation_id)?;
-                match build(&mut group, &provider, self.signer())? {
-                    None => return Ok(false),
-                    Some((commit, welcome)) => (
-                        commit.tls_serialize_detached().map_err(Error::crypto)?,
-                        welcome.map(|welcome| welcome.tls_serialize_detached()).transpose().map_err(Error::crypto)?,
-                    ),
-                }
-            };
-            let result: Result<CommitAccepted> = self
-                .api()
-                .post(
-                    &format!("/v1/groups/{conversation_id}/commit"),
-                    &SendCommit { commit: built.0, welcome: built.1 },
-                )
-                .await;
+            let built = self.change_groups(|_, provider| {
+                let mut group = load_group(provider, conversation_id)?;
+                let Some((commit, welcome)) = build(&mut group, provider, self.signer())? else { return Ok(None) };
+                let commit = commit.tls_serialize_detached().map_err(Error::crypto)?;
+                let welcome =
+                    welcome.map(|welcome| welcome.tls_serialize_detached()).transpose().map_err(Error::crypto)?;
+                Ok(Some(SendCommit { commit, welcome }))
+            })?;
+            let Some(built) = built else { return Ok(false) };
+            let result: Result<CommitAccepted> =
+                self.api().post(&format!("/v1/groups/{conversation_id}/commit"), &built).await;
             if let Err(error) = &result
                 && error.is_temporary()
             {
@@ -677,17 +744,15 @@ impl Client {
                 return result.map(|_| true);
             }
             let mut events = Vec::new();
-            let epoch = {
-                let connection = self.db();
-                let provider = Provider::new(self.crypto(), &connection);
-                let mut group = load_group(&provider, conversation_id)?;
+            let epoch = self.change_groups(|connection, provider| {
+                let mut group = load_group(provider, conversation_id)?;
                 if result.is_ok() {
-                    self.merge_own_commit(&connection, &mut group, conversation_id, &mut events)?;
+                    self.merge_own_commit(connection, &mut group, conversation_id, &mut events)?;
                 } else {
                     group.clear_pending_commit(provider.storage()).map_err(Error::crypto)?;
                 }
-                group.epoch().as_u64()
-            };
+                Ok(group.epoch().as_u64())
+            })?;
             for event in events {
                 self.emit(event);
             }
@@ -729,7 +794,7 @@ impl Client {
             {
                 let name = crate::sync::username_or(connection, changed, "Someone");
                 let text = if joined { format!("{name} joined.") } else { format!("{name} left.") };
-                crate::sync::add_notice(connection, conversation_id, text, events)?;
+                crate::sync::add_notice(connection, conversation_id, text, None, events)?;
             }
         }
         Ok(())
@@ -786,16 +851,14 @@ impl Client {
         self.sync_inbox_locked().await?;
         let Some(epoch) = self.pending_epoch(conversation_id)? else { return Ok(()) };
         let mut events = Vec::new();
-        {
-            let connection = self.db();
-            let provider = Provider::new(self.crypto(), &connection);
-            let mut group = load_group(&provider, conversation_id)?;
+        self.change_groups(|connection, provider| {
+            let mut group = load_group(provider, conversation_id)?;
             if status.is_some_and(|status| status.epoch > epoch) {
-                self.merge_late(&connection, &mut group, conversation_id, &mut events)?;
+                self.merge_late(connection, &mut group, conversation_id, &mut events)
             } else {
-                group.clear_pending_commit(provider.storage()).map_err(Error::crypto)?;
+                group.clear_pending_commit(provider.storage()).map_err(Error::crypto)
             }
-        }
+        })?;
         events.into_iter().for_each(|event| self.emit(event));
         Ok(())
     }
@@ -890,17 +953,20 @@ impl Client {
 
     /// Tell members what this conversation is (kind and name).
     pub(crate) async fn send_meta(&self, conversation_id: &str) -> Result<()> {
-        let (kind, name): (String, Option<String>) = self.db().query_row(
-            "SELECT kind, name FROM conversations WHERE group_id = ?1",
+        let (kind, name, named_at): (String, Option<String>, i64) = self.db().query_row(
+            "SELECT kind, name, named_at FROM conversations WHERE group_id = ?1",
             params![conversation_id],
-            |row| Ok((row.get(0)?, row.get(1)?)),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )?;
+        let named_at = (named_at > 0).then_some(named_at);
         let kind = if kind == "dm" { payload::ConversationKind::Dm } else { payload::ConversationKind::Group };
         let picture = match kind {
             payload::ConversationKind::Group => crate::profile::profile_of(&self.db(), conversation_id)?,
             payload::ConversationKind::Dm => None,
         };
-        self.send_envelope(conversation_id, &Envelope::new(Body::Meta { kind, name, picture }), false).await.map(drop)
+        self.send_envelope(conversation_id, &Envelope::new(Body::Meta { kind, name, named_at, picture }), false)
+            .await
+            .map(drop)
     }
 
     /// Encrypt and send. Caller holds the op lock. Returns the server's time.
@@ -944,12 +1010,17 @@ impl Client {
             envelope.encode()
         };
         let background = !ring && !self.worth_telling(conversation_id, &envelope.body);
+        // A message has one place among the others, however often it's sent.
+        // What's done to one counts from the last time it's told, as this
+        // device ignores what the account's others do to it until then. Not
+        // the envelope's id itself, which is the members' business.
+        let once = matches!(envelope.body, Body::Text { .. } | Body::Attachment(_))
+            .then(|| hex::encode(&Sha256::digest(format!("tether once {}", envelope.id))[..16]));
         self.settle_pending_commit(conversation_id).await?;
         for _ in 0..ATTEMPTS {
-            let message = {
-                let connection = self.db();
-                let provider = Provider::new(self.crypto(), &connection);
-                let mut group = load_group(&provider, conversation_id).map_err(|error| match error {
+            // `None` when something else has to happen first.
+            let message = self.change_groups(|_, provider| {
+                let mut group = load_group(provider, conversation_id).map_err(|error| match error {
                     // A conversation from another device's history, not joined here yet.
                     Error::NotFound(_) => not_joined(),
                     other => other,
@@ -957,16 +1028,25 @@ impl Client {
                 if !group.is_active() {
                     return Err(left());
                 }
+                if group.pending_proposals().next().is_some() {
+                    return Ok(None);
+                }
                 group
-                    .create_message(&provider, self.signer(), &plaintext)
+                    .create_message(provider, self.signer(), &plaintext)
                     .map_err(Error::crypto)?
                     .tls_serialize_detached()
-                    .map_err(Error::crypto)?
+                    .map(Some)
+                    .map_err(Error::crypto)
+            })?;
+            // Someone is leaving, and no device has seen to it yet.
+            let Some(message) = message else {
+                self.commit_proposals(conversation_id).await?;
+                continue;
             };
             // A connection that died unnoticed would otherwise hold up
             // everything else for minutes.
             let path = format!("/v1/groups/{conversation_id}/messages");
-            let request = SendMessage { message, ring, quiet, background };
+            let request = SendMessage { message, ring, quiet, background, once: once.clone() };
             let result: Result<MessageAccepted> =
                 match tokio::time::timeout(SEND_TIMEOUT, self.api().post(&path, &request)).await {
                     Ok(result) => result,
@@ -1013,6 +1093,10 @@ impl Client {
     }
 
     fn check_joined(&self, conversation_id: &str) -> Result<()> {
+        // The others may not know yet.
+        if self.is_left(conversation_id)? {
+            return Err(left());
+        }
         let connection = self.db();
         let provider = Provider::new(self.crypto(), &connection);
         if matches!(load_group(&provider, conversation_id), Err(Error::NotFound(_)))
@@ -1043,7 +1127,7 @@ impl Client {
             sender_username: self.account().username.clone(),
             outgoing: true,
             sent_at: envelope.sent_at,
-            received_at: envelope.sent_at,
+            received_at: time_for_new(&self.db(), conversation_id)?,
             body: shown,
             status: MessageStatus::Sending,
             edited: false,
@@ -1103,7 +1187,7 @@ impl Client {
         {
             let mut connection = self.db();
             let transaction = connection.transaction()?;
-            if !crate::sync::apply_reaction(&transaction, conversation_id, message_id, &me, &emoji, remove)? {
+            if !crate::sync::apply_reaction(&transaction, conversation_id, message_id, &me, &emoji, remove, None)? {
                 return Ok(());
             }
             let body = Body::Reaction { target: message_id.to_owned(), emoji, remove };
@@ -1338,7 +1422,7 @@ impl Client {
             let mut connection = self.db();
             let transaction = connection.transaction()?;
             let me = &self.account().user_id;
-            if !crate::sync::apply_edit(&transaction, conversation_id, message_id, me, text)? {
+            if !crate::sync::apply_edit(&transaction, conversation_id, message_id, me, text, None)? {
                 return Ok(());
             }
             let body = Body::Edit { target: message_id.to_owned(), text: text.to_owned() };
@@ -1896,6 +1980,20 @@ pub(crate) fn member_ids(provider: &Provider, connection: &Connection, conversat
 
 /// Sending in a conversation from another device's history that this one
 /// hasn't been added to yet.
+/// Where someone's devices are in a group.
+fn leaves_of(group: &MlsGroup, user_id: &str) -> Vec<LeafNodeIndex> {
+    group
+        .members()
+        .filter(|member| {
+            BasicCredential::try_from(member.credential.clone())
+                .ok()
+                .and_then(|credential| proto::parse_credential_identity(credential.identity()))
+                .is_some_and(|(user, _)| user == user_id)
+        })
+        .map(|member| member.index)
+        .collect()
+}
+
 fn left() -> Error {
     Error::Invalid("You're no longer in this conversation.".into())
 }

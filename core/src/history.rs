@@ -363,7 +363,7 @@ fn store_messages(transaction: &Transaction, messages: &[MessageRow]) -> Result<
              body = excluded.body, edited_at = excluded.edited_at, deleted = excluded.deleted
          -- Only an edit or deletion this device missed.
          WHERE excluded.sender_user_id = sender_user_id AND deleted = 0
-             AND (excluded.deleted = 1 OR (edited_at IS NULL AND excluded.edited_at IS NOT NULL))",
+             AND (excluded.deleted = 1 OR excluded.edited_at > COALESCE(edited_at, 0))",
     )?;
     for message in messages {
         // What another device hasn't sent is that device's to send.
@@ -400,11 +400,14 @@ fn store_messages(transaction: &Transaction, messages: &[MessageRow]) -> Result<
 fn store_reactions(transaction: &Transaction, reactions: &[ReactionRow]) -> Result<()> {
     let mut places = Places::default();
     // Only to messages that are here to react to. One that was taken back
-    // here is still there, empty, and stays that way.
+    // here is still there, empty, and stays that way unless they reacted
+    // again later.
     let mut insert = transaction.prepare_cached(
-        "INSERT OR IGNORE INTO reactions (group_id, message_id, user_id, emoji, at)
+        "INSERT INTO reactions (group_id, message_id, user_id, emoji, at)
          SELECT ?1, ?2, ?3, ?4, ?5 WHERE EXISTS
-             (SELECT 1 FROM messages WHERE group_id = ?1 AND id = ?2 AND deleted = 0)",
+             (SELECT 1 FROM messages WHERE group_id = ?1 AND id = ?2 AND deleted = 0)
+         ON CONFLICT (group_id, message_id, user_id) DO UPDATE SET emoji = excluded.emoji, at = excluded.at
+         WHERE excluded.at > at",
     )?;
     for reaction in reactions {
         let place = places.find(transaction, &reaction.group_id)?;

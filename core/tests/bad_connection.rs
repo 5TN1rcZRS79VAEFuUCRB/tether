@@ -6,7 +6,8 @@ use std::time::Duration;
 
 use common::{BadConnection, Lost, TestServer, fake_livekit, notices, server, sync_all, texts};
 use tether_core::{
-    AnnouncementKind, Client, ClientConfig, Content, Event, Message, MessageBody, MessageStatus, NewFile,
+    AnnouncementKind, Client, ClientConfig, Content, ConversationState, Error, Event, Message, MessageBody,
+    MessageStatus, NewFile,
 };
 
 #[tokio::test(flavor = "multi_thread")]
@@ -726,4 +727,64 @@ async fn a_call_that_couldnt_start_isnt_there_to_join() {
         let there = calls(&bob);
         assert!(there.len() == before.1 + rings && there.iter().all(|ended| *ended), "{path} {what:?}: {there:?}");
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_group_can_be_left_without_a_connection() {
+    let server = server("[signup]\nper_ip_per_day = 100\n").await;
+    for lost in [Lost::Request, Lost::Reply] {
+        let line = BadConnection::to(&server).await;
+        let tag = if lost == Lost::Request { "one" } else { "two" };
+        let (ann, ben, cat) = (format!("ann.{tag}"), format!("ben.{tag}"), format!("cat.{tag}"));
+        let alice = server.register_over(&line, &ann, "laptop").await;
+        let bob = server.register(&ben, "phone").await;
+        let carol = server.register(&cat, "phone").await;
+        let group = alice.create_group("Friends", &[ben.clone(), cat]).await.unwrap();
+        sync_all(&[&bob, &carol, &alice]).await;
+
+        line.lose_next("/proposals", lost);
+        alice.leave(&group).await.unwrap();
+        assert!(line.all_lost());
+        assert_eq!(alice.conversation(&group).unwrap().state, ConversationState::Left);
+        assert!(alice.send_text(&group, "still here?").await.is_err());
+        sync_all(&[&alice, &bob, &carol, &bob, &alice]).await;
+        assert!(!alice.anything_to_send().unwrap());
+        for client in [&bob, &carol] {
+            assert_eq!(client.conversation(&group).unwrap().members.len(), 1, "{lost:?}");
+            assert_eq!(notices(client, &group).iter().filter(|text| text.ends_with("left.")).count(), 1, "{lost:?}");
+        }
+        // The others go on without her, and can ask her back.
+        bob.send_text(&group, "bye ann").await.unwrap();
+        bob.add_members(&group, std::slice::from_ref(&ann)).await.unwrap();
+        bob.send_text(&group, "that was quick").await.unwrap();
+        sync_all(&[&alice, &carol]).await;
+        assert_eq!(texts(&alice, &group), [format!("{ben}: that was quick")]);
+        alice.send_text(&group, "back").await.unwrap();
+    }
+}
+
+/// A change to a group that can't be stored now is one for later: without it,
+/// nothing that's said there afterwards could be read.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_busy_database_skips_nothing() {
+    let server = server("").await;
+    let alice = server.register("alice", "laptop").await;
+    let bob = server.register("bob", "phone").await;
+    let _carol = server.register("carol", "phone").await;
+    let group = alice.create_group("Trip", &["bob".into()]).await.unwrap();
+    sync_all(&[&alice, &bob]).await;
+    alice.add_members(&group, &["carol".into()]).await.unwrap();
+    alice.send_text(&group, "all here").await.unwrap();
+
+    // As another process does: on iPhones, what shows the notifications.
+    let config = server.client_config("bob-phone");
+    let other = rusqlite::Connection::open(config.data_dir.join("tether.db")).unwrap();
+    other.execute_batch(&format!("PRAGMA key = \"x'{}'\"; BEGIN IMMEDIATE", hex::encode(config.db_key))).unwrap();
+    let busy = bob.sync().await.unwrap_err();
+    assert!(matches!(busy, Error::StorageUnavailable(_)) && busy.is_temporary(), "{busy:?}");
+    other.execute_batch("ROLLBACK").unwrap();
+
+    bob.sync().await.unwrap();
+    assert_eq!(texts(&bob, &group), ["alice: all here"]);
+    assert_eq!(bob.conversation(&group).unwrap().members.len(), 2);
 }

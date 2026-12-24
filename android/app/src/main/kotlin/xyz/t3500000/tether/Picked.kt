@@ -243,6 +243,9 @@ object Picked {
         }
     }
 
+    /** The short sides a video is made smaller to. */
+    private val SIZES = listOf(1080, 720, 540, 360, 240, 180)
+
     /** Smaller, but as good as fits. */
     private suspend fun shrink(context: Context, uri: Uri, into: File, progress: (Float) -> Unit) {
         val film = runCatching { look(context, uri) }.getOrNull()
@@ -250,11 +253,11 @@ object Picked {
         // Encoders take what they're told only roughly.
         var bits = (MOST * 0.92 * 8 / film.seconds - film.sound).toInt()
         val short = minOf(film.width, film.height)
-        var most = short
-        repeat(3) {
-            // As sharp as that many bits allow, and no sharper than it was.
-            val size = listOf(1080, 720, 540, 360).firstOrNull { it <= most && bits >= bitsFor(it, film) / 2 } ?: minOf(short, 360)
-            if (bits < bitsFor(size, film) / 6) throw IOException("That video is too long to send (100 MB at most).")
+        val decent = minOf(short, 360)
+        if (bits < bitsFor(decent, film) / 6) throw IOException("That video is too long to send (100 MB at most).")
+        // As sharp as that many bits allow, and no sharper than it was.
+        var size = SIZES.firstOrNull { it in decent..short && bits >= bitsFor(it, film) / 2 } ?: decent
+        repeat(5) {
             bits = minOf(bits, bitsFor(size, film))
             // Other devices show what modern phones film in HDR far too pale,
             // and not every phone can turn it into ordinary colours the same way.
@@ -272,7 +275,7 @@ object Picked {
             if (into.length() <= MOST) return
             bits = (bits * (MOST * 0.9 / into.length())).toInt()
             // Some won't go below a quality they think decent: fewer pixels then.
-            if (into.length() > MOST * 1.1) most = size - 1
+            if (into.length() > MOST * 1.1) size = SIZES.firstOrNull { it < size } ?: size
         }
         throw IOException(TOO_BIG)
     }

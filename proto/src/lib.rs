@@ -279,7 +279,15 @@ pub struct SendMessage {
     /// itself, so the server has to know not to send one.
     #[serde(default)]
     pub background: bool,
+    /// Something random that's the same when a device sends the same thing
+    /// again, not having heard that it got through. The server passes it on
+    /// once. Older servers don't look, and pass it on again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub once: Option<String>,
 }
+
+/// The longest `SendMessage::once`.
+pub const MAX_ONCE: usize = 64;
 
 /// `POST /v1/groups/{group_id}/signal`: something short-lived, like "typing",
 /// passed to the members' devices that are connected right now and then
