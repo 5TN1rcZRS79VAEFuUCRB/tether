@@ -42,6 +42,9 @@ final class ChatTests: XCTestCase {
         }
     }
 
+    /// The one over the list: an iPad has another beside it.
+    private var newChat: XCUIElement { app.navigationBars["Tether"].buttons["New Chat"] }
+
     /// Hold something until its menu is there: a Mac that's busy can take
     /// the whole press for a tap.
     private func hold(_ element: XCUIElement, for item: XCUIElement, line: UInt = #line) {
@@ -318,7 +321,7 @@ final class ChatTests: XCTestCase {
         if app.buttons["Pin"].waitForExistence(timeout: 5) { app.buttons["Pin"].tap() }
         wait(app.images["Pinned"], 10)
         shot("4-pinned-and-muted")
-        tapTop(app.buttons["New Chat"])
+        tapTop(newChat)
         wait(app.buttons["New Group"], 10)
         shot("4-new-chat")
         app.buttons["Cancel"].tap()
@@ -347,7 +350,7 @@ final class ChatTests: XCTestCase {
         wait(app.navigationBars["Details"], 10)
         sleep(1)
         shot("9-details")
-        app.buttons["Search"].firstMatch.tap()
+        app.collectionViews.buttons["Search"].firstMatch.tap()
         let words = app.searchFields["Words in a message"]
         wait(words, 10)
         words.tap()
@@ -366,10 +369,8 @@ final class ChatTests: XCTestCase {
         wait(app.navigationBars["Photos, Files and Links"], 10)
         sleep(2)
         shot("9-photos")
-        // The newest, or the one that's in the chat behind this too.
-        let photos = app.buttons.matching(NSPredicate(format: "label == 'Photo'"))
-        let pictures = app.buttons.matching(NSPredicate(format: "label == 'a picture'"))
-        (photos.count > 0 ? photos.firstMatch : pictures.element(boundBy: pictures.count - 1)).tap()
+        // The newest: the same ones can be in the chat behind this.
+        app.scrollViews["shared photos"].buttons.firstMatch.tap()
         wait(app.buttons["Share"], 10)
         shot("9-photo-large")
         tapTop(app.buttons["Done"].firstMatch)
@@ -391,7 +392,7 @@ final class ChatTests: XCTestCase {
         app.terminate()
         app.launch()
         wait(app.staticTexts["bob"])
-        tapTop(app.buttons["New Chat"])
+        tapTop(newChat)
         wait(app.buttons["New Group"], 10)
         app.buttons["New Group"].tap()
         let name = app.textFields["Group Name"]
@@ -406,7 +407,8 @@ final class ChatTests: XCTestCase {
         tapTop(app.buttons["Create"])
         let message = app.textViews["message"]
         wait(message)
-        wait(app.navigationBars.staticTexts["Lake trip"], 30)
+        let header = app.navigationBars.buttons.matching(NSPredicate(format: "label CONTAINS 'Lake trip'")).firstMatch
+        wait(header, 30)
         message.tap()
         message.typeText("hey @b")
         let mention = app.buttons["Mention bob"]
@@ -420,7 +422,6 @@ final class ChatTests: XCTestCase {
         sleep(1)
         shot("10-group")
 
-        let header = app.navigationBars.buttons.matching(NSPredicate(format: "label CONTAINS 'Lake trip'")).firstMatch
         tapTop(header)
         wait(app.navigationBars["Details"], 10)
         sleep(1)
@@ -470,7 +471,7 @@ final class ChatTests: XCTestCase {
 
         wait(app.buttons["New Chat"])
         shot("2-empty")
-        tapTop(app.buttons["New Chat"])
+        tapTop(newChat)
         let them = app.textFields["Their Username"]
         wait(them)
         them.tap()

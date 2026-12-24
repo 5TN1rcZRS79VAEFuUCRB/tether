@@ -231,6 +231,7 @@ private struct SharedPhotos: View {
             }
             .padding(3)
         }
+        .accessibilityIdentifier("shared photos")
         .overlay { if photos.items?.isEmpty == true { NoneYet(kind: "Photos and Videos", image: "photo.on.rectangle.angled") } }
         .task { await photos.more() }
         .fullScreenCover(item: $viewing) { sight in

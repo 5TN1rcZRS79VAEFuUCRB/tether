@@ -123,6 +123,9 @@ struct ConversationsView: View {
                 // Not in a NavigationStack of its own: on an iPhone that's a
                 // stack in the split view's, and it sometimes came up black.
                 ChatView(client: client, id: open, goTo: $goTo) { self.open = nil }.id(open)
+            } else if conversations.isEmpty {
+                // The list beside it says how to start.
+                Text(loaded ? "Your chats open here." : "").foregroundStyle(.secondary)
             } else {
                 ContentUnavailableView {
                     Label("Pick Up Where You Left Off", systemImage: "bubble.left.and.bubble.right")
