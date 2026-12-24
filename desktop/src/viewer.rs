@@ -312,7 +312,7 @@ impl Viewer {
             let beside = self.at.get().checked_add_signed(by).and_then(|at| self.sights.get(at)).cloned();
             if let Some(Sight { attachment, .. }) = beside {
                 let ui = self.ui.clone();
-                glib::spawn_future_local(async move { drop(files::thumbnail(&ui, &attachment).await) });
+                glib::spawn_future_local(async move { drop(files::thumbnail(&ui, &attachment, || false).await) });
             }
         }
     }
@@ -346,7 +346,13 @@ impl Viewer {
         let load = move |video: Rc<Video>| {
             let (ui, wanted) = (ui.clone(), wanted.clone());
             glib::spawn_future_local(async move {
-                match files::fetch(&ui, &wanted).await {
+                let weak = Rc::downgrade(&video);
+                let say = Rc::new(move |percent| {
+                    if let Some(video) = weak.upgrade() {
+                        video.fetched(percent);
+                    }
+                });
+                match files::fetch_telling(&ui, &wanted, say).await {
                     Some(bytes) => video.play(bytes),
                     None => video.reset(),
                 }
@@ -359,7 +365,7 @@ impl Viewer {
         }
         let (ui, attachment, weak) = (self.ui.clone(), attachment.clone(), Rc::downgrade(&video));
         glib::spawn_future_local(async move {
-            let first = files::thumbnail(&ui, &attachment).await;
+            let first = files::thumbnail(&ui, &attachment, || weak.strong_count() > 0).await;
             if let (Some(first), Some(video)) = (first, weak.upgrade())
                 && !video.is_playing()
             {

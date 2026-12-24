@@ -28,7 +28,7 @@ tether-proto = { path = "../proto" }
 thiserror = "2"
 tokio.workspace = true
 toml = "0.8"
-tower-http = { version = "0.6", features = ["limit", "trace"] }
+tower-http = { version = "0.6", features = ["fs", "limit", "trace"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 uuid = { version = "1", features = ["v4"] }

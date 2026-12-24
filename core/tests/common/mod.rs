@@ -175,6 +175,8 @@ pub enum Lost {
     Request,
     /// The server does it, but the answer never comes back.
     Reply,
+    /// The connection breaks halfway through the answer.
+    Rest,
 }
 
 /// A bad connection: passes requests on to the server, except those told to
@@ -185,6 +187,7 @@ pub struct BadConnection {
     offline: std::sync::Arc<std::sync::atomic::AtomicBool>,
     slow: std::sync::Arc<std::sync::atomic::AtomicBool>,
     lose: std::sync::Arc<std::sync::Mutex<Vec<(String, Lost)>>>,
+    sent: std::sync::Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl BadConnection {
@@ -195,6 +198,7 @@ impl BadConnection {
             offline: Default::default(),
             slow: Default::default(),
             lose: Default::default(),
+            sent: Default::default(),
         };
         let (this, upstream) = (connection.clone(), server.url.trim_start_matches("http://").to_owned());
         tokio::spawn(async move {
@@ -218,6 +222,11 @@ impl BadConnection {
     /// Lose the next request whose path ends with `path`.
     pub fn lose_next(&self, path: &str, what: Lost) {
         self.lose.lock().unwrap().push((path.to_owned(), what));
+    }
+
+    /// How many bytes of answers have come through.
+    pub fn sent(&self) -> usize {
+        self.sent.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// Whether everything that was to go missing has.
@@ -287,9 +296,11 @@ impl BadConnection {
         server.write_all(&request[head_end..]).await.ok()?;
         let mut reply = Vec::new();
         server.read_to_end(&mut reply).await.ok()?;
-        if fate.is_none() {
-            socket.write_all(&reply).await.ok()?;
+        if fate != Some(Lost::Reply) {
+            let sent = if fate == Some(Lost::Rest) { reply.len() / 2 } else { reply.len() };
+            socket.write_all(&reply[..sent]).await.ok()?;
             socket.shutdown().await.ok()?;
+            self.sent.fetch_add(sent, std::sync::atomic::Ordering::SeqCst);
         }
         Some(())
     }

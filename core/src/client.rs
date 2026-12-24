@@ -1,7 +1,7 @@
 //! The client: one signed-in device.
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeSet, HashMap},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
@@ -93,6 +93,9 @@ pub(crate) struct Inner {
     /// The message whose file is being uploaded, and how many percent of it
     /// have gone.
     pub uploaded: Mutex<Option<(String, u8)>>,
+    /// How many percent of the files being downloaded are here, by where
+    /// they'll be kept.
+    pub downloaded: Mutex<HashMap<PathBuf, u8>>,
     /// Tests only: preview links to this computer.
     pub local_links: std::sync::atomic::AtomicBool,
 }
@@ -423,6 +426,7 @@ impl Client {
                 outbox: tokio::sync::Notify::new(),
                 uploading: tokio::sync::Mutex::default(),
                 uploaded: Mutex::default(),
+                downloaded: Mutex::default(),
                 typing: Mutex::default(),
                 backup: tokio::sync::Mutex::default(),
                 in_use: tokio::sync::watch::Sender::new(false),

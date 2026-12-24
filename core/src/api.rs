@@ -30,6 +30,8 @@ const ANSWER: Duration = Duration::from_secs(120);
 const STALLED: Duration = Duration::from_secs(60);
 /// And in any case after this.
 const FILE: Duration = Duration::from_secs(6 * 3600);
+/// How often to try to go on with a download before anything more comes.
+const TRIES: u32 = 4;
 /// Files are sent in pieces of this size.
 const PIECE: usize = 64 * 1024;
 
@@ -268,11 +270,37 @@ impl Api {
     }
 
     pub async fn download(&self, path: &str) -> Result<Vec<u8>> {
+        self.download_telling(path, |_| {}).await
+    }
+
+    /// Download a file. When the connection breaks halfway, it goes on from
+    /// there. `progress` hears how many percent are here.
+    pub async fn download_telling(&self, path: &str, progress: impl Fn(u8)) -> Result<Vec<u8>> {
+        let (mut bytes, mut most, mut tries) = (Vec::new(), 0, 0);
+        loop {
+            let Err(error) = self.download_more(path, &mut bytes, &progress).await else { return Ok(bytes) };
+            if bytes.len() > most {
+                (most, tries) = (bytes.len(), 0);
+            }
+            if most == 0 || tries == TRIES || !error.is_temporary() {
+                return Err(error);
+            }
+            tracing::debug!("a download broke off after {} bytes: {error}", bytes.len());
+            // A second, two, four...
+            tokio::time::sleep(self.stalled / 60 * (1 << tries)).await;
+            tries += 1;
+        }
+    }
+
+    /// Get what comes after `bytes` in a file.
+    async fn download_more(&self, path: &str, bytes: &mut Vec<u8>, progress: &impl Fn(u8)) -> Result<()> {
+        let here = bytes.len();
         let ask = || async {
-            tokio::time::timeout(self.stalled, self.to(Method::GET, path).timeout(FILE).send())
-                .await
-                .map_err(|_| stalled())?
-                .map_err(Error::from)
+            let mut request = self.to(Method::GET, path).timeout(FILE);
+            if here > 0 {
+                request = request.header(reqwest::header::RANGE, format!("bytes={here}-"));
+            }
+            tokio::time::timeout(self.stalled, request.send()).await.map_err(|_| stalled())?.map_err(Error::from)
         };
         let mut response = ask().await?;
         if self.logged_out(&response) {
@@ -281,11 +309,24 @@ impl Api {
         }
         self.note_clock(&response);
         let mut response = Self::check(response).await?;
-        let mut bytes = Vec::with_capacity(response.content_length().unwrap_or(0).min(MAX_BLOB_SIZE as u64) as usize);
+        let goes_on = response
+            .headers()
+            .get(reqwest::header::CONTENT_RANGE)
+            .and_then(|range| range.to_str().ok())
+            .is_some_and(|range| range.starts_with(&format!("bytes {here}-")));
+        if response.status() != StatusCode::PARTIAL_CONTENT || !goes_on {
+            // All of it, from a server that doesn't know better.
+            bytes.clear();
+        }
+        let size = response.content_length().map(|rest| (bytes.len() as u64 + rest).min(MAX_BLOB_SIZE as u64));
+        bytes.reserve_exact(size.unwrap_or(0).saturating_sub(bytes.len() as u64) as usize);
         while let Some(piece) = tokio::time::timeout(self.stalled, response.chunk()).await.map_err(|_| stalled())?? {
             bytes.extend_from_slice(&piece);
+            if let Some(size) = size.filter(|size| *size > 0) {
+                progress((bytes.len() as u64 * 100 / size).min(100) as u8);
+            }
         }
-        Ok(bytes)
+        Ok(())
     }
 
     /// Prove the device key and get a new session token.

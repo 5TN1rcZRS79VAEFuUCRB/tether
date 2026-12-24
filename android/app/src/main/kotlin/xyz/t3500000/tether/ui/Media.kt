@@ -10,6 +10,7 @@ import android.media.ExifInterface
 import android.media.MediaMetadataRetriever
 import android.os.Build
 import android.util.LruCache
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -40,6 +41,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -81,11 +83,14 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.net.toUri
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import xyz.t3500000.tether.core.Attachment
 import xyz.t3500000.tether.core.LinkPreview
 import xyz.t3500000.tether.core.TetherClient
+import xyz.t3500000.tether.core.TetherException
 import xyz.t3500000.tether.core.TextBlock
 import xyz.t3500000.tether.core.TextSpan
 import xyz.t3500000.tether.core.formatText
@@ -95,6 +100,47 @@ val INLINE_LIMIT = 20_000_000uL
 
 /** Bigger ones would fill the phone's memory: those are saved instead. */
 val PLAY_LIMIT = 60_000_000uL
+
+/**
+ * Get something for as long as it's wanted: when there's no connection, it's
+ * tried again after a while. Null if it can't be had at all.
+ */
+internal suspend fun <T : Any> keepTrying(get: suspend () -> T?): T? {
+    var wait = 2_000L
+    while (true) {
+        try {
+            return get()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: TetherException.Network) {
+        } catch (_: Throwable) {
+            return null
+        }
+        delay(wait)
+        wait = (wait * 2).coerceAtMost(30_000)
+    }
+}
+
+/** How much of a file is here, of 1, while it's being fetched: once that takes a moment. */
+@Composable
+internal fun rememberFetched(client: TetherClient, attachment: Attachment): Float? {
+    val part by produceState<Float?>(null, attachment.fileId) {
+        delay(600)
+        while (true) {
+            value = client.downloaded(attachment)?.let { it.toInt() / 100f }
+            delay(200)
+        }
+    }
+    return part
+}
+
+/** Turns until something of the file is here, then fills up. */
+@Composable
+internal fun FetchRing(part: Float?, modifier: Modifier = Modifier, color: Color = Color.White) {
+    val smooth by animateFloatAsState(part ?: 0f)
+    if (part == null || part == 0f) CircularProgressIndicator(modifier, color)
+    else CircularProgressIndicator({ smooth }, modifier, color, trackColor = color.copy(alpha = 0.25f))
+}
 
 /** Opened files, still only in memory, so playing one doesn't fetch it again. */
 internal object Fetched {
@@ -170,10 +216,10 @@ fun Picture(
 ) {
     var failed by remember(attachment.fileId) { mutableStateOf(false) }
     val image by produceState(shown.get(attachment.fileId), attachment.fileId) {
-        value = shown.get(attachment.fileId) ?: runCatching {
+        value = shown.get(attachment.fileId) ?: keepTrying {
             val bytes = client.downloadAttachment(attachment)
             withContext(Dispatchers.Default) { decode(bytes)?.asImageBitmap() }
-        }.getOrNull()?.also { shown.put(attachment.fileId, it) }
+        }?.also { shown.put(attachment.fileId, it) }
         failed = value == null
     }
     val room = (if (square != null) Modifier.size(square) else Modifier.chatSize(attachment, image))
@@ -188,7 +234,9 @@ fun Picture(
         )
     } else if (room != null && !failed) {
         // Its room until it's here, so nothing moves when it comes.
-        Box(room.background(MaterialTheme.colorScheme.surfaceVariant))
+        Box(room.background(MaterialTheme.colorScheme.surfaceVariant), contentAlignment = Alignment.Center) {
+            rememberFetched(client, attachment)?.let { FetchRing(it, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+        }
     } else {
         otherwise()
     }
@@ -200,10 +248,10 @@ internal fun rememberSmall(client: TetherClient, attachment: Attachment): ImageB
     if (attachment.mime.startsWith("video/")) return rememberPoster(client, attachment)
     val image by produceState(small.get(attachment.fileId) ?: shown.get(attachment.fileId), attachment.fileId) {
         if (value != null) return@produceState
-        value = runCatching {
+        value = keepTrying {
             val bytes = client.downloadAttachment(attachment)
             withContext(Dispatchers.Default) { decode(bytes, 480)?.asImageBitmap() }
-        }.getOrNull()?.also { small.put(attachment.fileId, it) }
+        }?.also { small.put(attachment.fileId, it) }
     }
     return image
 }
@@ -218,10 +266,10 @@ private val small = object : LruCache<String, ImageBitmap>(24_000_000) {
 internal fun rememberPoster(client: TetherClient, attachment: Attachment): ImageBitmap? {
     val poster by produceState(shown.get(attachment.fileId), attachment.fileId) {
         if (value != null || attachment.size >= INLINE_LIMIT) return@produceState
-        value = runCatching {
+        value = keepTrying {
             val bytes = Fetched.get(client, attachment)
             withContext(Dispatchers.IO) { firstFrame(bytes, 960) }
-        }.getOrNull()?.also { shown.put(attachment.fileId, it) }
+        }?.also { shown.put(attachment.fileId, it) }
     }
     return poster
 }
@@ -257,6 +305,7 @@ fun VideoMessage(client: TetherClient, attachment: Attachment, onOpen: () -> Uni
     ) {
         poster?.let { Image(it, null, room, contentScale = if (square != null) ContentScale.Crop else ContentScale.Fit) } ?: Box(room)
         PlayMark()
+        if (poster == null) rememberFetched(client, attachment)?.let { FetchRing(it, Modifier.size(54.dp)) }
         attachment.durationMs?.let { length ->
             Text(
                 formatDuration(length.toLong()),

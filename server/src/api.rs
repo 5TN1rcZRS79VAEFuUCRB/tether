@@ -11,7 +11,7 @@ use axum::{
     Json, Router,
     body::{Body, Bytes},
     extract::{
-        ConnectInfo, DefaultBodyLimit, FromRequestParts, Path, Query, State,
+        ConnectInfo, DefaultBodyLimit, FromRequestParts, Path, Query, Request, State,
         ws::{Message, WebSocket, WebSocketUpgrade},
     },
     http::{HeaderMap, StatusCode, header, request::Parts},
@@ -33,6 +33,7 @@ use tether_proto::{
     ReportRequest, SendCommit, SendMessage, SendProposal, SendSignal, SessionResponse, SetBackup, SetPicture,
     SetRecovery, StreamEvent, UploadKeyPackages, UserInfo, cert::DeviceCertificate,
 };
+use tower_http::services::ServeFile;
 
 use crate::{
     config::Config,
@@ -1508,14 +1509,26 @@ async fn set_group_picture(
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn download_blob(State(state): State<AppState>, _auth: Auth, Path(blob_id): Path<String>) -> AppResult<Response> {
+/// All of a file, or what's asked for with `Range`: a download that broke off
+/// goes on from there.
+async fn download_blob(
+    State(state): State<AppState>,
+    _auth: Auth,
+    Path(blob_id): Path<String>,
+    request: Request,
+) -> AppResult<Response> {
     if blob_id.len() != 22 || !blob_id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
         return Err(AppError::not_found("unknown_blob", "No such attachment."));
     }
-    let bytes = tokio::fs::read(state.blob_dir().join(&blob_id))
-        .await
-        .map_err(|_| AppError::not_found("unknown_blob", "No such attachment, or it expired."))?;
-    Ok(([(header::CONTENT_TYPE, "application/octet-stream")], Body::from(bytes)).into_response())
+    let path = state.blob_dir().join(&blob_id);
+    if !tokio::fs::try_exists(&path).await.unwrap_or(false) {
+        return Err(AppError::not_found("unknown_blob", "No such attachment, or it expired."));
+    }
+    let mut asked = Request::new(Body::empty());
+    asked.headers_mut().extend(request.headers().get(header::RANGE).map(|range| (header::RANGE, range.clone())));
+    // There's no ending to tell the type from: "application/octet-stream".
+    let response = ServeFile::new(path).try_call(asked).await.map_err(AppError::internal)?;
+    Ok(response.into_response())
 }
 
 async fn register_push(

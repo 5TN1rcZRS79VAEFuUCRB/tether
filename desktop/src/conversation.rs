@@ -2523,6 +2523,7 @@ impl ConversationView {
         let picture = gtk::Picture::builder().content_fit(gtk::ContentFit::Contain).can_shrink(true).build();
         picture.set_cursor_from_name(Some("pointer"));
         picture.add_css_class("photo");
+        picture.add_css_class("coming");
         picture.set_overflow(gtk::Overflow::Hidden);
         let said = sight.attachment.caption.clone().unwrap_or_else(|| "Photo".into());
         picture.set_alternative_text(Some(&said));
@@ -2539,6 +2540,7 @@ impl ConversationView {
         picture.add_controller(click);
         if let Some(texture) = ui.thumbnails.get(&attachment.file_id()) {
             picture.set_paintable(Some(&texture));
+            picture.remove_css_class("coming");
             return picture;
         }
         // Room for it until it's here, so nothing moves when it comes.
@@ -2553,9 +2555,12 @@ impl ConversationView {
             #[weak]
             picture,
             async move {
-                if let Some(texture) = files::thumbnail(&ui, &attachment).await {
+                let there = picture.downgrade();
+                let wanted = || there.upgrade().is_some_and(|picture| picture.root().is_some());
+                if let Some(texture) = files::thumbnail(&ui, &attachment, wanted).await {
                     picture.set_size_request(-1, -1);
                     picture.set_paintable(Some(&texture));
+                    picture.remove_css_class("coming");
                     sized();
                 }
             }
@@ -2740,7 +2745,13 @@ impl ConversationView {
             let Some(ui) = weak.upgrade() else { return };
             let wanted = wanted.clone();
             glib::spawn_future_local(async move {
-                match files::fetch(&ui, &wanted).await {
+                let weak = Rc::downgrade(&video);
+                let say = Rc::new(move |percent| {
+                    if let Some(video) = weak.upgrade() {
+                        video.fetched(percent);
+                    }
+                });
+                match files::fetch_telling(&ui, &wanted, say).await {
                     Some(bytes) => video.play(bytes),
                     None => video.reset(),
                 }
@@ -2765,7 +2776,8 @@ impl ConversationView {
                 #[weak]
                 video,
                 async move {
-                    if let Some(first) = files::thumbnail(&ui, &attachment).await
+                    let shown = Rc::downgrade(&video);
+                    if let Some(first) = files::thumbnail(&ui, &attachment, || shown.strong_count() > 1).await
                         && !video.is_playing()
                     {
                         video.show(&first);

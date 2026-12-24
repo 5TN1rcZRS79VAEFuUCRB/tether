@@ -217,7 +217,9 @@ pub fn tile(ui: &Rc<Ui>, message: &Message, side: i32, reveal: Option<&Reveal>) 
         #[weak]
         picture,
         async move {
-            if let Some(texture) = files::thumbnail(&ui, &attachment).await {
+            let there = picture.downgrade();
+            let wanted = || there.upgrade().is_some_and(|picture| picture.root().is_some());
+            if let Some(texture) = files::thumbnail(&ui, &attachment, wanted).await {
                 picture.set_paintable(Some(&texture));
             }
         }

@@ -41,7 +41,6 @@ import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.outlined.FileDownload
 import androidx.compose.material.icons.outlined.Share
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -88,6 +87,7 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import kotlin.math.abs
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -241,11 +241,13 @@ private fun SystemBars(shown: Boolean) {
 @Composable
 private fun PicturePage(client: TetherClient, attachment: Attachment, current: Boolean, onZoomed: (Boolean) -> Unit, onTap: () -> Unit) {
     val small = rememberSmall(client, attachment)
+    var failed by remember(attachment.fileId) { mutableStateOf(false) }
     val large by produceState<ImageBitmap?>(null, attachment.fileId) {
-        value = runCatching {
+        value = keepTrying {
             val bytes = Fetched.get(client, attachment)
             withContext(Dispatchers.Default) { decode(bytes, 4096)?.asImageBitmap() }
-        }.getOrNull()
+        }
+        failed = value == null
     }
     var scale by remember { mutableFloatStateOf(1f) }
     var offset by remember { mutableStateOf(Offset.Zero) }
@@ -257,7 +259,10 @@ private fun PicturePage(client: TetherClient, attachment: Attachment, current: B
     LaunchedEffect(scale > 1f, current) { if (current) onZoomed(scale > 1f) }
     val picture = large ?: small
     if (picture == null) {
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = Color.White) }
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            if (failed) Text("Couldn't load this picture.", color = Color.White)
+            else FetchRing(rememberFetched(client, attachment))
+        }
         return
     }
     Image(
@@ -333,7 +338,15 @@ private fun VideoPage(client: TetherClient, attachment: Attachment, current: Boo
             if (!atOnce) wanted = false
         } else if (wanted && bytes == null) {
             failed = false
-            runCatching { Fetched.get(client, attachment) }.onSuccess { bytes = it }.onFailure { failed = true; wanted = false }
+            try {
+                bytes = Fetched.get(client, attachment)
+            } catch (cancelled: CancellationException) {
+                // Swiped on before it was here.
+                throw cancelled
+            } catch (_: Throwable) {
+                failed = true
+                wanted = false
+            }
         }
     }
     // Come back to later, it waits for a tap.
@@ -353,7 +366,7 @@ private fun VideoPage(client: TetherClient, attachment: Attachment, current: Boo
                 Text("Couldn't play this video.", color = Color.White)
                 TextButton({ wanted = true }) { Text("Try Again") }
             }
-            wanted -> CircularProgressIndicator(color = Color.White)
+            wanted -> FetchRing(rememberFetched(client, attachment))
             else -> Box(Modifier.clickable(onClickLabel = "Play") { wanted = true }.semantics { contentDescription = "Play" }) { PlayMark(72.dp) }
         }
     }

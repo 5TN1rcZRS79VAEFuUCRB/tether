@@ -348,6 +348,37 @@ async fn a_big_file_says_how_far_it_is_and_can_be_stopped() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_download_goes_on_where_it_broke_off() {
+    let server = server("").await;
+    let (line, alice, bob, dm) = alice_and_bob(&server).await;
+    let video = vec![7; 6_000_000];
+    bob.send_attachment(&dm, &video, "video/mp4", "v.mp4", None).await.unwrap();
+    alice.sync().await.unwrap();
+    let MessageBody::Attachment(file) = newest(&alice, &dm).body else { panic!() };
+    for _ in 0..3 {
+        line.lose_next(&file.blob_id, Lost::Rest);
+    }
+    assert_eq!(alice.downloaded(&file), None);
+    let before = line.sent();
+    let getting = {
+        let (alice, file) = (alice.clone(), file.clone());
+        tokio::spawn(async move { alice.download_attachment(&file).await })
+    };
+    let mut seen = Vec::new();
+    while !getting.is_finished() {
+        seen.extend(alice.downloaded(&file));
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert_eq!(getting.await.unwrap().unwrap(), video);
+    assert!(line.all_lost());
+    let came = line.sent() - before;
+    assert!(came < 6_100_000, "nothing came twice: {came}");
+    seen.dedup();
+    assert!(seen.is_sorted() && seen.len() >= 4, "{seen:?}");
+    assert_eq!(alice.downloaded(&file), None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn waiting_messages_stay_in_order_while_they_go() {
     let server = server("").await;
     let (line, alice, _bob, dm) = alice_and_bob(&server).await;

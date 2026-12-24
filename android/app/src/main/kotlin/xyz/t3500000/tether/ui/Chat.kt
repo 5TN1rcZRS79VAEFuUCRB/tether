@@ -107,6 +107,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -1309,7 +1310,22 @@ private fun AttachmentView(client: TetherClient, message: Message, attachment: A
     val open = LocalViewer.current
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
-    val card = @Composable { FileCard(attachment, { scope.launch { openFile(context, client, attachment) } }, onSave, onMenu) }
+    var opening by remember { mutableStateOf(false) }
+    val card = @Composable {
+        FileCard(
+            client,
+            attachment,
+            onOpen = {
+                // A big one takes a while to get here: not twice.
+                if (!opening) scope.launch {
+                    opening = true
+                    try { openFile(context, client, attachment) } finally { opening = false }
+                }
+            },
+            onSave,
+            onMenu,
+        )
+    }
     if (attachment.viewable && attachment.mime.startsWith("video/")) {
         VideoMessage(client, attachment, { open(Sight(attachment, message)) }, onMenu)
     } else if (attachment.viewable) {
@@ -1343,14 +1359,29 @@ private fun Card(onClick: (() -> Unit)? = null, label: String? = null, onLongCli
 
 /** A file: a tap opens it, the arrow saves it. */
 @Composable
-private fun FileCard(attachment: Attachment, onOpen: () -> Unit, onSave: () -> Unit, onMenu: () -> Unit) {
-    Card(onOpen, "Open", onMenu) {
+private fun FileCard(client: TetherClient, attachment: Attachment, onOpen: () -> Unit, onSave: () -> Unit, onMenu: () -> Unit) {
+    // How many percent are here, from when it's asked for.
+    var asked by remember { mutableIntStateOf(0) }
+    var here by remember { mutableStateOf<UByte?>(null) }
+    LaunchedEffect(asked) {
+        if (asked == 0) return@LaunchedEffect
+        delay(600)
+        do {
+            here = client.downloaded(attachment)
+            delay(200)
+        } while (here != null)
+    }
+    Card({ asked++; onOpen() }, "Open", onMenu) {
         Icon(Icons.AutoMirrored.Outlined.InsertDriveFile, null, tint = MaterialTheme.colorScheme.primary)
         Column(Modifier.weight(1f, fill = false)) {
             Text(attachment.name, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
-            Text(size(attachment.size), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(
+                here?.let { "$it% of ${size(attachment.size)}" } ?: size(attachment.size),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
-        IconButton(onSave, Modifier.size(40.dp)) {
+        IconButton({ asked++; onSave() }, Modifier.size(40.dp)) {
             Icon(Icons.Outlined.FileDownload, "Save", tint = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }

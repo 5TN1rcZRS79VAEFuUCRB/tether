@@ -82,7 +82,9 @@ import androidx.compose.ui.unit.dp
 import java.io.IOException
 import java.util.Calendar
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import xyz.t3500000.tether.Files
@@ -423,6 +425,8 @@ private fun SharedFiles(client: TetherClient, conversationId: String, onHold: (M
 /** Open it in another app, or say that none can. */
 internal suspend fun openFile(context: Context, client: TetherClient, attachment: Attachment) {
     val opened = runCatching { Files.open(context, client, attachment) }
+    // Left before it was here.
+    currentCoroutineContext().ensureActive()
     if (opened.isFailure) toast(context, "Couldn't open it.")
     else if (opened.getOrNull() == false) toast(context, "No app on this phone opens files like this. You can save it instead.")
 }

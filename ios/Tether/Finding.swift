@@ -266,7 +266,7 @@ private struct SharedFiles: View {
                         SharedLabel(
                             image: "doc.fill", title: attachment.name,
                             detail: "\(Int64(attachment.size).formatted(.byteCount(style: .file))) · \(message.from)"
-                        ) { if opened.loading == attachment.fileId { ProgressView() } }
+                        ) { if opened.loading == attachment.fileId { Fetching(client: client, attachment: attachment) } }
                     }
                     .buttonStyle(.plain)
                     .contextMenu { SharedMenu(message: message, onShow: onShow, onForward: onForward) }

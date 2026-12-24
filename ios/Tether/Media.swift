@@ -28,6 +28,11 @@ struct VideoMessageView: View {
                     .background(.black.opacity(0.6), in: .circle)
                     .foregroundStyle(.white)
             }
+            .overlay(alignment: .bottom) {
+                if poster == nil {
+                    Fetching(client: client, attachment: attachment, quiet: true).tint(.white).foregroundStyle(.white).padding(6)
+                }
+            }
             .overlay(alignment: .bottomTrailing) {
                 if let length = attachment.durationMs {
                     Text(clock(Double(length) / 1000))
@@ -63,8 +68,8 @@ enum Videos {
         return try SharedFile(try await data(client, attachment), name: "video.\(ending)")
     }
 
-    static func firstFrame(_ client: TetherClient, _ attachment: Attachment) async -> UIImage? {
-        guard let file = try? await file(client, attachment) else { return nil }
+    static func firstFrame(_ client: TetherClient, _ attachment: Attachment) async throws -> UIImage? {
+        let file = try await file(client, attachment)
         defer { file.delete() }
         let generator = AVAssetImageGenerator(asset: AVURLAsset(url: file.url))
         generator.appliesPreferredTrackTransform = true

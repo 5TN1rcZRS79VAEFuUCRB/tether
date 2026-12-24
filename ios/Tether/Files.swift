@@ -96,6 +96,43 @@ extension Attachment {
 /// Files up to this size are fetched without asking.
 let inlineLimit: UInt64 = 20_000_000
 
+/// Get something for as long as it's wanted: when there's no connection, it's
+/// tried again after a while. Nil if it can't be had at all.
+@MainActor
+func keepTrying<T>(_ get: () async throws -> T?) async -> T? {
+    var wait = 2.0
+    while !Task.isCancelled {
+        do { return try await get() } catch TetherError.Network {} catch { return nil }
+        try? await Task.sleep(for: .seconds(wait))
+        wait = min(wait * 2, 30)
+    }
+    return nil
+}
+
+/// A file is being fetched: how much of it is here, once that takes a moment.
+struct Fetching: View {
+    let client: TetherClient
+    let attachment: Attachment
+    /// Shows nothing before that, where a picture will be.
+    var quiet = false
+    @State private var percent: UInt8?
+
+    var body: some View {
+        VStack(spacing: 2) {
+            if !quiet || percent != nil { ProgressView() }
+            if let percent, percent > 0 { Text("\(percent)%").font(.caption2.monospacedDigit()).fixedSize() }
+        }
+        .frame(minWidth: 1, minHeight: 1)
+        .task(id: attachment.fileId) {
+            try? await Task.sleep(for: .milliseconds(600))
+            while !Task.isCancelled {
+                percent = client.downloaded(attachment: attachment)
+                try? await Task.sleep(for: .milliseconds(250))
+            }
+        }
+    }
+}
+
 /// Pictures as small as the chat needs them, and videos' first frames, by file.
 @MainActor
 enum Thumbnails {
@@ -108,11 +145,10 @@ enum Thumbnails {
     static func load(_ client: TetherClient, _ attachment: Attachment) async -> UIImage? {
         if let known = known(attachment) { return known }
         guard attachment.size < inlineLimit else { return nil }
-        var image: UIImage?
-        if attachment.isVideo {
-            image = await Videos.firstFrame(client, attachment)
-        } else if let data = try? await client.downloadAttachment(attachment: attachment) {
-            image = (try? await offMain({ thumbnail(data) })).flatMap { $0 }
+        let image: UIImage? = await keepTrying {
+            if attachment.isVideo { return try await Videos.firstFrame(client, attachment) }
+            let data = try await client.downloadAttachment(attachment: attachment)
+            return try await offMain { thumbnail(data) }
         }
         if let image { cache.setObject(image, forKey: attachment.fileId as NSString) }
         return image
@@ -144,7 +180,12 @@ struct AttachmentView: View {
                     .accessibilityHint("Shows it larger")
                     .onTapGesture { look(sight) }
             } else if picture, !failed, let pixels = attachment.pixels(nil) {
-                Rectangle().fill(.quaternary).chatSize(pixels).clipShape(.rect(cornerRadius: 12)).accessibilityHidden(true)
+                Rectangle()
+                    .fill(.quaternary)
+                    .chatSize(pixels)
+                    .overlay { Fetching(client: client, attachment: attachment, quiet: true) }
+                    .clipShape(.rect(cornerRadius: 12))
+                    .accessibilityHidden(true)
             } else if attachment.isVideo {
                 VideoMessageView(client: client, sight: sight)
             } else if attachment.mime.hasPrefix("audio/"), named {
@@ -154,7 +195,7 @@ struct AttachmentView: View {
                 Button { opened?.open(client, attachment) } label: {
                     HStack(spacing: 12) {
                         Group {
-                            if opened?.loading == attachment.fileId { ProgressView() } else {
+                            if opened?.loading == attachment.fileId { Fetching(client: client, attachment: attachment) } else {
                                 Image(systemName: attachment.mime.hasPrefix("image/") ? "photo" : "doc.fill").font(.title2).foregroundStyle(.tint)
                             }
                         }
@@ -354,7 +395,7 @@ private struct AlbumSquare: View {
             if let image = loaded ?? Thumbnails.known(attachment) {
                 Image(uiImage: image).resizable().scaledToFill()
             } else {
-                Rectangle().fill(.quaternary)
+                Rectangle().fill(.quaternary).overlay { Fetching(client: client, attachment: attachment, quiet: true) }
             }
         }
         .frame(width: side, height: side)

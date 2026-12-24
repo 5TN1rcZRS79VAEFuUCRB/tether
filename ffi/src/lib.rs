@@ -572,6 +572,11 @@ impl TetherClient {
         call!(self, |client| client.download_attachment(&attachment))
     }
 
+    /// How many percent of a file are here, while it's being downloaded.
+    pub fn downloaded(&self, attachment: Attachment) -> Option<u8> {
+        self.client.downloaded(&attachment.into())
+    }
+
     /// Fetch a conversation's recent pictures, videos and voice messages
     /// before someone scrolls to them. Call it when the conversation opens.
     pub async fn fetch_media(&self, conversation_id: String) -> Result<(), TetherError> {

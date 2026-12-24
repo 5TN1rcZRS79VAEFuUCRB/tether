@@ -444,6 +444,14 @@ impl Video {
         self.start.set_sensitive(true);
     }
 
+    /// How many percent of it are here, while it's being fetched to play.
+    pub fn fetched(&self, percent: Option<u8>) {
+        match percent {
+            Some(percent) => self.start.set_label(&format!("{percent}%")),
+            None => self.start.set_icon_name("media-playback-start-symbolic"),
+        }
+    }
+
     /// Pause or go on, or start if it hasn't yet.
     pub fn press(&self) {
         if self.player.borrow().is_some() {

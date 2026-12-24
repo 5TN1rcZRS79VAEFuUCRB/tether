@@ -4,6 +4,7 @@
 use std::{
     path::{Path, PathBuf},
     rc::Rc,
+    time::Duration,
 };
 
 use adw::prelude::*;
@@ -38,8 +39,41 @@ pub fn viewable(attachment: &Attachment) -> bool {
     (mime.starts_with("image/") && attachment.size <= INLINE_LIMIT) || mime.starts_with("video/")
 }
 
+/// Says how many percent of a file are here while it's being fetched, and
+/// `None` once that's over.
+struct Following(Option<glib::SourceId>, Rc<dyn Fn(Option<u8>)>);
+
+impl Following {
+    fn new(ui: &Ui, attachment: &Attachment, say: Rc<dyn Fn(Option<u8>)>) -> Self {
+        let (client, attachment, tell) = (ui.client.clone(), attachment.clone(), say.clone());
+        let source = glib::timeout_add_local(Duration::from_millis(250), move || {
+            if let Some(percent) = client.downloaded(&attachment) {
+                tell(Some(percent));
+            }
+            glib::ControlFlow::Continue
+        });
+        Self(Some(source), say)
+    }
+}
+
+impl Drop for Following {
+    fn drop(&mut self) {
+        if let Some(source) = self.0.take() {
+            source.remove();
+        }
+        (self.1)(None);
+    }
+}
+
 /// The decrypted bytes of an attachment, from the cache or the server.
 pub async fn fetch(ui: &Rc<Ui>, attachment: &Attachment) -> Option<glib::Bytes> {
+    fetch_telling(ui, attachment, Rc::new(|_| ())).await
+}
+
+/// Like `fetch`; `say` hears how many percent are here, and `None` at the
+/// end.
+pub async fn fetch_telling(ui: &Rc<Ui>, attachment: &Attachment, say: Rc<dyn Fn(Option<u8>)>) -> Option<glib::Bytes> {
+    let _following = Following::new(ui, attachment, say);
     match try_fetch(ui, attachment).await {
         Ok(bytes) => Some(bytes),
         Err(error) => {
@@ -73,15 +107,27 @@ pub fn remember(ui: &Ui, attachment: &Attachment, texture: &gdk::Texture) {
 }
 
 /// A picture, or a video's first frame, as conversations show it. Nothing
-/// is said when it can't be had.
-pub async fn thumbnail(ui: &Rc<Ui>, attachment: &Attachment) -> Option<gdk::Texture> {
+/// is said when it can't be had. Without a connection it's tried again after a
+/// while, for as long as `wanted`.
+pub async fn thumbnail(ui: &Rc<Ui>, attachment: &Attachment, wanted: impl Fn() -> bool) -> Option<gdk::Texture> {
     if let Some(texture) = ui.thumbnails.get(&attachment.file_id()) {
         return Some(texture);
     }
     if attachment.size > INLINE_LIMIT {
         return None;
     }
-    let bytes = try_fetch(ui, attachment).await.ok()?;
+    let mut wait = 2;
+    let bytes = loop {
+        match try_fetch(ui, attachment).await {
+            Ok(bytes) => break bytes,
+            Err(error) if error.is_temporary() => glib::timeout_future_seconds(wait).await,
+            Err(_) => return None,
+        }
+        if !wanted() {
+            return None;
+        }
+        wait = (wait * 2).min(30);
+    };
     let texture = if is_video(attachment) {
         media::first_frame(bytes).await?
     } else {
@@ -137,11 +183,15 @@ pub fn forget_opened() {
 /// Show a file in the program for it, or offer to save it if it's nothing
 /// to open.
 pub async fn open(ui: Rc<Ui>, attachment: Attachment) {
+    open_telling(ui, attachment, Rc::new(|_| ())).await;
+}
+
+async fn open_telling(ui: Rc<Ui>, attachment: Attachment, say: Rc<dyn Fn(Option<u8>)>) {
     let window: gtk::Window = ui.window.clone().upcast();
     if !can_open(&attachment) {
-        return save(ui, window, attachment).await;
+        return save_telling(ui, window, attachment, say).await;
     }
-    let Some(bytes) = fetch(&ui, &attachment).await else { return };
+    let Some(bytes) = fetch_telling(&ui, &attachment, say).await else { return };
     let folder = opened().join(format!("{:016x}", rand::random::<u64>()));
     let path = folder.join(plain_name(&attachment.name));
     let written = path.clone();
@@ -169,11 +219,15 @@ pub async fn open(ui: Rc<Ui>, attachment: Attachment) {
 
 /// Ask where to save a file, over `parent`, and save it.
 pub async fn save(ui: Rc<Ui>, parent: gtk::Window, attachment: Attachment) {
+    save_telling(ui, parent, attachment, Rc::new(|_| ())).await;
+}
+
+async fn save_telling(ui: Rc<Ui>, parent: gtk::Window, attachment: Attachment, say: Rc<dyn Fn(Option<u8>)>) {
     let name = plain_name(&attachment.name);
     let dialog = gtk::FileDialog::builder().title("Save File").initial_name(name).build();
     let Ok(file) = dialog.save_future(Some(&parent)).await else { return };
     let Some(path) = file.path() else { return };
-    let Some(bytes) = fetch(&ui, &attachment).await else { return };
+    let Some(bytes) = fetch_telling(&ui, &attachment, say).await else { return };
     let to = path.clone();
     match rt::run(async move { tokio::fs::write(&to, &bytes[..]).await }).await {
         Ok(()) => said_saved(&ui, &format!("Saved to {}.", place(&path)), path),
@@ -260,6 +314,17 @@ pub fn card(ui: &Rc<Ui>, attachment: &Attachment) -> gtk::Widget {
         .build();
     let size = gtk::Label::builder().label(glib::format_size(attachment.size)).xalign(0.0).build();
     size.add_css_class("meta");
+    // How much of it is here, while it's being fetched.
+    let say: Rc<dyn Fn(Option<u8>)> = {
+        let (size, whole) = (size.downgrade(), glib::format_size(attachment.size));
+        Rc::new(move |percent| {
+            let Some(size) = size.upgrade() else { return };
+            match percent {
+                Some(percent) => size.set_label(&format!("{percent}% of {whole}")),
+                None => size.set_label(&whole),
+            }
+        })
+    };
     let words = gtk::Box::builder().orientation(gtk::Orientation::Vertical).valign(gtk::Align::Center).build();
     words.append(&name);
     words.append(&size);
@@ -276,6 +341,8 @@ pub fn card(ui: &Rc<Ui>, attachment: &Attachment) -> gtk::Widget {
         ui,
         #[strong]
         attachment,
+        #[strong]
+        say,
         move |button| {
             // Fetching a large one takes a while: not twice.
             button.set_sensitive(false);
@@ -284,8 +351,10 @@ pub fn card(ui: &Rc<Ui>, attachment: &Attachment) -> gtk::Widget {
                 button,
                 #[strong]
                 attachment,
+                #[strong]
+                say,
                 async move {
-                    open(ui, attachment).await;
+                    open_telling(ui, attachment, say).await;
                     button.set_sensitive(true);
                 }
             ));
@@ -294,7 +363,7 @@ pub fn card(ui: &Rc<Ui>, attachment: &Attachment) -> gtk::Widget {
     let card = gtk::Box::builder().halign(gtk::Align::Start).css_classes(["card-line", "file-card"]).build();
     card.append(&open_button);
     if opens {
-        card.append(&save_button(ui, attachment));
+        card.append(&save_button(ui, attachment, say));
     } else {
         let save = gtk::Image::from_icon_name("document-save-symbolic");
         save.set_margin_start(8);
@@ -304,7 +373,7 @@ pub fn card(ui: &Rc<Ui>, attachment: &Attachment) -> gtk::Widget {
 }
 
 /// A round button that saves a file.
-pub fn save_button(ui: &Rc<Ui>, attachment: &Attachment) -> gtk::Button {
+fn save_button(ui: &Rc<Ui>, attachment: &Attachment, say: Rc<dyn Fn(Option<u8>)>) -> gtk::Button {
     let button = gtk::Button::builder()
         .icon_name("document-save-symbolic")
         .tooltip_text("Save")
@@ -317,7 +386,7 @@ pub fn save_button(ui: &Rc<Ui>, attachment: &Attachment) -> gtk::Button {
         ui,
         move |_| {
             let window = ui.window.clone().upcast();
-            glib::spawn_future_local(save(ui, window, attachment.clone()));
+            glib::spawn_future_local(save_telling(ui, window, attachment.clone(), say.clone()));
         }
     ));
     button

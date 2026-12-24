@@ -148,6 +148,15 @@ pub(crate) fn file_of(connection: &Connection, conversation_id: &str, message_id
     Ok(body.and_then(|body| serde_json::from_str(&body).ok()).as_ref().and_then(file_in).cloned())
 }
 
+/// Takes a download off the list once it's over.
+struct Over<'a>(&'a std::sync::Mutex<std::collections::HashMap<PathBuf, u8>>, &'a Path);
+
+impl Drop for Over<'_> {
+    fn drop(&mut self) {
+        self.0.lock().expect("downloaded lock").remove(self.1);
+    }
+}
+
 /// One of several files that were sent together.
 pub(crate) struct AlbumItem {
     pub message_id: String,
@@ -210,12 +219,25 @@ impl Client {
         result
     }
 
+    /// How many percent of a file are here, while it's being downloaded.
+    pub fn downloaded(&self, attachment: &Attachment) -> Option<u8> {
+        let path = self.inner.kept.path(&attachment.sha256);
+        self.inner.downloaded.lock().expect("downloaded lock").get(&path).copied()
+    }
+
     async fn fetch(&self, path: &Path, attachment: &Attachment) -> Result<Vec<u8>> {
         let (kept, wanted) = (path.to_owned(), attachment.clone());
         if let Ok(Some(bytes)) = tokio::task::spawn_blocking(move || open(&kept, &wanted)).await {
             return Ok(bytes);
         }
-        let ciphertext = self.api().download(&format!("/v1/blobs/{}", attachment.blob_id)).await?;
+        let downloaded = |percent| {
+            self.inner.downloaded.lock().expect("downloaded lock").insert(path.to_owned(), percent);
+        };
+        downloaded(0);
+        // However it ends, also when nobody waits for it any more.
+        let _over = Over(&self.inner.downloaded, path);
+        let server = format!("/v1/blobs/{}", attachment.blob_id);
+        let ciphertext = self.api().download_telling(&server, downloaded).await?;
         let bytes = seal::decrypt_attachment(&ciphertext, &attachment.key, &attachment.sha256)?;
         self.keep_file(&attachment.sha256, ciphertext).await;
         Ok(bytes)

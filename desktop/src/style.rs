@@ -173,6 +173,12 @@ row.button label {
 .photo {
     border-radius: 12px;
 }
+.video-start:disabled {
+    filter: none;
+}
+.photo.coming {
+    background-color: alpha(currentColor, 0.06);
+}
 .album {
     border-radius: 12px;
     background-color: alpha(currentColor, 0.05);

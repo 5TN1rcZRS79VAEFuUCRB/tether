@@ -38,7 +38,8 @@ See the [privacy policy](PRIVACY.md) for what the server keeps.
   themselves, in order, once the server can be reached, for up to a day.
   Any that still weren't sent can be tried again from their menu.
 - **Files** are encrypted on the device before upload; the key travels inside
-  the encrypted message.
+  the encrypted message. The app says how far a transfer is, and a download that
+  broke off goes on from where it was.
 - **Calls** run through [LiveKit](https://livekit.io) with end-to-end
   encryption. The media key comes from the conversation's MLS state, and
   changes whenever members do. The server only hands call tokens to members.

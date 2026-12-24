@@ -226,7 +226,7 @@ private struct PicturePage: View {
             } else if failed {
                 Text("Couldn't load it").foregroundStyle(.secondary)
             } else {
-                ProgressView()
+                Fetching(client: client, attachment: attachment)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -236,11 +236,10 @@ private struct PicturePage: View {
                 return
             }
             small = await Thumbnails.load(client, attachment)
-            guard !Task.isCancelled, let data = try? await client.downloadAttachment(attachment: attachment) else {
-                failed = small == nil && !Task.isCancelled
-                return
+            let sharp: UIImage? = await keepTrying {
+                let data = try await client.downloadAttachment(attachment: attachment)
+                return try await offMain { thumbnail(data, longest: 4096) }
             }
-            let sharp = (try? await offMain({ thumbnail(data, longest: 4096) })).flatMap { $0 }
             guard !Task.isCancelled else { return }
             large = sharp
             failed = large == nil && small == nil
@@ -434,10 +433,10 @@ private struct VideoPage: View {
                 }
                 .labelStyle(.iconOnly)
                 .font(.title)
-                .foregroundStyle(.white)
+                .foregroundStyle(loading ? .clear : .white)
                 .frame(width: 72, height: 72)
                 .background(.black.opacity(0.5), in: .circle)
-                .overlay { if loading { ProgressView().tint(.white).controlSize(.large) } }
+                .overlay { if loading { Fetching(client: client, attachment: attachment).tint(.white) } }
                 .disabled(loading)
                 if failed { Text("Couldn't play it").padding(8).background(.black.opacity(0.5), in: .capsule) }
                 Spacer()
