@@ -139,19 +139,23 @@ fn checked_text(text: &str) -> Result<&str> {
 pub(crate) fn decorate(connection: &Connection, me: &str, message: &mut Message) -> Result<()> {
     let mut reactions: Vec<Reaction> = Vec::new();
     let mut statement = connection.prepare_cached(
-        "SELECT emoji, user_id FROM reactions WHERE group_id = ?1 AND message_id = ?2 AND emoji != '' ORDER BY at",
+        "SELECT r.emoji, r.user_id = ?3, COALESCE(u.username, 'someone')
+         FROM reactions r LEFT JOIN users u ON u.user_id = r.user_id
+         WHERE r.group_id = ?1 AND r.message_id = ?2 AND r.emoji != '' ORDER BY r.at",
     )?;
-    let rows = statement.query_map(params![message.conversation_id, message.id], |row| {
-        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+    let rows = statement.query_map(params![message.conversation_id, message.id, me], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?, row.get::<_, String>(2)?))
     })?;
     for row in rows {
-        let (emoji, user) = row?;
+        let (emoji, mine, name) = row?;
+        let name = if mine { "You".into() } else { name };
         match reactions.iter_mut().find(|reaction| reaction.emoji == emoji) {
             Some(reaction) => {
                 reaction.count += 1;
-                reaction.mine |= user == me;
+                reaction.names.push(name);
+                reaction.mine |= mine;
             }
-            None => reactions.push(Reaction { emoji, count: 1, mine: user == me }),
+            None => reactions.push(Reaction { emoji, count: 1, names: vec![name], mine }),
         }
     }
     message.reactions = reactions;

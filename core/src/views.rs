@@ -208,6 +208,8 @@ pub struct Reader {
 pub struct Reaction {
     pub emoji: String,
     pub count: u32,
+    /// Who, the first one first; "You" for you.
+    pub names: Vec<String>,
     /// One of them is yours.
     pub mine: bool,
 }

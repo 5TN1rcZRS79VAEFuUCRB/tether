@@ -442,6 +442,8 @@ pub struct Reader {
 pub struct Reaction {
     pub emoji: String,
     pub count: u32,
+    /// Who, the first one first; "You" for you.
+    pub names: Vec<String>,
     /// One of them is yours.
     pub mine: bool,
 }
@@ -497,7 +499,12 @@ impl From<core::Message> for Message {
             reactions: message
                 .reactions
                 .into_iter()
-                .map(|reaction| Reaction { emoji: reaction.emoji, count: reaction.count, mine: reaction.mine })
+                .map(|reaction| Reaction {
+                    emoji: reaction.emoji,
+                    count: reaction.count,
+                    names: reaction.names,
+                    mine: reaction.mine,
+                })
                 .collect(),
             seen_by: message.seen_by,
             uploaded: message.uploaded,

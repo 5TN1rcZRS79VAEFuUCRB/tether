@@ -26,6 +26,9 @@ extension Attachment {
 
     /// Shown here, rather than only saved.
     var viewable: Bool { mime.hasPrefix("image/") && size < inlineLimit || isVideo }
+
+    /// What screen readers call it: a picture's own name is seldom one.
+    var spoken: String { caption ?? (isVideo ? "Video" : "Photo") }
 }
 
 /// What there is to look at in these messages, in their order.
@@ -228,7 +231,7 @@ private struct PicturePage: View {
             if let image = large ?? small ?? Thumbnails.known(attachment) {
                 ZoomingPicture(image: image, current: current, onTap: onTap, onPull: onPull, onLetGo: onLetGo)
                     .accessibilityElement()
-                    .accessibilityLabel(attachment.caption ?? attachment.name)
+                    .accessibilityLabel(attachment.spoken)
                     .accessibilityAddTraits(.isImage)
             } else if failed {
                 Text("Couldn't load it").foregroundStyle(.secondary)

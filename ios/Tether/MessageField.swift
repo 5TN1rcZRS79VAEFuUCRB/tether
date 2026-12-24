@@ -27,6 +27,8 @@ final class Writing {
 
     func put(_ text: String) {
         view.text = text
+        // To go on writing after it, not before.
+        view.selectedRange = NSRange(location: (text as NSString).length, length: 0)
         changed()
     }
 

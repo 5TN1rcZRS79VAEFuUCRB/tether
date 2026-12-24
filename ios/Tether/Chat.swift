@@ -928,17 +928,20 @@ struct MessageRow: View {
     }
 
     private var reactions: some View {
-        HStack(spacing: 4) {
+        Wrapped(spacing: 4) {
             ForEach(message.reactions, id: \.emoji) { reaction in
-                Button(reaction.count > 1 ? "\(reaction.emoji) \(reaction.count)" : reaction.emoji) {
-                    onReact(reaction.mine ? nil : reaction.emoji)
+                Button { onReact(reaction.mine ? nil : reaction.emoji) } label: {
+                    Text(reaction.count > 1 ? "\(reaction.emoji) \(reaction.count)" : reaction.emoji)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4)
+                        .background(reaction.mine ? AnyShapeStyle(.tint.opacity(0.2)) : AnyShapeStyle(.quaternary), in: .capsule)
+                        .overlay { if reaction.mine { Capsule().strokeBorder(.tint, lineWidth: 1) } }
+                        .contentShape(.capsule)
                 }
                 .buttonStyle(.plain)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 4)
-                .background(reaction.mine ? AnyShapeStyle(.tint.opacity(0.2)) : AnyShapeStyle(.quaternary), in: .capsule)
-                .overlay { if reaction.mine { Capsule().strokeBorder(.tint, lineWidth: 1) } }
                 .disabled(!canAnswer)
+                .accessibilityLabel("\(reaction.emoji) from \(reaction.names.joined(separator: ", "))")
+                .accessibilityHint(reaction.mine ? "Takes yours back" : "Reacts the same")
             }
         }
     }
@@ -970,6 +973,12 @@ struct MessageRow: View {
             }
             if message.outgoing { changes }
             if !message.outgoing { Button("Report…", systemImage: "exclamationmark.bubble") { onAction(.report) } }
+        }
+        // With one person, whose it is shows already.
+        if group, !message.reactions.isEmpty {
+            Section {
+                ForEach(message.reactions, id: \.emoji) { Text("\($0.emoji)  \($0.names.joined(separator: ", "))") }
+            }
         }
     }
 
@@ -1030,6 +1039,35 @@ struct MessageRow: View {
         case .text, .attachment: return true
         default: return false
         }
+    }
+}
+
+/// One after another, going on in another row where there's no more room.
+private struct Wrapped: Layout {
+    let spacing: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        places(subviews, in: proposal.width ?? .infinity).size
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        for (view, place) in zip(subviews, places(subviews, in: bounds.width).points) {
+            view.place(at: CGPoint(x: bounds.minX + place.x, y: bounds.minY + place.y), proposal: .unspecified)
+        }
+    }
+
+    private func places(_ views: Subviews, in width: CGFloat) -> (points: [CGPoint], size: CGSize) {
+        var points: [CGPoint] = [], size = CGSize.zero, next = CGPoint.zero, row: CGFloat = 0
+        for view in views {
+            let each = view.sizeThatFits(.unspecified)
+            // Half a point for rounding: the width given back is what's asked for.
+            if next.x > 0, next.x + each.width > width + 0.5 { next = CGPoint(x: 0, y: next.y + row + spacing); row = 0 }
+            points.append(next)
+            row = max(row, each.height)
+            size = CGSize(width: max(size.width, next.x + each.width), height: next.y + row)
+            next.x += each.width + spacing
+        }
+        return (points, size)
     }
 }
 

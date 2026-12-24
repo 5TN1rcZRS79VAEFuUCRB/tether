@@ -20,7 +20,7 @@ path = "src/bin/tether-sound/main.rs"
 embed-resource = "3.0.12"
 
 [dependencies]
-adw = { package = "libadwaita", version = "0.9", features = ["v1_6"] }
+adw = { package = "libadwaita", version = "0.9", features = ["v1_7"] }
 anyhow = "1"
 async-channel = "2"
 livekit = { version = "0.12.1", default-features = false, features = ["native", "rustls-tls-webpki-roots"] }

@@ -90,6 +90,7 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
@@ -494,7 +495,7 @@ private fun ConversationRow(
     Row(
         modifier.fillMaxWidth()
             .background(if (selected) colors.secondaryContainer else Color.Transparent)
-            .combinedClickable(onLongClickLabel = "Chat Menu", onLongClick = onHold, onClick = onClick)
+            .combinedClickable(onLongClickLabel = "open its menu", onLongClick = onHold, onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -738,7 +739,8 @@ fun Avatar(name: String, size: Dp, picture: ImageBitmap? = null) {
     }
     val palette = listOf(0xFF2B6CB0, 0xFF9B2C2C, 0xFF2F855A, 0xFFB7791F, 0xFF6B46C1, 0xFFB83280, 0xFF2C7A7B)
     val color = Color(palette[Math.floorMod(name.hashCode(), palette.size)])
-    Box(Modifier.size(size).clip(CircleShape).background(color), contentAlignment = Alignment.Center) {
+    // Their name is next to it, for screen readers.
+    Box(Modifier.size(size).clip(CircleShape).background(color).clearAndSetSemantics {}, contentAlignment = Alignment.Center) {
         Text(
             name.firstOrNull()?.uppercase() ?: "?",
             color = Color.White,

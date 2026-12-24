@@ -38,8 +38,9 @@ async fn reactions_replies_and_read_receipts() {
     ben.react(&dm, &hello.id, Some("👍")).await.unwrap();
     ana.sync().await.unwrap();
     let reactions = |client: &Client| client.messages(&dm, None, 10).unwrap()[0].reactions.clone();
-    assert_eq!(reactions(&ana), [Reaction { emoji: "👍".into(), count: 1, mine: false }]);
-    assert_eq!(reactions(&ben), [Reaction { emoji: "👍".into(), count: 1, mine: true }]);
+    let one = |name: &str, mine| [Reaction { emoji: "👍".into(), count: 1, names: vec![name.into()], mine }];
+    assert_eq!(reactions(&ana), one("ben", false));
+    assert_eq!(reactions(&ben), one("You", true));
     ana.react(&dm, &hello.id, Some("👍")).await.unwrap();
     ben.react(&dm, &hello.id, Some("❤️")).await.unwrap();
     sync_all(&[&ana, &ben, &ben_laptop]).await;
@@ -51,7 +52,8 @@ async fn reactions_replies_and_read_receipts() {
     }
     ben.react(&dm, &hello.id, None).await.unwrap();
     ana.sync().await.unwrap();
-    assert_eq!(reactions(&ana), [Reaction { emoji: "👍".into(), count: 1, mine: true }]);
+    assert_eq!(reactions(&ana), one("You", true));
+    assert_eq!(reactions(&ben), one("ana", false));
     assert!(ana.react(&dm, &hello.id, Some("not an emoji")).await.is_err());
 
     // Replies carry what they answer.

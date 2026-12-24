@@ -108,6 +108,10 @@ val LocalViewer = staticCompositionLocalOf<(Sight) -> Unit> { {} }
 internal val Attachment.viewable: Boolean
     get() = mime.startsWith("image/") && size < INLINE_LIMIT || mime.startsWith("video/") && size < PLAY_LIMIT
 
+/** What screen readers call a picture or video: its own name is seldom one. */
+internal val Attachment.spoken: String
+    get() = caption ?: if (mime.startsWith("video/")) "Video" else "Photo"
+
 /** What there is to look at in these messages, in their order. */
 internal fun sightsIn(messages: List<Message>): List<Sight> = messages.mapNotNull { message ->
     (message.body as? xyz.t3500000.tether.core.MessageBody.Attachment)?.attachment?.takeIf { it.viewable }?.let { Sight(it, message) }
@@ -267,7 +271,7 @@ private fun PicturePage(client: TetherClient, attachment: Attachment, current: B
     }
     Image(
         picture,
-        attachment.caption ?: attachment.name,
+        attachment.spoken,
         Modifier
             .fillMaxSize()
             .pointerInput(Unit) {
@@ -367,7 +371,7 @@ private fun VideoPage(client: TetherClient, attachment: Attachment, current: Boo
                 TextButton({ wanted = true }) { Text("Try Again") }
             }
             wanted -> FetchRing(rememberFetched(client, attachment))
-            else -> Box(Modifier.clickable(onClickLabel = "Play") { wanted = true }.semantics { contentDescription = "Play" }) { PlayMark(72.dp) }
+            else -> Box(Modifier.clickable(onClickLabel = "play it") { wanted = true }.semantics { contentDescription = "Play" }) { PlayMark(72.dp) }
         }
     }
 }

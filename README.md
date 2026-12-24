@@ -68,7 +68,8 @@ See the [privacy policy](PRIVACY.md) for what the server keeps.
   A chat can be muted for an hour, eight hours, a week, or until you turn it
   back on. Messages can be sent on to other chats, and photos and videos open
   on the whole screen, to swipe through and save. Typing `@` in a group offers
-  the people in it. People you blocked are listed in the settings, to let back
+  the people in it, and a message's menu (on the desktop, pointing at a
+  reaction) says who reacted. People you blocked are listed in the settings, to let back
   in, and a group you're no longer in can be deleted from the list.
   On the phones, hold a chat to pin or mute it, drag a message
   sideways to answer it (to the right on Android, to the left on iPhones and
@@ -150,7 +151,7 @@ methods are listed at the top of [`tools/cli/src/rpc.rs`](tools/cli/src/rpc.rs).
 
 ## The desktop app
 
-It needs GTK 4.14+, libadwaita 1.6+, GStreamer, PipeWire, and clang to build
+It needs GTK 4.14+, libadwaita 1.7+, GStreamer, PipeWire, and clang to build
 WebRTC (on Arch: `pacman -S gtk4 libadwaita gstreamer gst-plugins-base
 gst-plugins-good gst-libav gst-plugin-pipewire pipewire clang`). Cameras and
 sharing a single window need gst-plugins-good; playing videos needs gst-libav.

@@ -165,7 +165,7 @@ final class ChatTests: XCTestCase {
         XCTAssertEqual(app.scrollViews.staticTexts.matching(NSPredicate(format: "label == 'our photos'")).count, 1)
         shot("5-album")
         // Swiping shows the next one.
-        app.scrollViews.buttons.matching(NSPredicate(format: "label == 'Photo.jpg'")).firstMatch.swipeLeft()
+        app.scrollViews.buttons.matching(identifier: "Photo.jpg").firstMatch.swipeLeft()
         wait(app.scrollViews.staticTexts["2 of \(count)"], 10)
         shot("5-album-swiped")
         // Held, there's more to do with all of them.
@@ -178,7 +178,7 @@ final class ChatTests: XCTestCase {
         app.buttons["Cancel"].firstMatch.tap()
         XCTAssert(app.navigationBars["Forward to…"].waitForNonExistence(timeout: 10), "forwarding can be called off")
         // A tap shows a picture on the whole screen.
-        let last = app.scrollViews.buttons.matching(NSPredicate(format: "label == 'Photo.jpg'")).firstMatch
+        let last = app.scrollViews.buttons.matching(identifier: "Photo.jpg").firstMatch
         wait(last, 30)
         last.tap()
         let done = app.buttons["Done"]

@@ -134,7 +134,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextRange
@@ -208,6 +210,8 @@ fun Chat(
     var replyingTo by remember(conversationId) { mutableStateOf<Message?>(null) }
     /** What the draft answers, until it's been looked up. */
     var draftAnswers by remember(conversationId) { mutableStateOf(tether.drafts.value[conversationId]?.replyTo) }
+    /** How many times Reply was chosen. */
+    var replies by remember(conversationId) { mutableIntStateOf(0) }
     fun keepDraft() = tether.keepDraft(conversationId, draft, replyingTo?.id ?: draftAnswers)
     /** The message being changed, where it is in the chat. */
     var editing by remember(conversationId) { mutableStateOf<Message?>(null) }
@@ -514,7 +518,7 @@ fun Chat(
                 title = {
                     Row(
                         Modifier.clip(RoundedCornerShape(12.dp))
-                            .clickable(enabled = current != null, onClickLabel = "Details", onClick = onDetails)
+                            .clickable(enabled = current != null, onClickLabel = "see its details", onClick = onDetails)
                             .fillMaxWidth()
                             .padding(vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -576,6 +580,7 @@ fun Chat(
                     people = if (group) current!!.members else emptyList(),
                     pictureOf = { rememberPicture(tether, it) },
                     replyingTo = replyingTo,
+                    replies = replies,
                     onCancelReply = { replyingTo = null },
                     onEditLast = {
                         messages.firstOrNull { editable(it) }?.let { editing = it; replyingTo = null }
@@ -701,6 +706,7 @@ fun Chat(
                     onReply = {
                         if (editing != null) stopEditing()
                         replyingTo = message
+                        replies++
                     },
                     editing = editing?.id == message.id,
                     onEdit = {
@@ -858,7 +864,7 @@ private fun QuickReactions(mine: String?, onMore: () -> Unit, onPick: (String) -
         shown.forEach { emoji ->
             Box(
                 room.background(if (emoji == mine) MaterialTheme.colorScheme.primaryContainer else Color.Transparent)
-                    .clickable(onClickLabel = if (emoji == mine) "Take Back" else "React", role = Role.Button) { onPick(emoji) },
+                    .clickable(onClickLabel = if (emoji == mine) "take it back" else "react with it", role = Role.Button) { onPick(emoji) },
                 contentAlignment = Alignment.Center,
             ) { Text(emoji, fontSize = 28.sp) }
         }
@@ -994,15 +1000,16 @@ private fun MessageItem(
                 .combinedClickable(
                     interactionSource = null,
                     indication = null,
-                    onClickLabel = "Show the Time",
+                    onClickLabel = "show the time",
                     onClick = { timed = !timed && !heading },
-                    onLongClickLabel = "Message Menu",
+                    onLongClickLabel = "open its menu",
                     onLongClick = { haptics.performHapticFeedback(HapticFeedbackType.LongPress); menu = true },
                 )
                 .padding(horizontal = 12.dp, vertical = 2.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            if (heading) Avatar(name, 36.dp, picture) else Spacer(Modifier.width(36.dp))
+            // Screen readers say whose it is each time.
+            if (heading) Avatar(name, 36.dp, picture) else Spacer(Modifier.size(36.dp, 1.dp).semantics { contentDescription = name })
             Column(Modifier.weight(1f)) {
             if (heading) {
                 Row(verticalAlignment = Alignment.Bottom) {
@@ -1145,14 +1152,22 @@ private fun MessageItem(
                 ) {
                     message.reactions.forEach { reaction ->
                         Surface(
-                            onClick = { if (canAnswer) onReact(if (reaction.mine) null else reaction.emoji) },
                             shape = CircleShape,
                             color = if (reaction.mine) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
                             border = if (reaction.mine) BorderStroke(1.dp, MaterialTheme.colorScheme.primary) else null,
                         ) {
                             Text(
                                 if (reaction.count > 1u) "${reaction.emoji} ${reaction.count}" else reaction.emoji,
-                                Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                Modifier
+                                    // Held, the message's menu says who.
+                                    .combinedClickable(
+                                        role = Role.Button,
+                                        onClickLabel = if (reaction.mine) "take yours back" else "react the same",
+                                        onLongClickLabel = "open the message's menu",
+                                        onLongClick = { haptics.performHapticFeedback(HapticFeedbackType.LongPress); menu = true },
+                                    ) { if (canAnswer) onReact(if (reaction.mine) null else reaction.emoji) }
+                                    .semantics { contentDescription = "${reaction.emoji} from ${reaction.names.joinToString(", ")}" }
+                                    .padding(horizontal = 10.dp, vertical = 4.dp),
                             )
                         }
                     }
@@ -1183,6 +1198,18 @@ private fun MessageItem(
                     style = MaterialTheme.typography.labelMedium,
                     color = dim,
                 )
+                // With one person, whose it is shows already.
+                if (group && message.reactions.isNotEmpty()) {
+                    FlowRow(
+                        Modifier.padding(start = 24.dp, end = 24.dp, bottom = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        message.reactions.forEach {
+                            Text("${it.emoji} ${it.names.joinToString(", ")}", style = MaterialTheme.typography.bodyMedium)
+                        }
+                    }
+                }
                 if (unsent.isNotEmpty()) {
                     if (canAnswer) SheetRow("Try Again", Icons.Default.Refresh) { close { onResend(unsent) } }
                     SheetRow("Delete", Icons.Outlined.DeleteOutline, MaterialTheme.colorScheme.error) { close { onDiscard(unsent) } }
@@ -1380,7 +1407,7 @@ private fun AttachmentView(client: TetherClient, message: Message, attachment: A
 private fun Card(onClick: (() -> Unit)? = null, label: String? = null, onLongClick: () -> Unit, content: @Composable RowScope.() -> Unit) {
     Surface(
         Modifier.padding(vertical = 2.dp).widthIn(max = 320.dp).clip(RoundedCornerShape(12.dp))
-            .then(if (onClick != null) Modifier.combinedClickable(onClickLabel = label, onLongClick = onLongClick, onClick = onClick) else Modifier),
+            .then(if (onClick != null) Modifier.combinedClickable(onClickLabel = label, onLongClickLabel = "open its menu", onLongClick = onLongClick, onClick = onClick) else Modifier),
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
     ) {
         Row(
@@ -1406,7 +1433,7 @@ private fun FileCard(client: TetherClient, attachment: Attachment, onOpen: () ->
             delay(200)
         } while (here != null)
     }
-    Card({ asked++; onOpen() }, "Open", onMenu) {
+    Card({ asked++; onOpen() }, "open it", onMenu) {
         Icon(Icons.AutoMirrored.Outlined.InsertDriveFile, null, tint = MaterialTheme.colorScheme.primary)
         Column(Modifier.weight(1f, fill = false)) {
             Text(attachment.name, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
@@ -1463,6 +1490,8 @@ private fun Composer(
     people: List<Person>,
     pictureOf: @Composable (String) -> ImageBitmap?,
     replyingTo: Message?,
+    /** Goes up when Reply is chosen: the cursor comes here. */
+    replies: Int,
     onCancelReply: () -> Unit,
     /** Up on a keyboard, in an empty box: change your last message. */
     onEditLast: () -> Unit,
@@ -1479,9 +1508,8 @@ private fun Composer(
     // The text with its cursor, which goes to the end of a draft or shared text.
     var field by remember { mutableStateOf(TextFieldValue(draft, TextRange(draft.length))) }
     if (field.text != draft) field = TextFieldValue(draft, TextRange(draft.length))
-    // Choosing Reply puts the cursor here.
-    LaunchedEffect(replyingTo?.id) {
-        if (replyingTo != null) runCatching { focus.requestFocus() }
+    LaunchedEffect(replies) {
+        if (replies > 0) runCatching { focus.requestFocus() }
     }
     Column(Modifier.fillMaxWidth().besideTheEdges()) {
         replyingTo?.let { message ->
@@ -1508,7 +1536,7 @@ private fun Composer(
             }
         }
         error?.let {
-            Text(it, Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+            Text(it, Modifier.padding(horizontal = 16.dp).semantics { liveRegion = LiveRegionMode.Polite }, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
         }
         if (recordingMs != null) {
             Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {

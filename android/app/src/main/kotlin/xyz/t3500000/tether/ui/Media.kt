@@ -228,8 +228,8 @@ fun Picture(
     if (loaded != null && room != null) {
         Image(
             loaded,
-            attachment.caption ?: attachment.name,
-            room.combinedClickable(onClickLabel = "Show Larger", onLongClick = onLongPress, onClick = onOpen),
+            attachment.spoken,
+            room.combinedClickable(onClickLabel = "show it larger", onLongClickLabel = "open its menu", onLongClick = onLongPress, onClick = onOpen),
             contentScale = if (square != null) ContentScale.Crop else ContentScale.Fit,
         )
     } else if (room != null && !failed) {
@@ -299,8 +299,8 @@ fun VideoMessage(client: TetherClient, attachment: Attachment, onOpen: () -> Uni
         Modifier
             .clip(RoundedCornerShape(12.dp))
             .background(Color(0xFF262626))
-            .combinedClickable(onClickLabel = "Play", onLongClick = onLongPress, onClick = onOpen)
-            .semantics { contentDescription = "Video" },
+            .combinedClickable(onClickLabel = "play it", onLongClickLabel = "open its menu", onLongClick = onLongPress, onClick = onOpen)
+            .semantics { contentDescription = attachment.spoken },
         contentAlignment = Alignment.Center,
     ) {
         poster?.let { Image(it, null, room, contentScale = if (square != null) ContentScale.Crop else ContentScale.Fit) } ?: Box(room)

@@ -77,6 +77,8 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
@@ -112,7 +114,7 @@ internal fun Page(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text(title) },
+                title = { Text(title, Modifier.semantics { heading() }) },
                 navigationIcon = { IconButton(onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } },
             )
         },
@@ -461,7 +463,7 @@ fun AccountPage(
         ) {
             Box(
                 Modifier.padding(top = 8.dp).clip(CircleShape)
-                    .clickable(enabled = !busy, onClickLabel = "Choose Picture", role = Role.Button) { choose() },
+                    .clickable(enabled = !busy, onClickLabel = "choose a picture", role = Role.Button) { choose() },
                 contentAlignment = Alignment.Center,
             ) {
                 Avatar(me.username, 112.dp, picture)

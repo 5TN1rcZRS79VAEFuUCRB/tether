@@ -171,7 +171,7 @@ internal fun HitRow(tether: Tether, hit: Hit, chat: Conversation?, onClick: () -
     val sender = if (message.outgoing) "You" else message.senderUsername
     val dim = MaterialTheme.colorScheme.onSurfaceVariant
     Row(
-        Modifier.fillMaxWidth().clickable(onClickLabel = "Show in Chat", onClick = onClick).padding(horizontal = 16.dp, vertical = 10.dp),
+        Modifier.fillMaxWidth().clickable(onClickLabel = "show it in the chat", onClick = onClick).padding(horizontal = 16.dp, vertical = 10.dp),
         horizontalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         // Its words line up with the chats' above it.
@@ -377,7 +377,7 @@ private fun Photos(client: TetherClient, conversationId: String, onHold: (Messag
                 val attachment = (message.body as MessageBody.Attachment).attachment
                 Box(
                     Modifier.aspectRatio(1f).clip(RoundedCornerShape(6.dp)).background(MaterialTheme.colorScheme.surfaceVariant)
-                        .combinedClickable(onLongClick = { onHold(message) }) {
+                        .combinedClickable(onLongClickLabel = "open its menu", onLongClick = { onHold(message) }) {
                             // Too big to look at here: what can be done with it instead.
                             if (attachment.viewable) onOpen(sightsIn(messages), Sight(attachment, message)) else onHold(message)
                         },
@@ -394,7 +394,7 @@ internal fun SmallPicture(client: TetherClient, attachment: Attachment) {
     val picture = if (attachment.viewable) rememberSmall(client, attachment) else null
     val video = attachment.mime.startsWith("video/")
     picture?.let {
-        Image(it, attachment.caption ?: if (video) "Video" else "Photo", Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+        Image(it, attachment.spoken, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
     }
     if (video) PlayMark(32.dp)
 }
@@ -471,7 +471,7 @@ private fun Links(client: TetherClient, conversationId: String, onShow: (String)
 @Composable
 private fun SharedRow(icon: @Composable () -> Unit, name: String, detail: String, onMore: () -> Unit, onClick: () -> Unit) {
     Row(
-        Modifier.fillMaxWidth().combinedClickable(onLongClick = onMore, onClick = onClick).padding(start = 16.dp, top = 6.dp, bottom = 6.dp, end = 4.dp),
+        Modifier.fillMaxWidth().combinedClickable(onLongClickLabel = "open its menu", onLongClick = onMore, onClick = onClick).padding(start = 16.dp, top = 6.dp, bottom = 6.dp, end = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(16.dp),
     ) {

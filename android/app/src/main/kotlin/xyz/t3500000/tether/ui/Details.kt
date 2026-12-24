@@ -163,7 +163,7 @@ fun DetailsPage(
             item(key = "who") {
                 Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                     val change = if (group && active) {
-                        Modifier.clip(CircleShape).clickable(enabled = !busy, onClickLabel = "Change Picture", role = Role.Button) { choosePicture() }
+                        Modifier.clip(CircleShape).clickable(enabled = !busy, onClickLabel = "change your picture", role = Role.Button) { choosePicture() }
                     } else {
                         Modifier
                     }
@@ -537,7 +537,7 @@ internal fun PersonRow(
 ) {
     Row(
         Modifier.fillMaxWidth()
-            .then(if (onClick != null) Modifier.clickable(onClickLabel = "Message $name", onClick = onClick) else Modifier)
+            .then(if (onClick != null) Modifier.clickable(onClickLabel = "message them", onClick = onClick) else Modifier)
             .padding(horizontal = 24.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(16.dp),

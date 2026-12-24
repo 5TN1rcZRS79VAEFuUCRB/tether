@@ -197,7 +197,7 @@ private fun CallBar(call: Call, calls: Calls, onReturn: () -> Unit) {
     val status by call.status.collectAsStateWithLifecycle()
     LightSigns(navigation = false)
     Surface(
-        Modifier.fillMaxWidth().clickable(onClickLabel = "Return to Call", onClick = onReturn),
+        Modifier.fillMaxWidth().clickable(onClickLabel = "go back to the call", onClick = onReturn),
         color = Color(0xFF1E7B4A),
         contentColor = Color.White,
         shadowElevation = 4.dp,

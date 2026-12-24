@@ -2515,19 +2515,17 @@ impl ConversationView {
             content.append(&line);
         }
         if !message.reactions.is_empty() {
-            let pills = gtk::Box::new(gtk::Orientation::Horizontal, 4);
-            pills.set_halign(gtk::Align::Start);
-            pills.set_margin_top(2);
+            let pills = adw::WrapBox::builder().child_spacing(4).line_spacing(4).margin_top(2).build();
             for reaction in &message.reactions {
                 let label = if reaction.count > 1 {
                     format!("{} {}", reaction.emoji, reaction.count)
                 } else {
                     reaction.emoji.clone()
                 };
-                let pill = gtk::Button::builder()
-                    .label(&label)
-                    .tooltip_text(if reaction.mine { "Take Back" } else { "React the Same" })
-                    .build();
+                let who = reaction.names.join(", ");
+                let does = if reaction.mine { "Click to take yours back" } else { "Click to react the same" };
+                let pill = gtk::Button::builder().label(&label).tooltip_text(format!("{who}\n{does}")).build();
+                pill.update_property(&[gtk::accessible::Property::Label(&format!("{} from {who}", reaction.emoji))]);
                 pill.add_css_class("reaction");
                 if reaction.mine {
                     pill.add_css_class("mine");

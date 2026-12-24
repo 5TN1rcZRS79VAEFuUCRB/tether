@@ -175,7 +175,8 @@ struct AttachmentView: View {
                     .resizable()
                     .chatSize(pixels)
                     .clipShape(.rect(cornerRadius: 12))
-                    .accessibilityLabel(attachment.caption ?? attachment.name)
+                    .accessibilityLabel(attachment.spoken)
+                    .accessibilityIdentifier(attachment.name)
                     .accessibilityAddTraits(.isButton)
                     .accessibilityHint("Shows it larger")
                     .onTapGesture { look?.show(sight) }
@@ -245,7 +246,7 @@ struct SmallPicture: View {
             .clipShape(.rect(cornerRadius: 6))
             .contentShape(.rect)
             .accessibilityElement()
-            .accessibilityLabel(attachment.caption ?? (attachment.isVideo ? "Video" : "Photo"))
+            .accessibilityLabel(attachment.spoken)
             .task(id: attachment.fileId) { loaded = await Thumbnails.load(client, attachment) }
     }
 }
@@ -401,7 +402,8 @@ private struct AlbumSquare: View {
         .frame(width: side, height: side)
         .clipShape(.rect(cornerRadius: 12))
         .contentShape(.rect)
-        .accessibilityLabel(attachment.name)
+        .accessibilityLabel(attachment.spoken)
+        .accessibilityIdentifier(attachment.name)
         .accessibilityAddTraits(.isButton)
         .accessibilityHint("Shows it larger")
         .onTapGesture(perform: onTap)
