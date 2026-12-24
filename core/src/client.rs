@@ -1,6 +1,7 @@
 //! The client: one signed-in device.
 
 use std::{
+    collections::BTreeSet,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard},
 };
@@ -350,7 +351,7 @@ impl Client {
             let mut follow_ups = client.follow_ups();
             follow_ups.own_devices = true;
             follow_ups.key_packages = true;
-            (follow_ups.proposals, follow_ups.unsettled) = client.unfinished_groups()?;
+            (follow_ups.proposals, follow_ups.unsettled, follow_ups.verify) = client.unfinished_groups()?;
         }
         Ok(client)
     }
@@ -547,10 +548,11 @@ impl Client {
         self.person(&info.user_id)
     }
 
-    /// Groups with proposals to commit, and those with a change of this
-    /// device's that it doesn't know the outcome of.
+    /// Groups with proposals to commit, those with a change of this
+    /// device's that it doesn't know the outcome of, and those with someone
+    /// it hasn't looked up: their name would stay "…".
     #[allow(clippy::type_complexity)]
-    fn unfinished_groups(&self) -> Result<(std::collections::BTreeSet<String>, std::collections::BTreeSet<String>)> {
+    fn unfinished_groups(&self) -> Result<(BTreeSet<String>, BTreeSet<String>, BTreeSet<String>)> {
         let ids: Vec<String> = self
             .db()
             .prepare("SELECT group_id FROM conversations WHERE state != 'left'")?
@@ -558,17 +560,22 @@ impl Client {
             .collect::<std::result::Result<_, _>>()?;
         let connection = self.db();
         let provider = Provider::new(self.crypto(), &connection);
-        let (mut proposals, mut unsettled) = (std::collections::BTreeSet::new(), std::collections::BTreeSet::new());
+        let (mut proposals, mut unsettled, mut unverified) = (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
         for id in ids {
             let Ok(group) = crate::groups::load_group(&provider, &id) else { continue };
             if group.pending_proposals().next().is_some() {
                 proposals.insert(id.clone());
             }
             if group.pending_commit().is_some() {
-                unsettled.insert(id);
+                unsettled.insert(id.clone());
+            }
+            for user in crate::groups::member_ids(&provider, &connection, &id) {
+                if user != self.account().user_id && person(&connection, &user)?.is_none() {
+                    unverified.insert(id.clone());
+                }
             }
         }
-        Ok((proposals, unsettled))
+        Ok((proposals, unsettled, unverified))
     }
 
     /// Change this account's username. Everyone in your conversations (and

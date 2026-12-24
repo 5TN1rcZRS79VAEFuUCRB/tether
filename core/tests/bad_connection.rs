@@ -269,3 +269,23 @@ async fn another_device_doesnt_send_whats_waiting_here() {
         assert_eq!(texts(client, &dm), ["alice: sent", "alice: waiting"]);
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn someone_new_gets_their_name_also_after_a_restart() {
+    let server = server("").await;
+    let line = BadConnection::to(&server).await;
+    let alice = server.register("alice", "laptop").await;
+    let bob = server.register_over(&line, "bob", "phone").await;
+    let dm = alice.start_dm("bob").await.unwrap();
+    alice.send_text(&dm, "hi").await.unwrap();
+    // Her message comes, but not who she is, and then the app closes.
+    line.lose_next(&format!("/v1/users/{}", alice.account().user_id), Lost::Request);
+    let _ = bob.sync().await;
+    assert!(line.all_lost());
+    assert_eq!(bob.conversation(&dm).unwrap().title, "…");
+    let config = ClientConfig { server_url: line.url.clone(), ..server.client_config("bob-phone") };
+    drop(bob);
+    let bob = Client::open(config).await.unwrap();
+    bob.sync().await.unwrap();
+    assert_eq!(bob.conversation(&dm).unwrap().title, "alice");
+}
