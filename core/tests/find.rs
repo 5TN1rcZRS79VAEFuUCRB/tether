@@ -210,3 +210,42 @@ async fn calls_say_how_they_went() {
     sync_all(&[&bob]).await;
     assert_eq!(call(&bob, &dm), says("Missed call", true));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_long_history_is_searched_to_its_end() {
+    let server = server("").await;
+    let alice = server.register("alice", "laptop").await;
+    let _bob = server.register("bob", "laptop").await;
+    let dm = alice.start_dm("bob").await.unwrap();
+    // Longer than what's looked through at once, with many from the same
+    // moment, as when they came together.
+    let config = server.client_config("alice-laptop");
+    let mut history = rusqlite::Connection::open(config.data_dir.join("tether.db")).unwrap();
+    history.execute_batch(&format!("PRAGMA key = \"x'{}'\";", hex::encode(config.db_key))).unwrap();
+    let transaction = history.transaction().unwrap();
+    for number in 0..3500 {
+        let word = if number % 500 == 0 { "needle" } else { "hay" };
+        let body = MessageBody::Text { text: format!("{word} {number}"), reply_to: None, link: None };
+        transaction
+            .execute(
+                "INSERT INTO messages (id, group_id, sender_user_id, sender_device_id, sent_at, received_at, body, status)
+                 VALUES (?1, ?2, ?3, '', ?4, ?4, ?5, 'sent')",
+                rusqlite::params![
+                    format!("{number}"),
+                    dm,
+                    alice.account().user_id,
+                    1000 + number / 1300,
+                    serde_json::to_string(&body).unwrap()
+                ],
+            )
+            .unwrap();
+    }
+    transaction.commit().unwrap();
+    for conversation in [None, Some(dm.as_str())] {
+        let found: Vec<String> =
+            alice.search("needle", conversation, 100).unwrap().into_iter().map(|hit| hit.message.id).collect();
+        assert_eq!(found, ["3000", "2500", "2000", "1500", "1000", "500", "0"]);
+        assert_eq!(alice.search("needle", conversation, 3).unwrap().len(), 3);
+        assert_eq!(alice.search("hay", conversation, 5000).unwrap().len(), 3493);
+    }
+}

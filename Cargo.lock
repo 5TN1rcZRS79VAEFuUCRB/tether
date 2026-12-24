@@ -5725,6 +5725,7 @@ dependencies = [
  "openmls_sqlite_storage",
  "openmls_traits",
  "p256",
+ "parking_lot",
  "rand 0.8.8",
  "reqwest",
  "rusqlite",

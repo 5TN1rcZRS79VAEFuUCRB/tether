@@ -178,6 +178,15 @@ CREATE TABLE preferences (
     value TEXT NOT NULL
 );
 "#,
+    r#"
+-- For searching all conversations, the newest message first (see find.rs).
+CREATE INDEX messages_time ON messages(received_at);
+-- The few messages with files, and those with links, of a conversation.
+CREATE INDEX messages_files ON messages(group_id, received_at)
+    WHERE deleted = 0 AND substr(body, 1, 20) = '{"type":"attachment"';
+CREATE INDEX messages_links ON messages(group_id, received_at)
+    WHERE deleted = 0 AND substr(body, 1, 14) = '{"type":"text"' AND instr(body, '://') > 0;
+"#,
 ];
 
 /// Open (or create) the database at `path`, unlocked with `key`.

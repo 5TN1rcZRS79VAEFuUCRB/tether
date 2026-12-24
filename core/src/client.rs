@@ -3,7 +3,7 @@
 use std::{
     collections::BTreeSet,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, MutexGuard},
+    sync::{Arc, Mutex},
 };
 
 use ed25519_dalek::SigningKey;
@@ -63,7 +63,9 @@ impl std::fmt::Debug for Client {
 }
 
 pub(crate) struct Inner {
-    pub db: Mutex<Connection>,
+    /// Whoever has waited for it gets it next (the standard mutex would let
+    /// a long search take it again and again).
+    pub db: parking_lot::Mutex<Connection>,
     pub crypto: RustCrypto,
     pub api: Api,
     /// Fixed for the device's life, except the username (see `username`).
@@ -396,7 +398,7 @@ impl Client {
         let me = row.user_id.clone();
         Ok(Self {
             inner: Arc::new(Inner {
-                db: Mutex::new(connection),
+                db: parking_lot::Mutex::new(connection),
                 crypto: RustCrypto::default(),
                 api,
                 username: Mutex::new(row.username.clone()),
@@ -442,8 +444,8 @@ impl Client {
         let _ = self.inner.events.send(event);
     }
 
-    pub(crate) fn db(&self) -> MutexGuard<'_, Connection> {
-        self.inner.db.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    pub(crate) fn db(&self) -> parking_lot::MutexGuard<'_, Connection> {
+        self.inner.db.lock()
     }
 
     pub(crate) fn api(&self) -> &Api {

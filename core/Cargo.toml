@@ -19,6 +19,7 @@ openmls_basic_credential.workspace = true
 openmls_rust_crypto.workspace = true
 openmls_sqlite_storage.workspace = true
 openmls_traits.workspace = true
+parking_lot = "0.12"
 rand = "0.8"
 reqwest = { version = "0.12", default-features = false, features = ["gzip", "json", "rustls-tls"] }
 rusqlite = { workspace = true, features = ["bundled-sqlcipher"] }

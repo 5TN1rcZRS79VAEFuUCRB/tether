@@ -148,6 +148,16 @@ pub fn mentions(text: &str, username: &str) -> Vec<Range<usize>> {
 
 /// The text without its markers, for previews and notifications.
 pub fn plain(text: &str) -> String {
+    // As typed, like most messages: nothing to work out.
+    if !text.contains(['*', '_', '~', '`', '\\'])
+        && !text.split('\n').any(|line| quoted(line).is_some() || item(line).is_some())
+    {
+        return text.to_owned();
+    }
+    without_markers(text)
+}
+
+fn without_markers(text: &str) -> String {
     let words = |spans: &[Span]| spans.iter().map(|span| span.text.as_str()).collect::<String>();
     format(text)
         .iter()
@@ -443,6 +453,34 @@ impl<'a> Inline<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_text_without_markers_stays_as_it_is() {
+        for text in [
+            "",
+            " ",
+            "hello",
+            "two\nlines",
+            "two\n\nparagraphs\n",
+            "\n",
+            "  led in",
+            "trailing  ",
+            "a > b",
+            "1 - 2 - 3",
+            "https://example.com/a-b?c=d",
+            "3.5 km",
+            "Ünïcödé 🎉",
+            "tab\there",
+            "\r\nfrom Windows\r\n",
+            "#tag @bob",
+        ] {
+            assert_eq!(plain(text), without_markers(text), "{text:?}");
+            assert_eq!(plain(text), text);
+        }
+        for text in ["> quoted", "- item", "1. first", "* item", "one\n> two", "*bold*", "a_b_c", "\\*", "`code`"] {
+            assert_eq!(plain(text), without_markers(text), "{text:?}");
+        }
+    }
 
     #[test]
     fn a_name_counts_only_as_a_word() {

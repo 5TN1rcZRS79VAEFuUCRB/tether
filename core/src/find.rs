@@ -2,7 +2,7 @@
 //! files and links, and how far back a message is. All of it on this device:
 //! the server couldn't search if it wanted to.
 
-use std::ops::Range;
+use std::{collections::HashSet, ops::Range};
 
 use rusqlite::{OptionalExtension, params};
 use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
@@ -20,46 +20,72 @@ const SNIPPET: usize = 160;
 /// So much of it before the first word that was found.
 const LEAD: usize = 32;
 
+/// Which messages have a file, and which could have a link: word for word as
+/// in the indexes in store.rs, or SQLite reads the whole conversation instead.
+const HAS_FILE: &str = r#"deleted = 0 AND substr(body, 1, 20) = '{"type":"attachment"'"#;
+const HAS_LINK: &str = r#"deleted = 0 AND substr(body, 1, 14) = '{"type":"text"' AND instr(body, '://') > 0"#;
+
 /// A text to search in: without case or accents, and where in the text each
 /// of the characters came from.
 fn folded(text: &str) -> Vec<(char, usize)> {
-    text.char_indices()
-        .flat_map(|(at, character)| {
-            character
-                .nfkd()
-                .filter(|part| !is_combining_mark(*part))
-                .flat_map(char::to_lowercase)
-                .map(move |part| (part, at))
-                .collect::<Vec<_>>()
-        })
-        .collect()
+    let mut characters = Vec::with_capacity(text.len());
+    for (at, character) in text.char_indices() {
+        if character.is_ascii() {
+            characters.push((character.to_ascii_lowercase(), at));
+        } else {
+            let parts = character.nfkd().filter(|part| !is_combining_mark(*part)).flat_map(char::to_lowercase);
+            characters.extend(parts.map(|part| (part, at)));
+        }
+    }
+    characters
+}
+
+/// Something to look for: a word, or a part of one.
+struct Word {
+    characters: Vec<char>,
+    text: String,
 }
 
 /// The words of what someone is looking for.
-fn words(query: &str) -> Vec<Vec<char>> {
+fn words(query: &str) -> Vec<Word> {
     query
         .split_whitespace()
         .map(|word| folded(word).into_iter().map(|(character, _)| character).collect::<Vec<_>>())
         .filter(|word| !word.is_empty())
+        .map(|characters| Word { text: characters.iter().collect(), characters })
         .collect()
 }
 
 /// Where the words are in a text, in bytes and in order. Nothing unless all
 /// of them are.
-fn find(text: &str, words: &[Vec<char>]) -> Option<Vec<Range<usize>>> {
-    let characters = folded(text);
+fn find(text: &str, words: &[Word]) -> Option<Vec<Range<usize>>> {
     let mut found: Vec<Range<usize>> = Vec::new();
-    for word in words {
-        let before = found.len();
-        for start in 0..(characters.len() + 1).saturating_sub(word.len()) {
-            if characters[start..start + word.len()].iter().map(|(character, _)| character).eq(word) {
-                let last = characters[start + word.len() - 1].1;
-                let end = last + text[last..].chars().next().map_or(0, char::len_utf8);
-                found.push(characters[start].1..end);
+    if text.is_ascii() {
+        // Every character is where it was, so there's no need to go through
+        // them one by one.
+        let lower = text.to_ascii_lowercase();
+        for word in words {
+            let mut at = lower.find(&word.text)?;
+            loop {
+                found.push(at..at + word.text.len());
+                let Some(next) = lower[at + 1..].find(&word.text) else { break };
+                at += 1 + next;
             }
         }
-        if found.len() == before {
-            return None;
+    } else {
+        let characters = folded(text);
+        for word in words {
+            let before = found.len();
+            for (start, part) in characters.windows(word.characters.len()).enumerate() {
+                if part.iter().map(|(character, _)| character).eq(&word.characters) {
+                    let last = part[part.len() - 1].1;
+                    let end = last + text[last..].chars().next().map_or(0, char::len_utf8);
+                    found.push(characters[start].1..end);
+                }
+            }
+            if found.len() == before {
+                return None;
+            }
         }
     }
     found.sort_by_key(|range| (range.start, range.end));
@@ -108,16 +134,28 @@ fn snippet(text: &str, found: &[Range<usize>]) -> Vec<Piece> {
     pieces
 }
 
-/// What a message is found by.
-fn texts(body: &MessageBody) -> Vec<String> {
-    match body {
-        MessageBody::Text { text, .. } => vec![crate::markup::plain(text)],
-        MessageBody::Attachment(file) => {
-            let caption = file.caption.as_deref().map(crate::markup::plain);
-            caption.into_iter().chain((!file.voice).then(|| file.name.clone())).collect()
+/// What a message, as it's stored, is found by.
+fn texts(stored: &str) -> Vec<String> {
+    let plain = crate::markup::plain;
+    if let Some(text) = simple_text(stored) {
+        return vec![plain(text)];
+    }
+    match serde_json::from_str(stored) {
+        Ok(MessageBody::Text { text, .. }) => vec![plain(&text)],
+        Ok(MessageBody::Attachment(file)) => {
+            let caption = file.caption.as_deref().map(plain);
+            caption.into_iter().chain((!file.voice).then_some(file.name)).collect()
         }
         _ => Vec::new(),
     }
+}
+
+/// The text of a stored text message, if it can be read off as it is: most
+/// can, and it's much faster than taking the whole message apart.
+fn simple_text(stored: &str) -> Option<&str> {
+    let text = stored.strip_prefix(r#"{"type":"text","text":""#)?;
+    let end = text.find(['"', '\\'])?;
+    text[end..].starts_with('"').then(|| &text[..end])
 }
 
 impl Client {
@@ -129,37 +167,41 @@ impl Client {
             return Ok(Vec::new());
         }
         // Only the ones there are to open: nobody's that's blocked.
-        let conversations: Vec<String> = match conversation_id {
-            Some(id) => vec![id.to_owned()],
+        let conversations: HashSet<String> = match conversation_id {
+            Some(id) => [id.to_owned()].into(),
             None => self.conversations()?.into_iter().map(|conversation| conversation.id).collect(),
         };
-        let mut rows: Vec<(i64, i64)> = Vec::new();
-        for conversation in &conversations {
-            rows.extend(
-                self.db()
-                    .prepare_cached("SELECT received_at, rowid FROM messages WHERE group_id = ?1")?
-                    .query_map(params![conversation], |row| Ok((row.get(0)?, row.get(1)?)))?
-                    .collect::<rusqlite::Result<Vec<_>>>()?,
-            );
-        }
-        rows.sort_unstable_by(|a, b| b.cmp(a));
+        let which = if conversation_id.is_some() { "group_id = ?1" } else { "?1 IS NULL" };
+        let page = format!(
+            "SELECT received_at, rowid, group_id, id, body FROM messages
+             WHERE {which} AND deleted = 0 AND (received_at, rowid) < (?2, ?3)
+             ORDER BY received_at DESC, rowid DESC LIMIT {CHUNK}"
+        );
         let mut hits = Vec::new();
-        for chunk in rows.chunks(CHUNK) {
+        let mut before = Some((i64::MAX, i64::MAX));
+        while let Some((time, row)) = before.take() {
             let mut found: Vec<(String, String, Vec<Piece>)> = Vec::new();
             {
                 let connection = self.db();
-                let mut statement = connection
-                    .prepare_cached("SELECT group_id, id, body FROM messages WHERE rowid = ?1 AND deleted = 0")?;
-                for (_, row) in chunk {
-                    let stored: Option<(String, String, String)> = statement
-                        .query_row(params![row], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
-                        .optional()?;
-                    let Some((conversation, id, body)) = stored else { continue };
-                    let Ok(body) = serde_json::from_str::<MessageBody>(&body) else { continue };
-                    let shown = texts(&body).iter().find_map(|text| Some(snippet(text, &find(text, &words)?)));
+                let mut statement = connection.prepare_cached(&page)?;
+                let mut rows = statement.query(params![conversation_id, time, row])?;
+                let mut read = 0;
+                while let Some(row) = rows.next()? {
+                    read += 1;
+                    if read == CHUNK {
+                        before = Some((row.get(0)?, row.get(1)?));
+                    }
+                    let conversation = row.get_ref(2)?.as_str().map_err(rusqlite::Error::from)?;
+                    if !conversations.contains(conversation) {
+                        continue;
+                    }
+                    let shown = texts(row.get_ref(4)?.as_str().map_err(rusqlite::Error::from)?)
+                        .iter()
+                        .find_map(|text| Some(snippet(text, &find(text, &words)?)));
                     if let Some(shown) = shown {
-                        found.push((conversation, id, shown));
+                        found.push((conversation.to_owned(), row.get(3)?, shown));
                         if hits.len() + found.len() == limit {
+                            before = None;
                             break;
                         }
                     }
@@ -169,9 +211,6 @@ impl Client {
                 if let Some(message) = self.message(&conversation, &id)? {
                     hits.push(Hit { message, snippet });
                 }
-            }
-            if hits.len() >= limit {
-                break;
             }
         }
         Ok(hits)
@@ -213,10 +252,7 @@ impl Client {
         };
         self.stored(
             conversation_id,
-            &format!(
-                "deleted = 0 AND json_extract(body, '$.type') = 'attachment' AND {which}
-                 AND received_at < ?2 ORDER BY received_at DESC LIMIT ?3"
-            ),
+            &format!("{HAS_FILE} AND {which} AND received_at < ?2 ORDER BY received_at DESC LIMIT ?3"),
             params![conversation_id, before.unwrap_or(i64::MAX), limit],
         )
     }
@@ -225,8 +261,10 @@ impl Client {
     pub fn shared_links(&self, conversation_id: &str, before: Option<i64>, limit: u32) -> Result<Vec<SharedLink>> {
         let messages = self.stored(
             conversation_id,
-            "deleted = 0 AND (body LIKE '%http://%' OR body LIKE '%https://%') AND json_extract(body, '$.type') = 'text'
-             AND received_at < ?2 ORDER BY received_at DESC LIMIT ?3",
+            &format!(
+                "{HAS_LINK} AND (body LIKE '%http://%' OR body LIKE '%https://%')
+                 AND received_at < ?2 ORDER BY received_at DESC LIMIT ?3"
+            ),
             params![conversation_id, before.unwrap_or(i64::MAX), limit],
         )?;
         let mut found = Vec::new();
@@ -297,6 +335,42 @@ mod tests {
         assert_eq!(shown("nothing like it", "cafe"), None);
         assert_eq!(shown("only one of them", "one two"), None);
         assert!(words("  \u{301} ").is_empty());
+    }
+
+    #[test]
+    fn a_stored_text_is_read_off_only_if_it_is_simple() {
+        let stored = |text: &str| {
+            serde_json::to_string(&MessageBody::Text { text: text.into(), reply_to: Some("1".into()), link: None })
+                .unwrap()
+        };
+        for text in ["", "hello", "{}", "Ünïcödé 🎉", "a, b: c"] {
+            assert_eq!(simple_text(&stored(text)), Some(text));
+        }
+        for text in ["two\nlines", "\"said\"", "C:\\", "ends in \"", "\u{1}"] {
+            assert_eq!(simple_text(&stored(text)), None, "{text:?}");
+            assert_eq!(texts(&stored(text)), [text]);
+        }
+        assert_eq!(simple_text(r#"{"type":"notice","text":"Left"}"#), None);
+        assert!(texts("not a message").is_empty());
+    }
+
+    #[test]
+    fn files_and_links_are_found_without_reading_everything() {
+        let dir = tempfile::tempdir().unwrap();
+        let connection = crate::store::open(&dir.path().join("tether.db"), &[1; 32]).unwrap();
+        for (which, index) in [(HAS_FILE, "messages_files"), (HAS_LINK, "messages_links")] {
+            let plan: String = connection
+                .query_row(
+                    &format!(
+                        "EXPLAIN QUERY PLAN SELECT id FROM messages WHERE group_id = ?1 AND {which}
+                         AND received_at < ?2 ORDER BY received_at DESC LIMIT ?3"
+                    ),
+                    params!["", 1, 1],
+                    |row| row.get(3),
+                )
+                .unwrap();
+            assert!(plan.contains(index), "{plan}");
+        }
     }
 
     #[test]
