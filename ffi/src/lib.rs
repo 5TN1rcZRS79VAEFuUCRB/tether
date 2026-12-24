@@ -299,6 +299,55 @@ impl TetherClient {
         Ok(self.client.messages(&conversation_id, before, limit)?.into_iter().map(Into::into).collect())
     }
 
+    /// Messages with all of these words (or parts of words) in them, the
+    /// newest first; in one conversation, or in all of them.
+    pub fn search(&self, query: String, conversation_id: Option<String>, limit: u32) -> Result<Vec<Hit>, TetherError> {
+        Ok(self
+            .client
+            .search(&query, conversation_id.as_deref(), limit as usize)?
+            .into_iter()
+            .map(Into::into)
+            .collect())
+    }
+
+    /// How many messages there are from this one to the newest: what to
+    /// load to show it.
+    pub fn depth(&self, conversation_id: String, message_id: String) -> Result<Option<u32>, TetherError> {
+        Ok(self.client.depth(&conversation_id, &message_id)?)
+    }
+
+    /// A conversation's photos and videos, or its other files: the newest
+    /// first, `limit` of them; `before` is a received_at to page back from.
+    pub fn shared(
+        &self,
+        conversation_id: String,
+        kind: SharedKind,
+        before: Option<i64>,
+        limit: u32,
+    ) -> Result<Vec<Message>, TetherError> {
+        Ok(self.client.shared(&conversation_id, kind.into(), before, limit)?.into_iter().map(Into::into).collect())
+    }
+
+    /// The links in a conversation, like `shared`.
+    pub fn shared_links(
+        &self,
+        conversation_id: String,
+        before: Option<i64>,
+        limit: u32,
+    ) -> Result<Vec<SharedLink>, TetherError> {
+        Ok(self.client.shared_links(&conversation_id, before, limit)?.into_iter().map(Into::into).collect())
+    }
+
+    /// Send messages on to another conversation, as your own.
+    pub async fn forward(
+        &self,
+        conversation_id: String,
+        message_ids: Vec<String>,
+        to: String,
+    ) -> Result<(), TetherError> {
+        call!(self, |client| client.forward(&conversation_id, &message_ids, &to))
+    }
+
     pub fn mark_read(&self, conversation_id: String) -> Result<(), TetherError> {
         Ok(self.client.mark_read(&conversation_id)?)
     }

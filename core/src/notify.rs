@@ -11,6 +11,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use crate::{
     client::Client,
     error::Result,
+    markup::mentions,
     sync::username_or,
     views::{Announcement, AnnouncementKind, Event, MessageBody, NotificationContent, NotificationSettings},
 };
@@ -198,12 +199,12 @@ pub(crate) fn of_message(
             let to_me = reply_to.is_some_and(|target| {
                 sender_of(connection, conversation_id, &target).as_deref() == Some(me.user_id.as_str())
             });
-            let mention = to_me || mentions(&text, &me.username);
+            let mention = to_me || !mentions(&text, &me.username).is_empty();
             (crate::markup::plain(&text), mention, None, AnnouncementKind::Message)
         }
         MessageBody::Attachment(file) => {
             let caption = file.caption.as_deref().map(crate::markup::plain);
-            let mention = caption.as_deref().is_some_and(|caption| mentions(caption, &me.username));
+            let mention = caption.as_deref().is_some_and(|caption| !mentions(caption, &me.username).is_empty());
             let picture = file.mime.starts_with("image/").then(|| file.clone());
             (file.summary(caption.as_deref()), mention, picture, AnnouncementKind::Message)
         }
@@ -355,17 +356,6 @@ fn sender_of(connection: &Connection, conversation_id: &str, message_id: &str) -
         .flatten()
 }
 
-/// Whether `text` has `@username` in it, as a word of its own.
-fn mentions(text: &str, username: &str) -> bool {
-    let (text, username) = (text.to_lowercase(), username.to_lowercase());
-    let part = |letter: char| letter.is_alphanumeric() || letter == '_';
-    text.match_indices(&format!("@{username}")).any(|(at, found)| {
-        // A dot belongs to a name too, but not at its end.
-        let after = text[at + found.len()..].trim_start_matches('.');
-        !text[..at].chars().next_back().is_some_and(part) && !after.chars().next().is_some_and(part)
-    })
-}
-
 fn settings(connection: &Connection) -> NotificationSettings {
     connection
         .query_row("SELECT value FROM preferences WHERE name = ?1", params![SETTINGS], |row| row.get::<_, String>(0))
@@ -405,20 +395,5 @@ impl Client {
             params![crate::now_ms()],
             |row| row.get(0),
         )?)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_name_counts_only_as_a_word() {
-        for text in ["@bob", "hey @Bob, look", "(@bob)", "ok @bob.", "@bobby and @bob", "@bob... hm"] {
-            assert!(mentions(text, "bob"), "{text}");
-        }
-        for text in ["bob", "@bobby", "me@bob", "@bob_2", "@bob.smith", "@ bob"] {
-            assert!(!mentions(text, "bob"), "{text}");
-        }
     }
 }

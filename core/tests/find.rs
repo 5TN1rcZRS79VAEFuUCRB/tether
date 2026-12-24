@@ -7,10 +7,7 @@ use common::{fake_livekit, server, sync_all, texts};
 use tether_core::{Client, Hit, MessageBody, SharedKind};
 
 fn shown(hit: &Hit) -> String {
-    hit.snippet
-        .iter()
-        .map(|piece| if piece.hit { format!("[{}]", piece.text) } else { piece.text.clone() })
-        .collect()
+    hit.snippet.iter().map(|piece| if piece.hit { format!("[{}]", piece.text) } else { piece.text.clone() }).collect()
 }
 
 #[tokio::test(flavor = "multi_thread")]

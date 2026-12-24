@@ -24,6 +24,8 @@ pub struct Span {
     pub code: bool,
     /// The address, when it's a link.
     pub link: Option<String>,
+    /// An `@username` of someone in the conversation.
+    pub mention: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -81,6 +83,67 @@ pub fn format(text: &str) -> Vec<Block> {
     }
     flush(&mut blocks, &mut paragraph, &mut quote);
     blocks
+}
+
+/// The text, formatted, with the `@username`s of these people marked.
+pub fn format_for(text: &str, people: &[String]) -> Vec<Block> {
+    let mut blocks = format(text);
+    if !people.is_empty() && text.contains('@') {
+        for block in &mut blocks {
+            match block {
+                Block::Paragraph(spans) | Block::Quote(spans) | Block::Item { spans, .. } => {
+                    *spans = std::mem::take(spans).into_iter().flat_map(|span| mark(span, people)).collect();
+                }
+                Block::Code(_) => {}
+            }
+        }
+    }
+    blocks
+}
+
+/// One span, cut up where it mentions someone.
+fn mark(span: Span, people: &[String]) -> Vec<Span> {
+    if span.code || span.link.is_some() {
+        return vec![span];
+    }
+    let mut found: Vec<Range<usize>> = people.iter().flat_map(|name| mentions(&span.text, name)).collect();
+    if found.is_empty() {
+        return vec![span];
+    }
+    found.sort_by_key(|range| range.start);
+    let mut spans = Vec::new();
+    let mut done = 0;
+    let mut push = |range: Range<usize>, mention: bool| {
+        if !range.is_empty() {
+            spans.push(Span { text: span.text[range].to_owned(), mention, ..span.clone() });
+        }
+    };
+    for range in found {
+        push(done..range.start, false);
+        done = range.end;
+        push(range, true);
+    }
+    push(done..span.text.len(), false);
+    spans
+}
+
+/// Where `text` has `@username` in it, as a word of its own.
+pub fn mentions(text: &str, username: &str) -> Vec<Range<usize>> {
+    let part = |letter: char| letter.is_alphanumeric() || letter == '_';
+    let length = username.len();
+    text.match_indices('@')
+        .filter_map(|(at, _)| {
+            let found = at..at + 1 + length;
+            // Usernames are plain ASCII, so a letter's case never changes its length.
+            if !text.get(at + 1..found.end)?.eq_ignore_ascii_case(username) {
+                return None;
+            }
+            // A dot belongs to a name too, but not at its end.
+            let after = text[found.end..].trim_start_matches('.');
+            let whole = !text[..at].chars().next_back().is_some_and(part) && !after.chars().next().is_some_and(part);
+            whole.then_some(found)
+        })
+        .collect()
 }
 
 /// The text without its markers, for previews and notifications.
@@ -380,6 +443,35 @@ impl<'a> Inline<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_name_counts_only_as_a_word() {
+        for text in ["@bob", "hey @Bob, look", "(@bob)", "ok @bob.", "@bobby and @bob", "@bob... hm"] {
+            assert!(!mentions(text, "bob").is_empty(), "{text}");
+        }
+        for text in ["bob", "@bobby", "me@bob", "@bob_2", "@bob.smith", "@ bob", "@bo", "é@"] {
+            assert!(mentions(text, "bob").is_empty(), "{text}");
+        }
+    }
+
+    #[test]
+    fn people_are_marked() {
+        let people = ["bob".to_owned(), "mia.k".to_owned()];
+        let mention = |text: &str| Span { mention: true, ..span(text) };
+        assert_eq!(
+            format_for("hi @Bob and @mia.k, not @sam or `@bob`", &people),
+            [Block::Paragraph(vec![
+                span("hi "),
+                mention("@Bob"),
+                span(" and "),
+                mention("@mia.k"),
+                span(", not @sam or "),
+                Span { code: true, ..span("@bob") },
+            ])]
+        );
+        let Block::Paragraph(bold) = &format_for("**ask @bob**", &people)[0] else { panic!() };
+        assert_eq!(bold, &[Span { bold: true, ..span("ask ") }, Span { bold: true, ..mention("@bob") }]);
+    }
 
     fn span(text: &str) -> Span {
         Span { text: text.into(), ..Default::default() }

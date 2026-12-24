@@ -262,6 +262,10 @@ pub enum MessageBody {
         video: bool,
         /// Everyone has left, so there's nothing to join.
         ended: bool,
+        /// What to say about it, like "Missed call" or "Call · 12:30".
+        text: String,
+        /// It rang here, and nobody answered.
+        missed: bool,
     },
     /// Something happened in the conversation, such as someone joining.
     Notice {
@@ -326,12 +330,14 @@ pub struct TextSpan {
     pub code: bool,
     /// The address, when it's a link.
     pub link: Option<String>,
+    /// An `@username` of someone in the conversation.
+    pub mention: bool,
 }
 
 impl From<core::markup::Span> for TextSpan {
     fn from(span: core::markup::Span) -> Self {
-        let core::markup::Span { text, bold, italic, strike, code, link } = span;
-        Self { text, bold, italic, strike, code, link }
+        let core::markup::Span { text, bold, italic, strike, code, link, mention } = span;
+        Self { text, bold, italic, strike, code, link, mention }
     }
 }
 
@@ -356,11 +362,12 @@ pub enum TextBlock {
 }
 
 /// A message's text, formatted (the part of Markdown that suits chat; see
-/// the core's `markup`). Copying a message should still copy its text.
+/// the core's `markup`), with the `@username`s of `people` marked. Copying a
+/// message should still copy its text.
 #[uniffi::export]
-pub fn format_text(text: String) -> Vec<TextBlock> {
+pub fn format_text(text: String, people: Vec<String>) -> Vec<TextBlock> {
     let spans = |spans: Vec<core::markup::Span>| spans.into_iter().map(Into::into).collect();
-    core::markup::format(&text)
+    core::markup::format_for(&text, &people)
         .into_iter()
         .map(|block| match block {
             core::markup::Block::Paragraph(parts) => TextBlock::Paragraph { spans: spans(parts) },
@@ -399,7 +406,7 @@ pub struct Quote {
 
 impl From<core::Message> for Message {
     fn from(message: core::Message) -> Self {
-        let preview = message.body.preview();
+        let preview = message.preview();
         let link = match &message.body {
             core::MessageBody::Text { link: Some(link), .. } => Some(LinkPreview {
                 url: link.url.clone(),
@@ -421,7 +428,10 @@ impl From<core::Message> for Message {
             body: match message.body {
                 core::MessageBody::Text { text, reply_to, .. } => MessageBody::Text { text, reply_to },
                 core::MessageBody::Attachment(attachment) => MessageBody::Attachment { attachment: attachment.into() },
-                core::MessageBody::Call { call_id, video, ended } => MessageBody::Call { call_id, video, ended },
+                core::MessageBody::Call { call_id, video, ended, record } => {
+                    let summary = record.summary(video, ended, message.outgoing);
+                    MessageBody::Call { call_id, video, ended, text: summary.text, missed: summary.missed }
+                }
                 core::MessageBody::Notice { text } => MessageBody::Notice { text },
                 core::MessageBody::Deleted => MessageBody::Deleted,
             },
@@ -722,6 +732,63 @@ impl From<core::Event> for Event {
     }
 }
 
+/// A message that was searched for.
+#[derive(uniffi::Record)]
+pub struct Hit {
+    pub message: Message,
+    /// The part of it with the words, on one line.
+    pub snippet: Vec<Piece>,
+}
+
+#[derive(uniffi::Record)]
+pub struct Piece {
+    pub text: String,
+    /// One of the words that were searched for.
+    pub hit: bool,
+}
+
+impl From<core::Hit> for Hit {
+    fn from(hit: core::Hit) -> Self {
+        Self {
+            message: hit.message.into(),
+            snippet: hit.snippet.into_iter().map(|piece| Piece { text: piece.text, hit: piece.hit }).collect(),
+        }
+    }
+}
+
+/// What to list of a conversation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum SharedKind {
+    /// Photos and videos.
+    Media,
+    /// Everything else, but voice messages.
+    Files,
+}
+
+impl From<SharedKind> for core::SharedKind {
+    fn from(kind: SharedKind) -> Self {
+        match kind {
+            SharedKind::Media => Self::Media,
+            SharedKind::Files => Self::Files,
+        }
+    }
+}
+
+/// A link in a message.
+#[derive(uniffi::Record)]
+pub struct SharedLink {
+    pub message: Message,
+    pub url: String,
+    /// The page's, if the message has a preview of it.
+    pub title: Option<String>,
+}
+
+impl From<core::SharedLink> for SharedLink {
+    fn from(link: core::SharedLink) -> Self {
+        Self { message: link.message.into(), url: link.url, title: link.title }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -735,9 +802,10 @@ mod tests {
             strike: false,
             code: false,
             link: link.map(Into::into),
+            mention: false,
         };
         assert_eq!(
-            format_text("see https://a.example, ok".into()),
+            format_text("see https://a.example, ok".into(), vec!["bob".into()]),
             [TextBlock::Paragraph {
                 spans: vec![
                     span("see ", None),
@@ -746,6 +814,6 @@ mod tests {
                 ]
             }]
         );
-        assert_eq!(format_text("```\nx\n```".into()), [TextBlock::Code { text: "x".into() }]);
+        assert_eq!(format_text("```\nx\n```".into(), Vec::new()), [TextBlock::Code { text: "x".into() }]);
     }
 }

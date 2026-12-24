@@ -733,7 +733,12 @@ impl Client {
                     if blocked {
                         return Ok(());
                     }
-                    let message = message(MessageBody::Call { call_id: call_id.clone(), video: *video, ended: false, record: Default::default() });
+                    let message = message(MessageBody::Call {
+                        call_id: call_id.clone(),
+                        video: *video,
+                        ended: false,
+                        record: Default::default(),
+                    });
                     if store_message(connection, &message)? {
                         events.push(Event::Message { message, silent: false });
                     }

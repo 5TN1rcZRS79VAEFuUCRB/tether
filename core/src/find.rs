@@ -86,7 +86,8 @@ fn snippet(text: &str, found: &[Range<usize>]) -> Vec<Piece> {
     let mut pieces: Vec<Piece> = Vec::new();
     let mut push = |part: &str, hit: bool| {
         // One line of it.
-        let text: String = part.chars().map(|character| if character.is_whitespace() { ' ' } else { character }).collect();
+        let text: String =
+            part.chars().map(|character| if character.is_whitespace() { ' ' } else { character }).collect();
         if !text.is_empty() {
             pieces.push(Piece { text, hit });
         }
@@ -147,11 +148,12 @@ impl Client {
             let mut found: Vec<(String, String, Vec<Piece>)> = Vec::new();
             {
                 let connection = self.db();
-                let mut statement =
-                    connection.prepare_cached("SELECT group_id, id, body FROM messages WHERE rowid = ?1 AND deleted = 0")?;
+                let mut statement = connection
+                    .prepare_cached("SELECT group_id, id, body FROM messages WHERE rowid = ?1 AND deleted = 0")?;
                 for (_, row) in chunk {
-                    let stored: Option<(String, String, String)> =
-                        statement.query_row(params![row], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?))).optional()?;
+                    let stored: Option<(String, String, String)> = statement
+                        .query_row(params![row], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+                        .optional()?;
                     let Some((conversation, id, body)) = stored else { continue };
                     let Ok(body) = serde_json::from_str::<MessageBody>(&body) else { continue };
                     let shown = texts(&body).iter().find_map(|text| Some(snippet(text, &find(text, &words)?)));
@@ -232,7 +234,8 @@ impl Client {
             let MessageBody::Text { text, link: preview, .. } = &message.body else { continue };
             for range in crate::links(text) {
                 let url = text[range].to_owned();
-                let title = preview.as_ref().filter(|preview| preview.url == url).and_then(|preview| preview.title.clone());
+                let title =
+                    preview.as_ref().filter(|preview| preview.url == url).and_then(|preview| preview.title.clone());
                 if !found.iter().any(|link: &SharedLink| link.message.id == message.id && link.url == url) {
                     found.push(SharedLink { message: message.clone(), url, title });
                 }
