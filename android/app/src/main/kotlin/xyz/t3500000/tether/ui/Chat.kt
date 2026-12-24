@@ -2,11 +2,14 @@ package xyz.t3500000.tether.ui
 
 import android.Manifest
 import android.content.Context
+import android.content.res.Configuration
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import android.view.ContextThemeWrapper
+import android.view.MotionEvent
+import android.widget.FrameLayout
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -76,7 +79,6 @@ import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
-import androidx.compose.material.icons.outlined.EmojiEmotions
 import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
@@ -88,12 +90,14 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
@@ -144,7 +148,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.compose.ui.window.Dialog
 import androidx.core.content.ContextCompat
 import androidx.emoji2.emojipicker.EmojiPickerView
 import java.text.DateFormat
@@ -786,21 +789,35 @@ private fun QuickReactions(mine: String?, onMore: () -> Unit, onPick: (String) -
 /** The same as on iPhones. */
 private val QUICK_REACTIONS = listOf("👍", "❤️", "😂", "😮", "😢", "🙏")
 
-/** Every emoji, searchable, with recently used ones first. */
+/**
+ * Every emoji, to react with: an app can't open the keyboard at its emoji.
+ * (In the message box, the keyboard's own do.)
+ */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun EmojiPicker(onDismiss: () -> Unit, onPick: (String) -> Unit) {
-    Dialog(onDismiss) {
-        Surface(shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth().height(420.dp)) {
-            AndroidView(
-                factory = { context ->
-                    // Its colours come from the theme: follow the phone's light or dark mode.
-                    EmojiPickerView(ContextThemeWrapper(context, android.R.style.Theme_DeviceDefault_DayNight)).apply {
-                        setOnEmojiPickedListener { onPick(it.emoji) }
-                    }
-                },
-                modifier = Modifier.fillMaxSize(),
-            )
-        }
+    ModalBottomSheet(onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+        AndroidView(
+            factory = { context ->
+                // Its headings are a fixed height, and large text was cut in half.
+                val sized = context.createConfigurationContext(
+                    Configuration(context.resources.configuration).apply { fontScale = minOf(fontScale, 1f) },
+                )
+                // Its colours come from the theme: follow the phone's light or dark mode.
+                val picker = EmojiPickerView(ContextThemeWrapper(sized, android.R.style.Theme_DeviceDefault_DayNight))
+                picker.setOnEmojiPickedListener { onPick(it.emoji) }
+                KeepsSwipes(context).apply { addView(picker) }
+            },
+            modifier = Modifier.fillMaxWidth().height(440.dp).padding(horizontal = 12.dp),
+        )
+    }
+}
+
+/** What's in it scrolls, rather than the sheet it's on moving. (The sheet's handle still does.) */
+private class KeepsSwipes(context: Context) : FrameLayout(context) {
+    override fun onInterceptTouchEvent(event: MotionEvent): Boolean {
+        if (event.actionMasked == MotionEvent.ACTION_DOWN) parent?.requestDisallowInterceptTouchEvent(true)
+        return false
     }
 }
 
@@ -1320,10 +1337,9 @@ private fun Composer(
     onSend: () -> Unit,
 ) {
     val focus = remember { FocusRequester() }
-    // The text with its cursor, so an emoji goes in where the cursor is.
+    // The text with its cursor, which goes to the end of a draft or shared text.
     var field by remember { mutableStateOf(TextFieldValue(draft, TextRange(draft.length))) }
     if (field.text != draft) field = TextFieldValue(draft, TextRange(draft.length))
-    var emojis by remember { mutableStateOf(false) }
     // Choosing Reply puts the cursor here.
     LaunchedEffect(replyingTo?.id) {
         if (replyingTo != null) runCatching { focus.requestFocus() }
@@ -1379,13 +1395,10 @@ private fun Composer(
                     if (it.text != draft) onDraft(it.text)
                 },
                 placeholder = { Text(to?.let { "Message $it" } ?: "Message", maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                trailingIcon = {
-                    Row {
-                        IconButton({ emojis = true }, enabled = enabled) { Icon(Icons.Outlined.EmojiEmotions, "Insert an Emoji") }
-                        if (draft.isEmpty()) {
-                            IconButton(onCamera, enabled = enabled) { Icon(Icons.Outlined.PhotoCamera, "Take Photo") }
-                        }
-                    }
+                trailingIcon = if (draft.isEmpty()) {
+                    { IconButton(onCamera, enabled = enabled) { Icon(Icons.Outlined.PhotoCamera, "Take Photo") } }
+                } else {
+                    null
                 },
                 enabled = enabled,
                 keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
@@ -1407,17 +1420,6 @@ private fun Composer(
                     }
                 },
             )
-            if (emojis) {
-                EmojiPicker({ emojis = false }) { emoji ->
-                    emojis = false
-                    val start = minOf(field.selection.start, field.selection.end)
-                    val end = maxOf(field.selection.start, field.selection.end)
-                    val text = field.text.replaceRange(start, end, emoji)
-                    field = TextFieldValue(text, TextRange(start + emoji.length))
-                    onDraft(text)
-                    runCatching { focus.requestFocus() }
-                }
-            }
             if (draft.isBlank() && picked.isEmpty()) {
                 FilledIconButton(onRecord, Modifier.padding(start = 8.dp, bottom = 4.dp).size(48.dp), enabled = enabled) {
                     Icon(Icons.Default.Mic, "Record a Voice Message")
