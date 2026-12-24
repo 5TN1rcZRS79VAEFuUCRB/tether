@@ -36,6 +36,11 @@ object DbKey {
         return key
     }
 
+    /** With its database gone too: a new account gets a new key. */
+    fun delete(context: Context) {
+        File(context.noBackupFilesDir, "database.key").delete()
+    }
+
     private fun sealingKey(): SecretKey {
         val keyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
         (keyStore.getKey(ALIAS, null) as? SecretKey)?.let { return it }

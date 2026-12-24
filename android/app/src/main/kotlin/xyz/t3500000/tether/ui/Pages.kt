@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -20,6 +21,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -28,11 +30,14 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.outlined.AlternateEmail
 import androidx.compose.material.icons.outlined.CloudOff
+import androidx.compose.material.icons.outlined.DeleteForever
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Devices
+import androidx.compose.material.icons.outlined.Group
 import androidx.compose.material.icons.outlined.GroupAdd
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Lock
@@ -41,8 +46,10 @@ import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.InputChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
@@ -76,10 +83,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import xyz.t3500000.tether.Tether
 import xyz.t3500000.tether.core.Conversation
 import xyz.t3500000.tether.core.ConversationState
+import xyz.t3500000.tether.core.Person
 import xyz.t3500000.tether.core.TetherClient
-import xyz.t3500000.tether.Tether
 
 /** A page over the list of chats: its name, the way back, and what's on it. */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -108,7 +116,7 @@ internal fun Page(
 fun NewChatPage(tether: Tether, client: TetherClient, onBack: () -> Unit, onGroup: () -> Unit, onOpen: (String) -> Unit) {
     val scope = rememberCoroutineScope()
     // Null until they've been read.
-    var known by remember { mutableStateOf<List<xyz.t3500000.tether.core.Person>?>(null) }
+    var known by remember { mutableStateOf<List<Person>?>(null) }
     var search by rememberSaveable { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -134,19 +142,19 @@ fun NewChatPage(tether: Tether, client: TetherClient, onBack: () -> Unit, onGrou
     Page("New Chat", onBack) { padding ->
         LazyColumn(Modifier.fillMaxSize().padding(padding)) {
             item(key = "search") {
-                OutlinedTextField(
-                    value = search,
-                    onValueChange = { search = it; error = null },
-                    label = { Text("Username") },
-                    leadingIcon = { Icon(Icons.Outlined.AlternateEmail, null) },
-                    trailingIcon = if (busy) ({ CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp) }) else null,
-                    isError = error != null,
-                    supportingText = error?.let { { Text(it) } },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Go),
-                    keyboardActions = KeyboardActions(onGo = { if (wanted.isNotEmpty()) start(wanted) }),
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp).focusRequester(focus),
-                )
+                SearchBox(
+                    search,
+                    if (known.isNullOrEmpty()) "Type a username" else "Search or type a username",
+                    focus,
+                    busy = busy,
+                    // Whoever it's surely about: the only one found, or that username.
+                    onGo = { (found.singleOrNull()?.username ?: searchedUsername(search))?.let(::start) },
+                ) { search = it; error = null }
+            }
+            error?.let { problem ->
+                item(key = "error") {
+                    Text(problem, Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 8.dp), color = MaterialTheme.colorScheme.error)
+                }
             }
             if (wanted.isEmpty()) {
                 item(key = "group") { IconRow("New Group", Icons.Outlined.GroupAdd, onClick = onGroup) }
@@ -175,20 +183,73 @@ fun NewChatPage(tether: Tether, client: TetherClient, onBack: () -> Unit, onGrou
     }
 }
 
+/** People picked for a group: by ticking someone you know, or by username. */
+private class Picked {
+    var names by mutableStateOf<List<String>>(emptyList())
+    var search by mutableStateOf("")
+
+    fun toggle(name: String) {
+        names = if (name in names) names - name else names + name
+    }
+}
+
+/** Who's picked, a box to find more, and everyone you know. */
+private fun LazyListScope.people(tether: Tether, known: List<Person>, picked: Picked, focus: FocusRequester?, enabled: Boolean) {
+    item(key = "search") {
+        SearchBox(picked.search, if (known.isEmpty()) "Type a username" else "Search or type a username", focus) { picked.search = it }
+    }
+    if (picked.names.isNotEmpty()) item(key = "picked") {
+        FlowRow(
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            picked.names.forEach { name ->
+                val picture = known.firstOrNull { it.username == name }?.let { rememberPicture(tether, it.userId) }
+                InputChip(
+                    selected = true,
+                    onClick = { picked.toggle(name) },
+                    label = { Text(name) },
+                    enabled = enabled,
+                    avatar = { Avatar(name, 24.dp, picture) },
+                    trailingIcon = { Icon(Icons.Default.Close, "Remove $name", Modifier.size(18.dp)) },
+                )
+            }
+        }
+    }
+    val wanted = picked.search.trim().removePrefix("@").lowercase()
+    val found = known.filter { it.username.contains(wanted) }.sortedBy { !it.username.startsWith(wanted) }
+    val username = searchedUsername(picked.search)?.takeIf { name -> name !in picked.names && known.none { it.username == name } }
+    if (username != null) item(key = "other") {
+        PersonRow("Add @$username", null, avatarName = username, onClick = { picked.toggle(username); picked.search = "" })
+    }
+    if (found.isNotEmpty()) {
+        item(key = "heading") { SheetHeading("People you know") }
+        items(found, key = { it.userId }) { person ->
+            TickRow(person.username, rememberPicture(tether, person.userId), person.username in picked.names, enabled) {
+                picked.toggle(person.username)
+                // Found, so on to the next.
+                picked.search = ""
+            }
+        }
+    } else if (username == null && picked.names.isEmpty()) {
+        item(key = "nobody") { Nothing("Add people by typing their usernames.") }
+    }
+}
+
 /** A group: its name, and who's in it. */
 @Composable
 fun NewGroupPage(tether: Tether, client: TetherClient, onBack: () -> Unit, onOpen: (String) -> Unit) {
     val scope = rememberCoroutineScope()
     val known = remember { knownPeople(client) }
+    val picked = remember { Picked() }
     var name by rememberSaveable { mutableStateOf("") }
-    var people by remember { mutableStateOf<List<String>>(emptyList()) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     fun create() {
         busy = true
         error = null
         scope.launch {
-            runCatching { client.createGroup(name.trim(), people) }.onSuccess(onOpen).onFailure { error = it.message ?: "That didn't work." }
+            runCatching { client.createGroup(name.trim(), picked.names) }.onSuccess(onOpen).onFailure { error = it.message ?: "That didn't work." }
             busy = false
         }
     }
@@ -198,30 +259,93 @@ fun NewGroupPage(tether: Tether, client: TetherClient, onBack: () -> Unit, onOpe
         bottom = {
             Column(Modifier.fillMaxWidth().padding(16.dp)) {
                 error?.let { Text(it, Modifier.padding(bottom = 8.dp), color = MaterialTheme.colorScheme.error) }
-                Button(::create, Modifier.fillMaxWidth(), enabled = !busy && name.isNotBlank() && people.isNotEmpty()) {
+                Button(::create, Modifier.fillMaxWidth(), enabled = !busy && name.isNotBlank() && picked.names.isNotEmpty()) {
                     Text(
                         when {
                             busy -> "Creating…"
-                            else -> "Create Group"
+                            picked.names.isEmpty() -> "Create Group"
+                            else -> "Create Group of ${picked.names.size + 1}"
                         },
                     )
                 }
             }
         },
     ) { padding ->
-        Column(
-            Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
-        ) {
-            OutlinedTextField(
-                name, { name = it },
-                label = { Text("Group name") },
-                singleLine = true,
-                enabled = !busy,
-                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences, imeAction = ImeAction.Next),
-                modifier = Modifier.fillMaxWidth(),
-            )
-            PeoplePicker(tether, known, scrolls = false) { people = it }
+        LazyColumn(Modifier.fillMaxSize().padding(padding), contentPadding = PaddingValues(bottom = 16.dp)) {
+            item(key = "name") {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                ) {
+                    if (name.isBlank()) {
+                        Box(Modifier.size(52.dp).background(MaterialTheme.colorScheme.primaryContainer, CircleShape), contentAlignment = Alignment.Center) {
+                            Icon(Icons.Outlined.Group, null, tint = MaterialTheme.colorScheme.onPrimaryContainer)
+                        }
+                    } else {
+                        Avatar(name.trim(), 52.dp)
+                    }
+                    OutlinedTextField(
+                        name, { name = it },
+                        label = { Text("Group name") },
+                        singleLine = true,
+                        enabled = !busy,
+                        keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences, imeAction = ImeAction.Next),
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+            people(tether, known, picked, null, !busy)
+        }
+    }
+}
+
+/** More people for a group there is already. */
+@Composable
+fun AddPeoplePage(tether: Tether, client: TetherClient, conversationId: String, onBack: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    val known = remember {
+        val inIt = runCatching { client.conversation(conversationId).members }.getOrDefault(emptyList()).map { it.userId }.toSet()
+        knownPeople(client).filter { it.userId !in inIt }
+    }
+    val picked = remember { Picked() }
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { if (known.isEmpty()) runCatching { focus.requestFocus() } }
+    Page(
+        "Add People",
+        onBack,
+        bottom = {
+            Column(Modifier.fillMaxWidth().padding(16.dp)) {
+                error?.let { Text(it, Modifier.padding(bottom = 8.dp), color = MaterialTheme.colorScheme.error) }
+                Button(
+                    {
+                        busy = true
+                        error = null
+                        scope.launch {
+                            runCatching { client.addMembers(conversationId, picked.names) }.onSuccess { onBack() }
+                                .onFailure { error = it.message ?: "That didn't work." }
+                            busy = false
+                        }
+                    },
+                    Modifier.fillMaxWidth(),
+                    enabled = !busy && picked.names.isNotEmpty(),
+                ) {
+                    Text(
+                        when {
+                            busy -> "Adding…"
+                            picked.names.size == 1 -> "Add ${picked.names.first()}"
+                            picked.names.size > 1 -> "Add ${picked.names.size} People"
+                            else -> "Add"
+                        },
+                    )
+                }
+            }
+        },
+    ) { padding ->
+        LazyColumn(Modifier.fillMaxSize().padding(padding), contentPadding = PaddingValues(bottom = 16.dp)) {
+            people(tether, known, picked, focus, !busy)
         }
     }
 }
@@ -260,7 +384,7 @@ fun LinkDevicePage(client: TetherClient, onBack: () -> Unit) {
                 return@Column
             }
             Text(
-                "On the new device, choose “I already have one”, then type the 12-digit code it shows.",
+                "On the new device, choose “I Already Have One”, then type the 12-digit code it shows.",
                 textAlign = TextAlign.Center,
             )
             OutlinedTextField(
@@ -288,6 +412,7 @@ fun LinkDevicePage(client: TetherClient, onBack: () -> Unit) {
 fun AccountPage(tether: Tether, client: TetherClient, onBack: () -> Unit, onLink: () -> Unit, onNotifications: () -> Unit) {
     var me by remember(client) { mutableStateOf(client.account()) }
     var renaming by remember { mutableStateOf(false) }
+    var deleting by remember { mutableStateOf(false) }
     val picture = rememberPicture(tether, me.userId)
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
@@ -339,14 +464,16 @@ fun AccountPage(tether: Tether, client: TetherClient, onBack: () -> Unit, onLink
             SheetRow(if (picture == null) "Choose Picture" else "Change Picture", Icons.Outlined.Image) { if (!busy) choose() }
             if (picture != null) SheetRow("Remove Picture", Icons.Outlined.DeleteOutline) { if (!busy) apply(null) }
             SheetHeading("This phone")
-            SheetRow("Notifications", Icons.Outlined.Notifications, onClick = onNotifications)
+            SheetRow("Notifications", Icons.Outlined.Notifications, more = true, onClick = onNotifications)
             SheetHeading("Devices")
-            SheetRow("Link a Device", Icons.Outlined.Devices, onClick = onLink)
+            SheetRow("Link a Device", Icons.Outlined.Devices, detail = "Use Tether on a computer or another phone too", more = true, onClick = onLink)
             SheetHeading("Recovery key")
             RecoverySection(client, enabled = !busy)
             SheetHeading("About")
             SheetRow("Privacy Policy", Icons.Outlined.Lock) { runCatching { uris.openUri(PRIVACY) } }
             SheetRow("Terms of Use", Icons.Outlined.Description) { runCatching { uris.openUri(TERMS) } }
+            HorizontalDivider(Modifier.padding(vertical = 8.dp))
+            SheetRow("Delete Account", Icons.Outlined.DeleteForever, MaterialTheme.colorScheme.error) { deleting = true }
             Text(
                 listOfNotNull(version?.let { "Tether $it" }, tether.serverUrl.substringAfter("://")).joinToString(" · "),
                 Modifier.padding(top = 16.dp),
@@ -355,7 +482,46 @@ fun AccountPage(tether: Tether, client: TetherClient, onBack: () -> Unit, onLink
             )
         }
     }
+    if (deleting) DeleteAccount(tether, me.username) { deleting = false }
     if (renaming) RenameSelf(client, me.username, onDone = { renaming = false }) { me = client.account(); renaming = false }
+}
+
+/** For good, so it takes typing your username. */
+@Composable
+private fun DeleteAccount(tether: Tether, username: String, onDone: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    var typed by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    Ask(
+        "Delete your account?",
+        if (busy) "Deleting…" else "Delete Account",
+        !busy && typed.trim().lowercase() == username,
+        { if (!busy) onDone() },
+        {
+            busy = true
+            error = null
+            scope.launch {
+                runCatching { tether.deleteAccount(username) }.onFailure { error = it.message ?: "Couldn't delete it." }
+                busy = false
+            }
+        },
+        danger = true,
+    ) {
+        Text(
+            "This can't be undone. Your account, its backup and the files you sent are deleted from the server, all your devices are " +
+                "signed out, and everything in Tether on this phone is erased. People keep the messages you already sent them.",
+        )
+        OutlinedTextField(
+            typed, { typed = it },
+            label = { Text("Type $username to go on") },
+            singleLine = true,
+            enabled = !busy,
+            isError = error != null,
+            supportingText = error?.let { { Text(it) } },
+            keyboardOptions = KeyboardOptions(autoCorrectEnabled = false),
+        )
+    }
 }
 
 private const val PRIVACY = "https://github.com/5TN1rcZRS79VAEFuUCRB/tether/blob/main/PRIVACY.md"
@@ -383,7 +549,7 @@ private fun RenameSelf(client: TetherClient, current: String, onDone: () -> Unit
             singleLine = true,
             enabled = !busy,
             isError = error != null,
-            supportingText = error?.let { { Text(it) } },
+            supportingText = (error ?: USERNAMES.takeIf { wanted.length >= 3 && searchedUsername(wanted) != wanted })?.let { { Text(it) } },
             keyboardOptions = KeyboardOptions(autoCorrectEnabled = false),
         )
         Text(
@@ -450,7 +616,7 @@ fun ColumnScope.OfflineBar(tether: Tether) {
 
 /** A row with its icon in a circle, lined up with the people under it. */
 @Composable
-private fun IconRow(text: String, icon: ImageVector, onClick: () -> Unit) {
+internal fun IconRow(text: String, icon: ImageVector, onClick: () -> Unit) {
     Row(
         Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = onClick).padding(horizontal = 24.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,

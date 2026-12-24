@@ -78,14 +78,19 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.ImeAction
@@ -244,15 +249,26 @@ private fun Signedin(
 ) {
     // The pages over the list of chats, the last one on top.
     var pages by rememberSaveable { mutableStateOf(emptyList<String>()) }
-    fun back() { pages = pages.dropLast(1) }
-    fun openChat(id: String) { pages = listOf(CHAT + id) }
+    /** The pages about the chat that's open, over it, so it's still there as it was underneath. */
+    var over by rememberSaveable { mutableStateOf(emptyList<String>()) }
+    /** The message a chat should open at, for the moment that takes. */
+    var goTo by remember { mutableStateOf<Pair<String, String>?>(null) }
+    val focus = LocalFocusManager.current
+    fun back() { pages = pages.dropLast(1); over = emptyList() }
+    fun overBack() { over = over.dropLast(1) }
+    fun go(page: String) { focus.clearFocus(); over = over + page }
+    fun openChat(id: String, message: String? = null) {
+        goTo = message?.let { id to it }
+        pages = listOf(CHAT + id)
+        over = emptyList()
+    }
     val requested by tether.openRequest.collectAsStateWithLifecycle()
     LaunchedEffect(requested) {
-        requested?.let(::openChat)
+        requested?.let { openChat(it) }
         tether.openRequest.value = null
     }
     val shared by tether.shareRequest.collectAsStateWithLifecycle()
-    LaunchedEffect(shared) { if (shared != null) pages = listOf(SHARE) }
+    LaunchedEffect(shared) { if (shared != null) { pages = listOf(SHARE); over = emptyList() } }
 
     // On a tablet the list stays beside what's open.
     val window = LocalConfiguration.current
@@ -265,8 +281,8 @@ private fun Signedin(
                 tether, client,
                 selected = pages.firstOrNull()?.takeIf { wide && it.startsWith(CHAT) }?.removePrefix(CHAT),
                 onOpen = ::openChat,
-                onNew = { pages = listOf(NEW_CHAT) },
-                onAccount = { pages = listOf(ACCOUNT) },
+                onNew = { pages = listOf(NEW_CHAT); over = emptyList() },
+                onAccount = { pages = listOf(ACCOUNT); over = emptyList() },
             )
         }
     }
@@ -275,8 +291,8 @@ private fun Signedin(
             when {
                 page == null && wide -> Message("Tether", "Choose a chat, or start a new one.")
                 page == null -> list()
-                page == NEW_CHAT -> NewChatPage(tether, client, ::back, onGroup = { pages = pages + NEW_GROUP }, onOpen = ::openChat)
-                page == NEW_GROUP -> NewGroupPage(tether, client, ::back, onOpen = ::openChat)
+                page == NEW_CHAT -> NewChatPage(tether, client, ::back, onGroup = { pages = pages + NEW_GROUP }, onOpen = { openChat(it) })
+                page == NEW_GROUP -> NewGroupPage(tether, client, ::back, onOpen = { openChat(it) })
                 page == ACCOUNT -> AccountPage(
                     tether, client, ::back,
                     onLink = { pages = pages + LINK },
@@ -295,13 +311,42 @@ private fun Signedin(
                 }
                 else -> {
                     val conversation = page.removePrefix(CHAT)
-                    Chat(
-                        tether, client, conversation,
-                        onBack = ::back,
-                        onOpen = ::openChat,
-                        onCall = { video -> onCall(conversation, video) },
-                        onJoin = { call, video -> onJoin(conversation, call, video) },
-                    )
+                    // Screen readers don't read what's covered.
+                    Box(if (over.isEmpty()) Modifier else Modifier.clearAndSetSemantics {}) {
+                        Chat(
+                            tether, client, conversation,
+                            goTo = goTo?.takeIf { it.first == conversation }?.second,
+                            onThere = { goTo = null },
+                            onBack = ::back,
+                            onDetails = { go(DETAILS) },
+                            onForward = { go(FORWARD + it.joinToString(",")) },
+                            onCall = { video -> onCall(conversation, video) },
+                            onJoin = { call, video -> onJoin(conversation, call, video) },
+                        )
+                    }
+                    Pages(over, ::overBack) { top ->
+                        when {
+                            top == null -> Box(Modifier.fillMaxSize())
+                            top == DETAILS -> DetailsPage(
+                                tether, client, conversation, ::overBack,
+                                onOpen = { openChat(it) },
+                                onCall = { video -> onCall(conversation, video) },
+                                onSearch = { go(SEARCH) },
+                                onShared = { go(SHARED) },
+                                onAddPeople = { go(ADD_PEOPLE) },
+                                onForward = { go(FORWARD + it.joinToString(",")) },
+                                onGone = ::back,
+                            )
+                            top == SEARCH -> SearchChatPage(tether, client, conversation, ::overBack) { openChat(conversation, it) }
+                            top == SHARED -> SharedPage(
+                                client, conversation, ::overBack,
+                                onShow = { openChat(conversation, it) },
+                                onForward = { go(FORWARD + it.joinToString(",")) },
+                            )
+                            top == ADD_PEOPLE -> AddPeoplePage(tether, client, conversation, ::overBack)
+                            else -> ForwardPage(tether, client, conversation, top.removePrefix(FORWARD).split(','), ::overBack)
+                        }
+                    }
                 }
             }
         }
@@ -324,6 +369,11 @@ private const val ACCOUNT = "account"
 private const val LINK = "link"
 private const val NOTIFICATIONS = "notifications"
 private const val SHARE = "share"
+private const val DETAILS = "details"
+private const val SEARCH = "search"
+private const val SHARED = "shared"
+private const val ADD_PEOPLE = "add people"
+private const val FORWARD = "forward:"
 
 /** A page, and how many are under it. */
 private data class Place(val page: String?, val depth: Int)
@@ -400,25 +450,38 @@ private fun Onboarding(tether: Tether) {
             Modifier.align(Alignment.Center).widthIn(max = 468.dp).verticalScroll(rememberScrollState()).padding(24.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Box(
-                Modifier.padding(bottom = 16.dp).size(88.dp).clip(RoundedCornerShape(24.dp)).background(Color(0xFF2B4C7E)),
-                contentAlignment = Alignment.Center,
-            ) { Image(painterResource(R.drawable.ic_launcher_foreground), null, Modifier.requiredSize(132.dp)) }
-            Text("Tether", style = MaterialTheme.typography.displaySmall)
-            Text(
-                "Messages and calls only the people in them can read.",
-                Modifier.padding(top = 8.dp, bottom = 32.dp),
-                textAlign = TextAlign.Center,
-                style = MaterialTheme.typography.bodyLarge,
-            )
+            if (step == Step.Welcome) {
+                Box(
+                    Modifier.padding(bottom = 16.dp).size(88.dp).clip(RoundedCornerShape(24.dp)).background(Color(0xFF2B4C7E)),
+                    contentAlignment = Alignment.Center,
+                ) { Image(painterResource(R.drawable.ic_launcher_foreground), null, Modifier.requiredSize(132.dp)) }
+                Text("Tether", style = MaterialTheme.typography.displaySmall)
+                Text(
+                    "Messages and calls only the people in them can read.",
+                    Modifier.padding(top = 8.dp, bottom = 32.dp),
+                    textAlign = TextAlign.Center,
+                    style = MaterialTheme.typography.bodyLarge,
+                )
+            } else {
+                Text(
+                    when (step) {
+                        Step.SignUp -> "Create an Account"
+                        Step.Link -> "Link This Phone"
+                        else -> "Restore Your Account"
+                    },
+                    Modifier.padding(bottom = 16.dp).semantics { heading() },
+                    textAlign = TextAlign.Center,
+                    style = MaterialTheme.typography.headlineMedium,
+                )
+            }
             when (step) {
                 Step.Welcome -> {
-                    Button({ step = Step.SignUp }, Modifier.fillMaxWidth()) { Text("Create an account") }
+                    Button({ step = Step.SignUp }, Modifier.fillMaxWidth()) { Text("Create an Account") }
                     OutlinedButton({ step = Step.Link }, Modifier.fillMaxWidth().padding(top = 8.dp)) {
-                        Text("I already have one")
+                        Text("I Already Have One")
                     }
                     TextButton({ step = Step.Restore }, Modifier.padding(top = 8.dp)) {
-                        Text("Restore with recovery key")
+                        Text("Restore with Recovery Key")
                     }
                 }
                 Step.SignUp -> SignUp(tether)
@@ -440,8 +503,12 @@ private fun SignUp(tether: Tether) {
     var username by rememberSaveable { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
+    val ready = searchedUsername(username) == username
+    // Ready to type.
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
     val submit = {
-        if (!busy && username.isNotBlank()) {
+        if (!busy && ready) {
             busy = true
             error = null
             scope.launch {
@@ -456,15 +523,16 @@ private fun SignUp(tether: Tether) {
     }
     OutlinedTextField(
         value = username,
-        onValueChange = { username = it.lowercase().filter { char -> !char.isWhitespace() } },
+        onValueChange = { username = it.lowercase().filter { char -> !char.isWhitespace() }.take(32); error = null },
         label = { Text("Username") },
-        supportingText = { Text(error ?: "Others find you by this. Letters, numbers, . _ -") },
-        isError = error != null,
+        // What it may be, plainer once it's something else.
+        supportingText = { Text(error ?: "People find you by it. $USERNAMES") },
+        isError = error != null || (!ready && username.length >= 3),
         singleLine = true,
         enabled = !busy,
         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
         keyboardActions = KeyboardActions(onGo = { submit() }),
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier.fillMaxWidth().focusRequester(focus),
     )
     Text(
         "By creating an account, you agree to the Terms of Use. There's no tolerance for abuse or " +
@@ -474,10 +542,13 @@ private fun SignUp(tether: Tether) {
     )
     val links = LocalUriHandler.current
     TextButton({ links.openUri(TERMS) }) { Text("Read the Terms of Use") }
-    Button({ submit() }, Modifier.fillMaxWidth(), enabled = !busy && username.isNotBlank()) {
-        Text(if (busy) "Creating…" else "Agree and create account")
+    Button({ submit() }, Modifier.fillMaxWidth(), enabled = !busy && ready) {
+        Text(if (busy) "Creating…" else "Agree and Create Account")
     }
 }
+
+/** What a username may be. */
+const val USERNAMES = "3 to 32 letters, numbers, dots or underscores, starting with a letter."
 
 const val TERMS = "https://github.com/5TN1rcZRS79VAEFuUCRB/tether/blob/main/TERMS.md"
 
@@ -536,7 +607,7 @@ private fun Restore(tether: Tether) {
         modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
     )
     Button({ submit() }, Modifier.fillMaxWidth().padding(top = 8.dp), enabled = ready) {
-        Text(if (busy) "Restoring…" else "Restore account")
+        Text(if (busy) "Restoring…" else "Restore Account")
     }
 }
 
@@ -586,7 +657,7 @@ private fun Link(tether: Tether) {
             TextButton({
                 val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, code)
                 context.startActivity(Intent.createChooser(send, "Send the link code"))
-            }) { Text("Send to my computer") }
+            }) { Text("Send to My Computer") }
             Text("Waiting for the other device…", Modifier.padding(top = 8.dp), style = MaterialTheme.typography.bodySmall)
         }
     }

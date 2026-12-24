@@ -8,22 +8,13 @@ import android.icu.lang.UProperty
 import android.icu.text.BreakIterator
 import android.media.ExifInterface
 import android.media.MediaMetadataRetriever
-import android.media.MediaPlayer
 import android.os.Build
 import android.util.LruCache
-import android.view.SurfaceHolder
-import android.view.SurfaceView
-import androidx.compose.animation.core.animate
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.calculatePan
-import androidx.compose.foundation.gestures.calculateZoom
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -47,40 +38,27 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Download
-import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalUriHandler
@@ -100,14 +78,10 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.net.toUri
-import kotlin.math.abs
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import xyz.t3500000.tether.core.Attachment
 import xyz.t3500000.tether.core.LinkPreview
@@ -123,7 +97,7 @@ val INLINE_LIMIT = 20_000_000uL
 val PLAY_LIMIT = 60_000_000uL
 
 /** Opened files, still only in memory, so playing one doesn't fetch it again. */
-private object Fetched {
+internal object Fetched {
     private val files = object : LruCache<String, ByteArray>(40_000_000) {
         override fun sizeOf(key: String, value: ByteArray) = value.size
     }
@@ -189,12 +163,11 @@ fun decode(bytes: ByteArray, longest: Int = 1600): Bitmap? {
 fun Picture(
     client: TetherClient,
     attachment: Attachment,
-    onSave: (() -> Unit)? = null,
+    onOpen: () -> Unit,
     onLongPress: (() -> Unit)? = null,
     square: Dp? = null,
     otherwise: @Composable () -> Unit = {},
 ) {
-    var open by remember(attachment.fileId) { mutableStateOf(false) }
     var failed by remember(attachment.fileId) { mutableStateOf(false) }
     val image by produceState(shown.get(attachment.fileId), attachment.fileId) {
         value = shown.get(attachment.fileId) ?: runCatching {
@@ -210,10 +183,9 @@ fun Picture(
         Image(
             loaded,
             attachment.caption ?: attachment.name,
-            room.combinedClickable(onClickLabel = "Show Larger", onLongClick = onLongPress) { open = true },
+            room.combinedClickable(onClickLabel = "Show Larger", onLongClick = onLongPress, onClick = onOpen),
             contentScale = if (square != null) ContentScale.Crop else ContentScale.Fit,
         )
-        if (open) PictureScreen(client, attachment, loaded, onSave) { open = false }
     } else if (room != null && !failed) {
         // Its room until it's here, so nothing moves when it comes.
         Box(room.background(MaterialTheme.colorScheme.surfaceVariant))
@@ -222,244 +194,86 @@ fun Picture(
     }
 }
 
-/**
- * A picture on the whole screen: pinch or double-tap to zoom, drag to look
- * around. Starts with the chat's copy, then a sharper one.
- */
+/** A picture as small as a grid or a strip shows it, once it's here. */
 @Composable
-private fun PictureScreen(
-    client: TetherClient,
-    attachment: Attachment,
-    small: ImageBitmap,
-    onSave: (() -> Unit)?,
-    onClose: () -> Unit,
-) {
-    val large by produceState<ImageBitmap?>(null, attachment.fileId) {
+internal fun rememberSmall(client: TetherClient, attachment: Attachment): ImageBitmap? {
+    if (attachment.mime.startsWith("video/")) return rememberPoster(client, attachment)
+    val image by produceState(small.get(attachment.fileId) ?: shown.get(attachment.fileId), attachment.fileId) {
+        if (value != null) return@produceState
+        value = runCatching {
+            val bytes = client.downloadAttachment(attachment)
+            withContext(Dispatchers.Default) { decode(bytes, 480)?.asImageBitmap() }
+        }.getOrNull()?.also { small.put(attachment.fileId, it) }
+    }
+    return image
+}
+
+/** Small copies of pictures, for grids of them. */
+private val small = object : LruCache<String, ImageBitmap>(24_000_000) {
+    override fun sizeOf(key: String, value: ImageBitmap) = value.asAndroidBitmap().allocationByteCount
+}
+
+/** A video's first frame, once it's here. */
+@Composable
+internal fun rememberPoster(client: TetherClient, attachment: Attachment): ImageBitmap? {
+    val poster by produceState(shown.get(attachment.fileId), attachment.fileId) {
+        if (value != null || attachment.size >= INLINE_LIMIT) return@produceState
         value = runCatching {
             val bytes = Fetched.get(client, attachment)
-            withContext(Dispatchers.Default) { decode(bytes, 4096)?.asImageBitmap() }
-        }.getOrNull()
+            withContext(Dispatchers.IO) { firstFrame(bytes, 960) }
+        }.getOrNull()?.also { shown.put(attachment.fileId, it) }
     }
-    Dialog(onClose, DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
-        var scale by remember { mutableFloatStateOf(1f) }
-        var offset by remember { mutableStateOf(Offset.Zero) }
-        /** How far it's been pulled up or down, on its way out. */
-        var pull by remember { mutableFloatStateOf(0f) }
-        /** A tap hides everything but the picture. */
-        var buttons by remember { mutableStateOf(true) }
-        val scope = rememberCoroutineScope()
-        val gone = with(LocalDensity.current) { (abs(pull) / (PULL_TO_CLOSE.toPx() * 3)).coerceIn(0f, 0.7f) }
-        Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 1f - gone))) {
-            Image(
-                large ?: small,
-                attachment.caption ?: attachment.name,
-                Modifier
-                    .fillMaxSize()
-                    .pointerInput(Unit) {
-                        detectTapGestures(
-                            onTap = { buttons = !buttons },
-                            onDoubleTap = { at ->
-                                if (scale > 1f) {
-                                    scale = 1f
-                                    offset = Offset.Zero
-                                } else {
-                                    // Into where it was tapped.
-                                    scale = 2.5f
-                                    offset = Offset(size.width / 2f - at.x, size.height / 2f - at.y) * (scale - 1f)
-                                }
-                            },
-                        )
-                    }
-                    .pointerInput(Unit) {
-                        awaitEachGesture {
-                            awaitFirstDown(requireUnconsumed = false)
-                            // A finger is never quite still: only past this does it move anything.
-                            var moved = Offset.Zero
-                            var pinched = 1f
-                            var moving = false
-                            var pulling = false
-                            do {
-                                val event = awaitPointerEvent()
-                                val pan = event.calculatePan()
-                                val zoom = event.calculateZoom()
-                                moved += pan
-                                pinched *= zoom
-                                val several = event.changes.count { it.pressed } > 1
-                                if (!moving && !pulling) {
-                                    val far = moved.getDistance() > viewConfiguration.touchSlop
-                                    if (several || scale > 1f) moving = far || abs(pinched - 1f) > 0.03f
-                                    // Up or down, at its whole size: on its way out.
-                                    else pulling = far && abs(moved.y) > abs(moved.x)
-                                }
-                                if (moving) {
-                                    scale = (scale * zoom).coerceIn(1f, 8f)
-                                    // Kept within the picture's edges.
-                                    val (x, y) = size.width * (scale - 1) / 2 to size.height * (scale - 1) / 2
-                                    offset = Offset((offset.x + pan.x).coerceIn(-x, x), (offset.y + pan.y).coerceIn(-y, y))
-                                } else if (pulling) {
-                                    pull += pan.y
-                                }
-                                if (moving || pulling) event.changes.forEach { if (it.positionChanged()) it.consume() }
-                            } while (event.changes.any { it.pressed })
-                            if (pulling) {
-                                if (abs(pull) > PULL_TO_CLOSE.toPx()) onClose()
-                                else scope.launch { animate(pull, 0f) { at, _ -> pull = at } }
-                            }
-                        }
-                    }
-                    .graphicsLayer {
-                        scaleX = scale
-                        scaleY = scale
-                        translationX = offset.x
-                        translationY = offset.y + pull
-                    },
-                contentScale = ContentScale.Fit,
-            )
-            if (buttons && pull == 0f) Row(
-                Modifier.align(Alignment.TopEnd).safeDrawingPadding().padding(8.dp).background(Color.Black.copy(alpha = 0.4f), CircleShape),
-            ) {
-                onSave?.let { save ->
-                    IconButton(save) { Icon(Icons.Default.Download, "Save", tint = Color.White) }
-                }
-                IconButton(onClose) { Icon(Icons.Default.Close, "Close", tint = Color.White) }
-            }
+    return poster
+}
+
+private fun firstFrame(bytes: ByteArray, longest: Int): ImageBitmap? {
+    val reader = MediaMetadataRetriever()
+    return try {
+        reader.setDataSource(BytesSource(bytes))
+        val frame = if (Build.VERSION.SDK_INT >= 27) {
+            reader.getScaledFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, longest, longest)
+        } else {
+            reader.getFrameAtTime(0)
         }
+        frame?.asImageBitmap()
+    } finally {
+        reader.release()
     }
 }
 
-/** Pulled this far and let go, a picture closes. */
-private val PULL_TO_CLOSE = 96.dp
-
-/** A video in the chat: its first frame, and a tap plays it. */
+/** A video in the chat: its first frame, and a tap plays it on the whole screen. */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun VideoMessage(client: TetherClient, attachment: Attachment) {
-    val scope = rememberCoroutineScope()
-    var loading by remember { mutableStateOf(false) }
-    var failed by remember { mutableStateOf(false) }
-    var playing by remember { mutableStateOf<ByteArray?>(null) }
-    val poster by produceState(shown.get(attachment.fileId), attachment.fileId) {
-        if (attachment.size >= INLINE_LIMIT) return@produceState
-        value = shown.get(attachment.fileId) ?: runCatching {
-            val bytes = Fetched.get(client, attachment)
-            withContext(Dispatchers.IO) {
-                val reader = MediaMetadataRetriever()
-                try {
-                    reader.setDataSource(BytesSource(bytes))
-                    val frame = if (Build.VERSION.SDK_INT >= 27) {
-                        reader.getScaledFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 960, 960)
-                    } else {
-                        reader.getFrameAtTime(0)
-                    }
-                    frame?.asImageBitmap()
-                } finally {
-                    reader.release()
-                }
-            }
-        }.getOrNull()?.also { shown.put(attachment.fileId, it) }
-    }
+fun VideoMessage(client: TetherClient, attachment: Attachment, onOpen: () -> Unit, onLongPress: (() -> Unit)? = null, square: Dp? = null) {
+    val poster = rememberPoster(client, attachment)
+    val room = if (square != null) Modifier.size(square) else Modifier.chatSize(attachment, poster) ?: Modifier.size(240.dp, 135.dp)
     Box(
         Modifier
             .clip(RoundedCornerShape(12.dp))
             .background(Color(0xFF262626))
-            .clickable(enabled = !loading, onClickLabel = "Play") {
-                scope.launch {
-                    loading = true
-                    failed = false
-                    runCatching { Fetched.get(client, attachment) }.onSuccess { playing = it }.onFailure { failed = true }
-                    loading = false
-                }
-            }
+            .combinedClickable(onClickLabel = "Play", onLongClick = onLongPress, onClick = onOpen)
             .semantics { contentDescription = "Video" },
         contentAlignment = Alignment.Center,
     ) {
-        val room = Modifier.chatSize(attachment, poster) ?: Modifier.size(240.dp, 135.dp)
-        poster?.let { Image(it, null, room, contentScale = ContentScale.Fit) } ?: Box(room)
-        Box(Modifier.size(54.dp).background(Color.Black.copy(alpha = 0.6f), CircleShape), contentAlignment = Alignment.Center) {
-            if (loading) CircularProgressIndicator(Modifier.size(28.dp), Color.White) else Icon(Icons.Default.PlayArrow, null, tint = Color.White)
+        poster?.let { Image(it, null, room, contentScale = if (square != null) ContentScale.Crop else ContentScale.Fit) } ?: Box(room)
+        PlayMark()
+        attachment.durationMs?.let { length ->
+            Text(
+                formatDuration(length.toLong()),
+                Modifier.align(Alignment.BottomStart).padding(8.dp)
+                    .background(Color.Black.copy(alpha = 0.6f), CircleShape).padding(horizontal = 8.dp, vertical = 2.dp),
+                color = Color.White,
+                style = MaterialTheme.typography.labelSmall,
+            )
         }
     }
-    if (failed) Text("Couldn't play it", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
-    playing?.let { bytes -> VideoScreen(bytes, onError = { playing = null; failed = true }) { playing = null } }
 }
 
-/** A video on the whole screen, with the way out always in reach. Plays from memory. */
+/** What says a picture is a video. */
 @Composable
-private fun VideoScreen(bytes: ByteArray, onError: () -> Unit, onClose: () -> Unit) {
-    Dialog(onClose, DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
-        val player = remember { MediaPlayer() }
-        var ready by remember { mutableStateOf(false) }
-        var playing by remember { mutableStateOf(false) }
-        var shape by remember { mutableFloatStateOf(16f / 9f) }
-        var position by remember { mutableIntStateOf(0) }
-        fun setPlaying(on: Boolean) {
-            if (!ready) return
-            if (on) player.start() else player.pause()
-            playing = on
-        }
-        DisposableEffect(Unit) {
-            // Stops a voice message that's playing, and gives way to the next one.
-            Playback.claim(player) { onClose() }
-            player.setOnVideoSizeChangedListener { _, width, height -> if (width > 0 && height > 0) shape = width.toFloat() / height }
-            player.setOnPreparedListener { ready = true; setPlaying(true) }
-            player.setOnCompletionListener { playing = false }
-            player.setOnErrorListener { _, _, _ -> onError(); true }
-            runCatching { player.setDataSource(BytesSource(bytes)); player.prepareAsync() }.onFailure { onError() }
-            onDispose {
-                ready = false
-                Playback.release(player)
-                player.release()
-            }
-        }
-        LaunchedEffect(playing) {
-            while (playing && ready) {
-                position = player.currentPosition
-                delay(250)
-            }
-        }
-        Column(Modifier.fillMaxSize().background(Color.Black).safeDrawingPadding()) {
-            IconButton(onClose, Modifier.padding(4.dp)) { Icon(Icons.Default.Close, "Close", tint = Color.White) }
-            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                AndroidView(
-                    { context ->
-                        SurfaceView(context).apply {
-                            holder.addCallback(object : SurfaceHolder.Callback {
-                                override fun surfaceCreated(holder: SurfaceHolder) {
-                                    runCatching { player.setDisplay(holder) }
-                                }
-
-                                override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {}
-
-                                // The phone locked, or another app came up.
-                                override fun surfaceDestroyed(holder: SurfaceHolder) {
-                                    runCatching { setPlaying(false); player.setDisplay(null) }
-                                }
-                            })
-                        }
-                    },
-                    Modifier.aspectRatio(shape),
-                )
-            }
-            Row(Modifier.padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                IconButton({ setPlaying(!playing) }) {
-                    Icon(if (playing) Icons.Default.Pause else Icons.Default.PlayArrow, if (playing) "Pause" else "Play", tint = Color.White)
-                }
-                val length = if (ready) player.duration.coerceAtLeast(1) else 1
-                Slider(
-                    position.toFloat().coerceIn(0f, length.toFloat()),
-                    {
-                        if (ready) {
-                            position = it.toInt()
-                            // To the very spot: the plain seek goes to the whole picture before it, and
-                            // screen recordings can have one at the start only.
-                            if (Build.VERSION.SDK_INT >= 26) player.seekTo(position.toLong(), MediaPlayer.SEEK_CLOSEST) else player.seekTo(position)
-                        }
-                    },
-                    Modifier.weight(1f).padding(horizontal = 8.dp),
-                    valueRange = 0f..length.toFloat(),
-                )
-                Text("${formatDuration(position.toLong())} / ${formatDuration(length.toLong())}", color = Color.White)
-            }
-        }
+internal fun PlayMark(size: Dp = 54.dp) {
+    Box(Modifier.size(size).background(Color.Black.copy(alpha = 0.6f), CircleShape), contentAlignment = Alignment.Center) {
+        Icon(Icons.Default.PlayArrow, null, Modifier.size(size / 2), tint = Color.White)
     }
 }
 
@@ -485,14 +299,20 @@ private fun fewEmoji(text: String): Boolean {
     }
 }
 
-/** A message's text, formatted (see `formatText`), with its links tappable. */
+/** Who can be mentioned where a text is shown, and which of them is you. */
+class Names(val people: List<String>, val me: String)
+
+val LocalNames = compositionLocalOf { Names(emptyList(), "") }
+
+/** A message's text, formatted (see `formatText`), with its links tappable and mentions marked. */
 @Composable
 fun FormattedText(text: String) {
     if (remember(text) { fewEmoji(text) }) {
         Text(text.trim(), fontSize = 40.sp, lineHeight = 48.sp)
         return
     }
-    val blocks = remember(text) { formatText(text) }
+    val names = LocalNames.current
+    val blocks = remember(text, names) { formatText(text, names.people) }
     val uris = LocalUriHandler.current
     val colors = MaterialTheme.colorScheme
     val linkStyle = TextLinkStyles(SpanStyle(colors.primary, textDecoration = TextDecoration.Underline))
@@ -507,7 +327,15 @@ fun FormattedText(text: String) {
                 fontWeight = if (span.bold) FontWeight.Bold else null,
                 fontStyle = if (span.italic) FontStyle.Italic else null,
                 textDecoration = if (decorations.isEmpty()) null else TextDecoration.combine(decorations),
-            ).merge(if (span.code) codeStyle else null)
+            ).merge(if (span.code) codeStyle else null).merge(
+                when {
+                    !span.mention -> null
+                    // You're the one to look: marked, not just coloured.
+                    span.text.drop(1).equals(names.me, ignoreCase = true) ->
+                        SpanStyle(colors.onPrimaryContainer, fontWeight = FontWeight.Medium, background = colors.primaryContainer)
+                    else -> SpanStyle(colors.primary, fontWeight = FontWeight.Medium)
+                },
+            )
             withStyle(style) {
                 val link = span.link
                 if (link != null) {
@@ -569,7 +397,8 @@ fun LinkCard(client: TetherClient, link: LinkPreview) {
             }
         }
         link.media?.takeIf { it.size < INLINE_LIMIT }?.let {
-            if (it.mime.startsWith("video/")) VideoMessage(client, it) else Picture(client, it)
+            val open = LocalViewer.current
+            if (it.mime.startsWith("video/")) VideoMessage(client, it, { open(Sight(it)) }) else Picture(client, it, { open(Sight(it)) })
         }
     }
 }
@@ -581,20 +410,7 @@ class Outgoing(val name: String, val mime: String, val bytes: ByteArray, val pre
 fun previewOf(mime: String, bytes: ByteArray): ImageBitmap? = runCatching {
     when {
         mime.startsWith("image/") -> decode(bytes, 1200)?.asImageBitmap()
-        mime.startsWith("video/") -> {
-            val reader = MediaMetadataRetriever()
-            try {
-                reader.setDataSource(BytesSource(bytes))
-                val frame = if (Build.VERSION.SDK_INT >= 27) {
-                    reader.getScaledFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 1200, 1200)
-                } else {
-                    reader.getFrameAtTime(0)
-                }
-                frame?.asImageBitmap()
-            } finally {
-                reader.release()
-            }
-        }
+        mime.startsWith("video/") -> firstFrame(bytes, 1200)
         else -> null
     }
 }.getOrNull()

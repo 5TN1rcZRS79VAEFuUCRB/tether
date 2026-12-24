@@ -4,22 +4,35 @@ import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.outlined.Chat
 import androidx.compose.material.icons.automirrored.outlined.Logout
 import androidx.compose.material.icons.outlined.Block
+import androidx.compose.material.icons.outlined.Call
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Image
@@ -27,20 +40,28 @@ import androidx.compose.material.icons.outlined.MusicNote
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.NotificationsOff
 import androidx.compose.material.icons.outlined.PersonAdd
+import androidx.compose.material.icons.outlined.PersonRemove
+import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material.icons.outlined.Report
+import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.VerifiedUser
+import androidx.compose.material.icons.outlined.Videocam
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -48,6 +69,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -55,40 +77,64 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import xyz.t3500000.tether.Tether
-import xyz.t3500000.tether.core.Conversation
 import xyz.t3500000.tether.core.ConversationKind
 import xyz.t3500000.tether.core.ConversationState
+import xyz.t3500000.tether.core.Event
+import xyz.t3500000.tether.core.Message
+import xyz.t3500000.tether.core.MessageBody
 import xyz.t3500000.tether.core.Person
+import xyz.t3500000.tether.core.SharedKind
 import xyz.t3500000.tether.core.TetherClient
+import xyz.t3500000.tether.toast
 
-private enum class Asking { AddPeople, Rename, Safety, Leave, Block, Report }
+private enum class Asking { Rename, Safety, Leave, Block, Report, Remove }
 
 /** Who's in a conversation, and everything to do with it that isn't a message. */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun Details(
+fun DetailsPage(
     tether: Tether,
     client: TetherClient,
-    conversation: Conversation,
+    conversationId: String,
+    onBack: () -> Unit,
     onOpen: (String) -> Unit,
-    /** Something here changed it. */
-    onChanged: () -> Unit,
+    onCall: (Boolean) -> Unit,
+    onSearch: () -> Unit,
+    onShared: () -> Unit,
+    onAddPeople: () -> Unit,
+    onForward: (List<String>) -> Unit,
     /** You left it, or blocked them. */
     onGone: () -> Unit,
-    onDone: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+    var loaded by remember { mutableStateOf(runCatching { client.conversation(conversationId) }.getOrNull()) }
+    /** The newest few photos and videos. */
+    var photos by remember { mutableStateOf<List<Message>>(emptyList()) }
+    suspend fun reload() {
+        withContext(Dispatchers.IO) {
+            runCatching { client.conversation(conversationId) to client.shared(conversationId, SharedKind.MEDIA, null, 12u) }
+        }.onSuccess { (conversation, newest) -> loaded = conversation; photos = newest }
+    }
+    val onChanged: () -> Unit = { scope.launch { reload() } }
+    LaunchedEffect(conversationId) {
+        reload()
+        tether.events.collect { if (it is Event.ConversationsChanged || it is Event.Message) reload() }
+    }
+    val conversation = loaded ?: return
     val group = conversation.kind == ConversationKind.GROUP
     val active = conversation.state == ConversationState.ACTIVE
     val person = conversation.members.firstOrNull().takeIf { !group }
     var asking by remember { mutableStateOf<Asking?>(null) }
     var muting by remember { mutableStateOf(false) }
+    /** Someone in the group who was tapped. */
+    var member by remember { mutableStateOf<Person?>(null) }
+    var viewing by remember { mutableStateOf<Sight?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
     val picture = rememberPicture(tether, pictureId(conversation))
@@ -109,85 +155,148 @@ fun Details(
             client.setGroupPicture(conversation.id, bytes, mime)
         }
     }
+    fun choosePicture() = pick.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
 
-    ModalBottomSheet(onDone, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
-        Column(
-            Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).navigationBarsPadding().padding(bottom = 16.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            Avatar(conversation.title, 96.dp, picture)
-            Text(
-                conversation.title,
-                Modifier.padding(horizontal = 24.dp, vertical = 12.dp),
-                style = MaterialTheme.typography.headlineSmall,
-                textAlign = TextAlign.Center,
-            )
-            if (asking == null) error?.let {
-                Text(it, Modifier.padding(horizontal = 24.dp), color = MaterialTheme.colorScheme.error, textAlign = TextAlign.Center)
+    Page("Details", onBack) { padding ->
+        LazyColumn(Modifier.fillMaxSize().padding(padding), contentPadding = PaddingValues(bottom = 24.dp)) {
+            item(key = "who") {
+                Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    val change = if (group && active) {
+                        Modifier.clip(CircleShape).clickable(enabled = !busy, onClickLabel = "Change Picture", role = Role.Button) { choosePicture() }
+                    } else {
+                        Modifier
+                    }
+                    Box(change, contentAlignment = Alignment.Center) {
+                        Avatar(conversation.title, 112.dp, picture)
+                        if (busy && asking == null) CircularProgressIndicator(Modifier.size(112.dp))
+                    }
+                    Text(
+                        conversation.title,
+                        Modifier.padding(top = 12.dp),
+                        style = MaterialTheme.typography.headlineSmall,
+                        textAlign = TextAlign.Center,
+                    )
+                    val under = when {
+                        conversation.state == ConversationState.LEFT -> "You're no longer in it"
+                        group -> "${conversation.members.size + 1} people"
+                        person?.blocked == true -> "Blocked"
+                        person?.verified == true -> "Safety number verified"
+                        else -> null
+                    }
+                    under?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                    if (asking == null) error?.let {
+                        Text(it, Modifier.padding(top = 8.dp), color = MaterialTheme.colorScheme.error, textAlign = TextAlign.Center)
+                    }
+                }
+            }
+            item(key = "actions") {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                ) {
+                    if (active) {
+                        QuickButton("Call", Icons.Outlined.Call) { onCall(false) }
+                        QuickButton("Video", Icons.Outlined.Videocam) { onCall(true) }
+                        QuickButton(
+                            if (conversation.muted) "Unmute" else "Mute",
+                            if (conversation.muted) Icons.Outlined.Notifications else Icons.Outlined.NotificationsOff,
+                        ) { if (conversation.muted) act { client.setMuted(conversation.id, false, null) } else muting = true }
+                    }
+                    QuickButton("Search", Icons.Outlined.Search, onSearch)
+                }
+            }
+            if (conversation.muted) item(key = "muted") {
+                Text(
+                    mutedNote(context, conversation),
+                    Modifier.fillMaxWidth().padding(start = 24.dp, end = 24.dp, bottom = 8.dp),
+                    style = MaterialTheme.typography.bodySmall,
+                    textAlign = TextAlign.Center,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            item(key = "shared") {
+                SheetRow("Photos, Files and Links", Icons.Outlined.PhotoLibrary, more = true, onClick = onShared)
+                if (photos.isNotEmpty()) {
+                    LazyRow(
+                        Modifier.padding(bottom = 8.dp),
+                        contentPadding = PaddingValues(horizontal = 24.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        items(photos, key = { it.id }) { message ->
+                            val attachment = (message.body as MessageBody.Attachment).attachment
+                            Box(
+                                Modifier.size(84.dp).clip(RoundedCornerShape(10.dp)).background(MaterialTheme.colorScheme.surfaceVariant)
+                                    .clickable { if (attachment.viewable) viewing = Sight(attachment, message) else onShared() },
+                                contentAlignment = Alignment.Center,
+                            ) { SmallPicture(client, attachment) }
+                        }
+                    }
+                }
+                if (active && Build.VERSION.SDK_INT >= 30 && !conversation.muted) {
+                    SheetRow("Sound and Priority", Icons.Outlined.MusicNote, more = true) { openChatSettings(context, conversation.id) }
+                }
+                SheetRow(if (group) "Safety Numbers" else "Safety Number", Icons.Outlined.VerifiedUser) { asking = Asking.Safety }
             }
             if (group) {
-                SheetHeading("People")
-                val me = remember(client) { client.account() }
-                PersonRow("You", rememberPicture(tether, me.userId), avatarName = me.username)
-                conversation.members.forEach { member ->
+                item(key = "people") {
+                    SheetHeading("People")
+                    if (active) IconRow("Add People", Icons.Outlined.PersonAdd, onAddPeople)
+                    val me = remember(client) { client.account() }
+                    PersonRow("You", rememberPicture(tether, me.userId), avatarName = me.username)
+                }
+                items(conversation.members, key = { it.userId }) { one ->
                     PersonRow(
-                        member.username,
-                        rememberPicture(tether, member.userId),
-                        detail = if (member.verified) "Safety number verified" else null,
-                        onClick = if (busy) null else ({ scope.launch {
-                            runCatching { client.startDm(member.username) }.onSuccess { onDone(); onOpen(it) }.onFailure { error = it.message }
-                        } }),
+                        one.username,
+                        rememberPicture(tether, one.userId),
+                        detail = when {
+                            one.blocked -> "Blocked"
+                            one.verified -> "Safety number verified"
+                            else -> null
+                        },
+                        onClick = if (busy) null else ({ member = one }),
                     )
                 }
-                SheetHeading("Group")
             }
-            if (group && active) {
-                SheetRow("Add People", Icons.Outlined.PersonAdd) { asking = Asking.AddPeople }
+            if (group && active) item(key = "group") {
+                SheetHeading("Group")
                 SheetRow("Rename", Icons.Outlined.Edit) { asking = Asking.Rename }
-                SheetRow("Change Picture", Icons.Outlined.Image) {
-                    pick.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                }
+                SheetRow(if (picture == null) "Choose Picture" else "Change Picture", Icons.Outlined.Image, onClick = ::choosePicture)
                 if (picture != null) {
                     SheetRow("Remove Picture", Icons.Outlined.DeleteOutline) { act { client.setGroupPicture(conversation.id, null, "") } }
                 }
-            }
-            if (active) {
-                SheetRow(
-                    if (conversation.muted) "Unmute" else "Mute…",
-                    if (conversation.muted) Icons.Outlined.Notifications else Icons.Outlined.NotificationsOff,
-                    detail = if (conversation.muted) mutedNote(context, conversation) else null,
-                ) { if (conversation.muted) act { client.setMuted(conversation.id, false, null) } else muting = true }
-                if (Build.VERSION.SDK_INT >= 30 && !conversation.muted) {
-                    SheetRow("Sound and Priority", Icons.Outlined.MusicNote) { openChatSettings(context, conversation.id) }
-                }
-            }
-            SheetRow(if (group) "Safety Numbers" else "Safety Number", Icons.Outlined.VerifiedUser) { asking = Asking.Safety }
-            if (group && active) {
                 SheetRow("Leave Group", Icons.AutoMirrored.Outlined.Logout, MaterialTheme.colorScheme.error) { asking = Asking.Leave }
             }
-            if (person != null) {
-                SheetRow(if (person.blocked) "Unblock" else "Block", Icons.Outlined.Block, MaterialTheme.colorScheme.error) {
-                    if (person.blocked) act { client.unblock(person.userId) } else asking = Asking.Block
-                }
-                SheetRow("Report", Icons.Outlined.Report, MaterialTheme.colorScheme.error) { asking = Asking.Report }
+            if (person != null) item(key = "person") {
+                HorizontalDivider(Modifier.padding(vertical = 8.dp))
+                SheetRow(
+                    if (person.blocked) "Unblock ${person.username}" else "Block ${person.username}",
+                    Icons.Outlined.Block,
+                    MaterialTheme.colorScheme.error,
+                ) { if (person.blocked) act { client.unblock(person.userId) } else asking = Asking.Block }
+                SheetRow("Report ${person.username}", Icons.Outlined.Report, MaterialTheme.colorScheme.error) { asking = Asking.Report }
             }
         }
     }
 
+    viewing?.let { one ->
+        Viewer(client, sightsIn(photos), one, rememberSaver(client), onForward = { viewing = null; onForward(listOf(it.id)) }) { viewing = null }
+    }
+    member?.let { one ->
+        if (asking == null) BottomSheet({ if (asking == null) member = null }) { close ->
+            PersonRow(one.username, rememberPicture(tether, one.userId))
+            SheetRow("Message", Icons.AutoMirrored.Outlined.Chat) {
+                close { scope.launch { runCatching { client.startDm(one.username) }.onSuccess(onOpen).onFailure { error = it.message } } }
+            }
+            if (active) SheetRow("Remove from Group", Icons.Outlined.PersonRemove, MaterialTheme.colorScheme.error) {
+                close { member = one; asking = Asking.Remove }
+            }
+        }
+    }
     if (muting) MuteFor({ muting = false }) { until -> act { client.setMuted(conversation.id, true, until) } }
 
     val cancel = { if (!busy) { asking = null; error = null } }
     when (asking) {
         null -> Unit
-        Asking.AddPeople -> {
-            val inIt = conversation.members.map { it.userId }.toSet()
-            val known = remember { knownPeople(client).filter { it.userId !in inIt } }
-            var chosen by remember { mutableStateOf<List<String>>(emptyList()) }
-            Ask("Add People", "Add", chosen.isNotEmpty() && !busy, cancel, { act { client.addMembers(conversation.id, chosen) } }) {
-                PeoplePicker(tether, known) { chosen = it }
-                error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-            }
-        }
         Asking.Rename -> {
             var name by remember { mutableStateOf(conversation.title) }
             val ready = !busy && name.isNotBlank() && name.trim() != conversation.title
@@ -201,6 +310,15 @@ fun Details(
             Text("You won't get its messages any more. Someone in it can add you back.")
             error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         }
+        Asking.Remove -> member?.let { one ->
+            val stop = { cancel(); if (!busy) member = null }
+            Ask("Remove ${one.username}?", "Remove", !busy, stop, {
+                act({ member = null; onChanged() }) { client.removeMember(conversation.id, one.userId) }
+            }, danger = true) {
+                Text("They won't get this group's messages any more. You can add them back later.")
+                error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            }
+        }
         Asking.Block -> person?.let {
             Ask("Block ${person.username}?", "Block", !busy, cancel, { act(onGone) { client.block(person.userId) } }, danger = true) {
                 Text("They can't message or call you, and they aren't told.")
@@ -212,7 +330,7 @@ fun Details(
             var note by remember { mutableStateOf("") }
             var block by remember { mutableStateOf(true) }
             val send = {
-                act(if (block) onGone else onDone) {
+                act({ if (block) onGone() else toast(context, "Report sent.") }) {
                     // Blocked first: that can be repeated, and a report shouldn't be sent twice.
                     if (block) client.block(person.userId)
                     client.report(person.userId, if (note.isBlank()) reason else "$reason: ${note.trim()}", emptyList())
@@ -248,6 +366,26 @@ fun Details(
 private val REASONS = listOf(
     "Spam or a scam", "Harassment or threats", "Sexual content I didn't want", "Harming a child", "Something else illegal", "Other",
 )
+
+/** One of the things most done with a chat, side by side at the top. */
+@Composable
+private fun RowScope.QuickButton(text: String, icon: ImageVector, onClick: () -> Unit) {
+    Surface(
+        onClick,
+        Modifier.weight(1f).widthIn(max = 112.dp),
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+    ) {
+        Column(
+            Modifier.padding(vertical = 12.dp, horizontal = 4.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Icon(icon, null, tint = MaterialTheme.colorScheme.primary)
+            Text(text, style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+    }
+}
 
 /** The numbers to compare with someone, to be sure it's them. */
 @Composable
@@ -290,47 +428,6 @@ fun knownPeople(client: TetherClient): List<Person> = runCatching { client.conve
     .filter { !it.blocked }
     .distinctBy { it.userId }
     .sortedBy { it.username }
-
-/** People to tick, and a box for usernames that aren't among them. */
-@Composable
-fun PeoplePicker(tether: Tether, known: List<Person>, scrolls: Boolean = true, onChange: (List<String>) -> Unit) {
-    var ticked by remember { mutableStateOf<Set<String>>(emptySet()) }
-    var others by remember { mutableStateOf("") }
-    fun tell() {
-        val typed = others.lowercase().split(' ', ',', '\n').map { it.trim().removePrefix("@") }.filter { it.isNotEmpty() }
-        onChange((ticked + typed).toList())
-    }
-    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        if (known.isNotEmpty()) {
-            // Its own scrolling in a dialog; a page scrolls as a whole.
-            Column(if (scrolls) Modifier.heightIn(max = 260.dp).verticalScroll(rememberScrollState()) else Modifier) {
-                known.forEach { person ->
-                    val on = person.username in ticked
-                    Row(
-                        Modifier.fillMaxWidth().clickable(role = Role.Checkbox) {
-                            ticked = if (on) ticked - person.username else ticked + person.username
-                            tell()
-                        }.padding(vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Avatar(person.username, 36.dp, rememberPicture(tether, person.userId))
-                        Text(person.username, Modifier.weight(1f).padding(start = 12.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Checkbox(on, null)
-                    }
-                }
-            }
-        }
-        OutlinedTextField(
-            value = others,
-            onValueChange = { others = it; tell() },
-            label = { Text(if (known.isEmpty()) "Usernames" else "Other usernames") },
-            supportingText = { Text("Separated by spaces") },
-            keyboardOptions = KeyboardOptions(autoCorrectEnabled = false),
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth(),
-        )
-    }
-}
 
 /**
  * A sheet from the bottom, in reach of a thumb. What's chosen on it happens
@@ -377,10 +474,10 @@ internal fun Ask(
 }
 
 @Composable
-internal fun SheetHeading(text: String) {
+internal fun SheetHeading(text: String, start: Dp = 24.dp) {
     Text(
         text,
-        Modifier.fillMaxWidth().padding(start = 24.dp, end = 24.dp, top = 16.dp, bottom = 4.dp),
+        Modifier.fillMaxWidth().padding(start = start, end = 24.dp, top = 16.dp, bottom = 4.dp),
         style = MaterialTheme.typography.labelLarge,
         color = MaterialTheme.colorScheme.primary,
     )
@@ -392,6 +489,8 @@ internal fun SheetRow(
     icon: ImageVector,
     color: Color = MaterialTheme.colorScheme.onSurface,
     detail: String? = null,
+    /** It leads to a page of its own. */
+    more: Boolean = false,
     onClick: () -> Unit,
 ) {
     Row(
@@ -400,10 +499,11 @@ internal fun SheetRow(
         horizontalArrangement = Arrangement.spacedBy(20.dp),
     ) {
         Icon(icon, null, tint = if (color == MaterialTheme.colorScheme.onSurface) MaterialTheme.colorScheme.onSurfaceVariant else color)
-        Column {
+        Column(Modifier.weight(1f)) {
             Text(text, style = MaterialTheme.typography.bodyLarge, color = color)
             detail?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
         }
+        if (more) Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 

@@ -2,15 +2,13 @@ package xyz.t3500000.tether.ui
 
 import android.Manifest
 import android.content.Context
-import android.content.res.Configuration
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.net.Uri
-import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import android.view.ContextThemeWrapper
 import android.view.MotionEvent
 import android.widget.FrameLayout
-import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -42,7 +40,6 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -62,16 +59,16 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.CallMissed
 import androidx.compose.material.icons.automirrored.filled.Reply
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.automirrored.outlined.Forward
 import androidx.compose.material.icons.automirrored.outlined.InsertDriveFile
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Call
-import androidx.compose.material.icons.filled.CallEnd
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Refresh
@@ -79,7 +76,9 @@ import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.FileDownload
 import androidx.compose.material.icons.outlined.PhotoCamera
+import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
@@ -97,12 +96,13 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -154,10 +154,14 @@ import java.text.DateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.UUID
+import kotlin.math.abs
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import xyz.t3500000.tether.Files
 import xyz.t3500000.tether.Photos
 import xyz.t3500000.tether.Tether
 import xyz.t3500000.tether.core.Album
@@ -169,7 +173,9 @@ import xyz.t3500000.tether.core.Event
 import xyz.t3500000.tether.core.Message
 import xyz.t3500000.tether.core.MessageBody
 import xyz.t3500000.tether.core.MessageStatus
+import xyz.t3500000.tether.core.Person
 import xyz.t3500000.tether.core.TetherClient
+import xyz.t3500000.tether.toast
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -177,8 +183,13 @@ fun Chat(
     tether: Tether,
     client: TetherClient,
     conversationId: String,
+    /** A message to show, wherever in the chat it is, */
+    goTo: String?,
+    /** and it's been shown. */
+    onThere: () -> Unit,
     onBack: () -> Unit,
-    onOpen: (String) -> Unit,
+    onDetails: () -> Unit,
+    onForward: (List<String>) -> Unit,
     onCall: (Boolean) -> Unit,
     onJoin: (String, Boolean) -> Unit,
 ) {
@@ -192,8 +203,10 @@ fun Chat(
     var replyingTo by remember(conversationId) { mutableStateOf<Message?>(null) }
     /** The message being changed, where it is in the chat. */
     var editing by remember(conversationId) { mutableStateOf<Message?>(null) }
-    var deleting by remember(conversationId) { mutableStateOf<Message?>(null) }
-    var details by remember(conversationId) { mutableStateOf(false) }
+    /** To delete for everyone, once that's been confirmed: a message, or all of an album. */
+    var deleting by remember(conversationId) { mutableStateOf<List<Message>>(emptyList()) }
+    /** The picture or video on the whole screen, and those to swipe to. */
+    var viewing by remember(conversationId) { mutableStateOf<Pair<List<Sight>, Sight>?>(null) }
     /** The first message you hadn't read when you came in: the line over it stays while you're here. */
     var newFrom by remember(conversationId) { mutableStateOf<String?>(null) }
     /** The newest message when you were last at the bottom: what came after it is counted on the way down. */
@@ -318,18 +331,27 @@ fun Chat(
             tether.leaveChat(conversationId, draft)
         }
     }
+    val screen = context.resources.displayMetrics.heightPixels
+    val density = LocalDensity.current
     LaunchedEffect(conversationId, limit) {
         suspend fun reload() {
-            withContext(Dispatchers.IO) {
-                runCatching {
-                    val loaded = client.conversation(conversationId)
-                    val newest = client.messages(conversationId, null, limit).asReversed()
-                    if (conversation == null) newFrom = firstUnread(newest, loaded.unread.toInt())
-                    conversation = loaded
-                    messages = newest
-                    client.markRead(conversationId)
+            val (loaded, newest) = withContext(Dispatchers.IO) {
+                runCatching { client.conversation(conversationId) to client.messages(conversationId, null, limit).asReversed() }.getOrNull()
+            } ?: return
+            if (conversation == null) {
+                newFrom = firstUnread(newest, loaded.unread.toInt())
+                val first = newest.indexOfFirst { it.id == newFrom }
+                // Where you left off, with what's new under it. When that all
+                // fits on the screen, the list is at its end all the same.
+                if (first > 0 && goTo == null) {
+                    val room = list.layoutInfo.viewportSize.height.takeIf { it > 0 } ?: screen
+                    list.requestScrollToItem(first, -(room - with(density) { 160.dp.roundToPx() }))
                 }
+                lastSeen = newest.getOrNull(first + 1)?.id
             }
+            conversation = loaded
+            messages = newest
+            withContext(Dispatchers.IO) { runCatching { client.markRead(conversationId) } }
             // On screen, so the others may hear it was read.
             runCatching { client.sendReadReceipt(conversationId) }
         }
@@ -362,8 +384,14 @@ fun Chat(
             list.firstVisibleItemIndex > 2 || list.firstVisibleItemScrollOffset > list.layoutInfo.viewportSize.height / 2
         }
     }
+    var opened by remember(conversationId) { mutableStateOf(false) }
     LaunchedEffect(messages.firstOrNull()?.id) {
         val newest = messages.firstOrNull() ?: return@LaunchedEffect
+        // It opens where it should by itself.
+        if (!opened) {
+            opened = true
+            return@LaunchedEffect
+        }
         // Not while reading further up, unless you sent it.
         if (newest.outgoing) newFrom = null
         if (newest.outgoing || !away) list.animateScrollToItem(0)
@@ -373,6 +401,43 @@ fun Chat(
     LaunchedEffect(editing?.id) {
         val index = messages.indexOfFirst { it.id == editing?.id }
         if (index >= 0) list.animateScrollToItem(index)
+    }
+    val albums = remember(messages) { albumsOf(messages) }
+    val gone = remember(messages, newFrom) { deletedRuns(messages, newFrom) }
+    // Any of its messages, however far back: what's between is loaded.
+    suspend fun show(id: String) {
+        if (messages.none { it.id == id }) {
+            val depth = withContext(Dispatchers.IO) { runCatching { client.depth(conversationId, id) }.getOrNull() }
+            if (depth == null) {
+                toast(context, "That message isn't on this phone any more.")
+                return
+            }
+            if (depth + 50u > limit) limit = depth + 50u
+            withTimeoutOrNull(10_000) { snapshotFlow { messages }.first { loaded -> loaded.any { it.id == id } } } ?: return
+        }
+        // One of an album is shown with the first of it.
+        val shown = albumsOf(messages).entries.firstOrNull { (_, members) -> members.any { it.id == id } }?.key ?: id
+        val index = messages.indexOfFirst { it.id == shown }
+        if (index < 0) return
+        // The list has it once it's laid out again.
+        snapshotFlow { list.layoutInfo.totalItemsCount }.first { it > index }
+        // Some way up, with what came before and after it around it.
+        val room = list.layoutInfo.viewportSize.height.takeIf { it > 0 } ?: screen
+        if (abs(index - list.firstVisibleItemIndex) > 40) list.scrollToItem(index, -room / 3) else list.animateScrollToItem(index, -room / 3)
+        highlighted = shown
+        delay(1800)
+        if (highlighted == shown) highlighted = null
+    }
+    LaunchedEffect(goTo) {
+        if (goTo != null) {
+            // Not the moment it takes to come into view.
+            launch { show(goTo) }.join()
+            onThere()
+        }
+    }
+    val save = rememberSaver(client)
+    fun share(attachments: List<Attachment>) {
+        scope.launch { runCatching { Files.share(context, client, attachments) }.onFailure { toast(context, "Couldn't share it.") } }
     }
     fun stopEditing() {
         editing = null
@@ -385,41 +450,41 @@ fun Chat(
             runCatching { client.editMessage(conversationId, message.id, changed) }.onFailure { error = it.message }
         }
     }
-    if (details) conversation?.let { shown ->
-        Details(
-            tether, client, shown,
-            onOpen = onOpen,
-            onChanged = {
-                scope.launch {
-                    withContext(Dispatchers.IO) { runCatching { client.conversation(conversationId) } }.onSuccess { conversation = it }
-                }
-            },
-            onGone = { details = false; onBack() },
-            onDone = { details = false },
-        )
-    }
     looking?.let { item -> PickedPreview(item) { looking = null } }
-    deleting?.let { message ->
+    viewing?.let { (all, one) ->
+        val active = conversation?.state == ConversationState.ACTIVE
+        Viewer(client, all, one, save, onForward = if (active) ({ viewing = null; onForward(listOf(it.id)) }) else null) { viewing = null }
+    }
+    if (deleting.isNotEmpty()) {
         AlertDialog(
-            onDismissRequest = { deleting = null },
-            title = { Text("Delete for everyone?") },
-            text = { Text("It disappears for everyone in this conversation.") },
-            dismissButton = { TextButton({ deleting = null }) { Text("Cancel") } },
+            onDismissRequest = { deleting = emptyList() },
+            title = { Text(if (deleting.size > 1) "Delete all ${deleting.size} for everyone?" else "Delete for everyone?") },
+            text = { Text("${if (deleting.size > 1) "They disappear" else "It disappears"} for everyone in this conversation.") },
+            dismissButton = { TextButton({ deleting = emptyList() }) { Text("Cancel") } },
             confirmButton = {
                 TextButton({
-                    deleting = null
-                    if (editing?.id == message.id) stopEditing()
-                    if (replyingTo?.id == message.id) replyingTo = null
+                    val ids = deleting.map { it.id }
+                    deleting = emptyList()
+                    if (editing?.id in ids) stopEditing()
+                    if (replyingTo?.id in ids) replyingTo = null
                     scope.launch {
-                        runCatching { client.deleteMessage(conversationId, message.id) }.onFailure { error = it.message }
+                        ids.forEach { id -> runCatching { client.deleteMessage(conversationId, id) }.onFailure { error = it.message } }
                     }
                 }) { Text("Delete", color = MaterialTheme.colorScheme.error) }
             },
         )
     }
-
     val current = conversation
     val group = current?.kind == ConversationKind.GROUP
+    val me = remember(client) { client.account().username }
+    val names = remember(current?.members, me) { Names(if (group) current!!.members.map { it.username } + me else emptyList(), me) }
+    CompositionLocalProvider(
+        LocalNames provides names,
+        LocalViewer provides { sight ->
+            // A link's picture isn't among the chat's own.
+            viewing = (if (sight.message == null) listOf(sight) else sightsIn(messages.asReversed())) to sight
+        },
+    ) {
     Scaffold(
         topBar = {
             TopAppBar(
@@ -429,7 +494,7 @@ fun Chat(
                 title = {
                     Row(
                         Modifier.clip(RoundedCornerShape(12.dp))
-                            .clickable(enabled = current != null, onClickLabel = "Details") { details = true }
+                            .clickable(enabled = current != null, onClickLabel = "Details", onClick = onDetails)
                             .fillMaxWidth()
                             .padding(vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -469,7 +534,7 @@ fun Chat(
         },
         bottomBar = {
             when (current?.state) {
-                ConversationState.REQUEST -> RequestBar(current, client, onAccepted = {
+                ConversationState.REQUEST -> RequestBar(tether, current, client, onAccepted = {
                     scope.launch { conversation = withContext(Dispatchers.IO) { client.conversation(conversationId) } }
                 }, onBlocked = onBack)
                 ConversationState.LEFT -> Text(
@@ -491,6 +556,8 @@ fun Chat(
                     onRemove = { item -> outgoing = outgoing.filter { it !== item } },
                     enabled = current != null,
                     to = current?.title,
+                    people = if (group) current!!.members else emptyList(),
+                    pictureOf = { rememberPicture(tether, it) },
                     replyingTo = replyingTo,
                     onCancelReply = { replyingTo = null },
                     onEditLast = {
@@ -570,11 +637,13 @@ fun Chat(
         ) {
             // Newest first: the one before a message is the next one in the list.
             val newestMine = messages.indexOfFirst { it.outgoing }
-            val albums = albumsOf(messages)
             itemsIndexed(messages, key = { _, message -> message.id }) { index, message ->
                 val album = albums[message.id]
                 // Shown with the first of its album.
                 if (album != null && album.isEmpty()) return@itemsIndexed
+                // And of several deleted in a row, one says so for all.
+                val deleted = gone[message.id]
+                if (deleted == 0) return@itemsIndexed
                 val previous = messages.getOrNull(index + 1)
                 val new = newFrom != null && (message.id == newFrom || album?.any { it.id == newFrom } == true)
                 // Over the oldest one only once there's nothing before it to load.
@@ -589,6 +658,7 @@ fun Chat(
                 MessageItem(
                     client, message, group,
                     album = album,
+                    deleted = deleted ?: 1,
                     modifier = Modifier,
                     heading = !continues,
                     showSeen = index == newestMine,
@@ -597,19 +667,11 @@ fun Chat(
                     onJoin = onJoin,
                     canAnswer = current?.state == ConversationState.ACTIVE,
                     highlighted = highlighted == message.id,
-                    onShowQuote = { id ->
-                        val index = messages.indexOfFirst { it.id == id }
-                        if (index < 0) {
-                            error = "That message is too far back to show."
-                        } else {
-                            scope.launch {
-                                list.animateScrollToItem(index)
-                                highlighted = id
-                                delay(1500)
-                                if (highlighted == id) highlighted = null
-                            }
-                        }
-                    },
+                    onShowQuote = { id -> scope.launch { show(id) } },
+                    onCallBack = onCall,
+                    onForward = onForward,
+                    onSave = save,
+                    onShare = ::share,
                     onReact = { emoji ->
                         scope.launch {
                             runCatching { client.react(conversationId, message.id, emoji) }
@@ -627,7 +689,7 @@ fun Chat(
                     },
                     onSaveEdit = { saveEdit(message, it) },
                     onCancelEdit = ::stopEditing,
-                    onDelete = { deleting = message },
+                    onDelete = { deleting = album ?: listOf(message) },
                     onResend = { ids ->
                         scope.launch {
                             ids.forEach { id ->
@@ -688,6 +750,7 @@ fun Chat(
         }
         }
         }
+    }
     }
 }
 
@@ -832,6 +895,8 @@ private fun MessageItem(
     group: Boolean,
     /** Everything sent together with it, when this one shows them all. */
     album: List<Message>?,
+    /** How many deleted in a row it stands for, when it was. */
+    deleted: Int,
     modifier: Modifier,
     /** The first of a run of messages from one person: show their name and the time. */
     heading: Boolean,
@@ -845,6 +910,10 @@ private fun MessageItem(
     canAnswer: Boolean,
     highlighted: Boolean,
     onShowQuote: (String) -> Unit,
+    onCallBack: (Boolean) -> Unit,
+    onForward: (List<String>) -> Unit,
+    onSave: (List<Attachment>) -> Unit,
+    onShare: (List<Attachment>) -> Unit,
     onReact: (String?) -> Unit,
     onReply: () -> Unit,
     /** Being changed, where it is: its text is a box. */
@@ -881,23 +950,8 @@ private fun MessageItem(
     /** Tapped: when it was sent, which only the first of a run says otherwise. */
     var timed by remember { mutableStateOf(false) }
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    // Saving decrypts the attachment into a file the person chooses.
-    val save = rememberLauncherForActivityResult(
-        ActivityResultContracts.CreateDocument((body as? MessageBody.Attachment)?.attachment?.mime ?: "application/octet-stream"),
-    ) { uri ->
-        val attachment = (body as? MessageBody.Attachment)?.attachment
-        if (uri == null || attachment == null) return@rememberLauncherForActivityResult
-        scope.launch {
-            val saved = runCatching {
-                val bytes = client.downloadAttachment(attachment)
-                withContext(Dispatchers.IO) {
-                    context.contentResolver.openOutputStream(uri)?.use { it.write(bytes) } ?: error("no file")
-                }
-            }
-            Toast.makeText(context, if (saved.isSuccess) "Saved." else "Couldn't save it.", Toast.LENGTH_SHORT).show()
-        }
-    }
+    /** The files in it, of the whole album. */
+    val files = (album ?: listOf(message)).mapNotNull { (it.body as? MessageBody.Attachment)?.attachment }
     val clipboard = LocalClipboardManager.current
     val haptics = LocalHapticFeedback.current
     val dim = MaterialTheme.colorScheme.onSurfaceVariant
@@ -963,31 +1017,34 @@ private fun MessageItem(
                     FormattedText(body.text)
                     message.link?.let { LinkCard(client, it) }
                 }
-                is MessageBody.Attachment if album != null -> AlbumView(client, album, onMenu = { menu = true })
+                is MessageBody.Attachment if album != null -> AlbumView(client, album, onSave, onMenu = { menu = true })
                 is MessageBody.Attachment ->
                     if (body.attachment.voice) {
                         VoiceMessage(client, body.attachment)
                     } else {
-                        AttachmentView(
-                            client, body.attachment,
-                            onSave = { save.launch(body.attachment.name) },
-                            onMenu = { menu = true },
-                        )
+                        AttachmentView(client, message, body.attachment, onSave = { onSave(files) }, onMenu = { menu = true })
                     }
-                is MessageBody.Call -> Card {
+                is MessageBody.Call -> Card(onLongClick = { menu = true }) {
+                    val tint = when {
+                        body.missed -> MaterialTheme.colorScheme.error
+                        body.ended -> dim
+                        else -> MaterialTheme.colorScheme.primary
+                    }
                     Icon(
                         when {
+                            body.missed -> Icons.AutoMirrored.Filled.CallMissed
                             body.video -> Icons.Default.Videocam
-                            body.ended -> Icons.Default.CallEnd
                             else -> Icons.Default.Call
                         },
                         null,
-                        tint = if (body.ended) dim else MaterialTheme.colorScheme.primary,
+                        tint = tint,
                     )
-                    Text((if (body.video) "Video call" else "Call") + if (body.ended) " ended" else "", Modifier.weight(1f, fill = false))
+                    Text(body.text, Modifier.weight(1f, fill = false))
                     if (!body.ended) Button({ onJoin(body.callId, body.video) }) { Text("Join") }
+                    else if (body.missed && canAnswer) TextButton({ onCallBack(body.video) }) { Text("Call Back") }
                 }
-                is MessageBody.Deleted -> Text("Message deleted", color = dim, fontStyle = FontStyle.Italic)
+                is MessageBody.Deleted ->
+                    Text(if (deleted > 1) "$deleted messages deleted" else "Message deleted", color = dim, fontStyle = FontStyle.Italic)
                 is MessageBody.Notice -> Unit
             }
             // Sending usually takes a moment; only say so when it takes longer.
@@ -1070,8 +1127,15 @@ private fun MessageItem(
                         close { onReact(if (mine == emoji) null else emoji) }
                     }
                 }
+                val seen = when {
+                    !outgoing || message.status != MessageStatus.SENT || !answerable -> null
+                    message.seenBy == 0u -> "Sent"
+                    group -> "Seen by ${message.readers.joinToString(", ") { it.username }}"
+                    else -> "Seen"
+                }
                 Text(
-                    DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(message.sentAt)),
+                    listOfNotNull(DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(message.sentAt)), seen)
+                        .joinToString(" · "),
                     Modifier.padding(horizontal = 24.dp, vertical = 8.dp),
                     style = MaterialTheme.typography.labelMedium,
                     color = dim,
@@ -1080,13 +1144,21 @@ private fun MessageItem(
                     if (canAnswer) SheetRow("Try Again", Icons.Default.Refresh) { close { onResend(unsent) } }
                     SheetRow("Delete", Icons.Outlined.DeleteOutline, MaterialTheme.colorScheme.error) { close { onDiscard(unsent) } }
                 }
-                if (answerable) SheetRow("Reply", Icons.AutoMirrored.Filled.Reply) { close(onReply) }
-                if (body is MessageBody.Text) {
-                    SheetRow("Copy Text", Icons.Default.ContentCopy) { close { clipboard.setText(AnnotatedString(body.text)) } }
-                    SheetRow("Select Text", Icons.Default.TextFields) { close { selecting = true } }
+                if (answerable) {
+                    SheetRow("Reply", Icons.AutoMirrored.Filled.Reply) { close(onReply) }
+                    if (files.none { it.voice }) {
+                        SheetRow("Forward…", Icons.AutoMirrored.Outlined.Forward) { close { onForward((album ?: listOf(message)).map { it.id }) } }
+                    }
                 }
-                if (body is MessageBody.Attachment && !body.attachment.voice) {
-                    SheetRow("Save", Icons.Default.Download) { close { save.launch(body.attachment.name) } }
+                // What a picture or file has written with it can be copied too.
+                val words = (body as? MessageBody.Text)?.text ?: files.mapNotNull { it.caption }.joinToString("\n").ifEmpty { null }
+                if (words != null) {
+                    SheetRow("Copy Text", Icons.Default.ContentCopy) { close { clipboard.setText(AnnotatedString(words)) } }
+                    if (body is MessageBody.Text) SheetRow("Select Text", Icons.Default.TextFields) { close { selecting = true } }
+                }
+                if (files.isNotEmpty() && files.none { it.voice }) {
+                    SheetRow(if (files.size > 1) "Save All ${files.size}" else "Save", Icons.Outlined.FileDownload) { close { onSave(files) } }
+                    SheetRow("Share…", Icons.Outlined.Share) { close { onShare(files) } }
                 }
                 if (answerable && outgoing) {
                     if (editable(message)) SheetRow("Edit", Icons.Outlined.Edit) { close(onEdit) }
@@ -1135,42 +1207,60 @@ private fun albumsOf(messages: List<Message>): Map<String, List<Message>> {
     return found
 }
 
-/** Pictures sent together: squares in a grid, then videos and files, and one Save All. */
-@Composable
-private fun AlbumView(client: TetherClient, members: List<Message>, onMenu: () -> Unit) {
-    val attachments = members.mapNotNull { (it.body as? MessageBody.Attachment)?.attachment }
-    // Pictures and videos are swiped through; other files are listed under them.
-    val (pictures, others) = attachments.partition {
-        (it.mime.startsWith("image/") && it.size < INLINE_LIMIT) || it.mime.startsWith("video/")
+/**
+ * Of messages deleted right after another by the same person: the first of
+ * them, with how many there are, and the rest with 0.
+ */
+private fun deletedRuns(messages: List<Message>, newFrom: String?): Map<String, Int> {
+    val found = mutableMapOf<String, Int>()
+    val run = mutableListOf<Message>()
+    fun close() {
+        run.forEach { found[it.id] = 0 }
+        run.lastOrNull()?.let { found[it.id] = run.size }
+        run.clear()
     }
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val saveAll = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { folder ->
-        if (folder == null) return@rememberLauncherForActivityResult
-        scope.launch {
-            var saved = 0
-            for (attachment in attachments) {
-                val ok = runCatching {
-                    val bytes = client.downloadAttachment(attachment)
-                    withContext(Dispatchers.IO) { saveInto(context, folder, attachment, bytes) }
-                }
-                if (ok.isSuccess) saved++
-            }
-            Toast.makeText(context, "Saved $saved of ${attachments.size}.", Toast.LENGTH_SHORT).show()
+    // Newest first.
+    for (message in messages) {
+        if (message.body !is MessageBody.Deleted) {
+            close()
+            continue
         }
+        if (run.isNotEmpty() && (run.last().senderUserId != message.senderUserId || !sameDay(run.last().sentAt, message.sentAt))) close()
+        run += message
+        // The line over what's new stays where it is.
+        if (message.id == newFrom) close()
     }
-    // One at a time: swipe sideways for the next.
+    close()
+    return found
+}
+
+/** Pictures sent together, one at a time: swipe sideways for the next. Other files are listed under them. */
+@Composable
+private fun AlbumView(client: TetherClient, members: List<Message>, onSave: (List<Attachment>) -> Unit, onMenu: () -> Unit) {
+    val all = members.mapNotNull { message -> (message.body as? MessageBody.Attachment)?.attachment?.let { message to it } }
+    val (pictures, others) = all.partition { (_, attachment) -> attachment.viewable }
+    val open = LocalViewer.current
     val pager = rememberPagerState { pictures.size }
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         if (pictures.isNotEmpty()) {
-            HorizontalPager(pager, Modifier.size(ALBUM_PAGE), pageSpacing = 8.dp) { page ->
-                val shown = pictures[page]
-                if (shown.mime.startsWith("video/")) {
-                    Box(Modifier.size(ALBUM_PAGE).clip(RoundedCornerShape(12.dp)), contentAlignment = Alignment.Center) {
-                        AttachmentView(client, shown.copy(caption = null), onSave = {}, onMenu = onMenu)
+            Box(Modifier.clip(RoundedCornerShape(12.dp))) {
+                HorizontalPager(pager, Modifier.size(ALBUM_PAGE), pageSpacing = 8.dp) { page ->
+                    val (message, shown) = pictures[page]
+                    val look = { open(Sight(shown, message)) }
+                    if (shown.mime.startsWith("video/")) {
+                        VideoMessage(client, shown, look, onMenu, square = ALBUM_PAGE)
+                    } else {
+                        Picture(client, shown, look, onLongPress = onMenu, square = ALBUM_PAGE)
                     }
-                } else {
-                    Picture(client, shown, onLongPress = onMenu, square = ALBUM_PAGE)
+                }
+                if (pictures.size > 1) {
+                    Text(
+                        "${pager.currentPage + 1}/${pictures.size}",
+                        Modifier.align(Alignment.TopEnd).padding(8.dp)
+                            .background(Color.Black.copy(alpha = 0.6f), CircleShape).padding(horizontal = 8.dp, vertical = 2.dp),
+                        color = Color.White,
+                        style = MaterialTheme.typography.labelSmall,
+                    )
                 }
             }
         }
@@ -1182,47 +1272,15 @@ private fun AlbumView(client: TetherClient, members: List<Message>, onMenu: () -
                 }
             }
         }
-        others.forEach { attachment -> AttachmentView(client, attachment.copy(caption = null), onSave = {}, onMenu = onMenu) }
-        attachments.mapNotNull { it.caption }.forEach { Text(it) }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            val place = if (pictures.size > 1) " · ${pager.currentPage + 1} of ${pictures.size}" else ""
-            Text(albumSummary(attachments) + place, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            // Opens in Pictures: Android won't hand out the top folder or Download itself.
-            TextButton({ saveAll.launch(PICTURES_FOLDER) }) { Text("Save All") }
+        others.forEach { (message, attachment) ->
+            AttachmentView(client, message, attachment.copy(caption = null), onSave = { onSave(listOf(attachment)) }, onMenu = onMenu)
         }
+        all.mapNotNull { it.second.caption }.forEach { FormattedText(it) }
     }
 }
 
 /** How big each picture of an album is, swiping through them. */
 private val ALBUM_PAGE = 260.dp
-
-private val PICTURES_FOLDER: Uri =
-    DocumentsContract.buildDocumentUri("com.android.externalstorage.documents", "primary:Pictures")
-
-/** "3 photos", "2 photos, 1 video", "4 files". */
-private fun albumSummary(attachments: List<Attachment>): String {
-    val photos = attachments.count { it.mime.startsWith("image/") }
-    val videos = attachments.count { it.mime.startsWith("video/") }
-    val files = attachments.size - photos - videos
-    fun count(number: Int, one: String, many: String) = when (number) {
-        0 -> null
-        1 -> "1 $one"
-        else -> "$number $many"
-    }
-    return listOfNotNull(count(photos, "photo", "photos"), count(videos, "video", "videos"), count(files, "file", "files"))
-        .joinToString(", ")
-}
-
-/** Write an attachment into a folder the person picked, under its own name. */
-private fun saveInto(context: Context, folder: Uri, attachment: Attachment, bytes: ByteArray) {
-    val resolver = context.contentResolver
-    val parent = DocumentsContract.buildDocumentUriUsingTree(folder, DocumentsContract.getTreeDocumentId(folder))
-    // Only the name: what came in a message mustn't point anywhere else.
-    val name = attachment.name.substringAfterLast('/').ifEmpty { "file" }
-    // The folder's provider numbers it if the name is taken.
-    val file = DocumentsContract.createDocument(resolver, parent, attachment.mime, name) ?: error("couldn't create $name")
-    resolver.openOutputStream(file)?.use { it.write(bytes) } ?: error("couldn't write $name")
-}
 
 /** A run of messages from one person continues while they're this close together. */
 private const val RUN_GAP_MS = 5 * 60 * 1000L
@@ -1240,28 +1298,31 @@ private fun sameDay(a: Long, b: Long): Boolean {
 }
 
 @Composable
-private fun AttachmentView(client: TetherClient, attachment: Attachment, onSave: () -> Unit, onMenu: () -> Unit) {
-    val video = attachment.mime.startsWith("video/")
-    if (attachment.mime.startsWith("image/") && attachment.size < INLINE_LIMIT) {
-        Picture(client, attachment, onSave = onSave, onLongPress = onMenu) { FileCard(attachment, onSave) }
-    } else if (video && attachment.size < PLAY_LIMIT) {
-        VideoMessage(client, attachment)
+private fun AttachmentView(client: TetherClient, message: Message, attachment: Attachment, onSave: () -> Unit, onMenu: () -> Unit) {
+    val open = LocalViewer.current
+    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    val card = @Composable { FileCard(attachment, { scope.launch { openFile(context, client, attachment) } }, onSave, onMenu) }
+    if (attachment.viewable && attachment.mime.startsWith("video/")) {
+        VideoMessage(client, attachment, { open(Sight(attachment, message)) }, onMenu)
+    } else if (attachment.viewable) {
+        Picture(client, attachment, { open(Sight(attachment, message)) }, onMenu) { card() }
     } else if (attachment.mime.startsWith("audio/") && attachment.size < PLAY_LIMIT) {
         Text(attachment.name, style = MaterialTheme.typography.bodySmall)
         VoiceMessage(client, attachment)
     } else {
-        // Tap a file to save it.
-        FileCard(attachment, onSave)
+        card()
     }
-    attachment.caption?.let { Text(it, Modifier.padding(top = 4.dp)) }
+    attachment.caption?.let { Box(Modifier.padding(top = 4.dp)) { FormattedText(it) } }
 }
 
 /** What's in a message that isn't text: a call, a file. */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun Card(onClick: (() -> Unit)? = null, label: String? = null, content: @Composable RowScope.() -> Unit) {
+private fun Card(onClick: (() -> Unit)? = null, label: String? = null, onLongClick: () -> Unit, content: @Composable RowScope.() -> Unit) {
     Surface(
-        Modifier.padding(vertical = 2.dp).widthIn(max = 300.dp).clip(RoundedCornerShape(12.dp))
-            .then(if (onClick != null) Modifier.clickable(onClickLabel = label, onClick = onClick) else Modifier),
+        Modifier.padding(vertical = 2.dp).widthIn(max = 320.dp).clip(RoundedCornerShape(12.dp))
+            .then(if (onClick != null) Modifier.combinedClickable(onClickLabel = label, onLongClick = onLongClick, onClick = onClick) else Modifier),
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
     ) {
         Row(
@@ -1273,16 +1334,18 @@ private fun Card(onClick: (() -> Unit)? = null, label: String? = null, content: 
     }
 }
 
-/** A file to save. */
+/** A file: a tap opens it, the arrow saves it. */
 @Composable
-private fun FileCard(attachment: Attachment, onSave: () -> Unit) {
-    Card(onSave, "Save") {
+private fun FileCard(attachment: Attachment, onOpen: () -> Unit, onSave: () -> Unit, onMenu: () -> Unit) {
+    Card(onOpen, "Open", onMenu) {
         Icon(Icons.AutoMirrored.Outlined.InsertDriveFile, null, tint = MaterialTheme.colorScheme.primary)
         Column(Modifier.weight(1f, fill = false)) {
             Text(attachment.name, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
             Text(size(attachment.size), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        Icon(Icons.Default.Download, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        IconButton(onSave, Modifier.size(40.dp)) {
+            Icon(Icons.Outlined.FileDownload, "Save", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
     }
 }
 
@@ -1306,7 +1369,7 @@ private fun readPicked(context: Context, uri: Uri): Pair<String, ByteArray> {
 /** What the server takes (the proto crate's MAX_BLOB_SIZE), less room for encryption. */
 private const val MAX_FILE_BYTES = 100L * 1024 * 1024 - 1024
 
-private fun size(bytes: ULong): String = when {
+internal fun size(bytes: ULong): String = when {
     bytes >= 1_000_000u -> "%.1f MB".format(bytes.toDouble() / 1_000_000)
     bytes >= 1_000u -> "${bytes / 1_000u} KB"
     else -> "$bytes bytes"
@@ -1323,6 +1386,9 @@ private fun Composer(
     enabled: Boolean,
     /** Who it goes to. */
     to: String?,
+    /** Who can be mentioned. */
+    people: List<Person>,
+    pictureOf: @Composable (String) -> ImageBitmap?,
     replyingTo: Message?,
     onCancelReply: () -> Unit,
     /** Up on a keyboard, in an empty box: change your last message. */
@@ -1379,6 +1445,35 @@ private fun Composer(
                 FilledIconButton(onSendRecording) { Icon(Icons.AutoMirrored.Filled.Send, "Send") }
             }
             return@Column
+        }
+        // "@" and the start of a name, right before the cursor: whom it could be.
+        val typed = field.text.take(field.selection.start)
+        val mention = Regex("(?:^|\\s)@([A-Za-z0-9_.]*)$").find(typed)?.groupValues?.get(1)?.lowercase()
+        val meant = if (mention == null || !field.selection.collapsed) emptyList()
+        else people.filter { it.username.startsWith(mention) && it.username != mention }.take(5)
+        if (meant.isNotEmpty() && mention != null) {
+            Surface(
+                Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            ) {
+                Column(Modifier.padding(vertical = 4.dp)) {
+                    meant.forEach { person ->
+                        Row(
+                            Modifier.fillMaxWidth().clickable(role = Role.Button) {
+                                val before = typed.dropLast(mention.length) + person.username + " "
+                                field = TextFieldValue(before + field.text.drop(typed.length).trimStart(), TextRange(before.length))
+                                onDraft(field.text)
+                            }.padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Avatar(person.username, 32.dp, pictureOf(person.userId))
+                            Text(person.username, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+            }
         }
         if (picked.isNotEmpty()) PickedRow(picked, onLook, onRemove)
         // The buttons stay at the bottom as the text grows.
@@ -1468,29 +1563,44 @@ private fun EditBox(original: String, onSave: (String) -> Unit, onCancel: () -> 
     }
 }
 
+/** Someone new: let them in or not. */
 @Composable
-private fun RequestBar(conversation: Conversation, client: TetherClient, onAccepted: () -> Unit, onBlocked: () -> Unit) {
+private fun RequestBar(tether: Tether, conversation: Conversation, client: TetherClient, onAccepted: () -> Unit, onBlocked: () -> Unit) {
     val scope = rememberCoroutineScope()
-    Surface(color = MaterialTheme.colorScheme.secondaryContainer) {
-        Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(16.dp)) {
+    var busy by remember { mutableStateOf(false) }
+    val group = conversation.kind == ConversationKind.GROUP
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+    ) {
+        Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            Avatar(conversation.title, 64.dp, rememberPicture(tether, pictureId(conversation)))
             Text(
-                if (conversation.kind == ConversationKind.GROUP) {
-                    "You were added to ${conversation.title}. Messages appear once you accept."
-                } else {
-                    "${conversation.title} wants to message you."
-                },
+                if (group) "You were added to ${conversation.title}" else "${conversation.title} wants to message you",
+                Modifier.padding(top = 12.dp),
+                style = MaterialTheme.typography.titleMedium,
+                textAlign = TextAlign.Center,
             )
-            Row(Modifier.padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(
+                if (group) "With ${conversation.members.joinToString(", ") { it.username }}. You see its messages once you accept."
+                else "You can write to each other once you accept. If you block them, they aren't told.",
+                Modifier.padding(top = 4.dp),
+                style = MaterialTheme.typography.bodyMedium,
+                textAlign = TextAlign.Center,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Row(Modifier.padding(top = 16.dp).widthIn(max = 480.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 OutlinedButton({
+                    busy = true
                     scope.launch {
                         conversation.members.forEach { runCatching { client.block(it.userId) } }
                         onBlocked()
                     }
-                }) { Text("Block") }
+                }, Modifier.weight(1f), enabled = !busy) { Text("Block", color = MaterialTheme.colorScheme.error) }
                 Button({
                     runCatching { client.acceptRequest(conversation.id) }
                     onAccepted()
-                }) { Text("Accept") }
+                }, Modifier.weight(1f), enabled = !busy) { Text("Accept") }
             }
         }
     }

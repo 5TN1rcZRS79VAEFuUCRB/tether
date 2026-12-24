@@ -48,6 +48,7 @@ import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.Icon
@@ -72,6 +73,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -101,6 +104,7 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import java.io.ByteArrayOutputStream
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import xyz.t3500000.tether.Tether
@@ -108,6 +112,7 @@ import xyz.t3500000.tether.core.Conversation
 import xyz.t3500000.tether.core.ConversationKind
 import xyz.t3500000.tether.core.ConversationState
 import xyz.t3500000.tether.core.Event
+import xyz.t3500000.tether.core.Hit
 import xyz.t3500000.tether.core.Release
 import xyz.t3500000.tether.core.TetherClient
 
@@ -118,7 +123,8 @@ fun Conversations(
     client: TetherClient,
     /** The chat beside the list, on a tablet. */
     selected: String? = null,
-    onOpen: (String) -> Unit,
+    /** Open a chat, at one of its messages if one was searched for. */
+    onOpen: (String, String?) -> Unit,
     onNew: () -> Unit,
     onAccount: () -> Unit,
 ) {
@@ -190,6 +196,14 @@ fun Conversations(
                 NoConversations(Modifier.fillMaxWidth().weight(1f))
             } else {
                 SearchBox(search, "Search or type a username") { search = it }
+                // Messages with those words, a moment after the chats by that name.
+                var hits by remember { mutableStateOf<List<Hit>>(emptyList()) }
+                LaunchedEffect(search, all) {
+                    // One letter is in nearly every message.
+                    if (search.trim().length < 2) { hits = emptyList(); return@LaunchedEffect }
+                    delay(200)
+                    hits = withContext(Dispatchers.IO) { runCatching { client.search(search, null, HITS) }.getOrDefault(emptyList()) }
+                }
                 val found = remember(all, search) { matching(all, search) }
                 LazyColumn(
                     Modifier.fillMaxWidth().weight(1f),
@@ -209,19 +223,19 @@ fun Conversations(
                                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                 holding = conversation
                             },
-                        ) { onOpen(conversation.id) }
+                        ) { onOpen(conversation.id, null) }
                     }
                     val username = searchedUsername(search)
                     if (username != null && all.none { it.kind == ConversationKind.DM && it.title == username }) {
-                        item(key = "start") { StartWith(client, username) { search = ""; onOpen(it) } }
-                    } else if (found.isEmpty()) {
-                        item(key = "nothing") {
-                            Text(
-                                "No chats found.",
-                                Modifier.fillMaxWidth().padding(32.dp),
-                                textAlign = TextAlign.Center,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+                        item(key = "start") { StartWith(client, username) { search = ""; onOpen(it, null) } }
+                    } else if (found.isEmpty() && hits.isEmpty()) {
+                        item(key = "nothing") { Nothing("Nothing found.") }
+                    }
+                    if (hits.isNotEmpty()) {
+                        item(key = "messages") { SheetHeading("Messages", start = 16.dp) }
+                        items(hits, key = { "message ${it.message.id}" }) { hit ->
+                            val chat = all.firstOrNull { it.id == hit.message.conversationId } ?: return@items
+                            HitRow(tether, hit, chat) { onOpen(chat.id, hit.message.id) }
                         }
                     }
                 }
@@ -341,22 +355,32 @@ private fun NoConversations(modifier: Modifier) {
 }
 
 @Composable
-internal fun SearchBox(text: String, prompt: String, onText: (String) -> Unit) {
+internal fun SearchBox(
+    text: String,
+    prompt: String,
+    requester: FocusRequester? = null,
+    busy: Boolean = false,
+    onGo: (() -> Unit)? = null,
+    onText: (String) -> Unit,
+) {
     val focus = LocalFocusManager.current
     TextField(
         value = text,
         onValueChange = onText,
         placeholder = { Text(prompt) },
         leadingIcon = { Icon(Icons.Default.Search, null) },
-        trailingIcon = if (text.isEmpty()) null else {
-            { IconButton({ onText(""); focus.clearFocus() }) { Icon(Icons.Default.Close, "Clear") } }
+        trailingIcon = when {
+            busy -> ({ CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp) })
+            text.isEmpty() -> null
+            else -> ({ IconButton({ onText("") }) { Icon(Icons.Default.Close, "Clear") } })
         },
         singleLine = true,
         shape = CircleShape,
         colors = TextFieldDefaults.colors(focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent),
-        keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Search),
-        keyboardActions = KeyboardActions(onSearch = { focus.clearFocus() }),
-        modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 8.dp),
+        keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = if (onGo != null) ImeAction.Go else ImeAction.Search),
+        keyboardActions = KeyboardActions(onSearch = { focus.clearFocus() }, onGo = { onGo?.invoke() }),
+        modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 8.dp)
+            .then(if (requester != null) Modifier.focusRequester(requester) else Modifier),
     )
     // Back clears the search before it leaves.
     BackHandler(text.isNotEmpty()) { onText(""); focus.clearFocus() }

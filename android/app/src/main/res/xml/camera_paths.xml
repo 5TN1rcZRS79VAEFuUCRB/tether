@@ -4,4 +4,6 @@
     <cache-path name="camera" path="camera/" />
     <!-- Photos shown in notifications, as long as they're up. -->
     <cache-path name="notifications" path="notifications/" />
+    <!-- Files being shared with or opened in another app. -->
+    <cache-path name="out" path="out/" />
 </paths>

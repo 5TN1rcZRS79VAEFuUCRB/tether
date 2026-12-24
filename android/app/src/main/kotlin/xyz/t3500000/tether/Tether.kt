@@ -172,6 +172,8 @@ class Tether(private val app: Application) {
             }
         })
         scope.launch { eventFlow.collect(calls::onEvent) }
+        // Copies of files that were opened in other apps last time.
+        scope.launch(Dispatchers.IO) { Files.clear(app) }
         scope.launch { eventFlow.collect { if (it is Event.PictureChanged) pictures.changed(it.id) } }
     }
 
@@ -278,6 +280,23 @@ class Tether(private val app: Application) {
     suspend fun restore(username: String, recoveryKey: String) {
         val config = withContext(Dispatchers.IO) { config() }
         signedIn(recoverAccount(config, username.trim(), recoveryKey, deviceName, "android"))
+    }
+
+    /** Delete the account, everywhere, and everything of it on this phone. */
+    suspend fun deleteAccount(username: String) {
+        val client = clientState.value ?: return
+        client.deleteAccount(username)
+        calls.hangUp()
+        client.disconnect()
+        clientState.value = null
+        listed = null
+        drafts.value = emptyMap()
+        notifications.forget()
+        withContext(Dispatchers.IO) {
+            File(app.filesDir, "account").deleteRecursively()
+            DbKey.delete(app)
+            Files.clear(app)
+        }
     }
 
     private fun signedIn(client: TetherClient) {
