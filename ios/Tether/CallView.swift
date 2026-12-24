@@ -75,6 +75,8 @@ struct CallView: View {
             }
         }
         .environment(\.colorScheme, .dark)
+        // The iPhone's own clock and battery are light on it, too.
+        .preferredColorScheme(.dark)
         .statusBarHidden(fullScreen)
         .persistentSystemOverlays(fullScreen ? .hidden : .automatic)
         // Whoever was on the whole display left, or stopped sharing.
