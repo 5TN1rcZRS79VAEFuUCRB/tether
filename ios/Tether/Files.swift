@@ -30,16 +30,21 @@ struct Outgoing {
         try self.init(data: jpeg, mime: "image/jpeg", name: "Photo.jpg")
     }
 
+    /// One that was copied.
+    init(gif data: Data) throws {
+        try self.init(data: data, mime: "image/gif", name: "Picture.gif")
+    }
+
     init(photo item: PhotosPickerItem) async throws {
         guard let data = try await item.loadTransferable(type: Data.self) else { throw Failure.unreadable }
         let type = item.supportedContentTypes.first ?? .data
-        if type.conforms(to: .image), !type.conforms(to: .gif) {
+        if type.conforms(to: .image), !moves(data), !(type.conforms(to: .png) && seeThrough(data)) {
             // iPhone photos are HEIC, which other devices often can't show,
             // and say where they were taken. A fresh JPEG does neither.
             guard let jpeg = UIImage(data: data)?.upright().jpegData(compressionQuality: 0.9) else { throw Failure.unreadable }
             try self.init(data: jpeg, mime: "image/jpeg", name: "Photo.jpg")
         } else {
-            let name = type.conforms(to: .movie) ? "Video" : type.conforms(to: .gif) ? "Picture" : "File"
+            let name = type.conforms(to: .movie) ? "Video" : type.conforms(to: .image) ? "Picture" : "File"
             try self.init(
                 data: data,
                 mime: type.preferredMIMEType ?? "application/octet-stream",
@@ -61,6 +66,12 @@ struct Outgoing {
     }
 }
 
+/// Whether parts of a picture may be see-through, which a JPEG can't be.
+private func seeThrough(_ data: Data) -> Bool {
+    guard let kind = UIImage(data: data)?.cgImage?.alphaInfo else { return false }
+    return ![.none, .noneSkipFirst, .noneSkipLast].contains(kind)
+}
+
 extension UIImage {
     /// Drawn the right way up. Photos are saved sideways with a note saying
     /// which way is up, and not every app reads the note.
@@ -78,8 +89,8 @@ extension UIImage {
 /// as after, so nothing moves when it comes.
 extension View {
     func chatSize(_ pixels: CGSize) -> some View {
-        // Two pixels a point, as pictures in the chat are drawn.
-        let (width, height) = (pixels.width / 2, pixels.height / 2)
+        // Small ones, as most GIFs are, would be tiny in the screen's own pixels.
+        let (width, height) = (pixels.width, pixels.height)
         let scale = min(1, 280 / width, 320 / height)
         return aspectRatio(width / height, contentMode: .fit).frame(maxWidth: width * scale, alignment: .leading)
     }
@@ -163,6 +174,7 @@ struct AttachmentView: View {
     @Environment(\.look) private var look
     @Environment(OpenedFile.self) private var opened: OpenedFile?
     @State private var loaded: UIImage?
+    @State private var moving: Data?
     @State private var failed = false
 
     private var attachment: Attachment { sight.attachment }
@@ -174,6 +186,7 @@ struct AttachmentView: View {
                 Image(uiImage: image)
                     .resizable()
                     .chatSize(pixels)
+                    .overlay { if let moving { MovingPicture(data: moving).id(attachment.fileId).allowsHitTesting(false) } }
                     .clipShape(.rect(cornerRadius: 12))
                     .accessibilityLabel(attachment.spoken)
                     .accessibilityIdentifier(attachment.name)
@@ -218,6 +231,7 @@ struct AttachmentView: View {
             loaded = await Thumbnails.load(client, attachment)
             // Scrolling past it stops the loading; that's no failure.
             failed = loaded == nil && !Task.isCancelled
+            moving = await attachment.moving(client)
         }
     }
 }
@@ -390,11 +404,13 @@ private struct AlbumSquare: View {
     let side: CGFloat
     let onTap: () -> Void
     @State private var loaded: UIImage?
+    @State private var moving: Data?
 
     var body: some View {
         Group {
             if let image = loaded ?? Thumbnails.known(attachment) {
                 Image(uiImage: image).resizable().scaledToFill()
+                    .overlay { if let moving { MovingPicture(data: moving).id(attachment.fileId).allowsHitTesting(false) } }
             } else {
                 Rectangle().fill(.quaternary).overlay { Fetching(client: client, attachment: attachment, quiet: true) }
             }
@@ -407,7 +423,10 @@ private struct AlbumSquare: View {
         .accessibilityAddTraits(.isButton)
         .accessibilityHint("Shows it larger")
         .onTapGesture(perform: onTap)
-        .task(id: attachment.fileId) { loaded = await Thumbnails.load(client, attachment) }
+        .task(id: attachment.fileId) {
+            loaded = await Thumbnails.load(client, attachment)
+            moving = await attachment.moving(client)
+        }
     }
 }
 

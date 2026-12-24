@@ -59,10 +59,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.painter.BitmapPainter
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -161,9 +161,9 @@ private val shown = object : LruCache<String, ImageBitmap>((Runtime.getRuntime()
 /** The room a picture or video of this many pixels gets in the chat, the same before it's loaded as after. */
 @Composable
 private fun Modifier.chatSize(width: Int, height: Int): Modifier {
-    val dp = with(LocalDensity.current) { width.toDp() to height.toDp() }
-    val scale = minOf(1f, 276.dp / dp.first, 320.dp / dp.second)
-    return widthIn(max = dp.first * scale).aspectRatio(width.toFloat() / height)
+    // Small ones, as most GIFs are, would be tiny in the phone's own pixels.
+    val scale = minOf(1f, 276f / width, 320f / height)
+    return widthIn(max = (width * scale).dp).aspectRatio(width.toFloat() / height)
 }
 
 /** What the sender said or this phone measured, or else what was loaded. */
@@ -227,7 +227,7 @@ fun Picture(
     val loaded = image
     if (loaded != null && room != null) {
         Image(
-            loaded,
+            rememberMoving(client, attachment) ?: remember(loaded) { BitmapPainter(loaded) },
             attachment.spoken,
             room.combinedClickable(onClickLabel = "show it larger", onLongClickLabel = "open its menu", onLongClick = onLongPress, onClick = onOpen),
             contentScale = if (square != null) ContentScale.Crop else ContentScale.Fit,

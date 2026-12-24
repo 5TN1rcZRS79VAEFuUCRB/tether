@@ -8,6 +8,7 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import android.view.ContextThemeWrapper
 import android.view.MotionEvent
+import android.webkit.MimeTypeMap
 import android.widget.FrameLayout
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -25,6 +26,9 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.content.ReceiveContentListener
+import androidx.compose.foundation.content.consume
+import androidx.compose.foundation.content.contentReceiver
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
@@ -53,6 +57,10 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.clearText
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -109,6 +117,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -204,7 +213,8 @@ fun Chat(
     var messages by remember { mutableStateOf<List<Message>>(emptyList()) }
     /** How many messages to show: more load as you scroll up to the oldest. */
     var limit by remember(conversationId) { mutableStateOf(PAGE) }
-    var draft by remember(conversationId) { mutableStateOf(tether.drafts.value[conversationId]?.text ?: "") }
+    /** What's being written. */
+    val field = remember(conversationId) { TextFieldState(tether.drafts.value[conversationId]?.text ?: "") }
     var error by remember { mutableStateOf<String?>(null) }
     var typing by remember { mutableStateOf<List<String>>(emptyList()) }
     var replyingTo by remember(conversationId) { mutableStateOf<Message?>(null) }
@@ -212,7 +222,7 @@ fun Chat(
     var draftAnswers by remember(conversationId) { mutableStateOf(tether.drafts.value[conversationId]?.replyTo) }
     /** How many times Reply was chosen. */
     var replies by remember(conversationId) { mutableIntStateOf(0) }
-    fun keepDraft() = tether.keepDraft(conversationId, draft, replyingTo?.id ?: draftAnswers)
+    fun keepDraft() = tether.keepDraft(conversationId, field.text.toString(), replyingTo?.id ?: draftAnswers)
     /** The message being changed, where it is in the chat. */
     var editing by remember(conversationId) { mutableStateOf<Message?>(null) }
     /** To delete for everyone, once that's been confirmed: a message, or all of an album. */
@@ -258,7 +268,9 @@ fun Chat(
         val (chat, shared) = tether.sharing ?: return@LaunchedEffect
         if (chat != conversationId) return@LaunchedEffect
         tether.sharing = null
-        if (shared.text.isNotBlank()) draft = listOf(draft, shared.text).filter { it.isNotBlank() }.joinToString("\n")
+        if (shared.text.isNotBlank()) {
+            field.setTextAndPlaceCursorAtEnd(listOf(field.text, shared.text).filter { it.isNotBlank() }.joinToString("\n"))
+        }
         sendPicked(shared.files)
     }
     // Sent encrypted, in the order they were picked and shown together; the
@@ -339,7 +351,7 @@ fun Chat(
         onDispose {
             if (tether.visibleConversation.value == conversationId) tether.visibleConversation.value = null
             keepDraft()
-            if (draft.isNotEmpty()) tether.stopTyping(conversationId)
+            if (field.text.isNotEmpty()) tether.stopTyping(conversationId)
         }
     }
     LaunchedEffect(conversationId) {
@@ -348,12 +360,18 @@ fun Chat(
             if (replyingTo == null) replyingTo = answered?.takeUnless { it.body is MessageBody.Deleted }
             draftAnswers = null
         }
-        snapshotFlow { draft to replyingTo?.id }.drop(1).collectLatest {
+        snapshotFlow { field.text.toString() to replyingTo?.id }.drop(1).collectLatest {
             delay(500)
             keepDraft()
         }
     }
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) { keepDraft() }
+    LaunchedEffect(conversationId) {
+        snapshotFlow { field.text.toString() }.drop(1).collect {
+            if (it.isNotEmpty()) error = null
+            launch { runCatching { client.setTyping(conversationId, it.isNotEmpty()) } }
+        }
+    }
     val screen = context.resources.displayMetrics.heightPixels
     val density = LocalDensity.current
     LaunchedEffect(conversationId, limit) {
@@ -572,17 +590,12 @@ fun Chat(
                 }, onDeclined = onBack)
                 ConversationState.LEFT -> LeftBar(current, client, onDeleted = onBack)
                 else -> Composer(
-                    draft = draft,
-                    onDraft = {
-                        draft = it
-                        error = null
-                        val now = it.isNotEmpty()
-                        scope.launch { runCatching { client.setTyping(conversationId, now) } }
-                    },
+                    field = field,
                     error = error,
                     picked = outgoing,
                     onLook = { looking = it },
                     onRemove = { item -> outgoing = outgoing.filter { it !== item } },
+                    onPasted = ::sendPicked,
                     enabled = current != null,
                     to = current?.title,
                     people = if (group) current!!.members else emptyList(),
@@ -626,16 +639,16 @@ fun Chat(
                     onMedia = { pickMedia.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) },
                     onFile = { pickFile.launch("*/*") },
                     onSend = {
-                        val text = draft.trim()
+                        val text = field.text.trim().toString()
                         if (outgoing.isNotEmpty()) {
                             // What's written goes with them, as their caption.
                             val picked = outgoing
                             outgoing = emptyList()
-                            draft = ""
+                            field.clearText()
                             keepDraft()
                             sendOutgoing(picked, text)
                         } else if (text.isNotEmpty()) {
-                            draft = ""
+                            field.clearText()
                             val reply = replyingTo?.id
                             replyingTo = null
                             keepDraft()
@@ -1457,7 +1470,9 @@ private fun FileCard(client: TetherClient, attachment: Attachment, onOpen: () ->
 /** The picked file's name and contents; refuses ones too big to send. */
 private fun readPicked(context: Context, uri: Uri): Pair<String, ByteArray> {
     val resolver = context.contentResolver
-    var name = "file"
+    // Keyboards don't name their GIFs.
+    val kind = MimeTypeMap.getSingleton().getExtensionFromMimeType(resolver.getType(uri))
+    var name = if (kind == null) "File" else if (resolver.getType(uri)?.startsWith("image/") == true) "Picture.$kind" else "File.$kind"
     var length = -1L
     resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { cursor ->
         if (cursor.moveToFirst()) {
@@ -1480,14 +1495,16 @@ internal fun size(bytes: ULong): String = when {
     else -> "$bytes bytes"
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun Composer(
-    draft: String,
-    onDraft: (String) -> Unit,
+    field: TextFieldState,
     error: String?,
     picked: List<Outgoing>,
     onLook: (Outgoing) -> Unit,
     onRemove: (Outgoing) -> Unit,
+    /** Pictures and files pasted, dropped here, or from the keyboard, as GIFs are. */
+    onPasted: (List<Uri>) -> Unit,
     enabled: Boolean,
     /** Who it goes to. */
     to: String?,
@@ -1510,9 +1527,16 @@ private fun Composer(
     onSend: () -> Unit,
 ) {
     val focus = remember { FocusRequester() }
-    // The text with its cursor, which goes to the end of a draft or shared text.
-    var field by remember { mutableStateOf(TextFieldValue(draft, TextRange(draft.length))) }
-    if (field.text != draft) field = TextFieldValue(draft, TextRange(draft.length))
+    val draft = field.text.toString()
+    val take by rememberUpdatedState(onPasted)
+    val pasted = remember {
+        ReceiveContentListener { content ->
+            val files = mutableListOf<Uri>()
+            val rest = content.consume { item -> item.uri?.takeIf { it.scheme == "content" }?.let(files::add) ?: false }
+            take(files)
+            rest
+        }
+    }
     LaunchedEffect(replies) {
         if (replies > 0) runCatching { focus.requestFocus() }
     }
@@ -1553,7 +1577,7 @@ private fun Composer(
             return@Column
         }
         // "@" and the start of a name, right before the cursor: whom it could be.
-        val typed = field.text.take(field.selection.start)
+        val typed = draft.take(field.selection.start)
         val mention = Regex("(?:^|\\s)@([A-Za-z0-9_.]*)$").find(typed)?.groupValues?.get(1)?.lowercase()
         val meant = if (mention == null || !field.selection.collapsed) emptyList()
         else people.filter { it.username.startsWith(mention) && it.username != mention }.take(5)
@@ -1568,8 +1592,10 @@ private fun Composer(
                         Row(
                             Modifier.fillMaxWidth().clickable(role = Role.Button) {
                                 val before = typed.dropLast(mention.length) + person.username + " "
-                                field = TextFieldValue(before + field.text.drop(typed.length).trimStart(), TextRange(before.length))
-                                onDraft(field.text)
+                                field.edit {
+                                    replace(0, length, before + draft.drop(typed.length).trimStart())
+                                    selection = TextRange(before.length)
+                                }
                             }.padding(horizontal = 12.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -1590,11 +1616,7 @@ private fun Composer(
             }
             if (attaching) AttachSheet({ attaching = false }, onCamera, onMedia, onFile)
             TextField(
-                value = field,
-                onValueChange = {
-                    field = it
-                    if (it.text != draft) onDraft(it.text)
-                },
+                state = field,
                 placeholder = { Text(to?.let { "Message $it" } ?: "Message", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 trailingIcon = if (draft.isEmpty()) {
                     { IconButton(onCamera, enabled = enabled) { Icon(Icons.Outlined.PhotoCamera, "Take Photo") } }
@@ -1603,14 +1625,14 @@ private fun Composer(
                 },
                 enabled = enabled,
                 keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
-                maxLines = 6,
+                lineLimits = TextFieldLineLimits.MultiLine(maxHeightInLines = 6),
                 shape = RoundedCornerShape(24.dp),
                 colors = TextFieldDefaults.colors(
                     focusedIndicatorColor = androidx.compose.ui.graphics.Color.Transparent,
                     unfocusedIndicatorColor = androidx.compose.ui.graphics.Color.Transparent,
                     disabledIndicatorColor = androidx.compose.ui.graphics.Color.Transparent,
                 ),
-                modifier = Modifier.weight(1f).focusRequester(focus).onPreviewKeyEvent { event ->
+                modifier = Modifier.weight(1f).contentReceiver(pasted).focusRequester(focus).onPreviewKeyEvent { event ->
                     val up = event.type == KeyEventType.KeyDown && event.key == Key.DirectionUp &&
                         !event.isShiftPressed && !event.isCtrlPressed && !event.isAltPressed
                     if (up && draft.isEmpty()) {

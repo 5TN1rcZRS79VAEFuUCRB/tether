@@ -224,12 +224,13 @@ private struct PicturePage: View {
     let onLetGo: (CGFloat) -> Void
     @State private var large: UIImage?
     @State private var small: UIImage?
+    @State private var moving: Data?
     @State private var failed = false
 
     var body: some View {
         ZStack {
             if let image = large ?? small ?? Thumbnails.known(attachment) {
-                ZoomingPicture(image: image, current: current, onTap: onTap, onPull: onPull, onLetGo: onLetGo)
+                ZoomingPicture(image: image, moving: current ? moving : nil, current: current, onTap: onTap, onPull: onPull, onLetGo: onLetGo)
                     .accessibilityElement()
                     .accessibilityLabel(attachment.spoken)
                     .accessibilityAddTraits(.isImage)
@@ -243,6 +244,7 @@ private struct PicturePage: View {
         .task(id: near) {
             guard near else {
                 large = nil
+                moving = nil
                 return
             }
             small = await Thumbnails.load(client, attachment)
@@ -253,6 +255,7 @@ private struct PicturePage: View {
             guard !Task.isCancelled else { return }
             large = sharp
             failed = large == nil && small == nil
+            moving = await attachment.moving(client)
         }
     }
 }
@@ -261,6 +264,8 @@ private struct PicturePage: View {
 /// one comes.
 private struct ZoomingPicture: UIViewRepresentable {
     let image: UIImage
+    /// The file, if it's one that moves.
+    let moving: Data?
     let current: Bool
     let onTap: () -> Void
     let onPull: (CGFloat) -> Void
@@ -269,7 +274,7 @@ private struct ZoomingPicture: UIViewRepresentable {
     func makeUIView(context: Context) -> ZoomingView { ZoomingView() }
 
     func updateUIView(_ view: ZoomingView, context: Context) {
-        view.show(image)
+        view.show(image, moving: moving)
         view.onTap = onTap
         view.pullDown.onPull = onPull
         view.pullDown.onLetGo = onLetGo
@@ -281,7 +286,9 @@ private struct ZoomingPicture: UIViewRepresentable {
 private final class ZoomingView: UIScrollView, UIScrollViewDelegate {
     var onTap: () -> Void = {}
     let pullDown = PullDown()
-    private let picture = UIImageView()
+    private let picture = MovingView()
+    /// The picture, still.
+    private var shown: UIImage?
     private var laidOut = CGSize.zero
 
     init() {
@@ -305,11 +312,17 @@ private final class ZoomingView: UIScrollView, UIScrollViewDelegate {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("not used") }
 
-    func show(_ image: UIImage) {
-        guard picture.image !== image else { return }
+    func show(_ image: UIImage, moving: Data?) {
+        if (moving == nil) != (picture.data == nil) {
+            picture.data = moving
+            // Still again.
+            if moving == nil { picture.image = image }
+        }
+        guard shown !== image else { return }
+        shown = image
         // The sharper copy takes the place of the first one, zoomed as it is.
         if picture.image == nil { laidOut = .zero }
-        picture.image = image
+        if moving == nil || picture.image == nil { picture.image = image }
         setNeedsLayout()
     }
 

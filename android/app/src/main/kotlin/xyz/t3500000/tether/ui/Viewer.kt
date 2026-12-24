@@ -67,6 +67,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.painter.BitmapPainter
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
@@ -269,8 +270,9 @@ private fun PicturePage(client: TetherClient, attachment: Attachment, current: B
         }
         return
     }
+    val moving = if (current) rememberMoving(client, attachment, 4096) else null
     Image(
-        picture,
+        moving ?: remember(picture) { BitmapPainter(picture) },
         attachment.spoken,
         Modifier
             .fillMaxSize()

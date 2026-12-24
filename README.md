@@ -171,7 +171,9 @@ of your own, start it with `TETHER_SERVER=http://127.0.0.1:8095`.
 
 Files picked with the paperclip, or pictures and files pasted with Ctrl+V,
 wait above the message box until you send; what you type goes with them as
-their caption. The phone apps work the same way.
+their caption. The phone apps work the same way, also with GIFs and pictures
+that come from the keyboard. GIFs move in the chat and on the whole screen,
+unless animations are turned off on the device.
 
 Calls use the microphone and speakers through PulseAudio or PipeWire. Each
 call's media is encrypted with a key only the conversation's devices can

@@ -1409,8 +1409,8 @@ private struct Composer: View {
             }
             .labelStyle(.iconOnly)
             .font(.title)
-            MessageField(draft: draft, onEdit: edited, onUp: onEditLast) { pictures in
-                prepare(pictures.map { picture in { try await offMain { try Outgoing(photo: picture) } } })
+            MessageField(draft: draft, onEdit: edited, onUp: onEditLast) { pasted in
+                prepare(pasted.map { read in { try await offMain(read) } })
             }
                 .overlay(alignment: .topLeading) {
                     if draft.empty {

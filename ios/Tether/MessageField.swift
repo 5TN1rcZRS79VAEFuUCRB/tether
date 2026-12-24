@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// The message being written. The text view holds the text itself: with
 /// SwiftUI's own field, a pending autocorrection could put a message back in
@@ -133,8 +134,8 @@ struct MessageField: UIViewRepresentable {
     let onEdit: () -> Void
     /// Up arrow on a keyboard while the box is empty.
     var onUp: () -> Void = {}
-    /// Pictures pasted in.
-    var onPictures: ([UIImage]) -> Void = { _ in }
+    /// Pictures pasted in, to be read.
+    var onPasted: ([@Sendable () throws -> Outgoing]) -> Void = { _ in }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -148,7 +149,7 @@ struct MessageField: UIViewRepresentable {
         context.coordinator.draft = draft
         context.coordinator.onEdit = onEdit
         view.onUp = onUp
-        view.onPictures = onPictures
+        view.onPasted = onPasted
         view.isEditable = context.environment.isEnabled
     }
 
@@ -173,7 +174,7 @@ struct MessageField: UIViewRepresentable {
 
 final class GrowingTextView: UITextView {
     var onUp: () -> Void = {}
-    var onPictures: ([UIImage]) -> Void = { _ in }
+    var onPasted: ([@Sendable () throws -> Outgoing]) -> Void = { _ in }
 
     override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
         if action == #selector(paste(_:)), UIPasteboard.general.hasImages { return isEditable }
@@ -181,9 +182,14 @@ final class GrowingTextView: UITextView {
     }
 
     override func paste(_ sender: Any?) {
+        let copied = UIPasteboard.general
         // Copied from a web page, a picture often comes with words: those then.
-        if UIPasteboard.general.hasImages, !UIPasteboard.general.hasStrings, let pictures = UIPasteboard.general.images {
-            onPictures(pictures)
+        if copied.hasImages, !copied.hasStrings, let pictures = copied.images {
+            if let gif = copied.data(forPasteboardType: UTType.gif.identifier), moves(gif) {
+                onPasted([{ try Outgoing(gif: gif) }])
+            } else {
+                onPasted(pictures.map { picture in { try Outgoing(photo: picture) } })
+            }
         } else {
             super.paste(sender)
         }
