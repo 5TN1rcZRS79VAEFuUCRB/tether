@@ -22,7 +22,7 @@ final class FilmTests: XCTestCase {
         XCTAssertEqual(parts.all, parts.all.sorted())
         XCTAssertGreaterThan(parts.all.last ?? 0, 0.5)
         // Red at the top when held upright, blue at the bottom.
-        let (top, bottom) = try await (color(film, 0.1), color(film, 0.9))
+        let (top, bottom) = try await (color(film, 0.5, 0.1), color(film, 0.5, 0.9))
         XCTAssertGreaterThan(top.red, top.blue + 80)
         XCTAssertGreaterThan(bottom.blue, bottom.red + 80)
     }
@@ -34,6 +34,10 @@ final class FilmTests: XCTestCase {
         XCTAssertEqual(format.mediaSubType, .h264)
         let transfer = CMFormatDescriptionGetExtension(format, extensionKey: kCMFormatDescriptionExtension_TransferFunction) as? String
         XCTAssertEqual(transfer, AVVideoTransferFunction_ITU_R_709_2)
+        // Six stripes, the first red and the fourth blue.
+        let (first, fourth) = try await (color(film, 1 / 12, 0.8), color(film, 7 / 12, 0.8))
+        XCTAssertGreaterThan(first.red, first.blue + 50)
+        XCTAssertGreaterThan(fourth.blue, fourth.red + 50)
     }
 
     func testTooLong() async throws {
@@ -87,8 +91,8 @@ final class FilmTests: XCTestCase {
         return try XCTUnwrap(tracks.first)
     }
 
-    /// In the middle of the first frame, that far down.
-    private func color(_ film: AVAsset, _ down: Double) async throws -> (red: Int, blue: Int) {
+    /// In the first frame, that far across and down.
+    private func color(_ film: AVAsset, _ across: Double, _ down: Double) async throws -> (red: Int, blue: Int) {
         let frame = try await AVAssetImageGenerator(asset: film).image(at: .zero).image
         var pixel = [UInt8](repeating: 0, count: 4)
         let context = try XCTUnwrap(CGContext(
@@ -97,7 +101,7 @@ final class FilmTests: XCTestCase {
         ))
         // Drawing counts from the bottom up.
         let (width, height) = (Double(frame.width), Double(frame.height))
-        context.draw(frame, in: CGRect(x: -width / 2, y: -height * (1 - down), width: width, height: height))
+        context.draw(frame, in: CGRect(x: -width * across, y: -height * (1 - down), width: width, height: height))
         return (Int(pixel[0]), Int(pixel[2]))
     }
 }

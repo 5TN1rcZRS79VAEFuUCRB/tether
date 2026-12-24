@@ -187,6 +187,7 @@ final class Picks {
     /// They're on their way now.
     func take() -> [Outgoing] {
         defer { ready = [] }
+        error = nil
         return ready.map(\.file)
     }
 

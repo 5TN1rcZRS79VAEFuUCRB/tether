@@ -96,7 +96,10 @@ class Picks(private val context: Context, private val scope: CoroutineScope) {
     }
 
     /** They're on their way now. */
-    fun take(): List<Outgoing> = ready.also { ready = emptyList() }
+    fun take(): List<Outgoing> = ready.also {
+        ready = emptyList()
+        error = null
+    }
 
     fun clear() {
         preparing.forEach(Preparing::stop)
@@ -254,8 +257,7 @@ object Picked {
             if (bits < bitsFor(size, film) / 6) throw IOException("That video is too long to send (100 MB at most).")
             bits = minOf(bits, bitsFor(size, film))
             // Other devices show what modern phones film in HDR far too pale,
-            // but not every phone can turn it into ordinary colours itself:
-            // pale is better than not at all.
+            // and not every phone can turn it into ordinary colours the same way.
             val ways = if (film.hdr) HDR_WAYS else HDR_WAYS.take(1)
             for (way in ways) {
                 try {
@@ -279,7 +281,6 @@ object Picked {
     private val HDR_WAYS = listOf(
         Composition.HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_OPEN_GL,
         Composition.HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_MEDIACODEC,
-        Composition.HDR_MODE_EXPERIMENTAL_FORCE_INTERPRET_HDR_AS_SDR,
     )
 
     /** What looks good with a short side of [size]: 8 Mbit/s for full HD. */
