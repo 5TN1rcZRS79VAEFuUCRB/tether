@@ -3,6 +3,9 @@ package xyz.t3500000.tether.ui
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
+import android.icu.lang.UCharacter
+import android.icu.lang.UProperty
+import android.icu.text.BreakIterator
 import android.media.ExifInterface
 import android.media.MediaMetadataRetriever
 import android.media.MediaPlayer
@@ -10,13 +13,17 @@ import android.os.Build
 import android.util.LruCache
 import android.view.SurfaceHolder
 import android.view.SurfaceView
+import androidx.compose.animation.core.animate
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -73,6 +80,7 @@ import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalUriHandler
@@ -91,10 +99,12 @@ import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.net.toUri
+import kotlin.math.abs
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -233,27 +243,67 @@ private fun PictureScreen(
     Dialog(onClose, DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         var scale by remember { mutableFloatStateOf(1f) }
         var offset by remember { mutableStateOf(Offset.Zero) }
-        Box(Modifier.fillMaxSize().background(Color.Black)) {
+        /** How far it's been pulled up or down, on its way out. */
+        var pull by remember { mutableFloatStateOf(0f) }
+        /** A tap hides everything but the picture. */
+        var buttons by remember { mutableStateOf(true) }
+        val scope = rememberCoroutineScope()
+        val gone = with(LocalDensity.current) { (abs(pull) / (PULL_TO_CLOSE.toPx() * 3)).coerceIn(0f, 0.7f) }
+        Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 1f - gone))) {
             Image(
                 large ?: small,
                 attachment.caption ?: attachment.name,
                 Modifier
                     .fillMaxSize()
                     .pointerInput(Unit) {
-                        detectTapGestures(onDoubleTap = {
-                            scale = if (scale > 1f) 1f else 2.5f
-                            offset = Offset.Zero
-                        })
+                        detectTapGestures(
+                            onTap = { buttons = !buttons },
+                            onDoubleTap = { at ->
+                                if (scale > 1f) {
+                                    scale = 1f
+                                    offset = Offset.Zero
+                                } else {
+                                    // Into where it was tapped.
+                                    scale = 2.5f
+                                    offset = Offset(size.width / 2f - at.x, size.height / 2f - at.y) * (scale - 1f)
+                                }
+                            },
+                        )
                     }
                     .pointerInput(Unit) {
-                        detectTransformGestures { _, pan, zoom, _ ->
-                            scale = (scale * zoom).coerceIn(1f, 8f)
-                            // Kept within the picture's edges.
-                            val (x, y) = size.width * (scale - 1) / 2 to size.height * (scale - 1) / 2
-                            offset = if (scale == 1f) {
-                                Offset.Zero
-                            } else {
-                                Offset((offset.x + pan.x).coerceIn(-x, x), (offset.y + pan.y).coerceIn(-y, y))
+                        awaitEachGesture {
+                            awaitFirstDown(requireUnconsumed = false)
+                            // A finger is never quite still: only past this does it move anything.
+                            var moved = Offset.Zero
+                            var pinched = 1f
+                            var moving = false
+                            var pulling = false
+                            do {
+                                val event = awaitPointerEvent()
+                                val pan = event.calculatePan()
+                                val zoom = event.calculateZoom()
+                                moved += pan
+                                pinched *= zoom
+                                val several = event.changes.count { it.pressed } > 1
+                                if (!moving && !pulling) {
+                                    val far = moved.getDistance() > viewConfiguration.touchSlop
+                                    if (several || scale > 1f) moving = far || abs(pinched - 1f) > 0.03f
+                                    // Up or down, at its whole size: on its way out.
+                                    else pulling = far && abs(moved.y) > abs(moved.x)
+                                }
+                                if (moving) {
+                                    scale = (scale * zoom).coerceIn(1f, 8f)
+                                    // Kept within the picture's edges.
+                                    val (x, y) = size.width * (scale - 1) / 2 to size.height * (scale - 1) / 2
+                                    offset = Offset((offset.x + pan.x).coerceIn(-x, x), (offset.y + pan.y).coerceIn(-y, y))
+                                } else if (pulling) {
+                                    pull += pan.y
+                                }
+                                if (moving || pulling) event.changes.forEach { if (it.positionChanged()) it.consume() }
+                            } while (event.changes.any { it.pressed })
+                            if (pulling) {
+                                if (abs(pull) > PULL_TO_CLOSE.toPx()) onClose()
+                                else scope.launch { animate(pull, 0f) { at, _ -> pull = at } }
                             }
                         }
                     }
@@ -261,11 +311,13 @@ private fun PictureScreen(
                         scaleX = scale
                         scaleY = scale
                         translationX = offset.x
-                        translationY = offset.y
+                        translationY = offset.y + pull
                     },
                 contentScale = ContentScale.Fit,
             )
-            Row(Modifier.align(Alignment.TopEnd).safeDrawingPadding().padding(4.dp)) {
+            if (buttons && pull == 0f) Row(
+                Modifier.align(Alignment.TopEnd).safeDrawingPadding().padding(8.dp).background(Color.Black.copy(alpha = 0.4f), CircleShape),
+            ) {
                 onSave?.let { save ->
                     IconButton(save) { Icon(Icons.Default.Download, "Save", tint = Color.White) }
                 }
@@ -274,6 +326,9 @@ private fun PictureScreen(
         }
     }
 }
+
+/** Pulled this far and let go, a picture closes. */
+private val PULL_TO_CLOSE = 96.dp
 
 /** A video in the chat: its first frame, and a tap plays it. */
 @Composable
@@ -408,9 +463,35 @@ private fun VideoScreen(bytes: ByteArray, onError: () -> Unit, onClose: () -> Un
     }
 }
 
+/** Nothing but one to three emoji, which are shown big. */
+private fun fewEmoji(text: String): Boolean {
+    val said = text.trim()
+    // Android knows which characters are emoji from version 9 on.
+    if (Build.VERSION.SDK_INT < 28 || said.isEmpty() || said.length > 48) return false
+    val breaks = BreakIterator.getCharacterInstance().apply { setText(said) }
+    var start = breaks.first()
+    var count = 0
+    while (true) {
+        val end = breaks.next()
+        if (end == BreakIterator.DONE) return count in 1..3
+        val one = said.substring(start, end)
+        start = end
+        if (one.isBlank()) continue
+        val first = one.codePointAt(0)
+        // Like ❤, some are only emoji when followed by a mark that says so.
+        val emoji = UCharacter.hasBinaryProperty(first, UProperty.EMOJI_PRESENTATION) || '\uFE0F' in one
+        if (!emoji) return false
+        count++
+    }
+}
+
 /** A message's text, formatted (see `formatText`), with its links tappable. */
 @Composable
 fun FormattedText(text: String) {
+    if (remember(text) { fewEmoji(text) }) {
+        Text(text.trim(), fontSize = 40.sp, lineHeight = 48.sp)
+        return
+    }
     val blocks = remember(text) { formatText(text) }
     val uris = LocalUriHandler.current
     val colors = MaterialTheme.colorScheme

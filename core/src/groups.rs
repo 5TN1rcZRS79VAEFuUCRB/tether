@@ -1223,7 +1223,7 @@ impl Client {
         Ok(())
     }
 
-    /// Every conversation, newest activity first.
+    /// Every conversation: the pinned ones, then the rest, newest activity first.
     pub fn conversations(&self) -> Result<Vec<Conversation>> {
         let ids: Vec<String> = self
             .db()
@@ -1231,7 +1231,7 @@ impl Client {
                 // Not a new chat that didn't get anywhere: starting it again picks it up.
                 "SELECT group_id FROM conversations WHERE merged_into IS NULL AND (dm_peer IS NULL OR EXISTS
                  (SELECT 1 FROM messages WHERE messages.group_id = conversations.group_id))
-                 ORDER BY COALESCE((SELECT MAX(received_at) FROM messages
+                 ORDER BY pinned DESC, COALESCE((SELECT MAX(received_at) FROM messages
                      WHERE messages.group_id = conversations.group_id), last_activity) DESC",
             )?
             .query_map([], |row| row.get(0))?
@@ -1251,18 +1251,32 @@ impl Client {
 
     pub fn conversation(&self, conversation_id: &str) -> Result<Conversation> {
         let connection = self.db();
-        let (kind, name, state, last_activity, unread, warning): (
+        let (kind, name, state, last_activity, unread, warning, pinned, muted): (
             String,
             Option<String>,
             String,
             i64,
             i64,
             Option<String>,
+            bool,
+            bool,
         ) = connection
             .query_row(
-                "SELECT kind, name, state, last_activity, unread, warning FROM conversations WHERE group_id = ?1",
+                "SELECT kind, name, state, last_activity, unread, warning, pinned, muted
+                 FROM conversations WHERE group_id = ?1",
                 params![conversation_id],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?)),
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                        row.get(5)?,
+                        row.get(6)?,
+                        row.get(7)?,
+                    ))
+                },
             )
             .optional()?
             .ok_or_else(|| Error::NotFound("That conversation".into()))?;
@@ -1326,6 +1340,8 @@ impl Client {
             last_message,
             last_sender,
             warning,
+            pinned,
+            muted,
         })
     }
 
@@ -1380,6 +1396,22 @@ impl Client {
 
     pub fn mark_read(&self, conversation_id: &str) -> Result<()> {
         self.db().execute("UPDATE conversations SET unread = 0 WHERE group_id = ?1", params![conversation_id])?;
+        Ok(())
+    }
+
+    /// Keep a conversation at the top of this device's list, or no longer.
+    pub fn set_pinned(&self, conversation_id: &str, pinned: bool) -> Result<()> {
+        self.db()
+            .execute("UPDATE conversations SET pinned = ?2 WHERE group_id = ?1", params![conversation_id, pinned])?;
+        self.emit(Event::ConversationsChanged);
+        Ok(())
+    }
+
+    /// Whether a conversation's messages notify on this device.
+    pub fn set_muted(&self, conversation_id: &str, muted: bool) -> Result<()> {
+        self.db()
+            .execute("UPDATE conversations SET muted = ?2 WHERE group_id = ?1", params![conversation_id, muted])?;
+        self.emit(Event::ConversationsChanged);
         Ok(())
     }
 }

@@ -5,9 +5,13 @@ import android.content.ClipData
 import android.content.Intent
 import android.os.Build
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.PredictiveBackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.SeekableTransitionState
+import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.rememberTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -23,6 +27,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
@@ -31,13 +36,17 @@ import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.CallEnd
 import androidx.compose.material.icons.filled.Mic
@@ -54,9 +63,12 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -69,6 +81,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.painterResource
@@ -222,37 +235,132 @@ private fun Signedin(
     onCall: (String, Boolean) -> Unit,
     onJoin: (String, String, Boolean) -> Unit,
 ) {
-    var open by rememberSaveable { mutableStateOf<String?>(null) }
+    // The pages over the list of chats, the last one on top.
+    var pages by rememberSaveable { mutableStateOf(emptyList<String>()) }
+    fun back() { pages = pages.dropLast(1) }
+    fun openChat(id: String) { pages = listOf(CHAT + id) }
     val requested by tether.openRequest.collectAsStateWithLifecycle()
     LaunchedEffect(requested) {
-        requested?.let { open = it }
+        requested?.let(::openChat)
         tether.openRequest.value = null
     }
+    val shared by tether.shareRequest.collectAsStateWithLifecycle()
+    LaunchedEffect(shared) { if (shared != null) pages = listOf(SHARE) }
+
+    // On a tablet the list stays beside what's open.
+    val window = LocalConfiguration.current
+    val wide = window.smallestScreenWidthDp >= 600 && window.screenWidthDp >= 720
     // The list is where you left it when you come back.
     val places = rememberSaveableStateHolder()
-    AnimatedContent(
-        open,
-        transitionSpec = {
-            // A chat comes in from the side, and goes back there.
-            val way = if (targetState == null) -1 else 1
-            (fadeIn(tween(180)) + slideInHorizontally(tween(220)) { way * it / 8 }) togetherWith
-                (fadeOut(tween(120)) + slideOutHorizontally(tween(220)) { -way * it / 8 })
-        },
-        label = "chat",
-    ) { conversation ->
-        if (conversation == null) {
-            places.SaveableStateProvider("list") { Conversations(tether, client, onOpen = { open = it }) }
-        } else {
-            BackHandler(open == conversation) { open = null }
-            Chat(
-                tether, client, conversation,
-                onBack = { open = null },
-                onOpen = { open = it },
-                onCall = { video -> onCall(conversation, video) },
-                onJoin = { call, video -> onJoin(conversation, call, video) },
+    val list: @Composable () -> Unit = {
+        places.SaveableStateProvider("list") {
+            Conversations(
+                tether, client,
+                selected = pages.firstOrNull()?.takeIf { wide && it.startsWith(CHAT) }?.removePrefix(CHAT),
+                onOpen = ::openChat,
+                onNew = { pages = listOf(NEW_CHAT) },
+                onAccount = { pages = listOf(ACCOUNT) },
             )
         }
     }
+    val content: @Composable () -> Unit = {
+        Pages(pages, ::back) { page ->
+            when {
+                page == null && wide -> Message("Tether", "Choose a chat, or start a new one.")
+                page == null -> list()
+                page == NEW_CHAT -> NewChatPage(tether, client, ::back, onGroup = { pages = pages + NEW_GROUP }, onOpen = ::openChat)
+                page == NEW_GROUP -> NewGroupPage(tether, client, ::back, onOpen = ::openChat)
+                page == ACCOUNT -> AccountPage(tether, client, ::back, onLink = { pages = pages + LINK })
+                page == LINK -> LinkDevicePage(client, ::back)
+                page == SHARE -> {
+                    SharePage(tether, client, ::back) { chat ->
+                        tether.sharing = tether.shareRequest.value?.let { chat to it }
+                        tether.shareRequest.value = null
+                        openChat(chat)
+                    }
+                    // Left without choosing: forget it.
+                    DisposableEffect(Unit) { onDispose { tether.shareRequest.value = null } }
+                }
+                else -> {
+                    val conversation = page.removePrefix(CHAT)
+                    Chat(
+                        tether, client, conversation,
+                        onBack = ::back,
+                        onOpen = ::openChat,
+                        onCall = { video -> onCall(conversation, video) },
+                        onJoin = { call, video -> onJoin(conversation, call, video) },
+                    )
+                }
+            }
+        }
+    }
+    if (wide) {
+        Row(Modifier.fillMaxSize()) {
+            Box(Modifier.width(340.dp).fillMaxHeight()) { list() }
+            VerticalDivider()
+            Box(Modifier.weight(1f).fillMaxHeight()) { content() }
+        }
+    } else {
+        content()
+    }
+}
+
+private const val CHAT = "chat:"
+private const val NEW_CHAT = "new chat"
+private const val NEW_GROUP = "new group"
+private const val ACCOUNT = "account"
+private const val LINK = "link"
+private const val SHARE = "share"
+
+/** A page, and how many are under it. */
+private data class Place(val page: String?, val depth: Int)
+
+/**
+ * The page on top (null: none over the list). One comes in from the side and
+ * goes back there; swiping back from the edge of the screen shows what's
+ * underneath on the way.
+ */
+@Composable
+private fun Pages(pages: List<String>, onBack: () -> Unit, content: @Composable (String?) -> Unit) {
+    val top = Place(pages.lastOrNull(), pages.size)
+    val moving = remember { SeekableTransitionState(top) }
+    val transition = rememberTransition(moving, "pages")
+    var swiped by remember { mutableFloatStateOf(0f) }
+    var swiping by remember { mutableStateOf(false) }
+    PredictiveBackHandler(pages.isNotEmpty()) { events ->
+        swiped = 0f
+        try {
+            events.collect {
+                swiping = true
+                swiped = it.progress
+            }
+            onBack()
+        } finally {
+            swiping = false
+        }
+    }
+    if (swiping) {
+        val under = Place(pages.dropLast(1).lastOrNull(), pages.size - 1)
+        LaunchedEffect(swiped) { moving.seekTo(swiped, under) }
+    } else {
+        LaunchedEffect(top) {
+            if (moving.currentState != top) {
+                moving.animateTo(top)
+            } else {
+                // Let go again: back to where it was.
+                animate(moving.fraction, 0f, animationSpec = tween(180)) { at, _ ->
+                    this@LaunchedEffect.launch { if (at > 0f) moving.seekTo(at) else moving.snapTo(top) }
+                }
+            }
+        }
+    }
+    transition.AnimatedContent(
+        transitionSpec = {
+            val way = if (targetState.depth < initialState.depth) -1 else 1
+            (fadeIn(tween(180)) + slideInHorizontally(tween(220)) { way * it / 8 }) togetherWith
+                (fadeOut(tween(120)) + slideOutHorizontally(tween(220)) { -way * it / 8 })
+        },
+    ) { content(it.page) }
 }
 
 @Composable
@@ -273,12 +381,12 @@ private enum class Step { Welcome, SignUp, Link, Restore }
 private fun Onboarding(tether: Tether) {
     var step by rememberSaveable { mutableStateOf(Step.Welcome) }
     if (step != Step.Welcome) BackHandler { step = Step.Welcome }
-    Column(
-        Modifier.fillMaxSize().safeDrawingPadding().imePadding().padding(24.dp),
-        verticalArrangement = Arrangement.Center,
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Column(Modifier.widthIn(max = 420.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+    Box(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) {
+        // In the middle, and scrolling where a small screen or the keyboard leaves too little room.
+        Column(
+            Modifier.align(Alignment.Center).widthIn(max = 468.dp).verticalScroll(rememberScrollState()).padding(24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
             Box(
                 Modifier.padding(bottom = 16.dp).size(88.dp).clip(RoundedCornerShape(24.dp)).background(Color(0xFF2B4C7E)),
                 contentAlignment = Alignment.Center,
@@ -303,6 +411,11 @@ private fun Onboarding(tether: Tether) {
                 Step.SignUp -> SignUp(tether)
                 Step.Link -> Link(tether)
                 Step.Restore -> Restore(tether)
+            }
+        }
+        if (step != Step.Welcome) {
+            IconButton({ step = Step.Welcome }, Modifier.align(Alignment.TopStart).padding(4.dp)) {
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back")
             }
         }
     }

@@ -282,6 +282,16 @@ impl TetherClient {
         Ok(self.client.mark_read(&conversation_id)?)
     }
 
+    /// Keep a conversation at the top of this device's list, or no longer.
+    pub fn set_pinned(&self, conversation_id: String, pinned: bool) -> Result<(), TetherError> {
+        Ok(self.client.set_pinned(&conversation_id, pinned)?)
+    }
+
+    /// Whether a conversation's messages notify on this device.
+    pub fn set_muted(&self, conversation_id: String, muted: bool) -> Result<(), TetherError> {
+        Ok(self.client.set_muted(&conversation_id, muted)?)
+    }
+
     pub fn person(&self, user_id: String) -> Result<Person, TetherError> {
         Ok(self.client.person(&user_id)?.into())
     }

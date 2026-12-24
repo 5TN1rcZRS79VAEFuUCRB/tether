@@ -15,13 +15,17 @@ import android.graphics.RectF
 import android.graphics.Typeface
 import android.media.AudioAttributes
 import android.media.RingtoneManager
+import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.Person
+import androidx.core.app.RemoteInput
 import androidx.core.graphics.drawable.IconCompat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+import xyz.t3500000.tether.core.ConversationState
 import xyz.t3500000.tether.calls.Ringing
 import xyz.t3500000.tether.core.Conversation
 import xyz.t3500000.tether.core.ConversationKind
@@ -69,10 +73,10 @@ class Notifications(private val context: Context, private val picture: (String) 
             .setKey(message.senderUserId)
             .setIcon(IconCompat.createWithBitmap(avatar(message.senderUsername, picture(message.senderUserId))))
             .build()
-        val me = Person.Builder().setName("You").build()
-        val style = NotificationCompat.MessagingStyle(me)
-            .setGroupConversation(kind == ConversationKind.GROUP)
-            .addMessage(message.preview, message.sentAt, sender)
+        // The ones before it that are still up stay above it.
+        val style = NotificationCompat.MessagingStyle(ME).setGroupConversation(kind == ConversationKind.GROUP)
+        shownFor(message.conversationId)?.messages?.takeLast(KEPT)?.forEach(style::addMessage)
+        style.addMessage(message.preview, message.sentAt, sender)
         if (kind == ConversationKind.GROUP) style.conversationTitle = title
         val notification = NotificationCompat.Builder(context, MESSAGES)
             .setSmallIcon(R.drawable.ic_launcher_foreground)
@@ -83,8 +87,55 @@ class Notifications(private val context: Context, private val picture: (String) 
             .setAutoCancel(true)
             .setWhen(message.sentAt)
             .setSilent(late)
+        // A request has to be accepted first.
+        if (conversation.state == ConversationState.ACTIVE) {
+            notification.addAction(replyAction(message.conversationId)).addAction(readAction(message.conversationId))
+        }
+        manager.notify(message.conversationId, MESSAGE_ID, notification.build())
+    }
+
+    private fun upFor(conversationId: String) =
+        manager.activeNotifications.firstOrNull { it.id == MESSAGE_ID && it.tag == conversationId }?.notification
+
+    private fun shownFor(conversationId: String) =
+        upFor(conversationId)?.let(NotificationCompat.MessagingStyle::extractMessagingStyleFromNotification)
+
+    private fun replyAction(conversationId: String): NotificationCompat.Action {
+        val intent = PendingIntent.getBroadcast(
+            context, conversationId.hashCode(),
+            Intent(context, MessageReceiver::class.java).setAction(ACTION_REPLY).putExtra(EXTRA_CONVERSATION, conversationId),
+            // Android puts the answer in it.
+            PendingIntent.FLAG_UPDATE_CURRENT or if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0,
+        )
+        return NotificationCompat.Action.Builder(R.drawable.ic_launcher_foreground, "Reply", intent)
+            .addRemoteInput(RemoteInput.Builder(EXTRA_TEXT).setLabel("Message").build())
+            .setSemanticAction(NotificationCompat.Action.SEMANTIC_ACTION_REPLY)
+            .setShowsUserInterface(false)
+            .setAllowGeneratedReplies(true)
+            // Not by whoever picked the phone up.
+            .setAuthenticationRequired(true)
             .build()
-        manager.notify(message.conversationId, MESSAGE_ID, notification)
+    }
+
+    private fun readAction(conversationId: String): NotificationCompat.Action {
+        val intent = PendingIntent.getBroadcast(
+            context, conversationId.hashCode(),
+            Intent(context, MessageReceiver::class.java).setAction(ACTION_READ).putExtra(EXTRA_CONVERSATION, conversationId),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        return NotificationCompat.Action.Builder(R.drawable.ic_launcher_foreground, "Mark as Read", intent)
+            .setSemanticAction(NotificationCompat.Action.SEMANTIC_ACTION_MARK_AS_READ)
+            .setShowsUserInterface(false)
+            .build()
+    }
+
+    /** Answered from the notification: it shows the answer, which also tells Android it was taken. */
+    @android.annotation.SuppressLint("MissingPermission")
+    fun replied(conversationId: String, text: String) {
+        val up = upFor(conversationId) ?: return
+        val style = NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(up) ?: return
+        style.addMessage(text, System.currentTimeMillis(), null as Person?)
+        manager.notify(conversationId, MESSAGE_ID, NotificationCompat.Builder(context, up).setStyle(style).setSilent(true).build())
     }
 
     /** Their picture, round, or a coloured circle with an initial, as in the app. */
@@ -213,6 +264,9 @@ class Notifications(private val context: Context, private val picture: (String) 
 
     companion object {
         private const val AVATAR = 192
+        /** Earlier messages a chat's notification still shows. */
+        private const val KEPT = 5
+        private val ME: Person = Person.Builder().setName("You").build()
         /** The app's avatar colours (ui/Conversations.kt). */
         private val PALETTE = longArrayOf(0xFF2B6CB0, 0xFF9B2C2C, 0xFF2F855A, 0xFFB7791F, 0xFF6B46C1, 0xFFB83280, 0xFF2C7A7B)
         private const val MESSAGES = "messages"
@@ -225,6 +279,9 @@ class Notifications(private val context: Context, private val picture: (String) 
         const val ACTION_RINGING = "xyz.t3500000.tether.RINGING"
         const val ACTION_ANSWER = "xyz.t3500000.tether.ANSWER"
         const val ACTION_SHOW_CALL = "xyz.t3500000.tether.SHOW_CALL"
+        const val ACTION_REPLY = "xyz.t3500000.tether.REPLY"
+        const val ACTION_READ = "xyz.t3500000.tether.READ"
+        const val EXTRA_TEXT = "text"
         const val EXTRA_CONVERSATION = "conversation"
         const val EXTRA_CALL = "call"
         const val EXTRA_VIDEO = "video"
@@ -241,6 +298,34 @@ class DeclineReceiver : BroadcastReceiver() {
         CoroutineScope(Dispatchers.Main).launch {
             try {
                 tether.calls.decline(conversation, call)
+            } finally {
+                done.finish()
+            }
+        }
+    }
+}
+
+/** Reply and Mark as Read, from a message's notification without opening Tether. */
+class MessageReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        val conversation = intent.getStringExtra(Notifications.EXTRA_CONVERSATION) ?: return
+        val tether = (context.applicationContext as TetherApp).tether
+        val done = goAsync()
+        CoroutineScope(Dispatchers.Main).launch {
+            try {
+                // Android allows about ten seconds. What isn't sent by then waits, and goes later.
+                withTimeoutOrNull(9_000) {
+                    when (intent.action) {
+                        Notifications.ACTION_REPLY -> {
+                            val text = RemoteInput.getResultsFromIntent(intent)?.getCharSequence(Notifications.EXTRA_TEXT)?.trim()
+                            if (!text.isNullOrEmpty()) tether.reply(conversation, text.toString())
+                        }
+                        Notifications.ACTION_READ -> {
+                            tether.notifications.clearMessages(conversation)
+                            tether.read(conversation)
+                        }
+                    }
+                }
             } finally {
                 done.finish()
             }

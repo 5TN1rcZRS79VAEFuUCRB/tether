@@ -164,6 +164,11 @@ CREATE INDEX messages_waiting ON messages(sent_at) WHERE status = 'sending';
 -- been added and told what it is.
 ALTER TABLE conversations ADD COLUMN dm_peer TEXT;
 "#,
+    r#"
+-- Kept at the top of the list, and not making a sound: this device's own say.
+ALTER TABLE conversations ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE conversations ADD COLUMN muted INTEGER NOT NULL DEFAULT 0;
+"#,
 ];
 
 /// Open (or create) the database at `path`, unlocked with `key`.

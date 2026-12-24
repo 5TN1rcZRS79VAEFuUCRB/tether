@@ -704,3 +704,29 @@ async fn new_accounts_reach_few_new_people_a_day() {
     let group = spammer.create_group("pals", &["ann".to_owned(), "ben".to_owned()]).await;
     assert!(group.is_ok(), "{group:?}");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn pinned_chats_come_first_and_muting_is_remembered() {
+    let server = server("").await;
+    let alice = server.register("alice", "laptop").await;
+    let _bob = server.register("bob", "phone").await;
+    let _carol = server.register("carol", "phone").await;
+    let bob = alice.start_dm("bob").await.unwrap();
+    alice.send_text(&bob, "first").await.unwrap();
+    let carol = alice.start_dm("carol").await.unwrap();
+    alice.send_text(&carol, "second").await.unwrap();
+    let order = || alice.conversations().unwrap().into_iter().map(|chat| chat.title).collect::<Vec<_>>();
+    assert_eq!(order(), ["carol", "bob"]);
+
+    alice.set_pinned(&bob, true).unwrap();
+    alice.send_text(&carol, "third").await.unwrap();
+    assert_eq!(order(), ["bob", "carol"], "newer messages don't pass a pinned chat");
+    assert!(alice.conversation(&bob).unwrap().pinned && !alice.conversation(&carol).unwrap().pinned);
+    alice.set_pinned(&bob, false).unwrap();
+    assert_eq!(order(), ["carol", "bob"]);
+
+    alice.set_muted(&carol, true).unwrap();
+    assert!(alice.conversation(&carol).unwrap().muted && !alice.conversation(&bob).unwrap().muted);
+    alice.set_muted(&carol, false).unwrap();
+    assert!(!alice.conversation(&carol).unwrap().muted);
+}

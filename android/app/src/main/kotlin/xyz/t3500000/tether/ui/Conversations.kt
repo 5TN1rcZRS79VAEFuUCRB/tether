@@ -1,20 +1,25 @@
 package xyz.t3500000.tether.ui
 
+import android.Manifest
 import android.content.ClipData
 import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
 import android.net.Uri
 import android.os.Build
 import android.os.PersistableBundle
+import android.provider.Settings
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -27,33 +32,28 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.outlined.AccountCircle
-import androidx.compose.material.icons.outlined.Devices
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Forum
-import androidx.compose.material.icons.outlined.GroupAdd
+import androidx.compose.material.icons.outlined.MarkChatRead
+import androidx.compose.material.icons.outlined.Notifications
+import androidx.compose.material.icons.outlined.NotificationsOff
+import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.Button
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -72,15 +72,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -89,7 +89,6 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
@@ -97,6 +96,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import java.io.ByteArrayOutputStream
 import kotlinx.coroutines.Dispatchers
@@ -112,15 +113,26 @@ import xyz.t3500000.tether.core.TetherClient
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun Conversations(tether: Tether, client: TetherClient, onOpen: (String) -> Unit) {
+fun Conversations(
+    tether: Tether,
+    client: TetherClient,
+    /** The chat beside the list, on a tablet. */
+    selected: String? = null,
+    onOpen: (String) -> Unit,
+    onNew: () -> Unit,
+    onAccount: () -> Unit,
+) {
     // Null until they've been read.
     var conversations by remember { mutableStateOf(tether.listed) }
     var typing by remember { mutableStateOf<Map<String, List<String>>>(emptyMap()) }
     val drafts by tether.drafts.collectAsStateWithLifecycle()
     var search by rememberSaveable { mutableStateOf("") }
     val list = rememberLazyListState()
-    var dialog by remember { mutableStateOf<String?>(null) }
-    var menu by remember { mutableStateOf(false) }
+    /** The chat held down: what can be done with it. */
+    var holding by remember { mutableStateOf<Conversation?>(null) }
+    val scope = rememberCoroutineScope()
+    val haptics = LocalHapticFeedback.current
+    val me = remember(client) { client.account() }
     var update by remember { mutableStateOf<Release?>(null) }
     val context = LocalContext.current
     LaunchedEffect(client) {
@@ -129,11 +141,11 @@ fun Conversations(tether: Tether, client: TetherClient, onOpen: (String) -> Unit
         val version = context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: return@LaunchedEffect
         update = runCatching { client.newerRelease(version) }.getOrNull()
     }
+    suspend fun reload() {
+        conversations = withContext(Dispatchers.IO) { runCatching { client.conversations() }.getOrDefault(conversations) }
+        tether.listed = conversations
+    }
     LaunchedEffect(client) {
-        suspend fun reload() {
-            conversations = withContext(Dispatchers.IO) { runCatching { client.conversations() }.getOrDefault(conversations) }
-            tether.listed = conversations
-        }
         reload()
         tether.events.collect { event ->
             if (event is Event.Typing) {
@@ -148,28 +160,19 @@ fun Conversations(tether: Tether, client: TetherClient, onOpen: (String) -> Unit
             TopAppBar(
                 title = { Text("Tether") },
                 actions = {
-                    IconButton({ menu = true }) { Icon(Icons.Default.MoreVert, "Menu") }
-                    DropdownMenu(menu, { menu = false }) {
-                        DropdownMenuItem(
-                            { Text("New Group") }, { menu = false; dialog = "group" },
-                            leadingIcon = { Icon(Icons.Outlined.GroupAdd, null) },
-                        )
-                        DropdownMenuItem(
-                            { Text("Link a Device") }, { menu = false; dialog = "link" },
-                            leadingIcon = { Icon(Icons.Outlined.Devices, null) },
-                        )
-                        DropdownMenuItem(
-                            { Text("Account") }, { menu = false; dialog = "account" },
-                            leadingIcon = { Icon(Icons.Outlined.AccountCircle, null) },
-                        )
+                    IconButton(onAccount) {
+                        Box(Modifier.semantics { contentDescription = "Account" }) {
+                            Avatar(me.username, 32.dp, rememberPicture(tether, me.userId))
+                        }
                     }
                 },
             )
         },
         floatingActionButton = {
             ExtendedFloatingActionButton(
-                onClick = { dialog = "new" },
-                icon = { Icon(Icons.Outlined.Edit, null) },
+                onClick = onNew,
+                // The text isn't read out, so the icon says it.
+                icon = { Icon(Icons.Outlined.Edit, "New Chat") },
                 text = { Text("New Chat") },
                 // Out of the way once you're looking further down.
                 expanded = !list.canScrollBackward,
@@ -177,14 +180,16 @@ fun Conversations(tether: Tether, client: TetherClient, onOpen: (String) -> Unit
         },
     ) { padding ->
         Column(Modifier.fillMaxSize().padding(padding)) {
+            OfflineBar(tether)
             update?.let { release -> UpdateBanner(release) { update = null } }
+            NotificationsBanner()
             val all = conversations
             if (all == null) {
                 // Read in a moment.
             } else if (all.isEmpty()) {
                 NoConversations(Modifier.fillMaxWidth().weight(1f))
             } else {
-                SearchBox(search) { search = it }
+                SearchBox(search, "Search or type a username") { search = it }
                 val found = remember(all, search) { matching(all, search) }
                 LazyColumn(
                     Modifier.fillMaxWidth().weight(1f),
@@ -198,7 +203,12 @@ fun Conversations(tether: Tether, client: TetherClient, onOpen: (String) -> Unit
                             conversation, picture,
                             typing = typing[conversation.id].orEmpty(),
                             draft = drafts[conversation.id],
+                            selected = conversation.id == selected,
                             modifier = Modifier.animateItem(),
+                            onHold = {
+                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                holding = conversation
+                            },
                         ) { onOpen(conversation.id) }
                     }
                     val username = searchedUsername(search)
@@ -218,11 +228,97 @@ fun Conversations(tether: Tether, client: TetherClient, onOpen: (String) -> Unit
             }
         }
     }
-    when (dialog) {
-        "new" -> NewChat(client, onGroup = { dialog = "group" }, onDone = { id -> dialog = null; id?.let(onOpen) })
-        "group" -> NewGroup(tether, client, onDone = { id -> dialog = null; id?.let(onOpen) })
-        "link" -> LinkDevice(client, onDone = { dialog = null })
-        "account" -> AccountDialog(tether, client, onDone = { dialog = null })
+    holding?.let { held ->
+        ChatSheet(
+            held, rememberPicture(tether, pictureId(held)),
+            onPin = { runCatching { client.setPinned(held.id, !held.pinned) } },
+            onMute = { runCatching { client.setMuted(held.id, !held.muted) } },
+            onRead = {
+                scope.launch {
+                    withContext(Dispatchers.IO) { runCatching { client.markRead(held.id) } }
+                    tether.notifications.clearMessages(held.id)
+                    reload()
+                    runCatching { client.sendReadReceipt(held.id) }
+                }
+            },
+            onDone = { holding = null },
+        )
+    }
+}
+
+/** What can be done with a chat from the list, by holding it down. */
+@Composable
+private fun ChatSheet(
+    conversation: Conversation,
+    picture: ImageBitmap?,
+    onPin: () -> Unit,
+    onMute: () -> Unit,
+    onRead: () -> Unit,
+    onDone: () -> Unit,
+) {
+    BottomSheet(onDone) { close ->
+        PersonRow(conversation.title, picture)
+        // Accepting a request comes first.
+        if (conversation.unread > 0u && conversation.state == ConversationState.ACTIVE) {
+            SheetRow("Mark as Read", Icons.Outlined.MarkChatRead) { close(onRead) }
+        }
+        SheetRow(if (conversation.pinned) "Unpin" else "Pin to Top", Icons.Outlined.PushPin) { close(onPin) }
+        SheetRow(
+            if (conversation.muted) "Unmute" else "Mute",
+            if (conversation.muted) Icons.Outlined.Notifications else Icons.Outlined.NotificationsOff,
+        ) { close(onMute) }
+        Text(
+            if (conversation.muted) "Its messages don't notify you on this phone." else "Muted chats don't notify you on this phone. Calls still ring.",
+            Modifier.padding(horizontal = 24.dp, vertical = 8.dp),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+/** Android asks before an app may notify; without it, messages come in silence. */
+@Composable
+private fun NotificationsBanner() {
+    if (Build.VERSION.SDK_INT < 33) return
+    val context = LocalContext.current
+    val settings = remember { context.getSharedPreferences("ui", Context.MODE_PRIVATE) }
+    var wanted by remember {
+        mutableStateOf(
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED &&
+                !settings.getBoolean("no-notifications", false),
+        )
+    }
+    val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) {
+            wanted = false
+        } else {
+            // Android stops asking after a while: its settings always work.
+            runCatching {
+                context.startActivity(
+                    Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName),
+                )
+            }
+        }
+    }
+    LifecycleResumeEffect(Unit) {
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) wanted = false
+        onPauseOrDispose {}
+    }
+    AnimatedVisibility(wanted) {
+        Surface(
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+            shape = MaterialTheme.shapes.large,
+            color = MaterialTheme.colorScheme.secondaryContainer,
+        ) {
+            Column(Modifier.padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 4.dp)) {
+                Text("Notifications are off", style = MaterialTheme.typography.titleSmall)
+                Text("You won't hear about new messages or calls.", style = MaterialTheme.typography.bodyMedium)
+                Row(Modifier.align(Alignment.End)) {
+                    TextButton({ settings.edit().putBoolean("no-notifications", true).apply(); wanted = false }) { Text("Not Now") }
+                    TextButton({ ask.launch(Manifest.permission.POST_NOTIFICATIONS) }) { Text("Turn On") }
+                }
+            }
+        }
     }
 }
 
@@ -241,12 +337,12 @@ private fun NoConversations(modifier: Modifier) {
 }
 
 @Composable
-private fun SearchBox(text: String, onText: (String) -> Unit) {
+internal fun SearchBox(text: String, prompt: String, onText: (String) -> Unit) {
     val focus = LocalFocusManager.current
     TextField(
         value = text,
         onValueChange = onText,
-        placeholder = { Text("Search or type a username") },
+        placeholder = { Text(prompt) },
         leadingIcon = { Icon(Icons.Default.Search, null) },
         trailingIcon = if (text.isEmpty()) null else {
             { IconButton({ onText(""); focus.clearFocus() }) { Icon(Icons.Default.Close, "Clear") } }
@@ -263,7 +359,7 @@ private fun SearchBox(text: String, onText: (String) -> Unit) {
 }
 
 /** The chats whose name, or someone in them, has what's searched for: the best matches first. */
-private fun matching(all: List<Conversation>, search: String): List<Conversation> {
+internal fun matching(all: List<Conversation>, search: String): List<Conversation> {
     val wanted = search.trim().removePrefix("@").lowercase()
     if (wanted.isEmpty()) return all
     fun rank(conversation: Conversation) = when {
@@ -276,7 +372,7 @@ private fun matching(all: List<Conversation>, search: String): List<Conversation
 }
 
 /** What's searched for, if it could be someone's username. */
-private fun searchedUsername(search: String): String? =
+internal fun searchedUsername(search: String): String? =
     search.trim().removePrefix("@").lowercase().takeIf { Regex("[a-z][a-z0-9_.]{2,31}").matches(it) }
 
 /** Nobody you've talked to by that name: offer to. */
@@ -333,26 +429,36 @@ private fun ConversationRow(
     picture: ImageBitmap?,
     typing: List<String>,
     draft: String?,
+    selected: Boolean,
     modifier: Modifier,
+    onHold: () -> Unit,
     onClick: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
     val unread = conversation.unread > 0u
     Row(
-        modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 10.dp),
+        modifier.fillMaxWidth()
+            .background(if (selected) colors.secondaryContainer else Color.Transparent)
+            .combinedClickable(onLongClickLabel = "Chat Menu", onLongClick = onHold, onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Avatar(conversation.title, 52.dp, picture)
         Column(Modifier.weight(1f).padding(start = 16.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    conversation.title,
-                    Modifier.weight(1f),
-                    style = MaterialTheme.typography.bodyLarge,
-                    fontWeight = if (unread) FontWeight.SemiBold else FontWeight.Medium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        conversation.title,
+                        Modifier.weight(1f, fill = false),
+                        style = MaterialTheme.typography.bodyLarge,
+                        fontWeight = if (unread) FontWeight.SemiBold else FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (conversation.muted) {
+                        Icon(Icons.Outlined.NotificationsOff, "Muted", Modifier.padding(start = 6.dp).size(16.dp), tint = colors.onSurfaceVariant)
+                    }
+                }
                 Text(
                     briefTime(LocalContext.current, conversation.lastActivity),
                     Modifier.padding(start = 8.dp),
@@ -386,8 +492,13 @@ private fun ConversationRow(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+                if (conversation.pinned) {
+                    Icon(Icons.Outlined.PushPin, "Pinned", Modifier.padding(start = 8.dp).size(16.dp), tint = colors.onSurfaceVariant)
+                }
                 if (unread) {
-                    Badge(Modifier.padding(start = 8.dp), containerColor = colors.primary, contentColor = colors.onPrimary) {
+                    // Quieter for a muted chat.
+                    val (behind, on) = if (conversation.muted) colors.outline to colors.surface else colors.primary to colors.onPrimary
+                    Badge(Modifier.padding(start = 8.dp), containerColor = behind, contentColor = on) {
                         val count = if (conversation.unread > 99u) "99+" else conversation.unread.toString()
                         Text(count, Modifier.semantics { contentDescription = "$count unread" }.padding(horizontal = 2.dp))
                     }
@@ -397,106 +508,9 @@ private fun ConversationRow(
     }
 }
 
-/** Your name and picture (which you can change here). */
-@Composable
-private fun AccountDialog(tether: Tether, client: TetherClient, onDone: () -> Unit) {
-    var me by remember(client) { mutableStateOf(client.account()) }
-    var renaming by remember { mutableStateOf<String?>(null) }
-    val picture = rememberPicture(tether, me.userId)
-    val scope = rememberCoroutineScope()
-    val context = LocalContext.current
-    var busy by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
-    fun apply(image: Pair<ByteArray, String>?) {
-        busy = true
-        error = null
-        scope.launch {
-            runCatching { client.setPicture(image?.first, image?.second ?: "") }
-                .onFailure { error = it.message ?: "Couldn't change your picture." }
-            busy = false
-        }
-    }
-    val pick = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
-        scope.launch {
-            val image = withContext(Dispatchers.Default) { runCatching { squarePicture(context, uri) }.getOrNull() }
-            if (image == null) error = "Couldn't read that picture." else apply(image)
-        }
-    }
-    AlertDialog(
-        onDismissRequest = { if (!busy) onDone() },
-        confirmButton = { TextButton(onDone, enabled = !busy) { Text("Close") } },
-        text = {
-            Column(
-                Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Avatar(me.username, 112.dp, picture)
-                val wanted = renaming
-                if (wanted == null) {
-                    Text("@${me.username}", style = MaterialTheme.typography.titleLarge)
-                    TextButton({ renaming = me.username; error = null }, enabled = !busy) { Text("Change Username") }
-                } else {
-                    OutlinedTextField(
-                        value = wanted,
-                        onValueChange = { renaming = it.trim().lowercase() },
-                        label = { Text("New username") },
-                        singleLine = true,
-                        enabled = !busy,
-                        keyboardOptions = KeyboardOptions(autoCorrectEnabled = false),
-                    )
-                    Text(
-                        "Everyone you talk to will see the new one. Your old username stays reserved for you for 30 days, and you can change it once a week.",
-                        style = MaterialTheme.typography.bodySmall,
-                        textAlign = TextAlign.Center,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton({ renaming = null; error = null }, enabled = !busy) { Text("Cancel") }
-                        Button(
-                            {
-                                busy = true
-                                error = null
-                                scope.launch {
-                                    runCatching { client.changeUsername(wanted) }
-                                        .onSuccess { me = client.account(); renaming = null }
-                                        .onFailure { error = it.message ?: "Couldn't change your username." }
-                                    busy = false
-                                }
-                            },
-                            enabled = !busy && wanted.length >= 3,
-                        ) { Text("Change") }
-                    }
-                }
-                Button(
-                    { pick.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
-                    enabled = !busy,
-                ) { Text("Choose Picture") }
-                if (picture != null) {
-                    OutlinedButton({ apply(null) }, enabled = !busy) { Text("Remove Picture") }
-                }
-                Text(
-                    "Only the people you talk to can see your picture: it's end-to-end encrypted.",
-                    style = MaterialTheme.typography.bodySmall,
-                    textAlign = TextAlign.Center,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                RecoverySection(client, enabled = !busy)
-                Text(
-                    "Signed in on ${tether.serverUrl.removePrefix("https://")}.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                error?.let { Text(it, color = MaterialTheme.colorScheme.error, textAlign = TextAlign.Center) }
-            }
-        },
-    )
-}
-
 /** The recovery key: set one up, replace it, or turn it off. */
 @Composable
-private fun RecoverySection(client: TetherClient, enabled: Boolean) {
+internal fun RecoverySection(client: TetherClient, enabled: Boolean) {
     val scope = rememberCoroutineScope()
     // null while checking.
     var on by remember { mutableStateOf<Boolean?>(null) }
@@ -530,15 +544,14 @@ private fun RecoverySection(client: TetherClient, enabled: Boolean) {
             busy = false
         }
     }
-    Text("Recovery Key", Modifier.padding(top = 8.dp), style = MaterialTheme.typography.titleSmall)
     Text(
         when (on) {
             null -> unchecked ?: "Checking…"
             true -> "On. With your username and recovery key you can restore your account and conversations on a new device if you lose all of yours."
             false -> "Off. If you lose every device with Tether on it, your account and conversations are gone. A recovery key lets you restore them on a new device."
         },
-        style = MaterialTheme.typography.bodySmall,
-        textAlign = TextAlign.Center,
+        Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 4.dp),
+        style = MaterialTheme.typography.bodyMedium,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
     val ready = on != null && enabled && !busy
@@ -672,143 +685,4 @@ fun Avatar(name: String, size: Dp, picture: ImageBitmap? = null) {
             style = if (size > 40.dp) MaterialTheme.typography.titleLarge else MaterialTheme.typography.labelLarge,
         )
     }
-}
-
-@Composable
-private fun NewChat(client: TetherClient, onGroup: () -> Unit, onDone: (String?) -> Unit) {
-    val scope = rememberCoroutineScope()
-    var username by remember { mutableStateOf("") }
-    var busy by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
-    val start = {
-        if (!busy && username.isNotBlank()) {
-            busy = true
-            error = null
-            scope.launch {
-                try {
-                    onDone(client.startDm(username.removePrefix("@")))
-                } catch (failure: Exception) {
-                    error = failure.message
-                    busy = false
-                }
-            }
-        }
-    }
-    val focus = remember { FocusRequester() }
-    LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
-    AlertDialog(
-        onDismissRequest = { if (!busy) onDone(null) },
-        title = { Text("New Chat") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(
-                    value = username,
-                    onValueChange = { username = it.trim().lowercase() },
-                    label = { Text("Their username") },
-                    singleLine = true,
-                    isError = error != null,
-                    supportingText = error?.let { { Text(it) } },
-                    enabled = !busy,
-                    keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Go),
-                    keyboardActions = KeyboardActions(onGo = { start() }),
-                    modifier = Modifier.focusRequester(focus),
-                )
-                TextButton(onGroup, enabled = !busy) {
-                    Icon(Icons.Outlined.GroupAdd, null, Modifier.padding(end = 8.dp).size(20.dp))
-                    Text("New Group Instead")
-                }
-            }
-        },
-        confirmButton = {
-            TextButton({ start() }, enabled = !busy && username.isNotBlank()) { Text("Start") }
-        },
-        dismissButton = { TextButton({ onDone(null) }, enabled = !busy) { Text("Cancel") } },
-    )
-}
-
-/** A group: its name, and who's in it. */
-@Composable
-private fun NewGroup(tether: Tether, client: TetherClient, onDone: (String?) -> Unit) {
-    val scope = rememberCoroutineScope()
-    val known = remember { knownPeople(client) }
-    var name by remember { mutableStateOf("") }
-    var people by remember { mutableStateOf<List<String>>(emptyList()) }
-    var busy by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
-    AlertDialog(
-        onDismissRequest = { if (!busy) onDone(null) },
-        title = { Text("New Group") },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(name, { name = it }, label = { Text("Name") }, singleLine = true, enabled = !busy)
-                PeoplePicker(tether, known) { people = it }
-                error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-            }
-        },
-        confirmButton = {
-            TextButton(
-                onClick = {
-                    busy = true
-                    error = null
-                    scope.launch {
-                        try {
-                            onDone(client.createGroup(name.trim(), people))
-                        } catch (failure: Exception) {
-                            error = failure.message
-                            busy = false
-                        }
-                    }
-                },
-                enabled = !busy && name.isNotBlank() && people.isNotEmpty(),
-            ) { Text("Create") }
-        },
-        dismissButton = { TextButton({ onDone(null) }, enabled = !busy) { Text("Cancel") } },
-    )
-}
-
-@Composable
-private fun LinkDevice(client: TetherClient, onDone: () -> Unit) {
-    val scope = rememberCoroutineScope()
-    var code by remember { mutableStateOf("") }
-    var busy by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
-    AlertDialog(
-        onDismissRequest = { if (!busy) onDone() },
-        title = { Text("Link a Device") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("On the new device, choose “I already have one”, then type the 12-digit code it shows.")
-                OutlinedTextField(
-                    value = code,
-                    onValueChange = { code = it.trim() },
-                    label = { Text("Link code") },
-                    placeholder = { Text("1234-5678-9012") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    singleLine = true,
-                    isError = error != null,
-                    supportingText = error?.let { { Text(it) } },
-                    enabled = !busy,
-                )
-            }
-        },
-        confirmButton = {
-            TextButton(
-                onClick = {
-                    busy = true
-                    error = null
-                    scope.launch {
-                        try {
-                            client.approveLink(code)
-                            onDone()
-                        } catch (failure: Exception) {
-                            error = failure.message
-                            busy = false
-                        }
-                    }
-                },
-                enabled = !busy && code.isNotBlank(),
-            ) { Text("Link") }
-        },
-        dismissButton = { TextButton({ onDone() }, enabled = !busy) { Text("Cancel") } },
-    )
 }

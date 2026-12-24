@@ -1,6 +1,9 @@
 package xyz.t3500000.tether
 
 import android.app.Application
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.Uri
 import android.os.Build
 import android.util.Log
 import androidx.lifecycle.DefaultLifecycleObserver
@@ -91,6 +94,17 @@ class Tether(private val app: Application) {
     /** A notification asked to open this conversation. */
     val openRequest = MutableStateFlow<String?>(null)
 
+    /** Text or files another app shared, until a chat is chosen for them, */
+    val shareRequest = MutableStateFlow<Shared?>(null)
+
+    /** and then until that chat has taken them. */
+    var sharing: Pair<String, Shared>? = null
+
+    data class Shared(val text: String, val files: List<Uri>)
+
+    /** The phone has some connection. */
+    val online = MutableStateFlow(true)
+
     /** "Answer" was pressed on a ringing notification. */
     val answerRequest = MutableStateFlow<Answer?>(null)
 
@@ -108,6 +122,13 @@ class Tether(private val app: Application) {
                 problemState.value = error.message ?: error.toString()
             }
             startingState.value = false
+        }
+        app.getSystemService(ConnectivityManager::class.java).let { connectivity ->
+            online.value = connectivity.activeNetwork != null
+            connectivity.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) { online.value = true }
+                override fun onLost(network: Network) { online.value = false }
+            })
         }
         // Live while the app is open; push wakes it otherwise.
         ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {
@@ -156,7 +177,25 @@ class Tether(private val app: Application) {
         val late = System.currentTimeMillis() - message.receivedAt >= PILED_UP_MS
         if (foreground && late) return
         val conversation = runCatching { clientState.value?.conversation(message.conversationId) }.getOrNull() ?: return
+        if (conversation.muted) return
         notifications.message(message, conversation, late)
+    }
+
+    /** Answered from its notification. Without a connection it waits like any other message. */
+    suspend fun reply(conversationId: String, text: String) {
+        val client = awaitClient() ?: return
+        notifications.replied(conversationId, text)
+        runCatching { client.sendReply(conversationId, text, null) }
+            .onFailure { Log.w("Tether", "couldn't send a reply from a notification", it) }
+        read(conversationId)
+    }
+
+    /** Read without opening it: from its notification. */
+    suspend fun read(conversationId: String) {
+        val client = awaitClient() ?: return
+        withContext(Dispatchers.IO) { runCatching { client.markRead(conversationId) } }
+        eventFlow.tryEmit(Event.ConversationsChanged)
+        runCatching { client.sendReadReceipt(conversationId) }
     }
 
     /** The account, once it's open (or null if there is none). */

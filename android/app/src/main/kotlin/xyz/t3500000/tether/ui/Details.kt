@@ -6,6 +6,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -21,6 +22,8 @@ import androidx.compose.material.icons.outlined.Block
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Image
+import androidx.compose.material.icons.outlined.Notifications
+import androidx.compose.material.icons.outlined.NotificationsOff
 import androidx.compose.material.icons.outlined.PersonAdd
 import androidx.compose.material.icons.outlined.Report
 import androidx.compose.material.icons.outlined.VerifiedUser
@@ -144,6 +147,12 @@ fun Details(
                 if (picture != null) {
                     SheetRow("Remove Picture", Icons.Outlined.DeleteOutline) { act { client.setGroupPicture(conversation.id, null, "") } }
                 }
+            }
+            if (active) {
+                SheetRow(
+                    if (conversation.muted) "Unmute" else "Mute",
+                    if (conversation.muted) Icons.Outlined.Notifications else Icons.Outlined.NotificationsOff,
+                ) { act { client.setMuted(conversation.id, !conversation.muted) } }
             }
             SheetRow(if (group) "Safety Numbers" else "Safety Number", Icons.Outlined.VerifiedUser) { asking = Asking.Safety }
             if (group && active) {
@@ -275,7 +284,7 @@ fun knownPeople(client: TetherClient): List<Person> = runCatching { client.conve
 
 /** People to tick, and a box for usernames that aren't among them. */
 @Composable
-fun PeoplePicker(tether: Tether, known: List<Person>, onChange: (List<String>) -> Unit) {
+fun PeoplePicker(tether: Tether, known: List<Person>, scrolls: Boolean = true, onChange: (List<String>) -> Unit) {
     var ticked by remember { mutableStateOf<Set<String>>(emptySet()) }
     var others by remember { mutableStateOf("") }
     fun tell() {
@@ -284,7 +293,8 @@ fun PeoplePicker(tether: Tether, known: List<Person>, onChange: (List<String>) -
     }
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (known.isNotEmpty()) {
-            Column(Modifier.heightIn(max = 260.dp).verticalScroll(rememberScrollState())) {
+            // Its own scrolling in a dialog; a page scrolls as a whole.
+            Column(if (scrolls) Modifier.heightIn(max = 260.dp).verticalScroll(rememberScrollState()) else Modifier) {
                 known.forEach { person ->
                     val on = person.username in ticked
                     Row(
@@ -308,12 +318,34 @@ fun PeoplePicker(tether: Tether, known: List<Person>, onChange: (List<String>) -
             supportingText = { Text("Separated by spaces") },
             keyboardOptions = KeyboardOptions(autoCorrectEnabled = false),
             singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
         )
     }
 }
 
+/**
+ * A sheet from the bottom, in reach of a thumb. What's chosen on it happens
+ * once it has slid away: `close(then)`.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun Ask(
+fun BottomSheet(onDone: () -> Unit, content: @Composable ColumnScope.(close: (then: () -> Unit) -> Unit) -> Unit) {
+    val state = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val scope = rememberCoroutineScope()
+    ModalBottomSheet(onDone, sheetState = state) {
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).navigationBarsPadding().padding(bottom = 16.dp)) {
+            content { then ->
+                scope.launch { state.hide() }.invokeOnCompletion {
+                    onDone()
+                    then()
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun Ask(
     title: String,
     action: String,
     ready: Boolean,
@@ -336,7 +368,7 @@ private fun Ask(
 }
 
 @Composable
-private fun SheetHeading(text: String) {
+internal fun SheetHeading(text: String) {
     Text(
         text,
         Modifier.fillMaxWidth().padding(start = 24.dp, end = 24.dp, top = 16.dp, bottom = 4.dp),
@@ -346,7 +378,7 @@ private fun SheetHeading(text: String) {
 }
 
 @Composable
-private fun SheetRow(text: String, icon: ImageVector, color: Color = MaterialTheme.colorScheme.onSurface, onClick: () -> Unit) {
+internal fun SheetRow(text: String, icon: ImageVector, color: Color = MaterialTheme.colorScheme.onSurface, onClick: () -> Unit) {
     Row(
         Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = onClick).padding(horizontal = 24.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -358,7 +390,7 @@ private fun SheetRow(text: String, icon: ImageVector, color: Color = MaterialThe
 }
 
 @Composable
-private fun PersonRow(
+internal fun PersonRow(
     name: String,
     picture: androidx.compose.ui.graphics.ImageBitmap?,
     avatarName: String = name,

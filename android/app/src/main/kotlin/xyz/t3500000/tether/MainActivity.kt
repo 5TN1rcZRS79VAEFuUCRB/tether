@@ -1,12 +1,14 @@
 package xyz.t3500000.tether
 
 import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.core.content.IntentCompat
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.combine
@@ -44,6 +46,17 @@ class MainActivity : ComponentActivity() {
         val conversation = intent?.getStringExtra(Notifications.EXTRA_CONVERSATION)
         when (intent?.action) {
             Notifications.ACTION_OPEN -> conversation?.let { tether.openRequest.value = it }
+            Intent.ACTION_SEND, Intent.ACTION_SEND_MULTIPLE -> {
+                val files = if (intent.action == Intent.ACTION_SEND) {
+                    listOfNotNull(IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java))
+                } else {
+                    IntentCompat.getParcelableArrayListExtra(intent, Intent.EXTRA_STREAM, Uri::class.java).orEmpty()
+                }
+                // Only what another app hands out: never a path, which could be one of Tether's own files.
+                val theirs = files.filter { it.scheme == "content" && it.authority?.startsWith(packageName) != true }
+                val text = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString().orEmpty()
+                if (text.isNotBlank() || theirs.isNotEmpty()) tether.shareRequest.value = Tether.Shared(text, theirs)
+            }
             Notifications.ACTION_SHOW_CALL -> tether.calls.active.value?.hidden?.value = false
             Notifications.ACTION_ANSWER -> {
                 val call = intent.getStringExtra(Notifications.EXTRA_CALL) ?: return

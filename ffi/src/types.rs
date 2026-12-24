@@ -131,6 +131,10 @@ pub struct Conversation {
     pub last_sender: Option<String>,
     /// Shown above the conversation when something looks wrong.
     pub warning: Option<String>,
+    /// Kept at the top of the list, on this device.
+    pub pinned: bool,
+    /// Its messages don't notify, on this device. Calls still ring.
+    pub muted: bool,
 }
 
 impl From<core::Conversation> for Conversation {
@@ -154,6 +158,8 @@ impl From<core::Conversation> for Conversation {
             last_message: conversation.last_message,
             last_sender: conversation.last_sender,
             warning: conversation.warning,
+            pinned: conversation.pinned,
+            muted: conversation.muted,
         }
     }
 }

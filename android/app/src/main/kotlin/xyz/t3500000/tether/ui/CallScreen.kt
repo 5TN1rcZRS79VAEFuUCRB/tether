@@ -593,7 +593,7 @@ private fun MoreSheet(call: Call, calls: Calls, others: List<Tile>, onClose: () 
     }
     ModalBottomSheet(onClose, containerColor = TileBackground, contentColor = Color.White) {
         Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 16.dp)) {
-            SheetRow(
+            CallSheetRow(
                 if (sharing) "Stop Sharing Your Screen" else "Share Your Screen",
                 if (sharing) Icons.AutoMirrored.Filled.StopScreenShare else Icons.AutoMirrored.Filled.ScreenShare,
             ) {
@@ -604,7 +604,7 @@ private fun MoreSheet(call: Call, calls: Calls, others: List<Tile>, onClose: () 
                     askToShare.launch(context.getSystemService(MediaProjectionManager::class.java).createScreenCaptureIntent())
                 }
             }
-            SheetRow(
+            CallSheetRow(
                 if (deafened) "Undeafen" else "Deafen",
                 if (deafened) Icons.Default.HeadsetOff else Icons.Default.Headset,
                 "Hear nobody, and be muted too".takeIf { !deafened },
@@ -628,7 +628,7 @@ private fun MoreSheet(call: Call, calls: Calls, others: List<Tile>, onClose: () 
 }
 
 @Composable
-private fun SheetRow(text: String, icon: androidx.compose.ui.graphics.vector.ImageVector, detail: String? = null, onClick: () -> Unit) {
+private fun CallSheetRow(text: String, icon: androidx.compose.ui.graphics.vector.ImageVector, detail: String? = null, onClick: () -> Unit) {
     ListItem(
         headlineContent = { Text(text) },
         supportingContent = detail?.let { { Text(it) } },

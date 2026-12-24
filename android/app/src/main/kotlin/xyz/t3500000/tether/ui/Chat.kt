@@ -62,8 +62,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Reply
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.automirrored.outlined.InsertDriveFile
-import androidx.compose.material.icons.filled.AddReaction
-import androidx.compose.material.icons.filled.AttachFile
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.CallEnd
 import androidx.compose.material.icons.filled.Close
@@ -78,14 +77,11 @@ import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.EmojiEmotions
-import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.HorizontalDivider
@@ -134,6 +130,7 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
@@ -145,6 +142,7 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.core.content.ContextCompat
@@ -216,6 +214,9 @@ fun Chat(
                         val mime = context.contentResolver.getType(uri) ?: "application/octet-stream"
                         Outgoing(name, mime, bytes, previewOf(mime, bytes))
                     }
+                } catch (failure: SecurityException) {
+                    error = "The other app didn't let Tether read that file."
+                    null
                 } catch (failure: Exception) {
                     error = failure.message ?: "Couldn't read the file."
                     null
@@ -223,6 +224,14 @@ fun Chat(
             }
             outgoing = outgoing + picked
         }
+    }
+    // Shared from another app: here to look over and send.
+    LaunchedEffect(conversationId) {
+        val (chat, shared) = tether.sharing ?: return@LaunchedEffect
+        if (chat != conversationId) return@LaunchedEffect
+        tether.sharing = null
+        if (shared.text.isNotBlank()) draft = listOf(draft, shared.text).filter { it.isNotBlank() }.joinToString("\n")
+        sendPicked(shared.files)
     }
     // Sent encrypted, one after another in the order they were picked; the
     // caption goes with the last, right under them all.
@@ -543,6 +552,7 @@ fun Chat(
         },
     ) { padding ->
         Column(Modifier.fillMaxSize().padding(padding)) {
+        OfflineBar(tether)
         current?.warning?.let { warning ->
             Surface(color = MaterialTheme.colorScheme.errorContainer, modifier = Modifier.fillMaxWidth()) {
                 Text(warning, Modifier.padding(12.dp), color = MaterialTheme.colorScheme.onErrorContainer)
@@ -748,6 +758,34 @@ private fun SwipeToReply(enabled: Boolean, onReply: () -> Unit, content: @Compos
     }
 }
 
+/** A tap reacts; the last one opens every emoji. */
+@Composable
+private fun QuickReactions(mine: String?, onMore: () -> Unit, onPick: (String) -> Unit) {
+    // Yours is among them even when it's another, to take it back.
+    val shown = QUICK_REACTIONS.let { if (mine == null || mine in it) it else listOf(mine) + it.dropLast(1) }
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        val room = Modifier.size(46.dp).clip(CircleShape)
+        shown.forEach { emoji ->
+            Box(
+                room.background(if (emoji == mine) MaterialTheme.colorScheme.primaryContainer else Color.Transparent)
+                    .clickable(onClickLabel = if (emoji == mine) "Take Back" else "React", role = Role.Button) { onPick(emoji) },
+                contentAlignment = Alignment.Center,
+            ) { Text(emoji, fontSize = 28.sp) }
+        }
+        Box(
+            room.background(MaterialTheme.colorScheme.surfaceContainerHighest).clickable(role = Role.Button, onClick = onMore),
+            contentAlignment = Alignment.Center,
+        ) { Icon(Icons.Default.Add, "More Reactions") }
+    }
+}
+
+/** The same as on iPhones. */
+private val QUICK_REACTIONS = listOf("👍", "❤️", "😂", "😮", "😢", "🙏")
+
 /** Every emoji, searchable, with recently used ones first. */
 @Composable
 private fun EmojiPicker(onDismiss: () -> Unit, onPick: (String) -> Unit) {
@@ -823,6 +861,8 @@ private fun MessageItem(
     var menu by remember { mutableStateOf(false) }
     var picker by remember { mutableStateOf(false) }
     var selecting by remember { mutableStateOf(false) }
+    /** Tapped: when it was sent, which only the first of a run says otherwise. */
+    var timed by remember { mutableStateOf(false) }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     // Saving decrypts the attachment into a file the person chooses.
@@ -855,10 +895,10 @@ private fun MessageItem(
                     RoundedCornerShape(8.dp),
                 )
                 .combinedClickable(
-                    // Nothing happens on a tap, so nothing should look like it does.
                     interactionSource = null,
                     indication = null,
-                    onClick = {},
+                    onClickLabel = "Show the Time",
+                    onClick = { timed = !timed && !heading },
                     onLongClickLabel = "Message Menu",
                     onLongClick = { haptics.performHapticFeedback(HapticFeedbackType.LongPress); menu = true },
                 )
@@ -944,6 +984,7 @@ private fun MessageItem(
             }
             // Only when there's something to say.
             val notes = listOfNotNull(
+                clockTime(message.sentAt).takeIf { timed && !heading },
                 "Edited".takeIf { message.edited },
                 when {
                     message.status == MessageStatus.SENDING -> "Sending…".takeIf { slow }
@@ -1003,60 +1044,37 @@ private fun MessageItem(
             }
         }
         }
-        DropdownMenu(menu, { menu = false }) {
-            Text(
-                DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(message.sentAt)),
-                Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-                style = MaterialTheme.typography.labelMedium,
-                color = dim,
-            )
-            if (unsent.isNotEmpty()) {
-                if (canAnswer) DropdownMenuItem(
-                    { Text("Try Again") }, { menu = false; onResend(unsent) },
-                    leadingIcon = { Icon(Icons.Default.Refresh, null) },
+        if (menu) {
+            BottomSheet({ menu = false }) { close ->
+                if (answerable) {
+                    // Choosing your current reaction again takes it back.
+                    QuickReactions(mine, onMore = { close { picker = true } }) { emoji ->
+                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        close { onReact(if (mine == emoji) null else emoji) }
+                    }
+                }
+                Text(
+                    DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(message.sentAt)),
+                    Modifier.padding(horizontal = 24.dp, vertical = 8.dp),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = dim,
                 )
-                DropdownMenuItem(
-                    { Text("Delete", color = MaterialTheme.colorScheme.error) },
-                    { menu = false; onDiscard(unsent) },
-                    leadingIcon = { Icon(Icons.Outlined.DeleteOutline, null, tint = MaterialTheme.colorScheme.error) },
-                )
-            }
-            if (answerable) {
-                DropdownMenuItem(
-                    { Text("React") },
-                    { menu = false; picker = true },
-                    leadingIcon = { Icon(Icons.Default.AddReaction, null) },
-                )
-                DropdownMenuItem(
-                    { Text("Reply") }, { menu = false; onReply() },
-                    leadingIcon = { Icon(Icons.AutoMirrored.Filled.Reply, null) },
-                )
-            }
-            if (body is MessageBody.Text) {
-                DropdownMenuItem(
-                    { Text("Copy Text") }, { menu = false; clipboard.setText(AnnotatedString(body.text)) },
-                    leadingIcon = { Icon(Icons.Default.ContentCopy, null) },
-                )
-                DropdownMenuItem(
-                    { Text("Select Text") }, { menu = false; selecting = true },
-                    leadingIcon = { Icon(Icons.Default.TextFields, null) },
-                )
-            }
-            if (body is MessageBody.Attachment && !body.attachment.voice) {
-                DropdownMenuItem(
-                    { Text("Save") }, { menu = false; save.launch(body.attachment.name) },
-                    leadingIcon = { Icon(Icons.Default.Download, null) },
-                )
-            }
-            if (answerable && outgoing) {
-                if (editable(message)) DropdownMenuItem(
-                    { Text("Edit") }, { menu = false; onEdit() },
-                    leadingIcon = { Icon(Icons.Outlined.Edit, null) },
-                )
-                DropdownMenuItem(
-                    { Text("Delete", color = MaterialTheme.colorScheme.error) }, { menu = false; onDelete() },
-                    leadingIcon = { Icon(Icons.Outlined.DeleteOutline, null, tint = MaterialTheme.colorScheme.error) },
-                )
+                if (unsent.isNotEmpty()) {
+                    if (canAnswer) SheetRow("Try Again", Icons.Default.Refresh) { close { onResend(unsent) } }
+                    SheetRow("Delete", Icons.Outlined.DeleteOutline, MaterialTheme.colorScheme.error) { close { onDiscard(unsent) } }
+                }
+                if (answerable) SheetRow("Reply", Icons.AutoMirrored.Filled.Reply) { close(onReply) }
+                if (body is MessageBody.Text) {
+                    SheetRow("Copy Text", Icons.Default.ContentCopy) { close { clipboard.setText(AnnotatedString(body.text)) } }
+                    SheetRow("Select Text", Icons.Default.TextFields) { close { selecting = true } }
+                }
+                if (body is MessageBody.Attachment && !body.attachment.voice) {
+                    SheetRow("Save", Icons.Default.Download) { close { save.launch(body.attachment.name) } }
+                }
+                if (answerable && outgoing) {
+                    if (editable(message)) SheetRow("Edit", Icons.Outlined.Edit) { close(onEdit) }
+                    SheetRow("Delete", Icons.Outlined.DeleteOutline, MaterialTheme.colorScheme.error) { close(onDelete) }
+                }
             }
         }
         if (picker) {
@@ -1349,24 +1367,11 @@ private fun Composer(
         if (picked.isNotEmpty()) PickedRow(picked, onLook, onRemove)
         // The buttons stay at the bottom as the text grows.
         Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.Bottom) {
-            Box(Modifier.padding(bottom = 4.dp)) {
-                var attaching by remember { mutableStateOf(false) }
-                IconButton({ attaching = true }, enabled = enabled) { Icon(Icons.Default.AttachFile, "Send a File") }
-                DropdownMenu(attaching, { attaching = false }) {
-                    DropdownMenuItem(
-                        { Text("Take Photo") }, { attaching = false; onCamera() },
-                        leadingIcon = { Icon(Icons.Outlined.PhotoCamera, null) },
-                    )
-                    DropdownMenuItem(
-                        { Text("Photo or Video") }, { attaching = false; onMedia() },
-                        leadingIcon = { Icon(Icons.Outlined.Image, null) },
-                    )
-                    DropdownMenuItem(
-                        { Text("File") }, { attaching = false; onFile() },
-                        leadingIcon = { Icon(Icons.AutoMirrored.Outlined.InsertDriveFile, null) },
-                    )
-                }
+            var attaching by remember { mutableStateOf(false) }
+            IconButton({ attaching = true }, Modifier.padding(bottom = 4.dp), enabled = enabled) {
+                Icon(Icons.Default.Add, "Send a File")
             }
+            if (attaching) AttachSheet({ attaching = false }, onCamera, onMedia, onFile)
             TextField(
                 value = field,
                 onValueChange = {
