@@ -133,7 +133,7 @@ impl Details {
     }
 
     fn say(&self, text: &str) {
-        self.toasts.add_toast(adw::Toast::new(text));
+        self.toasts.add_toast(adw::Toast::builder().title(text).use_markup(false).build());
     }
 
     fn content(self: &Rc<Self>, conversation: &Conversation, picture: Option<&gdk::Texture>) -> gtk::Widget {
@@ -328,19 +328,21 @@ impl Details {
         people.add(&row);
         for person in &conversation.members {
             let row = crate::people::row(&person.username, ui.picture(&person.user_id).as_ref());
-            row.set_activatable(true);
-            row.set_tooltip_text(Some(&format!("Message {}", person.username)));
             if person.blocked {
                 row.set_subtitle("Blocked");
             } else if person.verified {
                 row.set_subtitle("Safety number verified");
             }
-            let username = person.username.clone();
-            row.connect_activated(clone!(
-                #[weak(rename_to = details)]
-                self,
-                move |_| details.message(&username)
-            ));
+            if !person.blocked {
+                row.set_activatable(true);
+                row.set_tooltip_text(Some(&format!("Message {}", person.username)));
+                let username = person.username.clone();
+                row.connect_activated(clone!(
+                    #[weak(rename_to = details)]
+                    self,
+                    move |_| details.message(&username)
+                ));
+            }
             row.add_suffix(&self.person_menu(person, active));
             people.add(&row);
         }
@@ -354,10 +356,20 @@ impl Details {
 
     fn person_menu(self: &Rc<Self>, person: &Person, active: bool) -> gtk::MenuButton {
         let menu = gio::Menu::new();
-        menu.append(Some("Message"), Some("person.message"));
-        if active {
-            menu.append(Some("Remove from Group…"), Some("person.remove"));
+        if person.blocked {
+            menu.append(Some("Unblock"), Some("person.unblock"));
+        } else {
+            menu.append(Some("Message"), Some("person.message"));
         }
+        let against = gio::Menu::new();
+        if active {
+            against.append(Some("Remove from Group…"), Some("person.remove"));
+        }
+        if !person.blocked {
+            against.append(Some("Block…"), Some("person.block"));
+        }
+        against.append(Some("Report…"), Some("person.report"));
+        menu.append_section(None, &against);
         let button = gtk::MenuButton::builder()
             .icon_name("view-more-symbolic")
             .tooltip_text("More")
@@ -366,24 +378,62 @@ impl Details {
             .css_classes(["flat"])
             .build();
         let actions = gio::SimpleActionGroup::new();
-        let message = gio::SimpleAction::new("message", None);
-        let username = person.username.clone();
-        message.connect_activate(clone!(
-            #[weak(rename_to = details)]
-            self,
-            move |_, _| details.message(&username)
-        ));
-        actions.add_action(&message);
-        let remove = gio::SimpleAction::new("remove", None);
-        let person = person.clone();
-        remove.connect_activate(clone!(
-            #[weak(rename_to = details)]
-            self,
-            move |_, _| drop(glib::spawn_future_local(details.remove(person.clone())))
-        ));
-        actions.add_action(&remove);
+        let add = |name: &str, run: fn(Rc<Self>, Person)| {
+            let action = gio::SimpleAction::new(name, None);
+            let person = person.clone();
+            action.connect_activate(clone!(
+                #[weak(rename_to = details)]
+                self,
+                move |_, _| run(details, person.clone())
+            ));
+            actions.add_action(&action);
+        };
+        add("message", |details, person| details.message(&person.username));
+        add("remove", |details, person| drop(glib::spawn_future_local(details.remove(person))));
+        add("block", |details, person| drop(glib::spawn_future_local(details.block(person))));
+        add("unblock", |details, person| drop(glib::spawn_future_local(details.unblock(person))));
+        add("report", |details, person| drop(glib::spawn_future_local(details.report(person))));
         button.insert_action_group("person", Some(&actions));
         button
+    }
+
+    /// Block someone in a group: it stays, but what they write in it isn't shown.
+    async fn block(self: Rc<Self>, person: Person) {
+        let sure = dialogs::confirm(
+            &self.dialog,
+            &format!("Block {}?", person.username),
+            "They can't message or call you, and you won't see what they write in groups. They aren't told. You can \
+             unblock them in Settings, under Blocked People.",
+            "Block",
+        )
+        .await;
+        if !sure {
+            return;
+        }
+        let (client, user_id) = (self.ui.client.clone(), person.user_id);
+        match rt::run(async move { client.block(&user_id).await }).await {
+            Ok(()) => self.refresh(),
+            Err(error) => self.say(&error.to_string()),
+        }
+    }
+
+    async fn unblock(self: Rc<Self>, person: Person) {
+        let (client, user_id) = (self.ui.client.clone(), person.user_id);
+        match rt::run(async move { client.unblock(&user_id).await }).await {
+            Ok(()) => self.refresh(),
+            Err(error) => self.say(&error.to_string()),
+        }
+    }
+
+    async fn report(self: Rc<Self>, person: Person) {
+        match report(&self.ui, &self.dialog, &person).await {
+            None => {}
+            Some(Ok(_)) => {
+                self.say("Report sent.");
+                self.refresh();
+            }
+            Some(Err(error)) => self.say(&error),
+        }
     }
 
     async fn remove(self: Rc<Self>, person: Person) {
@@ -539,8 +589,8 @@ const REASONS: [&str; 6] = [
 ];
 
 /// Tell the people who run the server about someone; `true` if they were
-/// blocked too.
-pub async fn report(ui: &Rc<Ui>, person: &Person) -> bool {
+/// blocked too. Nothing if it was called off.
+pub async fn report(ui: &Rc<Ui>, parent: &impl IsA<gtk::Widget>, person: &Person) -> Option<Result<bool, String>> {
     let reasons = adw::PreferencesGroup::new();
     let mut first: Option<gtk::CheckButton> = None;
     let mut buttons = Vec::new();
@@ -561,7 +611,8 @@ pub async fn report(ui: &Rc<Ui>, person: &Person) -> bool {
     also.add(&note);
     let block = adw::SwitchRow::builder()
         .title(format!("Block {}", glib::markup_escape_text(&person.username)))
-        .active(true)
+        .active(!person.blocked)
+        .visible(!person.blocked)
         .build();
     also.add(&block);
     let content = gtk::Box::new(gtk::Orientation::Vertical, 18);
@@ -579,8 +630,8 @@ pub async fn report(ui: &Rc<Ui>, person: &Person) -> bool {
     dialog.add_responses(&[("cancel", "Cancel"), ("send", "Send")]);
     dialog.set_response_appearance("send", adw::ResponseAppearance::Destructive);
     dialog.set_close_response("cancel");
-    if dialog.choose_future(Some(&ui.window)).await != "send" {
-        return false;
+    if dialog.choose_future(Some(parent)).await != "send" {
+        return None;
     }
     let reason = buttons.iter().find(|(_, button)| button.is_active()).map_or(REASONS[5], |(reason, _)| *reason);
     let note = note.text().trim().to_owned();
@@ -594,16 +645,7 @@ pub async fn report(ui: &Rc<Ui>, person: &Person) -> bool {
         client.report(&user_id, &reason, Vec::new()).await
     })
     .await;
-    match result {
-        Ok(()) => {
-            ui.toast("Report sent.");
-            block
-        }
-        Err(error) => {
-            ui.toast(&format!("Couldn't send the report: {error}"));
-            false
-        }
-    }
+    Some(result.map(|()| block).map_err(|error| format!("Couldn't send the report: {error}")))
 }
 
 #[cfg(test)]

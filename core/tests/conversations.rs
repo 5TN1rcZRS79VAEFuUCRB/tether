@@ -378,6 +378,39 @@ async fn blocking_stops_new_conversations() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn someone_blocked_in_a_group_isnt_heard_there() {
+    let server = server("").await;
+    let alice = server.register("alice", "laptop").await;
+    let bob = server.register("bob", "phone").await;
+    let mallory = server.register("mallory", "phone").await;
+    let group = alice.create_group("Trip", &["mallory".into(), "bob".into()]).await.unwrap();
+    bob.sync().await.unwrap();
+    mallory.sync().await.unwrap();
+    let names = |client: &tether_core::Client| -> Vec<String> {
+        client.conversation(&group).unwrap().members.into_iter().map(|person| person.username).collect()
+    };
+    // By name, whoever was added first.
+    assert_eq!(names(&alice), ["bob", "mallory"]);
+    assert_eq!(names(&mallory), ["alice", "bob"]);
+
+    let id = alice.find_user("mallory").await.unwrap().user_id;
+    alice.block(&id).await.unwrap();
+    mallory.send_text(&group, "nobody hears this").await.unwrap();
+    bob.send_text(&group, "hello").await.unwrap();
+    alice.sync().await.unwrap();
+    assert_eq!(texts(&alice, &group), ["bob: hello"]);
+    // Nor written to by mistake: what they answer wouldn't be shown.
+    let refused = alice.start_dm("mallory").await.unwrap_err().to_string();
+    assert!(refused.contains("You blocked mallory"), "{refused}");
+
+    alice.unblock(&id).await.unwrap();
+    mallory.send_text(&group, "back").await.unwrap();
+    alice.sync().await.unwrap();
+    assert_eq!(texts(&alice, &group), ["bob: hello", "mallory: back"]);
+    alice.start_dm("mallory").await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn reopening_keeps_everything() {
     let server = server("").await;
     let config = server.client_config("alice-laptop");

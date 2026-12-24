@@ -227,6 +227,13 @@ impl Client {
         if peer.user_id == self.account().user_id {
             return Err(Error::Invalid("That's you.".into()));
         }
+        // Their answers wouldn't be shown.
+        if peer.blocked {
+            return Err(Error::Invalid(format!(
+                "You blocked {}. Unblock them first, under Blocked People.",
+                peer.username
+            )));
+        }
         let _op = self.inner.op.lock().await;
         // One that an earlier try didn't get to the end of, first.
         let unfinished: Option<String> = self
@@ -1640,7 +1647,7 @@ impl Client {
             .ok_or_else(|| Error::NotFound("That conversation".into()))?;
         let provider = Provider::new(self.crypto(), &connection);
         let users = member_ids(&provider, &connection, conversation_id);
-        let members: Vec<Person> = users
+        let mut members: Vec<Person> = users
             .iter()
             .filter(|user| **user != self.account().user_id)
             .map(|user| {
@@ -1656,6 +1663,7 @@ impl Client {
                 })
             })
             .collect::<Result<_>>()?;
+        members.sort_by(|a, b| a.username.cmp(&b.username));
         let kind: ConversationKind =
             serde_json::from_value(serde_json::Value::String(kind)).unwrap_or(ConversationKind::Pending);
         let title = match (&kind, name) {

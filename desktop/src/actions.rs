@@ -87,8 +87,15 @@ pub fn group(ui: &Rc<Ui>, id: &str) -> gio::SimpleActionGroup {
     add("report", |ui, id| {
         glib::spawn_future_local(async move {
             let Some(person) = person(&ui, &id) else { return };
-            if details::report(&ui, &person).await {
-                ui.close_if_open(&id);
+            match details::report(&ui, &ui.window, &person).await {
+                None => {}
+                Some(Ok(blocked)) => {
+                    ui.toast("Report sent.");
+                    if blocked {
+                        ui.close_if_open(&id);
+                    }
+                }
+                Some(Err(error)) => ui.toast(&error),
             }
         });
     });

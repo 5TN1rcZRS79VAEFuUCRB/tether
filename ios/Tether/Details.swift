@@ -24,6 +24,8 @@ struct DetailsView: View {
     @State private var blocking = false
     @State private var deleting = false
     @State private var removing: Person?
+    /// Someone in the group, about to be blocked.
+    @State private var blockingMember: Person?
     @State private var searching = false
     /// The newest photos and videos.
     @State private var photos: [Message] = []
@@ -113,6 +115,17 @@ struct DetailsView: View {
         } message: { _ in
             Text("They won't get this group's messages any more. You can add them back later.")
         }
+        .confirmationDialog(
+            "Block \(blockingMember?.username ?? "")?", isPresented: Binding { blockingMember != nil } set: { if !$0 { blockingMember = nil } },
+            titleVisibility: .visible, presenting: blockingMember
+        ) { member in
+            Button("Block", role: .destructive) { act { try await client.block(userId: member.userId) } }
+        } message: { _ in
+            Text("""
+            They can't message or call you, and you won't see what they write in groups. They aren't told. \
+            You can unblock them in Account, under Blocked People.
+            """)
+        }
         .alert("Rename Group", isPresented: $renaming) {
             TextField("Name", text: $name)
             Button("Cancel", role: .cancel) {}
@@ -172,9 +185,21 @@ struct DetailsView: View {
             PersonLabel(name: "You", initial: me.username, picture: model.picture(me.userId))
             ForEach(conversation.members, id: \.userId) { member in
                 Menu {
-                    Button("Message", systemImage: "bubble.left") { message(member) }
+                    if member.blocked {
+                        Button("Unblock", systemImage: "hand.raised.slash") { act { try await client.unblock(userId: member.userId) } }
+                    } else {
+                        Button("Message", systemImage: "bubble.left") { message(member) }
+                    }
+                    Divider()
                     if active {
                         Button("Remove from Group", systemImage: "person.badge.minus", role: .destructive) { removing = member }
+                    }
+                    if !member.blocked {
+                        Button("Block", systemImage: "hand.raised", role: .destructive) { blockingMember = member }
+                    }
+                    Button("Report…", systemImage: "exclamationmark.bubble", role: .destructive) {
+                        dismiss()
+                        onReport(member)
                     }
                 } label: {
                     PersonLabel(

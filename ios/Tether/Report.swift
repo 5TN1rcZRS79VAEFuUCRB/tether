@@ -37,7 +37,7 @@ struct ReportView: View {
                         Toggle("Include This Message", isOn: $include)
                         if include { Text(message.preview(full: true)).foregroundStyle(.secondary).lineLimit(4) }
                     }
-                    Toggle("Block \(subject.person.username)", isOn: $block)
+                    if !subject.person.blocked { Toggle("Block \(subject.person.username)", isOn: $block) }
                 } footer: {
                     VStack(alignment: .leading, spacing: 8) {
                         Text("""
@@ -73,7 +73,7 @@ struct ReportView: View {
         Task {
             do {
                 // Blocked first: that can be repeated, and a report shouldn't be sent twice.
-                if block { try await client.block(userId: subject.person.userId) }
+                if block, !subject.person.blocked { try await client.block(userId: subject.person.userId) }
                 try await client.report(
                     userId: subject.person.userId, reason: note.isEmpty ? reason : "\(reason): \(note)", messages: shown
                 )

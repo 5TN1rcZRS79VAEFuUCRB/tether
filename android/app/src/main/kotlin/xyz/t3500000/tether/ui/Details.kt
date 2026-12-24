@@ -289,17 +289,27 @@ fun DetailsPage(
     member?.let { one ->
         if (asking == null) BottomSheet({ if (asking == null) member = null }) { close ->
             PersonRow(one.username, rememberPicture(tether, one.userId))
-            SheetRow("Message", Icons.AutoMirrored.Outlined.Chat) {
+            if (one.blocked) SheetRow("Unblock", Icons.Outlined.Block) {
+                close { act { client.unblock(one.userId) } }
+            } else SheetRow("Message", Icons.AutoMirrored.Outlined.Chat) {
                 close { scope.launch { runCatching { client.startDm(one.username) }.onSuccess(onOpen).onFailure { error = it.message } } }
             }
             if (active) SheetRow("Remove from Group", Icons.Outlined.PersonRemove, MaterialTheme.colorScheme.error) {
                 close { member = one; asking = Asking.Remove }
             }
+            if (!one.blocked) SheetRow("Block", Icons.Outlined.Block, MaterialTheme.colorScheme.error) {
+                close { member = one; asking = Asking.Block }
+            }
+            SheetRow("Report", Icons.Outlined.Report, MaterialTheme.colorScheme.error) {
+                close { member = one; asking = Asking.Report }
+            }
         }
     }
     if (muting) MuteFor({ muting = false }) { until -> act { client.setMuted(conversation.id, true, until) } }
 
-    val cancel = { if (!busy) { asking = null; error = null } }
+    val cancel = { if (!busy) { asking = null; member = null; error = null } }
+    // Who to block or report: whoever was tapped, in a group.
+    val whom = person ?: member
     when (asking) {
         null -> Unit
         Asking.Rename -> {
@@ -317,32 +327,40 @@ fun DetailsPage(
         }
         Asking.Delete -> DeleteChat(client, conversation, cancel, onGone)
         Asking.Remove -> member?.let { one ->
-            val stop = { cancel(); if (!busy) member = null }
-            Ask("Remove ${one.username}?", "Remove", !busy, stop, {
+            Ask("Remove ${one.username}?", "Remove", !busy, cancel, {
                 act({ member = null; onChanged() }) { client.removeMember(conversation.id, one.userId) }
             }, danger = true) {
                 Text("They won't get this group's messages any more. You can add them back later.")
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             }
         }
-        Asking.Block -> person?.let {
-            Ask("Block ${person.username}?", "Block", !busy, cancel, { act(onGone) { client.block(person.userId) } }, danger = true) {
-                Text("They can't message or call you, and they aren't told. You can unblock them in Account, under Blocked People.")
+        Asking.Block -> whom?.let { one ->
+            val then = { if (group) { member = null; onChanged() } else onGone() }
+            Ask("Block ${one.username}?", "Block", !busy, cancel, { act(then) { client.block(one.userId) } }, danger = true) {
+                Text(
+                    (if (group) "They can't message or call you, and you won't see what they write in groups. They aren't told. "
+                    else "They can't message or call you, and they aren't told. ") +
+                        "You can unblock them in Account, under Blocked People.",
+                )
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             }
         }
-        Asking.Report -> person?.let {
+        Asking.Report -> whom?.let { one ->
             var reason by remember { mutableStateOf(REASONS.first()) }
             var note by remember { mutableStateOf("") }
             var block by remember { mutableStateOf(true) }
             val send = {
-                act({ if (block) onGone() else toast(context, "Report sent.") }) {
+                val then = {
+                    member = null
+                    if (block && !group) onGone() else { toast(context, "Report sent."); onChanged() }
+                }
+                act(then) {
                     // Blocked first: that can be repeated, and a report shouldn't be sent twice.
-                    if (block) client.block(person.userId)
-                    client.report(person.userId, if (note.isBlank()) reason else "$reason: ${note.trim()}", emptyList())
+                    if (block && !one.blocked) client.block(one.userId)
+                    client.report(one.userId, if (note.isBlank()) reason else "$reason: ${note.trim()}", emptyList())
                 }
             }
-            Ask("Report ${person.username}", "Send", !busy, cancel, send) {
+            Ask("Report ${one.username}", "Send", !busy, cancel, send) {
                 REASONS.forEach { choice ->
                     Row(
                         Modifier.fillMaxWidth().clickable(role = Role.RadioButton) { reason = choice },
@@ -353,13 +371,15 @@ fun DetailsPage(
                     }
                 }
                 OutlinedTextField(note, { note = it }, label = { Text("Details (optional)") }, maxLines = 4, enabled = !busy)
-                Row(Modifier.fillMaxWidth().clickable(role = Role.Checkbox) { block = !block }, verticalAlignment = Alignment.CenterVertically) {
-                    Checkbox(block, null, Modifier.padding(8.dp))
-                    Text("Block ${person.username}")
+                if (!one.blocked) {
+                    Row(Modifier.fillMaxWidth().clickable(role = Role.Checkbox) { block = !block }, verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(block, null, Modifier.padding(8.dp))
+                        Text("Block ${one.username}")
+                    }
                 }
                 Text(
                     "Goes to the people who run this Tether server, with your username. They can't read your conversations, only " +
-                        "what you send here. ${person.username} isn't told.",
+                        "what you send here. ${one.username} isn't told.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

@@ -50,7 +50,7 @@ pub struct Conversation {
     /// The group's name, or the other person's username for a DM.
     pub title: String,
     pub state: ConversationState,
-    /// Everyone in it except you.
+    /// Everyone in it except you, by name.
     pub members: Vec<Person>,
     pub unread: u32,
     /// Marked as unread by hand, on this device, though it's been read.
