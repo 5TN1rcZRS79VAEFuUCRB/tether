@@ -363,7 +363,7 @@ private struct NewChatView: View {
     @State private var error: String?
 
     var body: some View {
-        EntrySheet(title: "New Chat", action: "Start", ready: !username.isEmpty, busy: busy, submit: submit) {
+        EntrySheet(title: "New Chat", action: "Start", ready: isUsername(typed), busy: busy, submit: submit) {
             Section {
                 TextField("Their Username", text: $username)
                     .textInputAutocapitalization(.never)
@@ -386,6 +386,7 @@ private struct NewChatView: View {
                 }
             }
         }
+        .onChange(of: username) { error = nil }
         .task { known = await peopleYouKnow(client) }
     }
 
@@ -434,6 +435,7 @@ struct LinkDeviceView: View {
                 }
             }
         }
+        .onChange(of: code) { error = nil }
     }
 
     private func submit() {

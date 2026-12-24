@@ -452,6 +452,7 @@ struct PeopleSheet: View {
                         .autocorrectionDisabled()
                         .submitLabel(.done)
                         .onSubmit(add)
+                        .onChange(of: search) { error = nil }
                 } footer: {
                     ErrorText(error)
                 }

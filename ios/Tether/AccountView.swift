@@ -280,6 +280,7 @@ struct ChangeUsernameView: View {
         .navigationTitle("Change Username")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear { if username.isEmpty { username = current } }
+        .onChange(of: username) { error = nil }
     }
 
     private func submit() {
