@@ -51,6 +51,8 @@ import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.CallEnd
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicOff
+import androidx.compose.material.icons.outlined.Visibility
+import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledIconButton
@@ -69,6 +71,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -97,10 +100,12 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import xyz.t3500000.tether.R
 import xyz.t3500000.tether.Tether
@@ -300,8 +305,10 @@ private fun Signedin(
                     tether, client, ::back,
                     onLink = { pages = pages + LINK },
                     onNotifications = { pages = pages + NOTIFICATIONS },
+                    onBlocked = { pages = pages + BLOCKED },
                 )
                 page == NOTIFICATIONS -> NotificationsPage(tether, client, ::back)
+                page == BLOCKED -> BlockedPage(tether, client, ::back)
                 page == LINK -> LinkDevicePage(client, ::back)
                 page == SHARE -> {
                     SharePage(tether, client, ::back) { chat ->
@@ -371,6 +378,7 @@ private const val NEW_GROUP = "new group"
 private const val ACCOUNT = "account"
 private const val LINK = "link"
 private const val NOTIFICATIONS = "notifications"
+private const val BLOCKED = "blocked"
 private const val SHARE = "share"
 private const val DETAILS = "details"
 private const val SEARCH = "search"
@@ -560,6 +568,7 @@ private fun Restore(tether: Tether) {
     val scope = rememberCoroutineScope()
     var username by rememberSaveable { mutableStateOf("") }
     var key by remember { mutableStateOf("") }
+    var shown by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     val ready = !busy && username.isNotBlank() && key.isNotBlank()
@@ -578,7 +587,8 @@ private fun Restore(tether: Tether) {
         }
     }
     Text(
-        "Use this if you've lost every device with Tether on it. Your conversations come back, and the people in them add this phone back as they come online. Any other device still signed in to your account is signed out.",
+        "For when you've lost every device with Tether on it. Your chats come back, and the people in them add this phone " +
+            "as they come online. Any other device of yours is signed out.",
         textAlign = TextAlign.Center,
         style = MaterialTheme.typography.bodyMedium,
     )
@@ -599,7 +609,13 @@ private fun Restore(tether: Tether) {
         isError = error != null,
         singleLine = true,
         enabled = !busy,
-        visualTransformation = PasswordVisualTransformation(),
+        // Long, and typed off paper: you can look at what you have so far.
+        visualTransformation = if (shown) VisualTransformation.None else PasswordVisualTransformation(),
+        trailingIcon = {
+            IconButton({ shown = !shown }) {
+                if (shown) Icon(Icons.Outlined.VisibilityOff, "Hide Key") else Icon(Icons.Outlined.Visibility, "Show Key")
+            }
+        },
         keyboardOptions = KeyboardOptions(
             capitalization = KeyboardCapitalization.Characters,
             autoCorrectEnabled = false,
@@ -621,22 +637,31 @@ private fun Link(tether: Tether) {
     val clipboard = LocalClipboard.current
     var pending by remember { mutableStateOf<PendingLink?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(Unit) {
+    /** How many codes were asked for: one that ran out makes way for the next. */
+    var tries by remember { mutableIntStateOf(0) }
+    LaunchedEffect(tries) {
+        pending = null
+        error = null
         try {
             val link = tether.startLinking()
             pending = link
             tether.finishLinking(link)
+        } catch (failure: CancellationException) {
+            throw failure
         } catch (failure: Exception) {
-            error = failure.message
+            error = failure.message ?: "That didn't work."
         }
     }
     val code = pending?.code()
     Text(
-        "On a device that's already signed in, choose Link a Device and enter this code.",
+        "On a device that's already signed in, choose Link a Device in Tether's settings and enter this code.",
         textAlign = TextAlign.Center,
     )
     when {
-        error != null -> Text(error!!, Modifier.padding(top = 16.dp), color = MaterialTheme.colorScheme.error)
+        error != null -> {
+            Text(error!!, Modifier.padding(vertical = 16.dp), color = MaterialTheme.colorScheme.error, textAlign = TextAlign.Center)
+            Button({ tries += 1 }, Modifier.fillMaxWidth()) { Text("Get a New Code") }
+        }
         code == null -> CircularProgressIndicator(Modifier.padding(top = 24.dp))
         else -> {
             Surface(

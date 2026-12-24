@@ -509,6 +509,7 @@ fun Chat(
                             )
                             val under = when {
                                 typing.isNotEmpty() -> typingText(typing, group)
+                                current?.state == ConversationState.LEFT -> null
                                 group -> "${current!!.members.size + 1} people"
                                 else -> null
                             }
@@ -536,12 +537,8 @@ fun Chat(
             when (current?.state) {
                 ConversationState.REQUEST -> RequestBar(tether, current, client, onAccepted = {
                     scope.launch { conversation = withContext(Dispatchers.IO) { client.conversation(conversationId) } }
-                }, onBlocked = onBack)
-                ConversationState.LEFT -> Text(
-                    "You're no longer in this conversation.",
-                    Modifier.fillMaxWidth().navigationBarsPadding().padding(16.dp),
-                    textAlign = TextAlign.Center,
-                )
+                }, onDeclined = onBack)
+                ConversationState.LEFT -> LeftBar(current, client, onDeleted = onBack)
                 else -> Composer(
                     draft = draft,
                     onDraft = {
@@ -1563,11 +1560,25 @@ private fun EditBox(original: String, onSave: (String) -> Unit, onCancel: () -> 
     }
 }
 
+/** Where the message box was, in a group you're out of. */
+@Composable
+private fun LeftBar(conversation: Conversation, client: TetherClient, onDeleted: () -> Unit) {
+    var deleting by remember { mutableStateOf(false) }
+    Surface(color = MaterialTheme.colorScheme.surfaceContainer) {
+        Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            Text("You're no longer in this group.", textAlign = TextAlign.Center)
+            TextButton({ deleting = true }) { Text("Delete Chat", color = MaterialTheme.colorScheme.error) }
+        }
+    }
+    if (deleting) DeleteChat(client, conversation, { deleting = false }, onDeleted)
+}
+
 /** Someone new: let them in or not. */
 @Composable
-private fun RequestBar(tether: Tether, conversation: Conversation, client: TetherClient, onAccepted: () -> Unit, onBlocked: () -> Unit) {
+private fun RequestBar(tether: Tether, conversation: Conversation, client: TetherClient, onAccepted: () -> Unit, onDeclined: () -> Unit) {
     val scope = rememberCoroutineScope()
     var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
     val group = conversation.kind == ConversationKind.GROUP
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -1582,7 +1593,7 @@ private fun RequestBar(tether: Tether, conversation: Conversation, client: Tethe
                 textAlign = TextAlign.Center,
             )
             Text(
-                if (group) "With ${conversation.members.joinToString(", ") { it.username }}. You see its messages once you accept."
+                if (group) "With ${conversation.members.joinToString(", ") { it.username }}. You can write here once you accept."
                 else "You can write to each other once you accept. If you block them, they aren't told.",
                 Modifier.padding(top = 4.dp),
                 style = MaterialTheme.typography.bodyMedium,
@@ -1592,16 +1603,27 @@ private fun RequestBar(tether: Tether, conversation: Conversation, client: Tethe
             Row(Modifier.padding(top = 16.dp).widthIn(max = 480.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 OutlinedButton({
                     busy = true
+                    error = null
                     scope.launch {
-                        conversation.members.forEach { runCatching { client.block(it.userId) } }
-                        onBlocked()
+                        runCatching {
+                            // Being added to a group says nothing about everyone in it.
+                            if (group) {
+                                client.leave(conversation.id)
+                                client.forget(conversation.id)
+                            } else {
+                                conversation.members.forEach { client.block(it.userId) }
+                            }
+                        }.onSuccess { onDeclined() }.onFailure { error = it.message ?: "That didn't work." }
+                        busy = false
                     }
-                }, Modifier.weight(1f), enabled = !busy) { Text("Block", color = MaterialTheme.colorScheme.error) }
+                }, Modifier.weight(1f), enabled = !busy) { Text(if (group) "Leave" else "Block", color = MaterialTheme.colorScheme.error) }
                 Button({
                     runCatching { client.acceptRequest(conversation.id) }
-                    onAccepted()
+                        .onSuccess { onAccepted() }
+                        .onFailure { error = it.message ?: "That didn't work." }
                 }, Modifier.weight(1f), enabled = !busy) { Text("Accept") }
             }
+            error?.let { Text(it, Modifier.padding(top = 12.dp), color = MaterialTheme.colorScheme.error, textAlign = TextAlign.Center) }
         }
     }
 }

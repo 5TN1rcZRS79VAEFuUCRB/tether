@@ -83,6 +83,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import xyz.t3500000.tether.Tether
+import xyz.t3500000.tether.core.Conversation
 import xyz.t3500000.tether.core.ConversationKind
 import xyz.t3500000.tether.core.ConversationState
 import xyz.t3500000.tether.core.Event
@@ -93,7 +94,7 @@ import xyz.t3500000.tether.core.SharedKind
 import xyz.t3500000.tether.core.TetherClient
 import xyz.t3500000.tether.toast
 
-private enum class Asking { Rename, Safety, Leave, Block, Report, Remove }
+private enum class Asking { Rename, Safety, Leave, Delete, Block, Report, Remove }
 
 /** Who's in a conversation, and everything to do with it that isn't a message. */
 @Composable
@@ -266,6 +267,10 @@ fun DetailsPage(
                 }
                 SheetRow("Leave Group", Icons.AutoMirrored.Outlined.Logout, MaterialTheme.colorScheme.error) { asking = Asking.Leave }
             }
+            if (conversation.state == ConversationState.LEFT) item(key = "left") {
+                HorizontalDivider(Modifier.padding(vertical = 8.dp))
+                SheetRow("Delete Chat", Icons.Outlined.DeleteOutline, MaterialTheme.colorScheme.error) { asking = Asking.Delete }
+            }
             if (person != null) item(key = "person") {
                 HorizontalDivider(Modifier.padding(vertical = 8.dp))
                 SheetRow(
@@ -310,6 +315,7 @@ fun DetailsPage(
             Text("You won't get its messages any more. Someone in it can add you back.")
             error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         }
+        Asking.Delete -> DeleteChat(client, conversation, cancel, onGone)
         Asking.Remove -> member?.let { one ->
             val stop = { cancel(); if (!busy) member = null }
             Ask("Remove ${one.username}?", "Remove", !busy, stop, {
@@ -321,7 +327,7 @@ fun DetailsPage(
         }
         Asking.Block -> person?.let {
             Ask("Block ${person.username}?", "Block", !busy, cancel, { act(onGone) { client.block(person.userId) } }, danger = true) {
-                Text("They can't message or call you, and they aren't told.")
+                Text("They can't message or call you, and they aren't told. You can unblock them in Account, under Blocked People.")
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             }
         }
@@ -471,6 +477,20 @@ internal fun Ask(
         },
         dismissButton = { TextButton(onCancel) { Text("Cancel") } },
     )
+}
+
+/** Take a group you're out of off the list. */
+@Composable
+internal fun DeleteChat(client: TetherClient, conversation: Conversation, onCancel: () -> Unit, onDeleted: () -> Unit) {
+    var error by remember { mutableStateOf<String?>(null) }
+    Ask("Delete ${conversation.title}?", "Delete", true, onCancel, {
+        runCatching { client.forget(conversation.id) }
+            .onSuccess { onCancel(); onDeleted() }
+            .onFailure { error = it.message ?: "That didn't work." }
+    }, danger = true) {
+        Text("It goes from your list, with all its messages on this phone. The others keep theirs.")
+        error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+    }
 }
 
 @Composable

@@ -39,6 +39,7 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Forum
 import androidx.compose.material.icons.outlined.MarkChatRead
@@ -246,6 +247,7 @@ fun Conversations(
     muting?.let { chat ->
         MuteFor({ muting = null }) { until -> runCatching { client.setMuted(chat.id, true, until) } }
     }
+    var deleting by remember { mutableStateOf<Conversation?>(null) }
     holding?.let { held ->
         ChatSheet(
             held, rememberPicture(tether, pictureId(held)),
@@ -259,9 +261,11 @@ fun Conversations(
                     runCatching { client.sendReadReceipt(held.id) }
                 }
             },
+            onDelete = { deleting = held },
             onDone = { holding = null },
         )
     }
+    deleting?.let { chat -> DeleteChat(client, chat, { deleting = null }, {}) }
 }
 
 /** What can be done with a chat from the list, by holding it down. */
@@ -272,8 +276,10 @@ private fun ChatSheet(
     onPin: () -> Unit,
     onMute: () -> Unit,
     onRead: () -> Unit,
+    onDelete: () -> Unit,
     onDone: () -> Unit,
 ) {
+    val left = conversation.state == ConversationState.LEFT
     BottomSheet(onDone) { close ->
         PersonRow(conversation.title, picture)
         // Accepting a request comes first.
@@ -281,11 +287,13 @@ private fun ChatSheet(
             SheetRow("Mark as Read", Icons.Outlined.MarkChatRead) { close(onRead) }
         }
         SheetRow(if (conversation.pinned) "Unpin" else "Pin to Top", Icons.Outlined.PushPin) { close(onPin) }
-        SheetRow(
+        // Nothing comes from a group you're out of.
+        if (left) SheetRow("Delete Chat", Icons.Outlined.DeleteOutline, MaterialTheme.colorScheme.error) { close(onDelete) }
+        if (!left) SheetRow(
             if (conversation.muted) "Unmute" else "Mute…",
             if (conversation.muted) Icons.Outlined.Notifications else Icons.Outlined.NotificationsOff,
         ) { close(onMute) }
-        Text(
+        if (!left) Text(
             if (conversation.muted) mutedNote(LocalContext.current, conversation) else "Muted chats don't notify you on this phone. Calls still ring.",
             Modifier.padding(horizontal = 24.dp, vertical = 8.dp),
             style = MaterialTheme.typography.bodySmall,
@@ -499,8 +507,10 @@ private fun ConversationRow(
                 val last = conversation.lastMessage
                 val text = buildAnnotatedString {
                     when {
-                        conversation.state == ConversationState.REQUEST -> withStyle(SpanStyle(colors.primary)) { append("Wants to message you") }
-                        !active -> append("You left")
+                        conversation.state == ConversationState.REQUEST -> withStyle(SpanStyle(colors.primary)) {
+                            append(if (conversation.kind == ConversationKind.GROUP) "You were added" else "Wants to message you")
+                        }
+                        !active -> append("You're no longer in it")
                         typing.isNotEmpty() -> withStyle(SpanStyle(colors.primary)) {
                             append(if (conversation.kind == ConversationKind.GROUP) "${typing.first()} is typing…" else "typing…")
                         }

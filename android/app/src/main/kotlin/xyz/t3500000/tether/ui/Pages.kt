@@ -32,6 +32,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.outlined.AlternateEmail
+import androidx.compose.material.icons.outlined.Block
 import androidx.compose.material.icons.outlined.CloudOff
 import androidx.compose.material.icons.outlined.DeleteForever
 import androidx.compose.material.icons.outlined.DeleteOutline
@@ -54,6 +55,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -409,7 +411,14 @@ fun LinkDevicePage(client: TetherClient, onBack: () -> Unit) {
 
 /** Your name and picture (which you can change here), and everything about the account. */
 @Composable
-fun AccountPage(tether: Tether, client: TetherClient, onBack: () -> Unit, onLink: () -> Unit, onNotifications: () -> Unit) {
+fun AccountPage(
+    tether: Tether,
+    client: TetherClient,
+    onBack: () -> Unit,
+    onLink: () -> Unit,
+    onNotifications: () -> Unit,
+    onBlocked: () -> Unit,
+) {
     var me by remember(client) { mutableStateOf(client.account()) }
     var renaming by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf(false) }
@@ -465,6 +474,8 @@ fun AccountPage(tether: Tether, client: TetherClient, onBack: () -> Unit, onLink
             if (picture != null) SheetRow("Remove Picture", Icons.Outlined.DeleteOutline) { if (!busy) apply(null) }
             SheetHeading("This phone")
             SheetRow("Notifications", Icons.Outlined.Notifications, more = true, onClick = onNotifications)
+            SheetHeading("Privacy")
+            SheetRow("Blocked People", Icons.Outlined.Block, more = true, onClick = onBlocked)
             SheetHeading("Devices")
             SheetRow("Link a Device", Icons.Outlined.Devices, detail = "Use Tether on a computer or another phone too", more = true, onClick = onLink)
             SheetHeading("Recovery key")
@@ -484,6 +495,56 @@ fun AccountPage(tether: Tether, client: TetherClient, onBack: () -> Unit, onLink
     }
     if (deleting) DeleteAccount(tether, me.username) { deleting = false }
     if (renaming) RenameSelf(client, me.username, onDone = { renaming = false }) { me = client.account(); renaming = false }
+}
+
+/** Everyone you've blocked, to let back in. */
+@Composable
+fun BlockedPage(tether: Tether, client: TetherClient, onBack: () -> Unit) {
+    var blocked by remember(client) { mutableStateOf(runCatching { client.blocked() }.getOrDefault(emptyList())) }
+    var busy by remember { mutableStateOf<String?>(null) }
+    var error by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+    Page("Blocked People", onBack) { padding ->
+        if (blocked.isEmpty()) {
+            Column(
+                Modifier.fillMaxSize().padding(padding).padding(32.dp),
+                verticalArrangement = Arrangement.Center,
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Text("Nobody's Blocked", style = MaterialTheme.typography.titleLarge, textAlign = TextAlign.Center)
+                Text(
+                    "People you block can't message or call you, and they aren't told.",
+                    Modifier.padding(top = 12.dp),
+                    textAlign = TextAlign.Center,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        } else LazyColumn(Modifier.fillMaxSize().padding(padding), contentPadding = PaddingValues(bottom = 24.dp)) {
+            item(key = "about") {
+                Text(
+                    error ?: "They can't message or call you, and they aren't told.",
+                    Modifier.padding(horizontal = 24.dp, vertical = 8.dp),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = if (error == null) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error,
+                )
+            }
+            items(blocked, key = { it.userId }) { one ->
+                Row(Modifier.fillMaxWidth().animateItem().padding(end = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.weight(1f)) { PersonRow(one.username, rememberPicture(tether, one.userId)) }
+                    TextButton({
+                        busy = one.userId
+                        error = null
+                        scope.launch {
+                            runCatching { client.unblock(one.userId) }
+                                .onSuccess { blocked = client.blocked() }
+                                .onFailure { error = it.message ?: "Couldn't unblock ${one.username}." }
+                            busy = null
+                        }
+                    }, enabled = busy == null) { Text("Unblock") }
+                }
+            }
+        }
+    }
 }
 
 /** For good, so it takes typing your username. */
