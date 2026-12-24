@@ -6,11 +6,25 @@
 //! that wasn't in your call could start another one. A named mutex tells
 //! whether a copy is running; a named event asks it to show its window.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use gtk::{gio, glib, prelude::*};
 use windows_sys::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, WAIT_OBJECT_0};
 use windows_sys::Win32::System::Threading::{
     CreateEventW, CreateMutexW, EVENT_MODIFY_STATE, INFINITE, OpenEventW, SetEvent, WaitForSingleObject,
 };
+
+/// The mutex, while this is the only copy.
+static HELD: AtomicUsize = AtomicUsize::new(0);
+
+/// Let another copy start before this one is gone.
+pub fn release() {
+    let held = HELD.swap(0, Ordering::Relaxed);
+    if held != 0 {
+        // SAFETY: a handle of ours, closed only once.
+        unsafe { CloseHandle(held as _) };
+    }
+}
 
 fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain([0]).collect()
@@ -41,6 +55,7 @@ pub fn claim(name: &str, background: bool) -> bool {
             return false;
         }
         // The mutex stays held until this copy exits.
+        HELD.store(held as usize, Ordering::Relaxed);
         let show = CreateEventW(std::ptr::null(), 0, 0, event.as_ptr());
         if show.is_null() {
             return true;

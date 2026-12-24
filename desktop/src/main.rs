@@ -31,7 +31,13 @@ use adw::prelude::*;
 use gtk::{gio, glib};
 
 pub const APP_ID: &str = "xyz._3500000.Tether";
-pub const DEFAULT_SERVER: &str = "https://t.3500000.xyz";
+const DEFAULT_SERVER: &str = "https://t.3500000.xyz";
+
+/// The server new accounts are made on, unless another is typed: the one in
+/// `TETHER_SERVER`, or ours.
+pub fn default_server() -> String {
+    std::env::var("TETHER_SERVER").unwrap_or_else(|_| DEFAULT_SERVER.into())
+}
 
 pub fn platform() -> &'static str {
     if cfg!(windows) { "windows" } else { "linux" }
@@ -65,6 +71,13 @@ fn start_logging(profile: Option<&str>) {
         tracing_subscriber::fmt::layer().with_ansi(false).with_writer(std::sync::Mutex::new(file)).with_filter(filter())
     });
     tracing_subscriber::registry().with(tracing_subscriber::fmt::layer().with_filter(filter())).with(to_file).init();
+}
+
+static START_OVER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Once Tether has quit, start it afresh.
+pub fn start_over() {
+    START_OVER.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
 fn main() -> glib::ExitCode {
@@ -106,5 +119,15 @@ fn main() -> glib::ExitCode {
         style::load();
     });
     application.connect_activate(move |application| ui::activate(application, profile.clone(), background.take()));
-    application.run_with_args::<&str>(&[])
+    let code = application.run_with_args::<&str>(&[]);
+    if START_OVER.load(std::sync::atomic::Ordering::Relaxed) {
+        // This copy mustn't be found running.
+        #[cfg(windows)]
+        one_copy::release();
+        let started = std::env::current_exe().and_then(|program| std::process::Command::new(program).spawn());
+        if let Err(error) = started {
+            tracing::warn!("couldn't start again: {error}");
+        }
+    }
+    code
 }

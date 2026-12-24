@@ -361,6 +361,21 @@ impl Client {
         config.db_path().exists()
     }
 
+    /// Delete what an account left on this device, once nothing has it open
+    /// any more.
+    pub fn erase(config: &ClientConfig) -> std::io::Result<()> {
+        let gone = |result: std::io::Result<()>| match result {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            result => result,
+        };
+        // The database last: while it's there, so is the account.
+        gone(std::fs::remove_dir_all(config.data_dir.join("attachments")))?;
+        for name in ["op.lock", "tether.db-wal", "tether.db-shm", "tether.db"] {
+            gone(std::fs::remove_file(config.data_dir.join(name)))?;
+        }
+        Ok(())
+    }
+
     fn assemble(connection: Connection, api: Api, data_dir: &Path) -> Result<Self> {
         let row = store::load_account(&connection)?.ok_or_else(|| Error::NotFound("The account".into()))?;
         let identity_secret: [u8; 32] = row

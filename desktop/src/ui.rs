@@ -15,14 +15,17 @@ use gtk::{
 use tether_core::{Client, ClientConfig, Conversation, ConversationKind, ConversationState, Event, Person};
 
 use crate::{
-    DEFAULT_SERVER, autostart,
+    autostart,
     call::{self, CallPage, Calls},
     clock,
     conversation::{ConversationView, Draft},
-    dialogs, keystore, microphone,
+    default_server, dialogs, keystore, microphone,
     notify::{self, Notifications, Press},
     onboarding, pictures, rt, tray,
 };
+
+/// Says that the account here was deleted, until its files are gone too.
+const DELETED: &str = "account-deleted";
 
 /// Open the window, or with `background` (started at login) get ready
 /// without showing it, unless there's no account yet to sign in to.
@@ -56,10 +59,18 @@ pub fn activate(application: &adw::Application, profile: Option<String>, backgro
                 }
             };
             let config = ClientConfig {
-                server_url: DEFAULT_SERVER.into(),
+                // Another one can be chosen when signing up, too.
+                server_url: default_server(),
                 data_dir: keystore::data_dir(profile.as_deref()),
                 db_key: key,
             };
+            // Deleted before Tether started over. The files were in use then.
+            let deleted = config.data_dir.join(DELETED);
+            if deleted.exists()
+                && let Err(error) = Client::erase(&config).and_then(|()| std::fs::remove_file(&deleted))
+            {
+                return show_error(&window, "Couldn't erase your deleted account", &error.to_string());
+            }
             if Client::exists(&config) {
                 match rt::run(Client::open(config)).await {
                     Ok(client) => {
@@ -405,6 +416,12 @@ impl Ui {
                 ui.notifications.close_all();
             }
         });
+        // Quitting leaves the window as it is.
+        application.connect_shutdown(clone!(
+            #[weak]
+            ui,
+            move |_| ui.notifications.close_all()
+        ));
         ui
     }
 
@@ -1374,6 +1391,10 @@ impl Ui {
         column.append(&note);
         let recovery = self.recovery_section(&column);
         column.append(&recovery);
+        let delete = gtk::Button::builder().label("Delete Account…").halign(gtk::Align::Center).build();
+        delete.add_css_class("flat");
+        delete.add_css_class("error");
+        column.append(&delete);
         column.append(&details);
         let toolbar = adw::ToolbarView::new();
         toolbar.add_top_bar(&adw::HeaderBar::new());
@@ -1415,6 +1436,30 @@ impl Ui {
                         Err(error) => ui.toast(&error.to_string()),
                     }
                 });
+            }
+        ));
+
+        delete.connect_clicked(clone!(
+            #[weak(rename_to = ui)]
+            self,
+            #[weak]
+            dialog,
+            move |delete| {
+                glib::spawn_future_local(clone!(
+                    #[weak]
+                    delete,
+                    async move {
+                        let username = ui.client.username();
+                        if !dialogs::confirm_deletion(&dialog, &username).await {
+                            return;
+                        }
+                        delete.set_sensitive(false);
+                        if let Err(error) = ui.delete_account(username).await {
+                            delete.set_sensitive(true);
+                            ui.toast(&format!("Couldn't delete your account: {error}"));
+                        }
+                    }
+                ));
             }
         ));
 
@@ -1478,6 +1523,18 @@ impl Ui {
         // Not the name: a selectable label that starts focused shows up selected.
         dialog.set_focus(Some(&choose));
         dialog.present(Some(&self.window));
+    }
+
+    /// Delete the account from the server, then start over: what's on this
+    /// computer goes once nothing uses it any more.
+    async fn delete_account(&self, username: String) -> anyhow::Result<()> {
+        let client = self.client.clone();
+        rt::run(async move { client.delete_account(&username).await }).await?;
+        let profile = std::env::var("TETHER_PROFILE").ok().filter(|profile| !profile.is_empty());
+        std::fs::write(keystore::data_dir(profile.as_deref()).join(DELETED), "")?;
+        crate::start_over();
+        self.application.quit();
+        Ok(())
     }
 
     /// The account dialog's recovery key part: set one up, replace it, or

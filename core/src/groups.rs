@@ -1271,17 +1271,8 @@ impl Client {
 
     pub fn conversation(&self, conversation_id: &str) -> Result<Conversation> {
         let connection = self.db();
-        let (kind, name, state, last_activity, unread, warning, pinned, muted, muted_until): (
-            String,
-            Option<String>,
-            String,
-            i64,
-            i64,
-            Option<String>,
-            bool,
-            bool,
-            Option<i64>,
-        ) = connection
+        type Row = (String, Option<String>, String, i64, i64, Option<String>, bool, bool, Option<i64>);
+        let (kind, name, state, last_activity, unread, warning, pinned, muted, muted_until): Row = connection
             .query_row(
                 "SELECT kind, name, state, last_activity, unread, warning, pinned,
                  muted AND (muted_until IS NULL OR muted_until > ?2), muted_until

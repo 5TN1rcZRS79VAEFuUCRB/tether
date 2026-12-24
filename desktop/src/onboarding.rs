@@ -7,7 +7,7 @@ use adw::prelude::*;
 use gtk::glib::{self, clone};
 use tether_core::{Client, ClientConfig};
 
-use crate::{DEFAULT_SERVER, platform, rt};
+use crate::{default_server, platform, rt};
 
 type Done = Rc<dyn Fn(Client)>;
 
@@ -117,7 +117,7 @@ pub fn show(window: &adw::ApplicationWindow, config: ClientConfig, done: impl Fn
 fn create_page(config: ClientConfig, done: Done) -> adw::NavigationPage {
     let username = entry_row("Username", "");
     let device = entry_row("Device name", &glib::host_name());
-    let server = entry_row("Server", DEFAULT_SERVER);
+    let server = entry_row("Server", &default_server());
     let content = column();
     let account = group("Your account", &[&username]);
     account.set_description(Some(
@@ -194,7 +194,7 @@ fn restore_page(config: ClientConfig, done: Done) -> adw::NavigationPage {
     let username = entry_row("Username", "");
     let key = adw::PasswordEntryRow::builder().title("Recovery key").build();
     let device = entry_row("Device name", &glib::host_name());
-    let server = entry_row("Server", DEFAULT_SERVER);
+    let server = entry_row("Server", &default_server());
     let content = column();
     let explain = gtk::Label::builder()
         .label(
@@ -267,7 +267,7 @@ fn restore_page(config: ClientConfig, done: Done) -> adw::NavigationPage {
 
 fn link_page(config: ClientConfig, done: Done) -> adw::NavigationPage {
     let device = entry_row("Device name", &glib::host_name());
-    let server = entry_row("Server", DEFAULT_SERVER);
+    let server = entry_row("Server", &default_server());
     let content = column();
     let explain = gtk::Label::builder()
         .label("Use this if you already have Tether on another device. You'll get a code to approve there.")

@@ -216,6 +216,37 @@ pub async fn confirm(parent: &impl IsA<gtk::Widget>, heading: &str, body: &str, 
     dialog.choose_future(Some(parent)).await == "ok"
 }
 
+/// Ask before deleting the account, by having its username typed out.
+pub async fn confirm_deletion(parent: &impl IsA<gtk::Widget>, username: &str) -> bool {
+    let entry = gtk::Entry::builder().placeholder_text("Your username").activates_default(true).build();
+    let heading = format!("Type {username} to delete your account");
+    entry.update_property(&[gtk::accessible::Property::Label(&heading)]);
+    let dialog = adw::AlertDialog::new(
+        Some(&heading),
+        Some(
+            "This can't be undone. Your account, its backup and the files you sent are deleted from the server, all \
+             your devices are signed out, and everything in Tether on this computer is erased. People keep the \
+             messages you already sent them.",
+        ),
+    );
+    dialog.add_responses(&[("cancel", "Cancel"), ("ok", "Delete Account")]);
+    dialog.set_response_appearance("ok", adw::ResponseAppearance::Destructive);
+    dialog.set_response_enabled("ok", false);
+    dialog.set_default_response(Some("ok"));
+    dialog.set_close_response("cancel");
+    dialog.set_extra_child(Some(&entry));
+    let username = username.to_owned();
+    entry.connect_changed(clone!(
+        #[weak]
+        dialog,
+        move |entry| dialog.set_response_enabled("ok", entry.text().trim().to_lowercase() == username)
+    ));
+    entry.connect_map(|entry| {
+        entry.grab_focus();
+    });
+    dialog.choose_future(Some(parent)).await == "ok"
+}
+
 /// Show a new recovery key, once, until it's been saved.
 pub async fn show_recovery_key(parent: &impl IsA<gtk::Widget>, key: &str) {
     let dialog = adw::AlertDialog::new(

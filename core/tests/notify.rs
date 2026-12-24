@@ -143,7 +143,7 @@ async fn reactions_to_your_messages_are_told_if_you_like() {
     assert_eq!((one.kind, one.message_id.as_str()), (AnnouncementKind::Reaction, hers.id.as_str()));
     assert_eq!(one.sender_username, "bob");
     bob.react(&dm, &hers.id, None).await.unwrap();
-    assert_eq!(self::news(&alice).await.gone, [one.id.clone()]);
+    assert_eq!(self::news(&alice).await.gone, std::slice::from_ref(&one.id));
 
     // Taken back before she heard.
     bob.react(&dm, &hers.id, Some("🎉")).await.unwrap();
