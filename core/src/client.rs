@@ -735,9 +735,10 @@ impl Client {
     /// Mark someone's safety number as compared (or not).
     pub fn set_verified(&self, user_id: &str, verified: bool) -> Result<()> {
         self.db().execute(
-            "UPDATE users SET verified = ?2, key_changed = 0 WHERE user_id = ?1",
-            params![user_id, verified],
+            "UPDATE users SET verified = ?2, key_changed = 0, verified_at = ?3 WHERE user_id = ?1",
+            params![user_id, verified, crate::now_ms()],
         )?;
+        self.backup_soon()?;
         self.emit(Event::ConversationsChanged);
         Ok(())
     }
@@ -745,14 +746,22 @@ impl Client {
     /// Block someone: they can't add you to conversations, and their messages are hidden.
     pub async fn block(&self, user_id: &str) -> Result<()> {
         self.api().post_empty("/v1/block", &proto::BlockRequest { user_id: user_id.to_owned() }).await?;
-        self.db().execute("UPDATE users SET blocked = 1, contact = 0 WHERE user_id = ?1", params![user_id])?;
+        self.db().execute(
+            "UPDATE users SET blocked = 1, contact = 0, blocked_at = ?2 WHERE user_id = ?1",
+            params![user_id, crate::now_ms()],
+        )?;
+        self.backup_soon()?;
         self.emit(Event::ConversationsChanged);
         Ok(())
     }
 
     pub async fn unblock(&self, user_id: &str) -> Result<()> {
         self.api().post_empty("/v1/unblock", &proto::BlockRequest { user_id: user_id.to_owned() }).await?;
-        self.db().execute("UPDATE users SET blocked = 0 WHERE user_id = ?1", params![user_id])?;
+        self.db().execute(
+            "UPDATE users SET blocked = 0, blocked_at = ?2 WHERE user_id = ?1",
+            params![user_id, crate::now_ms()],
+        )?;
+        self.backup_soon()?;
         self.emit(Event::ConversationsChanged);
         Ok(())
     }

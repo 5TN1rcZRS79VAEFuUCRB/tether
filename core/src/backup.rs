@@ -6,7 +6,8 @@
 //! they joined a conversation, which MLS can't give them.
 //!
 //! Before uploading, a device first takes in the backup already there, so a
-//! backup holds everything any device had.
+//! backup holds everything any device had; and if it has nothing to add to
+//! it, it leaves it at that.
 
 use std::time::{Duration, Instant};
 
@@ -23,6 +24,7 @@ use tether_proto::{BackupStatus, BlobUploaded, SetBackup};
 use crate::{
     Client,
     error::{Error, Result},
+    history::History,
     now_ms,
 };
 
@@ -92,28 +94,70 @@ impl Client {
         let user_id = self.account().user_id.clone();
         if let Some(blob_id) = status.blob_id.as_ref().filter(|blob_id| Some(*blob_id) != seen.as_ref()) {
             let sealed = self.api().download(&format!("/v1/blobs/{blob_id}")).await?;
-            match decrypt(&secret, &user_id, &sealed) {
-                Ok(plaintext) => {
-                    self.import_history_bytes(&plaintext)?;
+            let opened = {
+                let user_id = user_id.clone();
+                self.in_background(move |_| History::unpack(&decrypt(&secret, &user_id, &sealed)?)).await
+            };
+            let contents = match opened {
+                Ok(history) => {
+                    let contents = self
+                        .in_background(move |client| {
+                            client.take_in(&history)?;
+                            Ok(history.contents())
+                        })
+                        .await?;
                     tracing::info!("took in the history another device backed up");
+                    Some(contents)
                 }
                 // Replaced by this device's own below.
-                Err(error) => tracing::warn!("skipping a backup: {error}"),
-            }
-            self.db().execute("UPDATE account SET backup_seen = ?1 WHERE id = 1", params![blob_id])?;
+                Err(error) => {
+                    tracing::warn!("skipping a backup: {error}");
+                    None
+                }
+            };
+            self.db().execute(
+                "UPDATE account SET backup_seen = ?1, backup_contents = ?2 WHERE id = 1",
+                params![blob_id, contents],
+            )?;
         }
         if !upload && status.blob_id.is_some() && now_ms() - uploaded_at < UPLOAD_EVERY_MS {
             return Ok(());
         }
-        let plaintext = self.export_history()?;
-        let sealed = encrypt(&secret, &user_id, &plaintext)?;
+        let (history, contents) = self
+            .in_background(|client| {
+                let history = client.export_history()?;
+                let contents = history.contents();
+                Ok((history, contents))
+            })
+            .await?;
+        // Nothing the backup doesn't have already?
+        let kept: Option<Vec<u8>> =
+            self.db().query_row("SELECT backup_contents FROM account WHERE id = 1", [], |row| row.get(0))?;
+        if !upload && status.blob_id.is_some() && kept.as_ref() == Some(&contents) {
+            self.db().execute("UPDATE account SET backup_uploaded_at = ?1 WHERE id = 1", params![now_ms()])?;
+            return Ok(());
+        }
+        let compress = self.all_read_compressed(&history).await;
+        let sealed = {
+            let user_id = user_id.clone();
+            self.in_background(move |_| encrypt(&secret, &user_id, &history.pack(compress)?)).await?
+        };
+        let bytes = sealed.len();
         let uploaded: BlobUploaded = self.api().upload("/v1/blobs", sealed).await?.json().await?;
         self.api().put_empty("/v1/account/backup", &SetBackup { blob_id: uploaded.blob_id.clone() }).await?;
         self.db().execute(
-            "UPDATE account SET backup_seen = ?1, backup_uploaded_at = ?2 WHERE id = 1",
-            params![uploaded.blob_id, now_ms()],
+            "UPDATE account SET backup_seen = ?1, backup_uploaded_at = ?2, backup_contents = ?3 WHERE id = 1",
+            params![uploaded.blob_id, now_ms(), contents],
         )?;
-        tracing::info!(bytes = plaintext.len(), "backed up this device's history for the others");
+        tracing::info!(bytes, "backed up this device's history for the others");
+        Ok(())
+    }
+
+    /// Something changed that this account's other devices only hear of from
+    /// the backup: don't leave it for hours. Public for tests.
+    #[doc(hidden)]
+    pub fn backup_soon(&self) -> Result<()> {
+        self.db().execute("UPDATE account SET backup_uploaded_at = 0 WHERE id = 1", [])?;
         Ok(())
     }
 

@@ -187,6 +187,16 @@ CREATE INDEX messages_files ON messages(group_id, received_at)
 CREATE INDEX messages_links ON messages(group_id, received_at)
     WHERE deleted = 0 AND substr(body, 1, 14) = '{"type":"text"' AND instr(body, '://') > 0;
 "#,
+    r#"
+-- When someone was last blocked or unblocked, and marked as verified or not,
+-- on whichever device; and when a conversation was deleted from this one.
+-- An older history from another device then doesn't undo it.
+ALTER TABLE users ADD COLUMN blocked_at INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE users ADD COLUMN verified_at INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE conversations ADD COLUMN forgotten_at INTEGER NOT NULL DEFAULT 0;
+-- What's in the account's backup (see History::contents).
+ALTER TABLE account ADD COLUMN backup_contents BLOB;
+"#,
 ];
 
 /// Open (or create) the database at `path`, unlocked with `key`.

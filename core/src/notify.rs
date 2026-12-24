@@ -254,7 +254,7 @@ pub(crate) fn of_reaction(
         .query_row(
             "SELECT r.emoji, r.at, m.sender_user_id, m.body FROM reactions r
              JOIN messages m ON m.group_id = r.group_id AND m.id = r.message_id AND m.deleted = 0
-             WHERE r.group_id = ?1 AND r.message_id = ?2 AND r.user_id = ?3",
+             WHERE r.group_id = ?1 AND r.message_id = ?2 AND r.user_id = ?3 AND r.emoji != ''",
             params![conversation_id, message_id, user_id],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
         )

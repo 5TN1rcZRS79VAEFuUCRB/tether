@@ -137,8 +137,9 @@ fn checked_text(text: &str) -> Result<&str> {
 /// seen it, and what it replies to.
 pub(crate) fn decorate(connection: &Connection, me: &str, message: &mut Message) -> Result<()> {
     let mut reactions: Vec<Reaction> = Vec::new();
-    let mut statement = connection
-        .prepare_cached("SELECT emoji, user_id FROM reactions WHERE group_id = ?1 AND message_id = ?2 ORDER BY at")?;
+    let mut statement = connection.prepare_cached(
+        "SELECT emoji, user_id FROM reactions WHERE group_id = ?1 AND message_id = ?2 AND emoji != '' ORDER BY at",
+    )?;
     let rows = statement.query_map(params![message.conversation_id, message.id], |row| {
         Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
     })?;
@@ -419,9 +420,19 @@ impl Client {
         if self.conversation(conversation_id)?.state != ConversationState::Left {
             return Err(Error::Invalid("Leave it first.".into()));
         }
-        self.db().execute("DELETE FROM messages WHERE group_id = ?1", params![conversation_id])?;
-        self.db()
-            .execute("UPDATE conversations SET unread = 0, pinned = 0 WHERE group_id = ?1", params![conversation_id])?;
+        let mut connection = self.db();
+        let transaction = connection.transaction()?;
+        // Also gone for good: another device's history may still have it.
+        transaction.execute(
+            "UPDATE conversations SET unread = 0, pinned = 0, forgotten_at = MAX(?2, COALESCE(
+                 (SELECT MAX(received_at) FROM messages WHERE messages.group_id = conversations.group_id), 0))
+             WHERE group_id = ?1",
+            params![conversation_id, crate::now_ms()],
+        )?;
+        transaction.execute("DELETE FROM messages WHERE group_id = ?1", params![conversation_id])?;
+        transaction.execute("DELETE FROM reactions WHERE group_id = ?1", params![conversation_id])?;
+        transaction.commit()?;
+        drop(connection);
         self.emit(Event::ConversationsChanged);
         Ok(())
     }
@@ -972,7 +983,7 @@ impl Client {
         let current: Option<String> = self
             .db()
             .query_row(
-                "SELECT emoji FROM reactions WHERE group_id = ?1 AND message_id = ?2 AND user_id = ?3",
+                "SELECT emoji FROM reactions WHERE group_id = ?1 AND message_id = ?2 AND user_id = ?3 AND emoji != ''",
                 params![conversation_id, message_id, me],
                 |row| row.get(0),
             )

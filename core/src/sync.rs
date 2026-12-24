@@ -110,9 +110,12 @@ pub(crate) fn apply_reaction(
     remove: bool,
 ) -> Result<bool> {
     let changed = if remove {
+        // Kept as an empty one, so that an older history from another device
+        // doesn't bring it back.
         connection.execute(
-            "DELETE FROM reactions WHERE group_id = ?1 AND message_id = ?2 AND user_id = ?3 AND emoji = ?4",
-            params![conversation_id, message_id, user, emoji],
+            "UPDATE reactions SET emoji = '', at = ?5
+             WHERE group_id = ?1 AND message_id = ?2 AND user_id = ?3 AND emoji = ?4",
+            params![conversation_id, message_id, user, emoji, crate::now_ms()],
         )?
     } else {
         if !crate::groups::valid_reaction(emoji) {
