@@ -539,9 +539,12 @@ private struct FollowNewest: ViewModifier {
     @Binding var following: Bool
     /// Well up from the newest message.
     @Binding var away: Bool
-    /// When the first messages came. The chat opens at the newest one
-    /// without gliding there.
-    @State private var opened: Date?
+    /// The first messages came.
+    @State private var begun = false
+    /// Still finding its place: a chat opens at the newest message without
+    /// gliding there, and laying out a long one can take seconds.
+    @State private var opening = true
+    @State private var place = Place()
     /// When going to the newest message was last asked for from here.
     @State private var asked = Date.distantPast
     /// One is going on, for as long as it takes: on a busy phone that can be seconds.
@@ -557,13 +560,14 @@ private struct FollowNewest: ViewModifier {
             // Not while reading further up, unless you sent it.
             guard following || newest?.outgoing == true else { return }
             following = true
-            if old == nil { opened = .now }
-            toNewest(animated: old != nil)
+            if old == nil { begun = true }
+            toNewest(animated: !opening)
         }
         if #available(iOS 18, *) {
             moved
                 .onScrollPhaseChange { old, new, context in
                     touching = new == .tracking || new == .interacting
+                    if touching { opening = false }
                     switch new {
                     case .tracking:
                         break
@@ -606,6 +610,22 @@ private struct FollowNewest: ViewModifier {
                         if following { toNewest(animated: false) }
                     }
                 }
+                .onScrollGeometryChange(for: CGFloat.self) {
+                    $0.contentSize.height + $0.contentInsets.bottom - $0.visibleRect.maxY
+                } action: { _, now in
+                    place.short = now
+                }
+                .task(id: begun) {
+                    guard begun else { return }
+                    // Until it has stayed at its end for a second, but not forever.
+                    var steady = 0
+                    for _ in 0..<200 where steady < 10 && opening && following {
+                        if place.short > 8 { toNewest(animated: false) }
+                        steady = place.short > 8 ? 0 : steady + 1
+                        try? await Task.sleep(for: .milliseconds(100))
+                    }
+                    if !Task.isCancelled { opening = false }
+                }
                 .onScrollGeometryChange(for: Bool.self) {
                     $0.contentSize.height + $0.contentInsets.bottom - $0.visibleRect.maxY > $0.containerSize.height / 2
                 } action: { _, now in
@@ -628,7 +648,11 @@ private struct FollowNewest: ViewModifier {
         }
     }
 
-    private var opening: Bool { opened.map { $0 > .now - 1.5 } ?? true }
+    /// Written at every step of a scroll, which draws nothing anew.
+    private final class Place {
+        /// How far it is from here to the end.
+        var short: CGFloat = 0
+    }
 
     private func toNewest(animated: Bool) {
         guard newest != nil else { return }
