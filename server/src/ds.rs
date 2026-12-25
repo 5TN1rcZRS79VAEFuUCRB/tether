@@ -291,7 +291,19 @@ pub fn create_group(
     Ok(group_id)
 }
 
-/// Check a commit, apply it, and queue it for everyone it concerns.
+/// MLS has ways for someone outside a group to put themselves into it. Here
+/// only the people in it add anyone: the server can't tell whether such a
+/// commit was made with the group's keys, and if it wasn't, nobody in the
+/// group could follow it.
+fn from_inside(message: &ProtocolMessage) -> AppResult<()> {
+    if message.is_external() {
+        return Err(AppError::forbidden("not_member", "You're not in this group."));
+    }
+    Ok(())
+}
+
+/// Check a commit, apply it, and queue it for everyone it concerns. Also the
+/// devices it took out.
 pub fn commit(
     connection: &mut Connection,
     crypto: &RustCrypto,
@@ -311,6 +323,7 @@ pub fn commit(
     if !matches!(message, ProtocolMessage::PublicMessage(_)) || message.content_type() != ContentType::Commit {
         return Err(AppError::bad_request("bad_message", "Commits must be signed, unencrypted commits."));
     }
+    from_inside(&message)?;
 
     let transaction = connection.transaction()?;
     let epoch = group_epoch(&transaction, group_id_hex)?;
@@ -418,6 +431,7 @@ pub fn proposal(
     {
         return Err(AppError::bad_request("bad_message", "Expected a signed, unencrypted proposal for this group."));
     }
+    from_inside(&message)?;
 
     let transaction = connection.transaction()?;
     let epoch = group_epoch(&transaction, group_id_hex)?;
