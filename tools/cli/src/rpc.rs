@@ -18,6 +18,13 @@
 //! - `mark_read {conversation_id}`
 //! - `accept {conversation_id}`
 //! - `dm {username}` → `{conversation_id}`
+//! - `group {name, usernames}` → `{conversation_id}`
+//! - `add` / `remove {conversation_id, username}`, `rename {conversation_id, name}`, `leave {conversation_id}`
+//! - `messages {conversation_id, limit?}` → the newest ones, like `message` notifications
+//! - `edit {conversation_id, message_id, text}`, `delete {conversation_id, message_id}`
+//! - `send_voice {conversation_id, path, ms}` → `{message_id, status}`
+//! - `picture {path?}`, or a group's with `conversation_id`; no path removes it
+//! - `call {conversation_id, video?}` → `{call_id}`, `end_call {conversation_id, call_id, declined?}`
 //!
 //! Logs go to stderr; stdout carries only protocol lines.
 
@@ -171,6 +178,74 @@ struct DmParams {
     username: String,
 }
 
+#[derive(Deserialize)]
+struct GroupParams {
+    name: String,
+    usernames: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct MemberParams {
+    conversation_id: String,
+    username: String,
+}
+
+#[derive(Deserialize)]
+struct RenameParams {
+    conversation_id: String,
+    name: String,
+}
+
+#[derive(Deserialize)]
+struct MessagesParams {
+    conversation_id: String,
+    #[serde(default)]
+    limit: Option<u32>,
+}
+
+#[derive(Deserialize)]
+struct EditParams {
+    conversation_id: String,
+    message_id: String,
+    text: String,
+}
+
+#[derive(Deserialize)]
+struct DeleteParams {
+    conversation_id: String,
+    message_id: String,
+}
+
+#[derive(Deserialize)]
+struct SendVoiceParams {
+    conversation_id: String,
+    path: PathBuf,
+    ms: u64,
+}
+
+#[derive(Deserialize)]
+struct PictureParams {
+    #[serde(default)]
+    conversation_id: Option<String>,
+    #[serde(default)]
+    path: Option<PathBuf>,
+}
+
+#[derive(Deserialize)]
+struct CallParams {
+    conversation_id: String,
+    #[serde(default)]
+    video: bool,
+}
+
+#[derive(Deserialize)]
+struct EndCallParams {
+    conversation_id: String,
+    call_id: String,
+    #[serde(default)]
+    declined: bool,
+}
+
 fn parse<T: for<'de> Deserialize<'de>>(params: Value) -> Result<T> {
     serde_json::from_value(params).context("invalid params")
 }
@@ -266,6 +341,86 @@ async fn handle(client: &Client, watching: &AtomicBool, method: &str, params: Va
             let DmParams { username } = parse(params)?;
             let conversation_id = client.start_dm(&username).await?;
             Ok(json!({"conversation_id": conversation_id}))
+        }
+        "group" => {
+            let GroupParams { name, usernames } = parse(params)?;
+            let conversation_id = client.create_group(&name, &usernames).await?;
+            Ok(json!({"conversation_id": conversation_id}))
+        }
+        "add" => {
+            let MemberParams { conversation_id, username } = parse(params)?;
+            known(client, &conversation_id)?;
+            client.add_members(&conversation_id, &[username]).await?;
+            Ok(json!({"ok": true}))
+        }
+        "remove" => {
+            let MemberParams { conversation_id, username } = parse(params)?;
+            known(client, &conversation_id)?;
+            let person = client.find_user(&username).await?;
+            client.remove_member(&conversation_id, &person.user_id).await?;
+            Ok(json!({"ok": true}))
+        }
+        "rename" => {
+            let RenameParams { conversation_id, name } = parse(params)?;
+            known(client, &conversation_id)?;
+            client.rename_group(&conversation_id, &name).await?;
+            Ok(json!({"ok": true}))
+        }
+        "leave" => {
+            let ConversationParams { conversation_id } = parse(params)?;
+            known(client, &conversation_id)?;
+            client.leave(&conversation_id).await?;
+            Ok(json!({"ok": true}))
+        }
+        "messages" => {
+            let MessagesParams { conversation_id, limit } = parse(params)?;
+            known(client, &conversation_id)?;
+            let messages = client.messages(&conversation_id, None, limit.unwrap_or(50))?;
+            Ok(Value::Array(messages.iter().map(|message| message_json(client, message, false)).collect()))
+        }
+        "edit" => {
+            let EditParams { conversation_id, message_id, text } = parse(params)?;
+            known(client, &conversation_id)?;
+            client.edit_message(&conversation_id, &message_id, &text).await?;
+            Ok(json!({"ok": true}))
+        }
+        "delete" => {
+            let DeleteParams { conversation_id, message_id } = parse(params)?;
+            known(client, &conversation_id)?;
+            client.delete_message(&conversation_id, &message_id).await?;
+            Ok(json!({"ok": true}))
+        }
+        "send_voice" => {
+            let SendVoiceParams { conversation_id, path, ms } = parse(params)?;
+            known(client, &conversation_id)?;
+            let bytes = tokio::fs::read(&path).await.with_context(|| format!("reading {}", path.display()))?;
+            let message = client.send_voice(&conversation_id, &bytes, "audio/ogg", ms, None).await?;
+            Ok(json!({"message_id": message.id, "status": message.status}))
+        }
+        "picture" => {
+            let PictureParams { conversation_id, path } = parse(params)?;
+            let bytes = match &path {
+                Some(path) => Some(tokio::fs::read(path).await.with_context(|| format!("reading {}", path.display()))?),
+                None => None,
+            };
+            let mime = path.as_ref().map_or("", |path| crate::mime_for(&path.to_string_lossy()));
+            match conversation_id {
+                Some(id) => client.set_group_picture(&id, bytes.as_deref(), mime).await?,
+                None => client.set_picture(bytes.as_deref(), mime).await?,
+            }
+            Ok(json!({"ok": true}))
+        }
+        "call" => {
+            let CallParams { conversation_id, video } = parse(params)?;
+            known(client, &conversation_id)?;
+            let call = client.start_call(&conversation_id, video).await?;
+            Ok(json!({"call_id": call.call_id}))
+        }
+        "end_call" => {
+            let EndCallParams { conversation_id, call_id, declined } = parse(params)?;
+            known(client, &conversation_id)?;
+            client.end_call(&conversation_id, &call_id, declined).await?;
+            Ok(json!({"ok": true}))
         }
         other => bail!("unknown method {other}"),
     }
