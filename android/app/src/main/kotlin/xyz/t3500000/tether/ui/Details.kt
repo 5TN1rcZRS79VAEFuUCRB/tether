@@ -462,6 +462,8 @@ fun knownPeople(client: TetherClient): List<Person> = runCatching { client.conve
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun BottomSheet(onDone: () -> Unit, content: @Composable ColumnScope.(close: (then: () -> Unit) -> Unit) -> Unit) {
+    // Not over a call.
+    if (LocalCovered.current) return
     val state = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val scope = rememberCoroutineScope()
     ModalBottomSheet(onDone, sheetState = state) {
