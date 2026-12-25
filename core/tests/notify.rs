@@ -219,6 +219,8 @@ async fn muted_groups_only_speak_up_when_its_for_you() {
     assert_eq!((told.announced[0].title.as_str(), told.announced[0].group), ("Weekend", true));
     assert_eq!((told.announced[0].id.as_str(), told.announced[0].mention), (open.id.as_str(), false));
 
+    assert!(alice.mentioned().unwrap().is_empty());
+
     alice.set_muted(&group, true, None).unwrap();
     bob.send_text(&group, "or not").await.unwrap();
     bob.send_text(&group, "what does @Alice say").await.unwrap();
@@ -231,6 +233,9 @@ async fn muted_groups_only_speak_up_when_its_for_you() {
     assert_eq!(texts(&told), ["what does @Alice say", "the lake!", "📷 2 photos"]);
     assert!(told.announced.iter().all(|one| one.mention));
     assert_eq!(alice.unread_total().unwrap(), 0, "muted ones don't count");
+    assert_eq!(alice.mentioned().unwrap(), [group.clone()], "the list says so all the same");
+    alice.mark_read(&group).unwrap();
+    assert!(alice.mentioned().unwrap().is_empty());
 
     alice.set_notification_settings(NotificationSettings { mentions: false, ..Default::default() }).unwrap();
     bob.send_text(&group, "@alice?").await.unwrap();

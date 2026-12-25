@@ -318,6 +318,9 @@ async fn calls_ring_and_share_a_key() {
     }
     assert!(rang, "bob's device rang");
 
+    let ongoing = |client: &tether_core::Client| client.ongoing_calls().unwrap().get(&dm).cloned();
+    assert_eq!((ongoing(&alice), ongoing(&bob)), (Some(call.call_id.clone()), Some(call.call_id.clone())));
+
     let joined = bob.join_call(&dm, &call.call_id).await.unwrap();
     assert!(call.started && !joined.started);
     assert_eq!(joined.key, call.key, "both sides derive the same media key");
@@ -358,6 +361,7 @@ async fn calls_ring_and_share_a_key() {
             )
         };
     assert!(call_ended(&alice, &call.call_id) && call_ended(&bob, &call.call_id));
+    assert_eq!((ongoing(&alice), ongoing(&bob)), (None, None));
     let second = alice.start_call(&dm, false).await.unwrap();
     assert_ne!(second.call_id, call.call_id, "an ended call isn't joined again");
     sync_all(&[&bob, &bob_phone_two]).await;

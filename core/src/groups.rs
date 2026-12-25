@@ -1762,6 +1762,22 @@ impl Client {
         Ok(())
     }
 
+    /// The calls going on that can be joined, by conversation, of the last day
+    /// (see `settle_calls`).
+    pub fn ongoing_calls(&self) -> Result<BTreeMap<String, String>> {
+        const DAY_MS: i64 = 24 * 60 * 60 * 1000;
+        Ok(self
+            .db()
+            .prepare_cached(
+                "SELECT group_id, json_extract(body, '$.call_id') FROM messages
+                 WHERE received_at > ?1 AND status NOT IN ('sending', 'failed')
+                 AND json_extract(body, '$.type') = 'call' AND json_extract(body, '$.ended') IS NOT 1
+                 ORDER BY received_at",
+            )?
+            .query_map([crate::now_ms() - DAY_MS], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
     /// The call's media key for the conversation's current epoch. Ask again
     /// after an [`Event::EpochChanged`].
     pub fn call_key(&self, conversation_id: &str, call_id: &str) -> Result<(Vec<u8>, u8)> {

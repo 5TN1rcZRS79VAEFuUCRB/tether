@@ -238,7 +238,19 @@ struct Listed {
     picture: Option<gdk::Texture>,
     time: String,
     draft: Option<String>,
-    typing: bool,
+    /// Who's typing in it.
+    typing: Vec<String>,
+    /// Something unread in it is meant for you.
+    mentioned: bool,
+    /// The call going on in it.
+    call: Option<Call>,
+}
+
+#[derive(Clone, PartialEq)]
+enum Call {
+    /// This computer is in it.
+    Joined,
+    ToJoin(String),
 }
 
 /// What the content side shows with no conversation open; `username` when
@@ -1231,6 +1243,9 @@ impl Ui {
             Err(error) => return self.toast(&error.to_string()),
         };
         let current = self.current_id();
+        let mentioned = self.client.mentioned().unwrap_or_default();
+        let mut calls = self.client.ongoing_calls().unwrap_or_default();
+        let joined = self.calls.joined();
         let drafts = self.drafts.borrow();
         let wanted: Vec<Listed> = conversations
             .into_iter()
@@ -1238,7 +1253,13 @@ impl Ui {
                 picture: self.picture_of(&conversation),
                 time: clock::brief(conversation.last_activity),
                 draft: drafts.get(&conversation.id).and_then(Draft::summary),
-                typing: !self.client.typing(&conversation.id).is_empty(),
+                typing: self.client.typing(&conversation.id),
+                mentioned: mentioned.contains(&conversation.id),
+                call: match calls.remove(&conversation.id) {
+                    _ if joined.as_ref() == Some(&conversation.id) => Some(Call::Joined),
+                    Some(call) if conversation.state == ConversationState::Active => Some(Call::ToJoin(call)),
+                    _ => None,
+                },
                 conversation,
             })
             .collect();
@@ -1347,7 +1368,7 @@ impl Ui {
     }
 
     /// A call started or ended.
-    pub fn set_call(&self, call: Option<CallPage>) {
+    pub fn set_call(self: &Rc<Self>, call: Option<CallPage>) {
         let started = call.is_some();
         if let Some(call) = &call {
             self.call_bar.set_child(Some(&call.bar));
@@ -1360,6 +1381,8 @@ impl Ui {
         } else {
             self.update_call_bar();
         }
+        // The list says which chat it's in.
+        self.queue_refresh();
     }
 
     /// Show the running call.
@@ -1629,7 +1652,7 @@ fn one_line() -> gtk::Label {
 }
 
 fn conversation_row(ui: &Rc<Ui>, shown: &Listed) -> gtk::ListBoxRow {
-    let Listed { conversation, picture, time, draft, typing } = shown;
+    let Listed { conversation, picture, time, draft, typing, mentioned, call } = shown;
     let title = one_line();
     title.set_label(&conversation.title);
     title.add_css_class("chat-title");
@@ -1657,8 +1680,12 @@ fn conversation_row(ui: &Rc<Ui>, shown: &Listed) -> gtk::ListBoxRow {
             subtitle.add_css_class("accent");
         }
         (ConversationState::Left, _) => subtitle.set_label("You're no longer in it"),
-        _ if *typing => {
-            subtitle.set_label("Typing…");
+        _ if !typing.is_empty() => {
+            subtitle.set_label(&match typing.as_slice() {
+                _ if conversation.kind != ConversationKind::Group => "Typing…".to_owned(),
+                [one] => format!("{one} is typing…"),
+                several => format!("{} are typing…", several.join(", ")),
+            });
             subtitle.add_css_class("accent");
         }
         (_, Some(draft)) => say("Draft:", if draft.is_empty() { "Attachment" } else { draft }),

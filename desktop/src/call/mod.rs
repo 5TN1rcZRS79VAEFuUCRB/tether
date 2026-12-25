@@ -950,6 +950,11 @@ impl Calls {
         self.active.borrow().is_some()
     }
 
+    /// The conversation of the call this computer is in.
+    pub fn joined(&self) -> Option<String> {
+        self.active.borrow().as_ref().map(|active| active.conversation_id.clone())
+    }
+
     /// The conversation's keys changed: the call switches to the new key.
     pub fn epoch_changed(&self, conversation_id: &str) {
         let Some(ui) = self.ui() else { return };
