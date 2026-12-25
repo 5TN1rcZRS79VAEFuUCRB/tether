@@ -29,6 +29,7 @@ use crate::{
     voice, words,
 };
 
+mod emoji;
 mod finding;
 mod mentions;
 mod request;
