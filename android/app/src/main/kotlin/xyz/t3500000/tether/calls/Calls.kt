@@ -255,15 +255,21 @@ class Calls(private val app: Application, val tether: Tether, private val scope:
     }
 
     /**
-     * Each packet of a voice carries the two before it as well (the default
-     * is one), as on the desktop, so it takes three lost in a row to hear a
-     * gap. WebRTC takes these switches as a whole, so LiveKit's own is in there.
+     * Some of WebRTC's switches, set as on the desktop. Each packet of a voice
+     * carries the two before it as well (the default is one), so it takes
+     * three lost in a row to hear a gap. And when the connection suddenly gets
+     * slow, video that nobody needs any more isn't sent, and less is asked of
+     * the encoder, instead of leaving out every second picture for ten
+     * seconds. WebRTC takes these as a whole, so LiveKit's own is in there.
      */
-    private fun sendSpareCopies() {
+    private fun setSwitches() {
         PeerConnectionFactory.initialize(
             PeerConnectionFactory.InitializationOptions.builder(app)
                 .setNativeLibraryName("lkjingle_peerconnection_so")
-                .setFieldTrials("WebRTC-IceHandshakeDtls/Enabled/WebRTC-Audio-Red-For-Opus/Enabled-2/")
+                .setFieldTrials(
+                    "WebRTC-IceHandshakeDtls/Enabled/WebRTC-Audio-Red-For-Opus/Enabled-2/" +
+                        "WebRTC-Pacer-KeyframeFlushing/Enabled/WebRTC-CongestionWindow/QueueSize:350,MinBitrate:30000/",
+                )
                 .createInitializationOptions(),
         )
     }
@@ -274,7 +280,7 @@ class Calls(private val app: Application, val tether: Tether, private val scope:
         // Loads WebRTC, which the keys live in.
         LiveKit.loggingLevel = io.livekit.android.util.LoggingLevel.INFO
         LiveKit.init(app)
-        sendSpareCopies()
+        setSwitches()
         val keys = CallKeys(join.key, join.keyIndex.toInt())
         val room = LiveKit.create(
             app,
