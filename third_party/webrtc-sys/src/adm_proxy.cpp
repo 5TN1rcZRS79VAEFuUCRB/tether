@@ -142,20 +142,10 @@ bool AdmProxy::EnsurePlatformAdmCreated() {
 
   // Re-apply any device selection made before the ADM existed
   if (selected_playout_device_.has_value()) {
-    if (auto* index = std::get_if<uint16_t>(&*selected_playout_device_)) {
-      platform_adm_->SetPlayoutDevice(*index);
-    } else {
-      platform_adm_->SetPlayoutDevice(
-          std::get<WindowsDeviceType>(*selected_playout_device_));
-    }
+    UsePlayoutDevice(*selected_playout_device_);
   }
   if (selected_recording_device_.has_value()) {
-    if (auto* index = std::get_if<uint16_t>(&*selected_recording_device_)) {
-      platform_adm_->SetRecordingDevice(*index);
-    } else {
-      platform_adm_->SetRecordingDevice(
-          std::get<WindowsDeviceType>(*selected_recording_device_));
-    }
+    UseRecordingDevice(*selected_recording_device_);
   }
 
   // Re-register an observer set before the ADM existed
@@ -289,6 +279,7 @@ void AdmProxy::SwitchPlayoutMode() {
       synthetic_adm_->StopPlayout();
     }
     if (platform_adm_) {
+      FindPlayoutDevice();
       platform_adm_->InitPlayout();
       platform_adm_->StartPlayout();
     }
@@ -312,6 +303,7 @@ void AdmProxy::SwitchRecordingAdm() {
   // Start if new ADM supports recording
   auto* adm = RecordingAdm();
   if (adm) {
+    FindRecordingDevice();
     adm->InitRecording();
     adm->StartRecording();
   } else {
@@ -410,17 +402,6 @@ int32_t AdmProxy::RecordingDeviceName(uint16_t index,
   });
 }
 
-int32_t AdmProxy::SetPlayoutDevice(uint16_t index) {
-  return RunOnWorker([this, index] {
-    RTC_DCHECK_RUN_ON(worker_thread_);
-    selected_playout_device_ = DeviceSelection(index);
-    if (platform_adm_) {
-      return platform_adm_->SetPlayoutDevice(index);
-    }
-    return 0;
-  });
-}
-
 // Tether: Windows treats sound on the "communications" device as a call and
 // turns every other app down (by 80% unless the user changed it) until it
 // stops. WebRTC asks for that device by default; use the everyday one.
@@ -431,39 +412,186 @@ static webrtc::AudioDeviceModule::WindowsDeviceType EverydayDevice(
              : device;
 }
 
+int32_t AdmProxy::UsePlayoutDevice(DeviceSelection device) {
+  if (auto* type = std::get_if<WindowsDeviceType>(&device)) {
+    device = EverydayDevice(*type);
+  }
+  selected_playout_device_ = device;
+  if (!platform_adm_) {
+    return 0;
+  }
+  return std::visit(
+      [this](auto device) { return platform_adm_->SetPlayoutDevice(device); },
+      device);
+}
+
+int32_t AdmProxy::UseRecordingDevice(DeviceSelection device) {
+  if (auto* type = std::get_if<WindowsDeviceType>(&device)) {
+    device = EverydayDevice(*type);
+  }
+  selected_recording_device_ = device;
+  if (!platform_adm_) {
+    return 0;
+  }
+  return std::visit(
+      [this](auto device) { return platform_adm_->SetRecordingDevice(device); },
+      device);
+}
+
+// What WebRTC's voice engine asks for. The app's own choice goes first.
+int32_t AdmProxy::SetPlayoutDevice(uint16_t index) {
+  return RunOnWorker([this, index] {
+    RTC_DCHECK_RUN_ON(worker_thread_);
+    return chosen_playout_device_ ? 0 : UsePlayoutDevice(index);
+  });
+}
+
 int32_t AdmProxy::SetPlayoutDevice(WindowsDeviceType device) {
-  device = EverydayDevice(device);
   return RunOnWorker([this, device] {
     RTC_DCHECK_RUN_ON(worker_thread_);
-    selected_playout_device_ = DeviceSelection(device);
-    if (platform_adm_) {
-      return platform_adm_->SetPlayoutDevice(device);
-    }
-    return 0;
+    return chosen_playout_device_ ? 0 : UsePlayoutDevice(device);
   });
 }
 
 int32_t AdmProxy::SetRecordingDevice(uint16_t index) {
   return RunOnWorker([this, index] {
     RTC_DCHECK_RUN_ON(worker_thread_);
-    selected_recording_device_ = DeviceSelection(index);
-    if (platform_adm_) {
-      return platform_adm_->SetRecordingDevice(index);
-    }
-    return 0;
+    return chosen_recording_device_ ? 0 : UseRecordingDevice(index);
   });
 }
 
 int32_t AdmProxy::SetRecordingDevice(WindowsDeviceType device) {
-  device = EverydayDevice(device);
   return RunOnWorker([this, device] {
     RTC_DCHECK_RUN_ON(worker_thread_);
-    selected_recording_device_ = DeviceSelection(device);
-    if (platform_adm_) {
-      return platform_adm_->SetRecordingDevice(device);
-    }
-    return 0;
+    return chosen_recording_device_ ? 0 : UseRecordingDevice(device);
   });
+}
+
+// Tether: which device is at that place in the list, by what doesn't change as
+// others come and go: its id, or its name where there are no ids (Linux).
+// Empty if there's none, and for the default device, which Linux lists first.
+template <typename GetName>
+static std::string DeviceIdentity(uint16_t index, GetName get_name) {
+#if !defined(WEBRTC_WIN)
+  if (index == 0) {
+    return "";
+  }
+#endif
+  char name[webrtc::kAdmMaxDeviceNameSize] = {0};
+  char guid[webrtc::kAdmMaxGuidSize] = {0};
+  if (get_name(index, name, guid) != 0) {
+    return "";
+  }
+  return guid[0] != '\0' ? guid : name;
+}
+
+int32_t AdmProxy::ChoosePlayoutDevice(uint16_t index) {
+  return RunOnWorker([this, index] {
+    RTC_DCHECK_RUN_ON(worker_thread_);
+    int32_t result = UsePlayoutDevice(index);
+    if (result == 0) {
+      chosen_playout_device_ = DeviceIdentity(index, [this](auto... args) {
+        return PlayoutDeviceName(args...);
+      });
+    }
+    return result;
+  });
+}
+
+int32_t AdmProxy::ChoosePlayoutDevice(WindowsDeviceType device) {
+  return RunOnWorker([this, device] {
+    RTC_DCHECK_RUN_ON(worker_thread_);
+    int32_t result = UsePlayoutDevice(device);
+    if (result == 0) {
+      chosen_playout_device_ = "";
+    }
+    return result;
+  });
+}
+
+int32_t AdmProxy::ChooseRecordingDevice(uint16_t index) {
+  return RunOnWorker([this, index] {
+    RTC_DCHECK_RUN_ON(worker_thread_);
+    int32_t result = UseRecordingDevice(index);
+    if (result == 0) {
+      chosen_recording_device_ = DeviceIdentity(index, [this](auto... args) {
+        return RecordingDeviceName(args...);
+      });
+    }
+    return result;
+  });
+}
+
+int32_t AdmProxy::ChooseRecordingDevice(WindowsDeviceType device) {
+  return RunOnWorker([this, device] {
+    RTC_DCHECK_RUN_ON(worker_thread_);
+    int32_t result = UseRecordingDevice(device);
+    if (result == 0) {
+      chosen_recording_device_ = "";
+    }
+    return result;
+  });
+}
+
+#if defined(WEBRTC_WIN)
+static constexpr auto kDefault = webrtc::AudioDeviceModule::kDefaultDevice;
+#else
+static constexpr uint16_t kDefault = 0;
+#endif
+
+// Tether: where a device is in the list now; where it was if it's still there,
+// as two can have the same name.
+template <typename GetName>
+static std::optional<uint16_t> DevicePlace(const std::string& identity,
+                                           const uint16_t* last,
+                                           int16_t count,
+                                           GetName get_name) {
+  if (last && *last < count && DeviceIdentity(*last, get_name) == identity) {
+    return *last;
+  }
+  for (int16_t index = 0; index < count; index++) {
+    if (DeviceIdentity(index, get_name) == identity) {
+      return index;
+    }
+  }
+  return std::nullopt;
+}
+
+void AdmProxy::FindPlayoutDevice() {
+  if (!platform_adm_ || !chosen_playout_device_ ||
+      chosen_playout_device_->empty() ||
+      platform_adm_->PlayoutIsInitialized()) {
+    return;
+  }
+  std::optional<uint16_t> place = DevicePlace(
+      *chosen_playout_device_, std::get_if<uint16_t>(&*selected_playout_device_),
+      PlayoutDevices(),
+      [this](auto... args) { return PlayoutDeviceName(args...); });
+  if (place) {
+    UsePlayoutDevice(*place);
+  } else {
+    RTC_LOG(LS_WARNING) << "AdmProxy: the chosen speakers aren't there";
+    UsePlayoutDevice(kDefault);
+  }
+}
+
+void AdmProxy::FindRecordingDevice() {
+  if (!platform_adm_ || !chosen_recording_device_ ||
+      chosen_recording_device_->empty() ||
+      platform_adm_->RecordingIsInitialized()) {
+    return;
+  }
+  std::optional<uint16_t> place =
+      DevicePlace(*chosen_recording_device_,
+                  std::get_if<uint16_t>(&*selected_recording_device_),
+                  RecordingDevices(),
+                  [this](auto... args) { return RecordingDeviceName(args...); });
+  if (place) {
+    UseRecordingDevice(*place);
+  } else {
+    RTC_LOG(LS_WARNING) << "AdmProxy: the chosen microphone isn't there";
+    UseRecordingDevice(kDefault);
+  }
 }
 
 int32_t AdmProxy::PlayoutIsAvailable(bool* available) {
@@ -481,6 +609,7 @@ int32_t AdmProxy::InitPlayout() {
   return RunOnWorker([this] {
     RTC_DCHECK_RUN_ON(worker_thread_);
     if (IsPlatformPlayoutActive()) {
+      FindPlayoutDevice();
       return platform_adm_->InitPlayout();
     }
     // Synthetic mode
@@ -522,6 +651,7 @@ int32_t AdmProxy::InitRecording() {
       // Return success to avoid breaking WebRTC's initialization flow
       return 0;
     }
+    FindRecordingDevice();
     return adm->InitRecording();
   });
 }

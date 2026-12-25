@@ -37,6 +37,11 @@ Each change is marked with a `Tether:` comment.
 - `webrtc-sys`: the audio device proxy (`src/adm_proxy.cpp`) doesn't offer
   Windows' own echo canceller, which records at 16 kHz; WebRTC would turn it on
   for every call.
+- `webrtc-sys`: a microphone or speakers chosen through the audio device proxy
+  (`ChooseRecordingDevice`, `ChoosePlayoutDevice` in `src/adm_proxy.cpp`) stay
+  the chosen ones. As a call connects, WebRTC selects the default devices, and
+  did so over the app's choice. Nor does it matter anymore if others are plugged
+  in or out before the device is opened.
 - `webrtc-sys`: the microphone goes through `MicrophoneProcessing`
   (`include/livekit/microphone_processing.h`, `src/microphone_processing.cpp`)
   instead of WebRTC's usual processing: echo removal at the full 48 kHz, then
