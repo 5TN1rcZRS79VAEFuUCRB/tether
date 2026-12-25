@@ -200,6 +200,10 @@ pub enum Update {
         /// What to tell the person, if it isn't obvious to them.
         why: Option<&'static str>,
     },
+    /// Why others can't hear you, or that they can again.
+    Microphone {
+        trouble: Option<&'static str>,
+    },
     Reconnecting,
     Reconnected,
     /// Out of the room for good. `rejoin` if the connection was to blame, so
@@ -410,6 +414,9 @@ impl Engine {
                 .await;
         }
         engine.encrypt_with_current_key();
+        if cfg!(windows) && engine.audio.is_some() {
+            engine.tasks.lock().unwrap().push(tokio::spawn(watch_microphone(sender.clone())));
+        }
         let handle = tokio::spawn(engine.clone().run(events, sender));
         engine.tasks.lock().unwrap().push(handle);
         Ok((engine, receiver))
@@ -1014,6 +1021,25 @@ impl Engine {
             Err(_) => tracing::warn!("leaving the call took too long"),
         }
         microphone::remember();
+    }
+}
+
+/// Tells when there's nothing to record, once that has lasted for a second:
+/// not while the sound only moves to another microphone.
+async fn watch_microphone(updates: async_channel::Sender<Update>) {
+    let (mut told, mut before) = (None, None);
+    let mut every = tokio::time::interval(Duration::from_secs(1));
+    every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        every.tick().await;
+        let Ok(trouble) = tokio::task::spawn_blocking(microphone::trouble).await else { return };
+        if trouble == std::mem::replace(&mut before, trouble) && trouble != told {
+            told = trouble;
+            tracing::info!(?trouble, "the microphone");
+            if updates.send(Update::Microphone { trouble }).await.is_err() {
+                return;
+            }
+        }
     }
 }
 

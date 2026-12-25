@@ -15,7 +15,10 @@ use adw::prelude::*;
 // By name: GTK's prelude has a `DeviceExt` too.
 use gst::prelude::{DeviceExt as _, *};
 use gtk::glib::{self, clone};
-use livekit::{prelude::PlatformAudio, webrtc::native::microphone as webrtc};
+use livekit::{
+    prelude::PlatformAudio,
+    webrtc::native::microphone::{self as webrtc, Trouble},
+};
 use tether_voice::{Cleaner, Echo, EchoFinder};
 
 /// Twice as loud, at most.
@@ -121,6 +124,10 @@ fn change(how: impl FnOnce(&mut Settings)) {
 /// Takes a moment while a call is recording.
 pub fn choose(audio: &PlatformAudio) {
     if let Some(name) = settings().device {
+        // On Windows that goes for the whole call, as it's plugged in or out.
+        if webrtc::choose(&name) {
+            return tracing::info!("recording from the chosen microphone whenever it's there");
+        }
         match audio.recording_devices().find(|device| device.name == name) {
             Some(device) => match audio.switch_recording_device(&device.id) {
                 Ok(()) => return tracing::info!("recording from the chosen microphone"),
@@ -132,6 +139,17 @@ pub fn choose(audio: &PlatformAudio) {
     if !webrtc::use_default() {
         tracing::warn!("couldn't use the default microphone");
     }
+}
+
+/// Why others can't hear you, if that's because of the microphone. Changes
+/// within a call, and is only known on Windows.
+pub fn trouble() -> Option<&'static str> {
+    Some(match webrtc::trouble()? {
+        Trouble::Refused => "Windows' privacy settings block the microphone. Others can't hear you.",
+        Trouble::Missing => "No microphone found. Others can't hear you.",
+        Trouble::Busy => "Another app keeps the microphone to itself. Others can't hear you.",
+        Trouble::Broken => "The microphone doesn't work. Others can't hear you.",
+    })
 }
 
 /// Before a call: people are as loud from the start as they became in the last
