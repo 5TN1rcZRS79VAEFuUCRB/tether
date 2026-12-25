@@ -782,6 +782,9 @@ impl Client {
                     let name = if kind == "group" { name.clone() } else { None };
                     // Whoever sends this may not have heard of a newer name.
                     let (name, named_at) = match named_at {
+                        // Every group has a name: this is from an older app that
+                        // didn't know it.
+                        _ if name.is_none() => (old_name.clone(), old_named_at),
                         Some(named_at) if *named_at < old_named_at => (old_name.clone(), old_named_at),
                         Some(named_at) => (name, *named_at),
                         None if name == old_name => (name, old_named_at),
