@@ -14,7 +14,7 @@ mod resample;
 pub use echo::{Echo, EchoFinder};
 
 use std::sync::OnceLock;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use df::tract::{DfParams, DfPlans, DfTract, RuntimeParams};
 use ndarray::{ArrayView2, ArrayViewMut2};
@@ -28,6 +28,10 @@ const FRAME: usize = RATE / 100;
 
 /// How many frames behind its input the model's output is.
 const LAG: usize = 3;
+
+/// After longer than this without a frame, as while the microphone was muted,
+/// what's still in the model is from before that, and is never heard.
+const GAP: Duration = Duration::from_millis(500);
 
 /// A microphone whose loudest moments stay below this is made louder for the
 /// model, which would take so quiet a voice for noise.
@@ -64,6 +68,8 @@ pub struct Cleaner {
     /// What the frames still inside the model were made louder by, oldest first:
     /// at the start and end of each.
     gains: [f32; LAG + 2],
+    /// When it got its last frame.
+    last: Option<Instant>,
     pace: Pace,
 }
 
@@ -86,6 +92,7 @@ impl Cleaner {
             output: vec![0.; FRAME],
             peaks: [0.; 10],
             gains: [1.; LAG + 2],
+            last: None,
             pace: Pace::new(),
         })
     }
@@ -112,6 +119,9 @@ impl Cleaner {
                 }
             },
         }
+        if self.last.replace(Instant::now()).is_some_and(|last| last.elapsed() > GAP) {
+            self.empty();
+        }
         let start = Instant::now();
         match &mut self.resamplers {
             Some((up, _)) => up.process(frame, &mut self.input),
@@ -134,6 +144,18 @@ impl Cleaner {
             self.peaks[9] = 0.;
         }
         true
+    }
+
+    /// Silence through the model until nothing of what was in it is left.
+    fn empty(&mut self) {
+        self.input.fill(0.);
+        for _ in 0..=LAG {
+            let input = ArrayView2::from_shape((1, FRAME), &self.input).expect("a frame");
+            let output = ArrayViewMut2::from_shape((1, FRAME), &mut self.output).expect("a frame");
+            let _ = self.model.process(input, output);
+            self.gains.rotate_left(1);
+            self.gains[LAG + 1] = self.gains[LAG];
+        }
     }
 
     fn make_louder(&mut self) {
