@@ -15,13 +15,13 @@
 use std::{
     fmt::{Debug, Formatter},
     sync::{
-        atomic::{AtomicU32, Ordering},
+        atomic::{AtomicBool, AtomicU32, Ordering},
         Arc,
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
-use libwebrtc::prelude::*;
+use libwebrtc::{prelude::*, stats::RtcStats};
 use livekit_protocol as proto;
 use parking_lot::Mutex;
 use tokio::sync::Mutex as AsyncMutex;
@@ -65,13 +65,65 @@ pub struct PeerTransport {
     /// Counts exits from `Connected`; see [`Self::note_connection_state`].
     disconnect_generation: AtomicU32,
 
-    /// Tether: how often [`Self::try_more_soon`] was called; none once it's closed.
+    /// Tether: how often [`Self::keep_trying_more`] has tried; none once it's closed.
     tried_more: Arc<Mutex<Option<u64>>>,
+    /// Tether: set once [`Self::keep_trying_more`] is at it.
+    trying_more: AtomicBool,
 }
 
 impl Debug for PeerTransport {
     fn fmt(&self, f: &mut Formatter) -> std::fmt::Result {
         f.debug_struct("PeerTransport").field("target", &self.signal_target).finish()
+    }
+}
+
+/// Tether: when to find out anew how much a connection carries.
+#[derive(Default)]
+struct Tries {
+    /// What it carries as a rule, in bits a second. Only what lasts counts.
+    usual: f64,
+    /// What it carried at the last try, and how many pixels the videos had.
+    carried: f64,
+    pixels: f64,
+    /// Seconds since then, and how many to let pass.
+    waited: f64,
+    wait: f64,
+}
+
+impl Tries {
+    const SOONEST: f64 = 2.0;
+    /// When it used to carry a lot more, and otherwise.
+    const LATEST_WHEN_SLOW: f64 = 5.0;
+    const LATEST: f64 = 60.0;
+
+    /// Asked every so many `seconds`, with what was sent in each, what WebRTC thinks the
+    /// connection carries, and how many pixels the videos have.
+    fn due(&mut self, seconds: f64, sent: f64, carries: f64, pixels: f64) -> bool {
+        let first = self.carried == 0.0;
+        let changes_in = if carries > self.usual { 20.0 } else { 150.0 };
+        self.usual += (carries - self.usual) * seconds / changes_in;
+        self.waited += seconds;
+        // Something is left.
+        if !first && sent < 0.7 * carries {
+            return false;
+        }
+        if pixels > 1.3 * self.pixels {
+            // Bigger pictures may have more.
+            self.wait = 0.0;
+        } else if carries > 1.3 * self.carried {
+            // It worked, so go on.
+            self.wait = Self::SOONEST;
+        }
+        let latest =
+            if carries < 0.6 * self.usual { Self::LATEST_WHEN_SLOW } else { Self::LATEST };
+        if !first && self.waited < self.wait.min(latest) {
+            return false;
+        }
+        self.wait = (2.0 * self.wait).clamp(Self::SOONEST, latest);
+        self.waited = 0.0;
+        self.carried = carries;
+        self.pixels = pixels;
+        true
     }
 }
 
@@ -98,6 +150,7 @@ impl PeerTransport {
             connected_generation: AtomicU32::new(0),
             disconnect_generation: AtomicU32::new(0),
             tried_more: Arc::new(Mutex::new(Some(0))),
+            trying_more: AtomicBool::new(false),
         }
     }
 
@@ -150,25 +203,61 @@ impl PeerTransport {
         self.peer_connection.close();
     }
 
-    /// Tether: soon after a video has started, find out how much the connection carries.
-    /// WebRTC does that by sending more than needed for a moment, but only when a connection
-    /// is new, or when the most it may send is raised. In a call that began with voices alone
-    /// a video would take half a minute to get all it may use, so raise it by next to nothing.
-    pub fn try_more_soon(&self) {
+    /// Tether: from now on, find out how much the connection carries whenever the videos could
+    /// do with more. WebRTC does that by sending more than needed for a moment, but only when a
+    /// connection is new, or when the most it may send is raised. Otherwise it's very careful:
+    /// a video that starts in a call with voices alone, or one that was squeezed through a slow
+    /// spell, would take half a minute to get all it may use. So raise it by next to nothing.
+    pub fn keep_trying_more(&self) {
+        if self.trying_more.swap(true, Ordering::AcqRel) {
+            return;
+        }
         let peer_connection = self.peer_connection.clone();
         let tried_more = self.tried_more.clone();
         tokio::spawn(async move {
-            tokio::time::sleep(Self::TRY_MORE_AFTER).await;
-            // Held until it's done: WebRTC can't take this once it's closed.
-            let mut tried_more = tried_more.lock();
-            let Some(times) = tried_more.as_mut() else { return };
-            *times += 1;
-            let most = libwebrtc::peer_connection::BitrateSettings {
-                max_bitrate_bps: Some(Self::MOST_BITRATE_BPS + *times * 1000),
-                ..Default::default()
-            };
-            if let Err(err) = peer_connection.set_bitrate(most) {
-                log::warn!("can't find out how much the connection carries: {err}");
+            let mut tries = Tries::default();
+            let mut sent_before = 0;
+            let mut at = Instant::now();
+            loop {
+                tokio::time::sleep(Self::LOOK_EVERY).await;
+                if tried_more.lock().is_none() {
+                    return;
+                }
+                let Ok(stats) = peer_connection.get_stats().await else { continue };
+                let (mut sent, mut carries, mut pixels) = (0, 0.0, 0.0);
+                for stat in stats {
+                    match stat {
+                        RtcStats::CandidatePair(pair)
+                            if pair.candidate_pair.available_outgoing_bitrate > carries =>
+                        {
+                            carries = pair.candidate_pair.available_outgoing_bitrate;
+                            sent = pair.candidate_pair.bytes_sent;
+                        }
+                        RtcStats::OutboundRtp(video) if video.stream.kind == "video" => {
+                            let video = video.outbound;
+                            pixels += f64::from(video.frame_width) * f64::from(video.frame_height);
+                        }
+                        _ => {}
+                    }
+                }
+                let seconds = std::mem::replace(&mut at, Instant::now()).elapsed().as_secs_f64();
+                let bytes = sent.saturating_sub(std::mem::replace(&mut sent_before, sent));
+                let sent = bytes as f64 * 8.0 / seconds.max(0.001);
+                if pixels == 0.0 || !tries.due(seconds, sent, carries, pixels) {
+                    continue;
+                }
+                // Held until it's done: WebRTC can't take this once it's closed.
+                let mut tried_more = tried_more.lock();
+                let Some(times) = tried_more.as_mut() else { return };
+                *times += 1;
+                log::debug!("does the connection carry more than {:.1} Mbit/s?", carries / 1e6);
+                let most = libwebrtc::peer_connection::BitrateSettings {
+                    max_bitrate_bps: Some(Self::MOST_BITRATE_BPS + *times * 1000),
+                    ..Default::default()
+                };
+                if let Err(err) = peer_connection.set_bitrate(most) {
+                    log::warn!("can't find out how much the connection carries: {err}");
+                }
             }
         });
     }
@@ -303,10 +392,10 @@ impl PeerTransport {
     const SETUP_TIME_FOR_MIN_BITRATE: Duration = Duration::from_millis(3500);
 
     /// More than a camera, a screen and their sounds need together.
-    const MOST_BITRATE_BPS: u64 = 10_000_000;
+    const MOST_BITRATE_BPS: u64 = 12_000_000;
 
-    /// How long after a video was added [`Self::try_more_soon`] waits for its first pictures.
-    const TRY_MORE_AFTER: Duration = Duration::from_secs(1);
+    /// How often [`Self::keep_trying_more`] looks whether it's time to.
+    const LOOK_EVERY: Duration = Duration::from_millis(500);
 
     /// Record how long this peer connection took to set up. Called once, after the initial
     /// connect succeeds; resumes and ICE restarts keep the estimator and never call this.
@@ -323,7 +412,7 @@ impl PeerTransport {
     ///
     /// Tether: a screen share is capped as well. LiveKit starts it at its whole bitrate, which
     /// over a slow upload filled the router's buffer at once, so that everybody heard the one
-    /// who shared a second late. [`Self::try_more_soon`] gives it more where there is more.
+    /// who shared a second late. [`Self::keep_trying_more`] gives it more where there is more.
     ///
     /// Connection setup time (signaling join plus ICE/DTLS) is the only network signal there
     /// is before the first video offer, since libwebrtc cannot probe the path until a video
@@ -773,7 +862,30 @@ mod tests {
     use libwebrtc::prelude::{PeerConnection, PeerConnectionFactory, RtpTransceiverDirection};
     use parking_lot::Mutex;
 
-    use super::PeerTransport;
+    use super::{PeerTransport, Tries};
+
+    /// Tether: after how many seconds it's tried, for `seconds` with what's sent and carried.
+    fn tried(tries: &mut Tries, seconds: u32, sent: f64, carries: f64, pixels: f64) -> Vec<u32> {
+        (1..=seconds).filter(|_| tries.due(1.0, sent, carries, pixels)).collect()
+    }
+
+    #[test]
+    fn tries_more_often_while_there_may_be_more() {
+        let (small, big) = (640.0 * 360.0, 1920.0 * 1080.0);
+        let mut tries = Tries::default();
+        assert_eq!(tried(&mut tries, 1, 0.1e6, 1e6, big), [1], "at once, at first");
+        // It has worked: once more, then there's enough.
+        assert_eq!(tried(&mut tries, 10, 3.9e6, 4e6, big), [2, 6]);
+        assert_eq!(tried(&mut tries, 60, 8e6, 12e6, big), [0; 0]);
+        // A slow spell. It used to be better, so it isn't given up on for long.
+        let slow = tried(&mut tries, 60, 1.2e6, 1.3e6, small);
+        assert!(slow.len() >= 11 && slow.windows(2).all(|two| two[1] - two[0] <= 5), "{slow:?}");
+        // Pictures that got bigger can have more.
+        assert_eq!(tried(&mut tries, 2, 1.2e6, 1.3e6, small * 2.25), [1]);
+        // It has always been like that.
+        let mut tries = Tries::default();
+        assert_eq!(tried(&mut tries, 200, 2.8e6, 3e6, big), [1, 3, 7, 15, 31, 63, 123, 183]);
+    }
 
     /// Reproduces the publisher-transport self-deadlock.
     ///

@@ -82,9 +82,12 @@ Each change is marked with a `Tether:` comment.
 - `webrtc-sys`: while the microphone is muted, `MicrophoneProcessing` only
   keeps listening for an echo; and the audio device that stands in for real
   ones (`src/synthetic_audio_device.cpp`) sleeps while there are some.
-- `webrtc-sys`: each packet of sound carries two spare copies of the ones
-  before it, not one (`SpareCopiesFieldTrials` in
-  `src/peer_connection_factory.cpp`).
+- `webrtc-sys`: some of WebRTC's switches are set (`TetherFieldTrials` in
+  `src/peer_connection_factory.cpp`). Each packet of sound carries two spare
+  copies of the ones before it, not one; the sizes of the video are chosen by
+  `LayeredVp9Encoder` alone; and when a connection suddenly gets slow, pictures
+  nobody needs anymore aren't sent, and less is asked of the encoder instead of
+  leaving out every second picture for ten seconds.
 - `webrtc-sys`: how long the voices that arrive are held back is worked out by
   `VoiceDelay` (`include/livekit/voice_delay.h`, `src/voice_delay.cpp`,
   `src/peer_connection_factory.cpp`), not WebRTC's own `DelayManager`: only
@@ -92,11 +95,23 @@ Each change is marked with a `Tether:` comment.
   soon comes without delay again.
 - `webrtc-sys`: VP9 video goes through `LayeredVp9Encoder`
   (`include/livekit/layered_vp9_encoder.h`, `src/layered_vp9_encoder.cpp`,
-  `src/video_encoder_factory.cpp`): libvpx as WebRTC uses it, but the biggest
-  of several sizes in one stream gets all the bandwidth the others leave, and
-  text and windows are told from games and films by what moves, and encoded
-  accordingly. Pictures too small for libvpx, which crashes on them, are left
-  out.
+  `src/video_encoder_factory.cpp`): libvpx as WebRTC uses it, but
+  - the biggest of several sizes in one stream gets all the bandwidth the
+    others leave;
+  - text and windows are told from games and films by what moves, and encoded
+    accordingly;
+  - it chooses by itself, within a second or two, how many sizes the bandwidth
+    is enough for, by how coarse the pictures come out. WebRTC would do it for
+    the whole picture, after ten seconds. Text and pictures that stand still
+    keep their full size;
+  - pictures never get coarser than one can bear to look at. Rather one is
+    left out;
+  - it goes by the time that has really passed between two pictures. WebRTC
+    says how many came in the last second, and after a pause gives each of the
+    next ones the bits of a whole second;
+  - big pictures are encoded with up to eight threads, half as many as the
+    computer has, instead of four;
+  - pictures too small for libvpx, which crashes on them, are left out.
 - `libwebrtc`: `native::microphone::set_cleaner`, `set_echo_finder`, `gain` and
   `set_gain`, and `native::apm::AudioProcessingModule::microphone` make those
   available from Rust.
@@ -119,9 +134,10 @@ Each change is marked with a `Tether:` comment.
   sent apart.
 - `livekit`: a shared screen starts as carefully as a camera, at 1 Mbit/s at
   most (`compute_start_bitrate_kbps` in `src/rtc_engine/peer_transport.rs`),
-  and a second later `try_more_soon` has WebRTC find out how much more the
-  connection carries. LiveKit starts it at its whole bitrate, which makes the
-  voice late over a slow upload.
+  and from then on `keep_trying_more` has WebRTC find out again and again how
+  much more the connection carries: every few seconds after it got slower, and
+  once a minute if it has always been like that. LiveKit starts it at its whole
+  bitrate, which makes the voice late over a slow upload.
 - `deep_filter`: only what's needed to run DeepFilterNet3 is here. The model
   is read once and shared by every stream (`DfPlans` in `src/tract.rs`), and
   a stream can forget the sound that's still inside (`forget`).
