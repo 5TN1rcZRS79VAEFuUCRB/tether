@@ -1,7 +1,7 @@
 mod common;
 
-use common::{server, sync_all, texts};
-use tether_core::Client;
+use common::{fake_livekit, server, sync_all, texts};
+use tether_core::{Client, MessageBody};
 
 /// A device that joined a conversation late (so MLS never gave it the
 /// earlier messages) fills them in from the history another device of the
@@ -161,4 +161,55 @@ async fn backups_are_small_and_few() {
     desk.forget_messages(&dm).unwrap();
     desk.share_history_now(false).await.unwrap();
     assert_eq!(texts(&desk, &dm).len(), 41);
+}
+
+/// What became of a call and what was read, though this device never heard.
+#[tokio::test(flavor = "multi_thread")]
+async fn it_tells_what_became_of_calls_and_what_was_read() {
+    let livekit = fake_livekit().await;
+    let server = server(&format!(
+        "[livekit]\nws_url = \"wss://calls.example\"\napi_url = \"{livekit}\"\napi_key = \"key\"\napi_secret = \"{}\"\n",
+        "s".repeat(32)
+    ))
+    .await;
+    let alice = server.register("alice", "phone").await;
+    let laptop = server.link(&alice, "laptop").await;
+    let bob = server.register("bob", "phone").await;
+    let dm = bob.start_dm("alice").await.unwrap();
+    bob.send_text(&dm, "pick up").await.unwrap();
+    let call = bob.start_call(&dm, false).await.unwrap();
+    bob.send_text(&dm, "hello?").await.unwrap();
+    sync_all(&[&alice, &laptop]).await;
+    alice.accept_request(&dm).unwrap();
+    sync_all(&[&alice, &laptop, &bob]).await;
+    bob.send_text(&dm, "I'm waiting").await.unwrap();
+    sync_all(&[&alice, &laptop]).await;
+    let on = |client: &Client| {
+        let calls = client.messages(&dm, None, 50).unwrap().into_iter().find_map(|message| match message.body {
+            MessageBody::Call { ended, record, .. } => Some((ended, record)),
+            _ => None,
+        });
+        (calls.unwrap(), client.conversation(&dm).unwrap().unread)
+    };
+    assert_eq!(on(&laptop).1, 1);
+
+    alice.join_call(&dm, &call.call_id).await.unwrap();
+    alice.end_call(&dm, &call.call_id, false).await.unwrap();
+    alice.mark_read(&dm).unwrap();
+    alice.send_read_receipt(&dm).await.unwrap();
+    alice.finish_sending().await.unwrap();
+    server.database().execute("DELETE FROM inbox WHERE device_id = ?1", [&laptop.account().device_id]).unwrap();
+    laptop.sync().await.unwrap();
+    assert!(!on(&laptop).0.0, "it goes on, as far as the laptop knows");
+    alice.share_history_now(true).await.unwrap();
+    laptop.share_history_now(false).await.unwrap();
+    let ((ended, record), unread) = on(&laptop);
+    assert!(ended && record.joined && record.answered_at.is_some() && record.ended_at.is_some(), "{record:?}");
+    assert_eq!(unread, 0);
+    // And nothing it knows better is undone by an older one.
+    bob.send_text(&dm, "talk later").await.unwrap();
+    laptop.sync().await.unwrap();
+    alice.share_history_now(true).await.unwrap();
+    laptop.share_history_now(false).await.unwrap();
+    assert_eq!(on(&laptop).1, 1);
 }

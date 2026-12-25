@@ -25,7 +25,7 @@ use crate::{
     payload::serde_bytes_compat,
     seal,
     todo::{self, Task},
-    views::Event,
+    views::{CallRecord, Event, MessageBody},
 };
 
 const VERSION: u32 = 1;
@@ -359,6 +359,23 @@ impl Places {
     }
 }
 
+/// A call's message with what another device knows about it too: `None` if
+/// that's nothing new.
+fn both_calls(here: &str, over: bool, there: CallRecord) -> Option<String> {
+    let Ok(MessageBody::Call { call_id, video, ended, record }) = serde_json::from_str(here) else { return None };
+    let first = |a: Option<i64>, b: Option<i64>| a.into_iter().chain(b).min();
+    let both = CallRecord {
+        answered_at: first(record.answered_at, there.answered_at),
+        ended_at: first(record.ended_at, there.ended_at),
+        joined: record.joined || there.joined,
+        declined: record.declined || there.declined,
+    };
+    if (ended || over, both) == (ended, record) {
+        return None;
+    }
+    serde_json::to_string(&MessageBody::Call { call_id, video, ended: ended || over, record: both }).ok()
+}
+
 fn store_messages(transaction: &Transaction, messages: &[MessageRow]) -> Result<()> {
     let mut places = Places::default();
     let mut insert = transaction.prepare_cached(
@@ -371,6 +388,9 @@ fn store_messages(transaction: &Transaction, messages: &[MessageRow]) -> Result<
          WHERE excluded.sender_user_id = sender_user_id AND deleted = 0
              AND (excluded.deleted = 1 OR excluded.edited_at > COALESCE(edited_at, 0))",
     )?;
+    let mut here = transaction.prepare_cached(
+        "SELECT body FROM messages WHERE group_id = ?1 AND id = ?2 AND sender_user_id = ?3 AND deleted = 0",
+    )?;
     for message in messages {
         // What another device hasn't sent is that device's to send.
         if ["sending", "failed"].contains(&message.status.as_str()) {
@@ -380,12 +400,24 @@ fn store_messages(transaction: &Transaction, messages: &[MessageRow]) -> Result<
         if message.received_at <= place.forgotten_at {
             continue;
         }
-        if place.group_id != message.group_id
-            && let Ok(body) = serde_json::from_str::<serde_json::Value>(&message.body)
-            && body["type"] == "call"
-            && let Some(call_id) = body["call_id"].as_str()
+        if message.body.contains("\"call\"")
+            && let Ok(MessageBody::Call { call_id, ended, record, .. }) = serde_json::from_str(&message.body)
         {
-            crate::merge::remember_call(transaction, call_id, &message.group_id)?;
+            if place.group_id != message.group_id {
+                crate::merge::remember_call(transaction, &call_id, &message.group_id)?;
+            }
+            // What became of it, which this device may have missed.
+            let here: Option<String> = here
+                .query_row(params![place.group_id, message.id, message.sender_user_id], |row| row.get(0))
+                .optional()?;
+            if let Some(here) = here
+                && let Some(both) = both_calls(&here, ended, record)
+            {
+                transaction.execute(
+                    "UPDATE messages SET body = ?3 WHERE group_id = ?1 AND id = ?2",
+                    params![place.group_id, message.id, both],
+                )?;
+            }
         }
         insert.execute(params![
             message.id,
@@ -422,9 +454,21 @@ fn store_reactions(transaction: &Transaction, reactions: &[ReactionRow]) -> Resu
     Ok(())
 }
 
-fn store_read_marks(transaction: &Transaction, marks: &[ReadMarkRow]) -> Result<()> {
+fn store_read_marks(transaction: &Transaction, history: &History, me: &str) -> Result<()> {
     let mut places = Places::default();
-    for mark in marks {
+    // What was read on the other device, this one may not have heard of.
+    for conversation in &history.conversations {
+        let place = &places.find(transaction, &conversation.group_id)?.group_id;
+        transaction.execute(
+            "UPDATE conversations SET
+                 read_sent = MAX(read_sent, ?2),
+                 unread = MIN(unread, (SELECT COUNT(*) FROM messages WHERE messages.group_id = conversations.group_id
+                     AND received_at > MAX(read_sent, ?2) AND sender_user_id NOT IN (?3, '') AND deleted = 0))
+             WHERE group_id = ?1 AND ?2 > 0",
+            params![place, conversation.read_sent, me],
+        )?;
+    }
+    for mark in &history.read_marks {
         transaction.execute(
             "INSERT INTO read_marks (group_id, user_id, until) VALUES (?1, ?2, ?3)
              ON CONFLICT (group_id, user_id) DO UPDATE SET until = MAX(until, excluded.until)",
@@ -623,7 +667,7 @@ impl Client {
         for reactions in history.reactions.chunks(CHUNK).chain(history.taken_back.chunks(CHUNK)) {
             store(&|transaction| store_reactions(transaction, reactions))?;
         }
-        store(&|transaction| store_read_marks(transaction, &history.read_marks))?;
+        store(&|transaction| store_read_marks(transaction, history, &self.account().user_id))?;
         self.emit(Event::ConversationsChanged);
         Ok(())
     }

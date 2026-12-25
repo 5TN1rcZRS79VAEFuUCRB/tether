@@ -252,6 +252,15 @@ pub struct CommitAccepted {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GroupStatus {
     pub epoch: u64,
+    /// The hash over every change there was (MLS's confirmed transcript
+    /// hash), hex: a device with another one has lost track of the group.
+    /// Older servers don't say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changes: Option<String>,
+    /// Whose devices are in it (user ids), for a device that doesn't know any
+    /// more.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub members: Option<Vec<String>>,
 }
 
 /// `POST /v1/groups/{group_id}/proposals`: a signed, unencrypted proposal,

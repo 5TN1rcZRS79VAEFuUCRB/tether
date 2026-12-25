@@ -10,7 +10,7 @@ use std::collections::BTreeSet;
 use openmls::prelude::{tls_codec::Deserialize as _, *};
 use openmls_rust_crypto::RustCrypto;
 use rusqlite::{Connection, OptionalExtension, params};
-use tether_proto::{InboxKind, SendMessage, credential_identity, parse_credential_identity};
+use tether_proto::{GroupStatus, InboxKind, SendMessage, credential_identity, parse_credential_identity};
 
 use crate::{
     db::{MlsStorage, now_ms},
@@ -454,13 +454,25 @@ pub fn proposal(
     Ok(deliveries)
 }
 
-/// The group's current epoch, for members.
-pub fn status(connection: &Connection, caller: &DeviceRef, group_id_hex: &str) -> AppResult<u64> {
+/// How far a group is, and who's in it, for its members.
+pub fn status(connection: &Connection, caller: &DeviceRef, group_id_hex: &str) -> AppResult<GroupStatus> {
     let epoch = group_epoch(connection, group_id_hex)?;
     if !is_member(connection, group_id_hex, &caller.device_id)? {
         return Err(AppError::forbidden("not_member", "You're not in this group."));
     }
-    Ok(epoch)
+    let group = PublicGroup::load(&MlsStorage::new(connection), &parse_group_id(group_id_hex)?)?;
+    let members = connection
+        .prepare(
+            "SELECT DISTINCT devices.user_id FROM group_members JOIN devices USING (device_id)
+             WHERE group_id = ?1 ORDER BY devices.user_id",
+        )?
+        .query_map([group_id_hex], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(GroupStatus {
+        epoch,
+        changes: group.map(|group| hex::encode(group.group_context().confirmed_transcript_hash())),
+        members: Some(members),
+    })
 }
 
 /// Queue an encrypted application message for the group's other devices.

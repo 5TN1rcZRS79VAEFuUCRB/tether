@@ -369,6 +369,12 @@ impl Client {
             }
             tracing::warn!(seq = item.seq, kind = ?item.kind, group = %item.group_id, "skipping an inbox item: {error}");
             events.clear();
+            // Nothing after a change can be read without it.
+            if item.kind == InboxKind::Commit
+                || matches!(&error, Error::Crypto(what) if what == crate::behind::UNREADABLE)
+            {
+                crate::behind::lost_track(&connection, &item.group_id)?;
+            }
             connection.execute("UPDATE account SET inbox_seq = ?1 WHERE id = 1", params![item.seq as i64])?;
         }
         Ok(events)
@@ -448,6 +454,11 @@ impl Client {
                 now_contact(connection, user)?;
             }
         }
+        let was_behind = crate::behind::back_in(connection, &id)?;
+        if was_behind && todo::is_there(connection, Task::Leave, &id, "")? {
+            // Only to be able to say it's leaving.
+            return Ok(());
+        }
         let trusted = begun
             || others.iter().any(|user| {
                 connection
@@ -472,6 +483,8 @@ impl Client {
         connection.execute(
             "INSERT INTO conversations (group_id, kind, state, created_at, last_activity) VALUES (?1, 'pending', ?2, ?3, ?3)
              ON CONFLICT (group_id) DO UPDATE SET
+                 -- What it's called by now, the others know better.
+                 named_at = CASE state WHEN 'left' THEN 0 ELSE named_at END,
                  state = CASE state WHEN 'active' THEN state ELSE ?2 END, last_activity = ?3",
             params![id, state, item.server_time],
         )?;
@@ -482,6 +495,11 @@ impl Client {
             // The last thing in it says you left.
             let who = username_or(connection, &item.sender_user_id, "Someone");
             add_notice(connection, &id, format!("{who} added you back."), Some(item.server_time), events)?;
+        }
+        if was_behind {
+            let text = "Some messages from before this may be missing on this device.".into();
+            add_notice(connection, &id, text, Some(item.server_time), events)?;
+            self.inner.outbox.notify_one();
         }
         todo::for_group(connection, Task::Verify, &id)?;
         todo::add(connection, Task::KeyPackages, "", "", "")?;
@@ -503,8 +521,21 @@ impl Client {
         // came, and nobody else's came instead: so it was made.
         if group.pending_commit().is_some() && message.epoch() > group.epoch() {
             self.merge_late(connection, &mut group, &item.group_id, events)?;
+            // Unless it was someone else's, which this device missed.
+            crate::behind::lost_track(connection, &item.group_id)?;
         }
-        let processed = group.process_message(&provider, message).map_err(Error::crypto)?;
+        if message.epoch() > group.epoch() {
+            crate::behind::lost_track(connection, &item.group_id)?;
+            events.push(Event::ConversationsChanged);
+            return Ok(());
+        }
+        let now = message.epoch() == group.epoch();
+        let processed = group.process_message(&provider, message).map_err(|error| match error {
+            ProcessMessageError::ValidationError(ValidationError::UnableToDecrypt(
+                openmls::framing::errors::MessageDecryptionError::AeadError,
+            )) if now => Error::Crypto(crate::behind::UNREADABLE.into()),
+            error => Error::crypto(error),
+        })?;
         let (sender_user, _sender_device) =
             sender_of(processed.credential()).ok_or_else(|| Error::Crypto("unknown sender".into()))?;
         match processed.into_content() {
@@ -538,7 +569,7 @@ impl Client {
             | ProcessedMessageContent::OwnPendingCommit
             | ProcessedMessageContent::OwnPrivateMessage => Ok(()),
             ProcessedMessageContent::StagedCommitMessage(staged) => {
-                let before: BTreeSet<String> = group_devices(&group).into_iter().map(|(user, _)| user).collect();
+                let before = group_devices(&group);
                 let removed_me = staged.self_removed();
                 group.merge_staged_commit(&provider, *staged).map_err(Error::crypto)?;
                 if removed_me {
@@ -548,9 +579,9 @@ impl Client {
                     events.push(Event::ConversationsChanged);
                     return Ok(());
                 }
-                let after: BTreeSet<String> = group_devices(&group).into_iter().map(|(user, _)| user).collect();
+                let (came, went) = crate::behind::came_and_went(connection, &group, &before, item.server_time)?;
                 let time = item.server_time.to_string();
-                for user in after.difference(&before) {
+                for user in &came {
                     // Added on another device of yours: you know them.
                     if sender_user == self.account().user_id {
                         now_contact(connection, user)?;
@@ -558,7 +589,7 @@ impl Client {
                     todo::add(connection, Task::Joined, &item.group_id, user, &time)?;
                     todo::for_group(connection, Task::Profile, &item.group_id)?;
                 }
-                for user in before.difference(&after) {
+                for user in &went {
                     todo::add(connection, Task::Left, &item.group_id, user, &time)?;
                 }
                 todo::for_group(connection, Task::Verify, &item.group_id)?;
@@ -747,6 +778,10 @@ impl Client {
                         Some(named_at) if *named_at < old_named_at => (old_name.clone(), old_named_at),
                         Some(named_at) => (name, *named_at),
                         None if name == old_name => (name, old_named_at),
+                        // They can't have heard of this one.
+                        None if old_named_at > 0 && todo::is_there(connection, Task::Meta, conversation_id, "")? => {
+                            (old_name.clone(), old_named_at)
+                        }
                         None => (name, old_named_at.max(server_time)),
                     };
                     connection.execute(
@@ -794,6 +829,11 @@ impl Client {
                         }
                     }
                     events.push(Event::ConversationsChanged);
+                    // What comes next in one can be about what's in the other.
+                    if kind == "dm" && current != kind {
+                        let provider = Provider::new(self.crypto(), connection);
+                        crate::merge::merge_duplicate_dms(&provider, connection, &me)?;
+                    }
                 }
             }
             Body::Call { call_id, action } => match action {
@@ -880,6 +920,14 @@ impl Client {
                     }
                 }
             }
+            Body::Behind { group_id, device_id, epoch } => {
+                if !blocked {
+                    let provider = Provider::new(self.crypto(), connection);
+                    let device = (sender, device_id.as_str());
+                    crate::behind::asked(&provider, connection, group_id, device, *epoch, server_time)?;
+                    crate::behind::hide_if_empty(&provider, connection, conversation_id, &me)?;
+                }
+            }
             Body::Preview { target, preview } => {
                 if !blocked && crate::link::apply_preview(connection, conversation_id, target, sender, preview)? {
                     changed(events, target);
@@ -896,6 +944,7 @@ impl Client {
 
     /// Do what's left to do (see todo.rs). Caller holds the op lock.
     async fn run_follow_ups(&self) -> Result<()> {
+        self.clear_doubts().await?;
         // Kind by kind, with what earlier ones just found. Joining and
         // leaving are written in the order they happened.
         let result = self
@@ -907,6 +956,7 @@ impl Client {
                     &[Task::AddPerson],
                     &[Task::OwnDevices],
                     &[Task::GoneDevice],
+                    &[Task::PutBack],
                     &[Task::AddBack],
                     &[Task::Meta],
                     &[Task::Say],
@@ -925,7 +975,7 @@ impl Client {
             .await;
         // Commits above may have let more items in.
         self.sync_inbox_locked().await?;
-        result
+        result.and(self.get_back_in().await)
     }
 
     /// Do one kind of thing for a conversation, just written down: now, or
@@ -951,11 +1001,21 @@ impl Client {
                 if todo.task == Task::Say && self.is_unsent(&todo.group_id, &todo.about)? {
                     continue;
                 }
+                // Until this device is back in that group. What isn't about
+                // anything said or changed there goes on.
+                if !matches!(todo.task, Task::Joined | Task::Left | Task::Answer | Task::Picture)
+                    && self.is_behind(&todo.group_id)?
+                {
+                    continue;
+                }
                 match self.do_task(&todo).await {
                     Ok(()) => {
                         unreachable = 0;
                         todo::done(&self.db(), &todo)?;
                     }
+                    // Until this device is back in that group, which it asks
+                    // for by itself.
+                    Err(Error::Behind) => {}
                     Err(error) if error.is_temporary() => {
                         tracing::info!(task = ?todo.task, "this has to wait: {error}");
                         result = result.and(Err(error));
@@ -1019,7 +1079,10 @@ impl Client {
             Task::Answer => self.note_answered(id, about, todo.detail.parse().unwrap_or_default()).map(drop),
             Task::OwnDevices => self.add_own_devices().await,
             Task::GoneDevice => self.remove_gone_device(id, about, &todo.detail).await,
+            Task::PutBack => self.take_out(id, about, &todo.detail).await,
             Task::AddBack => self.add_back(id, about).await,
+            // Not done like this.
+            Task::Behind | Task::Returning => Ok(()),
             Task::Proposals => self.commit_proposals(id).await,
             Task::Verify => self.verify_members(id).await,
             Task::Contact => {
@@ -1122,10 +1185,15 @@ impl Client {
         Ok(())
     }
 
-    /// Add back someone who restored their account on a new device.
+    /// Add back someone who restored their account on a new device, or whose
+    /// device was taken out to be put back.
     async fn add_back(&self, conversation_id: &str, user_id: &str) -> Result<()> {
         if self.add_devices(conversation_id, &[user_id.to_owned()]).await? {
             todo::for_group(&self.db(), Task::Meta, conversation_id)?;
+            if user_id == self.account().user_id {
+                // What it missed, it can only get from there.
+                self.backup_soon()?;
+            }
         }
         self.db()
             .execute("DELETE FROM rejoins WHERE group_id = ?1 AND user_id = ?2", params![conversation_id, user_id])?;
@@ -1157,7 +1225,7 @@ impl Client {
         self.refresh_user(&me).await?;
         let mut added = false;
         for id in ids {
-            if self.not_in_group(&id, std::slice::from_ref(&me))?.is_empty() {
+            if self.is_behind(&id)? || self.not_in_group(&id, std::slice::from_ref(&me))?.is_empty() {
                 continue;
             }
             if self.add_devices(&id, std::slice::from_ref(&me)).await? {

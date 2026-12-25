@@ -34,7 +34,7 @@ impl From<core::Error> for TetherError {
             core::Error::Invalid(message) => Self::Invalid { message },
             core::Error::NotFound(message) => Self::NotFound { message },
             core::Error::KeyChanged(username) => Self::KeyChanged { username },
-            error @ core::Error::ClockWrong(_) => Self::Invalid { message: error.to_string() },
+            error @ (core::Error::ClockWrong(_) | core::Error::Behind) => Self::Invalid { message: error.to_string() },
         }
     }
 }

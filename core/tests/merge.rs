@@ -84,3 +84,56 @@ async fn a_second_conversation_with_someone_shows_as_one() {
         "hanging up reaches the caller in the call's own group"
     );
 }
+
+/// A reaction in one of the two to a message in the other, all heard at once.
+#[tokio::test(flavor = "multi_thread")]
+async fn whats_said_in_one_about_the_other_counts() {
+    let server = server("").await;
+    let alice = server.register("alice", "phone").await;
+    let bob = server.register("bob", "phone").await;
+    let bobs_laptop = server.link(&bob, "laptop").await;
+    sync_all(&[&alice, &bob, &bobs_laptop]).await;
+
+    let mut chats = vec![alice.start_dm("bob").await.unwrap()];
+    let hers = alice.send_text(&chats[0], "in the first").await.unwrap();
+    chats.push(bob.start_dm("alice").await.unwrap());
+    let his = bob.send_text(&chats[1], "in the second").await.unwrap();
+    alice.sync().await.unwrap();
+    // She's in both, he only in his.
+    let shown = dms(&alice);
+    assert_eq!(shown.len(), 1);
+    for id in [&hers.id, &his.id] {
+        alice.react(&shown[0], id, Some("👍")).await.unwrap();
+    }
+    alice.edit_message(&shown[0], &hers.id, "changed").await.unwrap();
+    bob.sync().await.unwrap();
+    assert_eq!(dms(&bob), shown);
+    let messages = bob.messages(&shown[0], None, 50).unwrap();
+    for message in messages.iter().filter(|message| message.id == hers.id || message.id == his.id) {
+        assert_eq!(message.reactions.len(), 1, "{:?}", message.body);
+    }
+    let mut said = texts(&bob, &shown[0]);
+    said.sort();
+    assert_eq!(said, ["alice: changed", "bob: in the second"]);
+
+    // A third, from a computer that hasn't heard of either: still one, with everything.
+    chats.push(bobs_laptop.start_dm("alice").await.unwrap());
+    bobs_laptop.send_text(&chats[2], "in the third").await.unwrap();
+    sync_all(&[&alice, &bob, &bobs_laptop]).await;
+    // What's written in any of them from now on shows in it too.
+    for (number, id) in chats.iter().enumerate() {
+        if number < 2 {
+            bob.send_text(id, &format!("later in {number}")).await.unwrap();
+        } else {
+            bobs_laptop.send_text(id, &format!("later in {number}")).await.unwrap();
+        }
+    }
+    sync_all(&[&alice, &bob, &bobs_laptop]).await;
+    let shown = dms(&alice);
+    assert_eq!(shown.len(), 1);
+    assert_eq!(shown[0], *chats.iter().min().unwrap());
+    let said = texts(&alice, &shown[0]);
+    for text in ["bob: in the third", "bob: later in 0", "bob: later in 1", "bob: later in 2"] {
+        assert!(said.iter().any(|one| one == text), "{text} in {said:?}");
+    }
+}

@@ -229,6 +229,17 @@ ALTER TABLE account ADD COLUMN signed_out INTEGER NOT NULL DEFAULT 0;
 -- When a group got its name.
 ALTER TABLE conversations ADD COLUMN named_at INTEGER NOT NULL DEFAULT 0;
 "#,
+    r#"
+-- The change to a group that brought someone's device in, by the group's
+-- epoch from then on (see behind.rs).
+CREATE TABLE came (
+    group_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    device_id TEXT NOT NULL,
+    epoch INTEGER NOT NULL,
+    PRIMARY KEY (group_id, user_id, device_id)
+);
+"#,
 ];
 
 /// Open (or create) the database at `path`, unlocked with `key`.

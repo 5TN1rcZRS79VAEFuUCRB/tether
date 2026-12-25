@@ -37,8 +37,17 @@ pub(crate) enum Task {
     OwnDevices,
     /// A device (`detail`) of someone that the server says is gone from a group.
     GoneDevice,
-    /// Someone who restored their account, whose new device should be added
-    /// back to a group.
+    /// A group this device missed a change to (see behind.rs): when it last
+    /// asked to be put back into it is in `detail`.
+    Behind,
+    /// A device that asked for that, to be taken out and put back. `detail`:
+    /// the key it was in the group with then.
+    PutBack,
+    /// Nothing to do, but to know that a device which is taken out of a group
+    /// comes back: since when, in `detail`.
+    Returning,
+    /// Someone whose device should be added back to a group: a new one, as
+    /// they restored their account, or one that was just taken out for that.
     AddBack,
     /// A group with someone's proposal (such as leaving) waiting to be committed.
     Proposals,
@@ -77,6 +86,9 @@ impl Task {
             Self::Answer => "answer",
             Self::OwnDevices => "own_devices",
             Self::GoneDevice => "gone_device",
+            Self::Behind => "behind",
+            Self::PutBack => "put_back",
+            Self::Returning => "returning",
             Self::AddBack => "add_back",
             Self::Proposals => "proposals",
             Self::Verify => "verify",
@@ -112,6 +124,22 @@ pub(crate) fn add(connection: &Connection, task: Task, group_id: &str, about: &s
         params![task.name(), group_id, about, detail],
     )?;
     Ok(())
+}
+
+/// Whether something is to be done.
+pub(crate) fn is_there(connection: &Connection, task: Task, group_id: &str, about: &str) -> Result<bool> {
+    Ok(connection
+        .prepare_cached("SELECT 1 FROM todo WHERE task = ?1 AND group_id = ?2 AND about = ?3")?
+        .exists(params![task.name(), group_id, about])?)
+}
+
+/// It isn't to be done any more. Returns whether it was.
+pub(crate) fn forget(connection: &Connection, task: Task, group_id: &str, about: &str) -> Result<bool> {
+    let gone = connection.execute(
+        "DELETE FROM todo WHERE task = ?1 AND group_id = ?2 AND about = ?3",
+        params![task.name(), group_id, about],
+    )?;
+    Ok(gone > 0)
 }
 
 /// Something to do for a conversation.
@@ -187,14 +215,16 @@ pub(crate) fn anything_about(connection: &Connection, group_id: &str, message_id
 }
 
 /// Whether others still have to hear of something. Not of what was done to a
-/// message that couldn't be sent itself.
+/// message that couldn't be sent itself, nor in a group this device can't say
+/// anything in for now.
 pub(crate) fn anything_to_tell(connection: &Connection) -> Result<bool> {
     let tasks =
         [Task::Leave, Task::AddPerson, Task::Meta, Task::Say, Task::Read, Task::Profile, Task::Renamed, Task::Accepted];
     let names: Vec<&str> = tasks.iter().map(|task| task.name()).collect();
     Ok(connection.query_row(
         "SELECT EXISTS (SELECT 1 FROM todo WHERE task IN (SELECT value FROM json_each(?1)) AND NOT EXISTS (
-             SELECT 1 FROM messages WHERE group_id = todo.group_id AND id = todo.about AND status = 'failed'))",
+             SELECT 1 FROM messages WHERE group_id = todo.group_id AND id = todo.about AND status = 'failed')
+         AND group_id NOT IN (SELECT group_id FROM todo WHERE task = 'behind'))",
         params![serde_json::json!(names).to_string()],
         |row| row.get(0),
     )?)

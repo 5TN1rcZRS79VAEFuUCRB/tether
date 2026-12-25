@@ -46,7 +46,10 @@ See the [privacy policy](PRIVACY.md) for what the server keeps.
   numbers to be sure you're talking to the right person.
 - **Group changes** are signed but not encrypted, so the server can check them
   and keep one order: the first change for each epoch wins, and the other
-  device catches up and tries again.
+  device catches up and tries again. A device that missed a change can't read
+  what comes after it. It finds that out by asking the server, and then asks
+  the others, encrypted, to put it back in; what it had to say waits until
+  then.
 - **No connection?** Messages and files wait on the device and go by
   themselves, in order, once the server can be reached, for up to a day. A
   phone does that with the app closed, too (an iPhone when it sees fit).
@@ -333,8 +336,9 @@ devices catch up, and that no message text or file content can be found in
 the server's files.
 
 `core/tests/chaos.rs` has four people do things at random over connections
-that lose requests and answers, on devices that get restarted, and checks
-that everyone ends up with the same chats. `CHAOS_SEED=7` has it do others,
+that lose requests and answers, on devices that get restarted and sometimes
+miss a change to a group, and checks that everyone ends up with the same
+chats. `CHAOS_SEED=7` has it do others,
 `CHAOS_STEPS=500` more of them.
 
 CI builds pushes to `main` on the project's own server: Linux and Android

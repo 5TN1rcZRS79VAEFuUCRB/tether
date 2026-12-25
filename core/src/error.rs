@@ -22,6 +22,10 @@ pub enum Error {
     /// A verified contact's identity key changed; they must be verified again.
     #[error("{0}'s safety number changed. Compare it again before sending.")]
     KeyChanged(String),
+    /// This device lost track of a group, and waits to be put back into it
+    /// (see behind.rs).
+    #[error("This device missed something in this chat and is being added to it again. Try again later.")]
+    Behind,
     /// This device's clock is this many seconds ahead of the server's
     /// (negative: behind), too far for encryption to work.
     #[error("{}", clock_message(*.0))]
@@ -60,7 +64,10 @@ impl Error {
     /// reached or is in trouble, or this device's storage is. The server may
     /// also have done what was asked, with only its answer lost.
     pub fn is_temporary(&self) -> bool {
-        matches!(self, Self::Network(_) | Self::Server { status: 500.., .. } | Self::StorageUnavailable(_))
+        matches!(
+            self,
+            Self::Network(_) | Self::Server { status: 500.., .. } | Self::StorageUnavailable(_) | Self::Behind
+        )
     }
 
     /// From OpenMLS, whose errors say only in their details that it was the
@@ -94,15 +101,38 @@ impl From<rusqlite::Error> for Error {
     }
 }
 
+/// People see why in plain words; the details, which come with an address
+/// that would only confuse them, go to the log.
 impl From<reqwest::Error> for Error {
     fn from(error: reqwest::Error) -> Self {
-        Self::Network(error.to_string())
+        let why = if error.is_connect() {
+            "check your internet connection"
+        } else if error.is_timeout() {
+            "it took too long to answer"
+        } else {
+            "the connection broke off"
+        };
+        let mut details = error.to_string();
+        let mut cause = std::error::Error::source(&error);
+        while let Some(error) = cause {
+            details = format!("{details}: {error}");
+            cause = error.source();
+        }
+        tracing::debug!("{details}");
+        Self::Network(why.into())
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::clock_message;
+    use super::{Error, clock_message};
+
+    #[tokio::test]
+    async fn being_offline_is_said_in_plain_words() {
+        let nobody = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+        let error = reqwest::get(format!("http://{nobody}/v1/health")).await.unwrap_err();
+        assert_eq!(Error::from(error).to_string(), "Couldn't reach the server: check your internet connection");
+    }
 
     #[test]
     fn clock_messages_read_naturally() {

@@ -229,10 +229,13 @@ async fn a_waiting_message_can_be_changed_or_deleted() {
 async fn a_refused_message_can_be_tried_again() {
     let server = server("").await;
     let (_line, alice, bob, dm) = alice_and_bob(&server).await;
-    // The server refuses while it thinks Alice isn't in the conversation.
+    // The server refuses while it knows no such conversation.
     let database = server.database();
-    let device = alice.account().device_id;
-    database.execute("DELETE FROM group_members WHERE group_id = ?1 AND device_id = ?2", [&dm, &device]).unwrap();
+    database.execute_batch("PRAGMA foreign_keys = OFF").unwrap();
+    let call_it = |from: &str, to: &str| {
+        database.execute("UPDATE groups SET group_id = ?2 WHERE group_id = ?1", [from, to]).unwrap();
+    };
+    call_it(&dm, "gone");
     assert!(alice.send_text(&dm, "first").await.is_err());
     assert!(alice.send_attachment(&dm, b"file", "text/plain", "f.txt", None).await.is_err());
     assert!(alice.send_text(&dm, "unwanted").await.is_err());
@@ -240,7 +243,7 @@ async fn a_refused_message_can_be_tried_again() {
     assert!(refused.iter().all(|message| message.status == MessageStatus::Failed), "{refused:?}");
     assert!(alice.conversation(&dm).unwrap().last_unsent);
     // Refused ones don't go by themselves.
-    database.execute("INSERT INTO group_members (group_id, device_id) VALUES (?1, ?2)", [&dm, &device]).unwrap();
+    call_it("gone", &dm);
     alice.send_waiting().await.unwrap();
     bob.sync().await.unwrap();
     assert!(texts(&bob, &dm).is_empty());

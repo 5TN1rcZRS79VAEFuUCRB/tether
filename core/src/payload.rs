@@ -74,8 +74,9 @@ pub enum Body {
         kind: ConversationKind,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         name: Option<String>,
-        /// When the group got that name, so an older Meta can't undo a newer
-        /// one. Apps from before that don't say.
+        /// When the group got that name (0: it's had it from the start), so
+        /// an older Meta can't undo a newer one. Apps from before that don't
+        /// say.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         named_at: Option<i64>,
         /// A group's picture (encrypted like an attachment), with when it was
@@ -99,6 +100,15 @@ pub enum Body {
     Preview {
         target: String,
         preview: LinkPreview,
+    },
+    /// A device of the sender's missed a change to a group and asks to be
+    /// taken out of it and put back (see behind.rs).
+    Behind {
+        group_id: String,
+        device_id: String,
+        /// The epoch it's stuck at. Once it has come in with a later one,
+        /// that's what this asked for.
+        epoch: u64,
     },
     /// Anything this version doesn't understand.
     #[serde(other)]

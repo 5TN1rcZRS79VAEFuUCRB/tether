@@ -242,7 +242,41 @@ async fn everyone_ends_up_with_the_same() {
         phones.push(laptop);
     }
     let mut log = Vec::new();
+    // Every fourth time, devices also lose changes to groups, as when their
+    // disk was full. They get back in, but don't have everything.
+    let losing = seed % 4 == 3;
+    let mut lost: BTreeSet<String> = BTreeSet::new();
     for count in 0..steps {
+        if losing && dice.gen_bool(0.05) {
+            let phone = phones.choose(&mut dice).unwrap();
+            let gone = server
+                .database()
+                .execute(
+                    "DELETE FROM inbox WHERE kind = 'commit' AND device_id = ?1",
+                    [&phone.client.account().device_id],
+                )
+                .unwrap();
+            log.push(format!("{count} {} loses {gone} changes", phone.name));
+            if gone > 0 {
+                lost.insert(phone.name.clone());
+                // Nor can a device that isn't in a group yet get it from there.
+                for other in phones.iter().filter(|other| other.user == phone.user) {
+                    let groups = |device: &Phone| -> i64 {
+                        server
+                            .database()
+                            .query_row(
+                                "SELECT COUNT(*) FROM group_members WHERE device_id = ?1",
+                                [&device.client.account().device_id],
+                                |row| row.get(0),
+                            )
+                            .unwrap()
+                    };
+                    if groups(other) < groups(phone) {
+                        lost.insert(other.name.clone());
+                    }
+                }
+            }
+        }
         // Up to three do something at the same time.
         let several = *[1, 1, 2, 3].choose(&mut dice).unwrap();
         let mut who: Vec<usize> = (0..phones.len()).collect();
@@ -299,6 +333,22 @@ async fn everyone_ends_up_with_the_same() {
         }
     }
 
+    // Someone taken out who lost just that hears of it on writing.
+    for phone in phones.iter().filter(|phone| lost.contains(&phone.name)) {
+        for chat in phone.client.conversations().unwrap() {
+            if chat.state == ConversationState::Active {
+                let _ = phone.client.send_text(&chat.id, "still here?").await;
+            }
+        }
+    }
+    if !lost.is_empty() {
+        for _ in 0..4 {
+            for phone in &phones {
+                let _ = phone.client.finish_sending().await;
+            }
+        }
+    }
+
     // Calls of those whose app was closed.
     reqwest::get(format!("{livekit}/everyone-left")).await.unwrap();
     for phone in &phones {
@@ -308,6 +358,9 @@ async fn everyone_ends_up_with_the_same() {
     // One that comes last has everything as well.
     let tablet = phone(&server, &calls, "alice", "tablet", Some(&phones[0].client)).await;
     phones.push(tablet);
+    if lost.contains(&phones[0].name) {
+        lost.insert("alice-tablet".into());
+    }
     for _ in 0..3 {
         for phone in &phones {
             phone.client.finish_sending().await.unwrap();
@@ -347,6 +400,7 @@ async fn everyone_ends_up_with_the_same() {
         // Whoever came and went hasn't got everything.
         let all: Vec<_> = chat
             .iter()
+            .filter(|(phone, _)| !lost.contains(&phone.name))
             .filter(|(phone, _)| name != "the group" || ["alice", "bob"].contains(&phone.user.as_str()))
             .collect();
         let has = |phone: &Phone, id: &str| {
@@ -423,12 +477,15 @@ async fn everyone_ends_up_with_the_same() {
             wrong.push(format!("{name}: {call}, by whether they joined and declined: {how:?}"));
         }
         let ids: BTreeSet<_> =
-            all.iter().map(|(phone, chat)| format!("{} {} {:?}", phone.name, chat.id, chat.state)).collect();
-        let phones: BTreeSet<_> = all.iter().map(|(phone, _)| &phone.name).collect();
-        if phones.len() != all.len() {
+            chat.iter().map(|(phone, chat)| format!("{} {} {:?}", phone.name, chat.id, chat.state)).collect();
+        let phones: BTreeSet<_> = chat.iter().map(|(phone, _)| &phone.name).collect();
+        if phones.len() != chat.len() {
             wrong.push(format!("{name}: shown more than once: {ids:?}"));
         }
         for (phone, chat) in chat {
+            if let Some(warning) = &chat.warning {
+                wrong.push(format!("{name}, {}: {warning}", phone.name));
+            }
             let other = all.iter().find(|(other, there)| other.user == phone.user && there.state != chat.state);
             if let Some((other, there)) = other {
                 wrong.push(format!("{name}: {:?} on {}, {:?} on {}", chat.state, phone.name, there.state, other.name));
@@ -436,7 +493,12 @@ async fn everyone_ends_up_with_the_same() {
         }
         let mut members: BTreeMap<Vec<String>, Vec<&str>> = BTreeMap::new();
         let mut titles: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
-        for (phone, chat) in chat.iter().filter(|(_, chat)| chat.state != ConversationState::Left) {
+        for (phone, chat) in chat.iter().filter(|(phone, chat)| {
+            // Whoever hasn't accepted a request says nothing in it, and so
+            // doesn't hear what they lost.
+            chat.state == ConversationState::Active
+                || chat.state == ConversationState::Request && !lost.contains(&phone.name)
+        }) {
             let mut there: Vec<String> = chat.members.iter().map(|person| person.username.clone()).collect();
             there.push(phone.user.clone());
             there.sort();

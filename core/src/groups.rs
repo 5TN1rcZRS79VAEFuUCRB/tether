@@ -76,7 +76,7 @@ async fn insist<T, A: Future<Output = Result<T>>>(ask: impl Fn() -> A) -> Result
     let begun = Instant::now();
     loop {
         match ask().await {
-            Err(error) if error.is_temporary() && begun.elapsed() < CALL_TRIES => {
+            Err(error) if error.is_temporary() && !matches!(error, Error::Behind) && begun.elapsed() < CALL_TRIES => {
                 tracing::info!("trying again for the call: {error}");
                 tokio::time::sleep(Duration::from_millis(500)).await;
             }
@@ -94,10 +94,6 @@ pub(crate) fn group_devices(group: &MlsGroup) -> Vec<(String, String)> {
             proto::parse_credential_identity(credential.identity())
         })
         .collect()
-}
-
-pub(crate) fn is_stale(error: &Error) -> bool {
-    error.code() == Some("stale_epoch")
 }
 
 pub(crate) fn store_message(connection: &Connection, message: &Message) -> Result<bool> {
@@ -123,6 +119,17 @@ pub(crate) fn store_message(connection: &Connection, message: &Message) -> Resul
     if inserted > 0 {
         // Who came and went is no message to be read.
         let notice = matches!(message.body, MessageBody::Notice { .. });
+        // Whoever it's from is in it, so it has got somewhere. Newer devices
+        // of this account may not be.
+        if !notice
+            && message.status != MessageStatus::Sending
+            && connection.execute(
+                "UPDATE conversations SET dm_peer = NULL WHERE group_id = ?1 AND dm_peer IS NOT NULL",
+                params![message.conversation_id],
+            )? > 0
+        {
+            todo::add(connection, Task::OwnDevices, "", "", "")?;
+        }
         connection.execute(
             "UPDATE conversations SET last_activity = MAX(last_activity, ?2), unread = unread + ?3 WHERE group_id = ?1",
             params![message.conversation_id, message.received_at, i64::from(!message.outgoing && !notice)],
@@ -332,6 +339,8 @@ impl Client {
             if !self.in_group(id, &peer)? {
                 return Err(cant_be_reached(&username(&self.db(), &peer)));
             }
+        } else {
+            todo::add(&self.db(), Task::OwnDevices, "", "", "")?;
         }
         self.run_tasks(&[&[Task::Meta]], Some(id)).await
     }
@@ -592,7 +601,7 @@ impl Client {
             let path = format!("/v1/groups/{id}/proposals");
             match self.api().post_empty(&path, &SendProposal { proposal }).await {
                 Ok(()) => return Ok(()),
-                Err(error) if is_stale(&error) => self.sync_inbox_locked().await?,
+                Err(Error::Server { current_epoch: Some(epoch), .. }) => self.catch_up_with(id, epoch).await?,
                 Err(error) if out(&error) => return Ok(()),
                 Err(error) => return Err(error),
             }
@@ -734,7 +743,7 @@ impl Client {
     }
 
     /// Make a new MLS group holding only this device, and register it.
-    async fn new_group(&self, kind: ConversationKind, name: Option<&str>) -> Result<String> {
+    pub(crate) async fn new_group(&self, kind: ConversationKind, name: Option<&str>) -> Result<String> {
         let mut raw = [0u8; 16];
         rand::thread_rng().fill_bytes(&mut raw);
         let id = hex::encode(raw);
@@ -776,6 +785,9 @@ impl Client {
         ) -> Result<Option<(MlsMessageOut, Option<MlsMessageOut>)>>,
     {
         self.settle_pending_commit(conversation_id).await?;
+        if self.still_behind(conversation_id).await? {
+            return Err(Error::Behind);
+        }
         for _ in 0..ATTEMPTS {
             let built = self.change_groups(|_, provider| {
                 let mut group = load_group(provider, conversation_id)?;
@@ -817,11 +829,26 @@ impl Client {
                     self.emit(Event::ConversationsChanged);
                     return Ok(true);
                 }
-                Err(error) if is_stale(&error) => self.sync_inbox_locked().await?,
+                Err(Error::Server { current_epoch: Some(epoch), .. }) => {
+                    self.catch_up_with(conversation_id, epoch).await?
+                }
                 Err(error) => return Err(error),
             }
         }
         Err(Error::Invalid("The conversation kept changing. Try again.".into()))
+    }
+
+    /// The server says a group has changed, up to `epoch`: get what's new.
+    async fn catch_up_with(&self, conversation_id: &str, epoch: u64) -> Result<()> {
+        self.sync_inbox_locked().await?;
+        let connection = self.db();
+        // Everything there was is in: what's missing isn't coming.
+        if load_group(&Provider::new(self.crypto(), &connection), conversation_id)?.epoch().as_u64() < epoch {
+            crate::behind::lost_track(&connection, conversation_id)?;
+            self.inner.news.notify_one();
+            return Err(Error::Behind);
+        }
+        Ok(())
     }
 
     /// Apply this device's own change, which the server has made.
@@ -833,19 +860,13 @@ impl Client {
         events: &mut Vec<Event>,
     ) -> Result<()> {
         let provider = Provider::new(self.crypto(), connection);
-        let users =
-            |group: &MlsGroup| -> BTreeSet<String> { group_devices(group).into_iter().map(|(user, _)| user).collect() };
-        let before = users(group);
+        let before = group_devices(group);
         group.merge_pending_commit(&provider).map_err(Error::crypto)?;
-        let after = users(group);
+        let (came, went) = crate::behind::came_and_went(connection, group, &before, crate::now_ms())?;
         let me = &self.account().user_id;
         // Not for the people added to a brand-new conversation.
-        if before.iter().any(|user| user != me) {
-            for (changed, joined) in after
-                .difference(&before)
-                .map(|user| (user, true))
-                .chain(before.difference(&after).map(|user| (user, false)))
-            {
+        if before.iter().any(|(user, _)| user != me) {
+            for (changed, joined) in came.iter().map(|user| (user, true)).chain(went.iter().map(|user| (user, false))) {
                 let name = crate::sync::username_or(connection, changed, "Someone");
                 let text = if joined { format!("{name} joined.") } else { format!("{name} left.") };
                 crate::sync::add_notice(connection, conversation_id, text, None, events)?;
@@ -908,12 +929,15 @@ impl Client {
         self.change_groups(|connection, provider| {
             let mut group = load_group(provider, conversation_id)?;
             if status.is_some_and(|status| status.epoch > epoch) {
-                self.merge_late(connection, &mut group, conversation_id, &mut events)
+                self.merge_late(connection, &mut group, conversation_id, &mut events)?;
+                // Unless it was someone else's, which this device missed.
+                crate::behind::lost_track(connection, conversation_id)
             } else {
                 group.clear_pending_commit(provider.storage()).map_err(Error::crypto)
             }
         })?;
         events.into_iter().for_each(|event| self.emit(event));
+        self.inner.news.notify_one();
         Ok(())
     }
 
@@ -1012,15 +1036,18 @@ impl Client {
             params![conversation_id],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )?;
-        let named_at = (named_at > 0).then_some(named_at);
         let kind = if kind == "dm" { payload::ConversationKind::Dm } else { payload::ConversationKind::Group };
         let picture = match kind {
             payload::ConversationKind::Group => crate::profile::profile_of(&self.db(), conversation_id)?,
             payload::ConversationKind::Dm => None,
         };
-        self.send_envelope(conversation_id, &Envelope::new(Body::Meta { kind, name, named_at, picture }), false)
-            .await
-            .map(drop)
+        self.send_envelope(
+            conversation_id,
+            &Envelope::new(Body::Meta { kind, name, named_at: Some(named_at), picture }),
+            false,
+        )
+        .await
+        .map(drop)
     }
 
     /// Encrypt and send. Caller holds the op lock. Returns the server's time.
@@ -1071,7 +1098,13 @@ impl Client {
         let start = matches!(envelope.body, Body::Call { action: CallAction::Start { .. }, .. });
         let once = (start || matches!(envelope.body, Body::Text { .. } | Body::Attachment(_)))
             .then(|| hex::encode(&Sha256::digest(format!("tether once {}", envelope.id))[..16]));
+        if self.is_left(conversation_id)? {
+            return Err(left());
+        }
         self.settle_pending_commit(conversation_id).await?;
+        if self.still_behind(conversation_id).await? {
+            return Err(Error::Behind);
+        }
         for _ in 0..ATTEMPTS {
             // `None` when something else has to happen first.
             let message = self.change_groups(|_, provider| {
@@ -1109,7 +1142,17 @@ impl Client {
                 };
             match result {
                 Ok(accepted) => return Ok(accepted.server_time),
-                Err(error) if is_stale(&error) => self.sync_inbox_locked().await?,
+                Err(Error::Server { current_epoch: Some(epoch), .. }) => {
+                    self.catch_up_with(conversation_id, epoch).await?
+                }
+                // Taken out, without having heard so.
+                Err(error) if error.code() == Some("not_member") && !self.is_left(conversation_id)? => {
+                    self.sync_inbox_locked().await?;
+                    if !self.is_out(conversation_id)? {
+                        self.is_out_of(conversation_id)?;
+                    }
+                    return Err(left());
+                }
                 Err(error) => return Err(error),
             }
         }
@@ -1877,6 +1920,13 @@ impl Client {
         let mut warning = warning;
         if members.iter().any(|member| member.key_changed) {
             warning.get_or_insert_with(|| "Someone's safety number changed. Compare it again.".into());
+        }
+        if state == "active" && crate::behind::has_asked(&connection, conversation_id)? {
+            warning = Some(
+                "This device missed something in this chat, and can't read what's new until it's added again. \
+                 That happens by itself once someone else here is online."
+                    .into(),
+            );
         }
         Ok(Conversation {
             id: conversation_id.to_owned(),

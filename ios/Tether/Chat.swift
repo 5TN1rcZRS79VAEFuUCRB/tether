@@ -57,6 +57,7 @@ struct ChatView: View {
     /// laying out a long one can take seconds. Only from iOS 18 on is there
     /// a way to tell when it has.
     @State private var opening = true
+    @State private var place = Place()
     private static let page: UInt32 = 300
     /// Opening a chat, at most this many are loaded to show where you left off.
     private static let mostUnread: UInt32 = 2000
@@ -100,7 +101,7 @@ struct ChatView: View {
             .defaultScrollAnchor(.bottom)
             .scrollDismissesKeyboard(.interactively)
             .modifier(FollowNewest(
-                newest: messages.last, leftOff: leftOff, goneDown: goneDown, scroll: scroll,
+                newest: messages.last, leftOff: leftOff, goneDown: goneDown, scroll: scroll, place: place,
                 following: $following, away: $away, opening: $opening
             ))
             .overlay(alignment: .bottomTrailing) { if away { downButton } }
@@ -384,39 +385,45 @@ struct ChatView: View {
     private func show(_ wanted: String, _ scroll: ScrollViewProxy) async {
         // Asked for while the chat is still opening.
         for _ in 0..<100 where conversation == nil { try? await Task.sleep(for: .milliseconds(50)) }
-        following = false
-        opening = false
         let far = !messages.contains { $0.id == wanted }
+        // Finding its place anew: nothing takes it back to the newest message.
+        let settling = far || opening && Date.now.timeIntervalSince(openedAt) < 10
+        following = false
+        opening = settling
+        place.goingTo = wanted
         if far {
             let (client, id) = (client, id)
             guard let depth = (try? await offMain { try client.depth(conversationId: id, messageId: wanted) }).flatMap({ $0 }) else {
                 error = "That message isn't on this \(UIDevice.current.model) any more."
+                opening = false
                 return
             }
             limit = max(limit, depth + 50)
             await reload()
+            // Unless more were asked for meanwhile: then they come with those.
+            for _ in 0..<100 where !messages.contains(where: { $0.id == wanted }) { try? await Task.sleep(for: .milliseconds(50)) }
         }
+        guard !Task.isCancelled else { return }
         // One of an album, or of several deleted, is shown with the first of them.
         let album = albumsOf(messages).first { $0.value.contains { $0.id == wanted } }?.key
         let deleted = deletedRuns(messages, newFrom: newFrom)
         let alone = album != nil || deleted[wanted] != 0
-        let place = album ?? (alone ? wanted : messages.prefix { $0.id != wanted }.last { (deleted[$0.id] ?? 0) > 0 }?.id ?? wanted)
-        if far || Date.now.timeIntervalSince(openedAt) < 1.5 {
-            // The messages on the way there aren't laid out yet, so how far
-            // it is only shows as it gets there.
-            for _ in 0..<4 {
-                scroll.scrollTo(place, anchor: .center)
-                try? await Task.sleep(for: .milliseconds(80))
-            }
+        let row = album ?? (alone ? wanted : messages.prefix { $0.id != wanted }.last { (deleted[$0.id] ?? 0) > 0 }?.id ?? wanted)
+        withAnimation { highlighted = row }
+        if settling {
+            await place.go(to: row, at: .center, scroll) { opening && !following }
+            // Unless another was asked for meanwhile.
+            guard !Task.isCancelled else { return }
+            if #available(iOS 18, *), opening { following = place.short < 60 }
+            opening = false
         } else {
-            withAnimation { scroll.scrollTo(place, anchor: .center) }
+            withAnimation { scroll.scrollTo(row, anchor: .center) }
         }
-        withAnimation { highlighted = place }
         // Before iOS 18 nothing tells when the person scrolls back down.
         if #unavailable(iOS 18) { following = true }
         Task {
             try? await Task.sleep(for: .seconds(1.8))
-            if highlighted == place { withAnimation { highlighted = nil } }
+            if highlighted == row { withAnimation { highlighted = nil } }
         }
     }
 
@@ -568,6 +575,32 @@ struct ChatView: View {
     }
 }
 
+/// Where the chat is. Written at every step of a scroll, which draws nothing anew.
+@MainActor
+private final class Place {
+    /// How far it is from here to the end. Only known from iOS 18 on.
+    var short: CGFloat = 0
+    /// The row it's finding its way to.
+    var goingTo: String?
+
+    /// Go to a row without gliding. What's on the way there isn't laid out
+    /// yet, so where it is only shows as it gets there: until it has stayed
+    /// put for a second, or `wanted` no more.
+    func go(to row: String, at anchor: UnitPoint, _ scroll: ScrollViewProxy, while wanted: () -> Bool) async {
+        goingTo = row
+        var steady = 0, before: CGFloat = .infinity
+        // Before iOS 18 nothing tells that a finger wants to go elsewhere.
+        var tries = 4
+        if #available(iOS 18, *) { tries = 200 }
+        for _ in 0..<tries where steady < 10 && goingTo == row && wanted() && !Task.isCancelled {
+            scroll.scrollTo(row, anchor: anchor)
+            try? await Task.sleep(for: .milliseconds(100))
+            steady = abs(short - before) < 1 ? steady + 1 : 0
+            before = short
+        }
+    }
+}
+
 /// Keeps the newest message in view as messages come, pictures load and the
 /// keyboard opens, unless you've scrolled away from it.
 private struct FollowNewest: ViewModifier {
@@ -580,13 +613,13 @@ private struct FollowNewest: ViewModifier {
     /// How often you asked for the newest message, wherever it is from here.
     let goneDown: Int
     let scroll: ScrollViewProxy
+    let place: Place
     @Binding var following: Bool
     /// Well up from the newest message.
     @Binding var away: Bool
     @Binding var opening: Bool
     /// The first messages came.
     @State private var begun = false
-    @State private var place = Place()
     /// When going to the newest message was last asked for from here.
     @State private var asked = Date.distantPast
     /// One is going on, for as long as it takes: on a busy phone that can be seconds.
@@ -667,7 +700,7 @@ private struct FollowNewest: ViewModifier {
                 }
                 .task(id: begun) {
                     guard begun else { return }
-                    if let leftOff { return await open(at: leftOff) }
+                    if let leftOff, place.goingTo == nil { return await open(at: leftOff) }
                     // Until it has stayed at its end for a second, but not forever.
                     var steady = 0
                     for _ in 0..<200 where steady < 10 && opening && following {
@@ -675,7 +708,8 @@ private struct FollowNewest: ViewModifier {
                         steady = place.short > 8 ? 0 : steady + 1
                         try? await Task.sleep(for: .milliseconds(100))
                     }
-                    if !Task.isCancelled { opening = false }
+                    // Unless it's on its way to a message meanwhile.
+                    if !Task.isCancelled, following { opening = false }
                 }
                 .onScrollGeometryChange(for: Bool.self) {
                     $0.contentSize.height + $0.contentInsets.bottom - $0.visibleRect.maxY > $0.containerSize.height / 2
@@ -696,11 +730,8 @@ private struct FollowNewest: ViewModifier {
                 }
         } else {
             moved.task(id: begun) {
-                guard begun, let leftOff else { return }
-                for _ in 0..<4 {
-                    scroll.scrollTo(leftOff, anchor: Self.leftOffAt)
-                    try? await Task.sleep(for: .milliseconds(80))
-                }
+                guard begun, let leftOff, place.goingTo == nil else { return }
+                await place.go(to: leftOff, at: Self.leftOffAt, scroll) { true }
             }
         }
     }
@@ -709,24 +740,11 @@ private struct FollowNewest: ViewModifier {
     private static let leftOffAt = UnitPoint(x: 0.5, y: 0.12)
 
     private func open(at row: String) async {
-        // What's on the way there isn't laid out yet, so where it is only
-        // shows as it gets there: until it has stayed put for a second.
-        var steady = 0, before: CGFloat = .infinity
-        for _ in 0..<200 where steady < 10 && opening && !following {
-            scroll.scrollTo(row, anchor: Self.leftOffAt)
-            try? await Task.sleep(for: .milliseconds(100))
-            steady = abs(place.short - before) < 1 ? steady + 1 : 0
-            before = place.short
-        }
-        guard !Task.isCancelled, opening else { return }
+        await place.go(to: row, at: Self.leftOffAt, scroll) { opening && !following }
+        // Unless it's on its way to a message meanwhile.
+        guard !Task.isCancelled, opening, place.goingTo == row else { return }
         opening = false
         following = place.short < 60
-    }
-
-    /// Written at every step of a scroll, which draws nothing anew.
-    private final class Place {
-        /// How far it is from here to the end.
-        var short: CGFloat = 0
     }
 
     private func toNewest(animated: Bool) {

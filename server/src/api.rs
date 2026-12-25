@@ -957,8 +957,7 @@ async fn group_status(
     Auth(caller): Auth,
     Path(group_id): Path<String>,
 ) -> AppResult<Json<GroupStatus>> {
-    let epoch = state.db.call(move |connection| ds::status(connection, &caller, &group_id)).await?;
-    Ok(Json(GroupStatus { epoch }))
+    Ok(Json(state.db.call(move |connection| ds::status(connection, &caller, &group_id)).await?))
 }
 
 async fn send_proposal(

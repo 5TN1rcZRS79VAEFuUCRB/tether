@@ -163,10 +163,15 @@ impl Client {
     }
 
     /// Whether something said here (or done to a message) still has to reach
-    /// the others.
+    /// the others, and can now.
     pub fn anything_to_send(&self) -> Result<bool> {
         let connection = self.db();
-        Ok(!waiting(&connection, None)?.is_empty() || todo::anything_to_tell(&connection)?)
+        for message in waiting(&connection, None)? {
+            if !crate::behind::is_behind(&connection, &message.conversation_id)? {
+                return Ok(true);
+            }
+        }
+        todo::anything_to_tell(&connection)
     }
 
     /// Catch up and send everything that's waiting, once: for an app that's
@@ -184,6 +189,10 @@ impl Client {
         self.give_up_on_old_ones()?;
         let ready = waiting(&self.db(), conversation_id)?;
         for message in ready.iter().filter(|message| needs_upload(&message.body).is_none()) {
+            // The others don't wait for that one.
+            if self.is_behind(&message.conversation_id)? {
+                continue;
+            }
             if let Err(error) = self.send_one(&message.conversation_id, &message.message_id).await {
                 if error.is_temporary() {
                     return Err(error);

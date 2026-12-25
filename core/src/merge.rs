@@ -112,7 +112,17 @@ pub(crate) fn merge_duplicate_dms(provider: &Provider, connection: &Connection, 
 }
 
 fn merge(connection: &Connection, keep: &str, duplicate: &str) -> Result<()> {
+    // As a part of the one that's going on, if there is one.
+    if !connection.is_autocommit() {
+        return merge_in(connection, keep, duplicate);
+    }
     let transaction = connection.unchecked_transaction()?;
+    merge_in(&transaction, keep, duplicate)?;
+    transaction.commit()?;
+    Ok(())
+}
+
+fn merge_in(transaction: &Connection, keep: &str, duplicate: &str) -> Result<()> {
     // Calls keep their own group.
     transaction.execute(
         "INSERT OR IGNORE INTO call_groups (call_id, group_id)
@@ -148,10 +158,10 @@ fn merge(connection: &Connection, keep: &str, duplicate: &str) -> Result<()> {
          WHERE group_id = ?1",
         params![keep, duplicate],
     )?;
+    // With what was merged into that one before.
     transaction.execute(
-        "UPDATE conversations SET merged_into = ?1, unread = 0 WHERE group_id = ?2",
+        "UPDATE conversations SET merged_into = ?1, unread = 0 WHERE group_id = ?2 OR merged_into = ?2",
         params![keep, duplicate],
     )?;
-    transaction.commit()?;
     Ok(())
 }
