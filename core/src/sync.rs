@@ -1089,7 +1089,7 @@ impl Client {
                     serde_json::from_str(&todo.detail).map_err(|error| Error::Invalid(error.to_string()))?;
                 let quiet = matches!(envelope.body, Body::Preview { .. });
                 let time = self.send_envelope_with(id, &envelope, false, quiet).await?;
-                self.note_said(&envelope.body, time)
+                self.note_said(id, &envelope.body, time)
             }
             Task::Read => self.send_read(id, todo.detail.parse().unwrap_or_default()).await,
             Task::Answer => self.note_answered(id, about, todo.detail.parse().unwrap_or_default()).map(drop),
@@ -1126,16 +1126,18 @@ impl Client {
 
     /// The server's time of what this device did to a message, to compare
     /// with what the account's other devices did.
-    fn note_said(&self, body: &Body, time: i64) -> Result<()> {
+    fn note_said(&self, group_id: &str, body: &Body, time: i64) -> Result<()> {
         let me = &self.account().user_id;
+        let id = crate::merge::shown_in(&self.db(), group_id)?;
         match body {
             Body::Edit { target, .. } => self.db().execute(
-                "UPDATE messages SET edited_at = ?2 WHERE id = ?1 AND sender_user_id = ?3 AND edited_at IS NOT NULL",
-                params![target, time, me],
+                "UPDATE messages SET edited_at = ?2
+                 WHERE group_id = ?4 AND id = ?1 AND sender_user_id = ?3 AND edited_at IS NOT NULL",
+                params![target, time, me, id],
             )?,
             Body::Reaction { target, .. } => self.db().execute(
-                "UPDATE reactions SET at = ?2 WHERE message_id = ?1 AND user_id = ?3",
-                params![target, time, me],
+                "UPDATE reactions SET at = ?2 WHERE group_id = ?4 AND message_id = ?1 AND user_id = ?3",
+                params![target, time, me, id],
             )?,
             _ => 0,
         };
