@@ -99,7 +99,8 @@ android {
     sourceSets["main"].kotlin.directories.add(bindingsOut.get().asFile.path)
 }
 
-// The Rust core: build it for the phone's CPUs, then write its Kotlin bindings.
+// The Rust core: build it for the phone's CPUs, then write the Kotlin bindings of
+// what goes into the APK.
 // With -PforEmulator only for the emulator, which takes far less time.
 val buildCore by tasks.registering(Exec::class) {
     workingDir = repo
@@ -123,7 +124,7 @@ val coreBindings by tasks.registering(Exec::class) {
     workingDir = repo
     commandLine(
         "cargo", "run", "-q", "-p", "tether-ffi", "--features", "bindgen", "--bin", "uniffi-bindgen", "--",
-        "generate", "--library", "$repo/target/x86_64-linux-android/release/libtether_ffi.so",
+        "generate", "--library", jniOut.get().file("x86_64/libtether_ffi.so").asFile.path,
         "--language", "kotlin", "--no-format", "--out-dir", bindingsOut.get().asFile.path,
     )
 }
