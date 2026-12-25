@@ -279,8 +279,7 @@ void AdmProxy::SwitchPlayoutMode() {
       synthetic_adm_->StopPlayout();
     }
     if (platform_adm_) {
-      FindPlayoutDevice();
-      platform_adm_->InitPlayout();
+      OpenPlayoutDevice();
       platform_adm_->StartPlayout();
     }
   } else {
@@ -303,8 +302,7 @@ void AdmProxy::SwitchRecordingAdm() {
   // Start if new ADM supports recording
   auto* adm = RecordingAdm();
   if (adm) {
-    FindRecordingDevice();
-    adm->InitRecording();
+    OpenRecordingDevice();
     adm->StartRecording();
   } else {
     recording_ = false;
@@ -594,6 +592,32 @@ void AdmProxy::FindRecordingDevice() {
   }
 }
 
+int32_t AdmProxy::OpenPlayoutDevice() {
+  FindPlayoutDevice();
+  int32_t result = platform_adm_->InitPlayout();
+  if (result != 0 && chosen_playout_device_ &&
+      !chosen_playout_device_->empty() &&
+      !platform_adm_->PlayoutIsInitialized()) {
+    RTC_LOG(LS_WARNING) << "AdmProxy: the chosen speakers can't be opened";
+    UsePlayoutDevice(kDefault);
+    result = platform_adm_->InitPlayout();
+  }
+  return result;
+}
+
+int32_t AdmProxy::OpenRecordingDevice() {
+  FindRecordingDevice();
+  int32_t result = platform_adm_->InitRecording();
+  if (result != 0 && chosen_recording_device_ &&
+      !chosen_recording_device_->empty() &&
+      !platform_adm_->RecordingIsInitialized()) {
+    RTC_LOG(LS_WARNING) << "AdmProxy: the chosen microphone can't be opened";
+    UseRecordingDevice(kDefault);
+    result = platform_adm_->InitRecording();
+  }
+  return result;
+}
+
 int32_t AdmProxy::PlayoutIsAvailable(bool* available) {
   return RunOnWorker([this, available] {
     RTC_DCHECK_RUN_ON(worker_thread_);
@@ -609,8 +633,7 @@ int32_t AdmProxy::InitPlayout() {
   return RunOnWorker([this] {
     RTC_DCHECK_RUN_ON(worker_thread_);
     if (IsPlatformPlayoutActive()) {
-      FindPlayoutDevice();
-      return platform_adm_->InitPlayout();
+      return OpenPlayoutDevice();
     }
     // Synthetic mode
     if (synthetic_adm_) {
@@ -651,8 +674,7 @@ int32_t AdmProxy::InitRecording() {
       // Return success to avoid breaking WebRTC's initialization flow
       return 0;
     }
-    FindRecordingDevice();
-    return adm->InitRecording();
+    return OpenRecordingDevice();
   });
 }
 

@@ -211,8 +211,13 @@ their caption. The phone apps work the same way, also with GIFs and pictures
 that come from the keyboard. GIFs move in the chat and on the whole screen,
 unless animations are turned off on the device.
 
-Calls use the microphone and speakers through PulseAudio or PipeWire. Each
-call's media is encrypted with a key only the conversation's devices can
+Calls use the microphone and speakers through PulseAudio or PipeWire: the
+system's default ones, or those chosen in Settings, under Sound, where both can
+be tried. A call that's on follows a change there, and while a chosen one isn't
+plugged in, calls use the default. Ringing and the app's other sounds always
+come from the default speakers.
+
+Each call's media is encrypted with a key only the conversation's devices can
 derive; a person whose device can't decrypt shows as "Can't decrypt" in the
 call window. Click someone to make them large, or double-click for full
 screen, where the buttons hide until the mouse moves. The shortcuts, such as
@@ -224,7 +229,7 @@ the computer itself. The noise is removed by
 network built into the app; a computer too slow for it falls back to WebRTC's
 simpler noise suppression. It takes music for noise too: to play some into a
 call, through a virtual cable for instance, turn off Remove Background Noise in
-Settings, Microphone. Taking out the echo costs some of the voice while others
+Settings, Sound. Taking out the echo costs some of the voice while others
 talk, so it's only done where the microphone really hears the speakers; with
 headphones on, the voice is left as it is. Every packet of sound also carries
 copies of the two before it, so a poor connection is heard much less.

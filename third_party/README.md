@@ -28,9 +28,11 @@ Each change is marked with a `Tether:` comment.
 - `webrtc-sys`: `set_microphone_processing`, `set_microphone_volume` and
   `use_default_microphone` (`include/livekit/peer_connection_factory.h`,
   `src/peer_connection_factory.cpp`, `src/peer_connection_factory.rs`) change
-  the microphone's processing, volume and device.
-- `libwebrtc`: `native::microphone` (`src/native/microphone.rs`) makes them
-  available from Rust.
+  the microphone's processing, volume and device, and `use_default_speakers`
+  what calls play on.
+- `libwebrtc`: `native::microphone` and `native::speakers`
+  (`src/native/microphone.rs`, `src/native/speakers.rs`) make them available
+  from Rust.
 - `webrtc-sys`: the audio device proxy (`src/adm_proxy.cpp`) swaps Windows'
   "communications" device for the everyday default, so calls don't make
   Windows turn every other app down.
@@ -41,7 +43,11 @@ Each change is marked with a `Tether:` comment.
   (`ChooseRecordingDevice`, `ChoosePlayoutDevice` in `src/adm_proxy.cpp`) stay
   the chosen ones. As a call connects, WebRTC selects the default devices, and
   did so over the app's choice. Nor does it matter anymore if others are plugged
-  in or out before the device is opened.
+  in or out before the device is opened. If it can't be opened, the default one
+  is (`OpenRecordingDevice`, `OpenPlayoutDevice`).
+- `webrtc-sys`: a device's name may be too long for WebRTC, which cuts it, also
+  in the middle of a character (`src/audio_device_controller.cpp`). That ended
+  the app.
 - `webrtc-sys`: the microphone goes through `MicrophoneProcessing`
   (`include/livekit/microphone_processing.h`, `src/microphone_processing.cpp`)
   instead of WebRTC's usual processing: echo removal at the full 48 kHz, then
@@ -73,6 +79,9 @@ Each change is marked with a `Tether:` comment.
 - `livekit`: a sound with two channels is announced as one
   (`src/room/participant/local_participant.rs`). Otherwise the server has it
   sent in mono in most calls.
+- `livekit`: switching to a microphone or speakers that have just gone
+  (`src/platform_audio/mod.rs`) goes on with the ones from before instead of
+  leaving the call without.
 - `livekit`: when nobody watches a video at its full size, a stream with
   several sizes in it drops the bigger ones (`layered_encoding` in
   `src/room/track/local_video_track.rs`); LiveKit does that only for sizes

@@ -326,6 +326,7 @@ impl Engine {
             match PlatformAudio::new() {
                 Ok(audio) => {
                     microphone::choose(&audio);
+                    microphone::choose_speakers(&audio);
                     microphone::process();
                     // Not worth waiting for: joining goes on meanwhile.
                     tokio::task::spawn_blocking(microphone::prepare);
@@ -600,12 +601,17 @@ impl Engine {
         }
     }
 
-    /// Follow a change in the microphone settings. Can take a moment.
-    pub fn microphone_changed(&self, change: microphone::Change) {
+    /// Follow a change in the sound settings. Can take a moment.
+    pub fn sound_changed(&self, change: microphone::Change) {
         let _runtime = crate::rt::runtime().enter();
-        if change == microphone::Change::Device {
+        if matches!(change, microphone::Change::Device | microphone::Change::Speakers) {
             if let Some(audio) = &self.audio {
-                microphone::choose(audio);
+                if change == microphone::Change::Device {
+                    microphone::choose(audio);
+                } else {
+                    microphone::choose_speakers(audio);
+                }
+                microphone::look_for_echo();
             }
             return;
         }
