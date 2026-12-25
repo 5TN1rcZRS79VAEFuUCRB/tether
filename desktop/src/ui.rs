@@ -427,7 +427,7 @@ impl Ui {
         toasts.set_child(Some(&split));
         window.set_content(Some(&toasts));
         let narrow =
-            adw::Breakpoint::new(adw::BreakpointCondition::parse("max-width: 640sp").expect("valid condition"));
+            adw::Breakpoint::new(adw::BreakpointCondition::parse("max-width: 660sp").expect("valid condition"));
         narrow.add_setter(&split, "collapsed", Some(&true.to_value()));
         narrow.add_setter(&first_chat, "visible", Some(&true.to_value()));
         window.add_breakpoint(narrow);
