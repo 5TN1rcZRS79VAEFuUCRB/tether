@@ -60,6 +60,11 @@ impl Settings {
             return settings;
         }
         settings.device = file.string(GROUP, "device").ok().map(String::from).filter(|name| !name.is_empty());
+        // Tether used to list what the speakers play as microphones too. Of a
+        // virtual cable, whoever chose that end meant the other.
+        if let Some(name) = &mut settings.device {
+            *name = name.replacen(" Input (VB-Audio", " Output (VB-Audio", 1);
+        }
         if let Ok(volume) = file.double(GROUP, "volume")
             && volume.is_finite()
         {
@@ -237,11 +242,15 @@ fn devices() -> Vec<(String, gst::Device)> {
     let mut found: Vec<(String, gst::Device)> = Vec::new();
     for device in monitor.devices() {
         let name = device.display_name().to_string();
-        // What the speakers play, offered as a microphone.
-        let playing = device
-            .properties()
-            .is_some_and(|properties| properties.get::<String>("device.class").is_ok_and(|class| class == "monitor"));
-        if !playing && !name.is_empty() && !found.iter().any(|(other, _)| *other == name) {
+        // What the speakers play, offered as a microphone, and the default
+        // under a name of its own: calls know neither.
+        let other = device.properties().is_some_and(|properties| {
+            let yes = |name| properties.get::<bool>(name).unwrap_or(false);
+            properties.get::<&str>("device.class").is_ok_and(|class| class == "monitor")
+                || yes("wasapi2.device.loopback")
+                || yes("device.default") && properties.name() == "wasapi2-proplist"
+        });
+        if !other && !name.is_empty() && !found.iter().any(|(other, _)| *other == name) {
             found.push((name, device));
         }
     }
@@ -398,7 +407,7 @@ pub fn page(changed: impl Fn(Change) + 'static) -> adw::PreferencesPage {
     let switch = |title: &str, subtitle: &str, on: bool| {
         adw::SwitchRow::builder().title(title).subtitle(subtitle).active(on).build()
     };
-    let noise = switch("Remove Background Noise", "Fans, typing and hum", current.noise_suppression);
+    let noise = switch("Remove Background Noise", "Fans, typing and hum, but also music", current.noise_suppression);
     let echo = switch("Remove Echo", "Keep this on unless you wear headphones", current.echo_cancellation);
     let gain = switch("Automatic Volume", "Evens out loud and quiet speech", current.auto_gain);
 
@@ -556,6 +565,8 @@ mod tests {
         assert_eq!(Settings::parse(&Settings::default().text()), Settings::default());
         assert_eq!(Settings::parse("nonsense"), Settings::default());
         assert_eq!(Settings::parse("[Microphone]\nvolume=90\n").volume, LOUDEST);
+        let cable = Settings::parse("[Microphone]\ndevice=CABLE Input (VB-Audio Virtual Cable)\n").device;
+        assert_eq!(cable.as_deref(), Some("CABLE Output (VB-Audio Virtual Cable)"), "the end that can be recorded");
     }
 
     #[test]
