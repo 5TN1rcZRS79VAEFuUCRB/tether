@@ -603,14 +603,14 @@ final class ChatTests: XCTestCase {
         wait(message)
         message.tap()
         message.typeText("look at https://example.org please")
-        app.typeKey(.return, modifierFlags: [])
         let mine = app.scrollViews.staticTexts["look at https://example.org please"].firstMatch
-        if !mine.waitForExistence(timeout: 5) {
-            shot("12-return")
-            XCTFail("Return on a keyboard sends")
-            app.buttons["Send"].tap()
-            wait(mine, 10)
+        // A test has no keyboard of its own on an iPhone.
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            app.typeKey(.return, modifierFlags: [])
+            XCTAssert(mine.waitForExistence(timeout: 5), "Return on a keyboard sends")
         }
+        if !mine.exists { app.buttons["Send"].tap() }
+        wait(mine, 10)
         sleep(2)
         hold(mine, for: app.buttons["Copy Link"])
         shot("12-menu")
