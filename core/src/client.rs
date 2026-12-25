@@ -865,20 +865,19 @@ impl Client {
 
 pub(crate) fn person(connection: &Connection, user_id: &str) -> Result<Option<Person>> {
     Ok(connection
-        .query_row(
+        .prepare_cached(
             "SELECT user_id, username, verified, key_changed, contact, blocked FROM users WHERE user_id = ?1",
-            params![user_id],
-            |row| {
-                Ok(Person {
-                    user_id: row.get(0)?,
-                    username: row.get(1)?,
-                    verified: row.get(2)?,
-                    key_changed: row.get(3)?,
-                    contact: row.get(4)?,
-                    blocked: row.get(5)?,
-                })
-            },
-        )
+        )?
+        .query_row(params![user_id], |row| {
+            Ok(Person {
+                user_id: row.get(0)?,
+                username: row.get(1)?,
+                verified: row.get(2)?,
+                key_changed: row.get(3)?,
+                contact: row.get(4)?,
+                blocked: row.get(5)?,
+            })
+        })
         .optional()?)
 }
 

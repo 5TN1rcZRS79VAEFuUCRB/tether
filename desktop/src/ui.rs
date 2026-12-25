@@ -2,7 +2,7 @@
 
 use std::{
     cell::{Cell, RefCell},
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     rc::Rc,
     time::{Duration, Instant},
 };
@@ -451,7 +451,7 @@ impl Ui {
         toasts.set_child(Some(&split));
         window.set_content(Some(&toasts));
         let narrow =
-            adw::Breakpoint::new(adw::BreakpointCondition::parse("max-width: 640sp").expect("valid condition"));
+            adw::Breakpoint::new(adw::BreakpointCondition::parse("max-width: 660sp").expect("valid condition"));
         narrow.add_setter(&split, "collapsed", Some(&true.to_value()));
         narrow.add_setter(&first_chat, "visible", Some(&true.to_value()));
         window.add_breakpoint(narrow);
@@ -1325,14 +1325,29 @@ impl Ui {
                 .map(|row| row.widget_name());
             let mut old: HashMap<String, (Listed, gtk::ListBoxRow)> =
                 self.rows.take().into_iter().map(|row| (row.0.conversation.id.clone(), row)).collect();
-            self.list.remove_all();
+            // Only what's different is taken out: with hundreds of chats, all
+            // of them would take a while each time someone types.
+            let same = |shown: &&Listed| old.get(&shown.conversation.id).is_some_and(|(before, _)| before == *shown);
+            let same: HashSet<&str> = wanted.iter().filter(same).map(|shown| shown.conversation.id.as_str()).collect();
+            old.retain(|id, (_, row)| {
+                let stays = same.contains(id.as_str());
+                if !stays {
+                    self.list.remove(row);
+                }
+                stays
+            });
             let mut rows = Vec::with_capacity(wanted.len());
-            for shown in wanted {
+            for (at, shown) in (0..).zip(wanted) {
                 let row = match old.remove(&shown.conversation.id) {
-                    Some((before, row)) if before == shown => row,
-                    _ => conversation_row(self, &shown),
+                    Some((_, row)) => row,
+                    None => conversation_row(self, &shown),
                 };
-                self.list.append(&row);
+                if self.list.row_at_index(at).as_ref() != Some(&row) {
+                    if row.parent().is_some() {
+                        self.list.remove(&row);
+                    }
+                    self.list.insert(&row, at);
+                }
                 rows.push((shown, row));
             }
             let refocus = rows.iter().find(|(_, row)| Some(row.widget_name()) == focused).map(|(_, row)| row.clone());
@@ -1784,7 +1799,8 @@ fn conversation_row(ui: &Rc<Ui>, shown: &Listed) -> gtk::ListBoxRow {
     let row_box = gtk::Box::new(gtk::Orientation::Horizontal, 12);
     row_box.append(&pictures::avatar(44, &conversation.title, picture.as_ref()));
     row_box.append(&text);
-    let row = gtk::ListBoxRow::builder().child(&row_box).build();
+    // Some texts are far higher than a line, with accents over accents.
+    let row = gtk::ListBoxRow::builder().child(&row_box).overflow(gtk::Overflow::Hidden).build();
     row.add_css_class("chat-row");
     if conversation.unread > 0 || conversation.marked_unread {
         row.add_css_class("unread");
@@ -1795,14 +1811,12 @@ fn conversation_row(ui: &Rc<Ui>, shown: &Listed) -> gtk::ListBoxRow {
         clone!(
             #[weak]
             ui,
-            #[weak]
-            row,
             #[strong]
             conversation,
             #[upgrade_or]
             None,
-            move || {
-                row.insert_action_group("conv", Some(&actions::group(&ui, &conversation.id)));
+            move |popover| {
+                popover.insert_action_group("conv", Some(&actions::group(&ui, &conversation.id)));
                 Some(actions::menu(&conversation, actions::From::List))
             }
         ),

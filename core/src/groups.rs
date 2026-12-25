@@ -1888,27 +1888,27 @@ impl Client {
     pub fn conversation(&self, conversation_id: &str) -> Result<Conversation> {
         let connection = self.db();
         type Row = (String, Option<String>, String, i64, i64, Option<String>, bool, bool, Option<i64>, bool);
+        // Kept ready: the list of chats asks for each of them.
         let (kind, name, state, last_activity, unread, warning, pinned, muted, muted_until, marked): Row = connection
-            .query_row(
+            .prepare_cached(
                 "SELECT kind, name, state, last_activity, unread, warning, pinned,
                  muted AND (muted_until IS NULL OR muted_until > ?2), muted_until, marked AND unread = 0
                  FROM conversations WHERE group_id = ?1",
-                params![conversation_id, crate::now_ms()],
-                |row| {
-                    Ok((
-                        row.get(0)?,
-                        row.get(1)?,
-                        row.get(2)?,
-                        row.get(3)?,
-                        row.get(4)?,
-                        row.get(5)?,
-                        row.get(6)?,
-                        row.get(7)?,
-                        row.get(8)?,
-                        row.get(9)?,
-                    ))
-                },
-            )
+            )?
+            .query_row(params![conversation_id, crate::now_ms()], |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get(5)?,
+                    row.get(6)?,
+                    row.get(7)?,
+                    row.get(8)?,
+                    row.get(9)?,
+                ))
+            })
             .optional()?
             .ok_or_else(|| Error::NotFound("That conversation".into()))?;
         let provider = Provider::new(self.crypto(), &connection);
@@ -1932,25 +1932,20 @@ impl Client {
         members.sort_by(|a, b| a.username.cmp(&b.username));
         let kind: ConversationKind =
             serde_json::from_value(serde_json::Value::String(kind)).unwrap_or(ConversationKind::Pending);
+        let name = name.map(|name| on_one_line(&name)).filter(|name| !name.is_empty());
         let title = match (&kind, name) {
             (ConversationKind::Group, Some(name)) => name,
             _ if members.is_empty() => "Just you".into(),
             _ => members.iter().map(|member| member.username.as_str()).collect::<Vec<_>>().join(", "),
         };
         let last_message = connection
-            .query_row(
+            .prepare_cached(
                 "SELECT body, sender_user_id, status = 'failed', received_at FROM messages
                  WHERE group_id = ?1 ORDER BY received_at DESC LIMIT 1",
-                params![conversation_id],
-                |row| {
-                    Ok((
-                        row.get::<_, String>(0)?,
-                        row.get::<_, String>(1)?,
-                        row.get::<_, bool>(2)?,
-                        row.get::<_, i64>(3)?,
-                    ))
-                },
-            )
+            )?
+            .query_row(params![conversation_id], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, bool>(2)?, row.get::<_, i64>(3)?))
+            })
             .optional()?;
         // A device joining or a change of keys isn't activity anyone would see.
         let last_activity = last_message.as_ref().map_or(last_activity, |(.., received_at)| *received_at);
@@ -2112,6 +2107,13 @@ impl Client {
         self.emit(Event::ConversationsChanged);
         Ok(())
     }
+}
+
+/// A group's name as apps show it. Some were pasted with line breaks in them,
+/// which would push apart what's around it.
+fn on_one_line(name: &str) -> String {
+    let words = name.split(|c: char| c.is_whitespace() || c.is_control());
+    words.filter(|word| !word.is_empty()).collect::<Vec<_>>().join(" ")
 }
 
 /// Everyone in a conversation (user ids, this account's included): from its

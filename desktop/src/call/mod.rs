@@ -1075,7 +1075,12 @@ fn ringing_dialog(
     avatar.add_css_class("call-ringing");
     avatar.set_halign(gtk::Align::Center);
     avatar.set_margin_bottom(20);
-    let name = gtk::Label::builder().label(heading).wrap(true).justify(gtk::Justification::Center).build();
+    let name = gtk::Label::builder()
+        .label(heading)
+        .wrap(true)
+        .wrap_mode(gtk::pango::WrapMode::WordChar)
+        .justify(gtk::Justification::Center)
+        .build();
     name.add_css_class("title-1");
     let kind = gtk::Label::new(Some(if video { "Incoming video call" } else { "Incoming call" }));
     kind.add_css_class("dim-label");

@@ -170,6 +170,7 @@ fn main() -> glib::ExitCode {
         style::load();
         #[cfg(unix)]
         quit_when_told();
+        media::get_ready();
     });
     application.connect_activate(move |application| ui::activate(application, profile.clone(), background.take()));
     let code = application.run_with_args::<&str>(&[]);

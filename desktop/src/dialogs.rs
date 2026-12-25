@@ -1,6 +1,6 @@
 //! Small dialogs: questions, confirmations, about.
 
-use std::time::Duration;
+use std::{cell::Cell, rc::Rc, time::Duration};
 
 use adw::prelude::*;
 use gtk::{
@@ -10,29 +10,72 @@ use gtk::{
 
 use crate::people;
 
+/// Open a popover on a widget. It goes when the widget does: GTK would leave
+/// it with a parent that's gone, and crash once it's closed.
+pub fn open_on(popover: &gtk::Popover, parent: &gtk::Widget) {
+    popover.set_parent(parent);
+    let gone = Rc::new(Cell::new(Some(parent.connect_destroy(clone!(
+        #[weak]
+        popover,
+        move |_| popover.unparent()
+    )))));
+    popover.connect_closed(move |popover| {
+        // Unparent after any chosen action has run.
+        glib::idle_add_local_once(clone!(
+            #[weak]
+            popover,
+            #[strong]
+            gone,
+            move || {
+                if let (Some(parent), Some(gone)) = (popover.parent(), gone.take()) {
+                    parent.disconnect(gone);
+                }
+                popover.unparent();
+            }
+        ));
+    });
+    popover.popup();
+}
+
+/// What a widget's menu opens on: around the list it's in, as a chat's row is
+/// replaced when a message comes in, and the menu would close.
+fn menu_parent(widget: &gtk::Widget) -> gtk::Widget {
+    let list = widget.ancestor(gtk::ScrolledWindow::static_type());
+    // Others don't make a menu larger when a part of it opens.
+    std::iter::successors(list, |above| above.parent())
+        .find(|above| above.layout_manager().is_some())
+        .unwrap_or_else(|| widget.clone())
+}
+
 /// A menu on a right click, a long press, or the Menu key; `menu` gives what
-/// it says then.
-pub fn add_context_menu(widget: &gtk::Widget, menu: impl Fn() -> Option<gio::Menu> + 'static) {
+/// it says then, and puts its actions on the widget it's given.
+pub fn add_context_menu(widget: &gtk::Widget, menu: impl Fn(&gtk::Widget) -> Option<gio::Menu> + 'static) {
     let widget = widget.clone();
-    let popup = std::rc::Rc::new(clone!(
+    let popup = Rc::new(clone!(
         #[weak]
         widget,
         move |x: f64, y: f64| {
-            let Some(menu) = menu() else { return };
-            let popover = gtk::PopoverMenu::from_model(Some(&menu));
-            popover.set_parent(&widget);
+            let popover = gtk::PopoverMenu::from_model(None::<&gio::MenuModel>);
+            let Some(menu) = menu(popover.upcast_ref()) else { return };
+            popover.set_menu_model(Some(&menu));
+            let parent = menu_parent(&widget);
+            let Some(at) = widget.compute_point(&parent, &gtk::graphene::Point::new(x as f32, y as f32)) else {
+                return;
+            };
             popover.set_has_arrow(false);
             popover.set_halign(gtk::Align::Start);
-            popover.set_pointing_to(Some(&gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
-            popover.connect_closed(|popover| {
-                // Unparent after any chosen action has run.
-                glib::idle_add_local_once(clone!(
-                    #[weak]
-                    popover,
-                    move || popover.unparent()
-                ));
-            });
-            popover.popup();
+            popover.set_pointing_to(Some(&gdk::Rectangle::new(at.x() as i32, at.y() as i32, 1, 1)));
+            // The keyboard goes back to it, not to the list.
+            popover.connect_closed(clone!(
+                #[weak]
+                widget,
+                move |_| {
+                    if widget.is_mapped() {
+                        widget.grab_focus();
+                    }
+                }
+            ));
+            open_on(popover.upcast_ref(), &parent);
         }
     ));
     let click = gtk::GestureClick::builder()

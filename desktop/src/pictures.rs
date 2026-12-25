@@ -20,8 +20,7 @@ impl Pictures {
         if let Some(cached) = self.cache.borrow().get(user_id) {
             return cached.clone();
         }
-        let texture =
-            client.picture(user_id).ok().flatten().and_then(|bytes| read(&glib::Bytes::from_owned(bytes)).ok());
+        let texture = client.picture(user_id).ok().flatten().and_then(|bytes| shared(&glib::Bytes::from_owned(bytes)));
         self.cache.borrow_mut().insert(user_id.to_owned(), texture.clone());
         texture
     }
@@ -29,6 +28,19 @@ impl Pictures {
     pub fn forget(&self, user_id: &str) {
         self.cache.borrow_mut().remove(user_id);
     }
+}
+
+/// A picture someone shared of themselves. The window waits for it, so it's
+/// only read if that's quick: what GTK doesn't know it gives to a helper,
+/// which can take a minute to find out that it's nothing.
+fn shared(bytes: &glib::Bytes) -> Option<gdk::Texture> {
+    const LONGEST: u32 = 4096;
+    let (width, height) = tether_core::shape::size_of(bytes)?;
+    if width.max(height) > LONGEST {
+        return None;
+    }
+    let known = bytes.starts_with(b"\x89PNG") || bytes.starts_with(&[0xff, 0xd8]);
+    if known { gdk::Texture::from_bytes(bytes).ok() } else { decoded(bytes) }
 }
 
 /// A round avatar: the picture, or the name's initials on a colour.
@@ -171,10 +183,24 @@ fn initials(name: &str) -> String {
     first.into_iter().chain(last).flat_map(char::to_uppercase).collect()
 }
 
+/// Whether it says it has far more pixels than cameras do. A small file can,
+/// and would fill the memory.
+fn too_large(bytes: &[u8]) -> bool {
+    const MOST: u64 = 300_000_000;
+    match tether_core::shape::size_of(bytes) {
+        Some((width, height)) => u64::from(width) * u64::from(height) > MOST,
+        // Even more than the core believes.
+        None => bytes.starts_with(b"\x89PNG") || bytes.starts_with(&[0xff, 0xd8]),
+    }
+}
+
 /// A picture of any kind Tether shows. GTK reads PNG, JPEG and TIFF by
 /// itself, and others where their loaders are installed; the common ones of
 /// those are read here where they aren't.
 pub fn read(bytes: &glib::Bytes) -> Result<gdk::Texture, glib::Error> {
+    if too_large(bytes) {
+        return Err(glib::Error::new(gdk::TextureError::TooLarge, "That picture is too large."));
+    }
     gdk::Texture::from_bytes(bytes).or_else(|error| decoded(bytes).ok_or(error))
 }
 
@@ -239,10 +265,8 @@ pub async fn choose(window: &impl IsA<gtk::Window>) -> Option<Result<glib::Bytes
         Ok((bytes, _)) => bytes,
         Err(error) => return Some(Err(format!("Couldn't open that: {error}"))),
     };
-    Some(match read(&bytes) {
-        Ok(texture) => Ok(square_png(&texture)),
-        Err(_) => Err("That isn't a picture Tether can read.".into()),
-    })
+    let square = gio::spawn_blocking(move || read(&bytes).map(|texture| square_png(&texture))).await;
+    Some(square.ok().and_then(Result::ok).ok_or_else(|| "That isn't a picture Tether can read.".into()))
 }
 
 /// The middle square of an image, shrunk to at most `SIZE` across, as PNG.
@@ -440,6 +464,31 @@ mod tests {
             }
         }
         assert!(super::decoded(b"not a picture").is_none());
+    }
+
+    #[test]
+    fn leaves_huge_and_unknown_ones() {
+        use gtk::{gdk, glib, prelude::*};
+        // The start of a PNG, which says how large it is.
+        let png = |side: u32| {
+            let mut bytes = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+            bytes.extend([side.to_be_bytes(), side.to_be_bytes()].concat());
+            glib::Bytes::from_owned(bytes)
+        };
+        for side in [20_000, 60_000] {
+            let error = super::read(&png(side)).expect_err("too large");
+            assert!(error.matches(gdk::TextureError::TooLarge), "{error}");
+        }
+        assert!(super::shared(&png(5_000)).is_none());
+        assert!(super::shared(&glib::Bytes::from_static(b"not a picture")).is_none());
+        let small = gdk::MemoryTexture::new(
+            1,
+            1,
+            gdk::MemoryFormat::R8g8b8a8,
+            &glib::Bytes::from_static(&[200, 100, 50, 255]),
+            4,
+        );
+        assert!(super::shared(&small.save_to_png_bytes()).is_some());
     }
 
     #[test]

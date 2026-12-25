@@ -16,9 +16,7 @@ pub struct Devices {
 
 impl Devices {
     pub fn now() -> Self {
-        let monitor = gst::DeviceMonitor::new();
-        monitor.add_filter(Some("Audio/Source"), None);
-        monitor.add_filter(Some("Audio/Sink"), None);
+        let monitor = crate::media::device_monitor(&["Audio/Source", "Audio/Sink"]);
         if monitor.start().is_err() {
             return Self::default();
         }

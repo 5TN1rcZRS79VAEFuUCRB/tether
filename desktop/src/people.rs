@@ -23,6 +23,11 @@ pub fn row(name: &str, picture: Option<&gdk::Texture>) -> adw::ActionRow {
     row
 }
 
+/// How many there are, in words.
+pub fn count(people: usize) -> String {
+    if people == 1 { "1 person".into() } else { format!("{people} people") }
+}
+
 /// What's typed, if it could be someone's username.
 pub fn username(typed: &str) -> Option<String> {
     let name = typed.trim().trim_start_matches('@').to_lowercase();
@@ -476,6 +481,11 @@ pub fn add_to(ui: &Rc<Ui>, conversation_id: &str, done: impl Fn() + 'static) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn counts_people() {
+        assert_eq!([count(1), count(2)], ["1 person", "2 people"]);
+    }
 
     #[test]
     fn usernames_are_told_from_other_words() {
