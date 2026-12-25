@@ -874,6 +874,10 @@ async fn call_server() -> TestServer {
     .await
 }
 
+fn rings(events: &mut tokio::sync::broadcast::Receiver<Event>) -> usize {
+    std::iter::from_fn(|| events.try_recv().ok()).filter(|event| matches!(event, Event::Ring { .. })).count()
+}
+
 /// Bob answers on his tablet. His phone just lost its connection and rings
 /// on, so he declines there: that mustn't end the call he's in.
 #[tokio::test(flavor = "multi_thread")]
@@ -910,4 +914,31 @@ async fn silencing_a_phone_doesnt_end_the_call_answered_elsewhere() {
     let ((over, on_phone), (_, on_tablet)) = (call_there(&phone), call_there(&tablet));
     assert!(over && on_phone.joined && !on_phone.declined, "{on_phone:?}");
     assert_eq!(on_phone.ended_at, on_tablet.ended_at);
+}
+
+/// A call whose answer got lost is sent again, and older servers pass that
+/// on. It doesn't ring again: Bob declined it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_sent_twice_rings_once() {
+    let server = call_server().await;
+    let (line, alice, bob, dm) = alice_and_bob(&server).await;
+    line.set_older_server();
+    let mut events = bob.events();
+    line.lose_next("/messages", Lost::Reply);
+    let (caller, chat) = (alice.clone(), dm.clone());
+    let starting = tokio::spawn(async move { caller.start_call(&chat, false).await });
+    let call = loop {
+        bob.sync().await.unwrap();
+        if let Some(MessageBody::Call { call_id, .. }) =
+            bob.messages(&dm, None, 1).unwrap().pop().map(|message| message.body)
+        {
+            break call_id;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    };
+    bob.end_call(&dm, &call, true).await.unwrap();
+    assert_eq!(starting.await.unwrap().unwrap().call_id, call);
+    assert!(line.all_lost());
+    sync_all(&[&bob, &alice, &bob]).await;
+    assert_eq!(rings(&mut events), 1);
 }

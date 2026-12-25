@@ -857,9 +857,11 @@ impl Client {
                         ended: false,
                         record: Default::default(),
                     });
-                    if store_message(connection, &message)? {
-                        events.push(Event::Message { message, silent: false });
+                    // Sent again as its answer got lost: it rang already.
+                    if !store_message(connection, &message)? {
+                        return Ok(());
                     }
+                    events.push(Event::Message { message, silent: false });
                     let state: Option<String> = connection
                         .query_row(
                             "SELECT state FROM conversations WHERE group_id = ?1",
