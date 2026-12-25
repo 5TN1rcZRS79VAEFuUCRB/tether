@@ -189,7 +189,7 @@ mod tests {
 
     #[test]
     fn the_usual_ones_come_first() {
-        assert_eq!(first("smi")[..2], ["🥰", "😄"], "by how much they're used");
+        assert_eq!(first("smi"), ["🥰", "😊", "😄"], "by how much they're used");
         assert_eq!(first("smile")[0], "😄", "its very name");
         assert_eq!(first("joy"), ["😂", "🕹️", "🤣"]);
         assert_eq!(first("fire"), ["🔥", "🧨", "🚒"]);
