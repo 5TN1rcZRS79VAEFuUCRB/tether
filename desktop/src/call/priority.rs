@@ -5,7 +5,8 @@ use std::sync::Mutex;
 
 /// The call has all of the computer's speed for as long as this is there.
 /// Windows would give less of it to an app whose window is minimised or behind
-/// a game: slow cores at a low clock, and timers that are late.
+/// a game: slow cores at a low clock, timers that are late, and a turn on the
+/// processor only after the game had several.
 pub struct FullSpeed(());
 
 /// How many there are: a call can begin before the last one is over.
@@ -47,13 +48,39 @@ pub fn go_first() {
 #[cfg(windows)]
 mod system {
     use windows_sys::Win32::System::Threading::{
-        GetCurrentProcess, GetCurrentThread, GetThreadPriority, PROCESS_POWER_THROTTLING_CURRENT_VERSION,
-        PROCESS_POWER_THROTTLING_EXECUTION_SPEED, PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION,
-        PROCESS_POWER_THROTTLING_STATE, ProcessPowerThrottling, SetProcessInformation, SetThreadPriority,
-        THREAD_PRIORITY_TIME_CRITICAL,
+        ABOVE_NORMAL_PRIORITY_CLASS, GetCurrentProcess, GetCurrentThread, GetPriorityClass, GetThreadPriority,
+        NORMAL_PRIORITY_CLASS, PROCESS_POWER_THROTTLING_CURRENT_VERSION, PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
+        PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION, PROCESS_POWER_THROTTLING_STATE, ProcessPowerThrottling,
+        SetPriorityClass, SetProcessInformation, SetThreadPriority, THREAD_PRIORITY_TIME_CRITICAL,
     };
 
     pub fn full_speed(on: bool) {
+        before_games(on);
+        full_clock(on);
+    }
+
+    /// Several threads encode each picture of a stream, and it's done when the
+    /// last one is. When a game keeps all processors busy, one of them always
+    /// waits behind it, and the stream gets small and jerky. They need too
+    /// little for the game to notice that they go first.
+    fn before_games(on: bool) {
+        let (from, to) = match on {
+            true => (NORMAL_PRIORITY_CLASS, ABOVE_NORMAL_PRIORITY_CLASS),
+            false => (ABOVE_NORMAL_PRIORITY_CLASS, NORMAL_PRIORITY_CLASS),
+        };
+        // SAFETY: about this very process.
+        unsafe {
+            // Something else was chosen in the Task Manager.
+            if GetPriorityClass(GetCurrentProcess()) != from {
+                return;
+            }
+            if SetPriorityClass(GetCurrentProcess(), to) == 0 {
+                tracing::warn!("a stream may have to wait: {}", std::io::Error::last_os_error());
+            }
+        }
+    }
+
+    fn full_clock(on: bool) {
         // Older Windows knows only the first of the two, or neither, and then
         // it doesn't do them either.
         let speed = PROCESS_POWER_THROTTLING_EXECUTION_SPEED;
