@@ -1054,10 +1054,10 @@ impl Engine {
                 return Err(error);
             }
         };
-        if let Some(sound) = &share.sound {
-            if let Err(error) = self.publish_sound(&sound.source).await {
-                tracing::warn!("screen share sound: {error:#}");
-            }
+        if let Some(sound) = &share.sound
+            && let Err(error) = self.publish_sound(&sound.source).await
+        {
+            tracing::warn!("screen share sound: {error:#}");
         }
         let identity = self.room.local_participant().identity().to_string();
         let _ = self.updates.send(Update::VideoStarted { identity, screen: true, slot: share.preview.clone() }).await;
