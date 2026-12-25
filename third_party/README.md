@@ -90,6 +90,10 @@ Each change is marked with a `Tether:` comment.
 - `livekit`: switching to a microphone or speakers that have just gone
   (`src/platform_audio/mod.rs`) goes on with the ones from before instead of
   leaving the call without.
+- `livekit`: what the server is told about muting (`tell_muted` in
+  `src/room/participant/mod.rs`) goes out in the order it happened. Pressed
+  twice quickly, the first could arrive last, and nobody heard someone who
+  wasn't muted.
 - `livekit`: when nobody watches a video at its full size, a stream with
   several sizes in it drops the bigger ones (`layered_encoding` in
   `src/room/track/local_video_track.rs`); LiveKit does that only for sizes

@@ -594,14 +594,21 @@ impl Ui {
         application.connect_shutdown(clone!(
             #[weak]
             ui,
-            move |_| {
-                ui.notifications.close_all();
-                if let Some(view) = &*ui.current.borrow() {
-                    view.keep_draft();
-                }
-            }
+            move |_| ui.finish()
         ));
         ui
+    }
+
+    /// Tether is about to be gone: what can't wait for the next time.
+    fn finish(&self) {
+        if let Some(view) = &*self.current.borrow() {
+            view.keep_draft();
+        }
+        // Gone at once, whatever it takes to leave a call.
+        self.window.set_visible(false);
+        gtk::prelude::WidgetExt::display(&self.window).flush();
+        self.calls.quit();
+        self.notifications.close_all();
     }
 
     /// Closing the window leaves Tether running, so messages and calls still

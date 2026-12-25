@@ -8,11 +8,12 @@ use std::{
     collections::{HashMap, HashSet},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering},
+        atomic::{AtomicI32, AtomicU64, Ordering},
     },
     time::{Duration, Instant},
 };
 
+use anyhow::Context as _;
 use futures_util::StreamExt;
 use livekit::{
     e2ee::{
@@ -60,7 +61,6 @@ struct Sound {
     /// Stops capturing when dropped.
     _capture: Box<dyn Send>,
     feed: tokio::task::JoinHandle<()>,
-    publication: LocalTrackPublication,
 }
 
 struct ScreenShare {
@@ -79,7 +79,6 @@ struct ScreenShare {
     source: NativeVideoSource,
     preview: FrameSlot,
     latest: Latest,
-    video: LocalTrackPublication,
     sound: Option<Sound>,
 }
 
@@ -100,14 +99,13 @@ async fn close_capture((capture, session): (Capture, screen::Session)) {
 }
 
 impl ScreenShare {
-    async fn stop(self, room: &Room) {
+    async fn stop(self, engine: &Engine) {
         drop(self.wanted);
-        let participant = room.local_participant();
         if let Some(sound) = self.sound {
             sound.feed.abort();
-            let _ = participant.unpublish_track(&sound.publication.sid()).await;
         }
-        let _ = participant.unpublish_track(&self.video.sid()).await;
+        engine.unpublish(TrackSource::ScreenshareAudio).await;
+        engine.unpublish(TrackSource::Screenshare).await;
         if let Some(capture) = self.capture {
             close_capture(capture).await;
         }
@@ -260,6 +258,9 @@ impl Asked {
     }
 }
 
+/// How often to look whether the chosen microphone has been plugged in.
+const LOOK_FOR_MICROPHONE_EVERY: Duration = Duration::from_secs(2);
+
 /// How long a video must be shown small before a smaller one is asked for.
 const SMALLER_AFTER: Duration = Duration::from_secs(3);
 
@@ -284,15 +285,92 @@ fn worth_rejoining(reason: DisconnectReason) -> bool {
     )
 }
 
+/// Whether the microphone is on and the others are heard. The call has one of
+/// these, however often it has to connect: an [`Engine`] starts out with what
+/// was pressed before it was there, so nobody is heard who sees themselves
+/// muted, not even while they join.
+#[derive(Default)]
+pub struct Switches(Mutex<Switched>);
+
+#[derive(Default)]
+struct Switched {
+    muted: bool,
+    deafened: bool,
+    /// The microphone in the call, once there is one. Muting this, not what it's
+    /// published as: the SDK publishes it again when it has to reconnect.
+    microphone: Option<LocalAudioTrack>,
+}
+
+impl Switches {
+    pub fn set_microphone(&self, on: bool) {
+        // Telling the others spawns a task, so this needs the runtime even
+        // when called from the window.
+        let _runtime = crate::rt::runtime().enter();
+        let mut switched = self.0.lock().unwrap();
+        switched.muted = !on;
+        if let Some(microphone) = &switched.microphone {
+            if on { microphone.unmute() } else { microphone.mute() }
+        }
+    }
+
+    /// The microphone that goes into the call from now on. Before it does.
+    fn use_microphone(&self, microphone: Option<&LocalAudioTrack>) {
+        let mut switched = self.0.lock().unwrap();
+        if let Some(microphone) = microphone.filter(|_| switched.muted) {
+            microphone.mute();
+        }
+        switched.microphone = microphone.cloned();
+    }
+
+    /// WebRTC reads the processing's switches when the track is enabled; when
+    /// muted, unmuting does that.
+    fn processing_changed(&self) {
+        let switched = self.0.lock().unwrap();
+        if let Some(microphone) = switched.microphone.as_ref().filter(|_| !switched.muted) {
+            microphone.disable();
+            microphone.enable();
+        }
+    }
+
+    /// The server may have missed it. It passes on nothing from a microphone it
+    /// takes for muted.
+    fn tell_again(&self, published: &LocalTrackPublication) {
+        // Nobody presses the button in between.
+        let switched = self.0.lock().unwrap();
+        if switched.muted { published.mute() } else { published.unmute() }
+    }
+
+    pub fn set_deafened(&self, deafened: bool) {
+        self.0.lock().unwrap().deafened = deafened;
+    }
+
+    fn deafened(&self) -> bool {
+        self.0.lock().unwrap().deafened
+    }
+}
+
+/// Leaves the room again if joining it doesn't get to the end: someone hung up
+/// meanwhile, or it took too long. A room that's only dropped stays connected,
+/// with the microphone on.
+struct Joining(Option<Room>);
+
+impl Drop for Joining {
+    fn drop(&mut self) {
+        if let Some(room) = self.0.take() {
+            crate::rt::runtime().spawn(async move { drop(room.close().await) });
+        }
+    }
+}
+
 pub struct Engine {
     room: Room,
     key_provider: KeyProvider,
     /// The key slot this device encrypts with: the conversation's epoch mod 16.
     key_index: AtomicI32,
     audio: Option<PlatformAudio>,
-    /// Muting the publication (not just the track) tells the others.
-    microphone: Option<LocalTrackPublication>,
-    camera: tokio::sync::Mutex<Option<(Capture, LocalTrackPublication)>>,
+    switches: Arc<Switches>,
+    has_microphone: bool,
+    camera: tokio::sync::Mutex<Option<Capture>>,
     screen: tokio::sync::Mutex<Option<ScreenShare>>,
     /// Counts screen captures, to tell them apart.
     captures: AtomicU64,
@@ -305,8 +383,6 @@ pub struct Engine {
     /// Everyone's sound coming in: their identity, whether it's a shared
     /// screen's, and the track (for its volume).
     sounds: Mutex<Vec<(String, bool, RemoteAudioTrack)>>,
-    /// Hearing nobody: every sound coming in plays at nothing.
-    deafened: AtomicBool,
     /// The picture size asked for, by the video's track.
     asked: Arc<Mutex<HashMap<TrackSid, Asked>>>,
     _full_speed: FullSpeed,
@@ -318,17 +394,22 @@ fn test_audio() -> bool {
 }
 
 impl Engine {
-    pub async fn connect(join: &CallJoin) -> anyhow::Result<(Arc<Self>, async_channel::Receiver<Update>)> {
+    pub async fn connect(
+        join: &CallJoin,
+        switches: Arc<Switches>,
+    ) -> anyhow::Result<(Arc<Self>, async_channel::Receiver<Update>)> {
         let full_speed = FullSpeed::keep();
         priority::put_sound_first();
         // The microphone and speakers go through WebRTC's own audio device
         // module, which also cancels echo.
+        let mut missing = false;
         let audio = if test_audio() {
             None
         } else {
             microphone::start();
             match PlatformAudio::new() {
                 Ok(audio) => {
+                    missing = microphone::is_there(&audio) == Some(false);
                     microphone::choose(&audio);
                     microphone::choose_speakers(&audio);
                     microphone::process();
@@ -362,6 +443,7 @@ impl Engine {
         options.encryption =
             Some(E2eeOptions { encryption_type: EncryptionType::Gcm, key_provider: key_provider.clone() });
         let (room, events) = Room::connect(&join.url, &join.token, options).await?;
+        let mut joining = Joining(Some(room));
         let (sender, receiver) = async_channel::unbounded();
 
         let microphone = if let Some(audio) = &audio {
@@ -374,30 +456,31 @@ impl Engine {
         } else {
             None
         };
-        let microphone = match microphone {
-            Some(track) => {
-                // Full quality: Opus at 64 kbit/s (the default is 48) loses
-                // nothing of a voice, and no DTX, which thins quiet speech and
-                // breathing into comfort noise. Each packet carries the two
-                // before it as well, for when some don't arrive, so this
-                // sends three times that.
-                let options = TrackPublishOptions {
-                    source: TrackSource::Microphone,
-                    dtx: false,
-                    audio_encoding: Some(AudioEncoding { max_bitrate: 64_000 }),
-                    ..Default::default()
-                };
-                Some(room.local_participant().publish_track(LocalTrack::Audio(track), options).await?)
-            }
-            None => None,
-        };
+        switches.use_microphone(microphone.as_ref());
+        let has_microphone = microphone.is_some();
+        if let (Some(track), Some(room)) = (microphone, &joining.0) {
+            // Full quality: Opus at 64 kbit/s (the default is 48) loses
+            // nothing of a voice, and no DTX, which thins quiet speech and
+            // breathing into comfort noise. Each packet carries the two
+            // before it as well, for when some don't arrive, so this
+            // sends three times that.
+            let options = TrackPublishOptions {
+                source: TrackSource::Microphone,
+                dtx: false,
+                audio_encoding: Some(AudioEncoding { max_bitrate: 64_000 }),
+                ..Default::default()
+            };
+            room.local_participant().publish_track(LocalTrack::Audio(track), options).await?;
+        }
+        let room = joining.0.take().context("no room")?;
 
         let engine = Arc::new(Self {
             room,
             key_provider,
             key_index: AtomicI32::new(join.key_index.into()),
             audio,
-            microphone,
+            switches,
+            has_microphone,
             camera: tokio::sync::Mutex::default(),
             screen: tokio::sync::Mutex::default(),
             captures: AtomicU64::default(),
@@ -405,7 +488,6 @@ impl Engine {
             tasks: Mutex::default(),
             receiving: Mutex::default(),
             sounds: Mutex::default(),
-            deafened: AtomicBool::new(false),
             asked: Arc::default(),
             _full_speed: full_speed,
         });
@@ -418,6 +500,10 @@ impl Engine {
         engine.encrypt_with_current_key();
         let handle = tokio::spawn(engine.clone().run(events, sender));
         engine.tasks.lock().unwrap().push(handle);
+        if missing {
+            let handle = tokio::spawn(engine.clone().wait_for_microphone());
+            engine.tasks.lock().unwrap().push(handle);
+        }
         Ok((engine, receiver))
     }
 
@@ -485,8 +571,12 @@ impl Engine {
                         }
                         RemoteTrack::Audio(audio) => {
                             let screen = publication.source() == TrackSource::ScreenshareAudio;
-                            audio.rtc_track().set_volume(self.level(&identity, screen));
-                            self.sounds.lock().unwrap().push((identity.clone(), screen, audio.clone()));
+                            {
+                                // Not in between: they may be deafening themselves right now.
+                                let mut sounds = self.sounds.lock().unwrap();
+                                audio.rtc_track().set_volume(self.level(&identity, screen));
+                                sounds.push((identity.clone(), screen, audio.clone()));
+                            }
                             if screen {
                                 send(Update::ScreenSound { identity: identity.clone(), present: true }).await;
                             }
@@ -561,6 +651,8 @@ impl Engine {
                     }
                     here = now;
                     send(Update::Reconnected).await;
+                    let engine = self.clone();
+                    tokio::spawn(async move { engine.settle().await });
                 }
                 RoomEvent::Disconnected { reason } => {
                     tracing::info!(?reason, "out of the call's room");
@@ -597,12 +689,34 @@ impl Engine {
         tracing::info!("encrypting {senders} tracks with key slot {index}");
     }
 
-    pub fn set_microphone(&self, on: bool) {
-        // Telling the others spawns a task, so this needs the runtime even
-        // when called from the window.
-        let _runtime = crate::rt::runtime().enter();
-        if let Some(publication) = &self.microphone {
-            if on { publication.unmute() } else { publication.mute() }
+    /// What `source` is published as, just now: the SDK publishes everything
+    /// again when it has to reconnect afresh, and what it was before is gone.
+    fn publication(&self, source: TrackSource) -> Option<LocalTrackPublication> {
+        let published = self.room.local_participant().track_publications();
+        published.into_values().find(|publication| publication.source() == source)
+    }
+
+    async fn unpublish(&self, source: TrackSource) {
+        while let Some(publication) = self.publication(source) {
+            if let Err(error) = self.room.local_participant().unpublish_track(&publication.sid()).await {
+                tracing::info!(?source, "taking it out of the call: {error}");
+            }
+        }
+    }
+
+    /// The connection was away for a while. What was pressed then may not have
+    /// got to the server.
+    async fn settle(&self) {
+        if let Some(microphone) = self.publication(TrackSource::Microphone) {
+            self.switches.tell_again(&microphone);
+        }
+        // Turned off just as it was published again.
+        if self.camera.lock().await.is_none() {
+            self.unpublish(TrackSource::Camera).await;
+        }
+        if self.screen.lock().await.is_none() {
+            self.unpublish(TrackSource::Screenshare).await;
+            self.unpublish(TrackSource::ScreenshareAudio).await;
         }
     }
 
@@ -621,15 +735,8 @@ impl Engine {
             return;
         }
         microphone::process();
-        // WebRTC reads the switches when the track is enabled; when muted,
-        // unmuting does that.
-        if change == microphone::Change::Processing
-            && let Some(publication) = &self.microphone
-            && let Some(LocalTrack::Audio(track)) = publication.track()
-            && !publication.is_muted()
-        {
-            track.rtc_track().set_enabled(false);
-            track.rtc_track().set_enabled(true);
+        if change == microphone::Change::Processing {
+            self.switches.processing_changed();
         }
     }
 
@@ -787,9 +894,9 @@ impl Engine {
         let mut camera = self.camera.lock().await;
         let identity = self.room.local_participant().identity().to_string();
         if !on {
-            if let Some((capture, publication)) = camera.take() {
+            if let Some(capture) = camera.take() {
                 drop(capture);
-                self.room.local_participant().unpublish_track(&publication.sid()).await?;
+                self.unpublish(TrackSource::Camera).await;
                 let _ = self.updates.send(Update::VideoStopped { identity, screen: false }).await;
             }
             return Ok(());
@@ -805,10 +912,10 @@ impl Engine {
         let capture = tokio::task::spawn_blocking(move || Capture::camera(outputs)).await??;
         let track = LocalVideoTrack::create_video_track("camera", RtcVideoSource::Native(source));
         let options = TrackPublishOptions { source: TrackSource::Camera, ..layered(CAMERA_BITRATE) };
-        let publication = self.room.local_participant().publish_track(LocalTrack::Video(track), options).await?;
+        self.room.local_participant().publish_track(LocalTrack::Video(track), options).await?;
         self.encrypt_with_current_key();
         let _ = self.updates.send(Update::VideoStarted { identity, screen: false, slot: preview }).await;
-        *camera = Some((capture, publication));
+        *camera = Some(capture);
         Ok(())
     }
 
@@ -821,7 +928,7 @@ impl Engine {
         let identity = self.room.local_participant().identity().to_string();
         let Some(choice) = choice else {
             if let Some(share) = share.take() {
-                share.stop(&self.room).await;
+                share.stop(self).await;
                 let _ = self.updates.send(Update::VideoStopped { identity, screen: true }).await;
             }
             return Ok(false);
@@ -842,13 +949,10 @@ impl Engine {
         let capture = screen::start(choice, outputs).await?;
         let track = LocalVideoTrack::create_video_track("screen", RtcVideoSource::Native(source.clone()));
         let options = TrackPublishOptions { source: TrackSource::Screenshare, ..layered(SCREEN_BITRATE) };
-        let video = match self.room.local_participant().publish_track(LocalTrack::Video(track), options).await {
-            Ok(video) => video,
-            Err(error) => {
-                close_capture(capture).await;
-                return Err(error.into());
-            }
-        };
+        if let Err(error) = self.room.local_participant().publish_track(LocalTrack::Video(track), options).await {
+            close_capture(capture).await;
+            return Err(error.into());
+        }
         self.encrypt_with_current_key();
         // A window shares its own app's sound; a screen, everyone's.
         let app = capture.1.app();
@@ -871,7 +975,6 @@ impl Engine {
             source,
             preview,
             latest,
-            video,
             sound,
         });
         Ok(shared_sound)
@@ -919,15 +1022,12 @@ impl Engine {
             audio_encoding: Some(AudioEncoding { max_bitrate: 128_000 }),
             ..Default::default()
         };
-        let publication = match self.room.local_participant().publish_track(LocalTrack::Audio(track), options).await {
-            Ok(publication) => publication,
-            Err(error) => {
-                feed.abort();
-                return Err(error.into());
-            }
-        };
+        if let Err(error) = self.room.local_participant().publish_track(LocalTrack::Audio(track), options).await {
+            feed.abort();
+            return Err(error.into());
+        }
         self.encrypt_with_current_key();
-        Ok(Sound { _capture: capture, feed, publication })
+        Ok(Sound { _capture: capture, feed })
     }
 
     /// How loud someone's voice (or their shared screen's sound) plays,
@@ -943,9 +1043,8 @@ impl Engine {
     }
 
     /// Hear nobody (screens' sound included), or everyone again at the
-    /// volume each was at.
-    pub fn set_deafened(&self, deafened: bool) {
-        self.deafened.store(deafened, Ordering::Relaxed);
+    /// volume each was at, as the switch is now.
+    pub fn deafened(&self) {
         for (identity, screen, track) in self.sounds.lock().unwrap().iter() {
             track.rtc_track().set_volume(self.level(identity, *screen));
         }
@@ -953,11 +1052,31 @@ impl Engine {
 
     /// How loud someone plays right now.
     fn level(&self, identity: &str, screen: bool) -> f64 {
-        if self.deafened.load(Ordering::Relaxed) { 0.0 } else { volume::get(identity, screen) }
+        if self.switches.deafened() { 0.0 } else { volume::get(identity, screen) }
+    }
+
+    /// The chosen microphone wasn't there as the call started, so it's the
+    /// default one until this one is plugged in.
+    async fn wait_for_microphone(self: Arc<Self>) {
+        loop {
+            tokio::time::sleep(LOOK_FOR_MICROPHONE_EVERY).await;
+            let engine = self.clone();
+            let found = tokio::task::spawn_blocking(move || {
+                let there = engine.audio.as_ref().and_then(microphone::is_there);
+                if there == Some(true) {
+                    engine.microphone_changed(microphone::Change::Device);
+                }
+                // Or another one was chosen meanwhile, and that's in use.
+                there != Some(false)
+            });
+            if found.await.unwrap_or(true) {
+                return;
+            }
+        }
     }
 
     pub fn has_microphone(&self) -> bool {
-        self.microphone.is_some()
+        self.has_microphone
     }
 
     fn stop_receiving(&self, identity: &str, screen: bool) {
@@ -1008,9 +1127,11 @@ impl Engine {
     }
 
     pub async fn leave(&self) {
+        // First: when Tether quits, there isn't much time.
+        microphone::remember();
         self.camera.lock().await.take();
         if let Some(share) = self.screen.lock().await.take() {
-            share.stop(&self.room).await;
+            share.stop(self).await;
         }
         for handle in self.tasks.lock().unwrap().drain(..) {
             handle.abort();
@@ -1024,7 +1145,7 @@ impl Engine {
             Ok(Err(error)) => tracing::warn!("leaving the call: {error}"),
             Err(_) => tracing::warn!("leaving the call took too long"),
         }
-        microphone::remember();
+        self.switches.use_microphone(None);
     }
 }
 
@@ -1216,6 +1337,39 @@ mod tests {
         now.inbound.jitter_buffer_delay += 2_880_000.0 * 0.06;
         let told = arrived(&before, &now);
         assert_eq!(told.as_deref(), Some("1.0% lost, 0.5% made up, 60 ms held back, jitter 4 ms"));
+    }
+
+    #[test]
+    fn whoever_is_muted_stays_muted_however_often_the_call_connects() {
+        let microphone = || {
+            let _runtime = crate::rt::runtime().enter();
+            let source = NativeAudioSource::new(AudioSourceOptions::default(), 48_000, 1, 100);
+            LocalAudioTrack::create_audio_track("microphone", RtcAudioSource::Native(source))
+        };
+        let heard = |microphone: &LocalAudioTrack| {
+            assert_eq!(microphone.is_enabled(), !microphone.is_muted());
+            microphone.is_enabled()
+        };
+        let switches = Switches::default();
+        let first = microphone();
+        // Muted while the call was still connecting.
+        switches.set_microphone(false);
+        switches.use_microphone(Some(&first));
+        assert!(!heard(&first));
+        switches.set_microphone(true);
+        assert!(heard(&first));
+        switches.set_microphone(false);
+        // It connects again.
+        let second = microphone();
+        switches.use_microphone(Some(&second));
+        assert!(!heard(&second));
+        // Changing the settings doesn't turn it on.
+        switches.processing_changed();
+        assert!(!heard(&second));
+        switches.set_microphone(true);
+        switches.processing_changed();
+        assert!(heard(&second));
+        assert!(!heard(&first), "nothing touches the old one any more");
     }
 
     /// Asks at once, as if a smaller size had been enough for long.

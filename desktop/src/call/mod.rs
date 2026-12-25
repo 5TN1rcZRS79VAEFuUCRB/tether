@@ -28,7 +28,7 @@ use gtk::glib::{self, clone};
 use tether_core::{CallJoin, ConversationKind};
 
 use self::{
-    engine::{Connection, Engine, Update},
+    engine::{Connection, Engine, Switches, Update},
     ring::{Ringer, Sound},
     view::{CallWindow, ME},
 };
@@ -52,11 +52,15 @@ const REJOIN_FOR: Duration = Duration::from_secs(90);
 const REJOIN_TRY: Duration = Duration::from_secs(20);
 /// Getting in the first time: no more tries after this.
 const JOIN_FOR: Duration = Duration::from_secs(20);
+/// Quitting in a call takes no longer than this.
+const QUIT_WITHIN: Duration = Duration::from_millis(1_500);
 
 pub struct Calls {
     ui: RefCell<Weak<Ui>>,
     active: RefCell<Option<Rc<Active>>>,
     ringing: RefCell<Option<Ringing>>,
+    /// Leaving, and telling the others: quitting waits for it.
+    finishing: RefCell<Vec<tokio::task::JoinHandle<()>>>,
 }
 
 /// What the main window shows of a call.
@@ -94,10 +98,13 @@ struct Active {
     /// This device's identity in the room.
     identity: RefCell<String>,
     engine: RefCell<Option<Arc<Engine>>>,
+    switches: Arc<Switches>,
     window: Rc<CallWindow>,
     names: RefCell<HashMap<String, String>>,
     someone_came: Cell<bool>,
     over: Cell<bool>,
+    /// Told when it's over, so that joining it stops.
+    hung_up: Arc<tokio::sync::Notify>,
     /// The other side ended it: when they're gone from the room, that's it.
     ended: Cell<bool>,
     /// The connection was lost for good and this device is joining again.
@@ -124,7 +131,12 @@ struct Ringing {
 
 impl Calls {
     pub fn new() -> Rc<Self> {
-        Rc::new(Self { ui: RefCell::default(), active: RefCell::default(), ringing: RefCell::default() })
+        Rc::new(Self {
+            ui: RefCell::default(),
+            active: RefCell::default(),
+            ringing: RefCell::default(),
+            finishing: RefCell::default(),
+        })
     }
 
     pub fn attach(&self, ui: &Rc<Ui>) {
@@ -187,10 +199,12 @@ impl Calls {
             call_id: RefCell::new(call_id.clone()),
             identity: RefCell::default(),
             engine: RefCell::default(),
+            switches: Arc::default(),
             window,
             names: RefCell::default(),
             someone_came: Cell::new(false),
             over: Cell::new(false),
+            hung_up: Arc::default(),
             ended: Cell::new(false),
             rejoining: Cell::new(false),
             comings: Cell::new(0),
@@ -227,9 +241,7 @@ impl Calls {
             #[weak]
             active,
             move |button| {
-                if let Some(engine) = active.engine.borrow().as_ref() {
-                    engine.set_microphone(button.is_active());
-                }
+                active.switches.set_microphone(button.is_active());
                 active.window.set_muted(ME, !button.is_active());
                 // Talking means listening too.
                 if button.is_active() && active.window.deafen.is_active() {
@@ -251,8 +263,9 @@ impl Calls {
                 } else if active.mic_before_deafen.replace(false) {
                     microphone.set_active(true);
                 }
+                active.switches.set_deafened(deafened);
                 if let Some(engine) = active.engine.borrow().as_ref() {
-                    engine.set_deafened(deafened);
+                    engine.deafened();
                 }
             }
         ));
@@ -314,14 +327,13 @@ impl Calls {
                     return;
                 }
             };
-            *active.engine.borrow_mut() = Some(engine.clone());
-            // Pressed while it was connecting.
-            engine.set_microphone(active.window.microphone.is_active());
-            engine.set_deafened(active.window.deafen.is_active());
             if active.over.get() {
                 rt::run(async move { engine.leave().await }).await;
                 return;
             }
+            *active.engine.borrow_mut() = Some(engine.clone());
+            // Pressed just as it connected.
+            engine.deafened();
             if !engine.has_microphone() {
                 active.window.microphone.set_sensitive(false);
                 active.window.set_muted(ME, true);
@@ -420,16 +432,19 @@ impl Calls {
         let client = self.ui().context("the window is gone")?.client.clone();
         let id = active.conversation_id.clone();
         let call_id = active.call_id.borrow().clone().context("no call")?;
+        let (switches, hung_up) = (active.switches.clone(), active.hung_up.clone());
         let (identity, connected) = rt::run(async move {
-            tokio::time::timeout(REJOIN_TRY, async move {
+            let joining = tokio::time::timeout(REJOIN_TRY, async move {
                 let join = match started {
                     Some(join) => join,
                     None => client.join_call(&id, &call_id).await?,
                 };
-                anyhow::Ok((join.identity.clone(), Engine::connect(&join).await?))
-            })
-            .await
-            .unwrap_or_else(|_| Err(anyhow::anyhow!("it took too long")))
+                anyhow::Ok((join.identity.clone(), Engine::connect(&join, switches).await?))
+            });
+            tokio::select! {
+                joined = joining => joined.unwrap_or_else(|_| Err(anyhow::anyhow!("it took too long"))),
+                () = hung_up.notified() => Err(anyhow::anyhow!("hung up meanwhile")),
+            }
         })
         .await?;
         *active.identity.borrow_mut() = identity;
@@ -478,8 +493,7 @@ impl Calls {
             return None;
         }
         tracing::info!("back in the call");
-        engine.set_microphone(window.microphone.is_active());
-        engine.set_deafened(window.deafen.is_active());
+        engine.deafened();
         window.videos_stopped();
         let here = engine.identities();
         *active.engine.borrow_mut() = Some(engine);
@@ -755,6 +769,7 @@ impl Calls {
     pub fn hang_up(self: &Rc<Self>, _reason: Option<&str>) {
         let Some(active) = self.active.borrow_mut().take() else { return };
         active.over.set(true);
+        active.hung_up.notify_one();
         active.ringback.borrow_mut().take();
         // By what's on screen: while reconnecting, the room itself is empty.
         // Who never got into someone else's call can't tell who's there.
@@ -762,24 +777,49 @@ impl Calls {
         if let Some(ui) = self.ui() {
             ui.set_call(None);
         }
-        let engine = active.engine.borrow_mut().take();
-        let calls = self.clone();
-        glib::spawn_future_local(async move {
-            if let Some(engine) = engine {
-                rt::run(async move { engine.leave().await }).await;
-            }
-            if active.dm || alone {
-                calls.send_end(&active);
-            }
-        });
+        if let Some(engine) = active.engine.borrow_mut().take() {
+            self.finish(async move { engine.leave().await });
+        }
+        if active.dm || alone {
+            self.send_end(&active);
+        }
     }
 
     fn send_end(&self, active: &Active) {
         let (Some(ui), Some(call_id)) = (self.ui(), active.call_id.borrow().clone()) else { return };
         let (client, id) = (ui.client.clone(), active.conversation_id.clone());
-        glib::spawn_future_local(async move {
-            if let Err(error) = rt::run(async move { client.end_call(&id, &call_id, false).await }).await {
+        self.finish(async move {
+            if let Err(error) = client.end_call(&id, &call_id, false).await {
                 tracing::warn!("couldn't send the end of the call: {error}");
+            }
+        });
+    }
+
+    /// Something that's left to do for a call that's over.
+    fn finish(&self, what: impl Future<Output = ()> + Send + 'static) {
+        let mut finishing = self.finishing.borrow_mut();
+        finishing.retain(|task| !task.is_finished());
+        finishing.push(rt::runtime().spawn(what));
+    }
+
+    /// Tether quits, and nothing runs after this: leave the call now. The
+    /// others would see someone sitting there for half a minute, and a call
+    /// that nobody answered would ring on.
+    pub fn quit(self: &Rc<Self>) {
+        self.stop_ringing(false);
+        self.hang_up(None);
+        let finishing = self.finishing.take();
+        if finishing.is_empty() {
+            return;
+        }
+        rt::runtime().block_on(async {
+            let all = async {
+                for task in finishing {
+                    let _ = task.await;
+                }
+            };
+            if tokio::time::timeout(QUIT_WITHIN, all).await.is_err() {
+                tracing::info!("no time to leave the call properly");
             }
         });
     }
