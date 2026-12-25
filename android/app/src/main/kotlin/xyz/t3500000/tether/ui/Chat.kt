@@ -47,6 +47,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
@@ -742,6 +743,7 @@ fun Chat(
                 )
             }
         }
+        ScrolledDay(list, away, Modifier.align(Alignment.TopCenter)) { index -> messages.getOrNull(index)?.sentAt }
         val missed = if (away) messages.takeWhile { it.id != lastSeen }.count { !it.outgoing } else 0
         // Not the column's own version, which this is inside too.
         androidx.compose.animation.AnimatedVisibility(
@@ -781,6 +783,29 @@ private fun typingText(typing: List<String>, group: Boolean): String = when {
     typing.size == 1 -> "${typing[0]} is typing…"
     typing.size == 2 -> "${typing[0]} and ${typing[1]} are typing…"
     else -> "Several people are typing…"
+}
+
+/** The day of what's at the top, while scrolling through what's further up. */
+@Composable
+private fun ScrolledDay(list: LazyListState, away: Boolean, modifier: Modifier, sentAt: (Int) -> Long?) {
+    var shown by remember { mutableStateOf(false) }
+    LaunchedEffect(list.isScrollInProgress && away) {
+        if (list.isScrollInProgress && away) {
+            shown = true
+        } else {
+            delay(900)
+            shown = false
+        }
+    }
+    val context = LocalContext.current
+    val at by rememberUpdatedState(sentAt)
+    val day by remember { derivedStateOf { list.layoutInfo.visibleItemsInfo.lastOrNull()?.let { at(it.index) }?.let { dayName(context, it) } } }
+    // Not the column's own version, which this is inside too.
+    androidx.compose.animation.AnimatedVisibility(shown && day != null, modifier.padding(top = 8.dp), enter = fadeIn(), exit = fadeOut()) {
+        Surface(shape = CircleShape, color = MaterialTheme.colorScheme.surfaceContainerHigh, shadowElevation = 2.dp) {
+            Text(day.orEmpty(), Modifier.padding(horizontal = 14.dp, vertical = 6.dp), style = MaterialTheme.typography.labelMedium)
+        }
+    }
 }
 
 /** The day over its first message, and the line over what's new. */
