@@ -496,13 +496,12 @@ class MicrophoneProcessing : public AudioProcessing {
         cleaned = (*cleaner().clean)(
             rust::Slice<float>(frame_.data(), frame_.size()),
             static_cast<uint32_t>(config.sample_rate_hz()));
-        if (cleaned) {
-          std::transform(frame_.begin(), frame_.end(), samples,
-                         [](float sample) {
-                           return static_cast<int16_t>(std::clamp(
-                               sample * 32768.0f, -32768.0f, 32767.0f));
-                         });
-        }
+        // Also when it couldn't: it sees to it that the voice doesn't jump.
+        std::transform(frame_.begin(), frame_.end(), samples,
+                       [](float sample) {
+                         return static_cast<int16_t>(std::clamp(
+                             sample * 32768.0f, -32768.0f, 32767.0f));
+                       });
       }
     }
     if (wanted_ && cleaned != cleaning_) {

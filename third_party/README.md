@@ -86,7 +86,8 @@ Each change is marked with a `Tether:` comment.
   `src/room/track/local_video_track.rs`); LiveKit does that only for sizes
   sent apart.
 - `deep_filter`: only what's needed to run DeepFilterNet3 is here. The model
-  is read once and shared by every stream (`DfPlans` in `src/tract.rs`).
+  is read once and shared by every stream (`DfPlans` in `src/tract.rs`), and
+  a stream can forget the sound that's still inside (`forget`).
 
 Tether uses these for its microphone settings, noise removal, sound that
 survives lost packets, video that suits each viewer's connection, and each

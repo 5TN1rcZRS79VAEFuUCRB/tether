@@ -17,7 +17,7 @@
 namespace livekit_ffi {
 
 // Takes the noise out of 10 ms of mono sound (from -1 to 1) at the given
-// rate, in place. False if it can't: the sound is then as it was.
+// rate, in place. False if it can't: the noise is then still in there.
 using MicrophoneCleaner = rust::Fn<bool(rust::Slice<float>, uint32_t)>;
 
 // For every microphone from now on. Without one, or while it can't, WebRTC's

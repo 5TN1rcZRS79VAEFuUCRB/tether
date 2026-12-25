@@ -36,7 +36,12 @@ impl Drop for FullSpeed {
 /// for them to do, but it can't wait: when one of them does, behind a game
 /// that takes every processor, the voice has a hole in it.
 pub fn put_sound_first() {
-    livekit::webrtc::native::sound_threads::set_start(system::go_first);
+    livekit::webrtc::native::sound_threads::set_start(go_first);
+}
+
+/// This thread, from now on.
+pub fn go_first() {
+    system::go_first();
 }
 
 #[cfg(windows)]
