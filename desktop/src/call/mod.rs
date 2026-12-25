@@ -65,6 +65,8 @@ pub struct Calls {
     finishing: RefCell<Vec<tokio::task::JoinHandle<()>>>,
     /// Keys that work whatever has the keyboard, during a call.
     keys: RefCell<Option<keys::Held>>,
+    /// Says that you left a call, and offers to go back.
+    left: RefCell<Option<adw::Toast>>,
 }
 
 /// What the main window shows of a call.
@@ -159,6 +161,7 @@ impl Calls {
             ringing: RefCell::default(),
             finishing: RefCell::default(),
             keys: RefCell::default(),
+            left: RefCell::default(),
         })
     }
 
@@ -321,6 +324,9 @@ impl Calls {
         }));
         *self.active.borrow_mut() = Some(active.clone());
         self.hold_keys();
+        if let Some(toast) = self.left.take() {
+            toast.dismiss();
+        }
 
         let calls = self.clone();
         glib::spawn_future_local(async move {
@@ -880,6 +886,7 @@ impl Calls {
             self,
             move |_| calls.join(&conversation_id, &call_id)
         ));
+        self.left.replace(Some(toast.clone()));
         ui.add_toast(toast);
     }
 
