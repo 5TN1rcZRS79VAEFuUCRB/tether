@@ -101,6 +101,13 @@ fun clock(milliseconds: Long): String {
     return if (hours > 0) "%d:%02d:%02d".format(hours, minutes, seconds % 60) else "%d:%02d".format(minutes, seconds % 60)
 }
 
+/** The phone's sound devices, the one to use first: a headset wins over both the speaker and the earpiece. */
+fun soundDevices(speaker: Boolean): List<Class<out AudioDevice>> {
+    val headsets = listOf(AudioDevice.BluetoothHeadset::class.java, AudioDevice.WiredHeadset::class.java)
+    val phone = listOf(AudioDevice.Speakerphone::class.java, AudioDevice.Earpiece::class.java)
+    return headsets + if (speaker) phone else phone.reversed()
+}
+
 /** Someone is calling this phone. */
 data class Ringing(
     val conversationId: String,
@@ -285,6 +292,7 @@ class Calls(private val app: Application, val tether: Tether, private val scope:
             room.release()
             return
         }
+        prepareSound(call, room)
         scope.launch { room.events.collect { event -> onRoomEvent(call, event) } }
         room.connect(join.url, join.token)
         call.connected = true
@@ -301,7 +309,6 @@ class Calls(private val app: Application, val tether: Tether, private val scope:
         call.rejoining = false
         call.reconnecting = false
         keys.encryptWithCurrentKey(room)
-        applySpeaker(call)
         Volumes.apply(room)
         call.refresh()
         if (room.remoteParticipants.isNotEmpty()) {
@@ -675,15 +682,23 @@ class Calls(private val app: Application, val tether: Tether, private val scope:
         applySpeaker(call)
     }
 
+    /**
+     * Where the sound comes from. LiveKit goes by this order whenever a device
+     * comes or goes; one selected outright would stay when a headset connects.
+     */
     private fun applySpeaker(call: Call) {
-        val handler = call.room?.audioHandler as? AudioSwitchHandler ?: return darkenAtEar(false)
-        val devices = handler.availableAudioDevices
-        // A headset wins over both; otherwise speaker or earpiece as asked.
-        val wanted = devices.firstOrNull { it is AudioDevice.BluetoothHeadset || it is AudioDevice.WiredHeadset }
-            ?: devices.firstOrNull { if (call.speaker.value) it is AudioDevice.Speakerphone else it is AudioDevice.Earpiece }
-            ?: return darkenAtEar(false)
-        handler.selectDevice(wanted)
-        darkenAtEar(wanted is AudioDevice.Earpiece)
+        (call.room?.audioHandler as? AudioSwitchHandler)?.preferredDeviceList = soundDevices(call.speaker.value)
+    }
+
+    /** Before getting into a room: how it uses the phone's sound. */
+    private fun prepareSound(call: Call, room: Room) {
+        val handler = room.audioHandler as? AudioSwitchHandler ?: return
+        // Music pauses for the call, and goes on after it. By default, LiveKit ends it for good.
+        handler.focusMode = AudioManager.AUDIOFOCUS_GAIN_TRANSIENT
+        handler.registerAudioDeviceChangeListener { _, device ->
+            scope.launch { if (!call.over && call.room === room) darkenAtEar(device is AudioDevice.Earpiece) }
+        }
+        applySpeaker(call)
     }
 
     private val earLock by lazy {
