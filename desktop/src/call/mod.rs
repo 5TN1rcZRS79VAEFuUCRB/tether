@@ -446,42 +446,62 @@ impl Calls {
         self.show_status(active);
         let camera = window.camera.is_active();
         let old = active.engine.borrow_mut().take();
+        // The microphone and camera are needed again; the screen goes on
+        // being captured, or the system would ask again what to share.
+        let share = match old {
+            Some(old) => {
+                rt::run(async move {
+                    let share = old.keep_screen().await;
+                    old.leave().await;
+                    share
+                })
+                .await
+            }
+            None => None,
+        };
         // With no engine, the buttons only change how they look.
-        if window.screen.is_active() {
+        if window.screen.is_active() && share.is_none() {
             window.screen.set_active(false);
             if let Some(ui) = self.ui() {
                 ui.toast("Screen sharing stopped: the call's connection was lost.");
             }
         }
-        // The microphone and camera are needed again.
-        if let Some(old) = old {
-            rt::run(async move { old.leave().await }).await;
-        }
         let mut wait = 1;
-        let (engine, updates) = loop {
+        let back = loop {
             if active.over.get() {
-                return None;
+                break None;
             }
             match self.try_joining(active, None).await {
-                Ok(connected) => break connected,
+                Ok(connected) => break Some(connected),
                 Err(error) => tracing::info!("joining the call again: {error:#}"),
             }
             if Instant::now() >= until {
-                return None;
+                break None;
             }
             glib::timeout_future_seconds(wait).await;
             wait = (wait * 2).min(5);
         };
-        if active.over.get() {
-            rt::run(async move { engine.leave().await }).await;
-            return None;
-        }
+        let (engine, updates) = match back {
+            Some(connected) if !active.over.get() => connected,
+            back => {
+                rt::run(async move {
+                    if let Some((engine, _)) = back {
+                        engine.leave().await;
+                    }
+                    if let Some(share) = share {
+                        share.close().await;
+                    }
+                })
+                .await;
+                return None;
+            }
+        };
         tracing::info!("back in the call");
         engine.set_microphone(window.microphone.is_active());
         engine.set_deafened(window.deafen.is_active());
         window.videos_stopped();
         let here = engine.identities();
-        *active.engine.borrow_mut() = Some(engine);
+        *active.engine.borrow_mut() = Some(engine.clone());
         active.connected.set(Some(Instant::now()));
         active.rejoining.set(false);
         for gone in window.identities().iter().filter(|identity| !here.contains(*identity)) {
@@ -496,6 +516,25 @@ impl Calls {
             // Already on, so its handler has to hear of it again.
             window.camera.set_active(true);
             self.camera_toggled(active, true);
+        }
+        if let Some(share) = share {
+            // Unless Stop was pressed meanwhile.
+            let on = window.screen.is_active();
+            let shared = rt::run(async move {
+                if on {
+                    return engine.carry_on_screen(share).await;
+                }
+                share.close().await;
+                Ok(())
+            })
+            .await;
+            if let Err(error) = shared {
+                tracing::warn!("sharing the screen again: {error:#}");
+                window.screen.set_active(false);
+                if let Some(ui) = self.ui() {
+                    ui.toast("Screen sharing stopped: the call's connection was lost.");
+                }
+            }
         }
         Some(updates)
     }

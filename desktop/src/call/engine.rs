@@ -7,7 +7,7 @@
 use std::{
     collections::{HashMap, HashSet},
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, Weak,
         atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering},
     },
     time::{Duration, Instant},
@@ -26,7 +26,7 @@ use livekit::{
         audio_stream::native::NativeAudioStream,
         native::frame_cryptor::EncryptionState,
         prelude::{AudioFrame, AudioSourceOptions, RtcAudioSource, RtcVideoSource, VideoFormatType, VideoResolution},
-        stats::{InboundRtpStats, RtcStats},
+        stats::{InboundRtpStats, OutboundRtpStats, RtcStats},
         video_source::native::NativeVideoSource,
         video_stream::native::NativeVideoStream,
     },
@@ -59,10 +59,34 @@ struct Sound {
     /// Stops capturing when dropped.
     _capture: Box<dyn Send>,
     feed: tokio::task::JoinHandle<()>,
+    source: NativeAudioSource,
     publication: LocalTrackPublication,
 }
 
-struct ScreenShare {
+/// Video that's being sent, with something to tell the log how that goes.
+struct Sending {
+    publication: LocalTrackPublication,
+    telling: tokio::task::JoinHandle<()>,
+}
+
+impl Sending {
+    fn new(publication: LocalTrackPublication, track: LocalVideoTrack) -> Self {
+        Self { publication, telling: tokio::spawn(tell_sending(track)) }
+    }
+}
+
+impl Drop for Sending {
+    fn drop(&mut self) {
+        self.telling.abort();
+    }
+}
+
+/// The call a shared screen is in: another engine once the call was joined
+/// again.
+type Home = Arc<Mutex<Weak<Engine>>>;
+
+pub struct ScreenShare {
+    home: Home,
     /// Missing when it died and isn't back yet.
     capture: Option<(Capture, screen::Session)>,
     /// Which capture this is, or will be while `renewing`; word from any
@@ -78,7 +102,7 @@ struct ScreenShare {
     source: NativeVideoSource,
     preview: FrameSlot,
     latest: Latest,
-    video: LocalTrackPublication,
+    video: Sending,
     sound: Option<Sound>,
 }
 
@@ -100,13 +124,22 @@ async fn close_capture((capture, session): (Capture, screen::Session)) {
 
 impl ScreenShare {
     async fn stop(self, room: &Room) {
-        drop(self.wanted);
         let participant = room.local_participant();
-        if let Some(sound) = self.sound {
+        if let Some(sound) = &self.sound {
             sound.feed.abort();
             let _ = participant.unpublish_track(&sound.publication.sid()).await;
         }
-        let _ = participant.unpublish_track(&self.video.sid()).await;
+        let _ = participant.unpublish_track(&self.video.publication.sid()).await;
+        self.close().await;
+    }
+
+    /// Stop capturing. For a share whose call is gone that's all there is to
+    /// stop.
+    pub async fn close(self) {
+        drop(self.wanted);
+        if let Some(sound) = self.sound {
+            sound.feed.abort();
+        }
         if let Some(capture) = self.capture {
             close_capture(capture).await;
         }
@@ -291,7 +324,7 @@ pub struct Engine {
     audio: Option<PlatformAudio>,
     /// Muting the publication (not just the track) tells the others.
     microphone: Option<LocalTrackPublication>,
-    camera: tokio::sync::Mutex<Option<(Capture, LocalTrackPublication)>>,
+    camera: tokio::sync::Mutex<Option<(Capture, Sending)>>,
     screen: tokio::sync::Mutex<Option<ScreenShare>>,
     /// Counts screen captures, to tell them apart.
     captures: AtomicU64,
@@ -652,6 +685,7 @@ impl Engine {
     /// replaced without the share ending, if possible.
     fn screen_outputs(
         self: &Arc<Self>,
+        home: &Home,
         video: &NativeVideoSource,
         preview: &FrameSlot,
         latest: &Latest,
@@ -659,14 +693,23 @@ impl Engine {
         id: u64,
     ) -> Outputs {
         let lost = |died: bool| {
-            let engine = Arc::downgrade(self);
+            let home = home.clone();
             move || {
-                if let Some(engine) = engine.upgrade() {
+                let engine = home.lock().unwrap().upgrade();
+                if let Some(engine) = engine {
                     crate::rt::runtime().spawn(engine.recapture(id, died));
                 }
             }
         };
+        let shown = home.clone();
         Outputs {
+            on_preview: Box::new(move || {
+                let engine = shown.lock().unwrap().upgrade();
+                if let Some(engine) = engine {
+                    let identity = engine.room.local_participant().identity().to_string();
+                    let _ = engine.updates.try_send(Update::VideoFrame { identity, screen: true });
+                }
+            }),
             on_end: Box::new(lost(true)),
             on_stall: Some(Box::new(lost(false))),
             ..self.outputs(video, preview, latest.clone(), wanted, true)
@@ -722,7 +765,7 @@ impl Engine {
                 let guard = self.screen.lock().await;
                 // Only borrowed: holding on to it would keep the capture wanted.
                 let Some(share) = guard.as_ref().filter(|share| share.capture_id == next) else { return };
-                self.screen_outputs(&source, &preview, &latest, &share.wanted, next)
+                self.screen_outputs(&share.home, &source, &preview, &latest, &share.wanted, next)
             };
             let started = tokio::time::timeout(Duration::from_secs(8), screen::start(choice.clone(), outputs)).await;
             let mut guard = self.screen.lock().await;
@@ -776,9 +819,9 @@ impl Engine {
         let mut camera = self.camera.lock().await;
         let identity = self.room.local_participant().identity().to_string();
         if !on {
-            if let Some((capture, publication)) = camera.take() {
+            if let Some((capture, sending)) = camera.take() {
                 drop(capture);
-                self.room.local_participant().unpublish_track(&publication.sid()).await?;
+                self.room.local_participant().unpublish_track(&sending.publication.sid()).await?;
                 let _ = self.updates.send(Update::VideoStopped { identity, screen: false }).await;
             }
             return Ok(());
@@ -794,10 +837,11 @@ impl Engine {
         let capture = tokio::task::spawn_blocking(move || Capture::camera(outputs)).await??;
         let track = LocalVideoTrack::create_video_track("camera", RtcVideoSource::Native(source));
         let options = TrackPublishOptions { source: TrackSource::Camera, ..layered(CAMERA_BITRATE) };
-        let publication = self.room.local_participant().publish_track(LocalTrack::Video(track), options).await?;
+        let publication =
+            self.room.local_participant().publish_track(LocalTrack::Video(track.clone()), options).await?;
         self.encrypt_with_current_key();
         let _ = self.updates.send(Update::VideoStarted { identity, screen: false, slot: preview }).await;
-        *camera = Some((capture, publication));
+        *camera = Some((capture, Sending::new(publication, track)));
         Ok(())
     }
 
@@ -826,19 +870,17 @@ impl Engine {
         let preview = FrameSlot::default();
         let latest = Latest::default();
         let wanted = Arc::new(());
+        let home = Arc::new(Mutex::new(Arc::downgrade(self)));
         let capture_id = self.captures.fetch_add(1, Ordering::Relaxed);
-        let outputs = self.screen_outputs(&source, &preview, &latest, &wanted, capture_id);
+        let outputs = self.screen_outputs(&home, &source, &preview, &latest, &wanted, capture_id);
         let capture = screen::start(choice, outputs).await?;
-        let track = LocalVideoTrack::create_video_track("screen", RtcVideoSource::Native(source.clone()));
-        let options = TrackPublishOptions { source: TrackSource::Screenshare, ..layered(SCREEN_BITRATE) };
-        let video = match self.room.local_participant().publish_track(LocalTrack::Video(track), options).await {
+        let video = match self.publish_screen(&source).await {
             Ok(video) => video,
             Err(error) => {
                 close_capture(capture).await;
-                return Err(error.into());
+                return Err(error);
             }
         };
-        self.encrypt_with_current_key();
         // A window shares its own app's sound; a screen, everyone's.
         let app = capture.1.app();
         let sound = match self.share_sound(app.as_ref()).await {
@@ -851,6 +893,7 @@ impl Engine {
         let shared_sound = sound.is_some();
         let _ = self.updates.send(Update::VideoStarted { identity, screen: true, slot: preview.clone() }).await;
         *share = Some(ScreenShare {
+            home,
             capture: Some(capture),
             capture_id,
             renewing: false,
@@ -864,6 +907,47 @@ impl Engine {
             sound,
         });
         Ok(shared_sound)
+    }
+
+    async fn publish_screen(&self, source: &NativeVideoSource) -> anyhow::Result<Sending> {
+        let track = LocalVideoTrack::create_video_track("screen", RtcVideoSource::Native(source.clone()));
+        let options = TrackPublishOptions { source: TrackSource::Screenshare, ..layered(SCREEN_BITRATE) };
+        let publication =
+            self.room.local_participant().publish_track(LocalTrack::Video(track.clone()), options).await?;
+        self.encrypt_with_current_key();
+        Ok(Sending::new(publication, track))
+    }
+
+    /// Take the shared screen out of a call whose connection was lost, for
+    /// [`Self::carry_on_screen`]. It's captured all along, as the system
+    /// would ask again what to share. `None` if there's none, or if the
+    /// capture itself is in trouble just then.
+    pub async fn keep_screen(&self) -> Option<ScreenShare> {
+        self.screen.lock().await.take_if(|share| share.capture.is_some() && !share.renewing)
+    }
+
+    /// Go on sharing what was shared before the call was joined again.
+    pub async fn carry_on_screen(self: &Arc<Self>, mut share: ScreenShare) -> anyhow::Result<()> {
+        let mut screen = self.screen.lock().await;
+        *share.home.lock().unwrap() = Arc::downgrade(self);
+        self.captures.fetch_max(share.capture_id + 1, Ordering::Relaxed);
+        share.video = match self.publish_screen(&share.source).await {
+            Ok(video) => video,
+            Err(error) => {
+                share.close().await;
+                return Err(error);
+            }
+        };
+        if let Some(sound) = &mut share.sound {
+            match self.publish_sound(&sound.source).await {
+                Ok(publication) => sound.publication = publication,
+                Err(error) => tracing::warn!("screen share sound: {error:#}"),
+            }
+        }
+        let identity = self.room.local_participant().identity().to_string();
+        let _ = self.updates.send(Update::VideoStarted { identity, screen: true, slot: share.preview.clone() }).await;
+        *screen = Some(share);
+        Ok(())
     }
 
     /// Capture the computer's sound and publish it.
@@ -900,7 +984,18 @@ impl Engine {
                 }
             }
         });
-        let track = LocalAudioTrack::create_audio_track("screen-sound", RtcAudioSource::Native(source));
+        let publication = match self.publish_sound(&source).await {
+            Ok(publication) => publication,
+            Err(error) => {
+                feed.abort();
+                return Err(error);
+            }
+        };
+        Ok(Sound { _capture: capture, feed, source, publication })
+    }
+
+    async fn publish_sound(&self, source: &NativeAudioSource) -> anyhow::Result<LocalTrackPublication> {
+        let track = LocalAudioTrack::create_audio_track("screen-sound", RtcAudioSource::Native(source.clone()));
         let options = TrackPublishOptions {
             source: TrackSource::ScreenshareAudio,
             dtx: false,
@@ -908,15 +1003,9 @@ impl Engine {
             audio_encoding: Some(AudioEncoding { max_bitrate: 128_000 }),
             ..Default::default()
         };
-        let publication = match self.room.local_participant().publish_track(LocalTrack::Audio(track), options).await {
-            Ok(publication) => publication,
-            Err(error) => {
-                feed.abort();
-                return Err(error.into());
-            }
-        };
+        let publication = self.room.local_participant().publish_track(LocalTrack::Audio(track), options).await?;
         self.encrypt_with_current_key();
-        Ok(Sound { _capture: capture, feed, publication })
+        Ok(publication)
     }
 
     /// How loud someone's voice (or their shared screen's sound) plays,
@@ -1081,7 +1170,8 @@ async fn watch_decryption(track: RemoteTrack, identity: String, sender: async_ch
     let mut interval = tokio::time::interval(std::time::Duration::from_secs(2));
     let mut last: Option<(u64, u64)> = None;
     let mut told = InboundRtpStats::default();
-    let mut tell = Instant::now() + Duration::from_secs(15);
+    let mut told_at = Instant::now();
+    let mut tell = Instant::now() + tell_every().min(Duration::from_secs(15));
     let mut reported = None;
     loop {
         interval.tick().await;
@@ -1092,12 +1182,16 @@ async fn watch_decryption(track: RemoteTrack, identity: String, sender: async_ch
         }) else {
             continue;
         };
-        if audio && Instant::now() >= tell {
-            if let Some(arrived) = arrived(&told, &inbound) {
+        if Instant::now() >= tell {
+            if audio && let Some(arrived) = arrived(&told, &inbound) {
                 tracing::info!(%identity, "sound arriving: {arrived}");
             }
+            if !audio && let Some(seen) = seen(&told, &inbound, told_at.elapsed()) {
+                tracing::info!(%identity, "video arriving: {seen}");
+            }
             told = inbound.clone();
-            tell = Instant::now() + Duration::from_secs(60);
+            told_at = Instant::now();
+            tell = told_at + tell_every();
         }
         let packets = inbound.received.packets_received;
         let decoded = if audio {
@@ -1121,6 +1215,69 @@ async fn watch_decryption(track: RemoteTrack, identity: String, sender: async_ch
             }
         }
         last = Some((packets, decoded));
+    }
+}
+
+/// How often the log says how sound and video are getting there.
+fn tell_every() -> Duration {
+    // Test rigs look closer.
+    Duration::from_secs(if std::env::var_os("TETHER_TEST_SCREEN").is_some() { 2 } else { 60 })
+}
+
+/// How someone's video got here in the `time` since `before`, for the log: a
+/// picture that froze is long gone by the time somebody looks into it.
+fn seen(before: &InboundRtpStats, now: &InboundRtpStats, time: Duration) -> Option<String> {
+    let packets = now.received.packets_received.checked_sub(before.received.packets_received).filter(|new| *new > 0)?;
+    let lost = now.received.packets_lost.saturating_sub(before.received.packets_lost).max(0) as f64;
+    let (now, before) = (&now.inbound, &before.inbound);
+    let time = time.as_secs_f64().max(0.001);
+    let pictures = now.frames_decoded.saturating_sub(before.frames_decoded);
+    let waited = (now.jitter_buffer_delay - before.jitter_buffer_delay).max(0.0);
+    let out = now.jitter_buffer_emitted_count.saturating_sub(before.jitter_buffer_emitted_count).max(1);
+    Some(format!(
+        "{:.0} pictures a second, {}x{}, {:.1} Mbit/s, {:.1}% lost, {:.0} ms held back, stuck {} times, asked for {} whole pictures",
+        f64::from(pictures) / time,
+        now.frame_width,
+        now.frame_height,
+        now.bytes_received.saturating_sub(before.bytes_received) as f64 * 8.0 / time / 1e6,
+        100.0 * lost / (lost + packets as f64),
+        1_000.0 * waited / out as f64,
+        now.freeze_count.saturating_sub(before.freeze_count),
+        now.pli_count.saturating_sub(before.pli_count),
+    ))
+}
+
+/// How a video of ours went out, every so often, for the log: whether it's
+/// this computer or its connection that has made the picture small or jerky.
+async fn tell_sending(track: LocalVideoTrack) {
+    let mut interval = tokio::time::interval(tell_every());
+    let mut before = OutboundRtpStats::default();
+    let mut at = Instant::now();
+    loop {
+        interval.tick().await;
+        let Ok(stats) = track.get_stats().await else { continue };
+        let Some(now) = stats.into_iter().find_map(|stat| match stat {
+            RtcStats::OutboundRtp(outbound) => Some(outbound),
+            _ => None,
+        }) else {
+            continue;
+        };
+        let time = std::mem::replace(&mut at, Instant::now()).elapsed().as_secs_f64().max(0.001);
+        // One of each size.
+        let pictures = now.outbound.frames_encoded.saturating_sub(before.outbound.frames_encoded);
+        if pictures > 0 {
+            let (new, old) = (&now.outbound, &before.outbound);
+            tracing::info!(
+                "video sent: {}x{}, {:.1} Mbit/s, limited by {:?}, {:.0} ms to encode a picture, roughness {} of 255",
+                new.frame_width,
+                new.frame_height,
+                now.sent.bytes_sent.saturating_sub(before.sent.bytes_sent) as f64 * 8.0 / time / 1e6,
+                new.quality_limitation_reason,
+                1_000.0 * (new.total_encode_time - old.total_encode_time).max(0.0) / f64::from(pictures),
+                new.qp_sum.saturating_sub(old.qp_sum) / u64::from(pictures),
+            );
+        }
+        before = now;
     }
 }
 
@@ -1205,6 +1362,30 @@ mod tests {
         now.inbound.jitter_buffer_delay += 2_880_000.0 * 0.06;
         let told = arrived(&before, &now);
         assert_eq!(told.as_deref(), Some("1.0% lost, 0.5% made up, 60 ms held back, jitter 4 ms"));
+    }
+
+    #[test]
+    fn how_video_arrived_is_told_for_the_time_since() {
+        let mut before = InboundRtpStats::default();
+        (before.received.packets_received, before.received.packets_lost) = (1_000, 500);
+        (before.inbound.frames_decoded, before.inbound.bytes_received) = (900, 1_000_000);
+        before.inbound.freeze_count = 3;
+        let minute = Duration::from_secs(60);
+        assert_eq!(seen(&before, &before, minute), None, "nothing new");
+        let mut now = before.clone();
+        now.received.packets_received += 980;
+        now.received.packets_lost += 20;
+        (now.inbound.frame_width, now.inbound.frame_height) = (1920, 1080);
+        now.inbound.frames_decoded += 1_800;
+        now.inbound.bytes_received += 15_000_000;
+        now.inbound.jitter_buffer_emitted_count += 1_800;
+        now.inbound.jitter_buffer_delay += 1_800.0 * 0.05;
+        now.inbound.freeze_count += 1;
+        now.inbound.pli_count += 2;
+        let told = seen(&before, &now, minute);
+        let expected = "30 pictures a second, 1920x1080, 2.0 Mbit/s, 2.0% lost, 50 ms held back, stuck 1 times, \
+                        asked for 2 whole pictures";
+        assert_eq!(told.as_deref(), Some(expected));
     }
 
     /// Asks at once, as if a smaller size had been enough for long.
