@@ -226,6 +226,7 @@ pub fn shortcuts(parent: &impl IsA<gtk::Widget>) {
                 ("New group", "Ctrl+Shift+N"),
                 ("Next chat", "Alt+↓"),
                 ("Previous chat", "Alt+↑"),
+                ("One of the first nine chats", "Ctrl+1–9"),
             ]
             .as_slice(),
         ),

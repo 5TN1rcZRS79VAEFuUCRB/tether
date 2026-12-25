@@ -1201,6 +1201,16 @@ impl Ui {
         }
     }
 
+    /// Open that conversation in the list, counted from the top.
+    fn open_nth(self: &Rc<Self>, nth: usize) {
+        let rows = self.rows.borrow();
+        let id = rows.iter().filter(|(_, row)| row.is_visible()).nth(nth).map(|(shown, _)| shown.conversation.id.clone());
+        drop(rows);
+        if let Some(id) = id {
+            self.view(&id);
+        }
+    }
+
     /// What a conversation's picture is: a group's own, or the other person's.
     pub fn picture_of(&self, conversation: &Conversation) -> Option<gdk::Texture> {
         match conversation.kind {
@@ -1467,6 +1477,20 @@ impl Ui {
         action("call-share", Box::new(|ui| ui.calls.press(call::Press::Share)));
         action("call-leave", Box::new(|ui| ui.calls.press(call::Press::Leave)));
         action("call-full-screen", Box::new(|ui| ui.calls.press(call::Press::FullScreen)));
+        let nth = gio::SimpleAction::new("nth-chat", Some(glib::VariantTy::INT32));
+        nth.connect_activate(clone!(
+            #[weak(rename_to = ui)]
+            self,
+            move |_, nth| {
+                if let Some(nth) = nth.and_then(i32::from_variant) {
+                    ui.open_nth(nth as usize - 1);
+                }
+            }
+        ));
+        app.add_action(&nth);
+        for key in 1..=9 {
+            app.set_accels_for_action(&format!("app.nth-chat({key})"), &[&format!("<Primary>{key}")]);
+        }
         for (action, keys) in [
             ("app.call-mute", ["<Primary>m"].as_slice()),
             ("app.call-deafen", &["<Primary><Shift>m"]),
