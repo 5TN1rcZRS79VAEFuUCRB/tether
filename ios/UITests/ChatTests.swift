@@ -659,6 +659,61 @@ final class ChatTests: XCTestCase {
         wait(app.buttons["Full Screen"], 10)
         app.buttons["Hang Up"].tap()
         wait(message, 10)
+
+        recordByHolding()
+        largestTextInTheDark()
+    }
+
+    /// Slid up it goes on without the finger, slid to the left nothing goes
+    /// out, and let go of it's sent.
+    private func recordByHolding() {
+        let microphone = app.buttons["Record a Voice Message"]
+        let throwAway = app.buttons["Throw Away the Recording"]
+        let sent = app.buttons.matching(identifier: "Play")
+        wait(microphone, 10)
+        let place = microphone.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        place.press(forDuration: 1.5, thenDragTo: place.withOffset(CGVector(dx: 0, dy: -120)))
+        guard throwAway.waitForExistence(timeout: 5) else {
+            shot("13-not-recording")
+            // A Mac with nothing to record from.
+            if app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH \"Couldn't record\"")).count == 0 {
+                XCTFail("Slid up, it goes on recording")
+            }
+            return
+        }
+        sleep(2)
+        shot("13-recording")
+        app.buttons["Send"].tap()
+        wait(sent.element(boundBy: 0), 15)
+        wait(microphone, 10)
+        place.press(forDuration: 1.5, thenDragTo: place.withOffset(CGVector(dx: -220, dy: 0)))
+        sleep(2)
+        shot("13-thrown-away")
+        XCTAssertFalse(throwAway.exists, "it's over")
+        XCTAssertEqual(sent.count, 1, "slid to the left, nothing goes out")
+        place.press(forDuration: 2.5)
+        wait(sent.element(boundBy: 1), 15)
+        shot("13-recorded")
+    }
+
+    /// Nothing cut off or on top of something else, to look at.
+    private func largestTextInTheDark() {
+        app.terminate()
+        app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
+        XCUIDevice.shared.appearance = .dark
+        defer { XCUIDevice.shared.appearance = .light }
+        app.launch()
+        wait(app.staticTexts["bob"].firstMatch)
+        shot("14-large-list")
+        app.staticTexts["bob"].firstMatch.tap()
+        wait(app.textViews["message"])
+        sleep(2)
+        shot("14-large-chat")
+        tapTop(app.buttons["Call"])
+        wait(app.buttons["Hang Up"])
+        shot("14-large-call")
+        app.buttons["Hang Up"].tap()
+        wait(app.textViews["message"])
     }
 
     /// Another device joins the account with the code it shows (which Bob
