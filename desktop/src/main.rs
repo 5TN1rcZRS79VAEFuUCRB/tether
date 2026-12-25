@@ -92,11 +92,11 @@ pub fn program() -> std::io::Result<std::path::PathBuf> {
     found.clone().ok_or_else(|| std::io::ErrorKind::NotFound.into())
 }
 
-static START_OVER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static START_OVER: std::sync::Mutex<Option<&[&str]>> = std::sync::Mutex::new(None);
 
-/// Once Tether has quit, start it afresh.
-pub fn start_over() {
-    START_OVER.store(true, std::sync::atomic::Ordering::Relaxed);
+/// Once Tether has quit, start it afresh, with these arguments.
+pub fn start_over(arguments: &'static [&'static str]) {
+    *START_OVER.lock().expect("start over lock") = Some(arguments);
 }
 
 fn main() -> glib::ExitCode {
@@ -148,7 +148,7 @@ fn main() -> glib::ExitCode {
     application.connect_activate(move |application| ui::activate(application, profile.clone(), background.take()));
     let code = application.run_with_args::<&str>(&[]);
     files::forget_opened();
-    if START_OVER.load(std::sync::atomic::Ordering::Relaxed) {
+    if let Some(arguments) = *START_OVER.lock().expect("start over lock") {
         // This copy mustn't be found running.
         #[cfg(windows)]
         one_copy::release();
@@ -156,10 +156,10 @@ fn main() -> glib::ExitCode {
         // started when the service itself is over.
         #[cfg(unix)]
         let started = program().and_then(|program| {
-            Err::<(), _>(std::os::unix::process::CommandExt::exec(&mut std::process::Command::new(program)))
+            Err::<(), _>(std::os::unix::process::CommandExt::exec(std::process::Command::new(program).args(arguments)))
         });
         #[cfg(not(unix))]
-        let started = program().and_then(|program| std::process::Command::new(program).spawn());
+        let started = program().and_then(|program| std::process::Command::new(program).args(arguments).spawn());
         if let Err(error) = started {
             tracing::warn!("couldn't start again: {error}");
         }

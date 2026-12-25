@@ -950,6 +950,11 @@ impl Calls {
         self.active.borrow().is_some()
     }
 
+    /// In a call, or someone's calling.
+    pub fn busy(&self) -> bool {
+        self.in_call() || self.ringing.borrow().is_some()
+    }
+
     /// The conversation's keys changed: the call switches to the new key.
     pub fn epoch_changed(&self, conversation_id: &str) {
         let Some(ui) = self.ui() else { return };
