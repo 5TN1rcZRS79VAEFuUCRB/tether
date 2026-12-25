@@ -209,8 +209,15 @@ final class Calls: NSObject {
         registry.delegate = self
         registry.desiredPushTypes = [.voIP]
         // A headset came or went, or the speaker was chosen on the iPhone's own call screen.
-        NotificationCenter.default.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor [weak self] in self?.watchEar() }
+        NotificationCenter.default.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] note in
+            let reason = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt
+            let gone = reason == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                // iOS forgets the speaker when a headset takes over.
+                if gone, let active { applySpeaker(active) }
+                watchEar()
+            }
         }
     }
 
@@ -545,12 +552,15 @@ final class Calls: NSObject {
     func toggleSpeaker() {
         guard let active else { return }
         active.speaker.toggle()
+        if active.video { configureAudio(active) }
         applySpeaker(active)
     }
 
     private func configureAudio(_ call: Call) {
+        // In iOS's video mode the sound comes from the speaker, whatever else is
+        // asked for: with the earpiece, a video call goes in the voice mode too.
         try? AVAudioSession.sharedInstance().setCategory(
-            .playAndRecord, mode: call.video ? .videoChat : .voiceChat, options: [.allowBluetoothHFP, .allowBluetoothA2DP]
+            .playAndRecord, mode: call.video && call.speaker ? .videoChat : .voiceChat, options: [.allowBluetoothHFP, .allowBluetoothA2DP]
         )
     }
 
