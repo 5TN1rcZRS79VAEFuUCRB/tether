@@ -349,7 +349,9 @@ final class ChatTests: XCTestCase {
         }
         wait(app.buttons["Cancel Reply"], 1)
         shot("3-dragged-to-answer")
-        app.buttons["Cancel Reply"].tap()
+        // A finger that lands beside the icon counts as well.
+        tapBeside(app.buttons["Cancel Reply"], dx: -16, dy: 0)
+        XCTAssert(app.buttons["Cancel Reply"].waitForNonExistence(timeout: 5), "no answer after all")
         let loves = app.buttons.matching(NSPredicate(format: "label == '❤️'"))
         hold(theirs, for: loves.firstMatch)
         sleep(1)
@@ -386,7 +388,8 @@ final class ChatTests: XCTestCase {
         shows(before, "and the last one you had read")
         XCTAssertLessThan(first.frame.maxY, app.frame.height / 2, "it's near the top")
         XCTAssertFalse(said["missed 60"].exists && said["missed 60"].isHittable, "the newest is further down")
-        app.buttons["Go to the Newest Message"].tap()
+        // Beside its arrow, a tap once went to the message under the button.
+        tapBeside(app.buttons["Go to the Newest Message"], dx: 13, dy: 11)
         shows(said["missed 60"], "one tap goes to the newest")
         shot("9-newest")
 
@@ -538,6 +541,14 @@ final class ChatTests: XCTestCase {
         wait(app.scrollViews.staticTexts["hey @bob are you coming?"], 10)
         sleep(1)
         shot("10-group")
+
+        // Bob answers while it isn't open: the list says it's for you.
+        app.terminate()
+        app.launch()
+        wait(app.staticTexts["Someone mentioned you"], 60)
+        shot("10-mentioned")
+        app.staticTexts["Lake trip"].firstMatch.tap()
+        wait(app.scrollViews.staticTexts["@alice sure"], 10)
 
         tapTop(header)
         wait(app.navigationBars["Details"], 10)

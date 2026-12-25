@@ -36,7 +36,7 @@ struct ConversationsView: View {
                     NavigationLink(value: conversation.id) {
                         ConversationRow(
                             conversation: conversation, isOpen: open == conversation.id, typing: typing[conversation.id] ?? []
-                        )
+                        ) { model.calls.start(conversation, callId: $0, video: false) }
                     }
                     .swipeActions(edge: .leading) {
                         pinButton(conversation).tint(.orange)
@@ -275,6 +275,8 @@ private struct ConversationRow: View {
     /// Beside the list, on an iPad.
     let isOpen: Bool
     let typing: [String]
+    /// Get into the call that's going on, or back to it.
+    let onJoin: (String) -> Void
     @Environment(AppModel.self) private var model
 
     private var unread: UInt32 { isOpen && model.active ? 0 : conversation.unread }
@@ -321,13 +323,9 @@ private struct ConversationRow: View {
                         Image(systemName: "pin.fill").font(.caption).foregroundStyle(.secondary).accessibilityLabel("Pinned")
                     }
                     if unread > 0 {
-                        Text(unread > 99 ? "99+" : "\(unread)")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 2)
-                            // Muted: it's there, but doesn't call out.
-                            .background(conversation.muted ? AnyShapeStyle(.gray) : AnyShapeStyle(.tint), in: .capsule)
+                        if conversation.mentioned { badge("@", behind: .tint).accessibilityLabel("Someone mentioned you") }
+                        // Muted: it's there, but doesn't call out.
+                        badge(unread > 99 ? "99+" : "\(unread)", behind: conversation.muted ? AnyShapeStyle(.gray) : AnyShapeStyle(.tint))
                             .accessibilityLabel("\(unread) unread")
                     } else if conversation.markedUnread {
                         Circle()
@@ -339,8 +337,29 @@ private struct ConversationRow: View {
                 }
             }
             .lineLimit(1)
+            if let call = conversation.ongoingCall, conversation.state == .active {
+                // With a look of its own, or a tap would open the chat.
+                Button { onJoin(call) } label: {
+                    Label(model.calls.active?.callId == call ? "Return" : "Join", systemImage: "phone.fill")
+                        .font(.subheadline.weight(.semibold))
+                }
+                .buttonStyle(.borderedProminent)
+                .buttonBorderShape(.capsule)
+                .controlSize(.small)
+                .tint(.green)
+                .fixedSize()
+            }
         }
         .padding(.vertical, 2)
+    }
+
+    private func badge(_ text: String, behind: some ShapeStyle) -> some View {
+        Text(text)
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(.white)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 2)
+            .background(behind, in: .capsule)
     }
 }
 

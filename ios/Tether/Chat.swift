@@ -276,13 +276,14 @@ struct ChatView: View {
     /// Back to the newest message, with how many came while you were away from it.
     private var downButton: some View {
         let missed = messages.reversed().prefix { $0.id != lastSeen }.filter { !$0.outgoing }.count
-        return Button("Go to the Newest Message", systemImage: "chevron.down") {
-            goneDown += 1
+        return Button { goneDown += 1 } label: {
+            Image(systemName: "chevron.down")
+                .font(.body.weight(.semibold))
+                .frame(width: 40, height: 40)
+                .background(.regularMaterial, in: .circle)
+                .contentShape(Circle().inset(by: -4))
         }
-        .labelStyle(.iconOnly)
-        .font(.body.weight(.semibold))
-        .frame(width: 40, height: 40)
-        .background(.regularMaterial, in: .circle)
+        .accessibilityLabel("Go to the Newest Message")
         .overlay(alignment: .top) {
             if missed > 0 {
                 Text(missed > 99 ? "99+" : "\(missed)")
@@ -1568,7 +1569,7 @@ private struct Composer: View {
                     .padding(.leading, 10)
                     .overlay(alignment: .leading) { Capsule().fill(.tint).frame(width: 3) }
                     Spacer()
-                    Button("Cancel Reply", systemImage: "xmark") { replyingTo = nil }.labelStyle(.iconOnly)
+                    Button("Cancel Reply", systemImage: "xmark") { replyingTo = nil }.labelStyle(.roomyIcon(14))
                 }
             }
             if let error = picks.error ?? error { ErrorText(error).font(.caption) }
@@ -1649,7 +1650,7 @@ private struct Composer: View {
                     Button("Photo or Video", systemImage: "photo") { choosingPhoto = true }
                     Button("File", systemImage: "folder") { choosingFile = true }
                 }
-                .labelStyle(.iconOnly)
+                .labelStyle(.roomyIcon(8))
                 .font(.title)
                 box
             }
@@ -1669,7 +1670,7 @@ private struct Composer: View {
                 Button("Send", systemImage: "arrow.up.circle.fill") {
                     if let recorder { sendRecording(recorder) } else { sendText() }
                 }
-                .labelStyle(.iconOnly)
+                .labelStyle(.roomyIcon(8))
                 .font(.title)
                 // Once everything that's meant to go is ready.
                 .disabled(recorder == nil && !picks.preparing.isEmpty)
@@ -1705,7 +1706,7 @@ private struct Composer: View {
             .overlay(alignment: .trailing) {
                 if CameraView.available, draft.empty {
                     Button("Take Photo or Video", systemImage: "camera") { takingPhoto = true }
-                        .labelStyle(.iconOnly)
+                        .labelStyle(.roomyIcon(12))
                         .padding(.horizontal, 12)
                 }
             }
@@ -1737,7 +1738,7 @@ private struct Composer: View {
 
     private func takeOut(_ label: String, action: @escaping () -> Void) -> some View {
         Button(label, systemImage: "xmark.circle.fill", action: action)
-            .labelStyle(.iconOnly)
+            .labelStyle(.roomyIcon(6))
             .symbolRenderingMode(.palette)
             .foregroundStyle(.white, .black.opacity(0.6))
             .font(.title3)
@@ -1773,7 +1774,7 @@ private struct Composer: View {
                 Image(systemName: "circle.fill").foregroundStyle(.red).accessibilityHidden(true)
             } else {
                 Button("Throw Away the Recording", systemImage: "trash", role: .destructive, action: throwAway)
-                    .labelStyle(.iconOnly)
+                    .labelStyle(.roomyIcon(10))
                     .font(.title2)
             }
             TimelineView(.periodic(from: recorder.startedAt, by: 0.5)) { context in

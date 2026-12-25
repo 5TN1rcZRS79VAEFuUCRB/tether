@@ -33,9 +33,12 @@ export TETHER_SERVER=http://127.0.0.1:18095 TETHER_DATA="$work/bob"
 cli=target/debug/tether-cli
 for _ in $(seq 30); do "$cli" register bob && break; sleep 1; done
 
-# Another device of alice's: the iPhone links it, and removes it or is
-# removed by it.
+# An answer for alice in the group she makes. Then another device of hers:
+# the iPhone links it, and removes it or is removed by it.
 laptop() {
+    until "$cli" accept "Lake trip" 2> /dev/null; do sleep 1; done
+    until "$cli" read "Lake trip" | grep -q "are you coming"; do sleep 1; done
+    "$cli" send "Lake trip" "@alice sure"
     until "$cli" read alice | grep -q "link my laptop"; do sleep 1; done
     TETHER_DATA="$work/laptop" "$cli" link --device Laptop > "$work/link.txt" 2>&1 &
     linking=$!
@@ -77,8 +80,8 @@ bob() {
     "$cli" voice alice ios/Tests/tone.ogg --ms 3000
     # Something to scroll through: pictures of all shapes between short and long texts.
     until "$cli" read alice | grep -q "send pictures"; do
-        # The quick test has none.
-        if "$cli" read alice | grep -q "link my laptop"; then laptop; return; fi
+        # The quick test has none, and goes on with the group.
+        if "$cli" list | grep -q "Lake trip"; then laptop; return; fi
         sleep 1
     done
     icon=ios/Tether/Assets.xcassets/AppIcon.appiconset/icon.png
