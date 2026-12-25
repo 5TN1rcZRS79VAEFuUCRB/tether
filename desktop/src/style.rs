@@ -734,7 +734,106 @@ pub fn load() {
     if let Some(display) = gdk::Display::default() {
         gtk::style_context_add_provider_for_display(&display, &provider, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
         icons(&display);
+        #[cfg(windows)]
+        window_buttons(&display);
     }
+}
+
+/// The window's buttons as Windows 11 has them: flat, side by side, up to the
+/// corner, with thin shapes, and Close red under the pointer.
+#[cfg(windows)]
+const WINDOW_BUTTONS: &str = r#"
+windowcontrols.end {
+    border-spacing: 0;
+    /* The room around everything in a title bar. */
+    margin: -6px -7px -7px 0;
+}
+windowcontrols > button {
+    min-width: 46px;
+    min-height: 47px;
+    padding: 0;
+    border-radius: 0;
+}
+windowcontrols > button.image-button:hover {
+    background: alpha(currentColor, 0.1);
+}
+windowcontrols > button.image-button:active {
+    background: alpha(currentColor, 0.06);
+}
+windowcontrols > button.image-button.close:hover {
+    background: #c42b1c;
+    color: white;
+}
+windowcontrols > button.image-button.close:active {
+    background: alpha(#c42b1c, 0.9);
+    color: rgba(255, 255, 255, 0.7);
+}
+windowcontrols > button > image,
+windowcontrols > button:hover > image,
+windowcontrols > button:active > image {
+    /* An even height, or the shape's lines come between two pixels. */
+    margin: 0 0 1px 0;
+    padding: 0;
+    border-radius: 0;
+    box-shadow: none;
+    background-color: transparent;
+    background-repeat: no-repeat;
+    background-position: center;
+    background-size: 10px 10px;
+    -gtk-icon-size: 10px;
+    -gtk-icon-filter: opacity(0);
+}
+windowcontrols > button.minimize > image {
+    background-image: -gtk-recolor(url("ICONS/windows-minimize-symbolic.svg"));
+}
+windowcontrols > button.maximize > image {
+    background-image: -gtk-recolor(url("ICONS/windows-maximize-symbolic.svg"));
+}
+window.maximized windowcontrols > button.maximize > image {
+    background-image: -gtk-recolor(url("ICONS/windows-restore-symbolic.svg"));
+}
+windowcontrols > button.close > image {
+    background-image: -gtk-recolor(url("ICONS/windows-close-symbolic.svg"));
+}
+window.csd:not(.maximized):not(.fullscreen) {
+    --window-radius: RADIUS;
+}
+"#;
+
+#[cfg(windows)]
+fn window_buttons(display: &gdk::Display) {
+    use gtk::{gio, prelude::FileExt};
+
+    let css = WINDOW_BUTTONS
+        .replace("ICONS", &gio::File::for_path(icon_dir()).uri())
+        .replace("RADIUS", if windows_11() { "8px" } else { "0px" });
+    let provider = gtk::CssProvider::new();
+    provider.load_from_string(&css);
+    gtk::style_context_add_provider_for_display(display, &provider, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
+}
+
+/// Windows 10 has no round corners.
+#[cfg(windows)]
+fn windows_11() -> bool {
+    use windows_sys::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW};
+
+    let wide = |text: &str| -> Vec<u16> { text.encode_utf16().chain([0]).collect() };
+    let (key, name) = (wide(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion"), wide("CurrentBuildNumber"));
+    let mut build = [0u16; 16];
+    let mut size = size_of_val(&build) as u32;
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            key.as_ptr(),
+            name.as_ptr(),
+            RRF_RT_REG_SZ,
+            std::ptr::null_mut(),
+            build.as_mut_ptr().cast(),
+            &mut size,
+        )
+    };
+    let build = String::from_utf16_lossy(&build);
+    status == 0 && build.trim_end_matches('\0').parse().is_ok_and(|build: u32| build >= 22000)
 }
 
 /// Icons the theme lacks, kept in the program and written out where GTK
@@ -744,13 +843,25 @@ const ICONS: &[(&str, &str)] = &[
     ("send-message-symbolic.svg", include_str!("../data/icons/send-message-symbolic.svg")),
     ("reaction-add-symbolic.svg", include_str!("../data/icons/reaction-add-symbolic.svg")),
     ("tether-logo.svg", include_str!("../data/tether.svg")),
+    #[cfg(windows)]
+    ("windows-minimize-symbolic.svg", include_str!("../data/icons/windows-minimize-symbolic.svg")),
+    #[cfg(windows)]
+    ("windows-maximize-symbolic.svg", include_str!("../data/icons/windows-maximize-symbolic.svg")),
+    #[cfg(windows)]
+    ("windows-restore-symbolic.svg", include_str!("../data/icons/windows-restore-symbolic.svg")),
+    #[cfg(windows)]
+    ("windows-close-symbolic.svg", include_str!("../data/icons/windows-close-symbolic.svg")),
 ];
+
+fn icon_dir() -> std::path::PathBuf {
+    glib::user_cache_dir().join("tether").join("icons")
+}
 
 fn icons(display: &gdk::Display) {
     // The program is drawn for Adwaita's icons. Another desktop's own (KDE's
     // Breeze) have other shapes under the same names, or lack some.
     gtk::Settings::for_display(display).set_gtk_icon_theme_name(Some("Adwaita"));
-    let dir = glib::user_cache_dir().join("tether").join("icons");
+    let dir = icon_dir();
     if std::fs::create_dir_all(&dir).is_err() {
         return;
     }
