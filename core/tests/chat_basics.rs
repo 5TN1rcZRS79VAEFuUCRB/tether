@@ -102,7 +102,7 @@ async fn typing_reaches_connected_devices_only_while_it_lasts() {
     ben.accept_request(&dm).unwrap();
 
     let _stream = ana.spawn_stream();
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    server.hears(&ana).await;
 
     let typing = wait_for(&ana, |event| matches!(event, Event::Typing { .. }));
     let (_, sent) = tokio::join!(typing, ben.set_typing(&dm, true));

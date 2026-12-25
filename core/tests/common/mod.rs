@@ -35,6 +35,18 @@ impl TestServer {
             .unwrap_or_else(|error| panic!("registering {username}: {error}"))
     }
 
+    /// Wait until `client`'s live connection (`spawn_stream`) is up.
+    pub async fn hears(&self, client: &Client) {
+        let device = client.account().device_id.clone();
+        for _ in 0..600 {
+            if self.state.notifier.listening(&device) {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        panic!("the live connection never came up");
+    }
+
     /// Link a second device to `existing`'s account.
     pub async fn link(&self, existing: &Client, device: &str) -> Client {
         let name = format!("{}-{device}", existing.account().username);

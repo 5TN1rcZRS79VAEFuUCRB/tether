@@ -43,6 +43,12 @@ impl Notifier {
         Subscription { seq: channel.seq.subscribe(), signals: channel.signals.subscribe() }
     }
 
+    /// Whether `device_id` is connected.
+    pub fn listening(&self, device_id: &str) -> bool {
+        let channels = self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        channels.get(device_id).is_some_and(|channel| channel.signals.receiver_count() > 0)
+    }
+
     /// Tell `device_id` that item `seq` is waiting. Returns whether anyone is
     /// listening, so the caller knows whether to send a push instead.
     pub fn notify(&self, device_id: &str, seq: u64) -> bool {
