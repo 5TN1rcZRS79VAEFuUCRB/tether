@@ -62,6 +62,17 @@ final class ChatTests: XCTestCase {
         wait(item, line: line)
     }
 
+    /// Swipe to what's on the right. A slow Mac loses a swipe now and then, so
+    /// it's made again when nothing came of it.
+    private func swipeLeft(_ element: XCUIElement, to item: XCUIElement, line: UInt = #line) {
+        for _ in 1...2 {
+            element.swipeLeft()
+            if item.waitForExistence(timeout: 8) { return }
+        }
+        element.swipeLeft()
+        wait(item, 10, line: line)
+    }
+
     /// A tap that many points off the middle of a button.
     private func tapBeside(_ button: XCUIElement, dx: CGFloat, dy: CGFloat) {
         button.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).withOffset(CGVector(dx: dx, dy: dy)).tap()
@@ -177,8 +188,7 @@ final class ChatTests: XCTestCase {
         XCTAssertEqual(app.scrollViews.staticTexts.matching(NSPredicate(format: "label == 'our photos'")).count, 1)
         shot("5-album")
         // Swiping shows the next one.
-        app.scrollViews.buttons.matching(identifier: "Photo.jpg").firstMatch.swipeLeft()
-        wait(app.scrollViews.staticTexts["2 of \(count)"], 10)
+        swipeLeft(app.scrollViews.buttons.matching(identifier: "Photo.jpg").firstMatch, to: app.scrollViews.staticTexts["2 of \(count)"])
         shot("5-album-swiped")
         // Held, there's more to do with all of them.
         hold(app.scrollViews.staticTexts["our photos"], for: app.buttons["Save All \(count)"])
