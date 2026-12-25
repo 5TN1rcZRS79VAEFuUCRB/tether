@@ -13,7 +13,9 @@ Pick a username, and that's an account: no phone number, no email address.
 - **iPhone and iPad**: on the [App Store](https://apps.apple.com/app/id6843773341).
 - **Linux** (Debian 13, Fedora 42, Ubuntu 26.04, Arch or newer): [download the `linux-x86_64.tar.gz`](https://github.com/5TN1rcZRS79VAEFuUCRB/tether/releases/latest), unpack it and run the `install.sh` in it.
 
-After that, Tether updates itself.
+On Windows and Linux, Tether then updates itself. On Android it says so above
+your chats when there's a new version: tap Update to get it. iPhones and iPads
+get new versions from the App Store.
 
 Want it on a second device? Install it there and choose to link it, rather than
 making another account: your history comes along. And set up a recovery key in
