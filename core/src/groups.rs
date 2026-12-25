@@ -2064,6 +2064,20 @@ impl Client {
         Ok(())
     }
 
+    /// Put the pinned conversations in this order, from the top. One that's
+    /// pinned later goes under them.
+    pub fn order_pinned(&self, conversation_ids: &[String]) -> Result<()> {
+        for (place, id) in conversation_ids.iter().rev().enumerate() {
+            // They're listed from the highest number down; new ones have a 1.
+            self.db().execute(
+                "UPDATE conversations SET pinned = ?2 WHERE group_id = ?1 AND pinned > 0",
+                params![id, place as i64 + 2],
+            )?;
+        }
+        self.emit(Event::ConversationsChanged);
+        Ok(())
+    }
+
     /// Whether a conversation's messages notify on this device. Muted, they
     /// do again at `until` (ms), if given.
     pub fn set_muted(&self, conversation_id: &str, muted: bool, until: Option<i64>) -> Result<()> {

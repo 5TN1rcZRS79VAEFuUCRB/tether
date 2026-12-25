@@ -110,6 +110,7 @@ See the [privacy policy](PRIVACY.md) for what the server keeps.
   point at a message for its buttons, drop files on a chat to send them, and
   press Ctrl+? for the keyboard shortcuts.
   The list there says where there's a call to join and where someone mentioned you.
+  Pinned chats go where you drag them.
   Searching happens on the device, in its encrypted database: the server never
   hears what you look for.
 - **Updates**: the apps ask their own Tether server about newer versions, not

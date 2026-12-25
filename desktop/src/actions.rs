@@ -62,6 +62,8 @@ pub fn group(ui: &Rc<Ui>, id: &str) -> gio::SimpleActionGroup {
             ui.toast(&error.to_string());
         }
     });
+    add("move-up", |ui, id| ui.step_pinned(&id, false));
+    add("move-down", |ui, id| ui.step_pinned(&id, true));
     add("add-people", |ui, id| people::add_to(&ui, &id, || ()));
     add("rename", |ui, id| drop(glib::spawn_future_local(rename(ui, id))));
     add("picture", |ui, id| {
@@ -250,10 +252,9 @@ pub fn muted_note(conversation: &Conversation) -> String {
 #[derive(Clone, Copy, PartialEq)]
 pub enum From {
     /// `narrow`: with what there's no room for as buttons.
-    Header {
-        narrow: bool,
-    },
-    List,
+    Header { narrow: bool },
+    /// Where a pinned chat can go from its place.
+    List { up: bool, down: bool },
 }
 
 pub fn menu(conversation: &Conversation, from: From) -> gio::Menu {
@@ -276,10 +277,15 @@ pub fn menu(conversation: &Conversation, from: From) -> gio::Menu {
             }
             section(&[("Details", "details"), ("Photos, Files and Links", "shared")]);
         }
-        From::List => {
+        From::List { up, down } => {
             let mut items = Vec::new();
             if !left {
                 items.push((if conversation.pinned { "Unpin" } else { "Pin to Top" }, "pin"));
+            }
+            for (can, label, action) in [(up, "Move Up", "move-up"), (down, "Move Down", "move-down")] {
+                if can {
+                    items.push((label, action));
+                }
             }
             if conversation.unread > 0 || conversation.marked_unread {
                 items.push(("Mark as Read", "read"));

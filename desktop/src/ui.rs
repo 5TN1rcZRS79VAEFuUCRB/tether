@@ -1328,6 +1328,30 @@ impl Ui {
         }
     }
 
+    /// The pinned chats, from the top.
+    fn pinned(&self) -> Vec<String> {
+        let rows = self.rows.borrow();
+        let pinned = rows.iter().map(|(shown, _)| &shown.conversation).filter(|chat| chat.pinned);
+        pinned.map(|chat| chat.id.clone()).collect()
+    }
+
+    /// Move a pinned chat right above another one, or below it.
+    fn move_pinned(&self, moved: &str, to: &str, below: bool) {
+        if let Err(error) = self.client.order_pinned(&moved_to(self.pinned(), moved, to, below)) {
+            self.toast(&error.to_string());
+        }
+    }
+
+    /// Move a pinned chat up or down by one.
+    pub fn step_pinned(&self, moved: &str, down: bool) {
+        let pinned = self.pinned();
+        let at = pinned.iter().position(|id| id == moved);
+        let next = at.and_then(|at| if down { at.checked_add(1) } else { at.checked_sub(1) });
+        if let Some(to) = next.and_then(|next| pinned.get(next)) {
+            self.move_pinned(moved, to, down);
+        }
+    }
+
     /// Open that conversation in the list, counted from the top.
     fn open_nth(self: &Rc<Self>, nth: usize) {
         let rows = self.rows.borrow();
@@ -1840,6 +1864,75 @@ fn hit_row(hit: &Hit, conversation: &Conversation, picture: Option<&gdk::Texture
     row
 }
 
+/// `chats` with `moved` right above `to`, or below it.
+fn moved_to(mut chats: Vec<String>, moved: &str, to: &str, below: bool) -> Vec<String> {
+    let Some(from) = chats.iter().position(|id| id == moved) else { return chats };
+    let chat = chats.remove(from);
+    let at = chats.iter().position(|id| id == to).map_or(from, |at| at + usize::from(below));
+    chats.insert(at, chat);
+    chats
+}
+
+/// Pinned chats are dragged into the order someone wants them in.
+fn make_movable(ui: &Rc<Ui>, row: &gtk::ListBoxRow) {
+    const LINES: [&str; 2] = ["drop-above", "drop-below"];
+    let pinned = |ui: &Ui, row: &gtk::Widget| ui.pinned().iter().any(|id| *id == row.widget_name());
+    let drag = gtk::DragSource::builder().actions(gdk::DragAction::MOVE).build();
+    drag.connect_prepare(clone!(
+        #[weak]
+        ui,
+        #[upgrade_or]
+        None,
+        move |drag, x, y| {
+            let row = drag.widget().filter(|row| pinned(&ui, row))?;
+            // A finger scrolls the list.
+            if drag.current_event_device().is_some_and(|device| device.source() == gdk::InputSource::Touchscreen) {
+                return None;
+            }
+            drag.set_icon(Some(&gtk::WidgetPaintable::new(Some(&row))), x as i32, y as i32);
+            // Of a kind that nothing else here takes.
+            let chat = glib::BoxedAnyObject::new(row.widget_name().to_string());
+            Some(gdk::ContentProvider::for_value(&chat.to_value()))
+        }
+    ));
+    row.add_controller(drag);
+    let drop = gtk::DropTarget::new(glib::BoxedAnyObject::static_type(), gdk::DragAction::MOVE);
+    let below = |target: &gtk::DropTarget, y: f64| target.widget().is_some_and(|row| y > f64::from(row.height()) / 2.0);
+    let unmark = |target: &gtk::DropTarget| {
+        if let Some(row) = target.widget() {
+            LINES.iter().for_each(|line| row.remove_css_class(line));
+        }
+    };
+    drop.connect_motion(clone!(
+        #[weak]
+        ui,
+        #[upgrade_or]
+        gdk::DragAction::empty(),
+        move |target, _, y| {
+            unmark(target);
+            let Some(row) = target.widget().filter(|row| pinned(&ui, row)) else { return gdk::DragAction::empty() };
+            row.add_css_class(LINES[usize::from(below(target, y))]);
+            gdk::DragAction::MOVE
+        }
+    ));
+    drop.connect_leave(unmark);
+    drop.connect_drop(clone!(
+        #[weak]
+        ui,
+        #[upgrade_or]
+        false,
+        move |target, chat, _, y| {
+            unmark(target);
+            let Some(row) = target.widget().filter(|row| pinned(&ui, row)) else { return false };
+            let Ok(chat) = chat.get::<glib::BoxedAnyObject>() else { return false };
+            let Ok(moved) = chat.try_borrow::<String>() else { return false };
+            ui.move_pinned(&moved, &row.widget_name(), below(target, y));
+            true
+        }
+    ));
+    row.add_controller(drop);
+}
+
 fn one_line() -> gtk::Label {
     gtk::Label::builder()
         .xalign(0.0)
@@ -1852,6 +1945,7 @@ fn one_line() -> gtk::Label {
 fn conversation_row(ui: &Rc<Ui>, shown: &Listed) -> gtk::ListBoxRow {
     let row = gtk::ListBoxRow::builder().name(&shown.conversation.id).css_classes(["chat-row"]).build();
     fill_row(ui, &row, shown);
+    make_movable(ui, &row);
     dialogs::add_context_menu(
         row.upcast_ref(),
         clone!(
@@ -1865,7 +1959,13 @@ fn conversation_row(ui: &Rc<Ui>, shown: &Listed) -> gtk::ListBoxRow {
                 let id = row.widget_name();
                 let conversation = ui.client.conversation(&id).ok()?;
                 row.insert_action_group("conv", Some(&actions::group(&ui, &id)));
-                Some(actions::menu(&conversation, actions::From::List))
+                let pinned = ui.pinned();
+                let at = pinned.iter().position(|pinned| *pinned == id);
+                let from = actions::From::List {
+                    up: at.is_some_and(|at| at > 0),
+                    down: at.is_some_and(|at| at + 1 < pinned.len()),
+                };
+                Some(actions::menu(&conversation, from))
             }
         ),
     );
@@ -2006,5 +2106,23 @@ fn fill_row(ui: &Rc<Ui>, row: &gtk::ListBoxRow, shown: &Listed) {
         row.add_css_class("unread");
     } else {
         row.remove_css_class("unread");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_dragged_chat_goes_where_its_dropped() {
+        let after = |moved: &str, to: &str, below: bool| {
+            moved_to(["a", "b", "c", "d"].map(str::to_owned).to_vec(), moved, to, below).concat()
+        };
+        assert_eq!(after("a", "c", false), "bacd");
+        assert_eq!(after("a", "c", true), "bcad");
+        assert_eq!(after("d", "a", false), "dabc");
+        assert_eq!(after("d", "a", true), "adbc");
+        assert_eq!(after("b", "b", true), "abcd");
+        assert_eq!(after("x", "b", true), "abcd");
     }
 }

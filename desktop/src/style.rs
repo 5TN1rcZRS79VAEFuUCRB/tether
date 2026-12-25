@@ -69,6 +69,13 @@ const CSS: &str = r#"
     padding: 8px 10px;
     border-radius: 12px;
 }
+/* Where a chat goes that's being dragged. */
+.chat-row.drop-above {
+    box-shadow: inset 0 2px var(--accent-color);
+}
+.chat-row.drop-below {
+    box-shadow: inset 0 -2px var(--accent-color);
+}
 .chat-title {
     font-weight: 500;
 }
