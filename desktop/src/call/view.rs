@@ -11,6 +11,7 @@ use adw::prelude::*;
 use gtk::{
     gdk, gio,
     glib::{self, clone},
+    graphene,
 };
 
 use super::{
@@ -80,6 +81,8 @@ pub struct CallWindow {
     pinned: RefCell<Option<String>>,
     /// A shared screen is large by itself, unless it was clicked away.
     screen_large: Cell<bool>,
+    /// The first click of two, for as long as a second can come.
+    last_click: RefCell<Option<Click>>,
     /// What's up with the call.
     status: RefCell<Option<String>>,
     /// The microphone is on, but there's nothing to hear.
@@ -112,6 +115,16 @@ pub struct CallWindow {
     /// Where the pointer last was, and hides the buttons once it rests.
     pointer: Cell<(f64, f64)>,
     idle: RefCell<Option<glib::SourceId>>,
+}
+
+/// A click on a tile, and what was large before it.
+struct Click {
+    key: String,
+    when: Instant,
+    /// On the stage.
+    place: (f32, f32),
+    pinned: Option<String>,
+    screen_large: bool,
 }
 
 /// A tile on the whole window, and how the window was before.
@@ -248,6 +261,7 @@ impl CallWindow {
             order: RefCell::default(),
             pinned: RefCell::default(),
             screen_large: Cell::new(true),
+            last_click: RefCell::default(),
             status: RefCell::default(),
             silent: Cell::default(),
             silence_known: Cell::default(),
@@ -623,26 +637,44 @@ impl CallWindow {
     fn add_click(self: &Rc<Self>, tile: &gtk::Overlay, key: &str) {
         let click = gtk::GestureClick::new();
         let key = key.to_owned();
-        // What was large before the first click of two.
-        let before = RefCell::new((None, true));
         click.connect_released(clone!(
             #[weak(rename_to = view)]
             self,
-            move |_, presses, _, _| {
-                if presses == 2 {
-                    // The first click had already changed something.
-                    let (pinned, screen_large) = before.borrow().clone();
-                    *view.pinned.borrow_mut() = pinned;
-                    view.screen_large.set(screen_large);
-                    view.relayout();
-                    view.toggle_full(&key);
-                } else if presses == 1 && view.full.borrow().is_none() {
-                    before.replace((view.pinned.borrow().clone(), view.screen_large.get()));
-                    view.clicked(&key);
-                }
+            #[weak]
+            tile,
+            move |_, _, x, y| {
+                let point = tile.compute_point(&view.stage, &graphene::Point::new(x as f32, y as f32));
+                let place = point.map_or((0.0, 0.0), |point| (point.x(), point.y()));
+                view.released(&key, place);
             }
         ));
         tile.add_controller(click);
+    }
+
+    /// The tiles move with the first click, so the second of two can be on
+    /// another one: what counts is where on the stage they were.
+    fn released(&self, key: &str, place: (f32, f32)) {
+        let first = self.last_click.take().filter(|first| {
+            let soon = Duration::from_millis(self.root.settings().gtk_double_click_time().max(0) as u64);
+            first.when.elapsed() <= soon && (first.place.0 - place.0).hypot(first.place.1 - place.1) < 8.0
+        });
+        if let Some(first) = first {
+            // It had already changed something.
+            *self.pinned.borrow_mut() = first.pinned;
+            self.screen_large.set(first.screen_large);
+            self.relayout();
+            return self.toggle_full(&first.key);
+        }
+        self.last_click.replace(Some(Click {
+            key: key.to_owned(),
+            when: Instant::now(),
+            place,
+            pinned: self.pinned.borrow().clone(),
+            screen_large: self.screen_large.get(),
+        }));
+        if self.full.borrow().is_none() {
+            self.clicked(key);
+        }
     }
 
     fn clicked(&self, key: &str) {
