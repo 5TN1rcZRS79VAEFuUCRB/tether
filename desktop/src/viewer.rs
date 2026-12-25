@@ -16,7 +16,7 @@ use gtk::{
 };
 use tether_core::{Attachment, Message, MessageBody, SharedKind};
 
-use crate::{clock, files, forward, media::Video, moving, pictures, ui::Ui};
+use crate::{clock, files, forward, media::Video, moving, pictures, ui::Ui, zoom::px};
 
 /// How many of a conversation's newest photos can be gone through.
 const REACH: u32 = 1000;
@@ -58,8 +58,8 @@ pub fn preview(ui: &Rc<Ui>, name: &str, small: gdk::Texture, bytes: glib::Bytes)
         .tooltip_text("Close")
         .halign(gtk::Align::End)
         .valign(gtk::Align::Start)
-        .margin_top(12)
-        .margin_end(12)
+        .margin_top(px(12))
+        .margin_end(px(12))
         .css_classes(["circular", "osd"])
         .build();
     let overlay = gtk::Overlay::builder().child(&photo).build();
@@ -165,14 +165,14 @@ pub fn open(ui: &Rc<Ui>, sights: Vec<Sight>, at: usize) {
     words.append(&name);
     words.append(&when);
     let face = adw::Bin::new();
-    let who = gtk::Box::builder().spacing(12).hexpand(true).build();
+    let who = gtk::Box::builder().spacing(px(12)).hexpand(true).build();
     who.append(&face);
     who.append(&words);
     let send = button("mail-forward-symbolic", "Forward…");
     let copy = button("edit-copy-symbolic", "Copy Picture");
     let save = button("document-save-symbolic", "Save…");
     let close = button("window-close-symbolic", "Close");
-    let top = gtk::Box::builder().spacing(8).css_classes(["viewer-top"]).build();
+    let top = gtk::Box::builder().spacing(px(8)).css_classes(["viewer-top"]).build();
     top.append(&who);
     for button in [&send, &copy, &save, &close] {
         top.append(button);

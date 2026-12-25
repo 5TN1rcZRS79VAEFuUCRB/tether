@@ -7,6 +7,8 @@ use std::cell::{Cell, RefCell};
 use adw::{prelude::*, subclass::prelude::*};
 use gtk::{glib, graphene, gsk};
 
+use crate::zoom::{px, zoom};
+
 /// Between tiles.
 const GAP: f64 = 8.0;
 /// Between the small tile and the edges.
@@ -31,6 +33,10 @@ impl Place {
 
     fn contains(&self, x: f64, y: f64) -> bool {
         x >= self.x && x < self.x + self.width && y >= self.y && y < self.y + self.height
+    }
+
+    fn times(&self, zoom: f64) -> Place {
+        Place::new(self.x * zoom, self.y * zoom, self.width * zoom, self.height * zoom)
     }
 
     fn towards(&self, to: Place, part: f64) -> Place {
@@ -204,18 +210,20 @@ mod imp {
 
     impl WidgetImpl for Stage {
         fn measure(&self, _: gtk::Orientation, _: i32) -> (i32, i32, i32, i32) {
-            (200, 320, -1, -1)
+            (px(200), px(320), -1, -1)
         }
 
         fn size_allocate(&self, width: i32, height: i32, _: i32) {
             let tiles = self.tiles.borrow();
             let layout = self.layout.get();
-            let places = places(f64::from(width), f64::from(height), tiles.len(), layout, self.corner.get());
+            let zoom = zoom();
+            let (width, height) = (f64::from(width) / zoom, f64::from(height) / zoom);
+            let places = places(width, height, tiles.len(), layout, self.corner.get());
             let from = self.from.borrow();
             let mut now = Vec::with_capacity(tiles.len());
             for (index, (tile, place)) in tiles.iter().zip(places).enumerate() {
                 tile.set_child_visible(place.is_some());
-                let Some(mut place) = place else { continue };
+                let Some(mut place) = place.map(|place| place.times(zoom)) else { continue };
                 if matches!(layout, Layout::Duo { small, .. } if small == index) {
                     let (x, y) = self.dragged.get();
                     place.x += x;

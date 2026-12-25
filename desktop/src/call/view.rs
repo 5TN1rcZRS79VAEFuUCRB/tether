@@ -4,7 +4,7 @@ use std::{
     cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
     rc::Rc,
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use adw::prelude::*;
@@ -19,6 +19,8 @@ use super::{
     volume,
 };
 
+use crate::{dialogs, zoom::px};
+
 /// Called with a tile's identity, whether it's a shared screen, and the new volume.
 type VolumeChanged = Rc<RefCell<Option<Box<dyn Fn(&str, bool, f64)>>>>;
 
@@ -32,6 +34,9 @@ const IDLE_SECONDS: u32 = 3;
 const SMALL_AVATAR: i32 = 48;
 const AVATAR: i32 = 112;
 
+/// How long a connection has to be bad before the line over the tiles says so.
+const BAD_FOR: Duration = Duration::from_secs(5);
+
 struct Tile {
     child: gtk::Overlay,
     avatar: adw::Avatar,
@@ -40,6 +45,8 @@ struct Tile {
     muted: gtk::Image,
     /// Says so when their connection is weak or gone.
     connection: gtk::Label,
+    /// Since when it is.
+    bad: Cell<Option<Instant>>,
     warning: gtk::Label,
     slot: RefCell<Option<FrameSlot>>,
     /// Their camera is off for now (muted, not gone): show the avatar.
@@ -60,6 +67,7 @@ pub struct CallWindow {
     pub bar: gtk::Box,
     /// The bar's way back to the call.
     pub back: gtk::Button,
+    bar_name: gtk::Label,
     bar_time: gtk::Label,
     title: adw::WindowTitle,
     stage: Stage,
@@ -72,8 +80,17 @@ pub struct CallWindow {
     pinned: RefCell<Option<String>>,
     /// A shared screen is large by itself, unless it was clicked away.
     screen_large: Cell<bool>,
-    /// What's up with the call, over the tiles.
-    status: gtk::Label,
+    /// What's up with the call.
+    status: RefCell<Option<String>>,
+    /// The microphone is on, but there's nothing to hear.
+    silent: Cell<bool>,
+    /// They know, and closed the line that says so.
+    silence_known: Cell<bool>,
+    /// The line over the tiles that says the most important of it.
+    note: gtk::Box,
+    note_text: gtk::Label,
+    choose_microphone: gtk::Button,
+    close_note: gtk::Button,
     pub microphone: gtk::ToggleButton,
     /// On: hearing nobody.
     pub deafen: gtk::ToggleButton,
@@ -124,14 +141,14 @@ impl CallWindow {
         let waiting_avatar = crate::pictures::avatar(128, conversation, picture);
         waiting_avatar.add_css_class("call-ringing");
         waiting_avatar.set_halign(gtk::Align::Center);
-        waiting_avatar.set_margin_bottom(28);
+        waiting_avatar.set_margin_bottom(px(28));
         let waiting_name = gtk::Label::builder().label(conversation).ellipsize(gtk::pango::EllipsizeMode::End).build();
         waiting_name.add_css_class("title-1");
         let waiting_status = gtk::Label::builder().wrap(true).justify(gtk::Justification::Center).build();
         waiting_status.add_css_class("dim-label");
         let waiting = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
-            .spacing(6)
+            .spacing(px(6))
             .valign(gtk::Align::Center)
             .vexpand(true)
             .build();
@@ -143,10 +160,23 @@ impl CallWindow {
 
         let stage = Stage::new();
         stage.add_css_class("call-stage");
-        let status = gtk::Label::builder().visible(false).halign(gtk::Align::Center).valign(gtk::Align::Start).build();
-        status.add_css_class("call-status");
+        let note_text = gtk::Label::builder().ellipsize(gtk::pango::EllipsizeMode::End).build();
+        let choose_microphone = gtk::Button::builder().label("Choose Another…").action_name("app.sound").build();
+        let close_note = gtk::Button::builder().icon_name("window-close-symbolic").tooltip_text("Hide").build();
+        close_note.add_css_class("circular");
+        close_note.add_css_class("flat");
+        let note = gtk::Box::builder()
+            .spacing(px(10))
+            .visible(false)
+            .halign(gtk::Align::Center)
+            .valign(gtk::Align::Start)
+            .build();
+        note.add_css_class("call-status");
+        note.append(&note_text);
+        note.append(&choose_microphone);
+        note.append(&close_note);
         let content = gtk::Overlay::builder().child(&stage).build();
-        content.add_overlay(&status);
+        content.add_overlay(&note);
 
         let toggle = |icon: &str, class: &str| {
             let button = gtk::ToggleButton::builder().icon_name(icon).halign(gtk::Align::Center).build();
@@ -179,17 +209,17 @@ impl CallWindow {
         sound.append(&settings);
         let controls = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
-            .spacing(10)
+            .spacing(px(10))
             .halign(gtk::Align::Center)
-            .margin_top(8)
-            .margin_bottom(12)
+            .margin_top(px(8))
+            .margin_bottom(px(12))
             .build();
         controls.add_css_class("call-controls");
         controls.append(&sound);
         controls.append(&captioned(&deafen, deafen_words));
         controls.append(&captioned(&camera, camera_words));
         controls.append(&captioned(&screen, screen_words));
-        let leave = gtk::Box::new(gtk::Orientation::Vertical, 4);
+        let leave = gtk::Box::new(gtk::Orientation::Vertical, px(4));
         leave.append(&hang_up);
         leave.append(&caption("Leave"));
         controls.append(&leave);
@@ -203,12 +233,13 @@ impl CallWindow {
         toolbar.add_css_class("call-window");
         toolbar.set_focusable(true);
 
-        let (bar, back, bar_time) = call_bar(conversation, &microphone, &hang_up);
+        let (bar, back, bar_name, bar_time) = call_bar(conversation, &microphone, &hang_up);
         let view = Rc::new(Self {
             root: toolbar,
             chat,
             bar,
             back,
+            bar_name,
             bar_time,
             title,
             stage,
@@ -217,7 +248,13 @@ impl CallWindow {
             order: RefCell::default(),
             pinned: RefCell::default(),
             screen_large: Cell::new(true),
-            status,
+            status: RefCell::default(),
+            silent: Cell::default(),
+            silence_known: Cell::default(),
+            note,
+            note_text,
+            choose_microphone,
+            close_note,
             microphone,
             deafen,
             camera,
@@ -273,6 +310,14 @@ impl CallWindow {
             }
         ));
         view.root.add_controller(keys);
+        view.close_note.connect_clicked(clone!(
+            #[weak]
+            view,
+            move |_| {
+                view.silence_known.set(true);
+                view.show_note();
+            }
+        ));
         view.add_person(ME, &format!("{my_name} (you)"), my_picture);
         for (button, words) in [
             (&view.microphone, microphone_words as Words),
@@ -292,6 +337,7 @@ impl CallWindow {
                 glib::ControlFlow::Break,
                 move || {
                     view.update_subtitle();
+                    view.show_note();
                     glib::ControlFlow::Continue
                 }
             ),
@@ -300,11 +346,49 @@ impl CallWindow {
     }
 
     pub fn set_status(&self, text: Option<&str>) {
-        let text = text.unwrap_or("");
-        self.waiting_status.set_label(text);
-        self.status.set_label(text);
+        self.waiting_status.set_label(text.unwrap_or(""));
+        *self.status.borrow_mut() = text.map(str::to_owned);
+        self.show_note();
+    }
+
+    pub fn set_silent(&self, silent: bool) {
+        if self.silent.replace(silent) != silent {
+            self.silence_known.set(false);
+            self.show_note();
+        }
+    }
+
+    /// The line over the tiles, which takes the name's place in the bar over
+    /// the chat.
+    fn show_note(&self) {
         // While waiting it's under their name already.
-        self.status.set_visible(!text.is_empty() && self.people() > 0);
+        let alone = self.people() == 0;
+        let status = self.status.borrow().clone();
+        let silent = !alone && status.is_none() && self.silent.get() && !self.silence_known.get();
+        let text = match status {
+            _ if alone => None,
+            Some(status) => Some(status),
+            None if silent => Some("Your microphone is silent".to_owned()),
+            None => self.weak_connection(),
+        };
+        self.note.set_visible(text.is_some());
+        self.choose_microphone.set_visible(silent);
+        self.close_note.set_visible(silent);
+        self.note_text.set_label(text.as_deref().unwrap_or_default());
+        self.bar_name.set_label(text.as_deref().unwrap_or(&self.title.title()));
+    }
+
+    /// Whose connection has been bad for more than a moment.
+    fn weak_connection(&self) -> Option<String> {
+        let tiles = self.tiles.borrow();
+        let bad = |tile: &Tile| tile.bad.get().is_some_and(|since| since.elapsed() >= BAD_FOR);
+        if tiles.get(ME).is_some_and(bad) {
+            return Some("Your connection is weak: others may not hear you well".to_owned());
+        }
+        let order = self.order.borrow();
+        let names: Vec<&str> =
+            order.iter().filter_map(|key| tiles.get(key)).filter(|tile| bad(tile)).map(|tile| &*tile.name).collect();
+        whose_connection(&names)
     }
 
     /// The call is up.
@@ -366,7 +450,7 @@ impl CallWindow {
         let label = gtk::Label::builder().label(name).ellipsize(gtk::pango::EllipsizeMode::End).build();
         let muted = gtk::Image::from_icon_name("microphone-disabled-symbolic");
         muted.set_visible(false);
-        let name_box = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        let name_box = gtk::Box::new(gtk::Orientation::Horizontal, px(6));
         name_box.add_css_class("call-name");
         name_box.set_halign(gtk::Align::Start);
         name_box.set_valign(gtk::Align::End);
@@ -392,11 +476,11 @@ impl CallWindow {
         overlay.add_overlay(&warning);
         // Out of the way until the pointer is on the tile.
         let tools = gtk::Box::builder()
-            .spacing(6)
+            .spacing(px(6))
             .halign(gtk::Align::End)
             .valign(gtk::Align::Start)
-            .margin_top(8)
-            .margin_end(8)
+            .margin_top(px(8))
+            .margin_end(px(8))
             .build();
         tools.add_css_class("call-tools");
         let (identity, screen) = key.strip_suffix("#screen").map_or((key, false), |identity| (identity, true));
@@ -464,6 +548,7 @@ impl CallWindow {
                 picture,
                 muted,
                 connection,
+                bad: Cell::default(),
                 warning,
                 slot: RefCell::default(),
                 paused: Cell::new(false),
@@ -495,21 +580,22 @@ impl CallWindow {
         scale.set_value_pos(gtk::PositionType::Right);
         scale.set_format_value_func(|_, value| format!("{value:.0}%"));
         scale.add_mark(volume::NORMAL * 100.0, gtk::PositionType::Bottom, None);
-        scale.set_size_request(220, -1);
+        scale.set_size_request(px(220), -1);
         scale.update_property(&[gtk::accessible::Property::Label(title)]);
         let reset = gtk::Button::with_label("Reset");
         reset.add_css_class("flat");
         let heading = gtk::Label::builder().label(title).halign(gtk::Align::Start).hexpand(true).build();
         heading.add_css_class("heading");
-        let top = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        let top = gtk::Box::new(gtk::Orientation::Horizontal, px(6));
         top.append(&heading);
         top.append(&reset);
-        let content = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        let content = gtk::Box::new(gtk::Orientation::Vertical, px(6));
         content.append(&top);
         content.append(&scale);
         let popover = gtk::Popover::builder().child(&content).build();
         let button =
             gtk::MenuButton::builder().icon_name(volume_icon(level)).tooltip_text(title).popover(&popover).build();
+        dialogs::hush_while_open(&button);
         button.add_css_class("call-volume");
         reset.connect_clicked(clone!(
             #[weak]
@@ -619,7 +705,7 @@ impl CallWindow {
                 Layout::Spotlight(large) => large != index,
                 _ => false,
             };
-            tile.avatar.set_size(if small { SMALL_AVATAR } else { AVATAR });
+            tile.avatar.set_size(px(if small { SMALL_AVATAR } else { AVATAR }));
             // A camera fills the small tiles; large, and for screens, all of it shows.
             let fill = small && !key.ends_with("#screen");
             tile.picture.set_content_fit(if fill { gtk::ContentFit::Cover } else { gtk::ContentFit::Contain });
@@ -801,7 +887,10 @@ impl CallWindow {
             };
             tile.connection.set_label(text);
             tile.connection.set_visible(!text.is_empty());
+            let since = tile.bad.get().or_else(|| Some(Instant::now()));
+            tile.bad.set(since.filter(|_| connection != Connection::Fine));
         }
+        self.show_note();
     }
 
     /// Everyone else in the call, as shown.
@@ -974,7 +1063,7 @@ fn captioned(button: &gtk::ToggleButton, words: Words) -> gtk::Box {
         caption,
         move |button| caption.set_label(words(button.is_active()).1)
     ));
-    let both = gtk::Box::new(gtk::Orientation::Vertical, 4);
+    let both = gtk::Box::new(gtk::Orientation::Vertical, px(4));
     both.append(button);
     both.append(&caption);
     both
@@ -986,7 +1075,7 @@ fn call_bar(
     conversation: &str,
     microphone: &gtk::ToggleButton,
     hang_up: &gtk::Button,
-) -> (gtk::Box, gtk::Button, gtk::Label) {
+) -> (gtk::Box, gtk::Button, gtk::Label, gtk::Label) {
     let name = gtk::Label::builder()
         .label(conversation)
         .ellipsize(gtk::pango::EllipsizeMode::End)
@@ -996,7 +1085,7 @@ fn call_bar(
     name.add_css_class("heading");
     let time = gtk::Label::new(None);
     time.add_css_class("numeric");
-    let inside = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+    let inside = gtk::Box::new(gtk::Orientation::Horizontal, px(10));
     inside.append(&gtk::Image::from_icon_name("call-start-symbolic"));
     inside.append(&name);
     inside.append(&time);
@@ -1019,12 +1108,22 @@ fn call_bar(
         hang_up,
         move |_| hang_up.emit_clicked()
     ));
-    let bar = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    let bar = gtk::Box::new(gtk::Orientation::Horizontal, px(6));
     bar.add_css_class("call-bar");
     bar.append(&back);
     bar.append(&mute);
     bar.append(&leave);
-    (bar, back, time)
+    (bar, back, name, time)
+}
+
+/// Says that these people's connections are weak.
+fn whose_connection(names: &[&str]) -> Option<String> {
+    match names {
+        [] => None,
+        [one] => Some(format!("{one}'s connection is weak")),
+        [one, two] => Some(format!("{one} and {two} have a weak connection")),
+        [first, others @ ..] => Some(format!("{first} and {} others have a weak connection", others.len())),
+    }
 }
 
 fn showing_video(stack: &gtk::Stack) -> bool {
@@ -1070,7 +1169,16 @@ fn filled_short_side(width: i32, height: i32, aspect: f64) -> i32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{filled_short_side, fitted_short_side};
+    use super::{filled_short_side, fitted_short_side, whose_connection};
+
+    #[test]
+    fn says_whose_connection_it_is() {
+        assert_eq!(whose_connection(&[]), None);
+        assert_eq!(whose_connection(&["leo"]).as_deref(), Some("leo's connection is weak"));
+        assert_eq!(whose_connection(&["leo", "sam"]).as_deref(), Some("leo and sam have a weak connection"));
+        let three = whose_connection(&["leo", "sam", "kim"]);
+        assert_eq!(three.as_deref(), Some("leo and 2 others have a weak connection"));
+    }
 
     #[test]
     fn a_picture_that_fills_its_tile_counts_what_is_cut_off() {

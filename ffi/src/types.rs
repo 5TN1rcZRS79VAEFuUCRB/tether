@@ -58,6 +58,23 @@ impl From<core::Account> for Account {
     }
 }
 
+/// What stands where there's no profile picture. Colours are 0xRRGGBB.
+#[derive(uniffi::Record)]
+pub struct Face {
+    pub initials: String,
+    /// The background goes from this at the top…
+    pub top: u32,
+    /// …to this at the bottom.
+    pub bottom: u32,
+    pub letters: u32,
+}
+
+impl From<core::Face> for Face {
+    fn from(face: core::Face) -> Self {
+        Self { initials: face.initials, top: face.top, bottom: face.bottom, letters: face.letters }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum ConversationKind {
     Dm,
@@ -202,10 +219,14 @@ pub struct Conversation {
     pub muted: bool,
     /// When they do again (ms), if muted for a while only.
     pub muted_until: Option<i64>,
+    /// Something unread in this group is meant for you: an answer, or your @name.
+    pub mentioned: bool,
+    /// A call that's going on in it and can be joined.
+    pub ongoing_call: Option<String>,
 }
 
-impl From<core::Conversation> for Conversation {
-    fn from(conversation: core::Conversation) -> Self {
+impl Conversation {
+    pub fn new(conversation: core::Conversation, mentioned: bool, ongoing_call: Option<String>) -> Self {
         Self {
             id: conversation.id,
             kind: match conversation.kind {
@@ -230,6 +251,8 @@ impl From<core::Conversation> for Conversation {
             pinned: conversation.pinned,
             muted: conversation.muted,
             muted_until: conversation.muted_until,
+            mentioned,
+            ongoing_call,
         }
     }
 }

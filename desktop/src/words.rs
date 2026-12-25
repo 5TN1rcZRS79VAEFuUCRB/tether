@@ -4,6 +4,10 @@
 use gtk::glib;
 use tether_core::markup::{Block, Span};
 
+/// What code is written in. Windows' own answer to "monospace" is the thin
+/// Courier New.
+const MONOSPACE: &str = if cfg!(windows) { "Consolas" } else { "monospace" };
+
 /// The text as markup, formatted (see the core's `markup`) with its links
 /// clickable and mentions of `people` marked, unless it's plain. One label
 /// for it all, so selecting and copying work across it.
@@ -26,7 +30,7 @@ pub fn formatted(text: &str, people: &[String]) -> Option<String> {
                 piece = format!("<a href=\"{}\" title=\"\">{piece}</a>", glib::markup_escape_text(link));
             }
             if span.code {
-                piece = format!("<span font_family=\"monospace\" {shaded}>{piece}</span>");
+                piece = format!("<span font_family=\"{MONOSPACE}\" {shaded}>{piece}</span>");
             }
             if span.mention {
                 // Pango knows no theme colours; this blue reads on light and dark.
@@ -46,7 +50,7 @@ pub fn formatted(text: &str, people: &[String]) -> Option<String> {
         .map(|block| match block {
             Block::Paragraph(parts) => spans(parts),
             Block::Code(code) => {
-                format!("<span font_family=\"monospace\" {shaded}>{}</span>", glib::markup_escape_text(code))
+                format!("<span font_family=\"{MONOSPACE}\" {shaded}>{}</span>", glib::markup_escape_text(code))
             }
             Block::Quote(parts) => {
                 let bar = "<span fgalpha=\"40%\">▎</span> ";

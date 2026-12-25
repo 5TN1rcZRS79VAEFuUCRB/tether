@@ -288,7 +288,7 @@ class Notifications(
         val sender = Person.Builder()
             .setName(announcement.senderUsername)
             .setKey(announcement.senderUserId.ifEmpty { null })
-            .setIcon(IconCompat.createWithBitmap(faces.person(announcement.senderUserId, announcement.senderUsername)))
+            .setIcon(IconCompat.createWithBitmap(faces.of(announcement.senderUserId, announcement.senderUsername)))
             .build()
         return Line(announcement.id, announcement.conversationId, announcement.text, announcement.at, sender)
     }
@@ -319,8 +319,7 @@ class Notifications(
         val conversation = conversation(chat.key)
         val sender = chat.lines.lastOrNull { it.sender != null }?.sender
         val face = { round: Boolean ->
-            if (chat.group && conversation != null) faces.group(conversation, round)
-            else faces.person(sender?.key.orEmpty(), chat.title, round)
+            if (conversation != null) faces.of(conversation, round) else faces.of(sender?.key.orEmpty(), chat.title, round)
         }
         val style = NotificationCompat.MessagingStyle(ME).setGroupConversation(chat.group)
         if (chat.group) style.conversationTitle = chat.title
@@ -408,9 +407,8 @@ class Notifications(
     fun suggest(conversations: List<Conversation>) = later {
         val chats = conversations.filter { it.state == ConversationState.ACTIVE }.take(SUGGESTED).mapIndexed { rank, chat ->
             val other = chat.members.singleOrNull().takeIf { chat.kind == ConversationKind.DM }
-            val face = if (other == null) faces.group(chat, false) else faces.person(other.userId, chat.title, false)
             val person = other?.let { Person.Builder().setName(it.username).setKey(it.userId).build() }
-            shortcut(chat.id, chat.title, person, face, true, rank)
+            shortcut(chat.id, chat.title, person, faces.of(chat, round = false), true, rank)
         }
         runCatching { ShortcutManagerCompat.setDynamicShortcuts(context, chats) }
             .onFailure { Log.w("Tether", "couldn't suggest chats", it) }
@@ -504,7 +502,7 @@ class Notifications(
             .setContentTitle(if (announcement.group) "$name in ${announcement.title}" else name)
             .setContentText(announcement.text)
             .setStyle(NotificationCompat.BigTextStyle().bigText(announcement.text))
-            .setLargeIcon(faces.person(announcement.senderUserId, name))
+            .setLargeIcon(faces.of(announcement.senderUserId, name))
             .setCategory(NotificationCompat.CATEGORY_SOCIAL)
             .setContentIntent(open(announcement.conversationId))
             .setWhen(announcement.at)
@@ -545,7 +543,7 @@ class Notifications(
 
     /** Ring with the screen off or Tether in the background. */
     fun incomingCall(ringing: Ringing, seconds: Long) {
-        val face = IconCompat.createWithBitmap(faces.person(ringing.callerUserId, ringing.name))
+        val face = IconCompat.createWithBitmap(faces.of(ringing.callerUserId, ringing.name))
         val caller = Person.Builder().setName(ringing.caller).setIcon(face).setImportant(true).build()
         val ringScreen = PendingIntent.getActivity(
             context, 2, Intent(context, MainActivity::class.java).setAction(ACTION_RINGING),
@@ -601,8 +599,7 @@ class Notifications(
             .setNumber(times)
             .addExtras(Bundle().apply { putInt(EXTRA_TIMES, times) })
         if (who != null && conversation != null) {
-            val other = conversation.members.singleOrNull()
-            notification.setLargeIcon(if (group || other == null) faces.group(conversation) else faces.person(other.userId, other.username))
+            notification.setLargeIcon(faces.of(conversation))
             if (!group) {
                 val call = Intent(context, MainActivity::class.java)
                     .setAction(ACTION_CALL)

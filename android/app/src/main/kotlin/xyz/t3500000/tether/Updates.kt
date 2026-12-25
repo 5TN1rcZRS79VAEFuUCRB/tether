@@ -1,5 +1,6 @@
 package xyz.t3500000.tether
 
+import android.annotation.SuppressLint
 import android.app.Application
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -171,6 +172,7 @@ class Updates(private val app: Application, private val scope: CoroutineScope, p
     }
 
     /** This is the new version. Android has closed Tether for it, so say that it's done. */
+    @SuppressLint("MissingPermission") // Without it, nothing is said.
     fun installed() {
         if (settings.getString(INSTALLING, null) == null) return
         settings.edit { remove(INSTALLING) }

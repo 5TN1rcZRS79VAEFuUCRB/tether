@@ -1,7 +1,7 @@
 ; The Windows installer, built with Inno Setup 6 from the folder bundle.ps1
 ; makes:
 ;
-;   iscc /DVersion=0.2.53 /DBundle=..\..\dist\Tether desktop\windows\tether.iss
+;   iscc /DVersion=0.2.54 /DBundle=..\..\dist\Tether desktop\windows\tether.iss
 ;
 ; It installs for the current user only (no administrator prompt), in a
 ; folder they can choose the first time (any drive), and never touches
@@ -86,9 +86,11 @@ Name: "{autoprograms}\Tether"; Filename: "{app}\bin\tether.exe"; AppUserModelID:
 Name: "{autodesktop}\Tether"; Filename: "{app}\bin\tether.exe"; AppUserModelID: "xyz._3500000.Tether"; AppUserModelToastActivatorCLSID: "BBA6F876-ABE2-44F9-802E-3E53BD94C3B7"; Tasks: desktopicon
 
 [Registry]
-; Tether writes these itself when it starts; uninstalling takes them along.
+; Tether writes these itself: the first two when it starts, the last when it's
+; to start with Windows. Uninstalling takes them along.
 Root: HKCU; Subkey: "Software\Classes\AppUserModelId\xyz._3500000.Tether"; Flags: dontcreatekey uninsdeletekey
 Root: HKCU; Subkey: "Software\Classes\CLSID\{{BBA6F876-ABE2-44F9-802E-3E53BD94C3B7}"; Flags: dontcreatekey uninsdeletekey
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: none; ValueName: "Tether"; Flags: dontcreatekey uninsdeletevalue
 
 [Run]
 ; Tether updating itself (desktop/src/update.rs) runs this silently: then

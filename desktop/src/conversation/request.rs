@@ -13,7 +13,7 @@ pub(super) fn panel(ui: &Rc<Ui>, conversation: &Conversation) -> Option<gtk::Wid
 }
 
 fn left(conversation: &Conversation) -> gtk::Widget {
-    let line = gtk::Box::builder().spacing(12).halign(gtk::Align::Center).css_classes(["left-note"]).build();
+    let line = gtk::Box::builder().spacing(px(12)).halign(gtk::Align::Center).css_classes(["left-note"]).build();
     let what = if conversation.kind == ConversationKind::Group { "group" } else { "chat" };
     let note = gtk::Label::builder()
         .label(format!("You're no longer in this {what}."))
@@ -42,10 +42,10 @@ fn request(ui: &Rc<Ui>, conversation: &Conversation) -> gtk::Widget {
             .build()
     };
     let column =
-        gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(6).css_classes(["request"]).build();
+        gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(px(6)).css_classes(["request"]).build();
     let face = pictures::avatar(56, &conversation.title, ui.picture_of(conversation).as_ref());
     face.set_halign(gtk::Align::Center);
-    face.set_margin_bottom(4);
+    face.set_margin_bottom(px(4));
     column.append(&face);
     let (title, text) = if group {
         (
@@ -60,9 +60,10 @@ fn request(ui: &Rc<Ui>, conversation: &Conversation) -> gtk::Widget {
     };
     column.append(&label(&title, "title-4"));
     column.append(&label(&text, "dim-label"));
-    let buttons = gtk::Box::builder().spacing(12).homogeneous(true).halign(gtk::Align::Center).margin_top(10).build();
+    let buttons =
+        gtk::Box::builder().spacing(px(12)).homogeneous(true).halign(gtk::Align::Center).margin_top(px(10)).build();
     let button = |text: &str, classes: &[&str]| {
-        let button = gtk::Button::builder().label(text).width_request(130).build();
+        let button = gtk::Button::builder().label(text).width_request(px(130)).build();
         button.add_css_class("pill");
         for class in classes {
             button.add_css_class(class);

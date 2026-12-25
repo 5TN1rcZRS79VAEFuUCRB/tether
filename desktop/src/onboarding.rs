@@ -7,7 +7,7 @@ use adw::prelude::*;
 use gtk::glib::{self, clone};
 use tether_core::{Client, ClientConfig};
 
-use crate::{default_server, people, platform, rt};
+use crate::{default_server, people, platform, rt, zoom::px};
 
 type Done = Rc<dyn Fn(Client)>;
 
@@ -47,18 +47,18 @@ fn page(title: &str, content: &impl IsA<gtk::Widget>) -> adw::NavigationPage {
 fn column() -> gtk::Box {
     gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
-        .spacing(24)
-        .margin_top(24)
-        .margin_bottom(24)
-        .margin_start(12)
-        .margin_end(12)
+        .spacing(px(24))
+        .margin_top(px(24))
+        .margin_bottom(px(24))
+        .margin_start(px(12))
+        .margin_end(px(12))
         .build()
 }
 
 fn pill(label: &str, suggested: bool) -> gtk::Button {
     let button = gtk::Button::builder().label(label).halign(gtk::Align::Center).build();
     button.add_css_class("pill");
-    button.set_width_request(220);
+    button.set_width_request(px(220));
     if suggested {
         button.add_css_class("suggested-action");
     }
@@ -98,7 +98,7 @@ pub fn show(window: &adw::ApplicationWindow, config: ClientConfig, done: impl Fn
         .title("Welcome to Tether")
         .description("Private messages and calls, encrypted end to end.")
         .build();
-    let buttons = gtk::Box::new(gtk::Orientation::Vertical, 12);
+    let buttons = gtk::Box::new(gtk::Orientation::Vertical, px(12));
     let create = pill("Create an Account", true);
     let link = pill("I Already Have One", false);
     let restore = gtk::Button::builder().label("Restore with Recovery Key").halign(gtk::Align::Center).build();
@@ -312,7 +312,7 @@ fn link_page(config: ClientConfig, done: Done) -> adw::NavigationPage {
         .wrap(true)
         .build();
     // The form hides while the code shows, so the code is never below the fold.
-    let form = gtk::Box::new(gtk::Orientation::Vertical, 24);
+    let form = gtk::Box::new(gtk::Orientation::Vertical, px(24));
     form.append(&explain);
     form.append(&options(&device, &server));
     let button = pill("Get a Code", true);
@@ -325,7 +325,7 @@ fn link_page(config: ClientConfig, done: Done) -> adw::NavigationPage {
     let error = error_label();
     content.append(&error);
 
-    let code_group = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(18).visible(false).build();
+    let code_group = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(px(18)).visible(false).build();
     let how = gtk::Label::builder()
         .label(
             "On a device that's already signed in, choose Link a Device and enter this code. It works for 10 minutes.",
@@ -335,7 +335,7 @@ fn link_page(config: ClientConfig, done: Done) -> adw::NavigationPage {
         .build();
     let code = gtk::Label::builder().selectable(true).css_classes(["link-code", "title-1"]).build();
     let copy = pill("Copy Code", false);
-    let waiting = gtk::Box::builder().spacing(8).halign(gtk::Align::Center).margin_top(12).build();
+    let waiting = gtk::Box::builder().spacing(px(8)).halign(gtk::Align::Center).margin_top(px(12)).build();
     waiting.append(&adw::Spinner::new());
     let wait = gtk::Label::new(Some("Waiting for your other device…"));
     wait.add_css_class("dim-label");

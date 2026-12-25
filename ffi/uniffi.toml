@@ -1,3 +1,6 @@
 [bindings.kotlin]
 package_name = "xyz.t3500000.tether.core"
 cdylib_name = "tether_ffi"
+# Android 8 and 8.1 know no newer Java: without this, Tether ends there with
+# its first call into the core.
+java_8_compatible = true

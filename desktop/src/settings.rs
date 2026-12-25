@@ -15,7 +15,7 @@ use gtk::{
 use tether_core::{Device, Event};
 use tokio::sync::broadcast::error::RecvError;
 
-use crate::{autostart, call, clock, dialogs, microphone, notify, people, pictures, rt, ui::Ui};
+use crate::{autostart, call, clock, dialogs, microphone, notify, people, pictures, rt, ui::Ui, zoom::px};
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Page {
@@ -40,8 +40,8 @@ const TERMS: &str = "https://github.com/5TN1rcZRS79VAEFuUCRB/tether/blob/main/TE
 pub fn show(ui: &Rc<Ui>, open: Page) {
     let dialog = adw::PreferencesDialog::builder()
         .title("Settings")
-        .content_width(560)
-        .content_height(680)
+        .content_width(px(560))
+        .content_height(px(680))
         .search_enabled(true)
         .build();
     let calls = ui.calls.clone();
@@ -199,7 +199,7 @@ fn account(ui: &Rc<Ui>, dialog: &adw::PreferencesDialog) -> adw::PreferencesPage
         .can_focus(false)
         .wrap(true)
         .justify(gtk::Justification::Center)
-        .margin_top(18)
+        .margin_top(px(18))
         .css_classes(["dim-label", "caption"])
         .build();
     end.add(&about);
@@ -403,7 +403,8 @@ fn portrait(ui: &Rc<Ui>, dialog: &adw::PreferencesDialog, me: &str, username: &s
         .justify(gtk::Justification::Center)
         .css_classes(["dim-label", "caption"])
         .build();
-    let column = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(8).margin_bottom(18).build();
+    let column =
+        gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(px(8)).margin_bottom(px(18)).build();
     column.append(&choose);
     column.append(&note);
     column.append(&remove);

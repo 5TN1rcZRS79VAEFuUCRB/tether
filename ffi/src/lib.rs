@@ -77,6 +77,12 @@ pub fn account_exists(config: ClientConfig) -> Result<bool, TetherError> {
     Ok(tether_core::Client::exists(&config.try_into()?))
 }
 
+/// The initials and colours of someone, or a group, without a picture.
+#[uniffi::export]
+pub fn face_of(name: String) -> Face {
+    tether_core::face(&name).into()
+}
+
 /// A new account, with this device as its first.
 #[uniffi::export]
 pub async fn register(
@@ -324,11 +330,22 @@ impl TetherClient {
     }
 
     pub fn conversations(&self) -> Result<Vec<Conversation>, TetherError> {
-        Ok(self.client.conversations()?.into_iter().map(Into::into).collect())
+        let (mentioned, mut calls) = (self.client.mentioned()?, self.client.ongoing_calls()?);
+        Ok(self
+            .client
+            .conversations()?
+            .into_iter()
+            .map(|conversation| {
+                let (mentioned, call) = (mentioned.contains(&conversation.id), calls.remove(&conversation.id));
+                Conversation::new(conversation, mentioned, call)
+            })
+            .collect())
     }
 
     pub fn conversation(&self, conversation_id: String) -> Result<Conversation, TetherError> {
-        Ok(self.client.conversation(&conversation_id)?.into())
+        let mentioned = self.client.mentioned()?.contains(&conversation_id);
+        let call = self.client.ongoing_calls()?.remove(&conversation_id);
+        Ok(Conversation::new(self.client.conversation(&conversation_id)?, mentioned, call))
     }
 
     /// Newest last; `before` is a received_at to page back from.

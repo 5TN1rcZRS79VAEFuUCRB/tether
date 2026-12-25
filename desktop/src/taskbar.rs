@@ -1,6 +1,6 @@
 //! The number of unread messages on Tether's button in the Windows taskbar.
 
-use std::{cell::Cell, rc::Rc, time::Duration};
+use std::{cell::Cell, rc::Rc};
 
 use gtk::{gdk, glib, prelude::*};
 use windows::{
@@ -9,13 +9,15 @@ use windows::{
         System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance},
         UI::{
             Shell::{ITaskbarList3, TaskbarList},
-            WindowsAndMessaging::{CreateIconFromResourceEx, DestroyIcon, HICON, LR_DEFAULTCOLOR},
+            WindowsAndMessaging::{
+                CreateIconFromResourceEx, DestroyIcon, HICON, LR_DEFAULTCOLOR, RegisterWindowMessageW,
+            },
         },
     },
-    core::HSTRING,
+    core::{HSTRING, w},
 };
 
-use crate::pictures;
+use crate::{messages, pictures};
 
 /// A picture as Windows' icons want it.
 pub struct Icon(HICON);
@@ -59,14 +61,20 @@ impl Taskbar {
         let window: &gtk::Window = window.upcast_ref();
         let this = Rc::new(Self { window: window.downgrade(), unread: Cell::new(0) });
         let weak = Rc::downgrade(&this);
-        window.connect_map(move |_| {
-            let weak = weak.clone();
-            // The button comes a moment after its window.
-            glib::timeout_add_local_once(Duration::from_millis(500), move || {
-                if let Some(this) = weak.upgrade() {
-                    this.mark();
-                }
-            });
+        // The button comes a moment after its window, and again when Explorer
+        // restarts.
+        // SAFETY: it only reads the name.
+        let there = unsafe { RegisterWindowMessageW(w!("TaskbarButtonCreated")) };
+        messages::listen(move |message| {
+            if message.message == there {
+                let weak = weak.clone();
+                glib::idle_add_local_once(move || {
+                    if let Some(this) = weak.upgrade() {
+                        this.mark();
+                    }
+                });
+            }
+            None
         });
         this
     }

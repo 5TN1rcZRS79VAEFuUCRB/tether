@@ -8,15 +8,21 @@ mod autostart;
 mod call;
 mod clock;
 mod conversation;
+#[cfg(windows)]
+mod copied;
 mod details;
 mod devices;
 mod dialogs;
 mod files;
+#[cfg(windows)]
+mod fonts;
 mod forward;
 #[cfg(windows)]
 mod frame;
 mod keystore;
 mod media;
+#[cfg(windows)]
+mod messages;
 mod microphone;
 mod moving;
 mod notify;
@@ -35,11 +41,14 @@ mod style;
 #[cfg(windows)]
 mod taskbar;
 mod tray;
+#[cfg(windows)]
+mod typed;
 mod ui;
 mod update;
 mod viewer;
 mod voice;
 mod words;
+mod zoom;
 
 use adw::prelude::*;
 use gtk::{gio, glib};
@@ -162,12 +171,19 @@ fn main() -> glib::ExitCode {
     application.connect_startup(|_| {
         // GTK's Windows input-method context trips over its own message filter
         // (critical warnings, then a crash in gobject once a call starts), so
-        // use GTK's built-in one; it still handles dead keys and compose.
-        if cfg!(windows)
-            && std::env::var_os("GTK_IM_MODULE").is_none()
+        // use GTK's built-in one; it still handles dead keys and compose, and
+        // typed.rs what isn't typed with keys.
+        #[cfg(windows)]
+        if std::env::var_os("GTK_IM_MODULE").is_none()
             && let Some(settings) = gtk::Settings::default()
         {
             settings.set_gtk_im_module(Some("gtk-im-context-simple"));
+            typed::start();
+        }
+        #[cfg(windows)]
+        {
+            fonts::larger_text();
+            fonts::mend_emoji();
         }
         style::load();
         #[cfg(unix)]

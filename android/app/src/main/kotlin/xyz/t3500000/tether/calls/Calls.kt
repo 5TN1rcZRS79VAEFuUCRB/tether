@@ -7,6 +7,8 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.AudioManager
+import android.media.AudioRecordingConfiguration
+import android.media.MediaRecorder
 import android.media.Ringtone
 import android.media.RingtoneManager
 import android.media.ToneGenerator
@@ -18,6 +20,7 @@ import android.os.Vibrator
 import android.os.VibratorManager
 import android.util.Log
 import android.widget.Toast
+import androidx.annotation.RequiresApi
 import androidx.core.content.ContextCompat
 import com.twilio.audioswitch.AudioDevice
 import io.livekit.android.LiveKit
@@ -80,6 +83,7 @@ private const val SCREEN_NOTIFICATION = 2
  * Mixes the phone's app sound into what the microphone hears; while the
  * microphone is muted, only the app sound goes out.
  */
+@RequiresApi(Build.VERSION_CODES.Q)
 private class ScreenSound(private val screen: ScreenAudioCapturer, private val voice: () -> Boolean) : AudioBufferCallback {
     override fun onBuffer(
         buffer: ByteBuffer,
@@ -101,11 +105,19 @@ fun clock(milliseconds: Long): String {
     return if (hours > 0) "%d:%02d:%02d".format(hours, minutes, seconds % 60) else "%d:%02d".format(minutes, seconds % 60)
 }
 
-/** The phone's sound devices, the one to use first: a headset wins over both the speaker and the earpiece. */
-fun soundDevices(speaker: Boolean): List<Class<out AudioDevice>> {
-    val headsets = listOf(AudioDevice.BluetoothHeadset::class.java, AudioDevice.WiredHeadset::class.java)
+private val HEADSETS = listOf(AudioDevice.BluetoothHeadset::class.java, AudioDevice.WiredHeadset::class.java)
+
+/** Not one of the phone's own. */
+val AudioDevice.isHeadset get() = javaClass in HEADSETS
+
+/**
+ * The phone's sound devices, the one to use first: a headset wins over both
+ * the speaker and the earpiece, unless another was [chosen].
+ */
+private fun soundDevices(speaker: Boolean, chosen: Class<out AudioDevice>?): List<Class<out AudioDevice>> {
     val phone = listOf(AudioDevice.Speakerphone::class.java, AudioDevice.Earpiece::class.java)
-    return headsets + if (speaker) phone else phone.reversed()
+    val usual = HEADSETS + if (speaker) phone else phone.reversed()
+    return listOfNotNull(chosen) + usual.filter { it != chosen }
 }
 
 /** Someone is calling this phone. */
@@ -637,7 +649,10 @@ class Calls(private val app: Application, val tether: Tether, private val scope:
         }
     }
 
+    @SuppressLint("MissingPermission") // It looks for that first.
     private suspend fun startScreenSound(call: Call, room: Room) {
+        // Before Android 10 no app gets to hear the others: the picture goes out alone.
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
         if (!granted(Manifest.permission.RECORD_AUDIO)) {
             toast("Allow the microphone in Settings to share your screen's sound too.")
             return
@@ -676,12 +691,28 @@ class Calls(private val app: Application, val tether: Tether, private val scope:
         call.screenSound = null
         (room?.localParticipant?.getTrackPublication(Track.Source.MICROPHONE)?.track as? LocalAudioTrack)
             ?.setAudioBufferCallback(null)
-        capturer.releaseAudioResources()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) capturer.releaseAudioResources()
     }
 
+    /** The speaker or the earpiece; with a headset, for when it's gone or isn't used. */
     fun setSpeaker(on: Boolean) {
         val call = activeState.value ?: return
-        call.speaker.value = on
+        setOutput(call, if (on) AudioDevice.Speakerphone::class.java else AudioDevice.Earpiece::class.java)
+    }
+
+    /** Where the sound comes from, of several there are with a headset. */
+    fun setOutput(device: AudioDevice) {
+        val call = activeState.value ?: return
+        call.chosen = device.javaClass
+        setOutput(call, device.javaClass)
+    }
+
+    private fun setOutput(call: Call, device: Class<out AudioDevice>) {
+        if (device !in HEADSETS) {
+            call.speaker.value = device == AudioDevice.Speakerphone::class.java
+            // Not the headset was chosen: the other of the phone's own, then.
+            if (call.chosen != null && call.chosen !in HEADSETS) call.chosen = device
+        }
         applySpeaker(call)
     }
 
@@ -690,7 +721,7 @@ class Calls(private val app: Application, val tether: Tether, private val scope:
      * comes or goes; one selected outright would stay when a headset connects.
      */
     private fun applySpeaker(call: Call) {
-        (call.room?.audioHandler as? AudioSwitchHandler)?.preferredDeviceList = soundDevices(call.speaker.value)
+        (call.room?.audioHandler as? AudioSwitchHandler)?.preferredDeviceList = soundDevices(call.speaker.value, call.chosen)
     }
 
     /** Before getting into a room: how it uses the phone's sound. */
@@ -698,10 +729,43 @@ class Calls(private val app: Application, val tether: Tether, private val scope:
         val handler = room.audioHandler as? AudioSwitchHandler ?: return
         // Music pauses for the call, and goes on after it. By default, LiveKit ends it for good.
         handler.focusMode = AudioManager.AUDIOFOCUS_GAIN_TRANSIENT
-        handler.registerAudioDeviceChangeListener { _, device ->
-            scope.launch { if (!call.over && call.room === room) darkenAtEar(device is AudioDevice.Earpiece) }
+        handler.registerAudioDeviceChangeListener { devices, device ->
+            scope.launch {
+                if (call.over || call.room !== room) return@launch
+                val before = call.outputs.value
+                call.outputs.value = devices
+                call.output.value = device
+                darkenAtEar(device is AudioDevice.Earpiece)
+                // Who connects a headset now wants to use it, whatever was chosen before.
+                if (call.chosen != null && devices.any { it.isHeadset && it !in before }) {
+                    call.chosen = null
+                    applySpeaker(call)
+                }
+            }
         }
         applySpeaker(call)
+        listenForSilence(call)
+    }
+
+    private var recordings: AudioManager.AudioRecordingCallback? = null
+
+    /** Notice when Android lets nothing of the microphone through. */
+    private fun listenForSilence(call: Call) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || recordings != null) return
+        val sound = app.getSystemService(AudioManager::class.java)
+        val callback = object : AudioManager.AudioRecordingCallback() {
+            override fun onRecordingConfigChanged(configs: List<AudioRecordingConfiguration>) {
+                // The others are apps that listen for something else than a call.
+                call.silenced.value = configs.any { it.clientAudioSource == MediaRecorder.AudioSource.VOICE_COMMUNICATION && it.isClientSilenced }
+            }
+        }
+        recordings = callback
+        sound.registerAudioRecordingCallback(callback, null)
+    }
+
+    private fun stopListeningForSilence() {
+        recordings?.let { app.getSystemService(AudioManager::class.java).unregisterAudioRecordingCallback(it) }
+        recordings = null
     }
 
     private val earLock by lazy {
@@ -733,6 +797,7 @@ class Calls(private val app: Application, val tether: Tether, private val scope:
         stopRingback()
         activeState.value = null
         darkenAtEar(false)
+        stopListeningForSilence()
         Volumes.deafened.value = false
         micBeforeDeafen = false
         CallService.stop(app)

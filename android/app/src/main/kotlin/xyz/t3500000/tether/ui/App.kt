@@ -21,18 +21,22 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.requiredSize
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
@@ -84,14 +88,18 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -153,7 +161,7 @@ fun App(tether: Tether) {
     val incoming = ringing
     val callHidden = current?.hidden?.collectAsStateWithLifecycle()?.value ?: false
     val bar = current != null && callHidden && incoming == null
-    Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+    Surface(Modifier.fillMaxSize().focusWhenAsked(), color = MaterialTheme.colorScheme.background) {
         val signedIn = client
         // Screen readers don't read the chat behind a call.
         val covered = (current != null && !callHidden) || incoming != null
@@ -226,12 +234,14 @@ private fun CallBar(call: Call, calls: Calls, onReturn: () -> Unit) {
     LightSigns(navigation = false)
     Surface(
         Modifier.fillMaxWidth().clickable(onClickLabel = "go back to the call", onClick = onReturn),
-        color = Color(0xFF1E7B4A),
+        color = CallGreen,
         contentColor = Color.White,
         shadowElevation = 4.dp,
     ) {
         Row(
-            Modifier.windowInsetsPadding(WindowInsets.statusBars).padding(start = 16.dp, end = 8.dp, top = 4.dp, bottom = 4.dp),
+            // Held sideways, the camera is at its end.
+            Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
+                .padding(start = 16.dp, end = 8.dp, top = 4.dp, bottom = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(Icons.Default.Call, null, Modifier.size(20.dp))
@@ -333,6 +343,8 @@ private fun Signedin(
                 selected = pages.firstOrNull()?.takeIf { wide && it.startsWith(CHAT) }?.removePrefix(CHAT),
                 onOpen = ::openChat,
                 onClose = { pages = emptyList(); over = emptyList() },
+                // With the camera only if you turn it on.
+                onJoin = { conversation, call -> onJoin(conversation, call, false) },
                 onNew = { pages = listOf(NEW_CHAT); over = emptyList() },
                 onAccount = { pages = listOf(ACCOUNT); over = emptyList() },
             )
@@ -416,6 +428,9 @@ private fun Signedin(
     }
 }
 
+/** Behind white text: a call that's going on. */
+internal val CallGreen = Color(0xFF1E7B4A)
+
 private const val CHAT = "chat:"
 private const val NEW_CHAT = "new chat"
 private const val NEW_GROUP = "new group"
@@ -479,6 +494,24 @@ private fun Pages(pages: List<String>, onBack: () -> Unit, content: @Composable 
                 (fadeOut(tween(120)) + slideOutHorizontally(tween(220)) { -way * it / 8 })
         },
     ) { content(it.page) }
+}
+
+/**
+ * Before Android 9, the first thing that can have the focus is handed it
+ * whenever nothing else has it. A field brings the keyboard along: on opening
+ * the app, on coming back to the chats, over a call. So here a field gets it
+ * only by a tap, or when the app itself asks.
+ */
+@Composable
+private fun Modifier.focusWhenAsked(): Modifier {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) return this
+    val input = LocalInputModeManager.current
+    return focusProperties {
+        onEnter = {
+            // With the keys of a keyboard, the focus moves as it should.
+            if (requestedFocusDirection != FocusDirection.Enter && input.inputMode == InputMode.Touch) cancelFocusChange()
+        }
+    }.focusGroup()
 }
 
 @Composable

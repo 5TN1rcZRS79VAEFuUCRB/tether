@@ -33,6 +33,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -45,6 +46,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.outlined.DeleteOutline
@@ -58,6 +60,7 @@ import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
@@ -88,6 +91,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
@@ -107,6 +111,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -115,7 +120,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
@@ -135,6 +139,8 @@ import xyz.t3500000.tether.core.ConversationState
 import xyz.t3500000.tether.core.Event
 import xyz.t3500000.tether.core.Hit
 import xyz.t3500000.tether.core.TetherClient
+import xyz.t3500000.tether.core.faceOf
+import xyz.t3500000.tether.opaque
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -147,6 +153,8 @@ fun Conversations(
     onOpen: (String, String?) -> Unit,
     /** Close the one beside the list. */
     onClose: () -> Unit,
+    /** Get into the call going on in a chat. */
+    onJoin: (String, String) -> Unit,
     onNew: () -> Unit,
     onAccount: () -> Unit,
 ) {
@@ -154,6 +162,7 @@ fun Conversations(
     var conversations by remember { mutableStateOf(tether.listed) }
     var typing by remember { mutableStateOf<Map<String, List<String>>>(emptyMap()) }
     val drafts by tether.drafts.collectAsStateWithLifecycle()
+    val call by tether.calls.active.collectAsStateWithLifecycle()
     var search by rememberSaveable { mutableStateOf("") }
     val list = rememberLazyListState()
     /** The chat held down: what can be done with it. */
@@ -276,7 +285,9 @@ fun Conversations(
                                 draft = drafts[conversation.id]?.text?.trim()
                                     ?.takeIf { it.isNotEmpty() && conversation.id != selected },
                                 selected = conversation.id == selected,
+                                joined = conversation.id == call?.conversationId,
                                 modifier = Modifier,
+                                onJoin = { onJoin(conversation.id, it) },
                                 onHold = {
                                     haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                     holding = conversation
@@ -590,7 +601,10 @@ private fun ConversationRow(
     typing: List<String>,
     draft: String?,
     selected: Boolean,
+    /** You're in the call that's going on in it. */
+    joined: Boolean,
     modifier: Modifier,
+    onJoin: (String) -> Unit,
     onHold: () -> Unit,
     onClick: () -> Unit,
 ) {
@@ -661,6 +675,11 @@ private fun ConversationRow(
                 if (conversation.pinned) {
                     Icon(Icons.Outlined.PushPin, "Pinned", Modifier.padding(start = 8.dp).size(16.dp), tint = colors.onSurfaceVariant)
                 }
+                if (conversation.mentioned) {
+                    Badge(Modifier.padding(start = 8.dp), containerColor = colors.primary, contentColor = colors.onPrimary) {
+                        Text("@", Modifier.semantics { contentDescription = "Someone mentioned you" }.padding(horizontal = 1.dp))
+                    }
+                }
                 if (unread) {
                     // Quieter for a muted chat.
                     val (behind, on) = if (conversation.muted) colors.outline to colors.surface else colors.primary to colors.onPrimary
@@ -674,6 +693,18 @@ private fun ConversationRow(
                         Text(count, Modifier.semantics { contentDescription = "$count unread" }.padding(horizontal = 2.dp))
                     }
                 }
+            }
+        }
+        val call = conversation.ongoingCall
+        if (call != null && conversation.state == ConversationState.ACTIVE) {
+            Button(
+                { onJoin(call) },
+                Modifier.padding(start = 12.dp).height(36.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = CallGreen, contentColor = Color.White),
+                contentPadding = PaddingValues(horizontal = 14.dp),
+            ) {
+                Icon(Icons.Default.Call, null, Modifier.padding(end = 6.dp).size(16.dp))
+                Text(if (joined) "Return" else "Join")
             }
         }
     }
@@ -839,22 +870,19 @@ fun rememberPicture(tether: Tether, userId: String?): ImageBitmap? {
     return remember(userId, version) { userId?.let(tether.pictures::get) }
 }
 
-/** Their picture, or a coloured circle with an initial (the colour comes from the name). */
+/** Their picture, or their initials on a colour that goes with the name. */
 @Composable
 fun Avatar(name: String, size: Dp, picture: ImageBitmap? = null) {
     if (picture != null) {
         Image(picture, null, Modifier.size(size).clip(CircleShape), contentScale = ContentScale.Crop)
         return
     }
-    val palette = listOf(0xFF2B6CB0, 0xFF9B2C2C, 0xFF2F855A, 0xFFB7791F, 0xFF6B46C1, 0xFFB83280, 0xFF2C7A7B)
-    val color = Color(palette[Math.floorMod(name.hashCode(), palette.size)])
+    val face = remember(name) { faceOf(name) }
+    val colours = remember(face) { Brush.verticalGradient(listOf(Color(opaque(face.top)), Color(opaque(face.bottom)))) }
     // Their name is next to it, for screen readers.
-    Box(Modifier.size(size).clip(CircleShape).background(color).clearAndSetSemantics {}, contentAlignment = Alignment.Center) {
-        Text(
-            name.firstOrNull()?.uppercase() ?: "?",
-            color = Color.White,
-            fontSize = if (size > 64.dp) (size.value * 0.42f).sp else TextUnit.Unspecified,
-            style = if (size > 40.dp) MaterialTheme.typography.titleLarge else MaterialTheme.typography.labelLarge,
-        )
+    Box(Modifier.size(size).clip(CircleShape).background(colours).clearAndSetSemantics {}, contentAlignment = Alignment.Center) {
+        // As large as the circle asks for, whatever size text has.
+        val height = with(LocalDensity.current) { (size * 0.42f).toSp() }
+        Text(face.initials, color = Color(opaque(face.letters)), maxLines = 1, softWrap = false, style = TextStyle(fontSize = height, fontWeight = FontWeight.Bold))
     }
 }

@@ -1,7 +1,7 @@
 //! One open conversation: its messages and the composer.
 
 use std::{
-    cell::{Cell, RefCell},
+    cell::{Cell, OnceCell, RefCell},
     collections::{HashMap, HashSet},
     rc::{Rc, Weak},
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -27,6 +27,7 @@ use crate::{
     ui::Ui,
     viewer::{self, Sight},
     voice, words,
+    zoom::px,
 };
 
 mod emoji;
@@ -295,14 +296,16 @@ struct Shown {
     picture: Option<gdk::Texture>,
     /// In a group, who has read your newest message: their names and pictures.
     seen: Vec<(String, Option<gdk::Texture>)>,
+    /// It's a call that's on, and this computer is in it.
+    in_call: bool,
 }
 
 impl Shown {
     /// Whether two look the same, whatever is written under them.
     fn same_but_for_notes(&self, other: &Self) -> bool {
-        let Self { message, part, time, day, new, heading, notes: _, picture, seen } = self;
-        (message, part, time, day, new, heading)
-            == (&other.message, &other.part, &other.time, &other.day, &other.new, &other.heading)
+        let Self { message, part, time, day, new, heading, notes: _, picture, seen, in_call } = self;
+        (message, part, time, day, new, heading, in_call)
+            == (&other.message, &other.part, &other.time, &other.day, &other.new, &other.heading, &other.in_call)
             && (picture, seen) == (&other.picture, &other.seen)
     }
 }
@@ -440,10 +443,11 @@ impl ConversationView {
         };
         let (title, subtitle) = (line("name"), line("detail"));
         let menu = gtk::MenuButton::builder().icon_name("view-more-symbolic").tooltip_text("More").build();
+        dialogs::hush_while_open(&menu);
         let header = HeaderBar::new();
         // Their picture and name: a click shows who's in it.
         let face = pictures::avatar(32, &conversation.title, None);
-        let heading = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+        let heading = gtk::Box::new(gtk::Orientation::Horizontal, px(10));
         heading.append(&face);
         let words = gtk::Box::builder().orientation(gtk::Orientation::Vertical).valign(gtk::Align::Center).build();
         words.append(&title);
@@ -477,7 +481,7 @@ impl ConversationView {
         let finding = Finding::new();
 
         // Under the last message, room to say who's typing.
-        let messages = gtk::Grid::builder().margin_top(4).margin_bottom(26).valign(gtk::Align::End).build();
+        let messages = gtk::Grid::builder().margin_top(px(4)).margin_bottom(px(26)).valign(gtk::Align::End).build();
         let clamp = adw::Clamp::builder().maximum_size(1000).tightening_threshold(600).child(&messages).build();
         let scroller = gtk::ScrolledWindow::builder()
             .child(&clamp)
@@ -504,8 +508,8 @@ impl ConversationView {
             // A scrollbar would make it taller than one line.
             .vscrollbar_policy(gtk::PolicyType::External)
             .propagate_natural_height(true)
-            .min_content_height(36)
-            .max_content_height(220)
+            .min_content_height(px(36))
+            .max_content_height(px(220))
             .hexpand(true)
             .build();
         let hint = gtk::Label::builder()
@@ -523,17 +527,35 @@ impl ConversationView {
             button.add_css_class("circular");
             button
         };
-        let emoji = round("face-smile-symbolic", "Insert an Emoji");
+        let emoji = round("face-smile-symbolic", "Insert an Emoji (Ctrl+.)");
         emoji.add_css_class("flat");
-        // GTK's own emoji chooser, which types into the message at the cursor.
+        // Made when it's first wanted: there's a lot in it.
+        let chooser = OnceCell::new();
         emoji.connect_clicked(clone!(
             #[weak]
             input,
-            move |_| {
-                input.grab_focus();
-                input.emit_insert_emoji();
+            move |button| {
+                let chooser = chooser.get_or_init(|| emoji::chooser_for(&input, button));
+                chooser.popup();
+                emoji::mark_tab(chooser);
             }
         ));
+        // The keys that would open GTK's own, at the cursor.
+        let choose = gtk::CallbackAction::new(clone!(
+            #[weak]
+            emoji,
+            #[upgrade_or]
+            glib::Propagation::Proceed,
+            move |_, _| {
+                emoji.emit_clicked();
+                glib::Propagation::Stop
+            }
+        ));
+        let keys = gtk::ShortcutTrigger::parse_string("<Primary>period|<Primary>semicolon");
+        let shortcuts = gtk::ShortcutController::new();
+        shortcuts.set_propagation_phase(gtk::PropagationPhase::Capture);
+        shortcuts.add_shortcut(gtk::Shortcut::new(keys, Some(choose)));
+        input.add_controller(shortcuts);
         let attach = round("mail-attachment-symbolic", "Send a File");
         attach.add_css_class("flat");
         let mic = round("audio-input-microphone-symbolic", "Record a Voice Message");
@@ -544,7 +566,7 @@ impl ConversationView {
         dot.add_css_class("recording-dot");
         let record_label = gtk::Label::builder().label("Recording 0:00").xalign(0.0).hexpand(true).build();
         record_label.add_css_class("numeric");
-        let recording = gtk::Box::builder().spacing(8).hexpand(true).visible(false).build();
+        let recording = gtk::Box::builder().spacing(px(8)).hexpand(true).visible(false).build();
         recording.append(&cancel_recording);
         recording.append(&dot);
         recording.append(&record_label);
@@ -552,18 +574,18 @@ impl ConversationView {
         let send = round("send-message-symbolic", "Send");
         send.add_css_class("suggested-action");
         send.set_visible(false);
-        let frame = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+        let frame = gtk::Box::new(gtk::Orientation::Horizontal, px(4));
         frame.set_hexpand(true);
         frame.append(&attach);
         frame.append(&writing);
         frame.append(&emoji);
         let composer = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
-            .spacing(4)
-            .margin_top(2)
-            .margin_bottom(12)
-            .margin_start(12)
-            .margin_end(12)
+            .spacing(px(4))
+            .margin_top(px(2))
+            .margin_bottom(px(12))
+            .margin_start(px(12))
+            .margin_end(px(12))
             .build();
         composer.add_css_class("composer");
         composer.append(&frame);
@@ -578,20 +600,21 @@ impl ConversationView {
             gtk::Button::builder().icon_name("window-close-symbolic").tooltip_text("Cancel Reply").build();
         cancel_reply.add_css_class("flat");
         cancel_reply.add_css_class("circular");
-        let reply_line = gtk::Box::builder().spacing(6).margin_start(12).margin_end(12).margin_top(6).build();
+        let reply_line =
+            gtk::Box::builder().spacing(px(6)).margin_start(px(12)).margin_end(px(12)).margin_top(px(6)).build();
         reply_line.add_css_class("replying");
         let reply_picture = adw::Bin::new();
         reply_line.append(&reply_picture);
         reply_line.append(&reply_label);
         reply_line.append(&cancel_reply);
         let reply_bar = gtk::Revealer::builder().child(&reply_line).build();
-        let picked_row = gtk::Box::builder().spacing(8).build();
+        let picked_row = gtk::Box::builder().spacing(px(8)).build();
         let picked_bar = gtk::ScrolledWindow::builder()
             .child(&picked_row)
             .vscrollbar_policy(gtk::PolicyType::Never)
-            .margin_start(16)
-            .margin_end(8)
-            .margin_top(6)
+            .margin_start(px(16))
+            .margin_end(px(8))
+            .margin_top(px(6))
             .visible(false)
             .build();
         let bottom = gtk::Box::new(gtk::Orientation::Vertical, 0);
@@ -610,7 +633,7 @@ impl ConversationView {
         let over = gtk::Overlay::builder().child(&scroller).build();
         let down_count = gtk::Label::builder().visible(false).valign(gtk::Align::Center).build();
         down_count.add_css_class("unread-badge");
-        let down_content = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        let down_content = gtk::Box::new(gtk::Orientation::Horizontal, px(6));
         down_content.append(&down_count);
         down_content.append(&gtk::Image::from_icon_name("go-bottom-symbolic"));
         let to_newest = gtk::Button::builder().child(&down_content).tooltip_text("Newest Messages").build();
@@ -620,8 +643,8 @@ impl ConversationView {
             .transition_type(gtk::RevealerTransitionType::Crossfade)
             .halign(gtk::Align::End)
             .valign(gtk::Align::End)
-            .margin_end(20)
-            .margin_bottom(12)
+            .margin_end(px(20))
+            .margin_bottom(px(12))
             .can_target(false)
             .build();
         over.add_overlay(&down);
@@ -631,9 +654,9 @@ impl ConversationView {
             .child(&typing)
             .transition_type(gtk::RevealerTransitionType::Crossfade)
             .halign(gtk::Align::Start)
-            .margin_start(14)
-            .margin_end(80)
-            .margin_bottom(2)
+            .margin_start(px(14))
+            .margin_end(px(80))
+            .margin_bottom(px(2))
             .build();
         let typing_line = adw::Clamp::builder()
             .maximum_size(1000)
@@ -976,7 +999,11 @@ impl ConversationView {
             move |input| {
                 let clipboard = input.clipboard();
                 let types = clipboard.formats().mime_types();
-                if types.iter().any(|kind| kind == "text/uri-list" || kind.starts_with("image/")) {
+                #[cfg(windows)]
+                let files = crate::copied::any();
+                #[cfg(not(windows))]
+                let files = types.iter().any(|kind| kind == "text/uri-list");
+                if files || types.iter().any(|kind| kind.starts_with("image/")) {
                     input.stop_signal_emission_by_name("paste-clipboard");
                     glib::spawn_future_local(view.paste(clipboard));
                 }
@@ -1092,16 +1119,16 @@ impl ConversationView {
         let length = attachment.duration_ms.filter(|ms| *ms > 0).unwrap_or(1000) as f64;
         let slider = gtk::Scale::with_range(gtk::Orientation::Horizontal, 0.0, length, 100.0);
         slider.set_draw_value(false);
-        slider.set_width_request(if ui.narrow() { 180 } else { 220 });
+        slider.set_width_request(px(if ui.narrow() { 180 } else { 220 }));
         slider.set_tooltip_text(Some("Move Through It"));
         slider.update_property(&[gtk::accessible::Property::Label("Where it's at")]);
         let speed = gtk::Button::builder().tooltip_text("Speed").visible(false).valign(gtk::Align::Center).build();
         speed.add_css_class("speed");
         speed.add_css_class("numeric");
-        label.set_margin_start(10);
+        label.set_margin_start(px(10));
         label.set_hexpand(true);
         // As high as the speed, so nothing moves when that comes and goes.
-        let under = gtk::Box::builder().margin_end(6).height_request(21).build();
+        let under = gtk::Box::builder().margin_end(px(6)).height_request(px(21)).build();
         under.append(&label);
         under.append(&speed);
         let column = gtk::Box::new(gtk::Orientation::Vertical, 0);
@@ -1112,7 +1139,7 @@ impl ConversationView {
         voices.retain(|_, button| button.upgrade().is_some());
         voices.insert(attachment.file_id(), button.downgrade());
         drop(voices);
-        let line = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+        let line = gtk::Box::new(gtk::Orientation::Horizontal, px(4));
         line.add_css_class("card-line");
         line.set_halign(gtk::Align::Start);
         line.append(&button);
@@ -1976,6 +2003,7 @@ impl ConversationView {
                 notes: first.shown.notes.clone(),
                 picture: first.shown.picture.clone().filter(|_| !joins),
                 seen: first.shown.seen.clone(),
+                in_call: first.shown.in_call,
             })
         });
         if let Some(shown) = joined {
@@ -2425,7 +2453,7 @@ impl ConversationView {
         noted: bool,
         // Itself, its text and the line under it.
     ) -> (gtk::Widget, Option<gtk::Label>, Option<gtk::Label>) {
-        let Shown { message, part, time, day, new, heading, notes, picture, seen } = shown;
+        let Shown { message, part, time, day, new, heading, notes, picture, seen, in_call } = shown;
         if *part == Part::Follows {
             // Shown with the first of its album.
             return (gtk::Box::new(gtk::Orientation::Vertical, 0).upcast(), None, None);
@@ -2436,8 +2464,8 @@ impl ConversationView {
                 .wrap(true)
                 .wrap_mode(gtk::pango::WrapMode::WordChar)
                 .justify(gtk::Justification::Center)
-                .margin_top(10)
-                .margin_bottom(4)
+                .margin_top(px(10))
+                .margin_bottom(px(4))
                 .build();
             label.add_css_class("dim-label");
             label.add_css_class("notice");
@@ -2451,30 +2479,30 @@ impl ConversationView {
 
         // The message itself: the part that's highlighted, focused and right-clicked.
         // The first of a run from one person starts with their picture, name and time.
-        let bubble = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+        let bubble = gtk::Box::new(gtk::Orientation::Horizontal, px(12));
         bubble.add_css_class("message");
         if *heading {
-            bubble.set_margin_top(if day.is_some() || *new { 2 } else { 14 });
+            bubble.set_margin_top(px(if day.is_some() || *new { 2 } else { 14 }));
         }
         let name = if message.sender_username.is_empty() { "You" } else { &message.sender_username };
         if *heading {
             let avatar = pictures::avatar(AVATAR, name, picture.as_ref());
             avatar.set_valign(gtk::Align::Start);
-            avatar.set_margin_top(2);
+            avatar.set_margin_top(px(2));
             bubble.append(&avatar);
         } else {
             // When it was sent, where the pointer is.
-            let time = gtk::Label::builder().label(short_time(message.sent_at)).width_request(AVATAR).build();
+            let time = gtk::Label::builder().label(short_time(message.sent_at)).width_request(px(AVATAR)).build();
             time.set_valign(gtk::Align::Start);
             time.add_css_class("gutter-time");
             time.set_tooltip_text(Some(&clock::full(message.sent_at)));
             bubble.append(&time);
         }
-        let content = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        let content = gtk::Box::new(gtk::Orientation::Vertical, px(2));
         content.set_hexpand(true);
         bubble.append(&content);
         if *heading {
-            let line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+            let line = gtk::Box::new(gtk::Orientation::Horizontal, px(8));
             line.add_css_class("message-heading");
             let sender = gtk::Label::builder().label(name).xalign(0.0).build();
             sender.add_css_class("sender");
@@ -2491,7 +2519,7 @@ impl ConversationView {
         if let Some(quote) = &message.reply {
             let words = gtk::Box::new(gtk::Orientation::Vertical, 0);
             words.set_valign(gtk::Align::Center);
-            let quoted = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+            let quoted = gtk::Box::new(gtk::Orientation::Horizontal, px(8));
             quoted.add_css_class("quote");
             if let Some(picture) = &quote.picture {
                 quoted.append(&files::square(ui, picture, 36));
@@ -2571,7 +2599,7 @@ impl ConversationView {
             }
             MessageBody::Call { call_id, video, ended, record } => {
                 let summary = record.summary(*video, *ended, message.outgoing);
-                let line = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+                let line = gtk::Box::new(gtk::Orientation::Horizontal, px(10));
                 line.add_css_class("card-line");
                 line.add_css_class("call-card");
                 line.set_halign(gtk::Align::Start);
@@ -2601,7 +2629,7 @@ impl ConversationView {
                 };
                 if !*ended {
                     let (conversation_id, call_id) = (self.id.clone(), call_id.clone());
-                    button("Join", "suggested-action").connect_clicked(clone!(
+                    button(if *in_call { "Return" } else { "Join" }, "suggested-action").connect_clicked(clone!(
                         #[weak]
                         ui,
                         move |_| ui.calls.join(&conversation_id, &call_id)
@@ -2628,7 +2656,7 @@ impl ConversationView {
         }
         let mut under = None;
         if !notes.is_empty() || !seen.is_empty() {
-            let line = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+            let line = gtk::Box::new(gtk::Orientation::Horizontal, px(6));
             if !notes.is_empty() {
                 let meta = gtk::Label::builder().label(notes).xalign(0.0).build();
                 meta.add_css_class("meta");
@@ -2653,9 +2681,9 @@ impl ConversationView {
             }
             // Who's seen it, as little pictures; their names on hover.
             if !seen.is_empty() {
-                let faces = gtk::Box::new(gtk::Orientation::Horizontal, 2);
+                let faces = gtk::Box::new(gtk::Orientation::Horizontal, px(2));
                 faces.add_css_class("seen");
-                faces.set_margin_top(2);
+                faces.set_margin_top(px(2));
                 for (name, picture) in seen.iter().take(SEEN_SHOWN) {
                     faces.append(&pictures::avatar(SEEN_SIZE, name, picture.as_ref()));
                 }
@@ -2671,7 +2699,7 @@ impl ConversationView {
             content.append(&line);
         }
         if !message.reactions.is_empty() {
-            let pills = adw::WrapBox::builder().child_spacing(4).line_spacing(4).margin_top(2).build();
+            let pills = adw::WrapBox::builder().child_spacing(px(4)).line_spacing(px(4)).margin_top(px(2)).build();
             for reaction in &message.reactions {
                 let label = if reaction.count > 1 {
                     format!("{} {}", reaction.emoji, reaction.count)
@@ -2753,7 +2781,7 @@ impl ConversationView {
         if let Some((width, height)) = ui.client.media_size(&attachment) {
             picture.set_paintable(Some(&gdk::Paintable::new_empty(width as i32, height as i32)));
         } else {
-            picture.set_size_request(160, 120);
+            picture.set_size_request(px(160), px(120));
         }
         glib::spawn_future_local(clone!(
             #[weak]
@@ -2800,16 +2828,16 @@ impl ConversationView {
                 _ => None,
             })
             .collect();
-        let column = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        let column = gtk::Box::new(gtk::Orientation::Vertical, px(6));
         let media: Vec<_> = attachments.iter().filter(|(_, attachment)| files::viewable(attachment)).collect();
         // One at a time, side by side: swipe, drag or use the arrows to see the next.
-        let carousel = gtk::Box::new(gtk::Orientation::Vertical, 4);
+        let carousel = gtk::Box::new(gtk::Orientation::Vertical, px(4));
         carousel.set_halign(gtk::Align::Start);
         let pages = adw::Carousel::builder()
             .allow_mouse_drag(true)
             // The wheel scrolls the chat.
             .allow_scroll_wheel(false)
-            .spacing(8)
+            .spacing(px(8) as u32)
             .build();
         pages.add_css_class("album");
         // Every page is as big as the biggest picture needs, so each shows
@@ -2829,7 +2857,7 @@ impl ConversationView {
                         clamp.set_maximum_size(size);
                         clamp.set_tightening_threshold(size);
                     }
-                    wide.set_size_request(width, height);
+                    wide.set_size_request(px(width), px(height));
                 }
             }
         );
@@ -2853,8 +2881,8 @@ impl ConversationView {
                 .tooltip_text(label)
                 .halign(align)
                 .valign(gtk::Align::Center)
-                .margin_start(6)
-                .margin_end(6)
+                .margin_start(px(6))
+                .margin_end(px(6))
                 .build();
             button.add_css_class("osd");
             button.add_css_class("circular");
@@ -2878,8 +2906,8 @@ impl ConversationView {
         let count = gtk::Label::builder()
             .halign(gtk::Align::End)
             .valign(gtk::Align::Start)
-            .margin_top(8)
-            .margin_end(8)
+            .margin_top(px(8))
+            .margin_end(px(8))
             .can_target(false)
             .css_classes(["osd", "album-count", "numeric"])
             .visible(media.len() > 1)
@@ -3001,10 +3029,10 @@ impl ConversationView {
     fn link_card(self: &Rc<Self>, ui: &Rc<Ui>, message_id: &str, link: &LinkPreview) -> gtk::Widget {
         let card = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
-            .spacing(4)
+            .spacing(px(4))
             .halign(gtk::Align::Start)
-            .margin_top(4)
-            .margin_bottom(4)
+            .margin_top(px(4))
+            .margin_bottom(px(4))
             .build();
         let line = |text: &str, class: &str, lines: i32| {
             let label = gtk::Label::builder()
@@ -3051,7 +3079,7 @@ impl ConversationView {
     }
 
     fn attachment_widget(self: &Rc<Self>, ui: &Rc<Ui>, message: &Message, attachment: &Attachment) -> gtk::Widget {
-        let column = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        let column = gtk::Box::new(gtk::Orientation::Vertical, px(6));
         if files::is_video(attachment) {
             column.append(&self.video_widget(ui, &message.id, attachment));
         } else if files::viewable(attachment) {
@@ -3312,8 +3340,8 @@ impl ConversationView {
             button.set_visible(offered.iter().any(|name| name == action));
         }
         let right = f64::from(self.scroller.width()) - f64::from(bounds.x() + bounds.width());
-        self.tools.set_margin_end(right.max(0.0) as i32 + 16);
-        self.tools.set_margin_top((top - 16.0).max(4.0) as i32);
+        self.tools.set_margin_end(right.max(0.0) as i32 + px(16));
+        self.tools.set_margin_top((top as i32 - px(16)).max(px(4)));
         *self.hovered.borrow_mut() = Some(id);
         self.tools.set_visible(true);
     }
@@ -3710,7 +3738,7 @@ impl ConversationView {
         mine: Option<String>,
         popover: &gtk::Popover,
     ) -> gtk::Box {
-        let row = gtk::Box::builder().spacing(2).build();
+        let row = gtk::Box::builder().spacing(px(2)).build();
         row.add_css_class("common-reactions");
         let mut shown = COMMON_REACTIONS.map(str::to_owned);
         // Yours is among them even when it's another, to take it back.
@@ -3773,6 +3801,7 @@ impl ConversationView {
             }
         ));
         self.pop_up(chooser.upcast_ref(), bubble, id);
+        emoji::mark_tab(&chooser);
     }
 
     /// Change a message of yours where it is: its text turns into a box.
@@ -3812,12 +3841,12 @@ impl ConversationView {
         let save = gtk::Button::builder().label("Save").build();
         save.add_css_class("suggested-action");
         save.add_css_class("small");
-        let line = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        let line = gtk::Box::new(gtk::Orientation::Horizontal, px(6));
         hint.set_hexpand(true);
         line.append(&hint);
         line.append(&cancel);
         line.append(&save);
-        let frame = gtk::Box::new(gtk::Orientation::Vertical, 4);
+        let frame = gtk::Box::new(gtk::Orientation::Vertical, px(4));
         frame.add_css_class("editing");
         frame.append(&field);
         frame.append(&line);
@@ -4003,8 +4032,12 @@ impl ConversationView {
     /// Files or a picture from the clipboard; anything else is pasted as text.
     async fn paste(self: Rc<Self>, clipboard: gdk::Clipboard) {
         let Some(ui) = self.ui.upgrade() else { return };
-        let files = clipboard.read_value_future(gdk::FileList::static_type(), glib::Priority::DEFAULT).await;
-        let paths: Vec<_> = files
+        #[cfg(windows)]
+        let paths = crate::copied::files();
+        #[cfg(not(windows))]
+        let paths: Vec<_> = clipboard
+            .read_value_future(gdk::FileList::static_type(), glib::Priority::DEFAULT)
+            .await
             .ok()
             .and_then(|value| value.get::<gdk::FileList>().ok())
             .map(|list| list.files().iter().filter_map(|file| file.path()).collect())
@@ -4107,7 +4140,7 @@ impl ConversationView {
                     label.upcast()
                 }
             };
-            shown.set_size_request(72, 72);
+            shown.set_size_request(px(72), px(72));
             shown.set_tooltip_text(Some(&pending.name));
             let tile = gtk::Overlay::builder().child(&shown).overflow(gtk::Overflow::Hidden).build();
             tile.add_css_class("picked");
@@ -4116,8 +4149,8 @@ impl ConversationView {
                 .tooltip_text(format!("Remove {}", pending.name))
                 .halign(gtk::Align::End)
                 .valign(gtk::Align::Start)
-                .margin_top(2)
-                .margin_end(2)
+                .margin_top(px(2))
+                .margin_end(px(2))
                 .build();
             remove.add_css_class("circular");
             remove.add_css_class("osd");
@@ -4323,6 +4356,8 @@ fn shown(
         },
         picture: if continues { None } else { ui.picture(&message.sender_user_id) },
         seen,
+        in_call: matches!(message.body, MessageBody::Call { ended: false, .. })
+            && ui.calls.joined().as_ref() == Some(&message.conversation_id),
     }
 }
 
@@ -4362,7 +4397,7 @@ fn day_name(milliseconds: i64) -> String {
 /// The day over its first message, and the line over what's new.
 fn add_dividers(row: &gtk::Box, day: Option<&str>, new: bool) {
     let divider = |text: &str, class: &str| {
-        let line = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+        let line = gtk::Box::new(gtk::Orientation::Horizontal, px(12));
         line.add_css_class("divider");
         line.add_css_class(class);
         let rule = || gtk::Separator::builder().hexpand(true).valign(gtk::Align::Center).build();

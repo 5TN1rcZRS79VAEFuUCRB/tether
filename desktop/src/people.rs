@@ -14,7 +14,7 @@ use gtk::{
 };
 use tether_core::Person;
 
-use crate::{dialogs, pictures, rt, ui::Ui};
+use crate::{dialogs, pictures, rt, ui::Ui, zoom::px};
 
 /// Someone (or a chat) in a list, with their picture.
 pub fn row(name: &str, picture: Option<&gdk::Texture>) -> adw::ActionRow {
@@ -80,24 +80,24 @@ impl Picker {
         let search = gtk::SearchEntry::builder()
             .placeholder_text(if known.is_empty() { "Username" } else { "Name or username" })
             .search_delay(0)
-            .margin_start(12)
-            .margin_end(12)
-            .margin_bottom(6)
+            .margin_start(px(12))
+            .margin_end(px(12))
+            .margin_bottom(px(6))
             .build();
         let list = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::None).build();
         list.add_css_class("navigation-sidebar");
         list.add_css_class("picker");
-        let nothing = gtk::Label::builder().wrap(true).justify(gtk::Justification::Center).margin_top(24).build();
+        let nothing = gtk::Label::builder().wrap(true).justify(gtk::Justification::Center).margin_top(px(24)).build();
         nothing.add_css_class("dim-label");
-        nothing.set_margin_start(24);
-        nothing.set_margin_end(24);
+        nothing.set_margin_start(px(24));
+        nothing.set_margin_end(px(24));
         list.set_placeholder(Some(&nothing));
         let typed = adw::ActionRow::builder().activatable(true).build();
         typed.add_prefix(
             &gtk::Image::builder()
                 .icon_name("contact-new-symbolic")
-                .width_request(36)
-                .height_request(36)
+                .width_request(px(36))
+                .height_request(px(36))
                 .valign(gtk::Align::Center)
                 .css_classes(["round-icon"])
                 .build(),
@@ -250,7 +250,8 @@ fn dialog_around(
     }
     let toasts = adw::ToastOverlay::new();
     toasts.set_child(Some(&toolbar));
-    let dialog = adw::Dialog::builder().title(title).content_width(400).content_height(560).child(&toasts).build();
+    let dialog =
+        adw::Dialog::builder().title(title).content_width(px(400)).content_height(px(560)).child(&toasts).build();
     escape(&picker.search, &dialog);
     (dialog, toasts)
 }
@@ -260,7 +261,8 @@ fn wide_button(label: &str) -> (gtk::Box, gtk::Button) {
     let button = gtk::Button::builder().label(label).hexpand(true).sensitive(false).build();
     button.add_css_class("suggested-action");
     button.add_css_class("pill");
-    let around = gtk::Box::builder().margin_start(18).margin_end(18).margin_top(12).margin_bottom(18).build();
+    let around =
+        gtk::Box::builder().margin_start(px(18)).margin_end(px(18)).margin_top(px(12)).margin_bottom(px(18)).build();
     around.append(&button);
     (around, button)
 }
@@ -305,10 +307,10 @@ pub fn new_chat(ui: &Rc<Ui>) {
     let above = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::None).css_classes(["boxed-list"]).build();
     above.append(&group);
     above.append(&invite);
-    above.set_margin_start(12);
-    above.set_margin_end(12);
-    above.set_margin_top(6);
-    above.set_margin_bottom(12);
+    above.set_margin_start(px(12));
+    above.set_margin_end(px(12));
+    above.set_margin_top(px(6));
+    above.set_margin_bottom(px(12));
     let (dialog, toasts) = dialog_around("New Chat", &picker, Some(above.upcast_ref()), None);
     group.connect_activated(clone!(
         #[weak]
@@ -345,10 +347,10 @@ pub fn new_group(ui: &Rc<Ui>) {
     let name = adw::EntryRow::builder().title("Group Name").build();
     let above = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::None).css_classes(["boxed-list"]).build();
     above.append(&name);
-    above.set_margin_start(12);
-    above.set_margin_end(12);
-    above.set_margin_top(6);
-    above.set_margin_bottom(12);
+    above.set_margin_start(px(12));
+    above.set_margin_end(px(12));
+    above.set_margin_top(px(6));
+    above.set_margin_bottom(px(12));
     let (below, create) = wide_button("Create Group");
     let ready = Rc::new(clone!(
         #[weak]

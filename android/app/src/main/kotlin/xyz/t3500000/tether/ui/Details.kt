@@ -25,6 +25,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -70,11 +72,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -315,8 +323,9 @@ fun DetailsPage(
         Asking.Rename -> {
             var name by remember { mutableStateOf(conversation.title) }
             val ready = !busy && name.isNotBlank() && name.trim() != conversation.title
-            Ask("Rename Group", "Rename", ready, cancel, { act { client.renameGroup(conversation.id, name.trim()) } }) {
-                OutlinedTextField(name, { name = it }, label = { Text("Name") }, singleLine = true, enabled = !busy)
+            val rename: () -> Unit = { act { client.renameGroup(conversation.id, name.trim()) } }
+            Ask("Rename Group", "Rename", ready, cancel, rename) {
+                NameField(name, "Name", !busy, { if (ready) rename() }) { name = it }
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             }
         }
@@ -498,6 +507,42 @@ internal fun Ask(
             }
         },
         dismissButton = { TextButton(onCancel) { Text("Cancel") } },
+    )
+}
+
+/** A name to change, in [Ask]: the keyboard is there at once, and starts at its end. */
+@Composable
+internal fun NameField(
+    name: String,
+    label: String,
+    enabled: Boolean,
+    onDone: () -> Unit,
+    username: Boolean = false,
+    problem: String? = null,
+    below: String? = problem,
+    onName: (String) -> Unit,
+) {
+    var field by remember { mutableStateOf(TextFieldValue(name, TextRange(name.length))) }
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
+    OutlinedTextField(
+        field,
+        {
+            field = if (username) it.copy(text = it.text.trim().lowercase()) else it
+            onName(field.text)
+        },
+        Modifier.focusRequester(focus),
+        label = { Text(label) },
+        singleLine = true,
+        enabled = enabled,
+        isError = problem != null,
+        supportingText = below?.let { { Text(it) } },
+        keyboardOptions = if (username) {
+            KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Done)
+        } else {
+            KeyboardOptions(capitalization = KeyboardCapitalization.Sentences, imeAction = ImeAction.Done)
+        },
+        keyboardActions = KeyboardActions(onDone = { onDone() }),
     )
 }
 

@@ -724,17 +724,12 @@ private fun RenameSelf(client: TetherClient, current: String, onDone: () -> Unit
             busy = false
         }
     }
-    Ask("Change Username", "Change", !busy && wanted.length >= 3 && wanted != current, { if (!busy) onDone() }, ::change) {
-        OutlinedTextField(
-            value = wanted,
-            onValueChange = { wanted = it.trim().lowercase() },
-            label = { Text("New username") },
-            singleLine = true,
-            enabled = !busy,
-            isError = error != null,
-            supportingText = (error ?: USERNAMES.takeIf { wanted.length >= 3 && searchedUsername(wanted) != wanted })?.let { { Text(it) } },
-            keyboardOptions = KeyboardOptions(autoCorrectEnabled = false),
-        )
+    val ready = !busy && wanted.length >= 3 && wanted != current
+    Ask("Change Username", "Change", ready, { if (!busy) onDone() }, ::change) {
+        NameField(
+            wanted, "New username", !busy, { if (ready) change() }, username = true, problem = error,
+            below = error ?: USERNAMES.takeIf { wanted.length >= 3 && searchedUsername(wanted) != wanted },
+        ) { wanted = it }
         Text(
             "Everyone you talk to will see the new one. Your old username stays reserved for you for 30 days, and you can change it once a week.",
             style = MaterialTheme.typography.bodySmall,

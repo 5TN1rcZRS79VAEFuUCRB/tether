@@ -32,7 +32,7 @@ use self::linux as system;
 use self::windows as system;
 
 use super::Press;
-use crate::{dialogs, ui::Ui};
+use crate::{dialogs, ui::Ui, zoom::px};
 
 pub use system::{Held, hold};
 
@@ -232,11 +232,11 @@ async fn ask(parent: &impl IsA<gtk::Widget>, title: &str) -> Option<String> {
     note.add_css_class("dim-label");
     let content = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
-        .spacing(8)
-        .margin_top(24)
-        .margin_bottom(36)
-        .margin_start(24)
-        .margin_end(24)
+        .spacing(px(8))
+        .margin_top(px(24))
+        .margin_bottom(px(36))
+        .margin_start(px(24))
+        .margin_end(px(24))
         .focusable(true)
         .build();
     content.append(&heading);
@@ -244,7 +244,7 @@ async fn ask(parent: &impl IsA<gtk::Widget>, title: &str) -> Option<String> {
     let toolbar = adw::ToolbarView::new();
     toolbar.add_top_bar(&adw::HeaderBar::new());
     toolbar.set_content(Some(&content));
-    let dialog = adw::Dialog::builder().title(title).content_width(360).child(&toolbar).build();
+    let dialog = adw::Dialog::builder().title(title).content_width(px(360)).child(&toolbar).build();
     dialog.set_focus(Some(&content));
     let chosen: Rc<RefCell<Option<String>>> = Rc::default();
     let keys = gtk::EventControllerKey::builder().propagation_phase(gtk::PropagationPhase::Capture).build();

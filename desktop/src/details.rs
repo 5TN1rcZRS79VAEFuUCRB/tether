@@ -18,6 +18,7 @@ use crate::{
     conversation::ConversationView,
     dialogs, people, pictures, rt, shared,
     ui::Ui,
+    zoom::px,
 };
 
 #[derive(Clone, Copy, PartialEq)]
@@ -56,8 +57,12 @@ impl Details {
         pages.add(&first);
         let toasts = adw::ToastOverlay::new();
         toasts.set_child(Some(&pages));
-        let dialog =
-            adw::Dialog::builder().title("Details").content_width(440).content_height(680).child(&toasts).build();
+        let dialog = adw::Dialog::builder()
+            .title("Details")
+            .content_width(px(440))
+            .content_height(px(680))
+            .child(&toasts)
+            .build();
         if let Some(actions) = view.actions() {
             dialog.insert_action_group("conv", Some(&actions));
         }
@@ -176,14 +181,14 @@ impl Details {
         let person = conversation.members.first().filter(|_| !group);
         let column = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
-            .spacing(20)
-            .margin_bottom(24)
-            .margin_start(18)
-            .margin_end(18)
+            .spacing(px(20))
+            .margin_bottom(px(24))
+            .margin_start(px(18))
+            .margin_end(px(18))
             .build();
 
         let face = pictures::avatar(96, &conversation.title, picture);
-        let head = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(4).build();
+        let head = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(px(4)).build();
         if group && active {
             // A click on it picks another.
             let badge = gtk::Image::builder()
@@ -211,7 +216,7 @@ impl Details {
             .wrap(true)
             .wrap_mode(gtk::pango::WrapMode::WordChar)
             .justify(gtk::Justification::Center)
-            .margin_top(8)
+            .margin_top(px(8))
             .css_classes(["details-name"])
             .build();
         head.append(&name);
@@ -230,7 +235,7 @@ impl Details {
         }
         column.append(&head);
 
-        let buttons = gtk::Box::builder().spacing(8).homogeneous(true).halign(gtk::Align::Center).build();
+        let buttons = gtk::Box::builder().spacing(px(8)).homogeneous(true).halign(gtk::Align::Center).build();
         if active {
             for (text, icon, video) in [("Call", "call-start-symbolic", false), ("Video", "camera-web-symbolic", true)]
             {
@@ -258,6 +263,7 @@ impl Details {
                     .menu_model(&times)
                     .css_classes(["quick"])
                     .build();
+                dialogs::hush_while_open(&button);
                 buttons.append(&button);
             }
         }
@@ -280,9 +286,9 @@ impl Details {
         things.add(&all);
         let photos = ui.client.shared(&self.id, SharedKind::Media, None, 12).unwrap_or_default();
         if !photos.is_empty() {
-            let strip = gtk::Box::builder().spacing(6).margin_top(10).margin_bottom(10).build();
-            strip.set_margin_start(12);
-            strip.set_margin_end(12);
+            let strip = gtk::Box::builder().spacing(px(6)).margin_top(px(10)).margin_bottom(px(10)).build();
+            strip.set_margin_start(px(12));
+            strip.set_margin_end(px(12));
             for message in &photos {
                 strip.append(&shared::tile(ui, message, 76, None));
             }
@@ -410,6 +416,7 @@ impl Details {
             .menu_model(&menu)
             .css_classes(["flat"])
             .build();
+        dialogs::hush_while_open(&button);
         let actions = gio::SimpleActionGroup::new();
         let add = |name: &str, run: fn(Rc<Self>, Person)| {
             let action = gio::SimpleAction::new(name, None);
@@ -516,7 +523,8 @@ fn quick(text: &str, icon: &str) -> gtk::Button {
 }
 
 fn quick_content(text: &str, icon: &str) -> gtk::Box {
-    let content = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(6).width_request(64).build();
+    let content =
+        gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(px(6)).width_request(px(64)).build();
     content.append(&gtk::Image::from_icon_name(icon));
     content.append(&gtk::Label::builder().label(text).css_classes(["caption-heading"]).build());
     content
@@ -598,8 +606,8 @@ fn safety_numbers(ui: &Rc<Ui>, conversation_id: &str) -> gtk::Widget {
             .can_focus(false)
             .justify(gtk::Justification::Center)
             .css_classes(["safety-number", "numeric"])
-            .margin_top(14)
-            .margin_bottom(14)
+            .margin_top(px(14))
+            .margin_bottom(px(14))
             .build();
         group.add(&adw::PreferencesRow::builder().child(&digits).activatable(false).focusable(false).build());
         let verified = adw::SwitchRow::builder().title("Verified").active(person.verified).build();
@@ -661,7 +669,7 @@ pub async fn report(ui: &Rc<Ui>, parent: &impl IsA<gtk::Widget>, person: &Person
         .visible(!person.blocked)
         .build();
     also.add(&block);
-    let content = gtk::Box::new(gtk::Orientation::Vertical, 18);
+    let content = gtk::Box::new(gtk::Orientation::Vertical, px(18));
     content.append(&reasons);
     content.append(&also);
     let dialog = adw::AlertDialog::new(

@@ -59,6 +59,8 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -69,12 +71,15 @@ import androidx.compose.material.icons.automirrored.filled.VolumeDown
 import androidx.compose.material.icons.automirrored.filled.VolumeMute
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.BluetoothAudio
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.CallEnd
 import androidx.compose.material.icons.filled.Cameraswitch
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.Headset
+import androidx.compose.material.icons.filled.HeadsetMic
 import androidx.compose.material.icons.filled.HeadsetOff
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Lock
@@ -99,7 +104,6 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -127,13 +131,17 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -149,6 +157,7 @@ import androidx.core.util.Consumer
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import com.twilio.audioswitch.AudioDevice
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.livekit.android.renderer.TextureViewRenderer
 import io.livekit.android.room.Room
@@ -165,6 +174,7 @@ import xyz.t3500000.tether.calls.Ringing
 import xyz.t3500000.tether.calls.Tile
 import xyz.t3500000.tether.calls.Volumes
 import xyz.t3500000.tether.calls.clock
+import xyz.t3500000.tether.calls.isHeadset
 
 private val CallBackground = Color(0xFF101114)
 private val CallGradient = Brush.verticalGradient(listOf(Color(0xFF1D2B45), CallBackground, CallBackground))
@@ -187,7 +197,7 @@ private val TileBackground = Color(0xFF24262C)
 @Composable
 private fun CallTheme(content: @Composable () -> Unit) {
     LightSigns()
-    MaterialTheme(colorScheme = darkColorScheme()) {
+    TetherTheme(dark = true) {
         // A tap beside the buttons isn't one on the chat underneath.
         Box(Modifier.fillMaxSize().pointerInput(Unit) {}) { content() }
     }
@@ -197,25 +207,66 @@ private fun CallTheme(content: @Composable () -> Unit) {
 @Composable
 fun IncomingCall(ringing: Ringing, calls: Calls, onAnswer: (Boolean) -> Unit) = CallTheme {
     BackHandler { calls.decline() }
-    Column(
-        Modifier.fillMaxSize().background(CallGradient).safeDrawingPadding().padding(32.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
-            Pulsing { Avatar(ringing.caller, 128.dp, rememberPicture(calls.tether, ringing.callerUserId.ifEmpty { null })) }
-            Text(ringing.caller, Modifier.padding(top = 32.dp), color = Color.White, style = MaterialTheme.typography.headlineMedium, textAlign = TextAlign.Center)
-            Text(
-                if (ringing.video) "Incoming video call" else "Incoming call",
-                Modifier.padding(top = 8.dp),
-                color = Color.White.copy(alpha = 0.7f),
-            )
+    val caller: @Composable (Modifier) -> Unit = { modifier ->
+        Column(modifier, verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+            val picture = rememberPicture(calls.tether, ringing.callerUserId.ifEmpty { null })
+            Pulsing { Avatar(ringing.caller, if (sideways()) 96.dp else 128.dp, picture) }
+            Name(ringing.caller, if (ringing.video) "Incoming video call" else "Incoming call", Modifier.padding(top = if (sideways()) 24.dp else 32.dp))
         }
-        if (ringing.video) {
-            TextButton({ onAnswer(false) }, Modifier.padding(bottom = 24.dp)) { Text("Answer Without Camera", color = Color.White) }
+    }
+    val buttons: @Composable (Modifier) -> Unit = { modifier ->
+        Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
+            if (ringing.video) {
+                TextButton({ onAnswer(false) }, Modifier.padding(bottom = 24.dp)) { Text("Answer Without Camera", color = Color.White) }
+            }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                RoundButton("Decline", Icons.Default.CallEnd, HangUpRed) { calls.decline() }
+                RoundButton("Answer", if (ringing.video) Icons.Default.Videocam else Icons.Default.Call, Color(0xFF2E9E5B)) { onAnswer(ringing.video) }
+            }
         }
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-            RoundButton("Decline", Icons.Default.CallEnd, HangUpRed) { calls.decline() }
-            RoundButton("Answer", if (ringing.video) Icons.Default.Videocam else Icons.Default.Call, Color(0xFF2E9E5B)) { onAnswer(ringing.video) }
+    }
+    val whole = Modifier.fillMaxSize().background(CallGradient).safeDrawingPadding()
+    if (sideways()) {
+        Row(whole.padding(horizontal = 32.dp), verticalAlignment = Alignment.CenterVertically) {
+            caller(Modifier.weight(1f))
+            buttons(Modifier.weight(1f))
+        }
+    } else {
+        Column(whole.padding(32.dp)) {
+            caller(Modifier.weight(1f).fillMaxWidth())
+            buttons(Modifier.fillMaxWidth())
+        }
+    }
+}
+
+/** A phone held sideways, or half a display: too low for a picture above a name above the buttons. */
+@Composable
+private fun sideways(): Boolean = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.height.toDp() } < 480.dp
+
+/** Someone's name, and how it's going. */
+@Composable
+private fun Name(name: String, detail: String?, modifier: Modifier, align: TextAlign = TextAlign.Center) {
+    Column(modifier, horizontalAlignment = if (align == TextAlign.Center) Alignment.CenterHorizontally else Alignment.Start) {
+        Text(
+            name, color = Color.White, style = MaterialTheme.typography.headlineMedium, textAlign = align,
+            maxLines = if (sideways()) 1 else 3, overflow = TextOverflow.Ellipsis,
+        )
+        if (detail != null) Text(detail, Modifier.padding(top = 8.dp), color = Color.White.copy(alpha = 0.7f), textAlign = align)
+    }
+}
+
+/** The one person (or group) there is to look at: a picture and a name, side by side where it's low. */
+@Composable
+private fun Portrait(name: String, detail: String?, modifier: Modifier, picture: @Composable (Dp) -> Unit) {
+    if (sideways()) {
+        Row(modifier.padding(horizontal = 32.dp), verticalAlignment = Alignment.CenterVertically) {
+            picture(88.dp)
+            Name(name, detail, Modifier.padding(start = 28.dp).weight(1f, fill = false), TextAlign.Start)
+        }
+    } else {
+        Column(modifier.padding(horizontal = 32.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            picture(136.dp)
+            Name(name, detail, Modifier.padding(top = 28.dp))
         }
     }
 }
@@ -286,6 +337,7 @@ private fun CallContent(call: Call, calls: Calls, onHide: () -> Unit) {
     val sharing by call.sharing.collectAsStateWithLifecycle()
     var controls by rememberSaveable { mutableStateOf(true) }
     var more by rememberSaveable { mutableStateOf(false) }
+    var choosingOutput by rememberSaveable { mutableStateOf(false) }
     // In a call of two with both cameras on: you large, them in the corner.
     var swapped by rememberSaveable { mutableStateOf(false) }
     // The corner of the small picture. Kept here, as it comes and goes.
@@ -319,7 +371,7 @@ private fun CallContent(call: Call, calls: Calls, onHide: () -> Unit) {
     val duoVideo = duo?.video != null
     // With a picture to look at, the buttons get out of the way after a
     // moment; not for someone who has them read out.
-    val hideable = (fullScreen || duoVideo) && !more && !readAloud()
+    val hideable = (fullScreen || duoVideo) && !more && !choosingOutput && !readAloud()
     val microphone by call.microphone.collectAsStateWithLifecycle()
     val camera by call.camera.collectAsStateWithLifecycle()
     val speaker by call.speaker.collectAsStateWithLifecycle()
@@ -348,10 +400,11 @@ private fun CallContent(call: Call, calls: Calls, onHide: () -> Unit) {
                 onFullScreen = { fullKey = null },
             )
             AnimatedVisibility(shown, Modifier.align(Alignment.BottomCenter), enter = fadeIn(), exit = fadeOut()) {
-                Controls(call, calls, labels = false, shade = true, onMore = { more = true })
+                Controls(call, calls, labels = false, shade = true, onOutputs = { choosingOutput = true }, onMore = { more = true })
             }
         }
         if (more) MoreSheet(call, calls, others) { more = false }
+        if (choosingOutput) OutputSheet(call, calls) { choosingOutput = false }
         return
     }
     val showFull = { tile: Tile -> fullKey = tile.key; controls = true }
@@ -360,8 +413,10 @@ private fun CallContent(call: Call, calls: Calls, onHide: () -> Unit) {
     var headerHeight by remember { mutableStateOf(HeaderHeight) }
     val density = LocalDensity.current
     Box(Modifier.fillMaxSize().background(CallGradient)) {
+        // Clear of the title and the buttons, where the whole display leaves no room for both.
+        val between = if (sideways()) Modifier.safeDrawingPadding().padding(top = headerHeight, bottom = ControlsHeight) else Modifier
         when {
-            duo == null && others.isEmpty() -> Alone(call, status, Modifier.align(Alignment.Center))
+            duo == null && others.isEmpty() -> Alone(call, status, between.align(Alignment.Center))
             duo != null && !duo.screen -> {
                 val large = if (swapped && duoVideo && me?.video != null) me else duo
                 if (large.video != null && room != null) {
@@ -371,7 +426,7 @@ private fun CallContent(call: Call, calls: Calls, onHide: () -> Unit) {
                         fit = true, bare = true,
                     )
                 } else {
-                    OnePerson(duo, Modifier.align(Alignment.Center))
+                    OnePerson(duo, between.align(Alignment.Center))
                 }
             }
             room != null -> Column(
@@ -419,10 +474,11 @@ private fun CallContent(call: Call, calls: Calls, onHide: () -> Unit) {
             Header(call, calls, status.takeIf { others.isNotEmpty() }, duo, shade = duoVideo, onHeight = { headerHeight = with(density) { it.toDp() } }, onHide)
         }
         AnimatedVisibility(shown, Modifier.align(Alignment.BottomCenter), enter = fadeIn(), exit = fadeOut()) {
-            Controls(call, calls, labels = true, shade = duoVideo, onMore = { more = true })
+            Controls(call, calls, labels = true, shade = duoVideo, onOutputs = { choosingOutput = true }, onMore = { more = true })
         }
     }
     if (more) MoreSheet(call, calls, others) { more = false }
+    if (choosingOutput) OutputSheet(call, calls) { choosingOutput = false }
 }
 
 /** Nobody else is there yet: who's being called, and how that's going. */
@@ -430,11 +486,7 @@ private fun CallContent(call: Call, calls: Calls, onHide: () -> Unit) {
 private fun Alone(call: Call, status: String?, modifier: Modifier) {
     val tether = LocalTether.current
     val picture = tether?.let { rememberPicture(it, remember(call) { it.calls.pictureId(call) }) }
-    Column(modifier.padding(horizontal = 32.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-        Pulsing { Avatar(call.title, 128.dp, picture) }
-        Text(call.title, Modifier.padding(top = 32.dp), color = Color.White, style = MaterialTheme.typography.headlineMedium, textAlign = TextAlign.Center)
-        Text(status ?: "", Modifier.padding(top = 8.dp), color = Color.White.copy(alpha = 0.7f), textAlign = TextAlign.Center)
-    }
+    Portrait(call.title, status ?: "", modifier) { size -> Pulsing { Avatar(call.title, size, picture) } }
 }
 
 /** The other person, without a picture from their camera. */
@@ -442,9 +494,8 @@ private fun Alone(call: Call, status: String?, modifier: Modifier) {
 private fun OnePerson(tile: Tile, modifier: Modifier) {
     val picture = LocalTether.current?.let { rememberPicture(it, tile.key.substringBefore(':')) }
     val ring by animateColorAsState(if (tile.speaking) Speaking else Color.Transparent, label = "speaking")
-    Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
-        Box(Modifier.border(4.dp, ring, CircleShape).padding(10.dp)) { Avatar(tile.name, 144.dp, picture) }
-        Text(tile.name, Modifier.padding(top = 20.dp), color = Color.White, style = MaterialTheme.typography.headlineMedium)
+    Portrait(tile.name, null, modifier) { size ->
+        Box(Modifier.border(4.dp, ring, CircleShape).padding(10.dp)) { Avatar(tile.name, size, picture) }
     }
 }
 
@@ -453,6 +504,8 @@ private fun Header(call: Call, calls: Calls, status: String?, duo: Tile?, shade:
     val camera by call.camera.collectAsStateWithLifecycle()
     val sharing by call.sharing.collectAsStateWithLifecycle()
     val deafened by Volumes.deafened.collectAsStateWithLifecycle()
+    val microphone by call.microphone.collectAsStateWithLifecycle()
+    val silenced by call.silenced.collectAsStateWithLifecycle()
     val tiles by call.tiles.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val twoCameras = remember {
@@ -496,6 +549,8 @@ private fun Header(call: Call, calls: Calls, status: String?, duo: Tile?, shade:
         }
         // What's worth knowing right now.
         status?.let { Note(it, Color(0xFFF5C451)) }
+        if (microphone && silenced) Note("Your microphone is switched off, or another app uses it", Off)
+        if (status == null && tiles.any { it.local && it.trouble != null }) Note("Your connection is weak", Color(0xFFF5C451))
         if (duo?.undecryptable == true) Note("Can't decrypt ${duo.name}", Off)
         duo?.trouble?.let { Note("${duo.name}: $it", Color(0xFFF5C451)) }
         if (duo?.muted == true) Note("${duo.name} is muted", Color.White)
@@ -515,10 +570,12 @@ private fun Note(text: String, color: Color, action: String? = null, onAction: (
 }
 
 @Composable
-private fun Controls(call: Call, calls: Calls, labels: Boolean, shade: Boolean, onMore: () -> Unit) {
+private fun Controls(call: Call, calls: Calls, labels: Boolean, shade: Boolean, onOutputs: () -> Unit, onMore: () -> Unit) {
     val microphone by call.microphone.collectAsStateWithLifecycle()
     val camera by call.camera.collectAsStateWithLifecycle()
     val speaker by call.speaker.collectAsStateWithLifecycle()
+    val outputs by call.outputs.collectAsStateWithLifecycle()
+    val output by call.output.collectAsStateWithLifecycle()
     Box(
         Modifier.fillMaxWidth()
             .background(if (shade) Brush.verticalGradient(*Shade.map { (at, color) -> 1 - at to color }.reversed().toTypedArray()) else SolidColor(Color.Transparent))
@@ -538,10 +595,18 @@ private fun Controls(call: Call, calls: Calls, labels: Boolean, shade: Boolean, 
                 "Camera", if (camera) Icons.Default.Videocam else Icons.Default.VideocamOff, if (camera) Color.White else null, labels,
                 description = if (camera) "Turn Camera Off" else "Turn Camera On",
             ) { calls.setCamera(!camera) }
-            Control(
-                "Speaker", if (speaker) Icons.AutoMirrored.Filled.VolumeUp else Icons.Default.PhoneInTalk, if (speaker) Color.White else null, labels,
-                description = if (speaker) "Use Earpiece" else "Use Speaker",
-            ) { calls.setSpeaker(!speaker) }
+            val now = output
+            if (now != null && outputs.any { it.isHeadset }) {
+                Control(
+                    "Sound", iconOf(now), if (now is AudioDevice.Speakerphone) Color.White else null, labels,
+                    description = "Sound on: ${nameOf(now)}", onClick = onOutputs,
+                )
+            } else if (outputs.size != 1) { // A tablet has nothing but its speakers.
+                Control(
+                    "Speaker", if (speaker) Icons.AutoMirrored.Filled.VolumeUp else Icons.Default.PhoneInTalk, if (speaker) Color.White else null, labels,
+                    description = if (speaker) "Use Earpiece" else "Use Speaker",
+                ) { calls.setSpeaker(!speaker) }
+            }
             Control("More", Icons.Default.MoreHoriz, null, labels, onClick = onMore)
             Control("Hang Up", Icons.Default.CallEnd, HangUpRed, labels) { calls.hangUp() }
         }
@@ -584,6 +649,45 @@ private fun Control(
                 fontSize = size,
                 maxLines = 1,
             )
+        }
+    }
+}
+
+private fun iconOf(output: AudioDevice) = when (output) {
+    is AudioDevice.BluetoothHeadset -> Icons.Default.BluetoothAudio
+    is AudioDevice.WiredHeadset -> Icons.Default.HeadsetMic
+    is AudioDevice.Speakerphone -> Icons.AutoMirrored.Filled.VolumeUp
+    is AudioDevice.Earpiece -> Icons.Default.PhoneInTalk
+}
+
+private fun nameOf(output: AudioDevice) = when (output) {
+    // Its own name.
+    is AudioDevice.BluetoothHeadset -> output.name
+    is AudioDevice.WiredHeadset -> "Headset"
+    is AudioDevice.Speakerphone -> "Speaker"
+    is AudioDevice.Earpiece -> "Phone"
+}
+
+/** Where the sound comes from, when there's a headset to choose as well. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun OutputSheet(call: Call, calls: Calls, onClose: () -> Unit) {
+    val outputs by call.outputs.collectAsStateWithLifecycle()
+    val output by call.output.collectAsStateWithLifecycle()
+    ModalBottomSheet(onClose, containerColor = TileBackground, contentColor = Color.White) {
+        Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 16.dp).selectableGroup()) {
+            for (one in outputs) {
+                ListItem(
+                    headlineContent = { Text(nameOf(one)) },
+                    leadingContent = { Icon(iconOf(one), null) },
+                    trailingContent = if (one == output) ({ Icon(Icons.Default.Check, null, tint = MaterialTheme.colorScheme.primary) }) else null,
+                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                    modifier = Modifier.selectable(one == output, role = Role.RadioButton) {
+                        calls.setOutput(one)
+                        onClose()
+                    },
+                )
+            }
         }
     }
 }
@@ -1042,16 +1146,22 @@ private fun FullScreenMode(on: Boolean, landscape: Boolean) {
 
 /** Over something dark whatever the theme: the phone's clock and signs are light. */
 @Composable
+@Suppress("DEPRECATION")
 internal fun LightSigns(navigation: Boolean = true) {
     val activity = LocalContext.current.findActivity() ?: return
     val light = !isSystemInDarkTheme()
-    DisposableEffect(light, navigation) {
+    // Turning the phone sets them back.
+    DisposableEffect(light, navigation, LocalConfiguration.current) {
         val bars = WindowCompat.getInsetsController(activity.window, activity.window.decorView)
         bars.isAppearanceLightStatusBars = false
         if (navigation) bars.isAppearanceLightNavigationBars = false
+        // Before Android 10, the phone's buttons lie on a colour of their own.
+        val behind = activity.window.navigationBarColor
+        if (navigation && Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) activity.window.navigationBarColor = Color.Transparent.toArgb()
         onDispose {
             bars.isAppearanceLightStatusBars = light
             bars.isAppearanceLightNavigationBars = light
+            if (navigation && Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) activity.window.navigationBarColor = behind
         }
     }
 }

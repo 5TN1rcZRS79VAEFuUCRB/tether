@@ -8,7 +8,7 @@ use gtk::{
     glib::{self, clone},
 };
 
-use crate::people;
+use crate::{people, zoom::px};
 
 /// Open a popover on a widget. It goes when the widget does: GTK would leave
 /// it with a parent that's gone, and crash once it's closed.
@@ -35,6 +35,12 @@ pub fn open_on(popover: &gtk::Popover, parent: &gtk::Widget) {
         ));
     });
     popover.popup();
+}
+
+/// While its menu is open a button doesn't say what it is: that would lie
+/// over the menu's first entries.
+pub fn hush_while_open(button: &gtk::MenuButton) {
+    button.connect_active_notify(|button| button.set_has_tooltip(!button.is_active()));
 }
 
 /// What a widget's menu opens on: around the list it's in, as a chat's row is
@@ -159,8 +165,8 @@ pub async fn ask_username(
         .label(people::USERNAMES)
         .wrap(true)
         .xalign(0.0)
-        .margin_top(8)
-        .margin_start(12)
+        .margin_top(px(8))
+        .margin_start(px(12))
         .css_classes(["caption", "dim-label"])
         .build();
     let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
@@ -249,7 +255,7 @@ fn grouped(typed: &str) -> String {
 
 /// A shortcut drawn as its keys: "Ctrl+K".
 pub fn keys(shortcut: &str) -> gtk::Box {
-    let line = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+    let line = gtk::Box::new(gtk::Orientation::Horizontal, px(4));
     for key in shortcut.split('+') {
         let cap = gtk::Label::new(Some(key));
         cap.add_css_class("keycap");
@@ -280,6 +286,7 @@ pub fn shortcuts(parent: &impl IsA<gtk::Widget>) {
                 ("New line", "Shift+Enter"),
                 ("Search in this chat", "Ctrl+F"),
                 ("Edit your last message", "↑"),
+                ("Insert an emoji", "Ctrl+."),
                 ("Paste a picture or file", "Ctrl+V"),
                 ("Select all messages", "Ctrl+A"),
             ],
@@ -312,8 +319,8 @@ pub fn shortcuts(parent: &impl IsA<gtk::Widget>) {
     toolbar.set_content(Some(&page));
     let dialog = adw::Dialog::builder()
         .title("Keyboard Shortcuts")
-        .content_width(460)
-        .content_height(620)
+        .content_width(px(460))
+        .content_height(px(620))
         .child(&toolbar)
         .build();
     dialog.present(Some(parent));
@@ -346,7 +353,8 @@ pub fn children(widget: &gtk::Widget) -> impl Iterator<Item = gtk::Widget> + use
     std::iter::successors(widget.first_child(), gtk::Widget::next_sibling)
 }
 
-fn viewports(within: &gtk::Widget) -> Vec<gtk::Viewport> {
+/// The parts in there that scroll.
+pub fn viewports(within: &gtk::Widget) -> Vec<gtk::Viewport> {
     let here = within.downcast_ref::<gtk::Viewport>().cloned();
     here.into_iter().chain(children(within).flat_map(|child| viewports(&child))).collect()
 }
@@ -416,7 +424,7 @@ pub async fn show_recovery_key(parent: &impl IsA<gtk::Widget>, key: &str) {
         button.clipboard().set_text(&key);
         button.set_label("Copied");
     });
-    let content = gtk::Box::new(gtk::Orientation::Vertical, 12);
+    let content = gtk::Box::new(gtk::Orientation::Vertical, px(12));
     content.append(&label);
     content.append(&copy);
     dialog.set_extra_child(Some(&content));

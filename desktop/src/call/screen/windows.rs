@@ -5,7 +5,10 @@ use anyhow::Context;
 use gst::prelude::*;
 
 use super::{SOUND_CHUNK, SOUND_RATE, Sound, win32};
-use crate::call::capture::{Capture, Outputs};
+use crate::{
+    call::capture::{Capture, Outputs},
+    zoom::px,
+};
 
 /// What the person picked to share.
 #[derive(Clone)]
@@ -44,8 +47,8 @@ pub async fn pick(parent: &impl IsA<gtk::Widget>) -> Option<Choice> {
     let scroller = gtk::ScrolledWindow::builder()
         .child(&list)
         .hscrollbar_policy(gtk::PolicyType::Never)
-        .min_content_height(320)
-        .max_content_height(480)
+        .min_content_height(px(320))
+        .max_content_height(px(480))
         .propagate_natural_height(true)
         .build();
 

@@ -33,7 +33,7 @@ impl Finding {
         };
         let older = button("go-up-symbolic", "Older");
         let newer = button("go-down-symbolic", "Newer");
-        let line = gtk::Box::builder().spacing(6).css_classes(["finding"]).build();
+        let line = gtk::Box::builder().spacing(px(6)).css_classes(["finding"]).build();
         for widget in [entry.upcast_ref::<gtk::Widget>(), count.upcast_ref(), older.upcast_ref(), newer.upcast_ref()] {
             line.append(widget);
         }

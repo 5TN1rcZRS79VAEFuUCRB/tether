@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.net.Uri
+import android.os.Build
 import android.view.ContextThemeWrapper
 import android.view.MotionEvent
 import android.widget.FrameLayout
@@ -32,6 +33,7 @@ import androidx.compose.foundation.content.contentReceiver
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -927,6 +929,12 @@ private val QUICK_REACTIONS = listOf("👍", "❤️", "😂", "😮", "😢", "
 @Composable
 private fun EmojiPicker(onDismiss: () -> Unit, onPick: (String) -> Unit) {
     if (LocalCovered.current) return
+    // Its colours come from the theme: follow the phone's light or dark mode.
+    val theme = when {
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q -> android.R.style.Theme_DeviceDefault_DayNight
+        isSystemInDarkTheme() -> android.R.style.Theme_DeviceDefault
+        else -> android.R.style.Theme_DeviceDefault_Light
+    }
     ModalBottomSheet(onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         AndroidView(
             factory = { context ->
@@ -934,8 +942,7 @@ private fun EmojiPicker(onDismiss: () -> Unit, onPick: (String) -> Unit) {
                 val sized = context.createConfigurationContext(
                     Configuration(context.resources.configuration).apply { fontScale = minOf(fontScale, 1f) },
                 )
-                // Its colours come from the theme: follow the phone's light or dark mode.
-                val picker = EmojiPickerView(ContextThemeWrapper(sized, android.R.style.Theme_DeviceDefault_DayNight))
+                val picker = EmojiPickerView(ContextThemeWrapper(sized, theme))
                 picker.setOnEmojiPickedListener { onPick(it.emoji) }
                 KeepsSwipes(context).apply { addView(picker) }
             },

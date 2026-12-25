@@ -4,7 +4,9 @@
 
 use std::sync::OnceLock;
 
-use gtk::{gio, glib, prelude::*};
+use gtk::{gio, glib, glib::clone, prelude::*};
+
+use crate::dialogs;
 
 /// The usual ones, the most used first, each with its names.
 const USUAL: &str = include_str!("../../data/emoji.txt");
@@ -30,6 +32,56 @@ struct Emoji {
     words: Vec<String>,
     keywords: Vec<String>,
     known: Option<Known>,
+}
+
+/// GTK's chooser on that button, for what's written there.
+pub fn chooser_for(input: &gtk::TextView, button: &gtk::Button) -> gtk::EmojiChooser {
+    let chooser = gtk::EmojiChooser::new();
+    chooser.set_position(gtk::PositionType::Top);
+    chooser.set_halign(gtk::Align::End);
+    chooser.connect_emoji_picked(clone!(
+        #[weak]
+        input,
+        move |_, emoji| {
+            let text = input.buffer();
+            text.begin_user_action();
+            text.delete_selection(true, true);
+            text.insert_interactive_at_cursor(emoji, true);
+            text.end_user_action();
+        }
+    ));
+    chooser.connect_closed(clone!(
+        #[weak]
+        input,
+        move |_| {
+            // Once GTK has given the button its turn.
+            glib::idle_add_local_once(move || {
+                input.grab_focus();
+            });
+        }
+    ));
+    chooser.set_parent(button);
+    button.connect_destroy(clone!(
+        #[weak]
+        chooser,
+        move |_| chooser.unparent()
+    ));
+    chooser
+}
+
+/// GTK's chooser marks its last tab as it opens, since nothing in it has a
+/// place yet. Have it look again once everything does.
+pub fn mark_tab(chooser: &gtk::EmojiChooser) {
+    for list in dialogs::viewports(chooser.upcast_ref()) {
+        list.add_tick_callback(|list, _| {
+            let Some(scrolled) = list.vadjustment() else { return glib::ControlFlow::Break };
+            if list.is_mapped() && scrolled.upper() <= scrolled.page_size() {
+                return glib::ControlFlow::Continue;
+            }
+            scrolled.emit_by_name::<()>("value-changed", &[]);
+            glib::ControlFlow::Break
+        });
+    }
 }
 
 /// The characters, in the ordinary colour. GTK leaves places for skin colours
