@@ -842,10 +842,19 @@ int32_t AdmProxy::PlayoutDelay(uint16_t* delayMS) const {
   });
 }
 
+// Tether: never Windows' own echo canceller. It dates from Windows Vista and
+// records at 16 kHz, so everyone sounded like on a telephone. WebRTC turns it
+// on for each microphone track that asks for echo cancelling when it's said to
+// be available, whatever was set before, and the recording then can't be
+// changed until it's started anew. WebRTC cancels the echo itself instead.
 bool AdmProxy::BuiltInAECIsAvailable() const {
+#if defined(WEBRTC_WIN)
+  return false;
+#else
   return WithPlatformAdm<bool>(false, [](webrtc::AudioDeviceModule& adm) {
     return adm.BuiltInAECIsAvailable();
   });
+#endif
 }
 
 bool AdmProxy::BuiltInAGCIsAvailable() const {
@@ -861,6 +870,12 @@ bool AdmProxy::BuiltInNSIsAvailable() const {
 }
 
 int32_t AdmProxy::EnableBuiltInAEC(bool enable) {
+#if defined(WEBRTC_WIN)
+  // Tether: see BuiltInAECIsAvailable().
+  if (enable) {
+    return -1;
+  }
+#endif
   return WithPlatformAdm<int32_t>(-1, [enable](webrtc::AudioDeviceModule& adm) {
     return adm.EnableBuiltInAEC(enable);
   });
