@@ -212,7 +212,12 @@ impl Draft {
     /// What the list of chats says about it.
     pub fn summary(&self) -> Option<String> {
         let text = self.text.trim().replace('\n', " ");
-        (!text.is_empty() || !self.picked.is_empty()).then_some(text)
+        (!text.is_empty() || self.has_files()).then_some(text)
+    }
+
+    /// There are files in it, which are only kept while Tether runs.
+    pub fn has_files(&self) -> bool {
+        !self.picked.is_empty()
     }
 }
 
@@ -3029,6 +3034,13 @@ impl ConversationView {
         self.send.set_visible(ready);
         self.mic.set_visible(!ready);
         self.hint.set_visible(!written);
+    }
+
+    /// Something here would be lost if Tether quit now: a voice message
+    /// that's being recorded or played, or files that weren't sent yet.
+    pub fn busy(&self) -> bool {
+        let playing = self.playing.borrow().as_ref().is_some_and(|playing| !playing.paused.get());
+        playing || self.recorder.borrow().is_some() || !self.picked.borrow().is_empty()
     }
 
     /// Leaving this conversation: keep what was being written for next time.

@@ -231,6 +231,57 @@ const PRESENT: Duration = Duration::from_secs(120);
 /// Older than this when it arrives, a message piled up while Tether was away.
 const PILED_UP_MS: i64 = 60_000;
 
+/// Someone's using this computer, or watching something on the whole screen.
+#[cfg(windows)]
+fn somebody_there() -> bool {
+    use windows_sys::Win32::{
+        System::SystemInformation::GetTickCount,
+        UI::{
+            Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO},
+            Shell::{
+                QUNS_BUSY, QUNS_NOT_PRESENT, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN,
+                SHQueryUserNotificationState,
+            },
+        },
+    };
+    let mut state = 0;
+    let mut last = LASTINPUTINFO { cbSize: size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
+    // SAFETY: both fill in what's given, which is of the right size.
+    unsafe {
+        if SHQueryUserNotificationState(&mut state) == 0 {
+            match state {
+                // Locked, or a screen saver.
+                QUNS_NOT_PRESENT => return false,
+                QUNS_BUSY | QUNS_RUNNING_D3D_FULL_SCREEN | QUNS_PRESENTATION_MODE => return true,
+                _ => {}
+            }
+        }
+        GetLastInputInfo(&mut last) != 0 && GetTickCount().wrapping_sub(last.dwTime) < 300_000
+    }
+}
+
+/// Someone's using this computer, as far as its desktop says: the screen
+/// isn't locked, and it hasn't been left alone.
+#[cfg(not(windows))]
+fn somebody_there() -> bool {
+    let says = |hint: &str| {
+        let bus = gio::bus_get_sync(gio::BusType::System, gio::Cancellable::NONE).ok()?;
+        let answer = bus.call_sync(
+            Some("org.freedesktop.login1"),
+            "/org/freedesktop/login1/session/auto",
+            "org.freedesktop.DBus.Properties",
+            "Get",
+            Some(&("org.freedesktop.login1.Session", hint).to_variant()),
+            None,
+            gio::DBusCallFlags::NONE,
+            1000,
+            gio::Cancellable::NONE,
+        );
+        answer.ok()?.child_value(0).as_variant()?.get::<bool>()
+    };
+    !(says("LockedHint").unwrap_or(false) || says("IdleHint").unwrap_or(false))
+}
+
 /// A conversation as the list shows it.
 #[derive(Clone, PartialEq)]
 struct Listed {
@@ -678,7 +729,7 @@ impl Ui {
             Event::SignedOut => self.show_signed_out(),
             // The server was wrong about that.
             Event::ConversationsChanged if self.signed_out.get() && !self.client.signed_out() => {
-                crate::start_over();
+                crate::start_over(&[]);
                 self.application.quit();
             }
             Event::ConversationsChanged => {
@@ -744,6 +795,19 @@ impl Ui {
     /// Someone's at the window now.
     fn present(&self) -> bool {
         self.window.is_active() && self.touched.get().elapsed() < PRESENT
+    }
+
+    /// Nobody would notice if Tether were gone for a moment: its window is
+    /// closed, or nobody's at the computer, and nothing is going on in it.
+    pub fn unused(&self) -> bool {
+        const CLOSED: Duration = Duration::from_secs(60);
+        const LEFT_OPEN: Duration = Duration::from_secs(600);
+        let open = self.window.is_visible();
+        let left = self.touched.get().elapsed() >= if open { LEFT_OPEN } else { CLOSED };
+        let still = left && !(open && (self.window.visible_dialog().is_some() || somebody_there()));
+        let picked = || self.drafts.borrow().values().any(Draft::has_files);
+        let busy = || self.current.borrow().as_ref().is_some_and(|view| view.busy());
+        still && !self.calls.busy() && !picked() && !busy()
     }
 
     /// Someone's looking at this conversation, and no call covers it.
@@ -1514,7 +1578,7 @@ impl Ui {
     fn erase(&self) -> anyhow::Result<()> {
         let profile = std::env::var("TETHER_PROFILE").ok().filter(|profile| !profile.is_empty());
         std::fs::write(keystore::data_dir(profile.as_deref()).join(DELETED), "")?;
-        crate::start_over();
+        crate::start_over(&[]);
         self.application.quit();
         Ok(())
     }
