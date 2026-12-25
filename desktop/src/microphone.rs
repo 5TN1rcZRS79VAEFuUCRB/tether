@@ -32,6 +32,8 @@ pub struct Settings {
     pub auto_gain: bool,
     /// Not chosen but found: whether it heard the speakers in the last call.
     pub hears_speakers: Option<bool>,
+    /// As is this: how many dB louder the automatic volume made it then.
+    pub gain: Option<f64>,
 }
 
 impl Default for Settings {
@@ -43,6 +45,7 @@ impl Default for Settings {
             echo_cancellation: true,
             auto_gain: true,
             hears_speakers: None,
+            gain: None,
         }
     }
 }
@@ -72,6 +75,7 @@ impl Settings {
             }
         }
         settings.hears_speakers = file.boolean(GROUP, "hears-speakers").ok();
+        settings.gain = file.double(GROUP, "gain").ok().filter(|gain| gain.is_finite());
         settings
     }
 
@@ -84,6 +88,9 @@ impl Settings {
         file.set_boolean(GROUP, "auto-gain", self.auto_gain);
         if let Some(hears) = self.hears_speakers {
             file.set_boolean(GROUP, "hears-speakers", hears);
+        }
+        if let Some(gain) = self.gain {
+            file.set_double(GROUP, "gain", gain);
         }
         file.to_data().into()
     }
@@ -101,8 +108,10 @@ pub fn settings() -> Settings {
     SETTINGS.lock().unwrap().clone()
 }
 
-fn save(settings: &Settings) {
-    *SETTINGS.lock().unwrap() = settings.clone();
+/// Changes them and keeps them. A call does that too, from other threads.
+fn change(how: impl FnOnce(&mut Settings)) {
+    let mut settings = SETTINGS.lock().unwrap();
+    how(&mut settings);
     if let Err(error) = std::fs::write(path(), settings.text()) {
         tracing::warn!("saving the microphone settings: {error}");
     }
@@ -122,6 +131,21 @@ pub fn choose(audio: &PlatformAudio) {
     }
     if !webrtc::use_default() {
         tracing::warn!("couldn't use the default microphone");
+    }
+}
+
+/// Before a call: people are as loud from the start as they became in the last
+/// one. It takes a few seconds to find out how loud that is.
+pub fn start() {
+    if webrtc::gain().is_none() {
+        webrtc::set_gain(settings().gain.map(|gain| gain as f32));
+    }
+}
+
+/// After a call, for the next one.
+pub fn remember() {
+    if let Some(gain) = webrtc::gain() {
+        change(|settings| settings.gain = Some(gain.into()));
     }
 }
 
@@ -178,9 +202,7 @@ fn there_may_be_echo(frame: &[f32], rate: u32) -> bool {
     if echo != before {
         tracing::info!(?echo, "what the speakers play, in the microphone");
         // Not here: the disk may take its time.
-        std::thread::spawn(move || {
-            save(&Settings { hears_speakers: Some(echo == Echo::Heard), ..settings() });
-        });
+        std::thread::spawn(move || change(|settings| settings.hears_speakers = Some(echo == Echo::Heard)));
     }
     echo != Echo::None
 }
@@ -420,7 +442,13 @@ pub fn page(changed: impl Fn(Change) + 'static) -> adw::PreferencesPage {
         listen,
         move |row| {
             let chosen = (row.selected() as usize).checked_sub(1).and_then(|place| names.get(place).cloned());
-            save(&Settings { device: chosen, ..settings() });
+            change(|settings| {
+                settings.device = chosen;
+                // That was another one.
+                settings.hears_speakers = None;
+                settings.gain = None;
+            });
+            webrtc::set_gain(None);
             listen();
             changed(Change::Device);
         }
@@ -443,7 +471,7 @@ pub fn page(changed: impl Fn(Change) + 'static) -> adw::PreferencesPage {
                 let (waiting, changed) = (waiting.clone(), changed.clone());
                 glib::timeout_add_local_once(Duration::from_millis(150), move || {
                     waiting.set(false);
-                    save(&settings());
+                    change(|_| ());
                     changed(Change::Volume);
                 });
             }
@@ -458,9 +486,7 @@ pub fn page(changed: impl Fn(Change) + 'static) -> adw::PreferencesPage {
             #[strong]
             changed,
             move |row| {
-                let mut new = settings();
-                set(&mut new, row.is_active());
-                save(&new);
+                change(|settings| set(settings, row.is_active()));
                 changed(Change::Processing);
             }
         ));
@@ -524,6 +550,7 @@ mod tests {
             echo_cancellation: true,
             auto_gain: false,
             hears_speakers: Some(false),
+            gain: Some(12.5),
         };
         assert_eq!(Settings::parse(&settings.text()), settings);
         assert_eq!(Settings::parse(&Settings::default().text()), Settings::default());

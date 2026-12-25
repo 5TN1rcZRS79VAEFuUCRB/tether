@@ -33,6 +33,12 @@ using MicrophoneHeard = rust::Fn<bool(rust::Slice<const float>, uint32_t)>;
 
 void set_echo_finder(SpeakersPlayed played, MicrophoneHeard heard);
 
+// How much louder the automatic volume makes a voice, in dB. It finds out by
+// itself, which takes a few seconds, and the next microphone starts with what
+// it found with the last. Not a number while that isn't known.
+void set_microphone_gain(float db);
+float microphone_gain();
+
 webrtc::scoped_refptr<webrtc::AudioProcessing> CreateMicrophoneProcessing(
     const webrtc::Environment& env,
     float volume);

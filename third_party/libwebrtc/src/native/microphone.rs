@@ -31,3 +31,15 @@ pub fn set_cleaner(clean: fn(&mut [f32], u32) -> bool) {
 pub fn set_echo_finder(played: fn(&[f32], u32), heard: fn(&[f32], u32) -> bool) {
     ffi::set_echo_finder(played, heard);
 }
+
+/// How many dB louder the automatic volume makes a voice, if that's known. It
+/// finds out by itself, which takes a few seconds, and the next call starts
+/// with what it found in the last.
+pub fn gain() -> Option<f32> {
+    Some(ffi::microphone_gain()).filter(|db| db.is_finite())
+}
+
+/// What the next call starts with, or none to find out afresh.
+pub fn set_gain(db: Option<f32>) {
+    ffi::set_microphone_gain(db.unwrap_or(f32::NAN));
+}

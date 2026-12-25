@@ -322,6 +322,7 @@ impl Engine {
         let audio = if test_audio() {
             None
         } else {
+            microphone::start();
             match PlatformAudio::new() {
                 Ok(audio) => {
                     microphone::choose(&audio);
@@ -1012,6 +1013,7 @@ impl Engine {
             Ok(Err(error)) => tracing::warn!("leaving the call: {error}"),
             Err(_) => tracing::warn!("leaving the call took too long"),
         }
+        microphone::remember();
     }
 }
 
