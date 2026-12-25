@@ -179,7 +179,11 @@ pub struct Ui {
     search: gtk::SearchEntry,
     /// "Nothing found", and starting a chat with whoever was typed.
     not_found: adw::StatusPage,
-    /// Messages with what's searched for in them, under the chats.
+    /// People there's no chat with yet whose name is searched for, under the
+    /// chats.
+    others: gtk::Box,
+    other_list: gtk::ListBox,
+    /// Messages with what's searched for in them, under those.
     hits: gtk::Box,
     hit_list: gtk::ListBox,
     /// Where each of them is: conversation and message.
@@ -304,13 +308,19 @@ impl Ui {
     pub fn start(application: &adw::Application, window: &adw::ApplicationWindow, client: Client) -> Rc<Self> {
         let list = gtk::ListBox::new();
         list.add_css_class("navigation-sidebar");
-        let hit_list = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::None).build();
-        hit_list.add_css_class("navigation-sidebar");
-        let hits = gtk::Box::builder().orientation(gtk::Orientation::Vertical).visible(false).build();
-        hits.append(&gtk::Label::builder().label("Messages").xalign(0.0).css_classes(["list-heading"]).build());
-        hits.append(&hit_list);
+        let found = |heading: &str| {
+            let found = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::None).build();
+            found.add_css_class("navigation-sidebar");
+            let part = gtk::Box::builder().orientation(gtk::Orientation::Vertical).visible(false).build();
+            part.append(&gtk::Label::builder().label(heading).xalign(0.0).css_classes(["list-heading"]).build());
+            part.append(&found);
+            (part, found)
+        };
+        let (others, other_list) = found("People");
+        let (hits, hit_list) = found("Messages");
         let lists = gtk::Box::new(gtk::Orientation::Vertical, 0);
         lists.append(&list);
+        lists.append(&others);
         lists.append(&hits);
         let list_scroller = gtk::ScrolledWindow::builder()
             .child(&lists)
@@ -427,6 +437,8 @@ impl Ui {
             list_stack,
             search,
             not_found,
+            others,
+            other_list,
             hits,
             hit_list,
             hit_places: RefCell::default(),
@@ -1034,24 +1046,34 @@ impl Ui {
             move |_| {
                 // Whoever's name it starts, before groups they're only in.
                 let wanted = ui.search.text().trim().trim_start_matches('@').to_lowercase();
+                let rank = |name: &str| (!name.starts_with(&wanted), !name.contains(&wanted));
                 let first = {
                     let rows = ui.rows.borrow();
                     let visible = rows.iter().filter(|(_, row)| row.is_visible()).map(|(shown, _)| &shown.conversation);
-                    let rank = |conversation: &&Conversation| {
-                        let title = conversation.title.to_lowercase();
-                        (!title.starts_with(&wanted), !title.contains(&wanted))
-                    };
-                    visible.min_by_key(rank).map(|conversation| conversation.id.clone())
+                    let ranked = visible.map(|chat| (rank(&chat.title.to_lowercase()), chat.id.clone()));
+                    ranked.min_by_key(|(rank, _)| *rank)
                 };
-                match first {
-                    Some(id) => {
+                let other = ui.other_list.row_at_index(0).map(|row| (rank(&row.widget_name()), row));
+                match (first, other) {
+                    (chat, Some((rank, row))) if chat.as_ref().is_none_or(|(chat, _)| rank < *chat) => {
+                        row.emit_activate();
+                    }
+                    (Some((_, id)), _) => {
                         ui.search.set_text("");
                         ui.open(&id);
                     }
                     // The newest message with it in, or a chat with them.
-                    None if ui.hits.is_visible() => ui.open_hit(0),
-                    None => ui.start_with_searched(),
+                    _ if ui.hits.is_visible() => ui.open_hit(0),
+                    _ => ui.start_with_searched(),
                 }
+            }
+        ));
+        self.other_list.connect_row_activated(clone!(
+            #[weak(rename_to = ui)]
+            self,
+            move |_, row| {
+                ui.search.set_text("");
+                glib::spawn_future_local(ui.start_dm(row.widget_name().to_string()));
             }
         ));
         self.hit_list.connect_row_activated(clone!(
@@ -1081,7 +1103,8 @@ impl Ui {
                     return glib::Propagation::Proceed;
                 }
                 let first = ui.rows.borrow().iter().find(|(_, row)| row.is_visible()).map(|(_, row)| row.clone());
-                if let Some(row) = first.or_else(|| ui.hit_list.row_at_index(0).filter(|_| ui.hits.is_visible())) {
+                let found = first.or_else(|| ui.other_list.row_at_index(0)).or_else(|| ui.hit_list.row_at_index(0));
+                if let Some(row) = found {
                     row.grab_focus();
                 }
                 glib::Propagation::Stop
@@ -1116,7 +1139,8 @@ impl Ui {
             row.set_visible(matches);
             found |= matches;
         }
-        let page = match (rows.is_empty(), found || self.hits.is_visible()) {
+        self.show_others(&wanted, &rows);
+        let page = match (rows.is_empty(), found || self.others.is_visible() || self.hits.is_visible()) {
             (true, _) if wanted.is_empty() => "empty",
             (_, true) => "list",
             _ => "not-found",
@@ -1129,6 +1153,26 @@ impl Ui {
             }
         }
         self.list_stack.set_visible_child_name(page);
+    }
+
+    /// Offer the people from groups with that name who there's no chat with
+    /// yet.
+    fn show_others(&self, wanted: &str, rows: &[(Listed, gtk::ListBoxRow)]) {
+        let known = |person: &Person| {
+            let mut chats = rows.iter().map(|(shown, _)| &shown.conversation);
+            chats.any(|chat| chat.kind != ConversationKind::Group && chat.members.first() == Some(person))
+        };
+        let mut people = if wanted.is_empty() { Vec::new() } else { self.people() };
+        people.retain(|person| person.username.contains(wanted) && !known(person));
+        people.sort_by_key(|person| !person.username.starts_with(wanted));
+        let shown: Vec<_> = dialogs::children(self.other_list.upcast_ref()).map(|row| row.widget_name()).collect();
+        if !shown.iter().map(|name| name.as_str()).eq(people.iter().map(|person| person.username.as_str())) {
+            self.other_list.remove_all();
+            for person in &people {
+                self.other_list.append(&other_row(person, self.picture(&person.user_id).as_ref()));
+            }
+        }
+        self.others.set_visible(!people.is_empty());
     }
 
     /// Look for messages with what's typed in them, once typing pauses.
@@ -1625,6 +1669,23 @@ impl Ui {
     }
 }
 
+/// Someone who was found, to start a chat with.
+fn other_row(person: &Person, picture: Option<&gdk::Texture>) -> gtk::ListBoxRow {
+    let name = one_line();
+    name.set_label(&person.username);
+    name.add_css_class("chat-title");
+    let line = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    line.append(&pictures::avatar(32, &person.username, picture));
+    line.append(&name);
+    let row = gtk::ListBoxRow::builder()
+        .child(&line)
+        .name(&person.username)
+        .tooltip_text(format!("Message {}", person.username))
+        .css_classes(["chat-row"])
+        .build();
+    row
+}
+
 /// A message that was found: where, when, and the words around.
 fn hit_row(hit: &Hit, conversation: &Conversation, picture: Option<&gdk::Texture>) -> gtk::ListBoxRow {
     let title = one_line();
@@ -1738,6 +1799,45 @@ fn conversation_row(ui: &Rc<Ui>, shown: &Listed) -> gtk::ListBoxRow {
         muted.set_pixel_size(14);
         muted.add_css_class("dim-label");
         bottom.append(&muted);
+    }
+    match call {
+        Some(Call::ToJoin(call)) => {
+            let content = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+            content.append(&gtk::Image::builder().icon_name("call-start-symbolic").pixel_size(12).build());
+            content.append(&gtk::Label::new(Some("Join")));
+            let join = gtk::Button::builder()
+                .child(&content)
+                .tooltip_text("Join the Call")
+                .valign(gtk::Align::Center)
+                .css_classes(["join-call"])
+                .build();
+            let (id, call) = (conversation.id.clone(), call.clone());
+            join.connect_clicked(clone!(
+                #[weak]
+                ui,
+                move |_| ui.calls.join(&id, &call)
+            ));
+            bottom.append(&join);
+        }
+        Some(Call::Joined) => {
+            let joined = gtk::Image::builder()
+                .icon_name("call-start-symbolic")
+                .pixel_size(14)
+                .tooltip_text("You're in This Call")
+                .css_classes(["in-call"])
+                .build();
+            bottom.append(&joined);
+        }
+        None => {}
+    }
+    if *mentioned {
+        let badge = gtk::Label::builder()
+            .label("@")
+            .tooltip_text("Someone Mentioned You")
+            .valign(gtk::Align::Center)
+            .css_classes(["unread-badge"])
+            .build();
+        bottom.append(&badge);
     }
     if conversation.unread > 0 {
         let count = if conversation.unread > 99 { "99+".into() } else { conversation.unread.to_string() };
