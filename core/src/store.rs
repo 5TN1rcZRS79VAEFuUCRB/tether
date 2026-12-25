@@ -240,6 +240,12 @@ CREATE TABLE came (
     PRIMARY KEY (group_id, user_id, device_id)
 );
 "#,
+    r#"
+-- The few messages that are calls, by the call (see IS_CALL in sync.rs). A
+-- damaged one mustn't keep this from being made.
+CREATE INDEX messages_calls ON messages(group_id, json_extract(body, '$.call_id'))
+    WHERE substr(body, 1, 14) = '{"type":"call"' AND json_valid(body);
+"#,
 ];
 
 /// Open (or create) the database at `path`, unlocked with `key`.
@@ -392,5 +398,35 @@ mod tests {
             });
             assert_eq!(versions, vec![Ok(MIGRATIONS.len()); 3], "{journal}, {tables} tables");
         }
+    }
+
+    #[test]
+    fn a_call_is_found_without_reading_everything() {
+        let dir = tempfile::tempdir().unwrap();
+        let connection = open(&dir.path().join("tether.db"), &KEY).unwrap();
+        let body = crate::views::MessageBody::Call {
+            call_id: "a1".into(),
+            video: true,
+            ended: false,
+            record: Default::default(),
+        };
+        connection
+            .execute(
+                "INSERT INTO messages (id, group_id, sender_user_id, sender_device_id, sent_at, received_at, body, status)
+                 VALUES ('1', 'group', 'them', '', 1, 1, ?1, 'received')",
+                params![serde_json::to_string(&body).unwrap()],
+            )
+            .unwrap();
+        let find = format!(
+            "SELECT id FROM messages WHERE group_id = 'group' AND {} AND json_extract(body, '$.call_id') = 'a1'",
+            crate::sync::IS_CALL
+        );
+        assert_eq!(connection.query_row(&find, [], |row| row.get::<_, String>(0)).unwrap(), "1");
+        let plan: String = connection.query_row(&format!("EXPLAIN QUERY PLAN {find}"), [], |row| row.get(3)).unwrap();
+        assert!(plan.contains("messages_calls (group_id=? AND <expr>=?)"), "{plan}");
+        // One that's damaged isn't found, and does no harm.
+        connection.execute("UPDATE messages SET body = substr(body, 1, 30)", []).unwrap();
+        connection.execute_batch("REINDEX messages_calls").unwrap();
+        assert_eq!(connection.query_row(&find, [], |row| row.get::<_, String>(0)).optional().unwrap(), None);
     }
 }

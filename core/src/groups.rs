@@ -25,6 +25,7 @@ use crate::{
     payload::{self, Album, Attachment, Body, CallAction, Envelope},
     provider::Provider,
     seal,
+    sync::IS_CALL,
     todo::{self, Task, Todo},
     views::{
         CallJoin, Content, Conversation, ConversationKind, ConversationState, Event, Message, MessageBody,
@@ -1594,8 +1595,10 @@ impl Client {
         for call_id in ongoing {
             // A room lingers a while after its call ends; that one's over.
             let ended: bool = self.db().query_row(
-                "SELECT EXISTS(SELECT 1 FROM messages WHERE group_id = ?1 AND json_extract(body, '$.type') = 'call'
-                 AND json_extract(body, '$.call_id') = ?2 AND json_extract(body, '$.ended') IS 1)",
+                &format!(
+                    "SELECT EXISTS(SELECT 1 FROM messages WHERE group_id = ?1 AND {IS_CALL}
+                     AND json_extract(body, '$.call_id') = ?2 AND json_extract(body, '$.ended') IS 1)"
+                ),
                 rusqlite::params![conversation_id, call_id],
                 |row| row.get(0),
             )?;
@@ -1660,8 +1663,7 @@ impl Client {
     /// Call off a call that there's another one instead of, as if it never was.
     fn drop_call(&self, conversation_id: &str, call_id: &str) -> Result<()> {
         self.db().execute(
-            "DELETE FROM messages WHERE group_id = ?1
-             AND json_extract(body, '$.type') = 'call' AND json_extract(body, '$.call_id') = ?2",
+            &format!("DELETE FROM messages WHERE group_id = ?1 AND {IS_CALL} AND json_extract(body, '$.call_id') = ?2"),
             params![conversation_id, call_id],
         )?;
         self.emit(Event::ConversationsChanged);
@@ -1740,11 +1742,10 @@ impl Client {
     pub async fn settle_calls(&self, since: i64, until: i64) -> Result<()> {
         let open: Vec<(String, String)> = self
             .db()
-            .prepare(
-                "SELECT group_id, json_extract(body, '$.call_id') FROM messages
-                 WHERE received_at BETWEEN ?1 AND ?2
-                 AND json_extract(body, '$.type') = 'call' AND json_extract(body, '$.ended') IS NOT 1",
-            )?
+            .prepare(&format!(
+                "SELECT group_id, json_extract(body, '$.call_id') FROM messages INDEXED BY messages_calls
+                 WHERE received_at BETWEEN ?1 AND ?2 AND {IS_CALL} AND json_extract(body, '$.ended') IS NOT 1"
+            ))?
             .query_map([since, until], |row| Ok((row.get(0)?, row.get(1)?)))?
             .collect::<rusqlite::Result<_>>()?;
         let mut asked: std::collections::HashMap<String, Option<Vec<String>>> = Default::default();

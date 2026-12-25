@@ -25,6 +25,10 @@ const RING_WINDOW_MS: i64 = 60_000;
 /// knew of the other yet.
 const AT_ONCE_MS: i64 = 10_000;
 
+/// The messages that are calls, in the words of the index that has only those
+/// (`messages_calls`): without it, all of a chat is read to find one.
+pub(crate) const IS_CALL: &str = r#"substr(body, 1, 14) = '{"type":"call"' AND json_valid(body)"#;
+
 /// How often the live connection is pinged, and how long it may stay
 /// silent before it counts as dead (much less in tests that ask).
 fn stream_timing() -> (Duration, Duration) {
@@ -1559,16 +1563,23 @@ pub(crate) fn first_call(
 /// news any more. The unread ones are the newest: with something older to read,
 /// it stays one of them.
 pub(crate) fn heard_call(connection: &Connection, me: &str, conversation_id: &str, call_id: &str) -> Result<bool> {
+    let came: Option<i64> = connection
+        .query_row(
+            &format!(
+                "SELECT received_at FROM messages WHERE group_id = ?1 AND sender_user_id != ?3
+                 AND {IS_CALL} AND json_extract(body, '$.call_id') = ?2"
+            ),
+            params![conversation_id, call_id, me],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let Some(came) = came else { return Ok(false) };
     let changed = connection.execute(
         "UPDATE conversations SET unread = unread - 1
          WHERE group_id = ?1 AND unread = 1 + (
-             SELECT COUNT(later.id) FROM messages this LEFT JOIN messages later
-             ON later.group_id = ?1 AND later.received_at > this.received_at
-             AND later.sender_user_id NOT IN (?3, '') AND later.deleted = 0
-             WHERE this.group_id = ?1 AND this.sender_user_id != ?3
-             AND json_extract(this.body, '$.type') = 'call' AND json_extract(this.body, '$.call_id') = ?2
-             GROUP BY this.id)",
-        params![conversation_id, call_id, me],
+             SELECT COUNT(*) FROM messages
+             WHERE group_id = ?1 AND received_at > ?2 AND sender_user_id NOT IN (?3, '') AND deleted = 0)",
+        params![conversation_id, came, me],
     )?;
     Ok(changed > 0)
 }
@@ -1583,8 +1594,10 @@ pub(crate) fn update_call(
 ) -> Result<bool> {
     let row: Option<(String, String, String)> = connection
         .query_row(
-            "SELECT id, sender_user_id, body FROM messages WHERE group_id = ?1
-             AND json_extract(body, '$.type') = 'call' AND json_extract(body, '$.call_id') = ?2",
+            &format!(
+                "SELECT id, sender_user_id, body FROM messages WHERE group_id = ?1
+                 AND {IS_CALL} AND json_extract(body, '$.call_id') = ?2"
+            ),
             params![conversation_id, call_id],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
