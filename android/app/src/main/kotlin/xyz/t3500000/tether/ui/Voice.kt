@@ -66,7 +66,10 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -447,14 +450,18 @@ internal fun RecordButton(
     val send by rememberUpdatedState(onSend)
     val away = if (LocalLayoutDirection.current == LayoutDirection.Rtl) 1f else -1f
     val recording = recorder != null && held
-    val large by animateFloatAsState(if (recording) 1.5f else 1f, label = "held")
+    val large by animateFloatAsState(if (recording) 1f else 0f, label = "held")
+    // Where the finger is on the screen: the button itself can move, as when the keyboard goes.
+    val place = remember { arrayOfNulls<LayoutCoordinates>(1) }
+    fun PointerInputChange.onScreen() = place[0]?.takeIf { it.isAttached }?.localToRoot(position) ?: position
     Box(
-        modifier.pointerInput(enabled, away) {
+        modifier.size(48.dp).onPlaced { place[0] = it }.pointerInput(enabled, away) {
             if (!enabled) return@pointerInput
             awaitEachGesture {
                 // Before the button gets it, which is there for keyboards and screen readers.
                 val down = awaitFirstDown(pass = PointerEventPass.Initial)
                 down.consume()
+                val from = down.onScreen()
                 touch.performHapticFeedback(HapticFeedbackType.ContextClick)
                 onHeld(true)
                 try {
@@ -468,7 +475,7 @@ internal fun RecordButton(
                             break
                         }
                         change.consume()
-                        val moved = change.position - down.position
+                        val moved = change.onScreen() - from
                         val slid = moved.x * away / CANCEL_AT.toPx()
                         onSlid(slid.coerceIn(0f, 1f))
                         if (slid >= 1f) {
@@ -487,12 +494,12 @@ internal fun RecordButton(
                 }
             }
         },
-        contentAlignment = Alignment.BottomCenter,
+        contentAlignment = Alignment.Center,
     ) {
         if (recording) {
             // Over the messages, out of the way of the finger.
             Column(
-                Modifier.requiredSize(40.dp, 76.dp).offset(y = (-94).dp)
+                Modifier.offset(y = (-90).dp).requiredSize(40.dp, 76.dp)
                     .background(MaterialTheme.colorScheme.surfaceContainerHigh, CircleShape).padding(vertical = 10.dp),
                 Arrangement.SpaceBetween,
                 Alignment.CenterHorizontally,
@@ -504,8 +511,8 @@ internal fun RecordButton(
         FilledIconButton(
             onRecord,
             Modifier.size(48.dp).graphicsLayer {
-                scaleX = large
-                scaleY = large
+                scaleX = 1f + 0.3f * large
+                scaleY = scaleX
             },
             enabled = enabled,
         ) { Icon(Icons.Default.Mic, "Record a Voice Message") }
