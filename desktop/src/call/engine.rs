@@ -79,6 +79,30 @@ impl Drop for Sending {
     }
 }
 
+/// Keeps a shared screen's sound in step with its picture. It's sent at the
+/// pace it's played, so what piles up while this computer is busy would make
+/// all that follows late, for as long as the share goes on.
+#[derive(Default)]
+struct Backlog {
+    chunks: u32,
+    least: usize,
+}
+
+impl Backlog {
+    /// How many chunks to leave out, with `waiting` of them behind the one
+    /// that's next. Only what's been waiting for a whole second (100 chunks)
+    /// is too much; the rest evens out how irregularly they come.
+    fn skip(&mut self, waiting: usize) -> usize {
+        self.least = if self.chunks == 0 { waiting } else { self.least.min(waiting) };
+        self.chunks += 1;
+        if self.chunks < 100 {
+            return 0;
+        }
+        self.chunks = 0;
+        if self.least < 3 { 0 } else { self.least }
+    }
+}
+
 /// The call a shared screen is in: another engine once the call was joined
 /// again.
 type Home = Arc<Mutex<Weak<Engine>>>;
@@ -1093,11 +1117,15 @@ impl Engine {
             noise_suppression: settings.noise_suppression,
             auto_gain_control: settings.auto_gain,
         };
-        let source = NativeAudioSource::new(options, SOUND_RATE, 2, 100);
+        let source = NativeAudioSource::new(options, SOUND_RATE, 2, 50);
         let feed = tokio::spawn({
             let source = source.clone();
             async move {
+                let mut backlog = Backlog::default();
                 while let Some(samples) = chunks.recv().await {
+                    for _ in 0..backlog.skip(chunks.len()) {
+                        let _ = chunks.try_recv();
+                    }
                     debug_assert_eq!(samples.len(), SOUND_CHUNK);
                     let frame = AudioFrame {
                         data: samples.into(),
@@ -1576,6 +1604,19 @@ mod tests {
         switches.processing_changed();
         assert!(heard(&second));
         assert!(!heard(&first), "nothing touches the old one any more");
+    }
+
+    #[test]
+    fn shared_sound_that_fell_behind_catches_up() {
+        let mut backlog = Backlog::default();
+        // Chunks that come in bursts are all needed.
+        assert_eq!((0..300).map(|chunk| backlog.skip(chunk % 5)).sum::<usize>(), 0);
+        // 300 ms piled up in a hiccup.
+        let mut waiting = 30;
+        for _ in 0..300 {
+            waiting -= backlog.skip(waiting);
+        }
+        assert_eq!(waiting, 0);
     }
 
     #[test]
