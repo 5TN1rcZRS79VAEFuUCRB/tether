@@ -684,6 +684,36 @@ async fn a_call_you_answered_or_declined_isnt_unread() {
     assert_eq!(unread(&alice), 1);
 }
 
+/// Calling someone who's calling you joins their call, even if this device
+/// hasn't heard of it yet: once it has, it's one you answered.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_can_be_joined_before_hearing_of_it() {
+    let livekit = fake_livekit().await;
+    let server = server(&format!(
+        "[livekit]\nws_url = \"wss://calls.example\"\napi_url = \"{livekit}\"\napi_key = \"key\"\napi_secret = \"{}\"\n",
+        "s".repeat(32)
+    ))
+    .await;
+    let alice = server.register("alice", "phone").await;
+    let bob = server.register("bob", "phone").await;
+    let dm = bob.start_dm("alice").await.unwrap();
+    alice.sync().await.unwrap();
+    alice.accept_request(&dm).unwrap();
+    sync_all(&[&alice, &bob, &alice]).await;
+    alice.mark_read(&dm).unwrap();
+
+    let call = bob.start_call(&dm, false).await.unwrap();
+    let joined = alice.start_call(&dm, false).await.unwrap();
+    assert_eq!((joined.call_id, joined.started), (call.call_id.clone(), false));
+    sync_all(&[&alice, &bob]).await;
+    bob.end_call(&dm, &call.call_id, false).await.unwrap();
+    alice.sync().await.unwrap();
+    let messages = alice.messages(&dm, None, 50).unwrap();
+    let MessageBody::Call { ended, record, .. } = messages.last().unwrap().body else { panic!() };
+    assert!(ended && record.joined && record.answered_at.is_some(), "{record:?}");
+    assert_eq!(alice.conversation(&dm).unwrap().unread, 0);
+}
+
 /// Also when they hear of an answer and of declining it in a different order.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_group_call_you_declined_is_declined_on_all_your_devices() {

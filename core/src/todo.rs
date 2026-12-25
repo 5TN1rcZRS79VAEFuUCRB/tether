@@ -31,6 +31,8 @@ pub(crate) enum Task {
     Say,
     /// How far this account has read a conversation (`detail`).
     Read,
+    /// A call (`about`) joined here (at `detail`) before hearing that it began.
+    Answer,
     /// This account got a new device: add it to every conversation.
     OwnDevices,
     /// A device (`detail`) of someone that the server says is gone from a group.
@@ -72,6 +74,7 @@ impl Task {
             Self::Meta => "meta",
             Self::Say => "say",
             Self::Read => "read",
+            Self::Answer => "answer",
             Self::OwnDevices => "own_devices",
             Self::GoneDevice => "gone_device",
             Self::AddBack => "add_back",

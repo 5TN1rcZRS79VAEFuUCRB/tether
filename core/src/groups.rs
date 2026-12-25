@@ -610,6 +610,18 @@ impl Client {
         Ok(state.as_deref() == Some("left"))
     }
 
+    /// Whether this account is out of a conversation, or this device was taken
+    /// out of its group. (One that's only known from another device's history
+    /// isn't.)
+    pub(crate) fn is_out(&self, conversation_id: &str) -> Result<bool> {
+        if self.is_left(conversation_id)? {
+            return Ok(true);
+        }
+        let connection = self.db();
+        let provider = Provider::new(self.crypto(), &connection);
+        Ok(load_group(&provider, conversation_id).is_ok_and(|group| !group.is_active()))
+    }
+
     /// Take a conversation you're no longer in off the list, with everything
     /// in it on this device.
     pub fn forget(&self, conversation_id: &str) -> Result<()> {
@@ -1619,9 +1631,12 @@ impl Client {
                 tracing::info!("couldn't tell your other devices about the call: {error}");
             }
         });
-        let me = self.account().user_id.clone();
-        self.update_call(conversation_id, call_id, |call| call.answer(&me, true, crate::now_ms()))?;
-        self.heard_call(conversation_id, call_id)?;
+        let now = crate::now_ms();
+        if !self.note_answered(conversation_id, call_id, now)? {
+            // Someone started it while this device had no connection.
+            todo::add(&self.db(), Task::Answer, conversation_id, call_id, &now.to_string())?;
+            self.inner.news.notify_one();
+        }
         let (key, key_index) = self.call_key(conversation_id, call_id)?;
         Ok(CallJoin {
             conversation_id: conversation_id.to_owned(),
@@ -1634,6 +1649,14 @@ impl Client {
             key_index,
             started: false,
         })
+    }
+
+    /// This account joined a call, on this device. `false`: it isn't known here yet.
+    pub(crate) fn note_answered(&self, conversation_id: &str, call_id: &str, at: i64) -> Result<bool> {
+        let me = self.account().user_id.clone();
+        let known = self.update_call(conversation_id, call_id, |call| call.answer(&me, true, at))?;
+        self.heard_call(conversation_id, call_id)?;
+        Ok(known)
     }
 
     /// See [`crate::sync::heard_call`].
@@ -1649,11 +1672,11 @@ impl Client {
         conversation_id: &str,
         call_id: &str,
         change: impl FnOnce(&mut crate::sync::StoredCall),
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let mut events = Vec::new();
-        crate::sync::update_call(&self.db(), conversation_id, call_id, &mut events, change)?;
+        let known = crate::sync::update_call(&self.db(), conversation_id, call_id, &mut events, change)?;
         events.into_iter().for_each(|event| self.emit(event));
-        Ok(())
+        Ok(known)
     }
 
     /// Calls whose end nobody told (the last one in lost their connection, or

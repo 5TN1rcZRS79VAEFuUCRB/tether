@@ -901,6 +901,7 @@ impl Client {
         let result = self
             .run_tasks(
                 &[
+                    &[Task::Answer],
                     &[Task::Settle],
                     &[Task::Leave],
                     &[Task::AddPerson],
@@ -968,6 +969,18 @@ impl Client {
                             break;
                         }
                     }
+                    // It was for the others there, or for being there.
+                    Err(error)
+                        if !matches!(todo.task, Task::Settle | Task::Leave | Task::Joined | Task::Left)
+                            && self.is_out(&todo.group_id)? =>
+                    {
+                        tracing::info!(task = ?todo.task, group = %todo.group_id, "not any more: {error}");
+                        todo::done(&self.db(), &todo)?;
+                        // Unless it was asked for just now, it's no trouble.
+                        if conversation_id.is_some() {
+                            result = result.and(Err(error));
+                        }
+                    }
                     // Gone or damaged: wait for them to announce another.
                     Err(error) if matches!(todo.task, Task::Picture | Task::Name | Task::Renamed) => {
                         tracing::warn!(?todo, "that failed: {error}");
@@ -1003,6 +1016,7 @@ impl Client {
                 self.note_said(&envelope.body, time)
             }
             Task::Read => self.send_read(id, todo.detail.parse().unwrap_or_default()).await,
+            Task::Answer => self.note_answered(id, about, todo.detail.parse().unwrap_or_default()).map(drop),
             Task::OwnDevices => self.add_own_devices().await,
             Task::GoneDevice => self.remove_gone_device(id, about, &todo.detail).await,
             Task::AddBack => self.add_back(id, about).await,
@@ -1464,14 +1478,14 @@ pub(crate) fn heard_call(connection: &Connection, me: &str, conversation_id: &st
     Ok(changed > 0)
 }
 
-/// Note something about a call in its message.
+/// Note something about a call in its message. `false`: that isn't here (yet).
 pub(crate) fn update_call(
     connection: &rusqlite::Connection,
     conversation_id: &str,
     call_id: &str,
     events: &mut Vec<Event>,
     change: impl FnOnce(&mut StoredCall),
-) -> Result<()> {
+) -> Result<bool> {
     let row: Option<(String, String, String)> = connection
         .query_row(
             "SELECT id, sender_user_id, body FROM messages WHERE group_id = ?1
@@ -1480,12 +1494,12 @@ pub(crate) fn update_call(
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
         .optional()?;
-    let Some((message_id, starter, body)) = row else { return Ok(()) };
-    let Ok(MessageBody::Call { call_id, video, ended, record }) = serde_json::from_str(&body) else { return Ok(()) };
+    let Some((message_id, starter, body)) = row else { return Ok(false) };
+    let Ok(MessageBody::Call { call_id, video, ended, record }) = serde_json::from_str(&body) else { return Ok(true) };
     let mut call = StoredCall { starter, ended, record };
     change(&mut call);
     if (call.ended, call.record) == (ended, record) {
-        return Ok(());
+        return Ok(true);
     }
     let body = MessageBody::Call { call_id, video, ended: call.ended, record: call.record };
     connection.execute(
@@ -1497,5 +1511,5 @@ pub(crate) fn update_call(
         ],
     )?;
     events.push(Event::MessageChanged { conversation_id: conversation_id.to_owned(), message_id });
-    Ok(())
+    Ok(true)
 }
