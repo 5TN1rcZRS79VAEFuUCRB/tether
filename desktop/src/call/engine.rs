@@ -1633,13 +1633,14 @@ mod tests {
         (now.inbound.frame_width, now.inbound.frame_height) = (1920, 1080);
         now.inbound.frames_decoded += 1_800;
         now.inbound.bytes_received += 15_000_000;
+        now.inbound.qp_sum += 1_800 * 90;
         now.inbound.jitter_buffer_emitted_count += 1_800;
         now.inbound.jitter_buffer_delay += 1_800.0 * 0.05;
         now.inbound.freeze_count += 1;
         now.inbound.pli_count += 2;
         let told = seen(&before, &now, minute);
-        let expected = "30 pictures a second, 1920x1080, 2.0 Mbit/s, 2.0% lost, 50 ms held back, stuck 1 times, \
-                        asked for 2 whole pictures";
+        let expected = "30 pictures a second, 1920x1080, 2.0 Mbit/s, roughness 90 of 255, 2.0% lost, 50 ms held back, \
+                        stuck 1 times, asked for 2 whole pictures";
         assert_eq!(told.as_deref(), Some(expected));
     }
 
