@@ -405,11 +405,7 @@ struct ChatView: View {
             for _ in 0..<100 where !messages.contains(where: { $0.id == wanted }) { try? await Task.sleep(for: .milliseconds(50)) }
         }
         guard !Task.isCancelled else { return }
-        // One of an album, or of several deleted, is shown with the first of them.
-        let album = albumsOf(messages).first { $0.value.contains { $0.id == wanted } }?.key
-        let deleted = deletedRuns(messages, newFrom: newFrom)
-        let alone = album != nil || deleted[wanted] != 0
-        let row = album ?? (alone ? wanted : messages.prefix { $0.id != wanted }.last { (deleted[$0.id] ?? 0) > 0 }?.id ?? wanted)
+        let row = rowShowing(wanted, in: messages, newFrom: newFrom)
         withAnimation { highlighted = row }
         if settling {
             await place.go(to: row, at: .center, scroll) { opening && !following }
@@ -506,7 +502,7 @@ struct ChatView: View {
             await reload()
             var stays = true
             if #available(iOS 18, *) { stays = !following }
-            if stays, let oldest { scroll.scrollTo(oldest, anchor: .top) }
+            if stays, let oldest { scroll.scrollTo(rowShowing(oldest, in: messages, newFrom: newFrom), anchor: .top) }
             loadingOlder = false
         }
     }
@@ -875,6 +871,15 @@ func shownMessages(_ messages: [Message], newFrom: String?, all: Bool) -> [Shown
         ))
     }
     return rows
+}
+
+/// The row a message is in: one of an album, or of several deleted, is shown
+/// with the first of them.
+func rowShowing(_ id: String, in messages: [Message], newFrom: String?) -> String {
+    if let album = albumsOf(messages).first(where: { $0.value.contains { $0.id == id } })?.key { return album }
+    let deleted = deletedRuns(messages, newFrom: newFrom)
+    guard deleted[id] == 0 else { return id }
+    return messages.prefix { $0.id != id }.last { (deleted[$0.id] ?? 0) > 0 }?.id ?? id
 }
 
 /// What a chat does for its messages.
