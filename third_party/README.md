@@ -112,6 +112,10 @@ Each change is marked with a `Tether:` comment.
   - big pictures are encoded with up to eight threads, half as many as the
     computer has, instead of four;
   - pictures too small for libvpx, which crashes on them, are left out.
+- `webrtc-sys`: libvpx makes the smallest size of a picture with libyuv
+  (`src/vp9_resize.rs`, linked in place of two of libvpx's functions). Its own
+  way, which it uses unless both sides can be divided by 16, took a third of the
+  time a 1920x1080 picture needed.
 - `libwebrtc`: `native::microphone::set_cleaner`, `set_echo_finder`, `gain` and
   `set_gain`, and `native::apm::AudioProcessingModule::microphone` make those
   available from Rust.
