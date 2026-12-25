@@ -24,6 +24,15 @@ using MicrophoneCleaner = rust::Fn<bool(rust::Slice<float>, uint32_t)>;
 // own noise suppression does the work.
 void set_microphone_cleaner(MicrophoneCleaner clean);
 
+// Listens for an echo. `played` gets 10 ms of what the speakers play and
+// `heard` 10 ms of what the microphone hears (both mono, from -1 to 1, at the
+// given rate), and tells whether there may be an echo in it. While there's
+// none, the voice is left alone, which WebRTC's echo removal wouldn't.
+using SpeakersPlayed = rust::Fn<void(rust::Slice<const float>, uint32_t)>;
+using MicrophoneHeard = rust::Fn<bool(rust::Slice<const float>, uint32_t)>;
+
+void set_echo_finder(SpeakersPlayed played, MicrophoneHeard heard);
+
 webrtc::scoped_refptr<webrtc::AudioProcessing> CreateMicrophoneProcessing(
     const webrtc::Environment& env,
     float volume);

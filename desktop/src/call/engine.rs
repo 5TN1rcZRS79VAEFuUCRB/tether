@@ -26,7 +26,7 @@ use livekit::{
         audio_stream::native::NativeAudioStream,
         native::frame_cryptor::EncryptionState,
         prelude::{AudioFrame, AudioSourceOptions, RtcAudioSource, RtcVideoSource, VideoFormatType, VideoResolution},
-        stats::RtcStats,
+        stats::{InboundRtpStats, RtcStats},
         video_source::native::NativeVideoSource,
         video_stream::native::NativeVideoStream,
     },
@@ -327,7 +327,7 @@ impl Engine {
                     microphone::choose(&audio);
                     microphone::process();
                     // Not worth waiting for: joining goes on meanwhile.
-                    tokio::task::spawn_blocking(microphone::prepare_cleaner);
+                    tokio::task::spawn_blocking(microphone::prepare);
                     Some(audio)
                 }
                 Err(error) => {
@@ -1078,6 +1078,8 @@ async fn watch_decryption(track: RemoteTrack, identity: String, sender: async_ch
     let audio = matches!(track, RemoteTrack::Audio(_));
     let mut interval = tokio::time::interval(std::time::Duration::from_secs(2));
     let mut last: Option<(u64, u64)> = None;
+    let mut told = InboundRtpStats::default();
+    let mut tell = Instant::now() + Duration::from_secs(15);
     let mut reported = None;
     loop {
         interval.tick().await;
@@ -1088,6 +1090,13 @@ async fn watch_decryption(track: RemoteTrack, identity: String, sender: async_ch
         }) else {
             continue;
         };
+        if audio && Instant::now() >= tell {
+            if let Some(arrived) = arrived(&told, &inbound) {
+                tracing::info!(%identity, "sound arriving: {arrived}");
+            }
+            told = inbound.clone();
+            tell = Instant::now() + Duration::from_secs(60);
+        }
         let packets = inbound.received.packets_received;
         let decoded = if audio {
             inbound.inbound.total_samples_received.saturating_sub(inbound.inbound.concealed_samples)
@@ -1111,6 +1120,27 @@ async fn watch_decryption(track: RemoteTrack, identity: String, sender: async_ch
         }
         last = Some((packets, decoded));
     }
+}
+
+/// How someone's sound got here since `before`, for the log. When somebody
+/// sounded bad, nobody can tell afterwards whether it was the way here or
+/// their microphone.
+fn arrived(before: &InboundRtpStats, now: &InboundRtpStats) -> Option<String> {
+    let packets = now.received.packets_received.checked_sub(before.received.packets_received).filter(|new| *new > 0)?;
+    let lost = now.received.packets_lost.saturating_sub(before.received.packets_lost).max(0) as f64;
+    let since = |now: u64, before: u64| now.saturating_sub(before) as f64;
+    let (now_in, before_in) = (&now.inbound, &before.inbound);
+    let samples = since(now_in.total_samples_received, before_in.total_samples_received).max(1.0);
+    let made_up = since(now_in.concealed_samples, before_in.concealed_samples);
+    let played = since(now_in.jitter_buffer_emitted_count, before_in.jitter_buffer_emitted_count).max(1.0);
+    let waited = (now_in.jitter_buffer_delay - before_in.jitter_buffer_delay).max(0.0);
+    Some(format!(
+        "{:.1}% lost, {:.1}% made up, {:.0} ms held back, jitter {:.0} ms",
+        100.0 * lost / (lost + packets as f64),
+        100.0 * made_up / samples,
+        1_000.0 * waited / played,
+        1_000.0 * now.received.jitter,
+    ))
 }
 
 /// Test rigs: a quiet 440 Hz tone instead of a microphone.
@@ -1155,6 +1185,25 @@ async fn measure_audio(track: RemoteAudioTrack, identity: String, source: String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn how_sound_arrived_is_told_for_the_time_since() {
+        let mut before = InboundRtpStats::default();
+        (before.received.packets_received, before.received.packets_lost) = (1_000, 500);
+        (before.inbound.total_samples_received, before.inbound.concealed_samples) = (960_000, 480_000);
+        (before.inbound.jitter_buffer_emitted_count, before.inbound.jitter_buffer_delay) = (900_000, 90_000.0);
+        assert_eq!(arrived(&before, &before), None, "nothing new");
+        let mut now = before.clone();
+        now.received.packets_received += 2_970;
+        now.received.packets_lost += 30;
+        now.received.jitter = 0.004;
+        now.inbound.total_samples_received += 2_880_000;
+        now.inbound.concealed_samples += 14_400;
+        now.inbound.jitter_buffer_emitted_count += 2_880_000;
+        now.inbound.jitter_buffer_delay += 2_880_000.0 * 0.06;
+        let told = arrived(&before, &now);
+        assert_eq!(told.as_deref(), Some("1.0% lost, 0.5% made up, 60 ms held back, jitter 4 ms"));
+    }
 
     /// Asks at once, as if a smaller size had been enough for long.
     fn settle(asked: &mut Asked, size: i32, screen: bool) -> Option<VideoQuality> {

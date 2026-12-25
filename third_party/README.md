@@ -40,9 +40,13 @@ Each change is marked with a `Tether:` comment.
 - `webrtc-sys`: the microphone goes through `MicrophoneProcessing`
   (`include/livekit/microphone_processing.h`, `src/microphone_processing.cpp`)
   instead of WebRTC's usual processing: echo removal at the full 48 kHz, then
-  the app's own noise remover (`set_microphone_cleaner`), then the level. It
-  never touches the system's own microphone volume. `create_microphone_apm`
-  (`include/livekit/apm.h`, `src/apm.cpp`, `src/apm.rs`) makes one for tests.
+  the app's own noise remover (`set_microphone_cleaner`), then the level, all
+  of it in one channel, also when the microphone has two. The echo removal's
+  result is only used while the app finds an echo (`set_echo_finder`). A
+  gentler filter than WebRTC's takes out rumble and leaves deep voices be. It
+  never touches the system's own microphone volume.
+  `create_microphone_apm` (`include/livekit/apm.h`, `src/apm.cpp`,
+  `src/apm.rs`) makes one for tests.
 - `webrtc-sys`: each packet of sound carries two spare copies of the ones
   before it, not one (`SpareCopiesFieldTrials` in
   `src/peer_connection_factory.cpp`).
@@ -53,7 +57,8 @@ Each change is marked with a `Tether:` comment.
   text and windows are told from games and films by what moves, and encoded
   accordingly. Pictures too small for libvpx, which crashes on them, are left
   out.
-- `libwebrtc`: `native::microphone::set_cleaner` and
+- `libwebrtc`: `native::microphone::set_cleaner`,
+  `native::microphone::set_echo_finder` and
   `native::apm::AudioProcessingModule::microphone` make those available from
   Rust.
 - `livekit`: encrypted calls send spare copies of the sound too

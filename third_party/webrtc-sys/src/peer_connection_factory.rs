@@ -98,6 +98,7 @@ pub mod ffi {
         fn use_default_microphone() -> bool;
         include!("livekit/microphone_processing.h");
         fn set_microphone_cleaner(clean: fn(&mut [f32], u32) -> bool);
+        fn set_echo_finder(played: fn(&[f32], u32), heard: fn(&[f32], u32) -> bool);
 
         fn create_peer_connection_factory() -> SharedPtr<PeerConnectionFactory>;
         fn create_peer_connection_factory_with_zero_playout_delay(

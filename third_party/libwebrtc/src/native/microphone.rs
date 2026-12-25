@@ -23,3 +23,11 @@ pub fn use_default() -> bool {
 pub fn set_cleaner(clean: fn(&mut [f32], u32) -> bool) {
     ffi::set_microphone_cleaner(clean);
 }
+
+/// What listens for an echo from now on: `played` gets 10 ms of what the
+/// speakers play, `heard` 10 ms of what the microphone hears, both mono, from
+/// -1 to 1, at the given rate. While `heard` says there's no echo, WebRTC's
+/// echo removal doesn't touch the voice.
+pub fn set_echo_finder(played: fn(&[f32], u32), heard: fn(&[f32], u32) -> bool) {
+    ffi::set_echo_finder(played, heard);
+}

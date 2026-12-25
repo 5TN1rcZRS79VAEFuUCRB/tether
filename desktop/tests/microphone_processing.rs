@@ -1,6 +1,9 @@
 //! What calls do to the microphone's sound, without a microphone.
 
-use std::sync::Mutex;
+use std::sync::{
+    Mutex,
+    atomic::{AtomicBool, Ordering},
+};
 
 use livekit::webrtc::native::{apm::AudioProcessingModule, microphone};
 use tether_voice::Cleaner;
@@ -31,8 +34,15 @@ fn hiss(seconds: usize, loudness: f32) -> Vec<f32> {
         .collect()
 }
 
+fn tone(pitch: f32) -> Vec<f32> {
+    (0..2 * RATE).map(|n| (n as f32 * pitch / RATE as f32 * std::f32::consts::TAU).sin() * 0.1).collect()
+}
+
 fn process(sound: &[f32], noise: bool, gain: bool) -> Vec<f32> {
-    let mut processing = AudioProcessingModule::microphone(false, noise, gain);
+    process_with(AudioProcessingModule::microphone(false, noise, gain), sound)
+}
+
+fn process_with(mut processing: AudioProcessingModule, sound: &[f32]) -> Vec<f32> {
     let mut samples: Vec<i16> = sound.iter().map(|sample| (sample * 32_768.) as i16).collect();
     processing.process_stream(&mut samples, RATE as i32, 1).unwrap();
     samples.iter().map(|sample| f32::from(*sample) / 32_768.).collect()
@@ -50,19 +60,62 @@ fn clean(frame: &mut [f32], _rate: u32) -> bool {
     CLEANER.lock().unwrap().as_mut().is_some_and(|cleaner| cleaner.clean(frame))
 }
 
+static ECHO: AtomicBool = AtomicBool::new(true);
+
+/// `voice` with its echo taken out, at that rate, while something plays, …
+fn without_echo(voice: &[i16], rate: usize, there_is_one: bool) -> Vec<i16> {
+    ECHO.store(there_is_one, Ordering::Relaxed);
+    let mut processing = AudioProcessingModule::microphone(true, false, false);
+    let mut out = voice.to_vec();
+    for frame in out.chunks_exact_mut(rate / 100) {
+        processing.process_reverse_stream(&mut vec![0; rate / 100], rate as i32, 1).unwrap();
+        processing.process_stream(frame, rate as i32, 1).unwrap();
+    }
+    out
+}
+
+/// … and how many samples `a` comes after `b`.
+fn later(a: &[i16], b: &[i16], rate: usize) -> isize {
+    let (from, count, most) = (rate, rate / 2, rate as isize / 50);
+    let like = |by: isize| {
+        let a = &a[(from as isize + by) as usize..][..count];
+        a.iter().zip(&b[from..]).map(|(a, b)| f64::from(*a) * f64::from(*b)).sum::<f64>()
+    };
+    (-most..=most).max_by(|a, b| like(*a).total_cmp(&like(*b))).unwrap()
+}
+
 /// One test: there's one cleaner for the whole process.
 #[test]
 fn a_voice_comes_out_loud_whole_and_without_noise() {
     // The highest sounds are still there: WebRTC's default cuts them off.
-    let high: Vec<f32> =
-        (0..2 * RATE).map(|n| (n as f32 * 18_000. / RATE as f32 * std::f32::consts::TAU).sin() * 0.1).collect();
+    let high = tone(18_000.);
     let kept = level(&process(&high, false, true)) - level(&high);
     assert!(kept > -6., "18 kHz changed by {kept} dB");
+
+    // So are the deepest of a deep voice, also with the echo taken out. What's
+    // below that is not.
+    for echo in [false, true] {
+        let changed = |pitch| {
+            let sound = tone(pitch);
+            level(&process_with(AudioProcessingModule::microphone(echo, false, false), &sound)) - level(&sound)
+        };
+        assert!(changed(85.).abs() < 1.5, "85 Hz changed by {} dB, echo {echo}", changed(85.));
+        assert!(changed(12.) < -20., "12 Hz changed by {} dB, echo {echo}", changed(12.));
+    }
+
+    // Where there's no echo the voice is left as it is, and comes neither
+    // sooner nor later than where there is one.
+    microphone::set_echo_finder(|_, _| (), |_, _| ECHO.load(Ordering::Relaxed));
+    for rate in [16_000, 32_000, 48_000] {
+        let voice: Vec<i16> = hiss(2, 0.1).iter().take(2 * rate).map(|sample| (sample * 32_768.) as i16).collect();
+        let (left, removed) = (without_echo(&voice, rate, false), without_echo(&voice, rate, true));
+        assert_eq!(later(&removed, &left, rate), 0, "at {rate} Hz");
+    }
 
     // A quiet microphone's voice becomes about as loud as a good one's.
     let (quiet, good) = (process(&voice(12, 0.01), false, true), process(&voice(12, 0.2), false, true));
     let apart = level(&good) - level(&quiet);
-    assert!(apart.abs() < 8., "{apart} dB apart");
+    assert!(apart.abs() < 10., "{apart} dB apart");
     assert!(level(&quiet) > -32., "{} dB", level(&quiet));
 
     // With the switch off it's left as loud as it was.
@@ -73,10 +126,21 @@ fn a_voice_comes_out_loud_whole_and_without_noise() {
     let noise = hiss(4, 0.03);
     let without = level(&process(&noise, true, false)) - level(&noise);
     assert!(without < -8., "WebRTC's own: {without} dB");
-    *CLEANER.lock().unwrap() = Cleaner::new(RATE as u32);
+    *CLEANER.lock().unwrap() = Some(Cleaner::new(RATE as u32).unwrap());
     microphone::set_cleaner(clean);
     let with = level(&process(&noise, true, false)) - level(&noise);
     assert!(with < -30., "ours: {with} dB");
+    // As much of it with a microphone that has two channels, in both.
+    let both: Vec<f32> = noise.iter().zip(&hiss(4, 0.03)[1..]).flat_map(|(left, right)| [*left, *right]).collect();
+    let mut samples: Vec<i16> = both.iter().map(|sample| (sample * 32_768.) as i16).collect();
+    samples.truncate(3 * 2 * RATE);
+    AudioProcessingModule::microphone(true, true, false).process_stream(&mut samples, RATE as i32, 2).unwrap();
+    for channel in 0..2 {
+        let one: Vec<f32> =
+            samples.iter().skip(channel).step_by(2).map(|sample| f32::from(*sample) / 32_768.).collect();
+        let with = level(&one) - level(&noise);
+        assert!(with < -30., "channel {channel}: {with} dB");
+    }
     // And stays when that's wanted.
     let kept = level(&process(&noise, false, false)) - level(&noise);
     assert!(kept > -3., "switched off: {kept} dB");

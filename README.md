@@ -217,7 +217,9 @@ The microphone is cleaned of echo and noise, and brought to an even level, on
 the computer itself. The noise is removed by
 [DeepFilterNet](https://github.com/Rikorose/DeepFilterNet), a small neural
 network built into the app; a computer too slow for it falls back to WebRTC's
-simpler noise suppression. Every packet of sound also carries copies of the
+simpler noise suppression. Taking out the echo costs some of the voice while
+others talk, so it's only done where the microphone really hears the speakers;
+with headphones on, the voice is left as it is. Every packet of sound also carries copies of the
 two before it, so a poor connection is heard much less.
 
 Screen sharing goes through the desktop's screen-cast portal, so the system
@@ -244,7 +246,7 @@ every push and keeps the result as a download on the run.
 
 ```powershell
 desktop\windows\bundle.ps1
-iscc /DVersion=0.2.49 desktop\windows\tether.iss
+iscc /DVersion=0.2.51 desktop\windows\tether.iss
 ```
 
 It installs for the current user, without an administrator prompt, and

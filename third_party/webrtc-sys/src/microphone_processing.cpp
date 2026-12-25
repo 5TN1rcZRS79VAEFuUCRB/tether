@@ -8,6 +8,8 @@
 #include "livekit/microphone_processing.h"
 
 #include <algorithm>
+#include <atomic>
+#include <cmath>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -31,20 +33,141 @@ struct Cleaner {
   std::optional<MicrophoneCleaner> clean;
 };
 
+struct Finder {
+  std::mutex mutex;
+  std::optional<SpeakersPlayed> played;
+  std::optional<MicrophoneHeard> heard;
+};
+
 Cleaner& cleaner() {
   // Never destroyed: WebRTC's threads can outlive static destructors.
   static Cleaner* cleaner = new Cleaner();
   return *cleaner;
 }
 
+Finder& finder() {
+  static Finder* finder = new Finder();
+  return *finder;
+}
+
+// All channels in one, from -1 to 1.
+void ToMono(const int16_t* samples,
+            const StreamConfig& config,
+            std::vector<float>& mono) {
+  const size_t channels = config.num_channels();
+  mono.resize(config.num_frames());
+  for (size_t i = 0; i < mono.size(); ++i) {
+    float sum = 0.0f;
+    for (size_t channel = 0; channel < channels; ++channel) {
+      sum += samples[i * channels + channel];
+    }
+    mono[i] = sum / (32768.0f * channels);
+  }
+}
+
+// Takes out what's below any voice: rumble, breath on the microphone, a
+// constant offset. WebRTC's own filter reaches into the voice itself (23 dB
+// off at 70 Hz and 4 dB at 85 Hz, the pitch of many a man's), which left
+// people sounding thin.
+class RumbleFilter {
+ public:
+  void Process(int16_t* samples, const StreamConfig& config) {
+    if (config.sample_rate_hz() != rate_) {
+      rate_ = config.sample_rate_hz();
+      first_ = second_ = 0.0;
+      // Second-order Butterworth: 3 dB off at the cutoff, 1 dB at 70 Hz.
+      const double angle = 2.0 * std::acos(-1.0) * kCutoffHz / rate_;
+      const double alpha = std::sin(angle) / std::sqrt(2.0);
+      const double a0 = 1.0 + alpha;
+      b_ = (1.0 + std::cos(angle)) / 2.0 / a0;
+      a1_ = -2.0 * std::cos(angle) / a0;
+      a2_ = (1.0 - alpha) / a0;
+    }
+    for (size_t i = 0; i < config.num_frames(); ++i) {
+      const double x = samples[i];
+      const double y = b_ * x + first_;
+      first_ = -2.0 * b_ * x - a1_ * y + second_;
+      second_ = b_ * x - a2_ * y;
+      samples[i] =
+          static_cast<int16_t>(std::clamp(std::round(y), -32768.0, 32767.0));
+    }
+  }
+
+ private:
+  static constexpr double kCutoffHz = 50.0;
+  int rate_ = 0;
+  double first_ = 0.0;
+  double second_ = 0.0;
+  double b_ = 1.0;
+  double a1_ = 0.0;
+  double a2_ = 0.0;
+};
+
+// The voice as it was, for while there's no echo to take out of it, which
+// doing that wouldn't leave whole. It comes as late as when it is taken out,
+// and goes over into that and back without a click.
+class UntouchedVoice {
+ public:
+  // Puts it in place of `processed` unless there's an `echo`.
+  void Process(const int16_t* voice,
+               const StreamConfig& config,
+               bool echo,
+               int16_t* processed) {
+    if (config.sample_rate_hz() != rate_) {
+      rate_ = config.sample_rate_hz();
+      waiting_.assign(EchoRemovalDelay(rate_), 0);
+      processed_share_ = 1.0f;
+    }
+    const size_t count = config.num_frames();
+    waiting_.insert(waiting_.end(), voice, voice + count);
+    const float step = (echo ? 1.0f : -1.0f) / (kChangeSeconds * rate_);
+    for (size_t i = 0; i < count; ++i) {
+      processed_share_ = std::clamp(processed_share_ + step, 0.0f, 1.0f);
+      processed[i] = static_cast<int16_t>(
+          std::lround(processed_share_ * processed[i] +
+                      (1.0f - processed_share_) * waiting_[i]));
+    }
+    waiting_.erase(waiting_.begin(), waiting_.begin() + count);
+  }
+
+  // Before the next sound that doesn't follow the last.
+  void Forget() { rate_ = 0; }
+
+ private:
+  // How many samples WebRTC's echo removal takes, at the rates it knows:
+  // 8 ms, and what splitting the sound up by pitch adds. Measured; see
+  // desktop/tests/microphone_processing.rs.
+  static size_t EchoRemovalDelay(int rate) {
+    switch (rate) {
+      case 48000:
+        return 431;
+      case 32000:
+        return 260;
+      default:
+        return 128;
+    }
+  }
+
+  static constexpr float kChangeSeconds = 0.01f;
+  int rate_ = 0;
+  float processed_share_ = 1.0f;
+  std::vector<int16_t> waiting_;
+};
+
 // WebRTC's processing in two halves with the noise removal in between: first
 // the echo goes, then the noise, and only then is the voice made as loud as
 // it should be, so the noise isn't made louder with it.
 //
-// It differs from WebRTC's usual ways in two more things. The sound keeps
-// its full range: WebRTC's default cuts off all above 16 kHz. And it never
-// turns the system's own microphone volume up or down, which it would leave
-// changed for every other app; all of it happens to the sound itself.
+// It differs from WebRTC's usual ways in three more things. The sound keeps
+// its full range: WebRTC's default cuts off all above 16 kHz, and the deepest
+// part of a voice (see `RumbleFilter`). The echo removal only touches a voice
+// that has an echo in it (see `UntouchedVoice`). And nothing turns the
+// system's own microphone volume up or down, which would stay changed for
+// every other app; all of it happens to the sound itself.
+//
+// One voice is one channel. The sound comes in two when the microphone has
+// two and anything is sent in two, be it the sound of a shared screen; it's
+// mixed down first, and goes out the same in both.
 class MicrophoneProcessing : public AudioProcessing {
  public:
   MicrophoneProcessing(webrtc::scoped_refptr<AudioProcessing> first,
@@ -80,13 +203,35 @@ class MicrophoneProcessing : public AudioProcessing {
                     const StreamConfig& input_config,
                     const StreamConfig& output_config,
                     int16_t* const dest) override {
+    const StreamConfig in(input_config.sample_rate_hz(), 1);
+    const StreamConfig out(output_config.sample_rate_hz(), 1);
+    MixDown(src, input_config);
+    rumble_.Process(voice_.data(), in);
+    // WebRTC writes nothing when there's nothing for it to do.
+    processed_ = voice_;
+    processed_.resize(out.num_frames());
     int result =
-        first_->ProcessStream(src, input_config, output_config, dest);
+        first_->ProcessStream(voice_.data(), in, out, processed_.data());
     if (result != kNoError) {
       return result;
     }
-    Clean(dest, output_config);
-    return last_->ProcessStream(dest, output_config, output_config, dest);
+    if (removing_echo_ && in == out) {
+      untouched_.Process(voice_.data(), in, EchoIn(voice_.data(), in),
+                         processed_.data());
+    } else {
+      untouched_.Forget();
+    }
+    Clean(processed_.data(), out);
+    result = last_->ProcessStream(processed_.data(), out, out,
+                                  processed_.data());
+    if (result != kNoError) {
+      return result;
+    }
+    const size_t channels = output_config.num_channels();
+    for (size_t i = 0; i < output_config.num_samples(); ++i) {
+      dest[i] = processed_[i / channels];
+    }
+    return kNoError;
   }
   int ProcessStream(const float* const* src,
                     const StreamConfig& input_config,
@@ -146,6 +291,15 @@ class MicrophoneProcessing : public AudioProcessing {
                            const StreamConfig& input_config,
                            const StreamConfig& output_config,
                            int16_t* const dest) override {
+    if (removing_echo_) {
+      ToMono(src, input_config, played_);
+      std::lock_guard<std::mutex> lock(finder().mutex);
+      if (finder().played) {
+        (*finder().played)(
+            rust::Slice<const float>(played_.data(), played_.size()),
+            static_cast<uint32_t>(input_config.sample_rate_hz()));
+      }
+    }
     return first_->ProcessReverseStream(src, input_config, output_config, dest);
   }
   int ProcessReverseStream(const float* const* src,
@@ -205,15 +359,21 @@ class MicrophoneProcessing : public AudioProcessing {
   void Configure() {
     Config first = asked_;
     first.pipeline.maximum_internal_processing_rate = 48000;
+    // `RumbleFilter` does that.
+    first.high_pass_filter.enabled = false;
+    first.echo_canceller.enforce_high_pass_filtering = false;
     first.gain_controller1.enabled = false;
     first.gain_controller2.enabled = false;
     first.capture_level_adjustment.enabled = false;
-    first.noise_suppression.enabled =
-        asked_.noise_suppression.enabled && !cleaning_;
+    first.noise_suppression.enabled = false;
     first_->ApplyConfig(first);
+    removing_echo_ = first.echo_canceller.enabled;
 
     Config last;
     last.pipeline = first.pipeline;
+    last.noise_suppression = asked_.noise_suppression;
+    last.noise_suppression.enabled =
+        asked_.noise_suppression.enabled && !cleaning_;
     // WebRTC still asks for the older of its two gain controllers.
     bool gain =
         asked_.gain_controller1.enabled || asked_.gain_controller2.enabled;
@@ -227,11 +387,36 @@ class MicrophoneProcessing : public AudioProcessing {
     wanted_ = asked_.noise_suppression.enabled;
   }
 
+  // All of the microphone's channels, in `voice_`.
+  void MixDown(const int16_t* samples, const StreamConfig& config) {
+    const size_t channels = config.num_channels();
+    voice_.resize(config.num_frames());
+    for (size_t i = 0; i < voice_.size(); ++i) {
+      int sum = 0;
+      for (size_t channel = 0; channel < channels; ++channel) {
+        sum += samples[i * channels + channel];
+      }
+      voice_[i] = static_cast<int16_t>(sum / static_cast<int>(channels));
+    }
+  }
+
+  // Whether there may be an echo in it. There may, as long as nobody knows.
+  bool EchoIn(const int16_t* samples, const StreamConfig& config) {
+    std::lock_guard<std::mutex> lock(finder().mutex);
+    if (!finder().heard) {
+      return true;
+    }
+    ToMono(samples, config, heard_);
+    return (*finder().heard)(
+        rust::Slice<const float>(heard_.data(), heard_.size()),
+        static_cast<uint32_t>(config.sample_rate_hz()));
+  }
+
   // The noise removal, when it's wanted. WebRTC's own takes over while it
   // can't, as when it's still starting or the computer is too slow.
   void Clean(int16_t* samples, const StreamConfig& config) {
     bool cleaned = false;
-    if (wanted_ && config.num_channels() == 1) {
+    if (wanted_) {
       std::lock_guard<std::mutex> lock(cleaner().mutex);
       if (cleaner().clean) {
         frame_.resize(config.num_frames());
@@ -261,9 +446,17 @@ class MicrophoneProcessing : public AudioProcessing {
   mutable std::mutex mutex_;
   Config asked_;
   std::atomic<bool> wanted_{false};
+  std::atomic<bool> removing_echo_{false};
   // Only changed by the thread with the microphone's sound.
   std::atomic<bool> cleaning_{false};
+  std::vector<int16_t> voice_;
+  std::vector<int16_t> processed_;
   std::vector<float> frame_;
+  RumbleFilter rumble_;
+  UntouchedVoice untouched_;
+  std::vector<float> heard_;
+  // Only used by the thread with the speakers' sound.
+  std::vector<float> played_;
 };
 
 }  // namespace
@@ -271,6 +464,12 @@ class MicrophoneProcessing : public AudioProcessing {
 void set_microphone_cleaner(MicrophoneCleaner clean) {
   std::lock_guard<std::mutex> lock(cleaner().mutex);
   cleaner().clean = clean;
+}
+
+void set_echo_finder(SpeakersPlayed played, MicrophoneHeard heard) {
+  std::lock_guard<std::mutex> lock(finder().mutex);
+  finder().played = played;
+  finder().heard = heard;
 }
 
 webrtc::scoped_refptr<webrtc::AudioProcessing> CreateMicrophoneProcessing(
