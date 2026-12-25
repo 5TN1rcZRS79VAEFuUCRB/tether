@@ -115,7 +115,8 @@ struct ChatView: View {
             .task(id: goTo) {
                 guard let wanted = goTo else { return }
                 await show(wanted, scroll)
-                if !Task.isCancelled { goTo = nil }
+                // Also when the chat was left before it got there: the next one isn't to look for it.
+                if goTo == wanted { goTo = nil }
             }
         }
         .environment(\.look, looker)
