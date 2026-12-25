@@ -1677,6 +1677,14 @@ private struct Composer: View {
         }
         // It starts, and it's sent, locked or thrown away.
         .sensoryFeedback(.impact(weight: .medium), trigger: holding)
+        .padding(.trailing, corner)
+    }
+
+    /// An iPad's window is made smaller by its bottom right corner, which takes
+    /// the finger off a microphone that's there (also in a window as big as
+    /// the screen, where `containerCornerOffset` changes nothing).
+    private var corner: CGFloat {
+        if #available(iOS 26, *), UIDevice.current.userInterfaceIdiom == .pad { 48 } else { 0 }
     }
 
     private var box: some View {

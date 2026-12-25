@@ -341,8 +341,13 @@ final class ChatTests: XCTestCase {
             sleep(1)
         }
         let start = theirs.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5))
-        start.press(forDuration: 0.01, thenDragTo: start.withOffset(CGVector(dx: -110, dy: 0)), withVelocity: .slow, thenHoldForDuration: 0.1)
-        wait(app.buttons["Cancel Reply"], 10)
+        // Like a press, a drag can get lost on a busy Mac.
+        for _ in 1...3 {
+            start.press(forDuration: 0.01, thenDragTo: start.withOffset(CGVector(dx: -110, dy: 0)), withVelocity: .slow, thenHoldForDuration: 0.1)
+            if app.buttons["Cancel Reply"].waitForExistence(timeout: 5) { break }
+            shot("missed-drag")
+        }
+        wait(app.buttons["Cancel Reply"], 1)
         shot("3-dragged-to-answer")
         app.buttons["Cancel Reply"].tap()
         let loves = app.buttons.matching(NSPredicate(format: "label == '❤️'"))
@@ -615,7 +620,8 @@ final class ChatTests: XCTestCase {
         let mine = app.scrollViews.staticTexts["look at https://example.org please"].firstMatch
         // A test has no keyboard of its own on an iPhone.
         if UIDevice.current.userInterfaceIdiom == .pad {
-            app.typeKey(.return, modifierFlags: [])
+            // `.return` would come as Control-M.
+            app.typeKey("\n", modifierFlags: [])
             XCTAssert(mine.waitForExistence(timeout: 5), "Return on a keyboard sends")
         }
         if !mine.exists { app.buttons["Send"].tap() }
@@ -681,7 +687,10 @@ final class ChatTests: XCTestCase {
         let sent = app.buttons.matching(identifier: "Play")
         wait(microphone, 10)
         let place = microphone.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        let window = app.windows.firstMatch.frame
         place.press(forDuration: 1.5, thenDragTo: place.withOffset(CGVector(dx: 0, dy: -120)))
+        // An iPad makes the window smaller by its corner.
+        XCTAssertEqual(app.windows.firstMatch.frame, window, "sliding is for the microphone")
         guard throwAway.waitForExistence(timeout: 5) else {
             shot("13-not-recording")
             // A Mac with nothing to record from.
@@ -695,13 +704,17 @@ final class ChatTests: XCTestCase {
         app.buttons["Send"].tap()
         wait(sent.element(boundBy: 0), 15)
         wait(microphone, 10)
+        sleep(3)
+        // An iPad has room for Bob's too.
+        let shown = sent.count
         place.press(forDuration: 1.5, thenDragTo: place.withOffset(CGVector(dx: -220, dy: 0)))
         sleep(2)
         shot("13-thrown-away")
         XCTAssertFalse(throwAway.exists, "it's over")
-        XCTAssertEqual(sent.count, 1, "slid to the left, nothing goes out")
+        XCTAssertEqual(sent.count, shown, "slid to the left, nothing goes out")
+        XCTAssertEqual(app.windows.firstMatch.frame, window, "sliding is for the microphone")
         place.press(forDuration: 2.5)
-        wait(sent.element(boundBy: 1), 15)
+        wait(sent.element(boundBy: shown), 15)
         shot("13-recorded")
     }
 
