@@ -30,11 +30,20 @@ pub struct Settings {
     pub noise_suppression: bool,
     pub echo_cancellation: bool,
     pub auto_gain: bool,
+    /// Not chosen but found: whether it heard the speakers in the last call.
+    pub hears_speakers: Option<bool>,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { device: None, volume: 1.0, noise_suppression: true, echo_cancellation: true, auto_gain: true }
+        Self {
+            device: None,
+            volume: 1.0,
+            noise_suppression: true,
+            echo_cancellation: true,
+            auto_gain: true,
+            hears_speakers: None,
+        }
     }
 }
 
@@ -62,6 +71,7 @@ impl Settings {
                 *switch = on;
             }
         }
+        settings.hears_speakers = file.boolean(GROUP, "hears-speakers").ok();
         settings
     }
 
@@ -72,6 +82,9 @@ impl Settings {
         file.set_boolean(GROUP, "noise-suppression", self.noise_suppression);
         file.set_boolean(GROUP, "echo-cancellation", self.echo_cancellation);
         file.set_boolean(GROUP, "auto-gain", self.auto_gain);
+        if let Some(hears) = self.hears_speakers {
+            file.set_boolean(GROUP, "hears-speakers", hears);
+        }
         file.to_data().into()
     }
 }
@@ -121,19 +134,21 @@ pub fn process() {
 }
 
 static CLEANER: Mutex<Option<Cleaner>> = Mutex::new(None);
-static ECHO: Mutex<Option<EchoFinder>> = Mutex::new(None);
+static FINDER: Mutex<Option<EchoFinder>> = Mutex::new(None);
 
 /// Have the noise taken out of the microphone's sound, and the echo only where
 /// there is one. Takes a moment the first time; until it's done, and on a
 /// computer too slow for it, WebRTC's own noise suppression does what it can.
 pub fn prepare() {
-    {
-        // Most likely it's as it was in the last call.
-        let mut finder = ECHO.lock().unwrap();
-        let echo = finder.as_ref().map_or(Echo::Unknown, EchoFinder::echo);
-        *finder = Some(EchoFinder::new(echo));
-    }
-    webrtc::set_echo_finder(played, echo);
+    // Most likely it's as it was in the last call. It takes a few seconds to
+    // find out, and they'd be lost on whoever wears headphones.
+    let echo = match settings().hears_speakers {
+        Some(true) => Echo::Heard,
+        Some(false) => Echo::None,
+        None => Echo::Unknown,
+    };
+    *FINDER.lock().unwrap() = Some(EchoFinder::new(echo));
+    webrtc::set_echo_finder(played, there_may_be_echo);
     // Afresh for each call: nothing of the last one is left in it, and a
     // computer that was too busy then gets another chance.
     *CLEANER.lock().unwrap() = Cleaner::new(48_000);
@@ -142,19 +157,23 @@ pub fn prepare() {
 
 /// On the thread with the speakers' sound.
 fn played(frame: &[f32], rate: u32) {
-    if let Some(finder) = ECHO.lock().unwrap().as_mut() {
+    if let Some(finder) = FINDER.lock().unwrap().as_mut() {
         finder.played(frame, rate);
     }
 }
 
-/// On the thread with the microphone's: whether there may be an echo in it.
-fn echo(frame: &[f32], rate: u32) -> bool {
-    let mut finder = ECHO.lock().unwrap();
+/// On the thread with the microphone's.
+fn there_may_be_echo(frame: &[f32], rate: u32) -> bool {
+    let mut finder = FINDER.lock().unwrap();
     let Some(finder) = finder.as_mut() else { return true };
     let before = finder.echo();
     let echo = finder.heard(frame, rate);
     if echo != before {
         tracing::info!(?echo, "what the speakers play, in the microphone");
+        // Not here: the disk may take its time.
+        std::thread::spawn(move || {
+            save(&Settings { hears_speakers: Some(echo == Echo::Heard), ..settings() });
+        });
     }
     echo != Echo::None
 }
@@ -494,6 +513,7 @@ mod tests {
             noise_suppression: false,
             echo_cancellation: true,
             auto_gain: false,
+            hears_speakers: Some(false),
         };
         assert_eq!(Settings::parse(&settings.text()), settings);
         assert_eq!(Settings::parse(&Settings::default().text()), Settings::default());
