@@ -274,12 +274,13 @@ object Picked {
             }
             Log.i("Tether", "asked for $bits bits a second at $size, got ${into.length()} bytes")
             if (into.length() <= MOST) return
-            // It doesn't get any smaller.
-            if (into.length() >= last) throw IOException(TOO_BIG)
+            // Some won't go below a quality they think decent: fewer pixels then.
+            val fewer = SIZES.firstOrNull { it < size }
+            val stuck = into.length() > last * 0.97
+            if (stuck && fewer == null) throw IOException(TOO_BIG)
             last = into.length()
             bits = (bits * (MOST * 0.9 / into.length())).toInt()
-            // Some won't go below a quality they think decent: fewer pixels then.
-            if (into.length() > MOST * 1.1) size = SIZES.firstOrNull { it < size } ?: size
+            if (fewer != null && (stuck || into.length() > MOST * 1.1)) size = fewer
         }
         throw IOException(TOO_BIG)
     }

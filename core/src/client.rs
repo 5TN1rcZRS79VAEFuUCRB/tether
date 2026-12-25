@@ -34,6 +34,13 @@ pub(crate) const CIPHERSUITE: Ciphersuite = Ciphersuite::MLS_128_DHKEMX25519_AES
 /// Key packages to keep on the server for this device.
 const KEY_PACKAGE_TARGET: u32 = 60;
 const KEY_PACKAGE_LOW: u32 = 20;
+/// The most the server keeps.
+const KEY_PACKAGE_MOST: u32 = 200;
+/// How long they're good for, in seconds: as long as the device may be in
+/// use. A device that's off when somebody is added to a group, or whose clock
+/// is wrong, checks this much later than whoever adds them, and one for which
+/// they aren't good then can't follow the group any more.
+const KEY_PACKAGE_LASTS: u64 = 10 * 365 * 24 * 60 * 60;
 
 /// Where it says how to get Tether for each kind of device.
 const GET_TETHER: &str = "https://github.com/5TN1rcZRS79VAEFuUCRB/tether#get-tether";
@@ -554,25 +561,37 @@ impl Client {
     /// Keep enough key packages on the server for others to add this device.
     pub(crate) async fn replenish_key_packages(&self) -> Result<()> {
         let count: KeyPackageCount = self.api().get("/v1/keypackages/count").await?;
-        if count.count >= KEY_PACKAGE_LOW && count.has_last_resort {
+        // Versions up to 0.2.51 made ones that were good for 84 days: then
+        // it's as if there were none.
+        let lasting: bool =
+            self.db().query_row("SELECT lasting_keys FROM account WHERE id = 1", [], |row| row.get(0))?;
+        let there = if lasting { count.count } else { 0 };
+        let has_last_resort = lasting && count.has_last_resort;
+        if there >= KEY_PACKAGE_LOW && has_last_resort {
             return Ok(());
         }
-        let wanted = KEY_PACKAGE_TARGET.saturating_sub(count.count) as usize;
+        let wanted =
+            KEY_PACKAGE_TARGET.saturating_sub(there).min(KEY_PACKAGE_MOST.saturating_sub(count.count)) as usize;
         let (key_packages, last_resort) = self.change_groups(|_, provider| {
             let mut key_packages = Vec::with_capacity(wanted);
             for _ in 0..wanted {
                 key_packages.push(self.new_key_package(provider, false)?);
             }
-            let last_resort = (!count.has_last_resort).then(|| self.new_key_package(provider, true)).transpose()?;
+            let last_resort = (!has_last_resort).then(|| self.new_key_package(provider, true)).transpose()?;
             Ok((key_packages, last_resort))
         })?;
-        self.api().post_empty("/v1/keypackages", &UploadKeyPackages { key_packages, last_resort }).await
+        self.api().post_empty("/v1/keypackages", &UploadKeyPackages { key_packages, last_resort }).await?;
+        self.db().execute("UPDATE account SET lasting_keys = 1 WHERE id = 1", [])?;
+        Ok(())
     }
 
     fn new_key_package(&self, provider: &Provider, last_resort: bool) -> Result<Vec<u8>> {
         let capabilities =
             Capabilities::new(None, Some(&[CIPHERSUITE]), Some(&[ExtensionType::LastResort]), None, None);
-        let mut builder = KeyPackage::builder().leaf_node_capabilities(capabilities);
+        // From the beginning of time, for devices whose clock is slow.
+        let until = crate::now_ms() as u64 / 1000 + KEY_PACKAGE_LASTS;
+        let mut builder =
+            KeyPackage::builder().leaf_node_capabilities(capabilities).key_package_lifetime(Lifetime::init(0, until));
         if last_resort {
             builder = builder.mark_as_last_resort();
         }
@@ -846,20 +865,19 @@ impl Client {
 
 pub(crate) fn person(connection: &Connection, user_id: &str) -> Result<Option<Person>> {
     Ok(connection
-        .query_row(
+        .prepare_cached(
             "SELECT user_id, username, verified, key_changed, contact, blocked FROM users WHERE user_id = ?1",
-            params![user_id],
-            |row| {
-                Ok(Person {
-                    user_id: row.get(0)?,
-                    username: row.get(1)?,
-                    verified: row.get(2)?,
-                    key_changed: row.get(3)?,
-                    contact: row.get(4)?,
-                    blocked: row.get(5)?,
-                })
-            },
-        )
+        )?
+        .query_row(params![user_id], |row| {
+            Ok(Person {
+                user_id: row.get(0)?,
+                username: row.get(1)?,
+                verified: row.get(2)?,
+                key_changed: row.get(3)?,
+                contact: row.get(4)?,
+                blocked: row.get(5)?,
+            })
+        })
         .optional()?)
 }
 

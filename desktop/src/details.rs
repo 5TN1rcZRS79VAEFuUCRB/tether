@@ -16,7 +16,7 @@ use tether_core::{Conversation, ConversationKind, ConversationState, Person, Sha
 use crate::{
     actions::{MUTE_FOR, muted_note},
     conversation::ConversationView,
-    dialogs, pictures, rt, shared,
+    dialogs, people, pictures, rt, shared,
     ui::Ui,
 };
 
@@ -217,7 +217,7 @@ impl Details {
         head.append(&name);
         let under = match person {
             _ if conversation.state == ConversationState::Left => Some("You're no longer in it".to_owned()),
-            _ if group => Some(format!("{} people", conversation.members.len() + 1)),
+            _ if group => Some(people::count(conversation.members.len() + 1)),
             Some(person) if person.blocked => Some("Blocked".to_owned()),
             Some(person) if person.verified => Some("Safety number verified".to_owned()),
             _ => None,

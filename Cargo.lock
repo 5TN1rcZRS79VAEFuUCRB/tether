@@ -5786,7 +5786,7 @@ dependencies = [
 
 [[package]]
 name = "tether-cli"
-version = "0.2.51"
+version = "0.2.52"
 dependencies = [
  "anyhow",
  "clap",
@@ -5801,7 +5801,7 @@ dependencies = [
 
 [[package]]
 name = "tether-core"
-version = "0.2.51"
+version = "0.2.52"
 dependencies = [
  "aes-gcm",
  "axum",
@@ -5844,7 +5844,7 @@ dependencies = [
 
 [[package]]
 name = "tether-desktop"
-version = "0.2.51"
+version = "0.2.52"
 dependencies = [
  "anyhow",
  "ashpd",
@@ -5876,7 +5876,7 @@ dependencies = [
 
 [[package]]
 name = "tether-ffi"
-version = "0.2.51"
+version = "0.2.52"
 dependencies = [
  "tempfile",
  "tether-core",
@@ -5888,7 +5888,7 @@ dependencies = [
 
 [[package]]
 name = "tether-proto"
-version = "0.2.51"
+version = "0.2.52"
 dependencies = [
  "base64 0.22.1",
  "ed25519-dalek",
@@ -5898,7 +5898,7 @@ dependencies = [
 
 [[package]]
 name = "tether-server"
-version = "0.2.51"
+version = "0.2.52"
 dependencies = [
  "anyhow",
  "axum",
@@ -5907,6 +5907,7 @@ dependencies = [
  "ed25519-dalek",
  "futures-util",
  "hex",
+ "hmac 0.12.1",
  "jsonwebtoken",
  "openmls",
  "openmls_rust_crypto",
@@ -5930,7 +5931,7 @@ dependencies = [
 
 [[package]]
 name = "tether-voice"
-version = "0.2.51"
+version = "0.2.52"
 dependencies = [
  "anyhow",
  "deep_filter",

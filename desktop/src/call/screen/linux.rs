@@ -29,9 +29,8 @@ pub async fn pick(_parent: &impl IsA<gtk::Widget>) -> Option<Choice> {
 
 /// The portal session; the share lasts as long as it does.
 pub struct Session {
-    _fd: OwnedFd,
-    session: ashpd::desktop::Session<Screencast>,
-    _portal: Screencast,
+    /// Missing in test rigs.
+    portal: Option<(ashpd::desktop::Session<Screencast>, Screencast, OwnedFd)>,
     /// What was picked, when it was Tether's own picker that asked.
     picked: Option<String>,
     /// The app whose window this is, when the desktop says.
@@ -40,7 +39,9 @@ pub struct Session {
 
 impl Session {
     pub async fn close(self) {
-        let _ = self.session.close().await;
+        if let Some((session, _portal, _fd)) = self.portal {
+            let _ = session.close().await;
+        }
     }
 
     /// The same screen or window once more, without asking. Only Tether's
@@ -59,6 +60,14 @@ impl Session {
 const ANSWER_WITHIN: std::time::Duration = std::time::Duration::from_secs(2);
 
 pub async fn start(choice: Choice, mut outputs: Outputs) -> anyhow::Result<(Capture, Session)> {
+    // Test rigs share whatever the GStreamer source named in this file gives,
+    // as nobody's there to answer the portal.
+    if let Some(file) = std::env::var_os("TETHER_TEST_SCREEN") {
+        let source = std::fs::read_to_string(file)?;
+        outputs.on_stall = None;
+        let capture = tokio::task::spawn_blocking(move || Capture::screen_from(source.trim(), true, outputs)).await??;
+        return Ok((capture, Session { portal: None, picked: None, app: None }));
+    }
     if let Err(error) = ready_picker().await {
         tracing::info!("couldn't check the screen-share portal: {error}");
     }
@@ -120,7 +129,7 @@ pub async fn start(choice: Choice, mut outputs: Outputs) -> anyhow::Result<(Capt
     let fd = portal.open_pipe_wire_remote(&session, Default::default()).await?;
     let raw = fd.as_raw_fd();
     match tokio::task::spawn_blocking(move || Capture::screen(raw, node, window, outputs)).await? {
-        Ok(capture) => Ok((capture, Session { _fd: fd, session, _portal: portal, picked, app })),
+        Ok(capture) => Ok((capture, Session { portal: Some((session, portal, fd)), picked, app })),
         Err(error) => {
             let _ = session.close().await;
             Err(error)

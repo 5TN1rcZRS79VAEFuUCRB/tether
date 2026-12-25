@@ -28,9 +28,11 @@ Each change is marked with a `Tether:` comment.
 - `webrtc-sys`: `set_microphone_processing`, `set_microphone_volume` and
   `use_default_microphone` (`include/livekit/peer_connection_factory.h`,
   `src/peer_connection_factory.cpp`, `src/peer_connection_factory.rs`) change
-  the microphone's processing, volume and device.
-- `libwebrtc`: `native::microphone` (`src/native/microphone.rs`) makes them
-  available from Rust.
+  the microphone's processing, volume and device, and `use_default_speakers`
+  what calls play on.
+- `libwebrtc`: `native::microphone` and `native::speakers`
+  (`src/native/microphone.rs`, `src/native/speakers.rs`) make them available
+  from Rust.
 - `webrtc-sys`: on Windows the microphone and speakers go through
   `WindowsAudioDevice` (`include/livekit/windows_audio_device.h`,
   `src/windows_audio_device.cpp`) instead of WebRTC's own code for them, which
@@ -39,13 +41,13 @@ Each change is marked with a `Tether:` comment.
   and to 48 kHz. A chosen device is used whenever it's there, the default one
   whenever it isn't. It takes the everyday default, not the "communications"
   one, so calls don't make Windows turn every other app down.
-- `webrtc-sys`: `choose_microphone` and `microphone_trouble`
+- `webrtc-sys`: `choose_microphone`, `choose_speakers` and `microphone_trouble`
   (`include/livekit/peer_connection_factory.h`,
   `src/peer_connection_factory.cpp`, `src/peer_connection_factory.rs`) choose
-  the microphone by name, there or not, and say why nothing is recorded: refused
-  by Windows' privacy settings, none there, taken by another app, or broken.
-  Only on Windows. `libwebrtc`: `native::microphone::choose` and `trouble`
-  make them available from Rust.
+  the microphone and the speakers by id or name, there or not, and say why
+  nothing is recorded: refused by Windows' privacy settings, none there, taken
+  by another app, or broken. Only on Windows. `libwebrtc`: `choose` and
+  `trouble` in the same two files make them available from Rust.
 - `webrtc-sys`: the audio device proxy (`src/adm_proxy.cpp`) swaps Windows'
   "communications" device for the everyday default.
 - `webrtc-sys`: the audio device proxy (`src/adm_proxy.cpp`) doesn't offer
@@ -55,7 +57,11 @@ Each change is marked with a `Tether:` comment.
   (`ChooseRecordingDevice`, `ChoosePlayoutDevice` in `src/adm_proxy.cpp`) stay
   the chosen ones. As a call connects, WebRTC selects the default devices, and
   did so over the app's choice. Nor does it matter anymore if others are plugged
-  in or out before the device is opened.
+  in or out before the device is opened. If it can't be opened, the default one
+  is (`OpenRecordingDevice`, `OpenPlayoutDevice`).
+- `webrtc-sys`: a device's name may be too long for WebRTC, which cuts it, also
+  in the middle of a character (`src/audio_device_controller.cpp`). That ended
+  the app.
 - `webrtc-sys`: the microphone goes through `MicrophoneProcessing`
   (`include/livekit/microphone_processing.h`, `src/microphone_processing.cpp`)
   instead of WebRTC's usual processing: echo removal at the full 48 kHz, then
@@ -68,9 +74,22 @@ Each change is marked with a `Tether:` comment.
   `set_microphone_gain`). It never touches the system's own microphone volume.
   `create_microphone_apm` (`include/livekit/apm.h`, `src/apm.cpp`,
   `src/apm.rs`) makes one for tests.
+- `webrtc-sys`: each thread that a voice goes through says so as it starts
+  (`include/livekit/sound_threads.h`, `src/sound_threads.cpp`, and where they
+  are made: `src/webrtc.cpp`, `src/peer_connection_factory.cpp`,
+  `src/frame_cryptor.cpp`), so that the app can have it go before others.
+  `libwebrtc`: `native::sound_threads` makes that available from Rust.
+- `webrtc-sys`: while the microphone is muted, `MicrophoneProcessing` only
+  keeps listening for an echo; and the audio device that stands in for real
+  ones (`src/synthetic_audio_device.cpp`) sleeps while there are some.
 - `webrtc-sys`: each packet of sound carries two spare copies of the ones
   before it, not one (`SpareCopiesFieldTrials` in
   `src/peer_connection_factory.cpp`).
+- `webrtc-sys`: how long the voices that arrive are held back is worked out by
+  `VoiceDelay` (`include/livekit/voice_delay.h`, `src/voice_delay.cpp`,
+  `src/peer_connection_factory.cpp`), not WebRTC's own `DelayManager`: only
+  what the network does again and again counts, so after a hiccup the voice
+  soon comes without delay again.
 - `webrtc-sys`: VP9 video goes through `LayeredVp9Encoder`
   (`include/livekit/layered_vp9_encoder.h`, `src/layered_vp9_encoder.cpp`,
   `src/video_encoder_factory.cpp`): libvpx as WebRTC uses it, but the biggest
@@ -87,12 +106,25 @@ Each change is marked with a `Tether:` comment.
 - `livekit`: a sound with two channels is announced as one
   (`src/room/participant/local_participant.rs`). Otherwise the server has it
   sent in mono in most calls.
+- `livekit`: switching to a microphone or speakers that have just gone
+  (`src/platform_audio/mod.rs`) goes on with the ones from before instead of
+  leaving the call without.
+- `livekit`: what the server is told about muting (`tell_muted` in
+  `src/room/participant/mod.rs`) goes out in the order it happened. Pressed
+  twice quickly, the first could arrive last, and nobody heard someone who
+  wasn't muted.
 - `livekit`: when nobody watches a video at its full size, a stream with
   several sizes in it drops the bigger ones (`layered_encoding` in
   `src/room/track/local_video_track.rs`); LiveKit does that only for sizes
   sent apart.
+- `livekit`: a shared screen starts as carefully as a camera, at 1 Mbit/s at
+  most (`compute_start_bitrate_kbps` in `src/rtc_engine/peer_transport.rs`),
+  and a second later `try_more_soon` has WebRTC find out how much more the
+  connection carries. LiveKit starts it at its whole bitrate, which makes the
+  voice late over a slow upload.
 - `deep_filter`: only what's needed to run DeepFilterNet3 is here. The model
-  is read once and shared by every stream (`DfPlans` in `src/tract.rs`).
+  is read once and shared by every stream (`DfPlans` in `src/tract.rs`), and
+  a stream can forget the sound that's still inside (`forget`).
 
 Tether uses these for its microphone settings, noise removal, sound that
 survives lost packets, video that suits each viewer's connection, and each

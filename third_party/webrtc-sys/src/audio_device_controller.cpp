@@ -34,18 +34,21 @@ int16_t AudioDeviceController::recording_devices() const {
   return adm_proxy_->RecordingDevices();
 }
 
+// Tether: WebRTC cuts a long name wherever its buffer ends, also in the middle
+// of a character, and doesn't always end it with a zero.
 rust::String AudioDeviceController::playout_device_name(uint16_t index) const {
-  char name[webrtc::kAdmMaxDeviceNameSize] = {0};
+  char name[webrtc::kAdmMaxDeviceNameSize + 1] = {0};
   char guid[webrtc::kAdmMaxGuidSize] = {0};
   adm_proxy_->PlayoutDeviceName(index, name, guid);
-  return rust::String(name);
+  return rust::String::lossy(name);
 }
 
+// Tether: as above.
 rust::String AudioDeviceController::recording_device_name(uint16_t index) const {
-  char name[webrtc::kAdmMaxDeviceNameSize] = {0};
+  char name[webrtc::kAdmMaxDeviceNameSize + 1] = {0};
   char guid[webrtc::kAdmMaxGuidSize] = {0};
   adm_proxy_->RecordingDeviceName(index, name, guid);
-  return rust::String(name);
+  return rust::String::lossy(name);
 }
 
 rust::String AudioDeviceController::playout_device_guid(uint16_t index) const {

@@ -164,10 +164,12 @@ class AdmProxy : public webrtc::AudioDeviceModule {
   int32_t ChooseRecordingDevice(WindowsDeviceType device);
 
 #if defined(WEBRTC_WIN)
-  /// The microphone with that name, whenever it's there: also when it's only
-  /// plugged in during a call. The default one as long as it isn't. Right away,
-  /// and without stopping what's recording.
-  bool ChooseRecordingDevice(const std::string& name);
+  /// The microphone or speakers with that id or name, whenever they're there:
+  /// also when they're only plugged in during a call. The default ones as long
+  /// as they aren't. Right away, and without stopping what's recording or
+  /// playing.
+  bool ChooseRecordingDevice(const std::string& device);
+  bool ChoosePlayoutDevice(const std::string& device);
 
   /// Why nothing is recorded, while something should be.
   SoundTrouble RecordingTrouble() const;
@@ -320,6 +322,11 @@ class AdmProxy : public webrtc::AudioDeviceModule {
   // in the list.
   void FindPlayoutDevice() RTC_RUN_ON(worker_thread_);
   void FindRecordingDevice() RTC_RUN_ON(worker_thread_);
+
+  // Tether: get the chosen devices ready, or the default ones if those can't be
+  // opened, as when another app has them to itself.
+  int32_t OpenPlayoutDevice() RTC_RUN_ON(worker_thread_);
+  int32_t OpenRecordingDevice() RTC_RUN_ON(worker_thread_);
 
   const webrtc::Environment env_;
   webrtc::Thread* const worker_thread_;

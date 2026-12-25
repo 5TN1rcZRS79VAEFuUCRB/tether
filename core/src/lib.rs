@@ -37,7 +37,7 @@ mod views;
 pub use client::{Client, ClientConfig, PendingLink};
 pub use drafts::Draft;
 pub use error::{Error, Result};
-pub use groups::MAX_FILE_SIZE;
+pub use groups::{MAX_FILE_SIZE, MAX_TEXT_SIZE};
 pub use link::links;
 pub use payload::{Album, Attachment, LinkPreview};
 pub use tether_proto::Release;

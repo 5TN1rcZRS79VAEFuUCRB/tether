@@ -319,6 +319,11 @@ impl Notifications {
         self.show_soon(ui, TOGETHER);
     }
 
+    /// Something is up that nobody has looked at yet.
+    pub fn any(&self) -> bool {
+        !(self.chats.borrow().is_empty() && self.missed.borrow().is_empty() && self.reactions.borrow().is_empty())
+    }
+
     /// Chats read on another device: their notifications here are old news.
     pub fn read_elsewhere(&self, ui: &Rc<Ui>) {
         if self.chats.borrow().is_empty() && self.missed.borrow().is_empty() {

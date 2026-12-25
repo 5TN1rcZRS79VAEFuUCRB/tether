@@ -58,7 +58,7 @@ use crate::{
         peer_transport::PeerTransport,
         rtc_events::{RtcEvent, RtcEvents},
     },
-    track::{LocalTrack, TrackSource},
+    track::LocalTrack,
     DataPacketKind,
 };
 use crate::{
@@ -2239,8 +2239,8 @@ impl SessionInner {
                 let sum: u64 = encodings.iter().filter_map(|e| e.max_bitrate).sum();
                 (sum > 0).then_some(sum)
             };
-            let is_screen_share = options.source == TrackSource::Screenshare;
-            publisher_pc.set_max_send_bitrate_bps(ultimate_bps, is_screen_share).await;
+            publisher_pc.set_max_send_bitrate_bps(ultimate_bps).await;
+            publisher_pc.try_more_soon(); // Tether
         }
 
         let init = RtpTransceiverInit {

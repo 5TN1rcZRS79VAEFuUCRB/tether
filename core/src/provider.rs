@@ -10,11 +10,12 @@ use crate::store::MlsStorage;
 pub struct Provider<'a> {
     crypto: &'a RustCrypto,
     storage: MlsStorage<'a>,
+    pub connection: &'a Connection,
 }
 
 impl<'a> Provider<'a> {
     pub fn new(crypto: &'a RustCrypto, connection: &'a Connection) -> Self {
-        Self { crypto, storage: MlsStorage::new(connection) }
+        Self { crypto, storage: MlsStorage::new(connection), connection }
     }
 }
 

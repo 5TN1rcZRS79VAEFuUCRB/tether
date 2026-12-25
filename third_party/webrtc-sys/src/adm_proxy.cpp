@@ -286,8 +286,7 @@ void AdmProxy::SwitchPlayoutMode() {
       synthetic_adm_->StopPlayout();
     }
     if (platform_adm_) {
-      FindPlayoutDevice();
-      platform_adm_->InitPlayout();
+      OpenPlayoutDevice();
       platform_adm_->StartPlayout();
     }
   } else {
@@ -310,8 +309,7 @@ void AdmProxy::SwitchRecordingAdm() {
   // Start if new ADM supports recording
   auto* adm = RecordingAdm();
   if (adm) {
-    FindRecordingDevice();
-    adm->InitRecording();
+    OpenRecordingDevice();
     adm->StartRecording();
   } else {
     recording_ = false;
@@ -541,14 +539,26 @@ int32_t AdmProxy::ChooseRecordingDevice(WindowsDeviceType device) {
 }
 
 #if defined(WEBRTC_WIN)
-bool AdmProxy::ChooseRecordingDevice(const std::string& name) {
-  return RunOnWorker([this, &name] {
+bool AdmProxy::ChooseRecordingDevice(const std::string& device) {
+  return RunOnWorker([this, &device] {
     RTC_DCHECK_RUN_ON(worker_thread_);
     if (!windows_adm_) {
       return false;
     }
-    chosen_recording_device_ = name;
-    windows_adm_->ChooseRecording(name);
+    chosen_recording_device_ = device;
+    windows_adm_->ChooseRecording(device);
+    return true;
+  });
+}
+
+bool AdmProxy::ChoosePlayoutDevice(const std::string& device) {
+  return RunOnWorker([this, &device] {
+    RTC_DCHECK_RUN_ON(worker_thread_);
+    if (!windows_adm_) {
+      return false;
+    }
+    chosen_playout_device_ = device;
+    windows_adm_->ChoosePlayout(device);
     return true;
   });
 }
@@ -561,8 +571,13 @@ SoundTrouble AdmProxy::RecordingTrouble() const {
 }
 
 // WindowsAudioDevice finds the chosen devices itself, whenever they're there.
-void AdmProxy::FindPlayoutDevice() {}
-void AdmProxy::FindRecordingDevice() {}
+int32_t AdmProxy::OpenPlayoutDevice() {
+  return platform_adm_->InitPlayout();
+}
+
+int32_t AdmProxy::OpenRecordingDevice() {
+  return platform_adm_->InitRecording();
+}
 #else
 static constexpr uint16_t kDefault = 0;
 
@@ -620,6 +635,32 @@ void AdmProxy::FindRecordingDevice() {
     UseRecordingDevice(kDefault);
   }
 }
+
+int32_t AdmProxy::OpenPlayoutDevice() {
+  FindPlayoutDevice();
+  int32_t result = platform_adm_->InitPlayout();
+  if (result != 0 && chosen_playout_device_ &&
+      !chosen_playout_device_->empty() &&
+      !platform_adm_->PlayoutIsInitialized()) {
+    RTC_LOG(LS_WARNING) << "AdmProxy: the chosen speakers can't be opened";
+    UsePlayoutDevice(kDefault);
+    result = platform_adm_->InitPlayout();
+  }
+  return result;
+}
+
+int32_t AdmProxy::OpenRecordingDevice() {
+  FindRecordingDevice();
+  int32_t result = platform_adm_->InitRecording();
+  if (result != 0 && chosen_recording_device_ &&
+      !chosen_recording_device_->empty() &&
+      !platform_adm_->RecordingIsInitialized()) {
+    RTC_LOG(LS_WARNING) << "AdmProxy: the chosen microphone can't be opened";
+    UseRecordingDevice(kDefault);
+    result = platform_adm_->InitRecording();
+  }
+  return result;
+}
 #endif
 
 int32_t AdmProxy::PlayoutIsAvailable(bool* available) {
@@ -637,8 +678,7 @@ int32_t AdmProxy::InitPlayout() {
   return RunOnWorker([this] {
     RTC_DCHECK_RUN_ON(worker_thread_);
     if (IsPlatformPlayoutActive()) {
-      FindPlayoutDevice();
-      return platform_adm_->InitPlayout();
+      return OpenPlayoutDevice();
     }
     // Synthetic mode
     if (synthetic_adm_) {
@@ -679,8 +719,7 @@ int32_t AdmProxy::InitRecording() {
       // Return success to avoid breaking WebRTC's initialization flow
       return 0;
     }
-    FindRecordingDevice();
-    return adm->InitRecording();
+    return OpenRecordingDevice();
   });
 }
 

@@ -166,8 +166,8 @@ impl CallWindow {
         }
         let settings = gtk::Button::builder()
             .icon_name("pan-up-symbolic")
-            .tooltip_text("Microphone Settings")
-            .action_name("app.microphone")
+            .tooltip_text("Sound Settings")
+            .action_name("app.sound")
             .valign(gtk::Align::Center)
             .build();
         settings.add_css_class("circular");

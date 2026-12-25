@@ -115,7 +115,8 @@ struct ChatView: View {
             .task(id: goTo) {
                 guard let wanted = goTo else { return }
                 await show(wanted, scroll)
-                if !Task.isCancelled { goTo = nil }
+                // Also when the chat was left before it got there: the next one isn't to look for it.
+                if goTo == wanted { goTo = nil }
             }
         }
         .environment(\.look, looker)
@@ -396,6 +397,7 @@ struct ChatView: View {
             guard let depth = (try? await offMain { try client.depth(conversationId: id, messageId: wanted) }).flatMap({ $0 }) else {
                 error = "That message isn't on this \(UIDevice.current.model) any more."
                 opening = false
+                if #available(iOS 18, *) { following = place.short < 60 } else { following = true }
                 return
             }
             limit = max(limit, depth + 50)
@@ -404,17 +406,13 @@ struct ChatView: View {
             for _ in 0..<100 where !messages.contains(where: { $0.id == wanted }) { try? await Task.sleep(for: .milliseconds(50)) }
         }
         guard !Task.isCancelled else { return }
-        // One of an album, or of several deleted, is shown with the first of them.
-        let album = albumsOf(messages).first { $0.value.contains { $0.id == wanted } }?.key
-        let deleted = deletedRuns(messages, newFrom: newFrom)
-        let alone = album != nil || deleted[wanted] != 0
-        let row = album ?? (alone ? wanted : messages.prefix { $0.id != wanted }.last { (deleted[$0.id] ?? 0) > 0 }?.id ?? wanted)
+        let row = rowShowing(wanted, in: messages, newFrom: newFrom)
         withAnimation { highlighted = row }
         if settling {
-            await place.go(to: row, at: .center, scroll) { opening && !following }
             // Unless another was asked for meanwhile.
-            guard !Task.isCancelled else { return }
-            if #available(iOS 18, *), opening { following = place.short < 60 }
+            guard await place.go(to: row, at: .center, scroll, while: { opening && !following }) else { return }
+            // You may have sent something meanwhile.
+            if #available(iOS 18, *), opening, !following { following = place.short < 60 }
             opening = false
         } else {
             withAnimation { scroll.scrollTo(row, anchor: .center) }
@@ -503,9 +501,11 @@ struct ChatView: View {
         limit += Self.page
         Task {
             await reload()
+            // Where that one is now is known once they're all drawn.
+            await Task.yield()
             var stays = true
             if #available(iOS 18, *) { stays = !following }
-            if stays, let oldest { scroll.scrollTo(oldest, anchor: .top) }
+            if stays, let oldest { scroll.scrollTo(rowShowing(oldest, in: messages, newFrom: newFrom), anchor: .top) }
             loadingOlder = false
         }
     }
@@ -557,13 +557,15 @@ struct ChatView: View {
             // to them is the movement, and the two animated together made
             // the chat drop and spring back when you sent one.
             let arrived = loaded.1.last?.id != messages.last?.id || loaded.1.count != messages.count
-            if firstTime {
+            // Something may have come in during the first time: that makes two,
+            // and the second finds everything read already.
+            if firstTime, let left {
                 newFrom = left
             } else if arrived, loaded.1.last?.outgoing == true {
                 newFrom = nil
             }
             let rows = shownMessages(loaded.1, newFrom: newFrom, all: loaded.1.count < Int(most))
-            if firstTime { leftOff = rows.first(where: \.new)?.id }
+            if firstTime, leftOff == nil { leftOff = rows.first(where: \.new)?.id }
             if conversation != loaded.0 || messages != loaded.1 || self.rows != rows {
                 withAnimation(arrived ? nil : .snappy(duration: 0.25)) {
                     (conversation, messages) = (loaded.0, loaded.1)
@@ -571,7 +573,8 @@ struct ChatView: View {
                 }
             }
         }
-        if reading { try? await client.sendReadReceipt(conversationId: id) }
+        // Nothing waits for that: on a bad connection it takes a while.
+        if reading { Task { try? await client.sendReadReceipt(conversationId: id) } }
     }
 }
 
@@ -581,23 +584,29 @@ private final class Place {
     /// How far it is from here to the end. Only known from iOS 18 on.
     var short: CGFloat = 0
     /// The row it's finding its way to.
-    var goingTo: String?
+    var goingTo: String? { didSet { turn += 1 } }
+    /// Only the last one asked for goes on.
+    private var turn = 0
 
     /// Go to a row without gliding. What's on the way there isn't laid out
     /// yet, so where it is only shows as it gets there: until it has stayed
-    /// put for a second, or `wanted` no more.
-    func go(to row: String, at anchor: UnitPoint, _ scroll: ScrollViewProxy, while wanted: () -> Bool) async {
+    /// put for a second, or `wanted` no more. False if it was sent elsewhere
+    /// meanwhile.
+    @discardableResult
+    func go(to row: String, at anchor: UnitPoint, _ scroll: ScrollViewProxy, while wanted: () -> Bool) async -> Bool {
         goingTo = row
+        let mine = turn
         var steady = 0, before: CGFloat = .infinity
         // Before iOS 18 nothing tells that a finger wants to go elsewhere.
         var tries = 4
         if #available(iOS 18, *) { tries = 200 }
-        for _ in 0..<tries where steady < 10 && goingTo == row && wanted() && !Task.isCancelled {
+        for _ in 0..<tries where steady < 10 && turn == mine && wanted() && !Task.isCancelled {
             scroll.scrollTo(row, anchor: anchor)
             try? await Task.sleep(for: .milliseconds(100))
             steady = abs(short - before) < 1 ? steady + 1 : 0
             before = short
         }
+        return turn == mine && !Task.isCancelled
     }
 }
 
@@ -632,8 +641,9 @@ private struct FollowNewest: ViewModifier {
 
     func body(content: Content) -> some View {
         let moved = content.onChange(of: newest?.id) { old, _ in
-            // Not while reading further up, unless you sent it.
-            guard following || newest?.outgoing == true else { return }
+            // Not while reading further up, unless you sent it. The first ones
+            // to load weren't sent just now.
+            guard following || old != nil && newest?.outgoing == true else { return }
             following = true
             if old == nil {
                 begun = true
@@ -664,7 +674,8 @@ private struct FollowNewest: ViewModifier {
                         if gliding, following {
                             // A picture loading halfway can leave it short.
                             toNewest(animated: false)
-                        } else if old != .tracking, !opening {
+                        } else if old != .tracking || !following, !opening {
+                            // A tap too, when it came while the chat was still finding its place.
                             following = context.geometry.contentSize.height - context.geometry.visibleRect.maxY < 60
                             // A glide that took long can end a little short too.
                             if following, old == .animating { toNewest(animated: false) }
@@ -740,11 +751,11 @@ private struct FollowNewest: ViewModifier {
     private static let leftOffAt = UnitPoint(x: 0.5, y: 0.12)
 
     private func open(at row: String) async {
-        await place.go(to: row, at: Self.leftOffAt, scroll) { opening && !following }
         // Unless it's on its way to a message meanwhile.
-        guard !Task.isCancelled, opening, place.goingTo == row else { return }
+        guard await place.go(to: row, at: Self.leftOffAt, scroll, while: { opening && !following }), opening else { return }
         opening = false
-        following = place.short < 60
+        // You may have sent something meanwhile.
+        if !following { following = place.short < 60 }
     }
 
     private func toNewest(animated: Bool) {
@@ -870,6 +881,15 @@ func shownMessages(_ messages: [Message], newFrom: String?, all: Bool) -> [Shown
         ))
     }
     return rows
+}
+
+/// The row a message is in: one of an album, or of several deleted, is shown
+/// with the first of them.
+func rowShowing(_ id: String, in messages: [Message], newFrom: String?) -> String {
+    if let album = albumsOf(messages).first(where: { $0.value.contains { $0.id == id } })?.key { return album }
+    let deleted = deletedRuns(messages, newFrom: newFrom)
+    guard deleted[id] == 0 else { return id }
+    return messages.prefix { $0.id != id }.last { (deleted[$0.id] ?? 0) > 0 }?.id ?? id
 }
 
 /// What a chat does for its messages.

@@ -13,8 +13,8 @@ use gtk::{
     glib::{self, clone},
 };
 use tether_core::{
-    Attachment, Content, Conversation, ConversationKind, ConversationState, LinkPreview, MAX_FILE_SIZE, Message,
-    MessageBody, MessageStatus, NewFile, Person,
+    Attachment, Content, Conversation, ConversationKind, ConversationState, LinkPreview, MAX_FILE_SIZE, MAX_TEXT_SIZE,
+    Message, MessageBody, MessageStatus, NewFile, Person,
 };
 
 use crate::{
@@ -22,13 +22,14 @@ use crate::{
     details::{Details, Page},
     dialogs, files, forward,
     media::{self, Video},
-    moving, pictures, rt,
+    moving, people, pictures, rt,
     selection::{self, Piece, Selection, Spot},
     ui::Ui,
     viewer::{self, Sight},
     voice, words,
 };
 
+mod emoji;
 mod finding;
 mod mentions;
 mod request;
@@ -51,6 +52,11 @@ const NEAR: u32 = 150;
 /// How many older ones come at a time when scrolling up: few enough that
 /// adding them doesn't hold up the scrolling.
 const OLDER: u32 = 25;
+/// Past this many drawn, going down to the newest one starts over with a page.
+const MANY: u32 = 500;
+/// As many as Ctrl+A draws and selects: everything can be years of messages,
+/// and take minutes.
+const MOST_SELECTED: u32 = 2000;
 /// How many messages go in one block of the list.
 const BLOCK: i32 = 50;
 /// The fastest a fling carried on here goes, in pixels a second.
@@ -110,6 +116,8 @@ pub struct ConversationView {
     moving: Cell<bool>,
     /// Where on its message a menu opens.
     menu_at: Cell<Option<(i32, i32)>>,
+    /// The message whose menu is open, and the menu.
+    menu_on: RefCell<Option<(String, gtk::Popover)>>,
     /// The first message that was new when the conversation opened.
     new_from: RefCell<Option<String>>,
     actions: RefCell<Option<gio::SimpleActionGroup>>,
@@ -124,6 +132,7 @@ pub struct ConversationView {
     /// What's drawn, in order. Only what changed is drawn again.
     rows: RefCell<Vec<Row>>,
     typing: gtk::Label,
+    typing_shown: gtk::Revealer,
     reply_bar: gtk::Revealer,
     reply_label: gtk::Label,
     /// The picture being answered, small.
@@ -212,7 +221,12 @@ impl Draft {
     /// What the list of chats says about it.
     pub fn summary(&self) -> Option<String> {
         let text = self.text.trim().replace('\n', " ");
-        (!text.is_empty() || !self.picked.is_empty()).then_some(text)
+        (!text.is_empty() || self.has_files()).then_some(text)
+    }
+
+    /// There are files in it, which are only kept while Tether runs.
+    pub fn has_files(&self) -> bool {
+        !self.picked.is_empty()
     }
 }
 
@@ -416,7 +430,11 @@ impl ConversationView {
     pub fn new(ui: &Rc<Ui>, id: &str) -> tether_core::Result<Rc<Self>> {
         let conversation = ui.client.conversation(id)?;
         let line = |class: &str| {
-            let label = gtk::Label::builder().xalign(0.0).ellipsize(gtk::pango::EllipsizeMode::End).build();
+            let label = gtk::Label::builder()
+                .xalign(0.0)
+                .ellipsize(gtk::pango::EllipsizeMode::End)
+                .single_line_mode(true)
+                .build();
             label.add_css_class(class);
             label
         };
@@ -458,7 +476,8 @@ impl ConversationView {
         let warning = adw::Banner::new("");
         let finding = Finding::new();
 
-        let messages = gtk::Grid::builder().margin_top(4).margin_bottom(12).valign(gtk::Align::End).build();
+        // Under the last message, room to say who's typing.
+        let messages = gtk::Grid::builder().margin_top(4).margin_bottom(26).valign(gtk::Align::End).build();
         let clamp = adw::Clamp::builder().maximum_size(1000).tightening_threshold(600).child(&messages).build();
         let scroller = gtk::ScrolledWindow::builder()
             .child(&clamp)
@@ -493,6 +512,7 @@ impl ConversationView {
             .xalign(0.0)
             .yalign(0.5)
             .ellipsize(gtk::pango::EllipsizeMode::End)
+            .single_line_mode(true)
             .can_target(false)
             .build();
         hint.add_css_class("composer-hint");
@@ -540,7 +560,7 @@ impl ConversationView {
         let composer = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
             .spacing(4)
-            .margin_top(6)
+            .margin_top(2)
             .margin_bottom(12)
             .margin_start(12)
             .margin_end(12)
@@ -551,9 +571,7 @@ impl ConversationView {
         composer.append(&mic);
         composer.append(&send);
 
-        let typing = gtk::Label::builder().xalign(0.0).margin_start(20).margin_top(4).visible(false).build();
-        typing.add_css_class("typing");
-        typing.add_css_class("dim-label");
+        let typing = gtk::Label::builder().ellipsize(gtk::pango::EllipsizeMode::End).css_classes(["typing"]).build();
         let reply_label =
             gtk::Label::builder().xalign(0.0).hexpand(true).ellipsize(gtk::pango::EllipsizeMode::End).build();
         let cancel_reply =
@@ -577,7 +595,6 @@ impl ConversationView {
             .visible(false)
             .build();
         let bottom = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        bottom.append(&typing);
         bottom.append(&reply_bar);
         bottom.append(&picked_bar);
         bottom.append(&composer);
@@ -608,6 +625,24 @@ impl ConversationView {
             .can_target(false)
             .build();
         over.add_overlay(&down);
+        // Over the messages rather than under them: they stay where they are
+        // when someone starts typing, and stops.
+        let typing_shown = gtk::Revealer::builder()
+            .child(&typing)
+            .transition_type(gtk::RevealerTransitionType::Crossfade)
+            .halign(gtk::Align::Start)
+            .margin_start(14)
+            .margin_end(80)
+            .margin_bottom(2)
+            .build();
+        let typing_line = adw::Clamp::builder()
+            .maximum_size(1000)
+            .tightening_threshold(600)
+            .valign(gtk::Align::End)
+            .can_target(false)
+            .child(&typing_shown)
+            .build();
+        over.add_overlay(&typing_line);
         // One set of buttons, moved to whichever message the pointer is on.
         let tools = gtk::Box::builder().halign(gtk::Align::End).valign(gtk::Align::Start).visible(false).build();
         tools.add_css_class("message-tools");
@@ -675,6 +710,7 @@ impl ConversationView {
             moves: Cell::default(),
             moving: Cell::default(),
             menu_at: Cell::new(None),
+            menu_on: RefCell::default(),
             new_from: RefCell::default(),
             actions: RefCell::default(),
             stick_to_bottom: Cell::new(true),
@@ -684,6 +720,7 @@ impl ConversationView {
             placing: Cell::new(false),
             rows: RefCell::default(),
             typing,
+            typing_shown,
             reply_bar,
             reply_label,
             reply_picture,
@@ -1302,8 +1339,11 @@ impl ConversationView {
             [one, two] => format!("{one} and {two} are typing…"),
             _ => "Several people are typing…".into(),
         };
-        self.typing.set_label(&text);
-        self.typing.set_visible(!names.is_empty());
+        // Fading out, it still says who it was.
+        if !names.is_empty() {
+            self.typing.set_label(&text);
+        }
+        self.typing_shown.set_reveal_child(!names.is_empty());
     }
 
     /// Answer `message` with the next one, or stop (`None`).
@@ -1399,7 +1439,7 @@ impl ConversationView {
             _ if conversation.state == ConversationState::Left => String::new(),
             // Who's there, while they fit; the rest are in the details.
             ConversationKind::Group if (1..=3).contains(&names.len()) => format!("{} and you", names.join(", ")),
-            ConversationKind::Group => format!("{} people", names.len() + 1),
+            ConversationKind::Group => people::count(names.len() + 1),
             _ if conversation.members.iter().all(|member| member.verified) && !names.is_empty() => {
                 "Safety number verified".into()
             }
@@ -1808,6 +1848,8 @@ impl ConversationView {
             shown.new = self.new_from.borrow().as_ref() == Some(&message.id);
             let row = match old.remove(&message.id) {
                 Some(row) if row.shown == shown && !row.stale => row,
+                // Its menu would close: once that's done.
+                Some(row) if self.has_menu(&message.id) => Row { stale: true, ..row },
                 // How far it is, as it's sent: not a reason to draw it all.
                 Some(Row { notes: Some(notes), stale: false, shown: before, widget, label, received_at })
                     if before.same_but_for_notes(&shown) && !shown.notes.is_empty() =>
@@ -1982,9 +2024,11 @@ impl ConversationView {
         self.older.set(false);
     }
 
-    /// Draw the newest messages again after going far back.
+    /// Draw the newest messages again after going far back, by a jump or by
+    /// scrolling.
     fn back_to_newest(self: &Rc<Self>) {
-        if self.until.take().is_some() {
+        let many = self.limit.get() > MANY && self.selection.borrow().is_none();
+        if self.until.take().is_some() || many {
             self.limit.set(PAGE);
             self.redraw();
         }
@@ -2216,13 +2260,16 @@ impl ConversationView {
         }
     }
 
-    /// Everything, back to the first message.
+    /// Everything, back to the first message, or as far as that's quick.
     fn select_all(self: &Rc<Self>) {
-        if self.more.get() {
-            self.limit.set(u32::MAX / 2);
-            self.older.set(true);
-            self.reload();
-            self.older.set(false);
+        if self.more.get() && self.limit.get() < MOST_SELECTED {
+            self.limit.set(MOST_SELECTED);
+            self.redraw();
+        }
+        if self.more.get()
+            && let Some(ui) = self.ui.upgrade()
+        {
+            ui.toast("There are more messages than can be selected at once.");
         }
         let selection = {
             let rows = self.rows.borrow();
@@ -2387,6 +2434,7 @@ impl ConversationView {
             let label = gtk::Label::builder()
                 .label(text)
                 .wrap(true)
+                .wrap_mode(gtk::pango::WrapMode::WordChar)
                 .justify(gtk::Justification::Center)
                 .margin_top(10)
                 .margin_bottom(4)
@@ -3031,6 +3079,13 @@ impl ConversationView {
         self.hint.set_visible(!written);
     }
 
+    /// Something here would be lost if Tether quit now: a voice message
+    /// that's being recorded or played, or files that weren't sent yet.
+    pub fn busy(&self) -> bool {
+        let playing = self.playing.borrow().as_ref().is_some_and(|playing| !playing.paused.get());
+        playing || self.recorder.borrow().is_some() || !self.picked.borrow().is_empty()
+    }
+
     /// Leaving this conversation: keep what was being written for next time.
     pub fn stash(&self) {
         let Some(ui) = self.ui.upgrade() else { return };
@@ -3449,7 +3504,7 @@ impl ConversationView {
                     let Some(bubble) = over.upgrade() else { return };
                     let popover = gtk::Popover::new();
                     popover.set_child(Some(&view.common_reactions(&bubble, &id, mine.clone(), &popover)));
-                    view.pop_up(&popover, &bubble);
+                    view.pop_up(&popover, &bubble, &id);
                 }
             ));
             actions.add_action(&react);
@@ -3550,7 +3605,7 @@ impl ConversationView {
             // Goes nowhere when the menu has no place for it.
             popover.add_child(&view.common_reactions(bubble, &id, mine.clone(), popover.upcast_ref()), "reactions");
             popover.set_has_arrow(false);
-            view.pop_up(popover.upcast_ref(), bubble);
+            view.pop_up(popover.upcast_ref(), bubble, &id);
         });
         // From the buttons over the message, at its right end.
         let open = gio::SimpleAction::new("menu", None);
@@ -3610,21 +3665,40 @@ impl ConversationView {
         bubble.add_controller(keys);
     }
 
-    /// Open a popover on a message, where the menu was asked for.
-    fn pop_up(&self, popover: &gtk::Popover, bubble: &gtk::Box) {
-        popover.set_parent(bubble);
+    /// Whether that message's menu is open.
+    fn has_menu(&self, id: &str) -> bool {
+        self.menu_on.borrow().as_ref().is_some_and(|(on, menu)| on == id && menu.is_mapped())
+    }
+
+    /// Open a popover on a message, where the menu was asked for. Until it's
+    /// closed, the message stays as it's drawn.
+    fn pop_up(self: &Rc<Self>, popover: &gtk::Popover, bubble: &gtk::Box, id: &str) {
         if let Some((x, y)) = self.menu_at.get() {
             popover.set_pointing_to(Some(&gdk::Rectangle::new(x, y, 1, 1)));
         }
-        popover.connect_closed(|popover| {
-            // Unparent after any chosen action has run.
-            glib::idle_add_local_once(clone!(
-                #[weak]
-                popover,
-                move || popover.unparent()
-            ));
-        });
-        popover.popup();
+        *self.menu_on.borrow_mut() = Some((id.to_owned(), popover.clone()));
+        popover.connect_closed(clone!(
+            #[weak(rename_to = view)]
+            self,
+            move |popover| {
+                let popover = popover.downgrade();
+                // Another may take its place first, for more reactions.
+                glib::idle_add_local_once(clone!(
+                    #[weak]
+                    view,
+                    move || {
+                        if view.menu_on.borrow().as_ref().map(|(_, open)| open) != popover.upgrade().as_ref() {
+                            return;
+                        }
+                        view.menu_on.take();
+                        if view.rows.borrow().iter().any(|row| row.stale) {
+                            view.reload();
+                        }
+                    }
+                ));
+            }
+        ));
+        dialogs::open_on(popover, bubble.upcast_ref());
     }
 
     /// A row with the usual reactions, and a way to any other, as on phones.
@@ -3688,25 +3762,17 @@ impl ConversationView {
     /// Any emoji, for a reaction to that message. `mine` is there already.
     fn choose_reaction(self: &Rc<Self>, bubble: &gtk::Box, id: &str, mine: Option<String>) {
         let chooser = gtk::EmojiChooser::new();
-        chooser.set_parent(bubble);
-        if let Some((x, y)) = self.menu_at.get() {
-            chooser.set_pointing_to(Some(&gdk::Rectangle::new(x, y, 1, 1)));
-        }
-        let id = id.to_owned();
         chooser.connect_emoji_picked(clone!(
             #[weak(rename_to = view)]
             self,
+            #[to_owned]
+            id,
             move |_, emoji| {
                 // Choosing your current reaction again takes it back.
                 view.react(&id, (mine.as_deref() != Some(emoji)).then(|| emoji.to_owned()));
             }
         ));
-        chooser.connect_closed(|chooser| {
-            // Unparent once it's done closing, not from inside its own signal.
-            let chooser = chooser.clone();
-            glib::idle_add_local_once(move || chooser.unparent());
-        });
-        chooser.popup();
+        self.pop_up(chooser.upcast_ref(), bubble, id);
     }
 
     /// Change a message of yours where it is: its text turns into a box.
@@ -3797,6 +3863,16 @@ impl ConversationView {
 
     /// Stop editing, saving what's in the box if `save`.
     fn end_edit(self: &Rc<Self>, save: bool) {
+        let length = self.editing.borrow().as_ref().map_or(0, |editing| {
+            let buffer = editing.editor.buffer();
+            buffer.text(&buffer.start_iter(), &buffer.end_iter(), false).trim().len()
+        });
+        if save && length > MAX_TEXT_SIZE {
+            if let Some(ui) = self.ui.upgrade() {
+                ui.toast(TOO_LONG);
+            }
+            return;
+        }
         let Some(editing) = self.editing.borrow_mut().take() else { return };
         let buffer = editing.editor.buffer();
         let (start, end) = buffer.bounds();
@@ -3868,6 +3944,10 @@ impl ConversationView {
         let buffer = self.input.buffer();
         let (start, end) = buffer.bounds();
         let text = buffer.text(&start, &end, false).trim().to_owned();
+        if text.len() > MAX_TEXT_SIZE {
+            // It stays in the box.
+            return ui.toast(TOO_LONG);
+        }
         if !self.picked.borrow().is_empty() {
             // What's written goes with them, as their caption.
             buffer.set_text("");
@@ -4087,6 +4167,8 @@ impl ConversationView {
         }
     }
 }
+
+const TOO_LONG: &str = "That's too long for one message. Send it in parts, or as a file.";
 
 /// Sending usually takes a moment; only say so when it takes longer.
 const SLOW_SEND: Duration = Duration::from_millis(1500);

@@ -2,7 +2,7 @@
 
 use std::{
     cell::{Cell, RefCell},
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     rc::Rc,
     time::{Duration, Instant},
 };
@@ -231,6 +231,57 @@ const PRESENT: Duration = Duration::from_secs(120);
 /// Older than this when it arrives, a message piled up while Tether was away.
 const PILED_UP_MS: i64 = 60_000;
 
+/// Someone's using this computer, or watching something on the whole screen.
+#[cfg(windows)]
+fn somebody_there() -> bool {
+    use windows_sys::Win32::{
+        System::SystemInformation::GetTickCount,
+        UI::{
+            Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO},
+            Shell::{
+                QUNS_BUSY, QUNS_NOT_PRESENT, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN,
+                SHQueryUserNotificationState,
+            },
+        },
+    };
+    let mut state = 0;
+    let mut last = LASTINPUTINFO { cbSize: size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
+    // SAFETY: both fill in what's given, which is of the right size.
+    unsafe {
+        if SHQueryUserNotificationState(&mut state) == 0 {
+            match state {
+                // Locked, or a screen saver.
+                QUNS_NOT_PRESENT => return false,
+                QUNS_BUSY | QUNS_RUNNING_D3D_FULL_SCREEN | QUNS_PRESENTATION_MODE => return true,
+                _ => {}
+            }
+        }
+        GetLastInputInfo(&mut last) != 0 && GetTickCount().wrapping_sub(last.dwTime) < 300_000
+    }
+}
+
+/// Someone's using this computer, as far as its desktop says: the screen
+/// isn't locked, and it hasn't been left alone.
+#[cfg(not(windows))]
+fn somebody_there() -> bool {
+    let says = |hint: &str| {
+        let bus = gio::bus_get_sync(gio::BusType::System, gio::Cancellable::NONE).ok()?;
+        let answer = bus.call_sync(
+            Some("org.freedesktop.login1"),
+            "/org/freedesktop/login1/session/auto",
+            "org.freedesktop.DBus.Properties",
+            "Get",
+            Some(&("org.freedesktop.login1.Session", hint).to_variant()),
+            None,
+            gio::DBusCallFlags::NONE,
+            1000,
+            gio::Cancellable::NONE,
+        );
+        answer.ok()?.child_value(0).as_variant()?.get::<bool>()
+    };
+    !(says("LockedHint").unwrap_or(false) || says("IdleHint").unwrap_or(false))
+}
+
 /// A conversation as the list shows it.
 #[derive(Clone, PartialEq)]
 struct Listed {
@@ -400,7 +451,7 @@ impl Ui {
         toasts.set_child(Some(&split));
         window.set_content(Some(&toasts));
         let narrow =
-            adw::Breakpoint::new(adw::BreakpointCondition::parse("max-width: 640sp").expect("valid condition"));
+            adw::Breakpoint::new(adw::BreakpointCondition::parse("max-width: 660sp").expect("valid condition"));
         narrow.add_setter(&split, "collapsed", Some(&true.to_value()));
         narrow.add_setter(&first_chat, "visible", Some(&true.to_value()));
         window.add_breakpoint(narrow);
@@ -543,14 +594,21 @@ impl Ui {
         application.connect_shutdown(clone!(
             #[weak]
             ui,
-            move |_| {
-                ui.notifications.close_all();
-                if let Some(view) = &*ui.current.borrow() {
-                    view.keep_draft();
-                }
-            }
+            move |_| ui.finish()
         ));
         ui
+    }
+
+    /// Tether is about to be gone: what can't wait for the next time.
+    fn finish(&self) {
+        if let Some(view) = &*self.current.borrow() {
+            view.keep_draft();
+        }
+        // Gone at once, whatever it takes to leave a call.
+        self.window.set_visible(false);
+        gtk::prelude::WidgetExt::display(&self.window).flush();
+        self.calls.quit();
+        self.notifications.close_all();
     }
 
     /// Closing the window leaves Tether running, so messages and calls still
@@ -678,7 +736,7 @@ impl Ui {
             Event::SignedOut => self.show_signed_out(),
             // The server was wrong about that.
             Event::ConversationsChanged if self.signed_out.get() && !self.client.signed_out() => {
-                crate::start_over();
+                crate::start_over(&[]);
                 self.application.quit();
             }
             Event::ConversationsChanged => {
@@ -744,6 +802,19 @@ impl Ui {
     /// Someone's at the window now.
     fn present(&self) -> bool {
         self.window.is_active() && self.touched.get().elapsed() < PRESENT
+    }
+
+    /// Nobody would notice if Tether were gone for a moment: its window is
+    /// closed, or nobody's at the computer, and nothing is going on in it.
+    pub fn unused(&self) -> bool {
+        const CLOSED: Duration = Duration::from_secs(60);
+        const LEFT_OPEN: Duration = Duration::from_secs(600);
+        let open = self.window.is_visible();
+        let left = self.touched.get().elapsed() >= if open { LEFT_OPEN } else { CLOSED };
+        let still = left && !(open && (self.window.visible_dialog().is_some() || somebody_there()));
+        let picked = || self.drafts.borrow().values().any(Draft::has_files);
+        let busy = || self.current.borrow().as_ref().is_some_and(|view| view.busy());
+        still && !self.calls.busy() && !picked() && !busy()
     }
 
     /// Someone's looking at this conversation, and no call covers it.
@@ -1254,14 +1325,29 @@ impl Ui {
                 .map(|row| row.widget_name());
             let mut old: HashMap<String, (Listed, gtk::ListBoxRow)> =
                 self.rows.take().into_iter().map(|row| (row.0.conversation.id.clone(), row)).collect();
-            self.list.remove_all();
+            // Only what's different is taken out: with hundreds of chats, all
+            // of them would take a while each time someone types.
+            let same = |shown: &&Listed| old.get(&shown.conversation.id).is_some_and(|(before, _)| before == *shown);
+            let same: HashSet<&str> = wanted.iter().filter(same).map(|shown| shown.conversation.id.as_str()).collect();
+            old.retain(|id, (_, row)| {
+                let stays = same.contains(id.as_str());
+                if !stays {
+                    self.list.remove(row);
+                }
+                stays
+            });
             let mut rows = Vec::with_capacity(wanted.len());
-            for shown in wanted {
+            for (at, shown) in (0..).zip(wanted) {
                 let row = match old.remove(&shown.conversation.id) {
-                    Some((before, row)) if before == shown => row,
-                    _ => conversation_row(self, &shown),
+                    Some((_, row)) => row,
+                    None => conversation_row(self, &shown),
                 };
-                self.list.append(&row);
+                if self.list.row_at_index(at).as_ref() != Some(&row) {
+                    if row.parent().is_some() {
+                        self.list.remove(&row);
+                    }
+                    self.list.insert(&row, at);
+                }
                 rows.push((shown, row));
             }
             let refocus = rows.iter().find(|(_, row)| Some(row.widget_name()) == focused).map(|(_, row)| row.clone());
@@ -1411,7 +1497,7 @@ impl Ui {
         action("link-device", Box::new(|ui| drop(glib::spawn_future_local(ui.link_device()))));
         action("account", Box::new(|ui| settings::show(&ui, settings::Page::Account)));
         action("notifications", Box::new(|ui| settings::show(&ui, settings::Page::Notifications)));
-        action("microphone", Box::new(|ui| settings::show(&ui, settings::Page::Microphone)));
+        action("sound", Box::new(|ui| settings::show(&ui, settings::Page::Sound)));
         action("about", Box::new(|ui| dialogs::about(&ui.window)));
         action("quit", Box::new(|ui| ui.application.quit()));
         action("shortcuts", Box::new(|ui| dialogs::shortcuts(&ui.window)));
@@ -1514,7 +1600,7 @@ impl Ui {
     fn erase(&self) -> anyhow::Result<()> {
         let profile = std::env::var("TETHER_PROFILE").ok().filter(|profile| !profile.is_empty());
         std::fs::write(keystore::data_dir(profile.as_deref()).join(DELETED), "")?;
-        crate::start_over();
+        crate::start_over(&[]);
         self.application.quit();
         Ok(())
     }
@@ -1713,7 +1799,8 @@ fn conversation_row(ui: &Rc<Ui>, shown: &Listed) -> gtk::ListBoxRow {
     let row_box = gtk::Box::new(gtk::Orientation::Horizontal, 12);
     row_box.append(&pictures::avatar(44, &conversation.title, picture.as_ref()));
     row_box.append(&text);
-    let row = gtk::ListBoxRow::builder().child(&row_box).build();
+    // Some texts are far higher than a line, with accents over accents.
+    let row = gtk::ListBoxRow::builder().child(&row_box).overflow(gtk::Overflow::Hidden).build();
     row.add_css_class("chat-row");
     if conversation.unread > 0 || conversation.marked_unread {
         row.add_css_class("unread");
@@ -1724,14 +1811,12 @@ fn conversation_row(ui: &Rc<Ui>, shown: &Listed) -> gtk::ListBoxRow {
         clone!(
             #[weak]
             ui,
-            #[weak]
-            row,
             #[strong]
             conversation,
             #[upgrade_or]
             None,
-            move || {
-                row.insert_action_group("conv", Some(&actions::group(&ui, &conversation.id)));
+            move |popover| {
+                popover.insert_action_group("conv", Some(&actions::group(&ui, &conversation.id)));
                 Some(actions::menu(&conversation, actions::From::List))
             }
         ),

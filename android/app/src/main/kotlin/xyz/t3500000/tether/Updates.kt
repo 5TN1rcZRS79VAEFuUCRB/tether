@@ -43,7 +43,7 @@ class Updates(private val app: Application, private val scope: CoroutineScope, p
     private val settings get() = app.getSharedPreferences("updates", Context.MODE_PRIVATE)
 
     /**
-     * Look for one, a few times a day at most. Asked of the Tether server,
+     * Look for one, once an hour at most. Asked of the Tether server,
      * which watches the releases: the phone never contacts GitHub just to check.
      */
     fun check() {
@@ -192,7 +192,7 @@ class Updates(private val app: Application, private val scope: CoroutineScope, p
     }
 
     private companion object {
-        const val EVERY = 6 * 60 * 60 * 1000L
+        const val EVERY = 60 * 60 * 1000L
         const val INSTALLING = "installing"
         const val CHANNEL = "updates"
         const val ID = 3

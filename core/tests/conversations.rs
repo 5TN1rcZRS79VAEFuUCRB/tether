@@ -134,7 +134,8 @@ async fn groups_add_remove_and_leave() {
     assert_eq!(dave.conversation(&group).unwrap().title, "Friends");
     assert!(notices(&bob, &group).contains(&"dave joined.".to_string()));
 
-    alice.rename_group(&group, "Old friends").await.unwrap();
+    // Pasted from somewhere, with a line break in it.
+    alice.rename_group(&group, "Old\r\nfriends").await.unwrap();
     sync_all(&everyone).await;
     assert_eq!(carol.conversation(&group).unwrap().title, "Old friends");
 

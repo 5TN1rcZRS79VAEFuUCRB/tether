@@ -10,8 +10,8 @@ use std::{
 use serde::Deserialize;
 use tether_proto::Release;
 
-/// How often to look for a new release.
-const EVERY: Duration = Duration::from_secs(3600);
+/// How often to look for a new release. GitHub answers 60 times an hour.
+const EVERY: Duration = Duration::from_secs(600);
 
 #[derive(Clone, Default)]
 pub struct Releases(Arc<RwLock<Option<Release>>>);
@@ -25,7 +25,7 @@ impl Releases {
         *self.0.write().unwrap() = release;
     }
 
-    /// Check `repo` ("owner/name") now and then every hour, for as long as
+    /// Check `repo` ("owner/name") now and then every ten minutes, for as long as
     /// the server runs. A failed check keeps what the last one found.
     pub async fn watch(self, repo: String, http: reqwest::Client) {
         let mut tick = tokio::time::interval(EVERY);

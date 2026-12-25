@@ -96,10 +96,12 @@ See the [privacy policy](PRIVACY.md) for what the server keeps.
   reaction) says who reacted. People you blocked are listed in the settings, to let back
   in, and a group you're no longer in can be deleted from the list.
   On the phones, hold a chat to pin it, mute it or mark it
-  as unread, drag a message
+  as unread, or drag it to the side to mark it as read or to mute it. Drag a message
   sideways to answer it (to the right on Android, to the left on iPhones and
   iPads), hold one to react, and tap one for its time. An answer can be text,
-  pictures, files or a voice message. Voice messages in a row play one after
+  pictures, files or a voice message. On Android, hold the microphone to record
+  one and let go to send it: slide away to cancel, or up to let go without
+  sending yet, as a tap does. Voice messages in a row play one after
   the other, up to twice as fast. What you pin, mute or mark
   as unread is kept on that device alone. Other Android apps can share
   pictures, files and text into a chat; the first few are in the share sheet itself. On the desktop,
@@ -108,8 +110,10 @@ See the [privacy policy](PRIVACY.md) for what the server keeps.
   Searching happens on the device, in its encrypted database: the server never
   hears what you look for.
 - **Updates**: the apps ask their own Tether server about newer versions, not
-  GitHub. On Android, Windows and Linux a banner by the chats gets and
-  installs one, and Apple updates iPhones. An app
+  GitHub, every hour. On Windows and Linux a new one comes by itself and is
+  put in place while the window is closed or nobody's at the computer, never
+  in a call; a banner by the chats does it right away. On Android the banner
+  gets and installs it, and Apple updates iPhones. An app
   only takes a version signed with the project's key, which neither the
   server nor GitHub has (`core/src/update.rs`).
 - **Formatting**: messages are sent as typed, and shown with the part of
@@ -146,11 +150,16 @@ docker build -f server/Dockerfile -t tether-server .
 docker run -v ./tether.toml:/etc/tether/tether.toml:ro -v tether-data:/data -p 127.0.0.1:8095:8095 tether-server
 ```
 
+A new version opens the old one's database and upgrades it. Stopping the
+server (`docker stop`) lets it finish what it's doing.
+
 Against spam, sign-ups are limited per address and per hour overall, a new
 account can only start conversations with a few new people a day, and
-strangers' first messages arrive as requests. Admin commands (`ban`,
-`unban`, `delete`, `reports`, `resolve`, `invite`, `signups`, `recent`,
-`stats`):
+strangers' first messages arrive as requests. An account that asks for far
+more than the apps do has to wait, and for each device only so much is kept
+(`inbox_items`, and 512 MB at most; the oldest messages go first). Admin
+commands (`ban`, `unban`, `delete`, `reports`, `resolve`, `invite`,
+`signups`, `recent`, `stats`):
 
 ```sh
 tether-server --config tether.toml admin --help
@@ -192,8 +201,7 @@ To install it for your user, with a launcher entry and icon, run
 Without building: releases have an archive for Linux (`linux-x86_64.tar.gz`)
 to unpack and install with the `install.sh` in it. It runs on Debian 13,
 Ubuntu 25.04, Fedora 42, Arch and anything newer. Installed either way, Tether
-then updates itself from its banner. `desktop/linux/bundle.sh` makes that
-archive, with Docker.
+then updates itself. `desktop/linux/bundle.sh` makes that archive, with Docker.
 
 The local database key is kept in the system keyring (GNOME Keyring, KWallet
 or any Secret Service). To try several accounts on one machine, give each a
@@ -206,8 +214,13 @@ their caption. The phone apps work the same way, also with GIFs and pictures
 that come from the keyboard. GIFs move in the chat and on the whole screen,
 unless animations are turned off on the device.
 
-Calls use the microphone and speakers through PulseAudio or PipeWire. Each
-call's media is encrypted with a key only the conversation's devices can
+Calls use the microphone and speakers through PulseAudio or PipeWire: the
+system's default ones, or those chosen in Settings, under Sound, where both can
+be tried. A call that's on follows a change there, and while a chosen one isn't
+plugged in, calls use the default. Ringing and the app's other sounds always
+come from the default speakers.
+
+Each call's media is encrypted with a key only the conversation's devices can
 derive; a person whose device can't decrypt shows as "Can't decrypt" in the
 call window. Click someone to make them large, or double-click for full
 screen, where the buttons hide until the mouse moves. The shortcuts, such as
@@ -217,10 +230,12 @@ The microphone is cleaned of echo and noise, and brought to an even level, on
 the computer itself. The noise is removed by
 [DeepFilterNet](https://github.com/Rikorose/DeepFilterNet), a small neural
 network built into the app; a computer too slow for it falls back to WebRTC's
-simpler noise suppression. Taking out the echo costs some of the voice while
-others talk, so it's only done where the microphone really hears the speakers;
-with headphones on, the voice is left as it is. Every packet of sound also carries copies of the
-two before it, so a poor connection is heard much less.
+simpler noise suppression. It takes music for noise too: to play some into a
+call, through a virtual cable for instance, turn off Remove Background Noise in
+Settings, Sound. Taking out the echo costs some of the voice while others
+talk, so it's only done where the microphone really hears the speakers; with
+headphones on, the voice is left as it is. Every packet of sound also carries
+copies of the two before it, so a poor connection is heard much less.
 
 Screen sharing goes through the desktop's screen-cast portal, so the system
 asks which screen or window to share. The sound of every app on the computer
@@ -246,7 +261,7 @@ every push and keeps the result as a download on the run.
 
 ```powershell
 desktop\windows\bundle.ps1
-iscc /DVersion=0.2.51 desktop\windows\tether.iss
+iscc /DVersion=0.2.52 desktop\windows\tether.iss
 ```
 
 It installs for the current user, without an administrator prompt, and
@@ -262,6 +277,10 @@ account. Screen sharing shows Tether's own list of screens and windows; the
 sound of everything on the computer except Tether goes along with it. HDR
 screens are shared at the brightness Windows shows ordinary windows at
 (needs Direct3D 12; without it they come out too bright).
+
+During a call, the few threads a voice goes through run before everything
+else, so it also arrives whole behind a game that takes every processor, and
+Windows is kept from slowing the app down while its window is out of sight.
 
 ## The Android app
 

@@ -17,10 +17,10 @@ pub fn use_default() -> bool {
     ffi::use_default_microphone()
 }
 
-/// Record from the one with that name whenever it's there, and from the
+/// Record from the one with that id or name whenever it's there, and from the
 /// default one while it isn't. That's only known on Windows; false elsewhere.
-pub fn choose(name: &str) -> bool {
-    ffi::choose_microphone(name)
+pub fn choose(device: &str) -> bool {
+    ffi::choose_microphone(device)
 }
 
 /// Why there's nothing to record.
@@ -47,7 +47,7 @@ pub fn trouble() -> Option<Trouble> {
 
 /// What takes the noise out of the microphone's sound from now on: 10 ms of
 /// it (mono, from -1 to 1) at the given rate, in place. When it returns false,
-/// WebRTC's own noise suppression does the work.
+/// WebRTC's own noise suppression does the work on what it left.
 pub fn set_cleaner(clean: fn(&mut [f32], u32) -> bool) {
     ffi::set_microphone_cleaner(clean);
 }

@@ -25,6 +25,7 @@ use crate::{
     payload::{self, Album, Attachment, Body, CallAction, Envelope},
     provider::Provider,
     seal,
+    sync::IS_CALL,
     todo::{self, Task, Todo},
     views::{
         CallJoin, Content, Conversation, ConversationKind, ConversationState, Event, Message, MessageBody,
@@ -160,6 +161,15 @@ pub(crate) fn free_time(connection: &Connection, conversation_id: &str, at: i64)
     Ok(time)
 }
 
+/// When the newest message of someone else there came.
+fn newest_from_others(connection: &Connection, conversation_id: &str, me: &str) -> Result<i64> {
+    Ok(connection.query_row(
+        "SELECT COALESCE(MAX(received_at), 0) FROM messages WHERE group_id = ?1 AND sender_user_id NOT IN (?2, '')",
+        params![conversation_id, me],
+        |row| row.get(0),
+    )?)
+}
+
 fn set_status(connection: &Connection, conversation_id: &str, message_id: &str, status: MessageStatus) -> Result<()> {
     let status =
         serde_json::to_value(status).ok().and_then(|value| value.as_str().map(str::to_owned)).unwrap_or_default();
@@ -179,13 +189,16 @@ fn username(connection: &Connection, user_id: &str) -> String {
         .unwrap_or_else(|| "someone".into())
 }
 
+/// The longest text a message can have.
+pub const MAX_TEXT_SIZE: usize = 64 * 1024;
+
 /// A message's text as it's sent.
 fn checked_text(text: &str) -> Result<&str> {
     let text = text.trim_end();
     if text.trim().is_empty() {
         return Err(Error::Invalid("The message is empty.".into()));
     }
-    if text.len() > 64 * 1024 {
+    if text.len() > MAX_TEXT_SIZE {
         return Err(Error::Invalid("The message is too long.".into()));
     }
     Ok(text)
@@ -295,27 +308,30 @@ impl Client {
         if let Some(existing) = self.dm_with(&peer.user_id)? {
             return Ok(existing);
         }
-        // One that an earlier try didn't get to the end of.
-        let unfinished: Option<String> = self
-            .db()
-            .query_row(
-                "SELECT group_id FROM conversations WHERE dm_peer = ?1 AND state != 'left' ORDER BY created_at",
-                params![peer.user_id],
-                |row| row.get(0),
-            )
-            .optional()?;
-        let id = match unfinished {
+        let id = match self.unfinished_dms(&peer.user_id)?.into_iter().next() {
             Some(id) => id,
-            None => {
-                let id = self.new_group(ConversationKind::Dm, None).await?;
-                self.db()
-                    .execute("UPDATE conversations SET dm_peer = ?2 WHERE group_id = ?1", params![id, peer.user_id])?;
-                id
-            }
+            None => self.new_dm(&peer.user_id).await?,
         };
         self.mark_contacts(std::slice::from_ref(&peer.user_id))?;
         self.finish_dm(&id).await?;
         self.emit(Event::ConversationsChanged);
+        Ok(id)
+    }
+
+    /// Those with someone that an earlier try didn't get to the end of, the
+    /// oldest first.
+    pub(crate) fn unfinished_dms(&self, user_id: &str) -> Result<Vec<String>> {
+        Ok(self
+            .db()
+            .prepare("SELECT group_id FROM conversations WHERE dm_peer = ?1 AND state != 'left' ORDER BY created_at")?
+            .query_map(params![user_id], |row| row.get(0))?
+            .collect::<std::result::Result<_, _>>()?)
+    }
+
+    /// A new one with only this device in it so far (see `finish_dm`).
+    pub(crate) async fn new_dm(&self, user_id: &str) -> Result<String> {
+        let id = self.new_group(ConversationKind::Dm, None).await?;
+        self.db().execute("UPDATE conversations SET dm_peer = ?2 WHERE group_id = ?1", params![id, user_id])?;
         Ok(id)
     }
 
@@ -349,6 +365,11 @@ impl Client {
     /// that the other isn't in yet: that's taken up again when it's needed.
     pub(crate) async fn tell_meta(&self, id: &str) -> Result<()> {
         self.settle_pending_commit(id).await?;
+        // This device doesn't know yet either. Whoever it added hears it from
+        // the others, or from this one when it does.
+        if self.conversation_kind(id)? == ConversationKind::Pending {
+            return Ok(());
+        }
         let peer: Option<String> = self
             .db()
             .query_row("SELECT dm_peer FROM conversations WHERE group_id = ?1", params![id], |row| row.get(0))
@@ -520,16 +541,28 @@ impl Client {
     /// Remove someone (all their devices) from a group.
     pub async fn remove_member(&self, conversation_id: &str, user_id: &str) -> Result<()> {
         let _op = self.inner.op.lock().await;
-        let user_id = user_id.to_owned();
-        self.commit_with_retry(conversation_id, move |group, provider, signer| {
-            let leaves = leaves_of(group, &user_id);
-            if leaves.is_empty() {
-                return Ok(None);
-            }
-            let (commit, welcome, _) = group.remove_members(provider, signer, &leaves).map_err(Error::crypto)?;
-            Ok(Some((commit, welcome)))
-        })
-        .await?;
+        let there = self.in_group(conversation_id, user_id)?;
+        crate::behind::is_to_stay_out(&self.db(), conversation_id, user_id)?;
+        let removed = self
+            .commit_with_retry(conversation_id, |group, provider, signer| {
+                if !group.is_active() {
+                    return Err(left());
+                }
+                let leaves = leaves_of(group, user_id);
+                if leaves.is_empty() {
+                    return Ok(None);
+                }
+                let (commit, welcome, _) = group.remove_members(provider, signer, &leaves).map_err(Error::crypto)?;
+                Ok(Some((commit, welcome)))
+            })
+            .await?;
+        if there && !removed {
+            // Maybe only to be put back (see behind.rs).
+            return Err(Error::Invalid(format!(
+                "Someone else just took {} out. If they come back, try again.",
+                username(&self.db(), user_id)
+            )));
+        }
         self.emit(Event::ConversationsChanged);
         Ok(())
     }
@@ -671,9 +704,11 @@ impl Client {
                 "UPDATE conversations SET state = 'active' WHERE group_id = ?1 AND state = 'request'",
                 params![conversation_id],
             )?;
+            crate::behind::may_ask(&transaction, conversation_id)?;
             // They get this account's picture at the next sync (or with its first message).
             todo::for_group(&transaction, Task::Profile, conversation_id)?;
-            todo::for_group(&transaction, Task::Accepted, conversation_id)?;
+            let until = newest_from_others(&transaction, conversation_id, &self.account().user_id)?;
+            todo::add(&transaction, Task::Accepted, conversation_id, "", &until.to_string())?;
             transaction.commit()?;
         }
         self.inner.news.notify_one();
@@ -681,13 +716,13 @@ impl Client {
         Ok(())
     }
 
-    /// Say a request was accepted here, with a "read" up to its newest message.
-    pub(crate) async fn send_accepted(&self, conversation_id: &str) -> Result<()> {
-        let until: i64 = self.db().query_row(
-            "SELECT COALESCE(MAX(received_at), 0) FROM messages WHERE group_id = ?1 AND sender_user_id NOT IN (?2, '')",
-            params![conversation_id, self.account().user_id],
-            |row| row.get(0),
-        )?;
+    /// Say a request was accepted here, with a "read" up to what was its newest
+    /// message then. An earlier version didn't write down which.
+    pub(crate) async fn send_accepted(&self, conversation_id: &str, until: Option<i64>) -> Result<()> {
+        let until = match until {
+            Some(until) => until,
+            None => newest_from_others(&self.db(), conversation_id, &self.account().user_id)?,
+        };
         self.send_envelope_with(conversation_id, &Envelope::new(Body::Read { until }), false, true).await?;
         self.db().execute(
             "UPDATE conversations SET read_sent = MAX(read_sent, ?2) WHERE group_id = ?1",
@@ -785,9 +820,7 @@ impl Client {
         ) -> Result<Option<(MlsMessageOut, Option<MlsMessageOut>)>>,
     {
         self.settle_pending_commit(conversation_id).await?;
-        if self.still_behind(conversation_id).await? {
-            return Err(Error::Behind);
-        }
+        self.check_not_behind(conversation_id).await?;
         for _ in 0..ATTEMPTS {
             let built = self.change_groups(|_, provider| {
                 let mut group = load_group(provider, conversation_id)?;
@@ -842,8 +875,10 @@ impl Client {
     async fn catch_up_with(&self, conversation_id: &str, epoch: u64) -> Result<()> {
         self.sync_inbox_locked().await?;
         let connection = self.db();
-        // Everything there was is in: what's missing isn't coming.
-        if load_group(&Provider::new(self.crypto(), &connection), conversation_id)?.epoch().as_u64() < epoch {
+        let group = load_group(&Provider::new(self.crypto(), &connection), conversation_id)?;
+        // Everything there was is in: what's missing isn't coming. Unless this
+        // device was taken out, and what came after that isn't its business.
+        if group.is_active() && group.epoch().as_u64() < epoch {
             crate::behind::lost_track(&connection, conversation_id)?;
             self.inner.news.notify_one();
             return Err(Error::Behind);
@@ -861,8 +896,10 @@ impl Client {
     ) -> Result<()> {
         let provider = Provider::new(self.crypto(), connection);
         let before = group_devices(group);
+        let taken = crate::behind::being_taken(connection, group)?;
         group.merge_pending_commit(&provider).map_err(Error::crypto)?;
         let (came, went) = crate::behind::came_and_went(connection, group, &before, crate::now_ms())?;
+        crate::behind::took_out(connection, group, taken)?;
         let me = &self.account().user_id;
         // Not for the people added to a brand-new conversation.
         if before.iter().any(|(user, _)| user != me) {
@@ -952,30 +989,53 @@ impl Client {
         if wanted.is_empty() {
             return Ok(false);
         }
+        let key_packages = self.claim(user_ids, &wanted).await?;
+        if key_packages.is_empty() {
+            return Ok(false);
+        }
+        self.add_claimed(conversation_id, &key_packages, |_| Ok(true)).await
+    }
+
+    /// Get what it takes to add some devices of these people to a group, as
+    /// far as they can be.
+    pub(crate) async fn claim(&self, user_ids: &[String], devices: &[String]) -> Result<Vec<KeyPackage>> {
         let claimed: ClaimedKeyPackages = self
             .api()
             .post(
                 "/v1/keypackages/claim",
-                &ClaimKeyPackages { user_ids: user_ids.to_vec(), device_ids: wanted.clone() },
+                &ClaimKeyPackages { user_ids: user_ids.to_vec(), device_ids: devices.to_vec() },
             )
             .await?;
         let mut key_packages = Vec::new();
-        {
-            let connection = self.db();
-            for claimed in claimed.key_packages {
-                if !wanted.contains(&claimed.device_id) {
-                    continue;
-                }
-                match self.check_key_package(&connection, &claimed.user_id, &claimed.device_id, &claimed.key_package) {
-                    Ok(key_package) => key_packages.push(key_package),
-                    Err(error) => tracing::warn!(device = %claimed.device_id, "skipping a key package: {error}"),
-                }
+        let connection = self.db();
+        for claimed in claimed.key_packages {
+            if !devices.contains(&claimed.device_id) {
+                continue;
+            }
+            match self.check_key_package(&connection, &claimed.user_id, &claimed.device_id, &claimed.key_package) {
+                Ok(key_package) => key_packages.push(key_package),
+                Err(error) => tracing::warn!(device = %claimed.device_id, "skipping a key package: {error}"),
             }
         }
-        if key_packages.is_empty() {
-            return Ok(false);
-        }
+        Ok(key_packages)
+    }
+
+    /// Add devices with what was claimed for them, except those that are in
+    /// the group by now, and as long as they're `wanted` there. Returns
+    /// whether any was added.
+    pub(crate) async fn add_claimed(
+        &self,
+        conversation_id: &str,
+        key_packages: &[KeyPackage],
+        wanted: impl Fn(&Connection) -> Result<bool>,
+    ) -> Result<bool> {
         self.commit_with_retry(conversation_id, |group, provider, signer| {
+            if !group.is_active() {
+                return Err(left());
+            }
+            if !wanted(provider.connection)? {
+                return Ok(None);
+            }
             let present: BTreeSet<String> = group_devices(group).into_iter().map(|(_, device)| device).collect();
             let fresh: Vec<KeyPackage> = key_packages
                 .iter()
@@ -1102,9 +1162,7 @@ impl Client {
             return Err(left());
         }
         self.settle_pending_commit(conversation_id).await?;
-        if self.still_behind(conversation_id).await? {
-            return Err(Error::Behind);
-        }
+        self.check_not_behind(conversation_id).await?;
         for _ in 0..ATTEMPTS {
             // `None` when something else has to happen first.
             let message = self.change_groups(|_, provider| {
@@ -1584,8 +1642,10 @@ impl Client {
         for call_id in ongoing {
             // A room lingers a while after its call ends; that one's over.
             let ended: bool = self.db().query_row(
-                "SELECT EXISTS(SELECT 1 FROM messages WHERE group_id = ?1 AND json_extract(body, '$.type') = 'call'
-                 AND json_extract(body, '$.call_id') = ?2 AND json_extract(body, '$.ended') IS 1)",
+                &format!(
+                    "SELECT EXISTS(SELECT 1 FROM messages WHERE group_id = ?1 AND {IS_CALL}
+                     AND json_extract(body, '$.call_id') = ?2 AND json_extract(body, '$.ended') IS 1)"
+                ),
                 rusqlite::params![conversation_id, call_id],
                 |row| row.get(0),
             )?;
@@ -1650,8 +1710,7 @@ impl Client {
     /// Call off a call that there's another one instead of, as if it never was.
     fn drop_call(&self, conversation_id: &str, call_id: &str) -> Result<()> {
         self.db().execute(
-            "DELETE FROM messages WHERE group_id = ?1
-             AND json_extract(body, '$.type') = 'call' AND json_extract(body, '$.call_id') = ?2",
+            &format!("DELETE FROM messages WHERE group_id = ?1 AND {IS_CALL} AND json_extract(body, '$.call_id') = ?2"),
             params![conversation_id, call_id],
         )?;
         self.emit(Event::ConversationsChanged);
@@ -1730,11 +1789,10 @@ impl Client {
     pub async fn settle_calls(&self, since: i64, until: i64) -> Result<()> {
         let open: Vec<(String, String)> = self
             .db()
-            .prepare(
-                "SELECT group_id, json_extract(body, '$.call_id') FROM messages
-                 WHERE received_at BETWEEN ?1 AND ?2
-                 AND json_extract(body, '$.type') = 'call' AND json_extract(body, '$.ended') IS NOT 1",
-            )?
+            .prepare(&format!(
+                "SELECT group_id, json_extract(body, '$.call_id') FROM messages INDEXED BY messages_calls
+                 WHERE received_at BETWEEN ?1 AND ?2 AND {IS_CALL} AND json_extract(body, '$.ended') IS NOT 1"
+            ))?
             .query_map([since, until], |row| Ok((row.get(0)?, row.get(1)?)))?
             .collect::<rusqlite::Result<_>>()?;
         let mut asked: std::collections::HashMap<String, Option<Vec<String>>> = Default::default();
@@ -1830,27 +1888,27 @@ impl Client {
     pub fn conversation(&self, conversation_id: &str) -> Result<Conversation> {
         let connection = self.db();
         type Row = (String, Option<String>, String, i64, i64, Option<String>, bool, bool, Option<i64>, bool);
+        // Kept ready: the list of chats asks for each of them.
         let (kind, name, state, last_activity, unread, warning, pinned, muted, muted_until, marked): Row = connection
-            .query_row(
+            .prepare_cached(
                 "SELECT kind, name, state, last_activity, unread, warning, pinned,
                  muted AND (muted_until IS NULL OR muted_until > ?2), muted_until, marked AND unread = 0
                  FROM conversations WHERE group_id = ?1",
-                params![conversation_id, crate::now_ms()],
-                |row| {
-                    Ok((
-                        row.get(0)?,
-                        row.get(1)?,
-                        row.get(2)?,
-                        row.get(3)?,
-                        row.get(4)?,
-                        row.get(5)?,
-                        row.get(6)?,
-                        row.get(7)?,
-                        row.get(8)?,
-                        row.get(9)?,
-                    ))
-                },
-            )
+            )?
+            .query_row(params![conversation_id, crate::now_ms()], |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get(5)?,
+                    row.get(6)?,
+                    row.get(7)?,
+                    row.get(8)?,
+                    row.get(9)?,
+                ))
+            })
             .optional()?
             .ok_or_else(|| Error::NotFound("That conversation".into()))?;
         let provider = Provider::new(self.crypto(), &connection);
@@ -1874,25 +1932,20 @@ impl Client {
         members.sort_by(|a, b| a.username.cmp(&b.username));
         let kind: ConversationKind =
             serde_json::from_value(serde_json::Value::String(kind)).unwrap_or(ConversationKind::Pending);
+        let name = name.map(|name| on_one_line(&name)).filter(|name| !name.is_empty());
         let title = match (&kind, name) {
             (ConversationKind::Group, Some(name)) => name,
             _ if members.is_empty() => "Just you".into(),
             _ => members.iter().map(|member| member.username.as_str()).collect::<Vec<_>>().join(", "),
         };
         let last_message = connection
-            .query_row(
+            .prepare_cached(
                 "SELECT body, sender_user_id, status = 'failed', received_at FROM messages
                  WHERE group_id = ?1 ORDER BY received_at DESC LIMIT 1",
-                params![conversation_id],
-                |row| {
-                    Ok((
-                        row.get::<_, String>(0)?,
-                        row.get::<_, String>(1)?,
-                        row.get::<_, bool>(2)?,
-                        row.get::<_, i64>(3)?,
-                    ))
-                },
-            )
+            )?
+            .query_row(params![conversation_id], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, bool>(2)?, row.get::<_, i64>(3)?))
+            })
             .optional()?;
         // A device joining or a change of keys isn't activity anyone would see.
         let last_activity = last_message.as_ref().map_or(last_activity, |(.., received_at)| *received_at);
@@ -1921,12 +1974,8 @@ impl Client {
         if members.iter().any(|member| member.key_changed) {
             warning.get_or_insert_with(|| "Someone's safety number changed. Compare it again.".into());
         }
-        if state == "active" && crate::behind::has_asked(&connection, conversation_id)? {
-            warning = Some(
-                "This device missed something in this chat, and can't read what's new until it's added again. \
-                 That happens by itself once someone else here is online."
-                    .into(),
-            );
+        if state == "active" {
+            warning = crate::behind::warning(&connection, conversation_id, kind)?.or(warning);
         }
         Ok(Conversation {
             id: conversation_id.to_owned(),
@@ -2060,6 +2109,13 @@ impl Client {
     }
 }
 
+/// A group's name as apps show it. Some were pasted with line breaks in them,
+/// which would push apart what's around it.
+fn on_one_line(name: &str) -> String {
+    let words = name.split(|c: char| c.is_whitespace() || c.is_control());
+    words.filter(|word| !word.is_empty()).collect::<Vec<_>>().join(" ")
+}
+
 /// Everyone in a conversation (user ids, this account's included): from its
 /// group, or before this device has joined it, from another device's history.
 pub(crate) fn member_ids(provider: &Provider, connection: &Connection, conversation_id: &str) -> Vec<String> {
@@ -2122,7 +2178,7 @@ fn not_joined() -> Error {
 }
 
 /// The server had no keys for any of someone's devices.
-fn cant_be_reached(names: &str) -> Error {
+pub(crate) fn cant_be_reached(names: &str) -> Error {
     Error::Invalid(format!("{names} can't be reached right now. Try again later."))
 }
 

@@ -82,8 +82,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -139,7 +137,7 @@ fun Viewer(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var sharing by remember { mutableStateOf(false) }
-    Dialog(onClose, DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+    WholeScreen(onClose) {
         var bars by remember { mutableStateOf(true) }
         var zoomed by remember { mutableStateOf(false) }
         /** How far it's been pulled up or down, on its way out. */
@@ -383,7 +381,7 @@ private fun VideoPage(client: TetherClient, attachment: Attachment, current: Boo
 /** A video on the whole screen, by itself: one that's about to be sent. */
 @Composable
 internal fun VideoScreen(film: MediaDataSource, onError: () -> Unit, onClose: () -> Unit) {
-    Dialog(onClose, DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+    WholeScreen(onClose) {
         var bars by remember { mutableStateOf(true) }
         SystemBars(bars)
         Box(Modifier.fillMaxSize().background(Color.Black)) {
