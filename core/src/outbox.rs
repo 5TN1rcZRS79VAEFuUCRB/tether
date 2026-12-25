@@ -260,13 +260,19 @@ impl Client {
             Err(error) if error.is_temporary() => return result.map(drop),
             Err(_) => "failed",
         };
-        self.db().execute(
-            // By the server's clock, like everything received.
-            "UPDATE messages SET status = ?3, received_at = COALESCE(?4, received_at) WHERE group_id = ?1 AND id = ?2",
-            params![conversation_id, message_id, status, result.as_ref().ok()],
-        )?;
-        if let Ok(time) = &result {
-            stay_behind(&self.db(), conversation_id, *time)?;
+        {
+            // All at once: in between, it would come after those behind it.
+            let connection = self.db();
+            let transaction = connection.unchecked_transaction()?;
+            transaction.execute(
+                // By the server's clock, like everything received.
+                "UPDATE messages SET status = ?3, received_at = COALESCE(?4, received_at) WHERE group_id = ?1 AND id = ?2",
+                params![conversation_id, message_id, status, result.as_ref().ok()],
+            )?;
+            if let Ok(time) = &result {
+                stay_behind(&transaction, conversation_id, *time)?;
+            }
+            transaction.commit()?;
         }
         self.changed(conversation_id, message_id);
         // Reactions and the like can go after it.
