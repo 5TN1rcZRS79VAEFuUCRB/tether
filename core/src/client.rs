@@ -817,6 +817,22 @@ impl Client {
         ids.iter().filter_map(|id| person(&connection, id).transpose()).collect()
     }
 
+    /// What the app keeps for itself on this device, such as which
+    /// conversation was open last.
+    pub fn kept(&self, name: &str) -> Result<Option<String>> {
+        let name = format!("app/{name}");
+        Ok(self.db().query_row("SELECT value FROM preferences WHERE name = ?1", [name], |row| row.get(0)).optional()?)
+    }
+
+    pub fn keep(&self, name: &str, value: &str) -> Result<()> {
+        self.db().execute(
+            "INSERT INTO preferences (name, value) VALUES (?1, ?2)
+             ON CONFLICT (name) DO UPDATE SET value = excluded.value",
+            [format!("app/{name}").as_str(), value],
+        )?;
+        Ok(())
+    }
+
     /// Say whether someone is using Tether on this device right now. While
     /// they are, the account's other devices don't notify them of messages.
     pub fn set_in_use(&self, in_use: bool) {

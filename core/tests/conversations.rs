@@ -1016,6 +1016,12 @@ async fn pinned_chats_come_first_and_muting_is_remembered() {
     alice.set_pinned(&bob, false).unwrap();
     assert_eq!(order(), ["dave", "carol", "bob"]);
 
+    // What the app keeps for itself is the last thing it said.
+    assert_eq!(alice.kept("open").unwrap(), None);
+    alice.keep("open", &bob).unwrap();
+    alice.keep("open", &carol).unwrap();
+    assert_eq!(alice.kept("open").unwrap(), Some(carol.clone()));
+
     // Marked as unread, a chat stands out until it's read, without a number.
     let marked = || (alice.conversation(&bob).unwrap().marked_unread, alice.unread_total().unwrap());
     assert_eq!(marked(), (false, 0));

@@ -111,6 +111,7 @@ See the [privacy policy](PRIVACY.md) for what the server keeps.
   press Ctrl+? for the keyboard shortcuts.
   The list there says where there's a call to join and where someone mentioned you.
   Pinned chats go where you drag them.
+  The chat that was open when you quit is open again the next time.
   Searching happens on the device, in its encrypted database: the server never
   hears what you look for.
 - **Updates**: the apps ask their own Tether server about newer versions, not

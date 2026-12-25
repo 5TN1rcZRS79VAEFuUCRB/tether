@@ -236,6 +236,8 @@ pub struct Ui {
 /// as seen. A window left in front with nobody there mustn't mark things
 /// read: that tells the sender "seen", and keeps the phone quiet.
 const PRESENT: Duration = Duration::from_secs(120);
+/// What the core keeps the open conversation under.
+const OPEN: &str = "open";
 /// Older than this when it arrives, a message piled up while Tether was away.
 const PILED_UP_MS: i64 = 60_000;
 
@@ -533,6 +535,7 @@ impl Ui {
                 // Back to the list on a narrow window.
                 if ui.split.is_collapsed() {
                     ui.leave_current();
+                    ui.keep_open("");
                     ui.queue_refresh();
                 }
             }
@@ -565,6 +568,7 @@ impl Ui {
             }
         ));
         ui.refresh_list();
+        ui.reopen();
         ui.show_quiet();
         ui.watch_clock();
         ui.watch_use();
@@ -1514,11 +1518,33 @@ impl Ui {
         self.empty.set(None);
         self.show_page(view.root(), &view.title());
         *self.current.borrow_mut() = Some(view.clone());
+        self.keep_open(id);
         self.split.set_show_content(true);
         self.read(id);
         self.fetch_media(id);
         view.focus_composer();
         self.queue_refresh();
+    }
+
+    /// Open the conversation that was open when Tether quit. Not one with
+    /// something new in it: that would be read without anyone choosing to,
+    /// and tell whoever wrote it so. A narrow window has the list first.
+    fn reopen(self: &Rc<Self>) {
+        let Ok(Some(id)) = self.client.kept(OPEN) else { return };
+        let read = self.client.conversation(&id).is_ok_and(|conversation| {
+            conversation.unread == 0 && !conversation.marked_unread && conversation.state == ConversationState::Active
+        });
+        let listed = self.rows.borrow().iter().any(|(shown, _)| shown.conversation.id == id);
+        if read && listed && (self.window.is_maximized() || self.window.default_width() >= 640) {
+            self.open(&id);
+        }
+    }
+
+    /// Remember which conversation is open, for the next time.
+    fn keep_open(&self, id: &str) {
+        if let Err(error) = self.client.keep(OPEN, id) {
+            tracing::info!("couldn't remember the open chat: {error}");
+        }
     }
 
     /// Show the empty page (after leaving a conversation, for example).
@@ -1528,6 +1554,7 @@ impl Ui {
             view.close_details();
         }
         self.show_empty();
+        self.keep_open("");
         self.split.set_show_content(false);
         self.queue_refresh();
     }
