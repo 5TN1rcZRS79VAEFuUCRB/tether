@@ -885,10 +885,7 @@ mod tests {
         time::Duration,
     };
 
-    use livekit::webrtc::{
-        prelude::{VideoBuffer, VideoResolution},
-        video_source::native::NativeVideoSource,
-    };
+    use livekit::webrtc::{prelude::VideoResolution, video_source::native::NativeVideoSource};
 
     use super::{
         Capture, Fit, Frame, FrameSlot, Latest, Outputs, SETTLED_AFTER, STALLED_AFTER, Watch, drawn_area, empty_edges,
@@ -1044,6 +1041,7 @@ mod tests {
     #[test]
     #[ignore = "needs a desktop casting a window"]
     fn rig_counts_pictures() {
+        use livekit::webrtc::prelude::VideoBuffer as _;
         use std::{
             hash::{DefaultHasher, Hash, Hasher},
             os::fd::AsRawFd,
