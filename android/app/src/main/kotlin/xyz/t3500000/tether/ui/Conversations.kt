@@ -33,6 +33,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -45,6 +46,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.outlined.DeleteOutline
@@ -58,6 +60,7 @@ import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
@@ -147,6 +150,8 @@ fun Conversations(
     onOpen: (String, String?) -> Unit,
     /** Close the one beside the list. */
     onClose: () -> Unit,
+    /** Get into the call going on in a chat. */
+    onJoin: (String, String) -> Unit,
     onNew: () -> Unit,
     onAccount: () -> Unit,
 ) {
@@ -154,6 +159,7 @@ fun Conversations(
     var conversations by remember { mutableStateOf(tether.listed) }
     var typing by remember { mutableStateOf<Map<String, List<String>>>(emptyMap()) }
     val drafts by tether.drafts.collectAsStateWithLifecycle()
+    val call by tether.calls.active.collectAsStateWithLifecycle()
     var search by rememberSaveable { mutableStateOf("") }
     val list = rememberLazyListState()
     /** The chat held down: what can be done with it. */
@@ -276,7 +282,9 @@ fun Conversations(
                                 draft = drafts[conversation.id]?.text?.trim()
                                     ?.takeIf { it.isNotEmpty() && conversation.id != selected },
                                 selected = conversation.id == selected,
+                                joined = conversation.id == call?.conversationId,
                                 modifier = Modifier,
+                                onJoin = { onJoin(conversation.id, it) },
                                 onHold = {
                                     haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                     holding = conversation
@@ -590,7 +598,10 @@ private fun ConversationRow(
     typing: List<String>,
     draft: String?,
     selected: Boolean,
+    /** You're in the call that's going on in it. */
+    joined: Boolean,
     modifier: Modifier,
+    onJoin: (String) -> Unit,
     onHold: () -> Unit,
     onClick: () -> Unit,
 ) {
@@ -661,6 +672,11 @@ private fun ConversationRow(
                 if (conversation.pinned) {
                     Icon(Icons.Outlined.PushPin, "Pinned", Modifier.padding(start = 8.dp).size(16.dp), tint = colors.onSurfaceVariant)
                 }
+                if (conversation.mentioned) {
+                    Badge(Modifier.padding(start = 8.dp), containerColor = colors.primary, contentColor = colors.onPrimary) {
+                        Text("@", Modifier.semantics { contentDescription = "Someone mentioned you" }.padding(horizontal = 1.dp))
+                    }
+                }
                 if (unread) {
                     // Quieter for a muted chat.
                     val (behind, on) = if (conversation.muted) colors.outline to colors.surface else colors.primary to colors.onPrimary
@@ -674,6 +690,18 @@ private fun ConversationRow(
                         Text(count, Modifier.semantics { contentDescription = "$count unread" }.padding(horizontal = 2.dp))
                     }
                 }
+            }
+        }
+        val call = conversation.ongoingCall
+        if (call != null && conversation.state == ConversationState.ACTIVE) {
+            Button(
+                { onJoin(call) },
+                Modifier.padding(start = 12.dp).height(36.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = CallGreen, contentColor = Color.White),
+                contentPadding = PaddingValues(horizontal = 14.dp),
+            ) {
+                Icon(Icons.Default.Call, null, Modifier.padding(end = 6.dp).size(16.dp))
+                Text(if (joined) "Return" else "Join")
             }
         }
     }

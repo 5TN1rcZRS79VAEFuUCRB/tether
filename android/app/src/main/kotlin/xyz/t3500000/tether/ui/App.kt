@@ -231,7 +231,7 @@ private fun CallBar(call: Call, calls: Calls, onReturn: () -> Unit) {
     LightSigns(navigation = false)
     Surface(
         Modifier.fillMaxWidth().clickable(onClickLabel = "go back to the call", onClick = onReturn),
-        color = Color(0xFF1E7B4A),
+        color = CallGreen,
         contentColor = Color.White,
         shadowElevation = 4.dp,
     ) {
@@ -338,6 +338,8 @@ private fun Signedin(
                 selected = pages.firstOrNull()?.takeIf { wide && it.startsWith(CHAT) }?.removePrefix(CHAT),
                 onOpen = ::openChat,
                 onClose = { pages = emptyList(); over = emptyList() },
+                // With the camera only if you turn it on.
+                onJoin = { conversation, call -> onJoin(conversation, call, false) },
                 onNew = { pages = listOf(NEW_CHAT); over = emptyList() },
                 onAccount = { pages = listOf(ACCOUNT); over = emptyList() },
             )
@@ -420,6 +422,9 @@ private fun Signedin(
         content()
     }
 }
+
+/** Behind white text: a call that's going on. */
+internal val CallGreen = Color(0xFF1E7B4A)
 
 private const val CHAT = "chat:"
 private const val NEW_CHAT = "new chat"
