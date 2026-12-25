@@ -48,6 +48,10 @@ use crate::{
 
 /// Key packages one device may keep on the server.
 const MAX_KEY_PACKAGES: i64 = 200;
+/// How long a key package has to be good for yet to count, in seconds.
+/// Everyone in a group checks it when they hear that somebody was added,
+/// which may be weeks later.
+const KEY_PACKAGE_MARGIN: u64 = 28 * 24 * 60 * 60;
 /// Inbox items returned per request.
 const INBOX_PAGE: i64 = 200;
 
@@ -672,6 +676,39 @@ async fn user_by_id(
     Ok(Json(state.db.call(move |connection| load_user(connection, "user_id", &user_id)).await?))
 }
 
+/// Whether a stored key package is still good, and for a while.
+fn is_good(crypto: &RustCrypto, bytes: &[u8]) -> (bool, bool) {
+    let key_package = KeyPackageIn::tls_deserialize_exact(bytes)
+        .ok()
+        .and_then(|key_package| key_package.validate(crypto, ProtocolVersion::Mls10).ok());
+    let until = key_package.map(|key_package| key_package.life_time().not_after());
+    (until.is_some(), until.is_some_and(|until| until > now_ms() as u64 / 1000 + KEY_PACKAGE_MARGIN))
+}
+
+/// What to add a device to a group with: one that's good for a while, if need
+/// be the last resort, or else one that's still good at all. The newest first,
+/// as they're good for the longest.
+fn best_key_package(
+    connection: &Connection,
+    crypto: &RustCrypto,
+    device_id: &str,
+) -> rusqlite::Result<Option<(i64, Vec<u8>, bool)>> {
+    let mut statement = connection.prepare(
+        "SELECT id, data, last_resort FROM key_packages WHERE device_id = ?1 ORDER BY last_resort ASC, id DESC",
+    )?;
+    let mut rows = statement.query(params![device_id])?;
+    let mut best = None;
+    while let Some(row) = rows.next()? {
+        let found: (i64, Vec<u8>, bool) = (row.get(0)?, row.get(1)?, row.get(2)?);
+        match is_good(crypto, &found.1) {
+            (_, true) => return Ok(Some(found)),
+            (true, false) => best = best.or(Some(found)),
+            (false, _) => {}
+        }
+    }
+    Ok(best)
+}
+
 /// Parse and check a key package: valid, and made by the uploading device.
 fn check_key_package(crypto: &RustCrypto, bytes: &[u8], caller: &DeviceRef, signature_key: &[u8]) -> AppResult<bool> {
     let key_package = KeyPackageIn::tls_deserialize_exact(bytes)
@@ -721,20 +758,18 @@ async fn upload_key_packages(
                 ));
             }
             let transaction = connection.transaction()?;
-            let stored: i64 = transaction.query_row(
-                "SELECT COUNT(*) FROM key_packages WHERE device_id = ?1 AND last_resort = 0",
-                params![caller.device_id],
-                |row| row.get(0),
-            )?;
-            if stored + request.key_packages.len() as i64 > MAX_KEY_PACKAGES {
-                return Err(AppError::bad_request("too_many", "This device already has enough key packages."));
-            }
             for key_package in &request.key_packages {
                 transaction.execute(
                     "INSERT INTO key_packages (device_id, data, last_resort) VALUES (?1, ?2, 0)",
                     params![caller.device_id, key_package],
                 )?;
             }
+            // The oldest make room: they may not be good any more.
+            transaction.execute(
+                "DELETE FROM key_packages WHERE device_id = ?1 AND last_resort = 0 AND id NOT IN (
+                     SELECT id FROM key_packages WHERE device_id = ?1 AND last_resort = 0 ORDER BY id DESC LIMIT ?2)",
+                params![caller.device_id, MAX_KEY_PACKAGES],
+            )?;
             if let Some(last_resort) = &request.last_resort {
                 transaction.execute(
                     "DELETE FROM key_packages WHERE device_id = ?1 AND last_resort = 1",
@@ -803,19 +838,26 @@ async fn upload_key_packages(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// How many a device has that are good for a while: it makes new ones once
+/// they're few.
 async fn key_package_count(State(state): State<AppState>, Auth(caller): Auth) -> AppResult<Json<KeyPackageCount>> {
-    let (count, last_resort) = state
+    let mut stored: Vec<(Vec<u8>, bool)> = state
         .db
         .call(move |connection| {
-            Ok(connection.query_row(
-                "SELECT COALESCE(SUM(last_resort = 0), 0), COALESCE(SUM(last_resort = 1), 0)
-                 FROM key_packages WHERE device_id = ?1",
-                params![caller.device_id],
-                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
-            )?)
+            Ok(connection
+                .prepare("SELECT data, last_resort FROM key_packages WHERE device_id = ?1")?
+                .query_map(params![caller.device_id], |row| Ok((row.get(0)?, row.get(1)?)))?
+                .collect::<Result<_, _>>()?)
         })
         .await?;
-    Ok(Json(KeyPackageCount { count: count as u32, has_last_resort: last_resort > 0 }))
+    // Checking them takes a moment, so not while the database is held.
+    let crypto = state.crypto.clone();
+    let count = tokio::task::spawn_blocking(move || {
+        stored.retain(|(key_package, _)| is_good(&crypto, key_package).1);
+        let last_resort = stored.iter().filter(|(_, last_resort)| *last_resort).count();
+        KeyPackageCount { count: (stored.len() - last_resort) as u32, has_last_resort: last_resort > 0 }
+    });
+    Ok(Json(count.await.map_err(AppError::internal)?))
 }
 
 /// Count a first conversation with someone toward the day's limit, which is
@@ -870,6 +912,7 @@ async fn claim_key_packages(
         return Err(AppError::bad_request("too_many", "Claim for at most 100 users at once."));
     }
     let limits = (state.config.signup.new_people_first_day, state.config.signup.new_people_per_day);
+    let crypto = state.crypto.clone();
     let claimed = state
         .db
         .call(move |connection| {
@@ -901,15 +944,7 @@ async fn claim_key_packages(
                     if !request.device_ids.is_empty() && !request.device_ids.contains(&device_id) {
                         continue;
                     }
-                    let key_package: Option<(i64, Vec<u8>, bool)> = transaction
-                        .query_row(
-                            "SELECT id, data, last_resort FROM key_packages WHERE device_id = ?1
-                             ORDER BY last_resort ASC, id ASC LIMIT 1",
-                            params![device_id],
-                            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-                        )
-                        .optional()?;
-                    let Some((id, data, last_resort)) = key_package else {
+                    let Some((id, data, last_resort)) = best_key_package(&transaction, &crypto, &device_id)? else {
                         continue;
                     };
                     if !last_resort {
