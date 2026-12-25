@@ -117,6 +117,9 @@ fn camera_sources() -> anyhow::Result<Vec<(String, gst::Element)>> {
                 }
             };
             let kind = element.factory().map(|factory| factory.name().to_string()).unwrap_or_default();
+            if kind == "v4l2src" {
+                keep_pace(&element);
+            }
             let rank = camera_rank(&device, &kind);
             let name = format!("{} ({kind})", device.display_name());
             tracing::info!(camera = name, rank, "found a camera");
@@ -134,6 +137,18 @@ fn camera_sources() -> anyhow::Result<Vec<(String, gst::Element)>> {
         anyhow::bail!("No camera found.");
     }
     Ok(cameras.into_iter().map(|(_, name, element)| (name, element)).collect())
+}
+
+/// Many cameras take twice as long for each picture when it's dim, and come
+/// down to 15 a second or fewer. For a call that's worse than a darker
+/// picture: have this one keep its pace, as browsers do.
+fn keep_pace(camera: &gst::Element) {
+    let controls = gst::Structure::builder("controls")
+        .field("exposure_dynamic_framerate", 0)
+        // As older versions of Linux call it.
+        .field("exposure_auto_priority", 0)
+        .build();
+    camera.set_property("extra-controls", controls);
 }
 
 /// Lower is better: ordinary cameras before infrared-only ones, and opened
