@@ -232,11 +232,11 @@ private struct Finger: UIViewRepresentable {
 
 /// How loud the last few seconds were.
 struct Levels: View {
-    let levels: [Double]
+    let recorder: VoiceRecorder
 
     var body: some View {
         HStack(spacing: 2) {
-            ForEach(Array(levels.enumerated()), id: \.offset) { _, level in
+            ForEach(Array(recorder.levels.enumerated()), id: \.offset) { _, level in
                 Capsule().frame(width: 2.5, height: CGFloat(3 + 19 * level))
             }
         }

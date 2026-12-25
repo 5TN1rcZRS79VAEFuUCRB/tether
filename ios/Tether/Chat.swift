@@ -1660,10 +1660,7 @@ private struct Composer: View {
     }
 
     private var box: some View {
-        MessageField(
-            draft: draft, onEdit: edited, onUp: onEditLast, onReturn: returned,
-            onEscape: replyingTo == nil ? nil : { replyingTo = nil }
-        ) { picks.add(made: $0) }
+        MessageField(draft: draft, onEdit: edited, onUp: onEditLast, onReturn: returned, onEscape: callOff) { picks.add(made: $0) }
             .overlay(alignment: .topLeading) {
                 if draft.empty {
                     Text(to.map { "Message \($0)" } ?? "Message")
@@ -1765,7 +1762,7 @@ private struct Composer: View {
                     .opacity(1 - slid)
                     .padding(.trailing, 20)
             } else {
-                Levels(levels: recorder.levels)
+                Levels(recorder: recorder)
             }
         }
     }
@@ -1790,8 +1787,16 @@ private struct Composer: View {
         keepDraft()
     }
 
+    /// What Escape is for just now.
+    private var callOff: (() -> Void)? {
+        if recorder != nil { return throwAway }
+        if replyingTo != nil { return { replyingTo = nil } }
+        return nil
+    }
+
     /// On a keyboard: takes the name it suggests, or sends.
     private func returned() {
+        if let recorder { return sendRecording(recorder) }
         if let person = meant.first { return draft.finishMention(person.username) }
         if !draft.blank || !picks.ready.isEmpty, picks.preparing.isEmpty { sendText() }
     }
