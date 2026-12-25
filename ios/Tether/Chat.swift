@@ -500,6 +500,8 @@ struct ChatView: View {
         limit += Self.page
         Task {
             await reload()
+            // Where that one is now is known once they're all drawn.
+            await Task.yield()
             var stays = true
             if #available(iOS 18, *) { stays = !following }
             if stays, let oldest { scroll.scrollTo(rowShowing(oldest, in: messages, newFrom: newFrom), anchor: .top) }
@@ -570,7 +572,8 @@ struct ChatView: View {
                 }
             }
         }
-        if reading { try? await client.sendReadReceipt(conversationId: id) }
+        // Nothing waits for that: on a bad connection it takes a while.
+        if reading { Task { try? await client.sendReadReceipt(conversationId: id) } }
     }
 }
 

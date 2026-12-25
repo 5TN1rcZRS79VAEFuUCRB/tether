@@ -379,8 +379,9 @@ fun Chat(
             conversation = loaded
             messages = newest
             withContext(Dispatchers.IO) { runCatching { client.markRead(conversationId) } }
-            // On screen, so the others may hear it was read.
-            runCatching { client.sendReadReceipt(conversationId) }
+            // On screen, so the others may hear it was read. Nothing waits
+            // for that: on a bad connection it takes a while.
+            launch { runCatching { client.sendReadReceipt(conversationId) } }
         }
         reload()
         typing = client.typing(conversationId)
