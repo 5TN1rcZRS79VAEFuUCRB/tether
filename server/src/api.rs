@@ -719,7 +719,9 @@ async fn login(State(state): State<AppState>, Json(request): Json<LoginRequest>)
     Ok(Json(session))
 }
 
-fn load_user(connection: &Connection, by: &str, value: &str) -> AppResult<UserInfo> {
+/// Someone's account as `caller` may see it: what others called their devices
+/// is their own business.
+fn load_user(connection: &Connection, by: &str, value: &str, caller: &DeviceRef) -> AppResult<UserInfo> {
     let query = format!("SELECT user_id, username, identity_key FROM users WHERE {by} = ?1 AND banned = 0");
     let user = connection
         .query_row(&query, params![value], |row| Ok((row.get::<_, String>(0)?, row.get(1)?, row.get(2)?)))
@@ -733,7 +735,7 @@ fn load_user(connection: &Connection, by: &str, value: &str) -> AppResult<UserIn
         .query_map(params![user.0], |row| {
             Ok(DeviceInfo {
                 device_id: row.get(0)?,
-                name: row.get(1)?,
+                name: if user.0 == caller.user_id { row.get(1)? } else { String::new() },
                 platform: row.get(2)?,
                 signature_key: row.get(3)?,
                 certificate: row.get(4)?,
@@ -745,11 +747,11 @@ fn load_user(connection: &Connection, by: &str, value: &str) -> AppResult<UserIn
 
 async fn user_by_name(
     State(state): State<AppState>,
-    _auth: Auth,
+    Auth(caller): Auth,
     Path(username): Path<String>,
 ) -> AppResult<Json<UserInfo>> {
     let username = username.to_lowercase();
-    Ok(Json(state.db.call(move |connection| load_user(connection, "username", &username)).await?))
+    Ok(Json(state.db.call(move |connection| load_user(connection, "username", &username, &caller)).await?))
 }
 
 /// Whether someone else gave up `username` recently: it stays theirs for a
@@ -835,10 +837,10 @@ async fn change_username(
 
 async fn user_by_id(
     State(state): State<AppState>,
-    _auth: Auth,
+    Auth(caller): Auth,
     Path(user_id): Path<String>,
 ) -> AppResult<Json<UserInfo>> {
-    Ok(Json(state.db.call(move |connection| load_user(connection, "user_id", &user_id)).await?))
+    Ok(Json(state.db.call(move |connection| load_user(connection, "user_id", &user_id, &caller)).await?))
 }
 
 /// Parse and check a key package: valid, and made by the uploading device.
@@ -1454,7 +1456,23 @@ async fn receive(headers: &HeaderMap, body: Body, path: &std::path::Path) -> App
     if size == 0 {
         return Err(AppError::bad_request("empty", "The attachment is empty."));
     }
-    let size = body.len() as i64;
+    // It's said to be there, also when the power goes right after.
+    file.sync_all().await.map_err(AppError::internal)?;
+    Ok(size as i64)
+}
+
+async fn upload_blob(
+    State(state): State<AppState>,
+    Auth(caller): Auth,
+    headers: HeaderMap,
+    body: Body,
+) -> AppResult<Json<BlobUploaded>> {
+    let _going: Going = state
+        .uploads
+        .start(&caller.user_id, UPLOADS_AT_ONCE)
+        .ok_or_else(|| AppError::busy("You're uploading a lot at once. Wait a moment."))?;
+    let directory = state.blob_dir();
+    tokio::fs::create_dir_all(&directory).await.map_err(AppError::internal)?;
     let quota = state.config.quota.storage_bytes as i64;
     let blob_id = random_token(16);
     let id = blob_id.clone();
@@ -2093,7 +2111,7 @@ fn count_code(state: &AppState, caller: &DeviceRef) -> AppResult<()> {
 
 async fn link_info(
     State(state): State<AppState>,
-    _auth: Auth,
+    Auth(caller): Auth,
     Path(link_id): Path<String>,
 ) -> AppResult<Json<LinkInfo>> {
     count_code(&state, &caller)?;
