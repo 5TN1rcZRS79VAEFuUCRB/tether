@@ -942,3 +942,31 @@ async fn a_call_sent_twice_rings_once() {
     sync_all(&[&bob, &alice, &bob]).await;
     assert_eq!(rings(&mut events), 1);
 }
+
+/// Accepting a request tells that it was read. Without a connection that's
+/// told later: not about what was said since then.
+#[tokio::test(flavor = "multi_thread")]
+async fn accepting_a_request_offline_reads_only_what_was_there() {
+    let server = server("").await;
+    let line = BadConnection::to(&server).await;
+    let phone = server.register_over(&line, "alice", "phone").await;
+    let laptop = server.link(&phone, "laptop").await;
+    let bob = server.register("bob", "phone").await;
+    let dm = bob.start_dm("alice").await.unwrap();
+    let one = bob.send_text(&dm, "one").await.unwrap();
+    sync_all(&[&phone, &laptop, &bob]).await;
+    line.set_offline(true);
+    phone.accept_request(&dm).unwrap();
+    phone.mark_read(&dm).unwrap();
+    assert!(phone.sync().await.is_err());
+    let two = bob.send_text(&dm, "two").await.unwrap();
+    laptop.sync().await.unwrap();
+    line.set_offline(false);
+    sync_all(&[&phone, &laptop, &bob]).await;
+    let seen = |message: &Message| bob.message(&dm, &message.id).unwrap().unwrap().seen_by;
+    assert_eq!((seen(&one), seen(&two)), (1, 0));
+    for client in [&phone, &laptop] {
+        assert_eq!(client.conversation(&dm).unwrap().state, ConversationState::Active);
+        assert_eq!(client.conversation(&dm).unwrap().unread, 1);
+    }
+}

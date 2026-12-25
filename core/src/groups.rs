@@ -160,6 +160,15 @@ pub(crate) fn free_time(connection: &Connection, conversation_id: &str, at: i64)
     Ok(time)
 }
 
+/// When the newest message of someone else there came.
+fn newest_from_others(connection: &Connection, conversation_id: &str, me: &str) -> Result<i64> {
+    Ok(connection.query_row(
+        "SELECT COALESCE(MAX(received_at), 0) FROM messages WHERE group_id = ?1 AND sender_user_id NOT IN (?2, '')",
+        params![conversation_id, me],
+        |row| row.get(0),
+    )?)
+}
+
 fn set_status(connection: &Connection, conversation_id: &str, message_id: &str, status: MessageStatus) -> Result<()> {
     let status =
         serde_json::to_value(status).ok().and_then(|value| value.as_str().map(str::to_owned)).unwrap_or_default();
@@ -673,7 +682,8 @@ impl Client {
             )?;
             // They get this account's picture at the next sync (or with its first message).
             todo::for_group(&transaction, Task::Profile, conversation_id)?;
-            todo::for_group(&transaction, Task::Accepted, conversation_id)?;
+            let until = newest_from_others(&transaction, conversation_id, &self.account().user_id)?;
+            todo::add(&transaction, Task::Accepted, conversation_id, "", &until.to_string())?;
             transaction.commit()?;
         }
         self.inner.news.notify_one();
@@ -681,13 +691,13 @@ impl Client {
         Ok(())
     }
 
-    /// Say a request was accepted here, with a "read" up to its newest message.
-    pub(crate) async fn send_accepted(&self, conversation_id: &str) -> Result<()> {
-        let until: i64 = self.db().query_row(
-            "SELECT COALESCE(MAX(received_at), 0) FROM messages WHERE group_id = ?1 AND sender_user_id NOT IN (?2, '')",
-            params![conversation_id, self.account().user_id],
-            |row| row.get(0),
-        )?;
+    /// Say a request was accepted here, with a "read" up to what was its newest
+    /// message then. An earlier version didn't write down which.
+    pub(crate) async fn send_accepted(&self, conversation_id: &str, until: Option<i64>) -> Result<()> {
+        let until = match until {
+            Some(until) => until,
+            None => newest_from_others(&self.db(), conversation_id, &self.account().user_id)?,
+        };
         self.send_envelope_with(conversation_id, &Envelope::new(Body::Read { until }), false, true).await?;
         self.db().execute(
             "UPDATE conversations SET read_sent = MAX(read_sent, ?2) WHERE group_id = ?1",

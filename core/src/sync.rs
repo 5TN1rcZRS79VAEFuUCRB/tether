@@ -1119,7 +1119,7 @@ impl Client {
             }
             Task::Renamed => self.send_envelope_with(id, &Envelope::new(Body::Profile), false, true).await.map(drop),
             Task::Name => self.look_up_name(about).await,
-            Task::Accepted => self.send_accepted(id).await,
+            Task::Accepted => self.send_accepted(id, todo.detail.parse().ok()).await,
             Task::KeyPackages => self.replenish_key_packages().await,
         }
     }
