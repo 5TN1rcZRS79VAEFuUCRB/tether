@@ -1106,6 +1106,7 @@ struct MessageRow: View {
             case .text(let text, _):
                 answers
                 Button("Copy Text", systemImage: "doc.on.doc") { UIPasteboard.general.string = text }
+                CopyLinks(text: text)
                 Button("Select Text", systemImage: "text.cursor") { onAction(.select) }
             case .attachment(let attachment):
                 answers
@@ -1329,20 +1330,77 @@ private struct QuoteView: View {
     }
 }
 
+/// For the links in a message: holding one opens the message's menu.
+private struct CopyLinks: View {
+    let text: String
+
+    var body: some View {
+        // Copying all of it does the same when it's nothing but a link.
+        let whole = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let found = links.filter { $0 != whole }
+        if found.count == 1 {
+            Button("Copy Link", systemImage: "link") { UIPasteboard.general.string = found[0] }
+        } else if found.count > 1 {
+            Menu("Copy Link", systemImage: "link") {
+                ForEach(found, id: \.self) { link in Button(link) { UIPasteboard.general.string = link } }
+            }
+        }
+    }
+
+    private var links: [String] {
+        var found: [String] = []
+        for block in formatText(text: text, people: []) {
+            var spans: [TextSpan] = []
+            switch block {
+            case .paragraph(let words), .quote(let words): spans = words
+            case .item(_, _, let words): spans = words
+            case .code: break
+            }
+            for link in spans.compactMap(\.link) where !found.contains(link) { found.append(link) }
+        }
+        return found
+    }
+}
+
 private struct SelectTextView: View {
     let text: String
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         NavigationStack {
-            // A text view selects word by word; SwiftUI's Text only copies it all.
-            TextEditor(text: .constant(text))
-                .padding(.horizontal)
+            SelectableText(text: text)
+                .ignoresSafeArea(edges: .bottom)
                 .navigationTitle("Select Text")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
         }
+        .presentationDetents([.medium, .large])
     }
+}
+
+/// A text view selects word by word; SwiftUI's Text only copies it all. It
+/// starts with everything selected.
+private struct SelectableText: UIViewRepresentable {
+    let text: String
+
+    func makeUIView(context: Context) -> UITextView {
+        let view = UITextView()
+        view.isEditable = false
+        view.font = .preferredFont(forTextStyle: .body)
+        view.adjustsFontForContentSizeCategory = true
+        view.textContainerInset = UIEdgeInsets(top: 12, left: 12, bottom: 24, right: 12)
+        view.text = text
+        view.accessibilityIdentifier = "select text"
+        Task {
+            // Once it's on the screen.
+            try? await Task.sleep(for: .milliseconds(400))
+            view.becomeFirstResponder()
+            view.selectAll(nil)
+        }
+        return view
+    }
+
+    func updateUIView(_ view: UITextView, context: Context) {}
 }
 
 /// Where the message box was, in a group you're out of.
