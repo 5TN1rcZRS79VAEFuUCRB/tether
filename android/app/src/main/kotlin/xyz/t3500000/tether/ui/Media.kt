@@ -185,6 +185,12 @@ internal fun albumPage(pictures: List<Attachment>): DpSize {
     return DpSize(maxOf(160f, fitted.maxOf { it.first }).dp, maxOf(120f, fitted.maxOf { it.second }).dp)
 }
 
+/** Whole on its album's page, except that it fills one it almost fits: no thin stripes beside it. */
+private fun Attachment.scaleIn(page: DpSize?): ContentScale {
+    val shape = (width?.toFloat() ?: return ContentScale.Fit) / (height?.toFloat() ?: return ContentScale.Fit)
+    return if (page != null && shape / (page.width / page.height) in 0.95f..1.05f) ContentScale.Crop else ContentScale.Fit
+}
+
 /** What the sender said or this phone measured, or else what was loaded. */
 @Composable
 private fun Modifier.chatSize(attachment: Attachment, loaded: ImageBitmap?): Modifier? {
@@ -249,7 +255,7 @@ fun Picture(
             rememberMoving(client, attachment) ?: remember(loaded) { BitmapPainter(loaded) },
             attachment.spoken,
             room.combinedClickable(onClickLabel = "show it larger", onLongClickLabel = "open its menu", onLongClick = onLongPress, onClick = onOpen),
-            contentScale = ContentScale.Fit,
+            contentScale = attachment.scaleIn(page),
         )
     } else if (room != null && !failed) {
         // Its room until it's here, so nothing moves when it comes.
@@ -316,7 +322,7 @@ fun VideoMessage(client: TetherClient, attachment: Attachment, onOpen: () -> Uni
             .semantics { contentDescription = attachment.spoken },
         contentAlignment = Alignment.Center,
     ) {
-        poster?.let { Image(it, null, room, contentScale = ContentScale.Fit) } ?: Box(room)
+        poster?.let { Image(it, null, room, contentScale = attachment.scaleIn(page)) } ?: Box(room)
         PlayMark()
         if (poster == null) rememberFetched(client, attachment)?.let { FetchRing(it, Modifier.size(54.dp)) }
         // One that waits for a tap says how much there is to fetch.
