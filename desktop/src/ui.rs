@@ -1839,13 +1839,12 @@ fn other_row(person: &Person, picture: Option<&gdk::Texture>) -> gtk::ListBoxRow
     let line = gtk::Box::new(gtk::Orientation::Horizontal, 12);
     line.append(&pictures::avatar(32, &person.username, picture));
     line.append(&name);
-    let row = gtk::ListBoxRow::builder()
+    gtk::ListBoxRow::builder()
         .child(&line)
         .name(&person.username)
         .tooltip_text(format!("Message {}", person.username))
         .css_classes(["chat-row"])
-        .build();
-    row
+        .build()
 }
 
 /// A message that was found: where, when, and the words around.
