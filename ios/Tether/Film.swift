@@ -8,7 +8,10 @@ enum Film {
     /// and lower again if that wasn't enough.
     static func shrink(_ from: URL, into: URL, most: Int = Outgoing.most, progress: @escaping (Double) -> Void) async throws {
         let asset = AVURLAsset(url: from)
-        guard let track = try? await asset.loadTracks(withMediaType: .video).first else { throw Outgoing.Failure.tooBig }
+        guard let track = try? await asset.loadTracks(withMediaType: .video).first else {
+            try Task.checkCancellation()
+            throw Outgoing.Failure.tooBig
+        }
         // The first is the ordinary one: newer iPhones add one with sound from all around.
         let sound = try await asset.loadTracks(withMediaType: .audio).first
         let length = try await asset.load(.duration)
