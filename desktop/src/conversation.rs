@@ -295,14 +295,16 @@ struct Shown {
     picture: Option<gdk::Texture>,
     /// In a group, who has read your newest message: their names and pictures.
     seen: Vec<(String, Option<gdk::Texture>)>,
+    /// It's a call that's on, and this computer is in it.
+    in_call: bool,
 }
 
 impl Shown {
     /// Whether two look the same, whatever is written under them.
     fn same_but_for_notes(&self, other: &Self) -> bool {
-        let Self { message, part, time, day, new, heading, notes: _, picture, seen } = self;
-        (message, part, time, day, new, heading)
-            == (&other.message, &other.part, &other.time, &other.day, &other.new, &other.heading)
+        let Self { message, part, time, day, new, heading, notes: _, picture, seen, in_call } = self;
+        (message, part, time, day, new, heading, in_call)
+            == (&other.message, &other.part, &other.time, &other.day, &other.new, &other.heading, &other.in_call)
             && (picture, seen) == (&other.picture, &other.seen)
     }
 }
@@ -1976,6 +1978,7 @@ impl ConversationView {
                 notes: first.shown.notes.clone(),
                 picture: first.shown.picture.clone().filter(|_| !joins),
                 seen: first.shown.seen.clone(),
+                in_call: first.shown.in_call,
             })
         });
         if let Some(shown) = joined {
@@ -2425,7 +2428,7 @@ impl ConversationView {
         noted: bool,
         // Itself, its text and the line under it.
     ) -> (gtk::Widget, Option<gtk::Label>, Option<gtk::Label>) {
-        let Shown { message, part, time, day, new, heading, notes, picture, seen } = shown;
+        let Shown { message, part, time, day, new, heading, notes, picture, seen, in_call } = shown;
         if *part == Part::Follows {
             // Shown with the first of its album.
             return (gtk::Box::new(gtk::Orientation::Vertical, 0).upcast(), None, None);
@@ -2601,7 +2604,7 @@ impl ConversationView {
                 };
                 if !*ended {
                     let (conversation_id, call_id) = (self.id.clone(), call_id.clone());
-                    button("Join", "suggested-action").connect_clicked(clone!(
+                    button(if *in_call { "Return" } else { "Join" }, "suggested-action").connect_clicked(clone!(
                         #[weak]
                         ui,
                         move |_| ui.calls.join(&conversation_id, &call_id)
@@ -4323,6 +4326,8 @@ fn shown(
         },
         picture: if continues { None } else { ui.picture(&message.sender_user_id) },
         seen,
+        in_call: matches!(message.body, MessageBody::Call { ended: false, .. })
+            && ui.calls.joined().as_ref() == Some(&message.conversation_id),
     }
 }
 

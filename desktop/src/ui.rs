@@ -1670,8 +1670,11 @@ impl Ui {
         } else {
             self.update_call_bar();
         }
-        // The list says which chat it's in.
+        // The list says which chat it's in, and the chat what its button does.
         self.queue_refresh();
+        if let Some(view) = self.current.borrow().as_ref() {
+            view.reload();
+        }
     }
 
     /// Show the running call.
