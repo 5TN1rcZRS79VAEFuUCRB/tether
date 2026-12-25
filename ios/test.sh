@@ -38,6 +38,8 @@ for _ in $(seq 30); do "$cli" register bob && break; sleep 1; done
 laptop() {
     until "$cli" accept "Lake trip" 2> /dev/null; do sleep 1; done
     until "$cli" read "Lake trip" | grep -q "are you coming"; do sleep 1; done
+    # Not before she has closed the app: read at once, it would leave no mark in her list.
+    sleep 10
     "$cli" send "Lake trip" "@alice sure"
     until "$cli" read alice | grep -q "link my laptop"; do sleep 1; done
     TETHER_DATA="$work/laptop" "$cli" link --device Laptop > "$work/link.txt" 2>&1 &

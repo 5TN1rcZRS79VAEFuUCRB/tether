@@ -3,6 +3,7 @@ import SwiftUI
 struct ConversationsView: View {
     let client: TetherClient
     @Environment(AppModel.self) private var model
+    @Environment(\.horizontalSizeClass) private var width
     @State private var conversations: [Conversation] = []
     /// The conversation that's open: beside the list on an iPad, over it on an iPhone.
     @State private var open: String?
@@ -82,7 +83,7 @@ struct ConversationsView: View {
                     }
                 }
             }
-            .listStyle(.plain)
+            .chatListStyle(besideChat: width == .regular)
             .safeAreaInset(edge: .top, spacing: 0) { OfflineBar() }
             .searchable(text: $search, isPresented: $searching, prompt: "Search or type a username")
             .background {
@@ -267,6 +268,13 @@ struct ConversationsView: View {
         }
         .buttonStyle(.plain)
         .disabled(starting)
+    }
+}
+
+private extension View {
+    /// Beside a chat, on an iPad, the one that's open lies on a rounded ground.
+    @ViewBuilder func chatListStyle(besideChat: Bool) -> some View {
+        if besideChat { listStyle(.sidebar) } else { listStyle(.plain) }
     }
 }
 
