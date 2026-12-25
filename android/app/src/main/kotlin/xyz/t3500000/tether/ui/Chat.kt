@@ -173,6 +173,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -350,6 +351,21 @@ fun Chat(
             launch { runCatching { client.setTyping(conversationId, it.isNotEmpty()) } }
         }
     }
+    val albums = remember(messages) { albumsOf(messages) }
+    val gone = remember(messages, newFrom) { deletedRuns(messages, newFrom) }
+    // The rest of an album, and of several deleted in a row, takes no room.
+    val third by rememberUpdatedState(
+        messages.indices.asSequence().filter { albums[messages[it].id]?.isEmpty() != true && gone[messages[it].id] != 0 }.elementAtOrNull(2) ?: messages.size,
+    )
+    /** On the way down to what just came in. */
+    var following by remember { mutableStateOf(false) }
+    // Well up from the newest message: past a few of them, or half a screen into a tall one.
+    val away by remember {
+        derivedStateOf {
+            !following && (list.firstVisibleItemIndex > third || list.firstVisibleItemScrollOffset > list.layoutInfo.viewportSize.height / 2)
+        }
+    }
+    var opened by remember(conversationId) { mutableStateOf(false) }
     val screen = context.resources.displayMetrics.heightPixels
     val density = LocalDensity.current
     LaunchedEffect(conversationId, limit) {
@@ -376,6 +392,8 @@ fun Chat(
                 }
                 lastSeen = newest.getOrNull(first + 1)?.id
             }
+            // Before they're in the list: several at once push it well up.
+            if (opened && !away && newest.isNotEmpty() && newest.first().id != messages.firstOrNull()?.id) following = true
             conversation = loaded
             messages = newest
             withContext(Dispatchers.IO) { runCatching { client.markRead(conversationId) } }
@@ -406,13 +424,6 @@ fun Chat(
     }
     // Pictures and videos further up are here before you scroll to them.
     LaunchedEffect(conversationId) { runCatching { client.fetchMedia(conversationId) } }
-    // Well up from the newest message: past a few of them, or half a screen into a tall one.
-    val away by remember {
-        derivedStateOf {
-            list.firstVisibleItemIndex > 2 || list.firstVisibleItemScrollOffset > list.layoutInfo.viewportSize.height / 2
-        }
-    }
-    var opened by remember(conversationId) { mutableStateOf(false) }
     LaunchedEffect(messages.firstOrNull()?.id) {
         val newest = messages.firstOrNull() ?: return@LaunchedEffect
         // It opens where it should by itself.
@@ -421,8 +432,17 @@ fun Chat(
             return@LaunchedEffect
         }
         // Not while reading further up, unless you sent it.
-        if (newest.outgoing) newFrom = null
-        if (newest.outgoing || !away) list.animateScrollToItem(0)
+        if (newest.outgoing) {
+            newFrom = null
+            following = true
+        }
+        if (!following) return@LaunchedEffect
+        try {
+            list.animateScrollToItem(0)
+        } finally {
+            // Not when another one came in meanwhile: then it goes on.
+            if (isActive) following = false
+        }
     }
     LaunchedEffect(away, messages.firstOrNull()?.id) { if (!away) lastSeen = messages.firstOrNull()?.id }
     // The message being changed comes into view, so its box can take the cursor.
@@ -430,8 +450,6 @@ fun Chat(
         val index = messages.indexOfFirst { it.id == editing?.id }
         if (index >= 0) list.animateScrollToItem(index)
     }
-    val albums = remember(messages) { albumsOf(messages) }
-    val gone = remember(messages, newFrom) { deletedRuns(messages, newFrom) }
     // Any of its messages, however far back: what's between is loaded.
     val inCall = tether.calls.active.collectAsStateWithLifecycle().value?.callId
     suspend fun show(id: String) {
