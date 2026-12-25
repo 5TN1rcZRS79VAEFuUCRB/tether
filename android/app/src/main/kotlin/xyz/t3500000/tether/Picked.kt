@@ -156,7 +156,18 @@ object Picked {
      * Copy what another app hands over. A video that's too big to send is made
      * smaller, and [progress] hears how much of it is done, of 1.
      */
-    suspend fun take(context: Context, uri: Uri, progress: (Float) -> Unit): Outgoing = withContext(Dispatchers.IO) {
+    suspend fun take(context: Context, uri: Uri, progress: (Float) -> Unit): Outgoing {
+        val file = newFile(context)
+        try {
+            return withContext(Dispatchers.IO) { take(context, uri, file, progress) }
+        } catch (failure: Throwable) {
+            // Also when it was stopped just as it got ready.
+            file.delete()
+            throw failure
+        }
+    }
+
+    private suspend fun take(context: Context, uri: Uri, file: File, progress: (Float) -> Unit): Outgoing {
         val resolver = context.contentResolver
         val mime = resolver.getType(uri) ?: "application/octet-stream"
         // Keyboards don't name their GIFs.
@@ -169,17 +180,11 @@ object Picked {
                 if (!cursor.isNull(1)) length = cursor.getLong(1)
             }
         }
-        val file = newFile(context)
-        try {
-            // Not every app says how long it is.
-            if (length <= MOST && copy(context, uri, file)) return@withContext Outgoing(name, mime, file, previewOf(mime, file))
-            if (!mime.startsWith("video/")) throw IOException(TOO_BIG)
-            shrink(context, uri, file, progress)
-            Outgoing(name.substringBeforeLast('.') + ".mp4", "video/mp4", file, previewOf("video/mp4", file))
-        } catch (failure: Throwable) {
-            file.delete()
-            throw failure
-        }
+        // Not every app says how long it is.
+        if (length <= MOST && copy(context, uri, file)) return Outgoing(name, mime, file, previewOf(mime, file))
+        if (!mime.startsWith("video/")) throw IOException(TOO_BIG)
+        shrink(context, uri, file, progress)
+        return Outgoing(name.substringBeforeLast('.') + ".mp4", "video/mp4", file, previewOf("video/mp4", file))
     }
 
     /** False if there's more of it than can be sent. */
