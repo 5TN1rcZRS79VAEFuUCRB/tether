@@ -84,10 +84,13 @@ pub struct CallWindow {
     status: RefCell<Option<String>>,
     /// The microphone is on, but there's nothing to hear.
     silent: Cell<bool>,
+    /// They know, and closed the line that says so.
+    silence_known: Cell<bool>,
     /// The line over the tiles that says the most important of it.
     note: gtk::Box,
     note_text: gtk::Label,
     choose_microphone: gtk::Button,
+    close_note: gtk::Button,
     pub microphone: gtk::ToggleButton,
     /// On: hearing nobody.
     pub deafen: gtk::ToggleButton,
@@ -159,6 +162,9 @@ impl CallWindow {
         stage.add_css_class("call-stage");
         let note_text = gtk::Label::builder().ellipsize(gtk::pango::EllipsizeMode::End).build();
         let choose_microphone = gtk::Button::builder().label("Choose Another…").action_name("app.sound").build();
+        let close_note = gtk::Button::builder().icon_name("window-close-symbolic").tooltip_text("Hide").build();
+        close_note.add_css_class("circular");
+        close_note.add_css_class("flat");
         let note = gtk::Box::builder()
             .spacing(px(10))
             .visible(false)
@@ -168,6 +174,7 @@ impl CallWindow {
         note.add_css_class("call-status");
         note.append(&note_text);
         note.append(&choose_microphone);
+        note.append(&close_note);
         let content = gtk::Overlay::builder().child(&stage).build();
         content.add_overlay(&note);
 
@@ -243,9 +250,11 @@ impl CallWindow {
             screen_large: Cell::new(true),
             status: RefCell::default(),
             silent: Cell::default(),
+            silence_known: Cell::default(),
             note,
             note_text,
             choose_microphone,
+            close_note,
             microphone,
             deafen,
             camera,
@@ -301,6 +310,14 @@ impl CallWindow {
             }
         ));
         view.root.add_controller(keys);
+        view.close_note.connect_clicked(clone!(
+            #[weak]
+            view,
+            move |_| {
+                view.silence_known.set(true);
+                view.show_note();
+            }
+        ));
         view.add_person(ME, &format!("{my_name} (you)"), my_picture);
         for (button, words) in [
             (&view.microphone, microphone_words as Words),
@@ -336,6 +353,7 @@ impl CallWindow {
 
     pub fn set_silent(&self, silent: bool) {
         if self.silent.replace(silent) != silent {
+            self.silence_known.set(false);
             self.show_note();
         }
     }
@@ -346,7 +364,7 @@ impl CallWindow {
         // While waiting it's under their name already.
         let alone = self.people() == 0;
         let status = self.status.borrow().clone();
-        let silent = !alone && status.is_none() && self.silent.get();
+        let silent = !alone && status.is_none() && self.silent.get() && !self.silence_known.get();
         let text = match status {
             _ if alone => None,
             Some(status) => Some(status),
@@ -355,6 +373,7 @@ impl CallWindow {
         };
         self.note.set_visible(text.is_some());
         self.choose_microphone.set_visible(silent);
+        self.close_note.set_visible(silent);
         self.note_text.set_label(text.as_deref().unwrap_or_default());
         self.bar_name.set_label(text.as_deref().unwrap_or(&self.title.title()));
     }
