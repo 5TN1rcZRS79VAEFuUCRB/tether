@@ -32,17 +32,6 @@ pub fn zoom() -> f64 {
     })
 }
 
-/// Windows' usual text is 9 points, as in its old programs: small beside what
-/// Tether is drawn for (11, on Linux). Its own new ones have 10.5.
-#[cfg(windows)]
-pub fn larger_text() {
-    let Some(settings) = gtk::Settings::default() else { return };
-    let Some(font) = settings.gtk_font_name() else { return };
-    let mut font = gtk::pango::FontDescription::from_string(&font);
-    font.set_size(font.size() * 7 / 6);
-    settings.set_gtk_font_name(Some(&font.to_str()));
-}
-
 /// libadwaita's buttons, rows and so on: its stylesheet once more, over the
 /// first, with bigger sizes.
 #[cfg(windows)]

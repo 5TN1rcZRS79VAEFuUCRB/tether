@@ -5860,6 +5860,7 @@ dependencies = [
  "libspa-sys",
  "livekit",
  "oo7",
+ "pango",
  "pipewire",
  "rand 0.8.8",
  "serde_json",

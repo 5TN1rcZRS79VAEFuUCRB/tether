@@ -14,6 +14,8 @@ mod details;
 mod devices;
 mod dialogs;
 mod files;
+#[cfg(windows)]
+mod fonts;
 mod forward;
 #[cfg(windows)]
 mod frame;
@@ -179,7 +181,10 @@ fn main() -> glib::ExitCode {
             typed::start();
         }
         #[cfg(windows)]
-        zoom::larger_text();
+        {
+            fonts::larger_text();
+            fonts::mend_emoji();
+        }
         style::load();
         #[cfg(unix)]
         quit_when_told();

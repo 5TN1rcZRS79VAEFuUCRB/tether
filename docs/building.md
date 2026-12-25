@@ -111,7 +111,8 @@ and opens where it was last time (`desktop/src/frame.rs`).
 
 Between 100 and 200 % GTK enlarges only the text there. The rest is done here:
 sizes in the code are those at 100 % and go through `px()`
-(`desktop/src/zoom.rs`), and so do those in the styles.
+(`desktop/src/zoom.rs`), and so do those in the styles. Pango shows boxes for
+some emoji (❤️, ☀️) on Windows; `desktop/src/fonts.rs` helps it.
 
 During a call, the few threads a voice goes through run before everything
 else, so it also arrives whole behind a game that takes every processor, and
