@@ -864,3 +864,50 @@ async fn a_busy_database_skips_nothing() {
     assert_eq!(texts(&bob, &group), ["alice: all here"]);
     assert_eq!(bob.conversation(&group).unwrap().members.len(), 2);
 }
+
+async fn call_server() -> TestServer {
+    let livekit = fake_livekit().await;
+    server(&format!(
+        "[livekit]\nws_url = \"wss://calls.example\"\napi_url = \"{livekit}\"\napi_key = \"key\"\napi_secret = \"{}\"\n",
+        "s".repeat(32)
+    ))
+    .await
+}
+
+/// Bob answers on his tablet. His phone just lost its connection and rings
+/// on, so he declines there: that mustn't end the call he's in.
+#[tokio::test(flavor = "multi_thread")]
+async fn silencing_a_phone_doesnt_end_the_call_answered_elsewhere() {
+    let server = call_server().await;
+    let line = BadConnection::to(&server).await;
+    let alice = server.register("alice", "laptop").await;
+    let phone = server.register_over(&line, "bob", "phone").await;
+    let tablet = server.link(&phone, "tablet").await;
+    let dm = alice.start_dm("bob").await.unwrap();
+    sync_all(&[&phone, &tablet]).await;
+    phone.accept_request(&dm).unwrap();
+    sync_all(&[&phone, &tablet, &alice]).await;
+
+    let call = alice.start_call(&dm, false).await.unwrap().call_id;
+    sync_all(&[&phone, &tablet]).await;
+    line.set_offline(true);
+    tablet.join_call(&dm, &call).await.unwrap();
+    tablet.sync().await.unwrap();
+    phone.end_call(&dm, &call, true).await.unwrap();
+    line.set_offline(false);
+    sync_all(&[&phone, &tablet, &alice]).await;
+    assert!(!phone.anything_to_send().unwrap());
+    let call_there = |client: &Client| match newest(client, &dm).body {
+        MessageBody::Call { ended, record, .. } => (ended, record),
+        other => panic!("{other:?}"),
+    };
+    for client in [&alice, &tablet, &phone] {
+        assert!(!call_there(client).0, "{}", client.account().device_id);
+    }
+    // And his devices agree on what became of it.
+    alice.end_call(&dm, &call, false).await.unwrap();
+    sync_all(&[&phone, &tablet]).await;
+    let ((over, on_phone), (_, on_tablet)) = (call_there(&phone), call_there(&tablet));
+    assert!(over && on_phone.joined && !on_phone.declined, "{on_phone:?}");
+    assert_eq!(on_phone.ended_at, on_tablet.ended_at);
+}

@@ -919,7 +919,12 @@ impl Client {
                 }
             },
             Body::Answered { call_id } => {
+                // Declining it here, which nobody has heard yet, would end it.
+                let declined = outgoing && todo::forget_decline(connection, call_id)?;
                 update_call(connection, conversation_id, call_id, events, |call| {
+                    if declined {
+                        call.go_on();
+                    }
                     call.answer(sender, outgoing, server_time);
                 })?;
                 if outgoing {
@@ -1503,6 +1508,13 @@ impl StoredCall {
         self.ended = true;
         // Unless it's known already; not knowing (`settle_calls`) is no answer.
         self.record.ended_at.get_or_insert(at);
+    }
+
+    /// It wasn't declined after all, so it isn't over.
+    fn go_on(&mut self) {
+        self.ended = false;
+        self.record.ended_at = None;
+        self.record.declined = false;
     }
 
     /// Someone joined. `me`: on one of your devices.
