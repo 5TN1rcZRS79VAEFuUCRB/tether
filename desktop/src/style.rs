@@ -69,6 +69,10 @@ const CSS: &str = r#"
     padding: 8px 10px;
     border-radius: 12px;
 }
+/* Legible over the others. */
+.chat-row.dragged {
+    background: var(--sidebar-bg-color);
+}
 /* Where a chat goes that's being dragged. */
 .chat-row.drop-above {
     box-shadow: inset 0 2px var(--accent-color);

@@ -1913,12 +1913,18 @@ fn make_movable(ui: &Rc<Ui>, row: &gtk::ListBoxRow) {
             if drag.current_event_device().is_some_and(|device| device.source() == gdk::InputSource::Touchscreen) {
                 return None;
             }
+            row.add_css_class("dragged");
             drag.set_icon(Some(&gtk::WidgetPaintable::new(Some(&row))), x as i32, y as i32);
             // Of a kind that nothing else here takes.
             let chat = glib::BoxedAnyObject::new(row.widget_name().to_string());
             Some(gdk::ContentProvider::for_value(&chat.to_value()))
         }
     ));
+    drag.connect_drag_end(|drag, _, _| {
+        if let Some(row) = drag.widget() {
+            row.remove_css_class("dragged");
+        }
+    });
     row.add_controller(drag);
     let drop = gtk::DropTarget::new(glib::BoxedAnyObject::static_type(), gdk::DragAction::MOVE);
     let below = |target: &gtk::DropTarget, y: f64| target.widget().is_some_and(|row| y > f64::from(row.height()) / 2.0);
