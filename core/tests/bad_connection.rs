@@ -943,6 +943,26 @@ async fn a_call_sent_twice_rings_once() {
     assert_eq!(rings(&mut events), 1);
 }
 
+/// Setting up allows for a clock that's minutes off, so calls have to.
+#[tokio::test(flavor = "multi_thread")]
+async fn calls_ring_where_the_clock_is_ahead() {
+    let server = call_server().await;
+    let (line, alice, bob, dm) = alice_and_bob(&server).await;
+    let mut events = alice.events();
+    line.set_clock_ahead(90);
+    bob.start_call(&dm, false).await.unwrap();
+    let changed = server
+        .database()
+        .execute(
+            "UPDATE inbox SET server_time = server_time - 90000 WHERE device_id = ?1",
+            [&alice.account().device_id],
+        )
+        .unwrap();
+    assert!(changed > 0);
+    alice.sync().await.unwrap();
+    assert_eq!(rings(&mut events), 1);
+}
+
 /// Accepting a request tells that it was read. Without a connection that's
 /// told later: not about what was said since then.
 #[tokio::test(flavor = "multi_thread")]

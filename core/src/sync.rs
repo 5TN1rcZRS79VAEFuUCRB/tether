@@ -869,7 +869,9 @@ impl Client {
                             |row| row.get(0),
                         )
                         .optional()?;
-                    let fresh = crate::now_ms() - server_time < RING_WINDOW_MS;
+                    // By the server's clock: this device's can be minutes off.
+                    let now = crate::now_ms() - self.api().clock_skew().unwrap_or_default() * 1000;
+                    let fresh = now - server_time < RING_WINDOW_MS;
                     if !outgoing && fresh && state.as_deref() == Some("active") {
                         events.push(Event::Ring {
                             conversation_id: conversation_id.to_owned(),
