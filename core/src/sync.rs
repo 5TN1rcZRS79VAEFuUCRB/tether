@@ -88,36 +88,23 @@ pub(crate) fn apply_reaction(
     at: Option<i64>,
 ) -> Result<bool> {
     let time = at.unwrap_or_else(crate::now_ms);
-    let changed = if remove {
-        // Kept as an empty one, so that an older history from another device
-        // doesn't bring it back.
-        connection.execute(
-            "UPDATE reactions SET emoji = '', at = ?4
-             WHERE group_id = ?1 AND message_id = ?2 AND user_id = ?3 AND emoji != '' AND (?5 OR at <= ?4)",
-            params![conversation_id, message_id, user, time, at.is_none()],
-        )?
-    } else {
-        if !crate::groups::valid_reaction(emoji) {
-            return Ok(false);
-        }
-        let exists = connection
-            .query_row(
-                "SELECT 1 FROM messages WHERE group_id = ?1 AND id = ?2 AND deleted = 0",
-                params![conversation_id, message_id],
-                |_| Ok(()),
-            )
-            .optional()?
-            .is_some();
-        if !exists {
-            return Ok(false);
-        }
-        connection.execute(
-            "INSERT INTO reactions (group_id, message_id, user_id, emoji, at) VALUES (?1, ?2, ?3, ?4, ?5)
-             ON CONFLICT (group_id, message_id, user_id) DO UPDATE SET emoji = excluded.emoji, at = excluded.at
-             WHERE ?6 OR at <= excluded.at",
-            params![conversation_id, message_id, user, emoji, time, at.is_none()],
-        )?
-    };
+    if !remove && !crate::groups::valid_reaction(emoji) {
+        return Ok(false);
+    }
+    let there = connection
+        .prepare_cached("SELECT 1 FROM messages WHERE group_id = ?1 AND id = ?2 AND deleted = 0")?
+        .exists(params![conversation_id, message_id])?;
+    if !there {
+        return Ok(false);
+    }
+    // One taken back is kept as an empty one, so that an older history from
+    // another device doesn't bring it back.
+    let changed = connection.execute(
+        "INSERT INTO reactions (group_id, message_id, user_id, emoji, at) VALUES (?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT (group_id, message_id, user_id) DO UPDATE SET emoji = excluded.emoji, at = excluded.at
+         WHERE ?6 OR at <= excluded.at",
+        params![conversation_id, message_id, user, if remove { "" } else { emoji }, time, at.is_none()],
+    )?;
     Ok(changed > 0)
 }
 
@@ -230,6 +217,22 @@ pub(crate) fn add_notice(
     Ok(())
 }
 
+/// Another device of yours chose to talk to someone, so you know them here too.
+fn now_contact(connection: &Connection, user_id: &str) -> Result<()> {
+    connection.execute("UPDATE users SET contact = 1 WHERE user_id = ?1 AND blocked = 0", params![user_id])?;
+    if crate::client::person(connection, user_id)?.is_none() {
+        todo::add(connection, Task::Contact, "", user_id, "")?;
+    }
+    Ok(())
+}
+
+/// Who's at the start of a group's tree: who made it, unless they left it.
+fn first_member(group: &MlsGroup) -> Option<String> {
+    let first = group.members().find(|member| member.index.u32() == 0)?;
+    let credential = BasicCredential::try_from(first.credential).ok()?;
+    Some(proto::parse_credential_identity(credential.identity())?.0)
+}
+
 pub(crate) fn username_or(connection: &Connection, user_id: &str, fallback: &str) -> String {
     connection
         .query_row("SELECT username FROM users WHERE user_id = ?1", params![user_id], |row| row.get(0))
@@ -265,7 +268,9 @@ impl Client {
         let merged = {
             let connection = self.db();
             let provider = Provider::new(self.crypto(), &connection);
-            crate::merge::merge_duplicate_dms(&provider, &connection, &self.account().user_id)
+            let me = &self.account().user_id;
+            crate::merge::let_contacts_in(&provider, &connection, me)
+                .and_then(|let_in| Ok(crate::merge::merge_duplicate_dms(&provider, &connection, me)? || let_in))
         };
         match merged {
             Ok(true) => self.emit(Event::ConversationsChanged),
@@ -431,7 +436,16 @@ impl Client {
         let users: BTreeSet<String> = group_devices(&group).into_iter().map(|(user, _)| user).collect();
         let me = &self.account().user_id;
         let others: Vec<&String> = users.iter().filter(|user| *user != me).collect();
-        let trusted = item.sender_user_id == *me
+        // One that another device of yours began: whoever was in it from the
+        // start, you chose. That device may also just be adding this new one
+        // to all it's in, requests as well.
+        let begun = item.sender_user_id == *me && first_member(&group).as_ref() == Some(me);
+        if begun && group.epoch().as_u64() == 1 {
+            for user in &others {
+                now_contact(connection, user)?;
+            }
+        }
+        let trusted = begun
             || others.iter().any(|user| {
                 connection
                     .query_row("SELECT contact FROM users WHERE user_id = ?1 AND blocked = 0", params![user], |row| {
@@ -452,13 +466,11 @@ impl Client {
                 )
                 .optional()?
                 .is_some();
-        // Another of your own devices adds this one to requests too: they're
-        // still that, as the history it was linked with says.
         connection.execute(
             "INSERT INTO conversations (group_id, kind, state, created_at, last_activity) VALUES (?1, 'pending', ?2, ?3, ?3)
              ON CONFLICT (group_id) DO UPDATE SET
-                 state = CASE WHEN ?4 AND state = 'request' THEN state ELSE ?2 END, last_activity = ?3",
-            params![id, state, item.server_time, item.sender_user_id == *me],
+                 state = CASE state WHEN 'active' THEN state ELSE ?2 END, last_activity = ?3",
+            params![id, state, item.server_time],
         )?;
         if trusted && item.sender_user_id != *me {
             todo::for_group(connection, Task::Profile, &id)?;
@@ -536,6 +548,10 @@ impl Client {
                 let after: BTreeSet<String> = group_devices(&group).into_iter().map(|(user, _)| user).collect();
                 let time = item.server_time.to_string();
                 for user in after.difference(&before) {
+                    // Added on another device of yours: you know them.
+                    if sender_user == self.account().user_id {
+                        now_contact(connection, user)?;
+                    }
                     todo::add(connection, Task::Joined, &item.group_id, user, &time)?;
                     todo::for_group(connection, Task::Profile, &item.group_id)?;
                 }
@@ -577,7 +593,7 @@ impl Client {
             if let Ok(group) = load_group(&provider, conversation_id) {
                 for (user, _) in group_devices(&group) {
                     if user != me {
-                        connection.execute("UPDATE users SET contact = 1 WHERE user_id = ?1", params![user])?;
+                        now_contact(connection, &user)?;
                     }
                 }
             }
@@ -893,6 +909,7 @@ impl Client {
                     &[Task::Read],
                     &[Task::Proposals],
                     &[Task::Verify],
+                    &[Task::Contact],
                     &[Task::Joined, Task::Left],
                     &[Task::Profile],
                     &[Task::Renamed],
@@ -988,6 +1005,10 @@ impl Client {
             Task::AddBack => self.add_back(id, about).await,
             Task::Proposals => self.commit_proposals(id).await,
             Task::Verify => self.verify_members(id).await,
+            Task::Contact => {
+                self.refresh_user(about).await?;
+                now_contact(&self.db(), about)
+            }
             Task::Joined | Task::Left => self.say_who_came_or_went(todo).await,
             Task::Picture => self.fetch_picture(about).await,
             Task::Profile => {

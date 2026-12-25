@@ -42,6 +42,8 @@ pub(crate) enum Task {
     Proposals,
     /// A group whose new members should be checked against their certificates.
     Verify,
+    /// Someone another device of yours chose to talk to, who isn't known here yet.
+    Contact,
     /// Someone joined a group: written there once their name is known.
     Joined,
     /// Someone left it.
@@ -75,6 +77,7 @@ impl Task {
             Self::AddBack => "add_back",
             Self::Proposals => "proposals",
             Self::Verify => "verify",
+            Self::Contact => "contact",
             Self::Joined => "joined",
             Self::Left => "left",
             Self::Picture => "picture",

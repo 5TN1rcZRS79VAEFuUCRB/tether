@@ -49,6 +49,11 @@ pub(crate) struct History {
     conversations: Vec<ConversationRow>,
     messages: Vec<MessageRow>,
     reactions: Vec<ReactionRow>,
+    /// Those that are no more, without an emoji: so an older history from
+    /// another device doesn't bring them back. Apart, as versions up to
+    /// 0.2.48 would show them.
+    #[serde(default)]
+    taken_back: Vec<ReactionRow>,
     read_marks: Vec<ReadMarkRow>,
     pictures: Vec<PictureRow>,
     /// The account's devices (that this one knows of) that read compressed
@@ -305,6 +310,7 @@ fn store_conversations(transaction: &Transaction, history: &History) -> Result<(
              ON CONFLICT (group_id) DO UPDATE SET
                  kind = CASE WHEN kind = 'pending' THEN excluded.kind ELSE kind END,
                  name = COALESCE(name, excluded.name),
+                 state = CASE WHEN state = 'request' AND excluded.state = 'active' THEN 'active' ELSE state END,
                  created_at = MIN(created_at, excluded.created_at),
                  last_activity = MAX(last_activity, excluded.last_activity),
                  read_sent = MAX(read_sent, excluded.read_sent),
@@ -546,10 +552,8 @@ impl Client {
                 });
             }
         }
-        let reactions = rows(
-            &self.db(),
-            "SELECT group_id, message_id, user_id, emoji, at FROM reactions WHERE emoji != ''",
-            |row| {
+        let (reactions, taken_back) =
+            rows(&self.db(), "SELECT group_id, message_id, user_id, emoji, at FROM reactions", |row| {
                 Ok(ReactionRow {
                     group_id: row.get(0)?,
                     message_id: row.get(1)?,
@@ -557,8 +561,9 @@ impl Client {
                     emoji: row.get(3)?,
                     at: row.get(4)?,
                 })
-            },
-        )?;
+            })?
+            .into_iter()
+            .partition(|reaction| !reaction.emoji.is_empty());
         let read_marks = rows(&self.db(), "SELECT group_id, user_id, until FROM read_marks", |row| {
             Ok(ReadMarkRow { group_id: row.get(0)?, user_id: row.get(1)?, until: row.get(2)? })
         })?;
@@ -592,6 +597,7 @@ impl Client {
             conversations,
             messages,
             reactions,
+            taken_back,
             read_marks,
             pictures,
             readers,
@@ -614,7 +620,7 @@ impl Client {
         for messages in history.messages.chunks(CHUNK) {
             store(&|transaction| store_messages(transaction, messages))?;
         }
-        for reactions in history.reactions.chunks(CHUNK) {
+        for reactions in history.reactions.chunks(CHUNK).chain(history.taken_back.chunks(CHUNK)) {
             store(&|transaction| store_reactions(transaction, reactions))?;
         }
         store(&|transaction| store_read_marks(transaction, &history.read_marks))?;
@@ -648,6 +654,7 @@ mod tests {
                 })
                 .collect(),
             reactions: Vec::new(),
+            taken_back: Vec::new(),
             read_marks: Vec::new(),
             pictures: Vec::new(),
             readers: vec!["laptop".into()],

@@ -17,6 +17,7 @@ use crate::{
     Result,
     groups::{load_group, member_ids},
     provider::Provider,
+    todo::{self, Task},
 };
 
 /// Where a conversation's messages show: itself, or the conversation it
@@ -50,6 +51,31 @@ pub(crate) fn remember_call(connection: &Connection, call_id: &str, group_id: &s
         params![call_id, group_id],
     )?;
     Ok(())
+}
+
+/// Someone you know is in it, so it's no request: they may have become a
+/// contact after it came, maybe on another device. Without this, one device
+/// would go on asking about what the others have long let in. Returns whether
+/// there was one.
+pub(crate) fn let_contacts_in(provider: &Provider, connection: &Connection, me: &str) -> Result<bool> {
+    let requests: Vec<String> = connection
+        .prepare_cached("SELECT group_id FROM conversations WHERE state = 'request' AND merged_into IS NULL")?
+        .query_map([], |row| row.get(0))?
+        .collect::<std::result::Result<_, _>>()?;
+    let mut known =
+        connection.prepare_cached("SELECT 1 FROM users WHERE user_id = ?1 AND contact = 1 AND blocked = 0")?;
+    let mut any = false;
+    for id in requests {
+        for user in member_ids(provider, connection, &id).iter().filter(|user| *user != me) {
+            if known.exists(params![user])? {
+                connection.execute("UPDATE conversations SET state = 'active' WHERE group_id = ?1", params![id])?;
+                todo::for_group(connection, Task::Profile, &id)?;
+                any = true;
+                break;
+            }
+        }
+    }
+    Ok(any)
 }
 
 /// Merge direct conversations with the same person. Only once this device

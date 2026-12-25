@@ -144,3 +144,58 @@ async fn leaving_a_group_counts_for_all_your_devices() {
         assert_eq!(client.conversation(&group).unwrap().state, tether_core::ConversationState::Active);
     }
 }
+
+/// Whom you talk to on one device, the others don't ask about.
+#[tokio::test(flavor = "multi_thread")]
+async fn your_devices_agree_on_whom_you_know() {
+    let server = server("").await;
+    let phone = server.register("alice", "phone").await;
+    let laptop = server.link(&phone, "laptop").await;
+    let bob = server.register("bob", "phone").await;
+    let carol = server.register("carol", "phone").await;
+    let dave = server.register("dave", "phone").await;
+    let states = || {
+        let of = |client: &Client| -> Vec<_> {
+            let mut chats: Vec<_> =
+                client.conversations().unwrap().into_iter().map(|chat| (chat.title, chat.state)).collect();
+            chats.sort_by(|(one, _), (other, _)| one.cmp(other));
+            chats
+        };
+        assert_eq!(of(&phone), of(&laptop));
+        of(&phone)
+    };
+    use tether_core::ConversationState::{Active, Request};
+
+    // Bob is asked first; Carol asks, and gets no answer yet.
+    phone.start_dm("bob").await.unwrap();
+    carol.start_dm("alice").await.unwrap();
+    let group = carol.create_group("Trip", &["alice".into(), "dave".into()]).await.unwrap();
+    sync_all(&[&phone, &laptop]).await;
+    sync_all(&[&phone, &laptop]).await;
+    let expected = [("Trip".to_owned(), Request), ("bob".to_owned(), Active), ("carol".to_owned(), Request)];
+    assert_eq!(states(), expected);
+
+    // Someone Alice knows brings her into another one.
+    bob.create_group("Bob's", &["alice".into()]).await.unwrap();
+    // And it turns out she knows someone in Carol's.
+    laptop.start_dm("dave").await.unwrap();
+    sync_all(&[&phone, &laptop, &dave]).await;
+    sync_all(&[&phone, &laptop]).await;
+    let expected = [
+        ("Bob's".to_owned(), Active),
+        ("Trip".to_owned(), Active),
+        ("bob".to_owned(), Active),
+        ("carol".to_owned(), Request),
+        ("dave".to_owned(), Active),
+    ];
+    assert_eq!(states(), expected);
+
+    // A device that comes later knows the same.
+    let tablet = server.link(&phone, "tablet").await;
+    sync_all(&[&phone, &laptop, &tablet]).await;
+    sync_all(&[&phone, &laptop, &tablet]).await;
+    let mut there: Vec<_> = tablet.conversations().unwrap().into_iter().map(|chat| (chat.title, chat.state)).collect();
+    there.sort_by(|(one, _), (other, _)| one.cmp(other));
+    assert_eq!(there, expected);
+    assert_eq!(tablet.conversation(&group).unwrap().state, Active);
+}

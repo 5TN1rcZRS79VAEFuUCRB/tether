@@ -228,6 +228,15 @@ async fn everyone_ends_up_with_the_same() {
         }
     }
 
+    // One that comes last has everything as well.
+    let tablet = phone(&server, "alice", "tablet", Some(&phones[0].client)).await;
+    phones.push(tablet);
+    for _ in 0..3 {
+        for phone in &phones {
+            phone.client.finish_sending().await.unwrap();
+        }
+    }
+
     // A new device gets what came while it was being added this way.
     for upload in [true, false] {
         for phone in &phones {
@@ -311,10 +320,17 @@ async fn everyone_ends_up_with_the_same() {
                 ));
             }
         }
-        let ids: std::collections::BTreeSet<_> = all.iter().map(|(_, chat)| &chat.id).collect();
+        let ids: std::collections::BTreeSet<_> =
+            all.iter().map(|(phone, chat)| format!("{} {} {:?}", phone.name, chat.id, chat.state)).collect();
         let phones: std::collections::BTreeSet<_> = all.iter().map(|(phone, _)| &phone.name).collect();
         if phones.len() != all.len() {
             wrong.push(format!("{name}: shown more than once: {ids:?}"));
+        }
+        for (phone, chat) in chat {
+            let other = all.iter().find(|(other, there)| other.user == phone.user && there.state != chat.state);
+            if let Some((other, there)) = other {
+                wrong.push(format!("{name}: {:?} on {}, {:?} on {}", chat.state, phone.name, there.state, other.name));
+            }
         }
         let mut members: BTreeMap<Vec<String>, Vec<&str>> = BTreeMap::new();
         let mut titles: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
@@ -330,6 +346,48 @@ async fn everyone_ends_up_with_the_same() {
         }
         if name == "the group" && titles.len() > 1 {
             wrong.push(format!("{name}: what it's called: {titles:?}"));
+        }
+    }
+
+    // Whoever reads everything on one device has read it on all, and the
+    // others see it.
+    for phone in phones.iter().filter(|phone| phone.name.ends_with("-phone")) {
+        for chat in phone.client.conversations().unwrap() {
+            phone.client.mark_read(&chat.id).unwrap();
+            phone.client.send_read_receipt(&chat.id).await.unwrap();
+        }
+    }
+    for _ in 0..2 {
+        for phone in &phones {
+            phone.client.finish_sending().await.unwrap();
+        }
+    }
+    for phone in &phones {
+        // A request says nothing about having been read.
+        for chat in phone.client.conversations().unwrap().iter().filter(|chat| chat.state == ConversationState::Active)
+        {
+            if chat.unread > 0 {
+                wrong.push(format!("{} hasn't read {} in {}", phone.name, chat.unread, chat.title));
+            }
+            let sent = phone.client.messages(&chat.id, None, 500).unwrap();
+            let last = sent.iter().rev().find(|message| message.outgoing && message.status == MessageStatus::Sent);
+            // Whoever came later may not have it.
+            let has = |other: &Phone, id: &str| other.client.message(&chat.id, id).unwrap().is_some();
+            let readers = phones.iter().filter(|other| {
+                other.name.ends_with("-phone")
+                    && other.user != phone.user
+                    && chat.members.iter().any(|person| person.username == other.user)
+                    && other.client.conversation(&chat.id).is_ok_and(|chat| chat.state == ConversationState::Active)
+                    && last.is_some_and(|last| has(other, &last.id))
+            });
+            let of = readers.count();
+            if let Some(last) = last
+                && (last.seen_by as usize) < of
+                && !matches!(last.body, MessageBody::Deleted)
+            {
+                let seen = last.seen_by;
+                wrong.push(format!("{}: {} seen by {seen} of {of} in {}", phone.name, last.id, chat.title));
+            }
         }
     }
     for phone in &phones {
