@@ -110,6 +110,8 @@ pub struct ConversationView {
     moving: Cell<bool>,
     /// Where on its message a menu opens.
     menu_at: Cell<Option<(i32, i32)>>,
+    /// The message whose menu is open, and the menu.
+    menu_on: RefCell<Option<(String, gtk::Popover)>>,
     /// The first message that was new when the conversation opened.
     new_from: RefCell<Option<String>>,
     actions: RefCell<Option<gio::SimpleActionGroup>>,
@@ -675,6 +677,7 @@ impl ConversationView {
             moves: Cell::default(),
             moving: Cell::default(),
             menu_at: Cell::new(None),
+            menu_on: RefCell::default(),
             new_from: RefCell::default(),
             actions: RefCell::default(),
             stick_to_bottom: Cell::new(true),
@@ -1808,6 +1811,8 @@ impl ConversationView {
             shown.new = self.new_from.borrow().as_ref() == Some(&message.id);
             let row = match old.remove(&message.id) {
                 Some(row) if row.shown == shown && !row.stale => row,
+                // Its menu would close: once that's done.
+                Some(row) if self.has_menu(&message.id) => Row { stale: true, ..row },
                 // How far it is, as it's sent: not a reason to draw it all.
                 Some(Row { notes: Some(notes), stale: false, shown: before, widget, label, received_at })
                     if before.same_but_for_notes(&shown) && !shown.notes.is_empty() =>
@@ -3449,7 +3454,7 @@ impl ConversationView {
                     let Some(bubble) = over.upgrade() else { return };
                     let popover = gtk::Popover::new();
                     popover.set_child(Some(&view.common_reactions(&bubble, &id, mine.clone(), &popover)));
-                    view.pop_up(&popover, &bubble);
+                    view.pop_up(&popover, &bubble, &id);
                 }
             ));
             actions.add_action(&react);
@@ -3550,7 +3555,7 @@ impl ConversationView {
             // Goes nowhere when the menu has no place for it.
             popover.add_child(&view.common_reactions(bubble, &id, mine.clone(), popover.upcast_ref()), "reactions");
             popover.set_has_arrow(false);
-            view.pop_up(popover.upcast_ref(), bubble);
+            view.pop_up(popover.upcast_ref(), bubble, &id);
         });
         // From the buttons over the message, at its right end.
         let open = gio::SimpleAction::new("menu", None);
@@ -3610,21 +3615,40 @@ impl ConversationView {
         bubble.add_controller(keys);
     }
 
-    /// Open a popover on a message, where the menu was asked for.
-    fn pop_up(&self, popover: &gtk::Popover, bubble: &gtk::Box) {
-        popover.set_parent(bubble);
+    /// Whether that message's menu is open.
+    fn has_menu(&self, id: &str) -> bool {
+        self.menu_on.borrow().as_ref().is_some_and(|(on, menu)| on == id && menu.is_mapped())
+    }
+
+    /// Open a popover on a message, where the menu was asked for. Until it's
+    /// closed, the message stays as it's drawn.
+    fn pop_up(self: &Rc<Self>, popover: &gtk::Popover, bubble: &gtk::Box, id: &str) {
         if let Some((x, y)) = self.menu_at.get() {
             popover.set_pointing_to(Some(&gdk::Rectangle::new(x, y, 1, 1)));
         }
-        popover.connect_closed(|popover| {
-            // Unparent after any chosen action has run.
-            glib::idle_add_local_once(clone!(
-                #[weak]
-                popover,
-                move || popover.unparent()
-            ));
-        });
-        popover.popup();
+        *self.menu_on.borrow_mut() = Some((id.to_owned(), popover.clone()));
+        popover.connect_closed(clone!(
+            #[weak(rename_to = view)]
+            self,
+            move |popover| {
+                let popover = popover.downgrade();
+                // Another may take its place first, for more reactions.
+                glib::idle_add_local_once(clone!(
+                    #[weak]
+                    view,
+                    move || {
+                        if view.menu_on.borrow().as_ref().map(|(_, open)| open) != popover.upgrade().as_ref() {
+                            return;
+                        }
+                        view.menu_on.take();
+                        if view.rows.borrow().iter().any(|row| row.stale) {
+                            view.reload();
+                        }
+                    }
+                ));
+            }
+        ));
+        dialogs::open_on(popover, bubble.upcast_ref());
     }
 
     /// A row with the usual reactions, and a way to any other, as on phones.
@@ -3688,25 +3712,17 @@ impl ConversationView {
     /// Any emoji, for a reaction to that message. `mine` is there already.
     fn choose_reaction(self: &Rc<Self>, bubble: &gtk::Box, id: &str, mine: Option<String>) {
         let chooser = gtk::EmojiChooser::new();
-        chooser.set_parent(bubble);
-        if let Some((x, y)) = self.menu_at.get() {
-            chooser.set_pointing_to(Some(&gdk::Rectangle::new(x, y, 1, 1)));
-        }
-        let id = id.to_owned();
         chooser.connect_emoji_picked(clone!(
             #[weak(rename_to = view)]
             self,
+            #[to_owned]
+            id,
             move |_, emoji| {
                 // Choosing your current reaction again takes it back.
                 view.react(&id, (mine.as_deref() != Some(emoji)).then(|| emoji.to_owned()));
             }
         ));
-        chooser.connect_closed(|chooser| {
-            // Unparent once it's done closing, not from inside its own signal.
-            let chooser = chooser.clone();
-            glib::idle_add_local_once(move || chooser.unparent());
-        });
-        chooser.popup();
+        self.pop_up(chooser.upcast_ref(), bubble, id);
     }
 
     /// Change a message of yours where it is: its text turns into a box.

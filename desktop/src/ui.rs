@@ -1724,14 +1724,12 @@ fn conversation_row(ui: &Rc<Ui>, shown: &Listed) -> gtk::ListBoxRow {
         clone!(
             #[weak]
             ui,
-            #[weak]
-            row,
             #[strong]
             conversation,
             #[upgrade_or]
             None,
-            move || {
-                row.insert_action_group("conv", Some(&actions::group(&ui, &conversation.id)));
+            move |popover| {
+                popover.insert_action_group("conv", Some(&actions::group(&ui, &conversation.id)));
                 Some(actions::menu(&conversation, actions::From::List))
             }
         ),
