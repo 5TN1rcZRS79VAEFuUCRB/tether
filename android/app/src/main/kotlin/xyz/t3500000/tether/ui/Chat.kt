@@ -837,7 +837,7 @@ private fun SwipeToReply(enabled: Boolean, onReply: () -> Unit, content: @Compos
         // Harder to pull the further it goes.
         val next = (moved.value + delta * (1f - moved.value / (far * 2f))).coerceIn(0f, far * 1.5f)
         val now = next >= far
-        if (now && !ready) haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+        if (now && !ready) haptics.performHapticFeedback(HapticFeedbackType.GestureThresholdActivate)
         ready = now
         scope.launch { moved.snapTo(next) }
     }
@@ -1198,7 +1198,7 @@ private fun MessageItem(
                 if (answerable) {
                     // Choosing your current reaction again takes it back.
                     QuickReactions(mine, onMore = { close { picker = true } }) { emoji ->
-                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        haptics.performHapticFeedback(HapticFeedbackType.Confirm)
                         close { onReact(if (mine == emoji) null else emoji) }
                     }
                 }
