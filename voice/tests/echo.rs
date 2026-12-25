@@ -3,6 +3,8 @@
 use tether_voice::{Echo, EchoFinder};
 
 const RATE: usize = 48_000;
+/// 10 ms, as calls hand it over.
+const FRAME: usize = RATE / 100;
 
 /// Syllables of nothing but breath, each a bit different. Another `seed` is
 /// someone else.
@@ -40,7 +42,8 @@ fn mix(a: &[f32], b: &[f32]) -> Vec<f32> {
 fn listen(finder: &mut EchoFinder, played: &[f32], heard: &[f32]) -> Vec<(f32, Echo)> {
     let mut found = Vec::new();
     let mut last = finder.echo();
-    for (n, (played, heard)) in played.chunks_exact(RATE / 100).zip(heard.chunks_exact(RATE / 100)).enumerate() {
+    let frames = played.as_chunks::<FRAME>().0.iter().zip(heard.as_chunks::<FRAME>().0);
+    for (n, (played, heard)) in frames.enumerate() {
         finder.played(played, RATE as u32);
         let echo = finder.heard(heard, RATE as u32);
         if echo != last {
@@ -107,9 +110,9 @@ fn rates_can_differ() {
     let played = talk(8, 1, 0.3);
     let heard = mix(&talk(8, 2, 0.3), &echo(&played, 0.2, 0.3));
     // The average of each three: good enough a way down to 16 kHz here.
-    let heard: Vec<f32> = heard.chunks_exact(3).map(|three| three.iter().sum::<f32>() / 3.).collect();
+    let heard: Vec<f32> = heard.as_chunks::<3>().0.iter().map(|three| three.iter().sum::<f32>() / 3.).collect();
     let mut finder = EchoFinder::new(Echo::None);
-    for (played, heard) in played.chunks_exact(480).zip(heard.chunks_exact(160)) {
+    for (played, heard) in played.as_chunks::<FRAME>().0.iter().zip(heard.as_chunks::<160>().0) {
         finder.played(played, 48_000);
         finder.heard(heard, 16_000);
     }
