@@ -810,8 +810,10 @@ final class ChatTests: XCTestCase {
         shot("6-account")
 
         let notifications = app.buttons["Notifications"]
-        // Down inside the list, not on the title: that would close it.
-        for _ in 1...4 where !notifications.isHittable {
+        let title = app.navigationBars["Account"]
+        // Down inside the list, not on the title: that would close it. What's
+        // under the title counts as hittable, but a tap there hits the title.
+        for _ in 1...4 where !notifications.isHittable || notifications.frame.minY < title.frame.maxY {
             let middle = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
             middle.press(forDuration: 0.05, thenDragTo: middle.withOffset(CGVector(dx: 0, dy: 200)))
         }
