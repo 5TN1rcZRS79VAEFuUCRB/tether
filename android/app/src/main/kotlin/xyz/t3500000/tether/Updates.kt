@@ -5,7 +5,12 @@ import android.app.Application
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.app.job.JobInfo
+import android.app.job.JobParameters
+import android.app.job.JobScheduler
+import android.app.job.JobService
 import android.content.BroadcastReceiver
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageInstaller
@@ -18,8 +23,10 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.IntentCompat
 import androidx.core.content.edit
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -29,7 +36,10 @@ import xyz.t3500000.tether.core.Release
 import xyz.t3500000.tether.core.TetherException
 import java.io.File
 
-/** Finding, getting and installing a newer Tether. */
+/**
+ * Finding, getting and installing a newer Tether. A banner offers it, and from
+ * Android 12 on it also comes by itself ([QuietUpdate]).
+ */
 class Updates(private val app: Application, private val scope: CoroutineScope, private val tether: Tether) {
     /** @property percent how much of it is here, while it's coming
      *  @property file the whole of it */
@@ -42,6 +52,11 @@ class Updates(private val app: Application, private val scope: CoroutineScope, p
     private var allowing = false
     private val folder get() = File(app.cacheDir, "update")
     private val settings get() = app.getSharedPreferences("updates", Context.MODE_PRIVATE)
+    private val version: String get() = app.packageManager.getPackageInfo(app.packageName, 0).versionName.orEmpty()
+
+    init {
+        if (Build.VERSION.SDK_INT >= 31) QuietUpdate.schedule(app)
+    }
 
     /**
      * Look for one, once an hour at most. Asked of the Tether server,
@@ -58,7 +73,6 @@ class Updates(private val app: Application, private val scope: CoroutineScope, p
         if (now - checked < EVERY || found.value.let { it?.percent != null || it?.file != null }) return
         checked = now
         scope.launch {
-            val version = app.packageManager.getPackageInfo(app.packageName, 0).versionName ?: return@launch
             runCatching { client.newerRelease(version) }
                 .onSuccess { release ->
                     found.value = release?.let { State(it) }
@@ -84,6 +98,28 @@ class Updates(private val app: Application, private val scope: CoroutineScope, p
         }
     }
 
+    /**
+     * Get a newer one and put it in place, all without a word, while nobody's
+     * using the phone. Android only lets Tether do that if it may install
+     * things at all, which the banner asks for the first time.
+     */
+    suspend fun quietly() {
+        if (Build.VERSION.SDK_INT < 31 || !app.packageManager.canRequestPackageInstalls()) return
+        val client = tether.awaitClient() ?: return
+        val release = runCatching { client.newerRelease(version) }.getOrNull() ?: return
+        // It didn't work then, so it won't now. There's still the banner.
+        if (settings.getString(TRIED, null) == release.version) return
+        val known = found.value
+        if (known?.percent != null) return
+        val file = known?.file?.takeIf { known.release == release } ?: get(release, quiet = true) ?: return
+        // Installing it ends Tether, and its notifications go. In the end that's worth it.
+        val unseen = tether.notifications.any() && System.currentTimeMillis() - file.lastModified() < UNSEEN
+        if (tether.foreground || tether.calls.active.value != null || tether.calls.ringing.value != null || unseen) return
+        Log.i("Tether", "installing ${release.version} while nobody's looking")
+        settings.edit(commit = true) { putString(TRIED, release.version) }
+        install(release, file, quiet = true)
+    }
+
     /** Android has every app allowed by hand to install things, once. It goes on from there when you're back. */
     private fun allow() {
         val page = Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.fromParts("package", app.packageName, null))
@@ -93,7 +129,7 @@ class Updates(private val app: Application, private val scope: CoroutineScope, p
         }.onFailure { failed(it.message) }
     }
 
-    private suspend fun get(release: Release): File? {
+    private suspend fun get(release: Release, quiet: Boolean = false): File? {
         val client = tether.client.value ?: return null
         found.value = State(release, percent = 0)
         val watching = scope.launch {
@@ -106,7 +142,8 @@ class Updates(private val app: Application, private val scope: CoroutineScope, p
         val got = runCatching { File(client.downloadRelease(release, folder.path)) }
         watching.cancel()
         found.value = got.fold({ State(release, file = it) }) { error ->
-            Log.w("Tether", "couldn't get the new version", error)
+            if (error !is CancellationException) Log.w("Tether", "couldn't get the new version", error)
+            if (quiet) return@fold State(release)
             when (error) {
                 // Not signed for this: by hand, then.
                 is TetherException.Server, is TetherException.NotFound -> {
@@ -121,7 +158,7 @@ class Updates(private val app: Application, private val scope: CoroutineScope, p
         return got.getOrNull()
     }
 
-    private suspend fun install(release: Release, file: File) {
+    private suspend fun install(release: Release, file: File, quiet: Boolean = false) {
         runCatching {
             withContext(Dispatchers.IO) {
                 val installer = app.packageManager.packageInstaller
@@ -139,21 +176,28 @@ class Updates(private val app: Application, private val scope: CoroutineScope, p
                         file.inputStream().use { it.copyTo(out) }
                         session.fsync(out)
                     }
-                    settings.edit(commit = true) { putString(INSTALLING, release.version) }
+                    if (!quiet) settings.edit(commit = true) { putString(INSTALLING, release.version) }
                     // Android fills in how it went.
                     val mutable = if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0
                     val answer = Intent(app, UpdateReceiver::class.java).setAction(UpdateReceiver.ANSWER)
+                        .putExtra(UpdateReceiver.QUIET, quiet)
                     session.commit(
                         PendingIntent.getBroadcast(app, 0, answer, PendingIntent.FLAG_UPDATE_CURRENT or mutable).intentSender,
                     )
                 }
             }
-        }.onFailure { failed(it.message) }
+        }.onFailure { if (quiet) Log.w("Tether", "couldn't install the new version", it) else failed(it.message) }
     }
 
     /** What Android says about installing it. Nothing once it's done: that ends Tether. */
     fun answered(intent: Intent) {
-        when (intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)) {
+        val status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)
+        if (intent.getBooleanExtra(UpdateReceiver.QUIET, false)) {
+            // If Android wants to ask first, that's for when somebody's there.
+            Log.i("Tether", "installing it: $status ${intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE)}")
+            return
+        }
+        when (status) {
             PackageInstaller.STATUS_PENDING_USER_ACTION -> {
                 val ask = IntentCompat.getParcelableExtra(intent, Intent.EXTRA_INTENT, Intent::class.java) ?: return
                 runCatching { app.startActivity(ask.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }.onFailure { failed(it.message) }
@@ -180,7 +224,6 @@ class Updates(private val app: Application, private val scope: CoroutineScope, p
         manager.createNotificationChannel(
             NotificationChannel(CHANNEL, "Updates", NotificationManager.IMPORTANCE_DEFAULT).apply { setSound(null, null) },
         )
-        val version = app.packageManager.getPackageInfo(app.packageName, 0).versionName
         val open = Intent(app, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         val notification = NotificationCompat.Builder(app, CHANNEL)
             .setSmallIcon(R.drawable.ic_notification)
@@ -195,7 +238,10 @@ class Updates(private val app: Application, private val scope: CoroutineScope, p
 
     private companion object {
         const val EVERY = 60 * 60 * 1000L
+        /** How long notifications nobody has looked at keep it from being installed quietly. */
+        const val UNSEEN = 3 * 24 * 60 * 60 * 1000L
         const val INSTALLING = "installing"
+        const val TRIED = "tried"
         const val CHANNEL = "updates"
         const val ID = 3
     }
@@ -213,5 +259,47 @@ class UpdateReceiver : BroadcastReceiver() {
 
     companion object {
         const val ANSWER = "xyz.t3500000.tether.INSTALLED"
+        const val QUIET = "quiet"
+    }
+}
+
+/**
+ * Has Android look for a newer Tether a few times a day, and install it. Only
+ * over Wi-Fi, and while nobody has used the phone for an hour or so.
+ */
+class QuietUpdate : JobService() {
+    private var work: Job? = null
+
+    override fun onStartJob(params: JobParameters): Boolean {
+        val updates = (application as TetherApp).tether.updates
+        work = CoroutineScope(Dispatchers.Main).launch {
+            updates.quietly()
+            jobFinished(params, false)
+        }
+        return true
+    }
+
+    /** Someone's back, or the Wi-Fi is gone: another time. */
+    override fun onStopJob(params: JobParameters): Boolean {
+        work?.cancel()
+        return false
+    }
+
+    companion object {
+        private const val ID = 2
+        private const val EVERY = 6 * 60 * 60 * 1000L
+
+        fun schedule(context: Context) {
+            val scheduler = context.getSystemService(JobScheduler::class.java)
+            if (scheduler.getPendingJob(ID) != null) return
+            scheduler.schedule(
+                JobInfo.Builder(ID, ComponentName(context, QuietUpdate::class.java))
+                    .setRequiredNetworkType(JobInfo.NETWORK_TYPE_UNMETERED)
+                    .setRequiresDeviceIdle(true)
+                    .setRequiresBatteryNotLow(true)
+                    .setPeriodic(EVERY)
+                    .build(),
+            )
+        }
     }
 }

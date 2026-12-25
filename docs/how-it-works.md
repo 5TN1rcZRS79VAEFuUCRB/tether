@@ -99,9 +99,12 @@
   GitHub, every hour. On Windows and Linux a new one comes by itself and is
   put in place while the window is closed or nobody's at the computer, never
   in a call; a banner by the chats does it right away. On Android the banner
-  gets and installs it, and Apple updates iPhones. An app
-  only takes a version signed with the project's key, which neither the
-  server nor GitHub has (`core/src/update.rs`).
+  has you allow Tether to install apps the first time. After that, new ones
+  come by themselves there too (Android 12 or newer): over Wi-Fi, while
+  nobody's using the phone. That takes Tether's notifications away, so it
+  waits up to three days for you to see them (`Updates.kt`). Apple updates
+  iPhones. An app only takes a version signed with the project's key, which
+  neither the server nor GitHub has (`core/src/update.rs`).
 - **Formatting**: messages are sent as typed, and shown with the part of
   Markdown that suits chat (`**bold**`, `*italic*`, `~~struck~~`, `` `code` ``,
   code blocks, `> ` quotes and lists). The core works it out

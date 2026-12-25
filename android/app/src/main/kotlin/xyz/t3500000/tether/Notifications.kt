@@ -247,6 +247,9 @@ class Notifications(
     /** One was swiped away. */
     fun dismissed() = later { summarize() }
 
+    /** Whether some are up that nobody has looked at yet. */
+    fun any() = manager.activeNotifications.any { it.id in MESSAGE_ID..BEHIND_ID }
+
     /** After this, none show what the settings say to hide. */
     fun forget() = later {
         remove { true }

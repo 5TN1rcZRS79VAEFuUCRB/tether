@@ -19,8 +19,8 @@
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <!-- Ringing over the lock screen. -->
     <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
-    <!-- Installing a newer Tether from its own banner (Updates.kt). An app from
-         Google Play may not: leave these out there. -->
+    <!-- Installing a newer Tether, from its own banner or quietly (Updates.kt).
+         An app from Google Play may not: leave these out there. -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION" />
 
@@ -82,6 +82,10 @@
 
         <service
             android:name=".CatchUp"
+            android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
+        <service
+            android:name=".QuietUpdate"
             android:exported="false"
             android:permission="android.permission.BIND_JOB_SERVICE" />
 
