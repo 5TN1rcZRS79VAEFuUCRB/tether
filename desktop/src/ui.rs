@@ -2,7 +2,7 @@
 
 use std::{
     cell::{Cell, RefCell},
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     rc::Rc,
     time::{Duration, Instant},
 };
@@ -1281,14 +1281,29 @@ impl Ui {
                 .map(|row| row.widget_name());
             let mut old: HashMap<String, (Listed, gtk::ListBoxRow)> =
                 self.rows.take().into_iter().map(|row| (row.0.conversation.id.clone(), row)).collect();
-            self.list.remove_all();
+            // Only what's different is taken out: with hundreds of chats, all
+            // of them would take a while each time someone types.
+            let same = |shown: &&Listed| old.get(&shown.conversation.id).is_some_and(|(before, _)| before == *shown);
+            let same: HashSet<&str> = wanted.iter().filter(same).map(|shown| shown.conversation.id.as_str()).collect();
+            old.retain(|id, (_, row)| {
+                let stays = same.contains(id.as_str());
+                if !stays {
+                    self.list.remove(row);
+                }
+                stays
+            });
             let mut rows = Vec::with_capacity(wanted.len());
-            for shown in wanted {
+            for (at, shown) in (0..).zip(wanted) {
                 let row = match old.remove(&shown.conversation.id) {
-                    Some((before, row)) if before == shown => row,
-                    _ => conversation_row(self, &shown),
+                    Some((_, row)) => row,
+                    None => conversation_row(self, &shown),
                 };
-                self.list.append(&row);
+                if self.list.row_at_index(at).as_ref() != Some(&row) {
+                    if row.parent().is_some() {
+                        self.list.remove(&row);
+                    }
+                    self.list.insert(&row, at);
+                }
                 rows.push((shown, row));
             }
             let refocus = rows.iter().find(|(_, row)| Some(row.widget_name()) == focused).map(|(_, row)| row.clone());
