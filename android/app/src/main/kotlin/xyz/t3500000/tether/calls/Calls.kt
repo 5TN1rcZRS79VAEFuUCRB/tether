@@ -391,6 +391,9 @@ class Calls(private val app: Application, val tether: Tether, private val scope:
         }
         leaveRoom(call)
         showStatus(call)
+        // As the old room goes, a moment after it's left, WebRTC forgets its
+        // switches (sendSpareCopies): only then are they set for the new one.
+        delay(500)
         var wait = 1_000L
         while (!call.over) {
             try {
