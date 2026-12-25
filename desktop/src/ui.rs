@@ -20,7 +20,7 @@ use crate::{
     clock,
     conversation::{ConversationView, Draft},
     default_server, dialogs, files, keystore,
-    notify::{Notifications, Press},
+    notify::{self, Notifications, Press},
     onboarding, people, pictures, rt, settings, tray,
     update::Updates,
 };
@@ -208,6 +208,10 @@ pub struct Ui {
     pub views_made: Cell<usize>,
     clock_banner: adw::Banner,
     pub updates: Updates,
+    /// Do Not Disturb: how to turn it on, or off again.
+    quiet_menu: gio::Menu,
+    /// There while it's on.
+    quiet_button: gtk::Button,
     current: RefCell<Option<Rc<ConversationView>>>,
     refresh_queued: Cell<bool>,
     /// Decrypted attachments.
@@ -368,6 +372,8 @@ impl Ui {
             .menu_model(&new_menu)
             .build();
         let main_menu = gio::Menu::new();
+        let quiet_menu = gio::Menu::new();
+        main_menu.append_section(None, &quiet_menu);
         for section in [
             [("Settings", "app.account"), ("Link a Device…", "app.link-device")].as_slice(),
             &[("Keyboard Shortcuts", "app.shortcuts"), ("About Tether", "app.about")],
@@ -388,6 +394,13 @@ impl Ui {
         let sidebar_header = adw::HeaderBar::new();
         sidebar_header.pack_start(&new_button);
         sidebar_header.pack_end(&menu_button);
+        let quiet_button = gtk::Button::builder()
+            .icon_name("notifications-disabled-symbolic")
+            .action_name("app.quiet")
+            .action_target(&0i64.to_variant())
+            .visible(false)
+            .build();
+        sidebar_header.pack_end(&quiet_button);
         let sidebar_toolbar = adw::ToolbarView::new();
         sidebar_toolbar.add_top_bar(&sidebar_header);
         // Shown while this computer's clock is too far off for encryption.
@@ -455,6 +468,8 @@ impl Ui {
             views_made: Cell::default(),
             clock_banner,
             updates,
+            quiet_menu,
+            quiet_button,
             current: RefCell::default(),
             refresh_queued: Cell::new(false),
             files: files::Recent::default(),
@@ -550,6 +565,7 @@ impl Ui {
             }
         ));
         ui.refresh_list();
+        ui.show_quiet();
         ui.watch_clock();
         ui.watch_use();
         crate::update::watch(&ui);
@@ -593,6 +609,7 @@ impl Ui {
                     Ok(tray) => {
                         ui.window.set_hide_on_close(true);
                         tray.set_unread(ui.client.unread_total().unwrap_or(0));
+                        tray.set_quiet(notify::quiet().is_some());
                         *ui.tray.borrow_mut() = Some(tray);
                     }
                     Err(error) => tracing::info!("no tray icon: {error:#}"),
@@ -605,6 +622,8 @@ impl Ui {
                 let Some(ui) = ui.upgrade() else { break };
                 match request {
                     tray::Request::Show => ui.window.present(),
+                    tray::Request::Quiet if notify::quiet().is_some() => ui.set_quiet(0),
+                    tray::Request::Quiet => ui.set_quiet(60),
                     tray::Request::Quit => ui.application.quit(),
                 }
             }
@@ -621,6 +640,70 @@ impl Ui {
                 glib::Propagation::Proceed
             }
         ));
+    }
+
+    /// Do Not Disturb for that many minutes: 0 turns it off, and a negative
+    /// number leaves it on until someone does.
+    fn set_quiet(self: &Rc<Self>, minutes: i64) {
+        notify::set_quiet(match minutes {
+            0 => None,
+            1.. => Some(clock::now_ms() + minutes * 60_000),
+            _ => Some(notify::UNTIL_TURNED_OFF),
+        });
+        self.show_quiet();
+        if minutes != 0 {
+            self.toast("Nothing pops up, rings or makes a sound on this computer now.");
+        }
+    }
+
+    /// Say whether Do Not Disturb is on, and notice when it's over.
+    fn show_quiet(self: &Rc<Self>) {
+        const LOOK: u32 = 15;
+        const FOR: [(&str, i64); 3] = [("For 1 Hour", 60), ("For 4 Hours", 4 * 60), ("Until You Turn It Off", -1)];
+        let quiet = notify::quiet();
+        self.quiet_menu.remove_all();
+        if quiet.is_some() {
+            self.quiet_menu.append(Some("Turn Off Do Not Disturb"), Some("app.quiet(int64 0)"));
+        } else {
+            let times = gio::Menu::new();
+            for (label, minutes) in FOR {
+                times.append(Some(label), Some(&format!("app.quiet(int64 {minutes})")));
+            }
+            self.quiet_menu.append_submenu(Some("Do Not Disturb"), &times);
+        }
+        let until = match quiet {
+            Some(until) if until < notify::UNTIL_TURNED_OFF => format!(" until {}", clock::brief_ahead(until)),
+            _ => String::new(),
+        };
+        self.quiet_button.set_tooltip_text(Some(&format!("Do Not Disturb{until}. Click to Turn It Off")));
+        if let Some(tray) = self.tray.borrow().as_ref() {
+            tray.set_quiet(quiet.is_some());
+        }
+        if self.quiet_button.get_visible() == quiet.is_some() {
+            return;
+        }
+        self.quiet_button.set_visible(quiet.is_some());
+        if quiet.is_none() {
+            return;
+        }
+        // Not one wait until then: that would stand still while the computer
+        // sleeps.
+        glib::timeout_add_seconds_local(
+            LOOK,
+            clone!(
+                #[weak(rename_to = ui)]
+                self,
+                #[upgrade_or]
+                glib::ControlFlow::Break,
+                move || {
+                    if notify::quiet().is_some() {
+                        return glib::ControlFlow::Continue;
+                    }
+                    ui.show_quiet();
+                    glib::ControlFlow::Break
+                }
+            ),
+        );
     }
 
     /// The first time the window closes, say where Tether went.
@@ -1532,6 +1615,17 @@ impl Ui {
             }
         ));
         app.add_action(&nth);
+        let quiet = gio::SimpleAction::new("quiet", Some(glib::VariantTy::INT64));
+        quiet.connect_activate(clone!(
+            #[weak(rename_to = ui)]
+            self,
+            move |_, minutes| {
+                if let Some(minutes) = minutes.and_then(i64::from_variant) {
+                    ui.set_quiet(minutes);
+                }
+            }
+        ));
+        app.add_action(&quiet);
         for key in 1..=9 {
             app.set_accels_for_action(&format!("app.nth-chat({key})"), &[&format!("<Primary>{key}")]);
         }

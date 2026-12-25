@@ -843,7 +843,8 @@ impl Calls {
         dialog.present(Some(&ui.window));
         // The window doesn't come up by itself: whoever is typing elsewhere
         // would answer with their next Enter.
-        if !ui.window.is_active() {
+        let quiet = crate::notify::quiet().is_some();
+        if !ui.window.is_active() && !quiet {
             ui.notifications.ringing(&ui, conversation_id, call_id, from_user_id, &heading, video);
         }
 
@@ -865,7 +866,7 @@ impl Calls {
             call_id: call_id.to_owned(),
             video,
             dialog,
-            _ringer: Ringer::start(Sound::Ring),
+            _ringer: (!quiet).then(|| Ringer::start(Sound::Ring)).flatten(),
             timeout: Some(timeout),
         });
     }

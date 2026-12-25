@@ -78,7 +78,10 @@ See the [privacy policy](PRIVACY.md) for what the server keeps.
   message is edited, and go when it's deleted or read on another device.
   Reactions to your messages, and mentions in groups you muted, count too;
   what they show is up to you, on each device: name and message, just the
-  name, or neither. A missed call offers to call back. Push notifications
+  name, or neither. A missed call offers to call back. On the desktop, Do Not
+  Disturb (in the main menu, and the tray's) keeps them and the ringing away
+  for a while, and on Windows only what's meant for you makes a sound while a
+  game or a film has the whole screen. Push notifications
   only wake the app and carry nothing but ids.
 - **Finding your way**: the box over the chats finds them by name or by who's
   in them, finds messages in all of them by their words, and starts a chat

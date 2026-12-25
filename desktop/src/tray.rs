@@ -9,6 +9,8 @@
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Request {
     Show,
+    /// Do Not Disturb for an hour, or off again.
+    Quiet,
     Quit,
 }
 
@@ -23,6 +25,12 @@ pub struct Tray;
 #[cfg(not(any(target_os = "linux", windows)))]
 impl Tray {
     pub fn set_unread(&self, _unread: u32) {}
+    pub fn set_quiet(&self, _quiet: bool) {}
+}
+
+/// The menu's entry about Do Not Disturb.
+fn quiet_label(quiet: bool) -> &'static str {
+    if quiet { "Turn Off Do Not Disturb" } else { "Do Not Disturb for 1 Hour" }
 }
 
 /// "Tether", and how much is waiting there.
@@ -67,6 +75,9 @@ mod linux {
     /// The menu's entries, by dbusmenu id (0 is the menu itself).
     const OPEN: i32 = 1;
     const QUIT: i32 = 3;
+    const QUIET: i32 = 4;
+    /// In their order; the others are lines between them.
+    const ENTRIES: [i32; 5] = [OPEN, 2, QUIET, 5, QUIT];
 
     /// Keeps the icon on its D-Bus connection for as long as it's held.
     pub struct Tray {
@@ -81,7 +92,7 @@ mod linux {
             let connection = connection::Builder::session()
                 .name(name.as_str())
                 .serve_at(ITEM_PATH, Item { requests: requests.clone(), unread: 0, marked: Vec::new() })
-                .serve_at(MENU_PATH, Menu { requests })
+                .serve_at(MENU_PATH, Menu { requests, quiet: false, revision: 1 })
                 .build()
                 .await?;
             register(&connection, &name).await;
@@ -116,6 +127,26 @@ mod linux {
                 let emitter = item.signal_emitter();
                 let _ = Item::new_icon(emitter).await;
                 let _ = Item::new_tool_tip(emitter).await;
+            });
+        }
+    }
+
+    impl Tray {
+        /// Do Not Disturb went on or off: the menu says the other.
+        pub fn set_quiet(&self, quiet: bool) {
+            let connection = self.connection.clone();
+            crate::rt::runtime().spawn(async move {
+                let Ok(menu) = connection.object_server().interface::<_, Menu>(MENU_PATH).await else { return };
+                let revision = {
+                    let mut menu = menu.get_mut().await;
+                    if menu.quiet == quiet {
+                        return;
+                    }
+                    menu.quiet = quiet;
+                    menu.revision += 1;
+                    menu.revision
+                };
+                let _ = Menu::layout_updated(menu.signal_emitter(), revision, 0).await;
             });
         }
     }
@@ -216,6 +247,10 @@ mod linux {
     /// The right-click menu, in the dbusmenu format trays read.
     struct Menu {
         requests: async_channel::Sender<Request>,
+        /// Do Not Disturb is on.
+        quiet: bool,
+        /// Counts how often it changed.
+        revision: u32,
     }
 
     type Layout = (i32, HashMap<String, OwnedValue>, Vec<OwnedValue>);
@@ -224,35 +259,27 @@ mod linux {
         OwnedValue::try_from(value).expect("no file descriptors in menu values")
     }
 
-    fn properties(id: i32) -> HashMap<String, OwnedValue> {
-        let mut properties = HashMap::new();
-        match id {
-            OPEN => {
-                properties.insert("label".to_owned(), value(Value::from("Open Tether")));
-            }
-            2 => {
-                properties.insert("type".to_owned(), value(Value::from("separator")));
-            }
-            QUIT => {
-                properties.insert("label".to_owned(), value(Value::from("Quit Tether")));
-            }
-            _ => {
-                properties.insert("children-display".to_owned(), value(Value::from("submenu")));
-            }
-        }
-        properties
+    fn properties(id: i32, quiet: bool) -> HashMap<String, OwnedValue> {
+        let (name, said) = match id {
+            0 => ("children-display", "submenu"),
+            OPEN => ("label", "Open Tether"),
+            QUIET => ("label", super::quiet_label(quiet)),
+            QUIT => ("label", "Quit Tether"),
+            _ => ("type", "separator"),
+        };
+        HashMap::from([(name.to_owned(), value(Value::from(said)))])
     }
 
-    fn layout() -> Layout {
-        let children = [OPEN, 2, QUIT]
+    fn layout(quiet: bool) -> Layout {
+        let children = ENTRIES
             .into_iter()
             .map(|id| {
                 let properties: HashMap<String, Value<'_>> =
-                    properties(id).into_iter().map(|(key, value)| (key, Value::from(value))).collect();
+                    properties(id, quiet).into_iter().map(|(key, value)| (key, Value::from(value))).collect();
                 value(Value::from((id, properties, Vec::<Value<'_>>::new())))
             })
             .collect();
-        (0, properties(0), children)
+        (0, properties(0, quiet), children)
     }
 
     #[zbus::interface(name = "com.canonical.dbusmenu")]
@@ -275,15 +302,19 @@ mod linux {
         }
 
         fn get_layout(&self, parent: i32, _depth: i32, _names: Vec<String>) -> (u32, Layout) {
-            if parent == 0 { (1, layout()) } else { (1, (parent, properties(parent), Vec::new())) }
+            let layout =
+                if parent == 0 { layout(self.quiet) } else { (parent, properties(parent, self.quiet), Vec::new()) };
+            (self.revision, layout)
         }
         fn get_group_properties(&self, ids: Vec<i32>, _names: Vec<String>) -> Vec<(i32, HashMap<String, OwnedValue>)> {
-            let ids = if ids.is_empty() { vec![0, OPEN, 2, QUIT] } else { ids };
-            ids.into_iter().map(|id| (id, properties(id))).collect()
+            let ids = if ids.is_empty() { [0].into_iter().chain(ENTRIES).collect() } else { ids };
+            ids.into_iter().map(|id| (id, properties(id, self.quiet))).collect()
         }
         fn get_property(&self, id: i32, name: String) -> zbus::fdo::Result<OwnedValue> {
-            properties(id).remove(&name).ok_or_else(|| zbus::fdo::Error::InvalidArgs(name))
+            properties(id, self.quiet).remove(&name).ok_or_else(|| zbus::fdo::Error::InvalidArgs(name))
         }
+        #[zbus(signal)]
+        async fn layout_updated(emitter: &SignalEmitter<'_>, revision: u32, parent: i32) -> zbus::Result<()>;
         async fn event(&self, id: i32, event: String, _data: OwnedValue, _timestamp: u32) {
             self.clicked(id, &event).await;
         }
@@ -308,6 +339,7 @@ mod linux {
             }
             let request = match id {
                 OPEN => Request::Show,
+                QUIET => Request::Quiet,
                 QUIT => Request::Quit,
                 _ => return,
             };
@@ -342,10 +374,13 @@ mod windows {
     const CALLBACK: u32 = WM_APP + 1;
     const OPEN: usize = 1;
     const QUIT: usize = 2;
+    const QUIET: usize = 3;
 
     thread_local! {
         static REQUESTS: RefCell<Option<async_channel::Sender<Request>>> = const { RefCell::new(None) };
         static TASKBAR_CREATED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+        /// Do Not Disturb is on.
+        static IS_QUIET: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
         /// How many are unread, and the icon with a dot on it for when any are.
         static UNREAD: RefCell<(u32, Option<Icon>)> = const { RefCell::new((0, None)) };
     }
@@ -407,6 +442,11 @@ mod windows {
             // The one before goes once this one is there.
             let _before = UNREAD.with(|slot| slot.replace((unread, marked.flatten())));
             show_icon(self.window, NIM_MODIFY);
+        }
+
+        /// Do Not Disturb went on or off: the menu says the other.
+        pub fn set_quiet(&self, quiet: bool) {
+            IS_QUIET.with(|slot| slot.set(quiet));
         }
     }
 
@@ -476,7 +516,10 @@ mod windows {
     unsafe fn show_menu(window: HWND) {
         unsafe {
             let menu = CreatePopupMenu();
+            let quiet = super::quiet_label(IS_QUIET.with(|slot| slot.get()));
             AppendMenuW(menu, MF_STRING, OPEN, wide("Open Tether").as_ptr());
+            AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
+            AppendMenuW(menu, MF_STRING, QUIET, wide(quiet).as_ptr());
             AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
             AppendMenuW(menu, MF_STRING, QUIT, wide("Quit Tether").as_ptr());
             let mut point = POINT { x: 0, y: 0 };
@@ -488,6 +531,7 @@ mod windows {
             DestroyMenu(menu);
             match chosen as usize {
                 OPEN => request(Request::Show),
+                QUIET => request(Request::Quiet),
                 QUIT => request(Request::Quit),
                 _ => {}
             }
