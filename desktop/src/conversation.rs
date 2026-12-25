@@ -978,7 +978,11 @@ impl ConversationView {
             move |input| {
                 let clipboard = input.clipboard();
                 let types = clipboard.formats().mime_types();
-                if types.iter().any(|kind| kind == "text/uri-list" || kind.starts_with("image/")) {
+                #[cfg(windows)]
+                let files = crate::copied::any();
+                #[cfg(not(windows))]
+                let files = types.iter().any(|kind| kind == "text/uri-list");
+                if files || types.iter().any(|kind| kind.starts_with("image/")) {
                     input.stop_signal_emission_by_name("paste-clipboard");
                     glib::spawn_future_local(view.paste(clipboard));
                 }
@@ -4006,8 +4010,12 @@ impl ConversationView {
     /// Files or a picture from the clipboard; anything else is pasted as text.
     async fn paste(self: Rc<Self>, clipboard: gdk::Clipboard) {
         let Some(ui) = self.ui.upgrade() else { return };
-        let files = clipboard.read_value_future(gdk::FileList::static_type(), glib::Priority::DEFAULT).await;
-        let paths: Vec<_> = files
+        #[cfg(windows)]
+        let paths = crate::copied::files();
+        #[cfg(not(windows))]
+        let paths: Vec<_> = clipboard
+            .read_value_future(gdk::FileList::static_type(), glib::Priority::DEFAULT)
+            .await
             .ok()
             .and_then(|value| value.get::<gdk::FileList>().ok())
             .map(|list| list.files().iter().filter_map(|file| file.path()).collect())

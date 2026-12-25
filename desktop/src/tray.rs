@@ -350,8 +350,9 @@ mod linux {
 
 #[cfg(windows)]
 mod windows {
-    use std::{cell::RefCell, mem::size_of};
+    use std::{cell::RefCell, mem::size_of, time::Duration};
 
+    use gtk::glib;
     use windows_sys::Win32::{
         Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM},
         System::LibraryLoader::GetModuleHandleW,
@@ -361,9 +362,10 @@ mod windows {
             },
             WindowsAndMessaging::{
                 AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
-                GetCursorPos, GetSystemMetrics, HWND_MESSAGE, LoadIconW, MF_SEPARATOR, MF_STRING, RegisterClassW,
+                GetCursorPos, GetSystemMetrics, LoadIconW, MF_SEPARATOR, MF_STRING, RegisterClassW,
                 RegisterWindowMessageW, SM_CXSMICON, SetForegroundWindow, TPM_RETURNCMD, TPM_RIGHTBUTTON,
-                TrackPopupMenu, WM_APP, WM_LBUTTONUP, WM_RBUTTONUP, WNDCLASSW,
+                TrackPopupMenu, WM_APP, WM_CLOSE, WM_ENDSESSION, WM_LBUTTONUP, WM_RBUTTONUP, WNDCLASSW,
+                WS_EX_TOOLWINDOW, WS_POPUP,
             },
         },
     };
@@ -390,7 +392,8 @@ mod windows {
     }
 
     /// The icon, owned by a hidden window on the GTK thread (GTK's main
-    /// loop delivers its messages).
+    /// loop delivers its messages). An ordinary one: those only for messages
+    /// (HWND_MESSAGE) aren't told that Explorer restarted.
     pub struct Tray {
         window: HWND,
     }
@@ -398,7 +401,7 @@ mod windows {
     impl Tray {
         pub async fn start(requests: async_channel::Sender<Request>) -> anyhow::Result<Self> {
             REQUESTS.with(|slot| *slot.borrow_mut() = Some(requests));
-            unsafe {
+            let window = unsafe {
                 let instance = GetModuleHandleW(std::ptr::null());
                 let class = wide("TetherTray");
                 let mut description: WNDCLASSW = std::mem::zeroed();
@@ -407,15 +410,15 @@ mod windows {
                 description.lpszClassName = class.as_ptr();
                 RegisterClassW(&description);
                 let window = CreateWindowExW(
-                    0,
+                    WS_EX_TOOLWINDOW,
                     class.as_ptr(),
                     class.as_ptr(),
+                    WS_POPUP,
                     0,
                     0,
                     0,
                     0,
-                    0,
-                    HWND_MESSAGE,
+                    std::ptr::null_mut(),
                     std::ptr::null_mut(),
                     instance,
                     std::ptr::null(),
@@ -425,12 +428,17 @@ mod windows {
                 }
                 // Explorer restarting forgets every icon; it says so with this.
                 TASKBAR_CREATED.with(|id| id.set(RegisterWindowMessageW(wide("TaskbarCreated").as_ptr())));
-                if !show_icon(window, NIM_ADD) {
-                    DestroyWindow(window);
-                    anyhow::bail!("couldn't add the tray icon");
+                window
+            };
+            let tray = Self { window };
+            // Started with Windows, Tether can be there before the taskbar is.
+            for _ in 0..60 {
+                if show_icon(window, NIM_ADD) || show_icon(window, NIM_MODIFY) {
+                    return Ok(tray);
                 }
-                Ok(Self { window })
+                glib::timeout_future(Duration::from_secs(1)).await;
             }
+            anyhow::bail!("couldn't add the tray icon")
         }
 
         /// Put a dot on the icon while there's something unread.
@@ -508,6 +516,12 @@ mod windows {
         }
         if message != 0 && message == TASKBAR_CREATED.with(|id| id.get()) {
             show_icon(window, NIM_ADD);
+            return 0;
+        }
+        // An installer or Windows itself asks Tether to end: closing the window
+        // everyone sees only puts it away.
+        if message == WM_CLOSE || message == WM_ENDSESSION && wparam != 0 {
+            request(Request::Quit);
             return 0;
         }
         unsafe { DefWindowProcW(window, message, wparam, lparam) }
