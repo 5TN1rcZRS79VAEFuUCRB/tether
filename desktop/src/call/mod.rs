@@ -34,7 +34,7 @@ use self::{
     ring::{Ringer, Sound},
     view::{CallWindow, ME},
 };
-use crate::{dialogs, rt, ui::Ui};
+use crate::{dialogs, rt, ui::Ui, zoom::px};
 
 /// How long an incoming call rings, and how long an outgoing one waits for an answer.
 const RING_SECONDS: u32 = 45;
@@ -1192,7 +1192,7 @@ fn ringing_dialog(
     let avatar = crate::pictures::avatar(112, caller, picture);
     avatar.add_css_class("call-ringing");
     avatar.set_halign(gtk::Align::Center);
-    avatar.set_margin_bottom(20);
+    avatar.set_margin_bottom(px(20));
     let name = gtk::Label::builder()
         .label(heading)
         .wrap(true)
@@ -1208,7 +1208,7 @@ fn ringing_dialog(
             button.add_css_class(class);
         }
         button.update_property(&[gtk::accessible::Property::Label(label)]);
-        let both = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        let both = gtk::Box::new(gtk::Orientation::Vertical, px(8));
         both.append(&button);
         both.append(&gtk::Label::new(Some(label)));
         (button, both)
@@ -1216,16 +1216,16 @@ fn ringing_dialog(
     let (decline, decline_box) = round("call-stop-symbolic", "Decline", "hang-up");
     let answer_icon = if video { "camera-web-symbolic" } else { "call-start-symbolic" };
     let (accept, accept_box) = round(answer_icon, "Answer", "answer");
-    let row = gtk::Box::builder().spacing(72).halign(gtk::Align::Center).margin_top(32).build();
+    let row = gtk::Box::builder().spacing(px(72)).halign(gtk::Align::Center).margin_top(px(32)).build();
     row.append(&decline_box);
     row.append(&accept_box);
     let content = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
-        .spacing(4)
-        .margin_top(40)
-        .margin_bottom(28)
-        .margin_start(24)
-        .margin_end(24)
+        .spacing(px(4))
+        .margin_top(px(40))
+        .margin_bottom(px(28))
+        .margin_start(px(24))
+        .margin_end(px(24))
         .build();
     content.append(&avatar);
     content.append(&name);
@@ -1235,12 +1235,12 @@ fn ringing_dialog(
     if video {
         let without = gtk::Button::builder().label("Answer Without Camera").halign(gtk::Align::Center).build();
         without.add_css_class("flat");
-        without.set_margin_top(16);
+        without.set_margin_top(px(16));
         content.append(&without);
         answer.push((without, false));
     }
     let title = format!("{heading} is calling");
-    let dialog = adw::Dialog::builder().title(title).content_width(360).child(&content).build();
+    let dialog = adw::Dialog::builder().title(title).content_width(px(360)).child(&content).build();
     dialog.set_default_widget(Some(&accept));
     dialog.set_focus(Some(&accept));
     (dialog, RingingButtons { decline, answer })

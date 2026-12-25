@@ -16,7 +16,7 @@ use gtk::{
 };
 use tether_core::Attachment;
 
-use crate::{media, pictures, rt, ui::Ui};
+use crate::{media, pictures, rt, ui::Ui, zoom::px};
 
 /// Pictures and videos up to this size are fetched without asking.
 pub const INLINE_LIMIT: u64 = 20 * 1024 * 1024;
@@ -176,8 +176,8 @@ pub fn square(ui: &Rc<Ui>, attachment: &Attachment, side: i32) -> gtk::Widget {
     let picture = gtk::Picture::builder().content_fit(gtk::ContentFit::Cover).can_shrink(true).build();
     picture.set_accessible_role(gtk::AccessibleRole::Presentation);
     let square = gtk::Box::builder()
-        .width_request(side)
-        .height_request(side)
+        .width_request(px(side))
+        .height_request(px(side))
         .valign(gtk::Align::Center)
         // What's in it wants room; it doesn't.
         .hexpand(false)
@@ -396,7 +396,7 @@ pub fn card(ui: &Rc<Ui>, attachment: &Attachment) -> gtk::Widget {
     let words = gtk::Box::builder().orientation(gtk::Orientation::Vertical).valign(gtk::Align::Center).build();
     words.append(&name);
     words.append(&size);
-    let inside = gtk::Box::builder().spacing(10).build();
+    let inside = gtk::Box::builder().spacing(px(10)).build();
     inside.append(&icon);
     inside.append(&words);
     let open_button = gtk::Button::builder()
@@ -434,7 +434,7 @@ pub fn card(ui: &Rc<Ui>, attachment: &Attachment) -> gtk::Widget {
         card.append(&save_button(ui, attachment, say));
     } else {
         let save = gtk::Image::from_icon_name("document-save-symbolic");
-        save.set_margin_start(8);
+        save.set_margin_start(px(8));
         inside.append(&save);
     }
     card.upcast()

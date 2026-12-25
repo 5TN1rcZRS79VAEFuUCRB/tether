@@ -6,7 +6,7 @@ use adw::prelude::*;
 use gtk::glib::{self, clone};
 use tether_core::{Conversation, ConversationState};
 
-use crate::{dialogs, people, rt, ui::Ui};
+use crate::{dialogs, people, rt, ui::Ui, zoom::px};
 
 /// Choose where to send these messages on to, and do.
 pub fn show(ui: &Rc<Ui>, from: &str, messages: Vec<String>) {
@@ -104,10 +104,11 @@ pub fn show(ui: &Rc<Ui>, from: &str, messages: Vec<String>) {
     ));
     let scroller =
         gtk::ScrolledWindow::builder().child(&list).hscrollbar_policy(gtk::PolicyType::Never).vexpand(true).build();
-    let top = gtk::Box::builder().margin_start(12).margin_end(12).margin_bottom(6).build();
+    let top = gtk::Box::builder().margin_start(px(12)).margin_end(px(12)).margin_bottom(px(6)).build();
     search.set_hexpand(true);
     top.append(&search);
-    let bottom = gtk::Box::builder().margin_start(18).margin_end(18).margin_top(12).margin_bottom(18).build();
+    let bottom =
+        gtk::Box::builder().margin_start(px(18)).margin_end(px(18)).margin_top(px(12)).margin_bottom(px(18)).build();
     send.set_hexpand(true);
     bottom.append(&send);
     let toolbar = adw::ToolbarView::new();
@@ -119,8 +120,8 @@ pub fn show(ui: &Rc<Ui>, from: &str, messages: Vec<String>) {
     toasts.set_child(Some(&toolbar));
     let dialog = adw::Dialog::builder()
         .title("Forward to…")
-        .content_width(400)
-        .content_height(560)
+        .content_width(px(400))
+        .content_height(px(560))
         .child(&toasts)
         .focus_widget(&search)
         .build();

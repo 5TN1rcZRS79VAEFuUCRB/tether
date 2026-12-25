@@ -19,6 +19,8 @@ use super::{
     volume,
 };
 
+use crate::zoom::px;
+
 /// Called with a tile's identity, whether it's a shared screen, and the new volume.
 type VolumeChanged = Rc<RefCell<Option<Box<dyn Fn(&str, bool, f64)>>>>;
 
@@ -136,14 +138,14 @@ impl CallWindow {
         let waiting_avatar = crate::pictures::avatar(128, conversation, picture);
         waiting_avatar.add_css_class("call-ringing");
         waiting_avatar.set_halign(gtk::Align::Center);
-        waiting_avatar.set_margin_bottom(28);
+        waiting_avatar.set_margin_bottom(px(28));
         let waiting_name = gtk::Label::builder().label(conversation).ellipsize(gtk::pango::EllipsizeMode::End).build();
         waiting_name.add_css_class("title-1");
         let waiting_status = gtk::Label::builder().wrap(true).justify(gtk::Justification::Center).build();
         waiting_status.add_css_class("dim-label");
         let waiting = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
-            .spacing(6)
+            .spacing(px(6))
             .valign(gtk::Align::Center)
             .vexpand(true)
             .build();
@@ -157,8 +159,12 @@ impl CallWindow {
         stage.add_css_class("call-stage");
         let note_text = gtk::Label::builder().ellipsize(gtk::pango::EllipsizeMode::End).build();
         let choose_microphone = gtk::Button::builder().label("Choose Another…").action_name("app.sound").build();
-        let note =
-            gtk::Box::builder().spacing(10).visible(false).halign(gtk::Align::Center).valign(gtk::Align::Start).build();
+        let note = gtk::Box::builder()
+            .spacing(px(10))
+            .visible(false)
+            .halign(gtk::Align::Center)
+            .valign(gtk::Align::Start)
+            .build();
         note.add_css_class("call-status");
         note.append(&note_text);
         note.append(&choose_microphone);
@@ -196,17 +202,17 @@ impl CallWindow {
         sound.append(&settings);
         let controls = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
-            .spacing(10)
+            .spacing(px(10))
             .halign(gtk::Align::Center)
-            .margin_top(8)
-            .margin_bottom(12)
+            .margin_top(px(8))
+            .margin_bottom(px(12))
             .build();
         controls.add_css_class("call-controls");
         controls.append(&sound);
         controls.append(&captioned(&deafen, deafen_words));
         controls.append(&captioned(&camera, camera_words));
         controls.append(&captioned(&screen, screen_words));
-        let leave = gtk::Box::new(gtk::Orientation::Vertical, 4);
+        let leave = gtk::Box::new(gtk::Orientation::Vertical, px(4));
         leave.append(&hang_up);
         leave.append(&caption("Leave"));
         controls.append(&leave);
@@ -425,7 +431,7 @@ impl CallWindow {
         let label = gtk::Label::builder().label(name).ellipsize(gtk::pango::EllipsizeMode::End).build();
         let muted = gtk::Image::from_icon_name("microphone-disabled-symbolic");
         muted.set_visible(false);
-        let name_box = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        let name_box = gtk::Box::new(gtk::Orientation::Horizontal, px(6));
         name_box.add_css_class("call-name");
         name_box.set_halign(gtk::Align::Start);
         name_box.set_valign(gtk::Align::End);
@@ -451,11 +457,11 @@ impl CallWindow {
         overlay.add_overlay(&warning);
         // Out of the way until the pointer is on the tile.
         let tools = gtk::Box::builder()
-            .spacing(6)
+            .spacing(px(6))
             .halign(gtk::Align::End)
             .valign(gtk::Align::Start)
-            .margin_top(8)
-            .margin_end(8)
+            .margin_top(px(8))
+            .margin_end(px(8))
             .build();
         tools.add_css_class("call-tools");
         let (identity, screen) = key.strip_suffix("#screen").map_or((key, false), |identity| (identity, true));
@@ -555,16 +561,16 @@ impl CallWindow {
         scale.set_value_pos(gtk::PositionType::Right);
         scale.set_format_value_func(|_, value| format!("{value:.0}%"));
         scale.add_mark(volume::NORMAL * 100.0, gtk::PositionType::Bottom, None);
-        scale.set_size_request(220, -1);
+        scale.set_size_request(px(220), -1);
         scale.update_property(&[gtk::accessible::Property::Label(title)]);
         let reset = gtk::Button::with_label("Reset");
         reset.add_css_class("flat");
         let heading = gtk::Label::builder().label(title).halign(gtk::Align::Start).hexpand(true).build();
         heading.add_css_class("heading");
-        let top = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        let top = gtk::Box::new(gtk::Orientation::Horizontal, px(6));
         top.append(&heading);
         top.append(&reset);
-        let content = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        let content = gtk::Box::new(gtk::Orientation::Vertical, px(6));
         content.append(&top);
         content.append(&scale);
         let popover = gtk::Popover::builder().child(&content).build();
@@ -679,7 +685,7 @@ impl CallWindow {
                 Layout::Spotlight(large) => large != index,
                 _ => false,
             };
-            tile.avatar.set_size(if small { SMALL_AVATAR } else { AVATAR });
+            tile.avatar.set_size(px(if small { SMALL_AVATAR } else { AVATAR }));
             // A camera fills the small tiles; large, and for screens, all of it shows.
             let fill = small && !key.ends_with("#screen");
             tile.picture.set_content_fit(if fill { gtk::ContentFit::Cover } else { gtk::ContentFit::Contain });
@@ -1037,7 +1043,7 @@ fn captioned(button: &gtk::ToggleButton, words: Words) -> gtk::Box {
         caption,
         move |button| caption.set_label(words(button.is_active()).1)
     ));
-    let both = gtk::Box::new(gtk::Orientation::Vertical, 4);
+    let both = gtk::Box::new(gtk::Orientation::Vertical, px(4));
     both.append(button);
     both.append(&caption);
     both
@@ -1059,7 +1065,7 @@ fn call_bar(
     name.add_css_class("heading");
     let time = gtk::Label::new(None);
     time.add_css_class("numeric");
-    let inside = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+    let inside = gtk::Box::new(gtk::Orientation::Horizontal, px(10));
     inside.append(&gtk::Image::from_icon_name("call-start-symbolic"));
     inside.append(&name);
     inside.append(&time);
@@ -1082,7 +1088,7 @@ fn call_bar(
         hang_up,
         move |_| hang_up.emit_clicked()
     ));
-    let bar = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    let bar = gtk::Box::new(gtk::Orientation::Horizontal, px(6));
     bar.add_css_class("call-bar");
     bar.append(&back);
     bar.append(&mute);

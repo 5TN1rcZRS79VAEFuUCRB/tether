@@ -8,7 +8,7 @@ use gtk::{
     glib::{self, clone},
 };
 
-use crate::people;
+use crate::{people, zoom::px};
 
 /// Open a popover on a widget. It goes when the widget does: GTK would leave
 /// it with a parent that's gone, and crash once it's closed.
@@ -159,8 +159,8 @@ pub async fn ask_username(
         .label(people::USERNAMES)
         .wrap(true)
         .xalign(0.0)
-        .margin_top(8)
-        .margin_start(12)
+        .margin_top(px(8))
+        .margin_start(px(12))
         .css_classes(["caption", "dim-label"])
         .build();
     let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
@@ -249,7 +249,7 @@ fn grouped(typed: &str) -> String {
 
 /// A shortcut drawn as its keys: "Ctrl+K".
 pub fn keys(shortcut: &str) -> gtk::Box {
-    let line = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+    let line = gtk::Box::new(gtk::Orientation::Horizontal, px(4));
     for key in shortcut.split('+') {
         let cap = gtk::Label::new(Some(key));
         cap.add_css_class("keycap");
@@ -312,8 +312,8 @@ pub fn shortcuts(parent: &impl IsA<gtk::Widget>) {
     toolbar.set_content(Some(&page));
     let dialog = adw::Dialog::builder()
         .title("Keyboard Shortcuts")
-        .content_width(460)
-        .content_height(620)
+        .content_width(px(460))
+        .content_height(px(620))
         .child(&toolbar)
         .build();
     dialog.present(Some(parent));
@@ -416,7 +416,7 @@ pub async fn show_recovery_key(parent: &impl IsA<gtk::Widget>, key: &str) {
         button.clipboard().set_text(&key);
         button.set_label("Copied");
     });
-    let content = gtk::Box::new(gtk::Orientation::Vertical, 12);
+    let content = gtk::Box::new(gtk::Orientation::Vertical, px(12));
     content.append(&label);
     content.append(&copy);
     dialog.set_extra_child(Some(&content));

@@ -30,6 +30,7 @@ use crate::{
         ring::{self, Sound},
     },
     devices::{self, Devices},
+    zoom::px,
 };
 
 /// Twice as loud, at most.
@@ -481,7 +482,7 @@ fn whole_names() -> gtk::SignalListItemFactory {
             .max_width_chars(36)
             .build();
         let chosen = gtk::Image::from_icon_name("object-select-symbolic");
-        let line = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        let line = gtk::Box::new(gtk::Orientation::Horizontal, px(6));
         line.append(&name);
         line.append(&chosen);
         item.property_expression("item").chain_property::<gtk::StringObject>("string").bind(
@@ -512,7 +513,7 @@ pub fn page(changed: impl Fn(Change) + 'static) -> adw::PreferencesPage {
     let (output, speakers) = chooser("Speakers", there.speakers, current.speakers.as_ref());
     output.set_subtitle("Where you hear calls");
 
-    let bar = gtk::LevelBar::builder().valign(gtk::Align::Center).hexpand(true).width_request(200).build();
+    let bar = gtk::LevelBar::builder().valign(gtk::Align::Center).hexpand(true).width_request(px(200)).build();
     for offset in [gtk::LEVEL_BAR_OFFSET_LOW, gtk::LEVEL_BAR_OFFSET_HIGH, gtk::LEVEL_BAR_OFFSET_FULL] {
         bar.remove_offset_value(Some(offset));
     }
@@ -522,7 +523,7 @@ pub fn page(changed: impl Fn(Change) + 'static) -> adw::PreferencesPage {
     let scale = gtk::Scale::with_range(gtk::Orientation::Horizontal, 0.0, LOUDEST * 100.0, 5.0);
     scale.set_valign(gtk::Align::Center);
     scale.set_hexpand(true);
-    scale.set_width_request(200);
+    scale.set_width_request(px(200));
     scale.add_mark(100.0, gtk::PositionType::Bottom, None);
     scale.set_value(current.volume * 100.0);
     let volume = adw::ActionRow::builder().title("Volume").build();

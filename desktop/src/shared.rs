@@ -13,7 +13,7 @@ use gtk::{
 };
 use tether_core::{Attachment, Message, MessageBody, SharedKind, SharedLink};
 
-use crate::{clock, dialogs, files, forward, ui::Ui, viewer};
+use crate::{clock, dialogs, files, forward, ui::Ui, viewer, zoom::px};
 
 /// How many come at a time.
 const PAGE: u32 = 60;
@@ -33,7 +33,7 @@ pub fn page(ui: &Rc<Ui>, conversation_id: &str, reveal: Reveal) -> adw::Navigati
     add("files", "Files", "text-x-generic-symbolic", list(ui, conversation_id, &reveal, Kind::Files));
     add("links", "Links", "insert-link-symbolic", list(ui, conversation_id, &reveal, Kind::Links));
     let switcher = adw::ViewSwitcher::builder().stack(&stack).policy(adw::ViewSwitcherPolicy::Wide).build();
-    let bar = gtk::Box::builder().halign(gtk::Align::Center).margin_bottom(6).build();
+    let bar = gtk::Box::builder().halign(gtk::Align::Center).margin_bottom(px(6)).build();
     bar.append(&switcher);
     let toolbar = adw::ToolbarView::new();
     toolbar.add_top_bar(&adw::HeaderBar::new());
@@ -91,9 +91,9 @@ fn endless(scroller: &gtk::ScrolledWindow, more: impl Fn() + 'static) {
 fn photos(ui: &Rc<Ui>, conversation_id: &str, reveal: &Reveal) -> gtk::Widget {
     let column = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
-        .margin_start(12)
-        .margin_end(12)
-        .margin_bottom(18)
+        .margin_start(px(12))
+        .margin_end(px(12))
+        .margin_bottom(px(18))
         .build();
     let scroller =
         gtk::ScrolledWindow::builder().child(&column).hscrollbar_policy(gtk::PolicyType::Never).vexpand(true).build();
@@ -127,9 +127,9 @@ fn photos(ui: &Rc<Ui>, conversation_id: &str, reveal: &Reveal) -> gtk::Widget {
                 for message in next {
                     let month = month(message.sent_at);
                     if last.borrow().as_ref().is_none_or(|(title, _)| *title != month) {
-                        let heading = gtk::Label::builder().label(&month).xalign(0.0).margin_top(12).build();
-                        heading.set_margin_bottom(6);
-                        heading.set_margin_start(4);
+                        let heading = gtk::Label::builder().label(&month).xalign(0.0).margin_top(px(12)).build();
+                        heading.set_margin_bottom(px(6));
+                        heading.set_margin_start(px(4));
                         heading.add_css_class("heading");
                         column.append(&heading);
                         let grid = gtk::FlowBox::builder()
@@ -139,8 +139,8 @@ fn photos(ui: &Rc<Ui>, conversation_id: &str, reveal: &Reveal) -> gtk::Widget {
                             .vexpand(false)
                             .min_children_per_line(3)
                             .max_children_per_line(12)
-                            .column_spacing(4)
-                            .row_spacing(4)
+                            .column_spacing(px(4) as u32)
+                            .row_spacing(px(4) as u32)
                             .build();
                         column.append(&grid);
                         *last.borrow_mut() = Some((month, grid));
@@ -187,8 +187,8 @@ pub fn tile(ui: &Rc<Ui>, message: &Message, side: i32, reveal: Option<&Reveal>) 
     let button = gtk::Button::builder()
         .child(&over)
         .tooltip_text(format!("{what} from {who}, {}", clock::brief(message.sent_at)))
-        .width_request(side)
-        .height_request(side)
+        .width_request(px(side))
+        .height_request(px(side))
         .overflow(gtk::Overflow::Hidden)
         .css_classes(["flat", "tile"])
         .build();
@@ -236,10 +236,10 @@ enum Kind {
 fn list(ui: &Rc<Ui>, conversation_id: &str, reveal: &Reveal, kind: Kind) -> gtk::Widget {
     let rows = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::None).valign(gtk::Align::Start).build();
     rows.add_css_class("boxed-list");
-    rows.set_margin_start(12);
-    rows.set_margin_end(12);
-    rows.set_margin_top(6);
-    rows.set_margin_bottom(18);
+    rows.set_margin_start(px(12));
+    rows.set_margin_end(px(12));
+    rows.set_margin_top(px(6));
+    rows.set_margin_bottom(px(18));
     let scroller =
         gtk::ScrolledWindow::builder().child(&rows).hscrollbar_policy(gtk::PolicyType::Never).vexpand(true).build();
     let stack = gtk::Stack::new();

@@ -23,6 +23,7 @@ use crate::{
     notify::{self, Notifications, Press},
     onboarding, people, pictures, rt, settings, tray,
     update::Updates,
+    zoom::px,
 };
 
 /// Says that the account here was deleted or signed out, until its files are
@@ -39,7 +40,7 @@ pub fn activate(application: &adw::Application, profile: Option<String>, backgro
     let window = adw::ApplicationWindow::builder().application(application).title("Tether").build();
     keep_focus_in_dialogs(&window);
     remember_size(&window, profile.as_deref());
-    let spinner = adw::Spinner::builder().width_request(32).height_request(32).build();
+    let spinner = adw::Spinner::builder().width_request(px(32)).height_request(px(32)).build();
     window.set_content(Some(&spinner));
     if !background {
         window.present();
@@ -128,7 +129,7 @@ fn remember_size(window: &adw::ApplicationWindow, profile: Option<&str>) {
     let saved = glib::KeyFile::new();
     let _ = saved.load_from_file(&path, glib::KeyFileFlags::NONE);
     let size = |key: &str, usual: i32| saved.integer("window", key).ok().filter(|size| *size >= 300).unwrap_or(usual);
-    window.set_default_size(size("width", 980), size("height", 700));
+    window.set_default_size(size("width", px(980)), size("height", px(700)));
     window.set_maximized(saved.boolean("window", "maximized").unwrap_or(false));
     #[cfg(windows)]
     crate::frame::start(window, saved.integer("window", "x").ok().zip(saved.integer("window", "y").ok()));
@@ -333,7 +334,7 @@ fn empty_page(username: Option<&str>) -> adw::ToolbarView {
         .halign(gtk::Align::Center)
         .css_classes(["pill", "suggested-action"])
         .build();
-    let below = gtk::Box::new(gtk::Orientation::Vertical, 24);
+    let below = gtk::Box::new(gtk::Orientation::Vertical, px(24));
     below.append(&start);
     let page = adw::StatusPage::builder().icon_name("tether-logo").child(&below).build();
     if let Some(username) = username {
@@ -353,9 +354,9 @@ fn empty_page(username: Option<&str>) -> adw::ToolbarView {
     } else {
         page.set_title("Pick Up Where You Left Off");
         page.set_description(Some("Choose a chat from the list, or start a new one."));
-        let hints = gtk::Box::builder().spacing(24).halign(gtk::Align::Center).build();
+        let hints = gtk::Box::builder().spacing(px(24)).halign(gtk::Align::Center).build();
         for (keys, what) in [("Ctrl+N", "New chat"), ("Ctrl+K", "Search")] {
-            let hint = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+            let hint = gtk::Box::new(gtk::Orientation::Horizontal, px(8));
             hint.append(&dialogs::keys(keys));
             let what = gtk::Label::new(Some(what));
             what.add_css_class("dim-label");
@@ -420,10 +421,10 @@ impl Ui {
         let search = gtk::SearchEntry::builder()
             .placeholder_text("Search")
             .search_delay(0)
-            .margin_start(12)
-            .margin_end(12)
-            .margin_top(2)
-            .margin_bottom(8)
+            .margin_start(px(12))
+            .margin_end(px(12))
+            .margin_top(px(2))
+            .margin_bottom(px(8))
             .build();
 
         // The dialog has a button for a group, too.
@@ -1617,7 +1618,7 @@ impl Ui {
             conversation.unread == 0 && !conversation.marked_unread && conversation.state == ConversationState::Active
         });
         let listed = self.rows.borrow().iter().any(|(shown, _)| shown.conversation.id == id);
-        if read && listed && (self.window.is_maximized() || self.window.default_width() >= 640) {
+        if read && listed && (self.window.is_maximized() || self.window.default_width() >= px(640)) {
             self.open(&id);
         }
     }
@@ -1923,7 +1924,7 @@ fn other_row(person: &Person, picture: Option<&gdk::Texture>) -> gtk::ListBoxRow
     let name = one_line();
     name.set_label(&person.username);
     name.add_css_class("chat-title");
-    let line = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    let line = gtk::Box::new(gtk::Orientation::Horizontal, px(12));
     line.append(&pictures::avatar(32, &person.username, picture));
     line.append(&name);
     gtk::ListBoxRow::builder()
@@ -1940,7 +1941,7 @@ fn hit_row(hit: &Hit, conversation: &Conversation, picture: Option<&gdk::Texture
     title.set_label(&conversation.title);
     title.add_css_class("chat-title");
     let when = gtk::Label::builder().label(clock::brief(hit.message.sent_at)).css_classes(["chat-time"]).build();
-    let top = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    let top = gtk::Box::new(gtk::Orientation::Horizontal, px(8));
     top.append(&title);
     top.append(&when);
     let words = gtk::Label::builder()
@@ -1962,10 +1963,10 @@ fn hit_row(hit: &Hit, conversation: &Conversation, picture: Option<&gdk::Texture
         markup += &if piece.hit { format!("<b>{text}</b>") } else { text.to_string() };
     }
     words.set_markup(&markup);
-    let text = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(3).hexpand(true).build();
+    let text = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(px(3)).hexpand(true).build();
     text.append(&top);
     text.append(&words);
-    let line = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    let line = gtk::Box::new(gtk::Orientation::Horizontal, px(12));
     let face = pictures::avatar(32, &conversation.title, picture);
     face.set_valign(gtk::Align::Start);
     line.append(&face);
@@ -2128,7 +2129,7 @@ fn fill_row(ui: &Rc<Ui>, row: &gtk::ListBoxRow, shown: &Listed) {
     title.add_css_class("chat-title");
     let when = gtk::Label::builder().label(time).build();
     when.add_css_class("chat-time");
-    let top = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    let top = gtk::Box::new(gtk::Orientation::Horizontal, px(8));
     top.append(&title);
     top.append(&when);
 
@@ -2166,29 +2167,29 @@ fn fill_row(ui: &Rc<Ui>, row: &gtk::ListBoxRow, shown: &Listed) {
             _ => subtitle.set_label(last),
         },
     }
-    let bottom = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    let preview = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+    let bottom = gtk::Box::new(gtk::Orientation::Horizontal, px(8));
+    let preview = gtk::Box::new(gtk::Orientation::Horizontal, px(4));
     preview.append(&before);
     preview.append(&subtitle);
     bottom.append(&preview);
     if conversation.pinned {
         let pinned = gtk::Image::from_icon_name("view-pin-symbolic");
         pinned.set_tooltip_text(Some("Pinned"));
-        pinned.set_pixel_size(14);
+        pinned.set_pixel_size(px(14));
         pinned.add_css_class("dim-label");
         bottom.append(&pinned);
     }
     if conversation.muted {
         let muted = gtk::Image::from_icon_name("notifications-disabled-symbolic");
         muted.set_tooltip_text(Some("Muted"));
-        muted.set_pixel_size(14);
+        muted.set_pixel_size(px(14));
         muted.add_css_class("dim-label");
         bottom.append(&muted);
     }
     match call {
         Some(Call::ToJoin(call)) => {
-            let content = gtk::Box::new(gtk::Orientation::Horizontal, 4);
-            content.append(&gtk::Image::builder().icon_name("call-start-symbolic").pixel_size(12).build());
+            let content = gtk::Box::new(gtk::Orientation::Horizontal, px(4));
+            content.append(&gtk::Image::builder().icon_name("call-start-symbolic").pixel_size(px(12)).build());
             content.append(&gtk::Label::new(Some("Join")));
             let join = gtk::Button::builder()
                 .child(&content)
@@ -2207,7 +2208,7 @@ fn fill_row(ui: &Rc<Ui>, row: &gtk::ListBoxRow, shown: &Listed) {
         Some(Call::Joined) => {
             let joined = gtk::Image::builder()
                 .icon_name("call-start-symbolic")
-                .pixel_size(14)
+                .pixel_size(px(14))
                 .tooltip_text("You're in This Call")
                 .css_classes(["in-call"])
                 .build();
@@ -2241,12 +2242,12 @@ fn fill_row(ui: &Rc<Ui>, row: &gtk::ListBoxRow, shown: &Listed) {
         }
         bottom.append(&dot);
     }
-    let text = gtk::Box::new(gtk::Orientation::Vertical, 3);
+    let text = gtk::Box::new(gtk::Orientation::Vertical, px(3));
     text.set_hexpand(true);
     text.set_valign(gtk::Align::Center);
     text.append(&top);
     text.append(&bottom);
-    let row_box = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    let row_box = gtk::Box::new(gtk::Orientation::Horizontal, px(12));
     row_box.append(&pictures::avatar(44, &conversation.title, picture.as_ref()));
     row_box.append(&text);
     row.set_child(Some(&row_box));

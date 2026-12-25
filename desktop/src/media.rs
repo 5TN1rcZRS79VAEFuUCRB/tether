@@ -17,7 +17,10 @@ use gtk::{
     glib::{self, clone},
 };
 
-use crate::call::engine::{Frame, FrameSlot};
+use crate::{
+    call::engine::{Frame, FrameSlot},
+    zoom::px,
+};
 
 /// Get GStreamer ready in the background: the first time after an update it
 /// looks through all its plugins, which would hold up the window for seconds
@@ -324,8 +327,8 @@ impl Video {
         let picture = gtk::Picture::builder()
             .content_fit(gtk::ContentFit::Contain)
             .can_shrink(true)
-            .width_request(240)
-            .height_request(135)
+            .width_request(px(240))
+            .height_request(px(135))
             .build();
         let start = gtk::Button::builder()
             .icon_name("media-playback-start-symbolic")
@@ -355,7 +358,7 @@ impl Video {
         time.add_css_class("meta");
         let enlarge = button("view-fullscreen-symbolic", "Full Screen");
         enlarge.set_visible(!whole);
-        let controls = gtk::Box::builder().spacing(4).visible(false).build();
+        let controls = gtk::Box::builder().spacing(px(4)).visible(false).build();
         controls.append(&toggle);
         controls.append(&place);
         controls.append(&time);
@@ -565,8 +568,8 @@ impl Video {
             .tooltip_text("Exit Full Screen")
             .halign(gtk::Align::End)
             .valign(gtk::Align::Start)
-            .margin_top(16)
-            .margin_end(16)
+            .margin_top(px(16))
+            .margin_end(px(16))
             .build();
         close.add_css_class("circular");
         close.add_css_class("osd");

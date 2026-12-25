@@ -6,6 +6,8 @@ use std::{cell::RefCell, collections::HashMap};
 use gtk::{gdk, gio, glib, graphene, gsk, pango, prelude::*};
 use tether_core::Client;
 
+use crate::zoom::px;
+
 /// The side of the square that's shared, in pixels.
 pub const SIZE: usize = 256;
 
@@ -43,9 +45,10 @@ fn shared(bytes: &glib::Bytes) -> Option<gdk::Texture> {
     if known { gdk::Texture::from_bytes(bytes).ok() } else { decoded(bytes) }
 }
 
-/// A round avatar: the picture, or the name's initials on a colour.
+/// A round avatar, `size` pixels across at 100 %: the picture, or the name's
+/// initials on a colour.
 pub fn avatar(size: i32, name: &str, picture: Option<&gdk::Texture>) -> adw::Avatar {
-    let avatar = adw::Avatar::new(size, Some(name), true);
+    let avatar = adw::Avatar::new(px(size), Some(name), true);
     avatar.set_custom_image(picture);
     avatar
 }

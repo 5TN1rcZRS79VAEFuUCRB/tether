@@ -1,5 +1,8 @@
 use gtk::{gdk, glib};
 
+#[cfg(windows)]
+use crate::zoom::{bigger, enlarge_libadwaita, px, zoom};
+
 const CSS: &str = r#"
 .message {
     padding: 2px 16px;
@@ -773,8 +776,16 @@ button.viewer-step {
 
 pub fn load() {
     let provider = gtk::CssProvider::new();
-    provider.load_from_string(CSS);
+    #[cfg(windows)]
+    let css = &bigger(&CSS.replace("font-family: monospace", "font-family: Consolas, monospace"), zoom());
+    #[cfg(not(windows))]
+    let css = CSS;
+    provider.load_from_string(css);
     if let Some(display) = gdk::Display::default() {
+        #[cfg(windows)]
+        if zoom() > 1.0 {
+            enlarge_libadwaita(&display);
+        }
         gtk::style_context_add_provider_for_display(&display, &provider, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
         icons(&display);
         #[cfg(windows)]
@@ -814,8 +825,7 @@ windowcontrols > button.image-button.close:active {
 windowcontrols > button > image,
 windowcontrols > button:hover > image,
 windowcontrols > button:active > image {
-    /* An even height, or the shape's lines come between two pixels. */
-    margin: 0 0 1px 0;
+    margin: MIDDLE;
     padding: 0;
     border-radius: 0;
     box-shadow: none;
@@ -852,9 +862,13 @@ window.windows-frame {
 fn window_buttons(display: &gdk::Display) {
     use gtk::{gio, prelude::FileExt};
 
-    let css = WINDOW_BUTTONS
+    // Between two pixels, the shapes' lines would blur.
+    let (width, height, shape) = (px(46), px(47), px(10));
+    let middle = format!("0 {}px {}px 0", (width - shape) % 2, (height - shape) % 2);
+    let css = bigger(WINDOW_BUTTONS, zoom())
         .replace("ICONS", &gio::File::for_path(icon_dir()).uri())
-        .replace("RADIUS", if windows_11() { "8px" } else { "0px" });
+        .replace("RADIUS", &format!("{}px", if windows_11() { px(8) } else { 0 }))
+        .replace("MIDDLE", &middle);
     let provider = gtk::CssProvider::new();
     provider.load_from_string(&css);
     gtk::style_context_add_provider_for_display(display, &provider, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);

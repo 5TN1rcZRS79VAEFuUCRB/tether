@@ -46,6 +46,7 @@ mod update;
 mod viewer;
 mod voice;
 mod words;
+mod zoom;
 
 use adw::prelude::*;
 use gtk::{gio, glib};
@@ -177,6 +178,8 @@ fn main() -> glib::ExitCode {
             settings.set_gtk_im_module(Some("gtk-im-context-simple"));
             typed::start();
         }
+        #[cfg(windows)]
+        zoom::larger_text();
         style::load();
         #[cfg(unix)]
         quit_when_told();
