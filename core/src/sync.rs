@@ -373,10 +373,14 @@ impl Client {
             }
             tracing::warn!(seq = item.seq, kind = ?item.kind, group = %item.group_id, "skipping an inbox item: {error}");
             events.clear();
-            // Nothing after a change can be read without it.
-            if item.kind == InboxKind::Commit
-                || matches!(&error, Error::Crypto(what) if what == crate::behind::UNREADABLE)
-            {
+            let missed = match &error {
+                // A group this device never got into.
+                Error::NotFound(_) => false,
+                Error::Crypto(what) if what == crate::behind::UNREADABLE => true,
+                // Nothing after a change can be read without it.
+                _ => item.kind == InboxKind::Commit,
+            };
+            if missed {
                 crate::behind::lost_track(&connection, &item.group_id)?;
             }
             connection.execute("UPDATE account SET inbox_seq = ?1 WHERE id = 1", params![item.seq as i64])?;
@@ -438,7 +442,12 @@ impl Client {
         if let Ok(mut old) = load_group(&provider, &item.group_id) {
             old.delete(provider.storage()).map_err(Error::crypto)?;
         }
-        let group = StagedWelcome::new_from_welcome(&provider, &join_config(), welcome, None)
+        // Whoever has been in it for a while came with keys that were only good
+        // for adding them back then (up to 0.2.51: for 84 days).
+        let group = StagedWelcome::build_from_welcome(&provider, &join_config(), welcome)
+            .map_err(Error::crypto)?
+            .skip_lifetime_validation()
+            .build()
             .map_err(Error::crypto)?
             .into_group(&provider)
             .map_err(Error::crypto)?;
@@ -503,6 +512,8 @@ impl Client {
         if was_behind {
             let text = "Some messages from before this may be missing on this device.".into();
             add_notice(connection, &id, text, Some(item.server_time), events)?;
+            // A newer device of this account couldn't be added meanwhile.
+            todo::add(connection, Task::OwnDevices, "", "", "")?;
             self.inner.outbox.notify_one();
         }
         todo::for_group(connection, Task::Verify, &id)?;
@@ -976,7 +987,7 @@ impl Client {
 
     /// Do what's left to do (see todo.rs). Caller holds the op lock.
     async fn run_follow_ups(&self) -> Result<()> {
-        self.clear_doubts().await?;
+        let doubts = self.clear_doubts().await;
         // Kind by kind, with what earlier ones just found. Joining and
         // leaving are written in the order they happened.
         let result = self
@@ -1007,7 +1018,7 @@ impl Client {
             .await;
         // Commits above may have let more items in.
         self.sync_inbox_locked().await?;
-        result.and(self.get_back_in().await)
+        doubts.and(result).and(self.get_back_in().await)
     }
 
     /// Do one kind of thing for a conversation, just written down: now, or
@@ -1111,8 +1122,9 @@ impl Client {
             Task::Answer => self.note_answered(id, about, todo.detail.parse().unwrap_or_default()).map(drop),
             Task::OwnDevices => self.add_own_devices().await,
             Task::GoneDevice => self.remove_gone_device(id, about, &todo.detail).await,
-            Task::PutBack => self.take_out(id, about, &todo.detail).await,
-            Task::AddBack => self.add_back(id, about).await,
+            Task::PutBack => self.put_back(todo).await,
+            Task::AddBack if todo.detail.is_empty() => self.add_back(id, about).await,
+            Task::AddBack => self.finish_putting_back(id, about, &todo.detail).await,
             // Not done like this.
             Task::Behind | Task::Returning => Ok(()),
             Task::Proposals => self.commit_proposals(id).await,
@@ -1219,15 +1231,10 @@ impl Client {
         Ok(())
     }
 
-    /// Add back someone who restored their account on a new device, or whose
-    /// device was taken out to be put back.
+    /// Add back someone who restored their account on a new device.
     async fn add_back(&self, conversation_id: &str, user_id: &str) -> Result<()> {
         if self.add_devices(conversation_id, &[user_id.to_owned()]).await? {
             todo::for_group(&self.db(), Task::Meta, conversation_id)?;
-            if user_id == self.account().user_id {
-                // What it missed, it can only get from there.
-                self.backup_soon()?;
-            }
         }
         self.db()
             .execute("DELETE FROM rejoins WHERE group_id = ?1 AND user_id = ?2", params![conversation_id, user_id])?;
@@ -1257,14 +1264,32 @@ impl Client {
         let me = self.account().user_id.clone();
         // Once, rather than for every conversation.
         self.refresh_user(&me).await?;
-        let mut added = false;
+        let (mut added, mut result) = (false, Ok(()));
         for id in ids {
-            if self.is_behind(&id)? || self.not_in_group(&id, std::slice::from_ref(&me))?.is_empty() {
+            if self.is_behind(&id)? {
                 continue;
             }
-            if self.add_devices(&id, std::slice::from_ref(&me)).await? {
-                todo::for_group(&self.db(), Task::Meta, &id)?;
-                added = true;
+            let add = async {
+                Ok(!self.not_in_group(&id, std::slice::from_ref(&me))?.is_empty()
+                    && self.add_devices(&id, std::slice::from_ref(&me)).await?)
+            };
+            match add.await {
+                Ok(true) => {
+                    todo::for_group(&self.db(), Task::Meta, &id)?;
+                    added = true;
+                }
+                Ok(false) => {}
+                // This device isn't in it itself.
+                Err(Error::NotFound(_)) => {}
+                Err(error) => {
+                    let wait = matches!(error, Error::Network(_) | Error::StorageUnavailable(_));
+                    tracing::info!(group = %id, "couldn't add this account's new device: {error}");
+                    // The others may work out all the same.
+                    result = result.and(Err(error));
+                    if wait {
+                        break;
+                    }
+                }
             }
         }
         if added {
@@ -1272,7 +1297,7 @@ impl Client {
             // only get from there.
             self.backup_soon()?;
         }
-        Ok(())
+        result
     }
 
     /// Check every device in a group against its owner's certificates, and
@@ -1381,8 +1406,17 @@ impl Client {
     /// server can't be reached: the notice doesn't come twice.
     async fn fetch_news(&self) {
         let news = &self.inner.news;
+        // How many times in a row there was nothing, though it was told to
+        // look: whatever keeps doing that mustn't keep the server busy.
+        let (mut in_vain, mut looked, mut seen) = (0, tokio::time::Instant::now(), None);
         loop {
             news.notified().await;
+            let here = self.inbox_seq().ok();
+            in_vain = if here == seen && looked.elapsed() < Duration::from_secs(5) { in_vain + 1 } else { 0 };
+            if in_vain > 10 {
+                tokio::time::sleep(Duration::from_millis(100 * (in_vain - 10)).min(Duration::from_secs(3))).await;
+            }
+            (looked, seen) = (tokio::time::Instant::now(), here);
             let mut backoff = Duration::from_secs(1);
             while let Err(error) = self.sync().await {
                 tracing::warn!("sync failed: {error}");

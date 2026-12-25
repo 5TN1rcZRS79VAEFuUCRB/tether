@@ -187,6 +187,8 @@ pub async fn sync_all(clients: &[&Client]) {
 /// What goes wrong with a request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Lost {
+    /// Nothing: it's a later one that gets lost.
+    Nothing,
     /// It never gets to the server.
     Request,
     /// The server does it, but the answer never comes back.

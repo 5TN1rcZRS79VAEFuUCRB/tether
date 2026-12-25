@@ -246,6 +246,16 @@ CREATE TABLE came (
 CREATE INDEX messages_calls ON messages(group_id, json_extract(body, '$.call_id'))
     WHERE substr(body, 1, 14) = '{"type":"call"' AND json_valid(body);
 "#,
+    r#"
+-- And when that was, and how many times it came in lately.
+ALTER TABLE came ADD COLUMN at INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE came ADD COLUMN times INTEGER NOT NULL DEFAULT 1;
+"#,
+    r#"
+-- Whether the server has key packages of this device that last (see
+-- `replenish_key_packages`): those of versions up to 0.2.51 didn't.
+ALTER TABLE account ADD COLUMN lasting_keys INTEGER NOT NULL DEFAULT 0;
+"#,
 ];
 
 /// Open (or create) the database at `path`, unlocked with `key`.

@@ -305,27 +305,30 @@ impl Client {
         if let Some(existing) = self.dm_with(&peer.user_id)? {
             return Ok(existing);
         }
-        // One that an earlier try didn't get to the end of.
-        let unfinished: Option<String> = self
-            .db()
-            .query_row(
-                "SELECT group_id FROM conversations WHERE dm_peer = ?1 AND state != 'left' ORDER BY created_at",
-                params![peer.user_id],
-                |row| row.get(0),
-            )
-            .optional()?;
-        let id = match unfinished {
+        let id = match self.unfinished_dms(&peer.user_id)?.into_iter().next() {
             Some(id) => id,
-            None => {
-                let id = self.new_group(ConversationKind::Dm, None).await?;
-                self.db()
-                    .execute("UPDATE conversations SET dm_peer = ?2 WHERE group_id = ?1", params![id, peer.user_id])?;
-                id
-            }
+            None => self.new_dm(&peer.user_id).await?,
         };
         self.mark_contacts(std::slice::from_ref(&peer.user_id))?;
         self.finish_dm(&id).await?;
         self.emit(Event::ConversationsChanged);
+        Ok(id)
+    }
+
+    /// Those with someone that an earlier try didn't get to the end of, the
+    /// oldest first.
+    pub(crate) fn unfinished_dms(&self, user_id: &str) -> Result<Vec<String>> {
+        Ok(self
+            .db()
+            .prepare("SELECT group_id FROM conversations WHERE dm_peer = ?1 AND state != 'left' ORDER BY created_at")?
+            .query_map(params![user_id], |row| row.get(0))?
+            .collect::<std::result::Result<_, _>>()?)
+    }
+
+    /// A new one with only this device in it so far (see `finish_dm`).
+    pub(crate) async fn new_dm(&self, user_id: &str) -> Result<String> {
+        let id = self.new_group(ConversationKind::Dm, None).await?;
+        self.db().execute("UPDATE conversations SET dm_peer = ?2 WHERE group_id = ?1", params![id, user_id])?;
         Ok(id)
     }
 
@@ -535,16 +538,28 @@ impl Client {
     /// Remove someone (all their devices) from a group.
     pub async fn remove_member(&self, conversation_id: &str, user_id: &str) -> Result<()> {
         let _op = self.inner.op.lock().await;
-        let user_id = user_id.to_owned();
-        self.commit_with_retry(conversation_id, move |group, provider, signer| {
-            let leaves = leaves_of(group, &user_id);
-            if leaves.is_empty() {
-                return Ok(None);
-            }
-            let (commit, welcome, _) = group.remove_members(provider, signer, &leaves).map_err(Error::crypto)?;
-            Ok(Some((commit, welcome)))
-        })
-        .await?;
+        let there = self.in_group(conversation_id, user_id)?;
+        crate::behind::is_to_stay_out(&self.db(), conversation_id, user_id)?;
+        let removed = self
+            .commit_with_retry(conversation_id, |group, provider, signer| {
+                if !group.is_active() {
+                    return Err(left());
+                }
+                let leaves = leaves_of(group, user_id);
+                if leaves.is_empty() {
+                    return Ok(None);
+                }
+                let (commit, welcome, _) = group.remove_members(provider, signer, &leaves).map_err(Error::crypto)?;
+                Ok(Some((commit, welcome)))
+            })
+            .await?;
+        if there && !removed {
+            // Maybe only to be put back (see behind.rs).
+            return Err(Error::Invalid(format!(
+                "Someone else just took {} out. If they come back, try again.",
+                username(&self.db(), user_id)
+            )));
+        }
         self.emit(Event::ConversationsChanged);
         Ok(())
     }
@@ -686,6 +701,7 @@ impl Client {
                 "UPDATE conversations SET state = 'active' WHERE group_id = ?1 AND state = 'request'",
                 params![conversation_id],
             )?;
+            crate::behind::may_ask(&transaction, conversation_id)?;
             // They get this account's picture at the next sync (or with its first message).
             todo::for_group(&transaction, Task::Profile, conversation_id)?;
             let until = newest_from_others(&transaction, conversation_id, &self.account().user_id)?;
@@ -801,9 +817,7 @@ impl Client {
         ) -> Result<Option<(MlsMessageOut, Option<MlsMessageOut>)>>,
     {
         self.settle_pending_commit(conversation_id).await?;
-        if self.still_behind(conversation_id).await? {
-            return Err(Error::Behind);
-        }
+        self.check_not_behind(conversation_id).await?;
         for _ in 0..ATTEMPTS {
             let built = self.change_groups(|_, provider| {
                 let mut group = load_group(provider, conversation_id)?;
@@ -858,8 +872,10 @@ impl Client {
     async fn catch_up_with(&self, conversation_id: &str, epoch: u64) -> Result<()> {
         self.sync_inbox_locked().await?;
         let connection = self.db();
-        // Everything there was is in: what's missing isn't coming.
-        if load_group(&Provider::new(self.crypto(), &connection), conversation_id)?.epoch().as_u64() < epoch {
+        let group = load_group(&Provider::new(self.crypto(), &connection), conversation_id)?;
+        // Everything there was is in: what's missing isn't coming. Unless this
+        // device was taken out, and what came after that isn't its business.
+        if group.is_active() && group.epoch().as_u64() < epoch {
             crate::behind::lost_track(&connection, conversation_id)?;
             self.inner.news.notify_one();
             return Err(Error::Behind);
@@ -877,8 +893,10 @@ impl Client {
     ) -> Result<()> {
         let provider = Provider::new(self.crypto(), connection);
         let before = group_devices(group);
+        let taken = crate::behind::being_taken(connection, group)?;
         group.merge_pending_commit(&provider).map_err(Error::crypto)?;
         let (came, went) = crate::behind::came_and_went(connection, group, &before, crate::now_ms())?;
+        crate::behind::took_out(connection, group, taken)?;
         let me = &self.account().user_id;
         // Not for the people added to a brand-new conversation.
         if before.iter().any(|(user, _)| user != me) {
@@ -968,30 +986,53 @@ impl Client {
         if wanted.is_empty() {
             return Ok(false);
         }
+        let key_packages = self.claim(user_ids, &wanted).await?;
+        if key_packages.is_empty() {
+            return Ok(false);
+        }
+        self.add_claimed(conversation_id, &key_packages, |_| Ok(true)).await
+    }
+
+    /// Get what it takes to add some devices of these people to a group, as
+    /// far as they can be.
+    pub(crate) async fn claim(&self, user_ids: &[String], devices: &[String]) -> Result<Vec<KeyPackage>> {
         let claimed: ClaimedKeyPackages = self
             .api()
             .post(
                 "/v1/keypackages/claim",
-                &ClaimKeyPackages { user_ids: user_ids.to_vec(), device_ids: wanted.clone() },
+                &ClaimKeyPackages { user_ids: user_ids.to_vec(), device_ids: devices.to_vec() },
             )
             .await?;
         let mut key_packages = Vec::new();
-        {
-            let connection = self.db();
-            for claimed in claimed.key_packages {
-                if !wanted.contains(&claimed.device_id) {
-                    continue;
-                }
-                match self.check_key_package(&connection, &claimed.user_id, &claimed.device_id, &claimed.key_package) {
-                    Ok(key_package) => key_packages.push(key_package),
-                    Err(error) => tracing::warn!(device = %claimed.device_id, "skipping a key package: {error}"),
-                }
+        let connection = self.db();
+        for claimed in claimed.key_packages {
+            if !devices.contains(&claimed.device_id) {
+                continue;
+            }
+            match self.check_key_package(&connection, &claimed.user_id, &claimed.device_id, &claimed.key_package) {
+                Ok(key_package) => key_packages.push(key_package),
+                Err(error) => tracing::warn!(device = %claimed.device_id, "skipping a key package: {error}"),
             }
         }
-        if key_packages.is_empty() {
-            return Ok(false);
-        }
+        Ok(key_packages)
+    }
+
+    /// Add devices with what was claimed for them, except those that are in
+    /// the group by now, and as long as they're `wanted` there. Returns
+    /// whether any was added.
+    pub(crate) async fn add_claimed(
+        &self,
+        conversation_id: &str,
+        key_packages: &[KeyPackage],
+        wanted: impl Fn(&Connection) -> Result<bool>,
+    ) -> Result<bool> {
         self.commit_with_retry(conversation_id, |group, provider, signer| {
+            if !group.is_active() {
+                return Err(left());
+            }
+            if !wanted(provider.connection)? {
+                return Ok(None);
+            }
             let present: BTreeSet<String> = group_devices(group).into_iter().map(|(_, device)| device).collect();
             let fresh: Vec<KeyPackage> = key_packages
                 .iter()
@@ -1118,9 +1159,7 @@ impl Client {
             return Err(left());
         }
         self.settle_pending_commit(conversation_id).await?;
-        if self.still_behind(conversation_id).await? {
-            return Err(Error::Behind);
-        }
+        self.check_not_behind(conversation_id).await?;
         for _ in 0..ATTEMPTS {
             // `None` when something else has to happen first.
             let message = self.change_groups(|_, provider| {
@@ -1937,12 +1976,8 @@ impl Client {
         if members.iter().any(|member| member.key_changed) {
             warning.get_or_insert_with(|| "Someone's safety number changed. Compare it again.".into());
         }
-        if state == "active" && crate::behind::has_asked(&connection, conversation_id)? {
-            warning = Some(
-                "This device missed something in this chat, and can't read what's new until it's added again. \
-                 That happens by itself once someone else here is online."
-                    .into(),
-            );
+        if state == "active" {
+            warning = crate::behind::warning(&connection, conversation_id, kind)?.or(warning);
         }
         Ok(Conversation {
             id: conversation_id.to_owned(),
@@ -2138,7 +2173,7 @@ fn not_joined() -> Error {
 }
 
 /// The server had no keys for any of someone's devices.
-fn cant_be_reached(names: &str) -> Error {
+pub(crate) fn cant_be_reached(names: &str) -> Error {
     Error::Invalid(format!("{names} can't be reached right now. Try again later."))
 }
 
