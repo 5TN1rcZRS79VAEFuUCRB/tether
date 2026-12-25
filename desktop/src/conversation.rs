@@ -22,7 +22,7 @@ use crate::{
     details::{Details, Page},
     dialogs, files, forward,
     media::{self, Video},
-    moving, pictures, rt,
+    moving, people, pictures, rt,
     selection::{self, Piece, Selection, Spot},
     ui::Ui,
     viewer::{self, Sight},
@@ -1412,7 +1412,7 @@ impl ConversationView {
             _ if conversation.state == ConversationState::Left => String::new(),
             // Who's there, while they fit; the rest are in the details.
             ConversationKind::Group if (1..=3).contains(&names.len()) => format!("{} and you", names.join(", ")),
-            ConversationKind::Group => format!("{} people", names.len() + 1),
+            ConversationKind::Group => people::count(names.len() + 1),
             _ if conversation.members.iter().all(|member| member.verified) && !names.is_empty() => {
                 "Safety number verified".into()
             }
