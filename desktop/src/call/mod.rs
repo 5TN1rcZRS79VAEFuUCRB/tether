@@ -33,7 +33,7 @@ use self::{
     ring::{Ringer, Sound},
     view::{CallWindow, ME},
 };
-use crate::{rt, ui::Ui};
+use crate::{dialogs, rt, ui::Ui};
 
 /// How long an incoming call rings, and how long an outgoing one waits for an answer.
 const RING_SECONDS: u32 = 45;
@@ -121,6 +121,24 @@ struct Active {
     ringback: RefCell<Option<Ringer>>,
     /// The microphone was on when deafening muted it: undeafening turns it back on.
     mic_before_deafen: Cell<bool>,
+    /// Says why others can't hear you, for as long as they can't.
+    unheard: RefCell<Option<adw::Toast>>,
+}
+
+impl Active {
+    /// Says why others can't hear you until they can again, or it's closed.
+    fn say_unheard(&self, why: Option<(Rc<Ui>, &str)>) {
+        let toast = why.map(|(ui, why)| {
+            let toast = dialogs::toast(why);
+            toast.set_timeout(0);
+            toast.set_priority(adw::ToastPriority::High);
+            ui.add_toast(toast.clone());
+            toast
+        });
+        if let Some(before) = self.unheard.replace(toast) {
+            before.dismiss();
+        }
+    }
 }
 
 struct Ringing {
@@ -215,6 +233,7 @@ impl Calls {
             connected: Cell::new(None),
             ringback: RefCell::default(),
             mic_before_deafen: Cell::new(false),
+            unheard: RefCell::default(),
         });
         active.window.set_status(Some(if call_id.is_some() { "Joining…" } else { "Calling…" }));
         active.window.chat.connect_clicked(clone!(
@@ -798,6 +817,9 @@ impl Calls {
                     window.camera.set_active(false);
                 }
             }
+            Update::Microphone { trouble } => {
+                active.say_unheard(trouble.and_then(|trouble| Some((self.ui()?, trouble))));
+            }
             Update::Reconnecting => window.set_status(Some("Reconnecting…")),
             Update::Reconnected => {
                 window.set_connection(ME, Connection::Fine);
@@ -832,6 +854,7 @@ impl Calls {
         active.over.set(true);
         active.hung_up.notify_one();
         active.ringback.borrow_mut().take();
+        active.say_unheard(None);
         self.let_go_of_keys();
         // By what's on screen: while reconnecting, the room itself is empty.
         // Who never got into someone else's call can't tell who's there.

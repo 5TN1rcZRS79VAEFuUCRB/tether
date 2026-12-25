@@ -17,7 +17,10 @@ use gst::prelude::{DeviceExt as _, *};
 use gtk::glib::{self, clone};
 use livekit::{
     prelude::PlatformAudio,
-    webrtc::native::{microphone as webrtc, speakers},
+    webrtc::native::{
+        microphone::{self as webrtc, Trouble},
+        speakers,
+    },
 };
 use tether_voice::{Cleaner, Echo, EchoFinder};
 
@@ -144,7 +147,12 @@ fn change(how: impl FnOnce(&mut Settings)) {
 pub fn choose(audio: &PlatformAudio) {
     if let Some(name) = settings().device {
         let there = audio.recording_devices().map(|device| (device.name, device.id.as_str().to_owned(), device.id));
-        match devices::find(&name, there) {
+        let found = devices::find(&name, there);
+        // On Windows that goes for the whole call, as it's plugged in or out.
+        if webrtc::choose(found.as_ref().map_or(&name, |id| id.as_str())) {
+            return tracing::info!(there = found.is_some(), "recording from the chosen microphone whenever it's there");
+        }
+        match found {
             Some(id) => match audio.switch_recording_device(&id) {
                 Ok(()) => return tracing::info!("recording from the chosen microphone"),
                 Err(error) => tracing::warn!("the chosen microphone: {error}"),
@@ -161,7 +169,11 @@ pub fn choose(audio: &PlatformAudio) {
 pub fn choose_speakers(audio: &PlatformAudio) {
     if let Some(name) = settings().speakers {
         let there = audio.playout_devices().map(|device| (device.name, device.id.as_str().to_owned(), device.id));
-        match devices::find(&name, there) {
+        let found = devices::find(&name, there);
+        if speakers::choose(found.as_ref().map_or(&name, |id| id.as_str())) {
+            return tracing::info!(there = found.is_some(), "playing on the chosen speakers whenever they're there");
+        }
+        match found {
             Some(id) => match audio.switch_playout_device(&id) {
                 Ok(()) => return tracing::info!("playing on the chosen speakers"),
                 Err(error) => tracing::warn!("the chosen speakers: {error}"),
@@ -179,6 +191,17 @@ pub fn is_there(audio: &PlatformAudio) -> Option<bool> {
     let name = settings().device?;
     let there = audio.recording_devices().map(|device| (device.name, device.id.as_str().to_owned(), ()));
     Some(devices::find(&name, there).is_some())
+}
+
+/// Why others can't hear you, if that's because of the microphone. Changes
+/// within a call, and is only known on Windows.
+pub fn trouble() -> Option<&'static str> {
+    Some(match webrtc::trouble()? {
+        Trouble::Refused => "Windows' privacy settings block the microphone. Others can't hear you.",
+        Trouble::Missing => "No microphone found. Others can't hear you.",
+        Trouble::Busy => "Another app keeps the microphone to itself. Others can't hear you.",
+        Trouble::Broken => "The microphone doesn't work. Others can't hear you.",
+    })
 }
 
 /// Before a call: people are as loud from the start as they became in the last

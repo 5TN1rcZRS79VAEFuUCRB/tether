@@ -105,6 +105,10 @@ sound of everything on the computer except Tether goes along with it. HDR
 screens are shared at the brightness Windows shows ordinary windows at
 (needs Direct3D 12; without it they come out too bright).
 
+The window has Windows' own frame around Tether's title bar, so it snaps to
+halves and quarters of the screen, shows the layouts over its maximise button
+and opens where it was last time (`desktop/src/frame.rs`).
+
 During a call, the few threads a voice goes through run before everything
 else, so it also arrives whole behind a game that takes every processor, and
 Windows is kept from slowing the app down while its window is out of sight.

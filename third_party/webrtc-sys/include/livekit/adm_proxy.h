@@ -25,6 +25,9 @@
 #include "api/scoped_refptr.h"
 #include "api/sequence_checker.h"
 #include "livekit/synthetic_audio_device.h"
+#if defined(WEBRTC_WIN)
+#include "livekit/windows_audio_device.h"  // Tether
+#endif
 #include "modules/audio_device/include/audio_device.h"
 #include "modules/audio_device/include/audio_device_defines.h"
 #include "rtc_base/thread.h"
@@ -159,6 +162,18 @@ class AdmProxy : public webrtc::AudioDeviceModule {
   int32_t ChoosePlayoutDevice(WindowsDeviceType device);
   int32_t ChooseRecordingDevice(uint16_t index);
   int32_t ChooseRecordingDevice(WindowsDeviceType device);
+
+#if defined(WEBRTC_WIN)
+  /// The microphone or speakers with that id or name, whenever they're there:
+  /// also when they're only plugged in during a call. The default ones as long
+  /// as they aren't. Right away, and without stopping what's recording or
+  /// playing.
+  bool ChooseRecordingDevice(const std::string& device);
+  bool ChoosePlayoutDevice(const std::string& device);
+
+  /// Why nothing is recorded, while something should be.
+  SoundTrouble RecordingTrouble() const;
+#endif
 
   // ===========================================================================
   // AudioDeviceModule Interface
@@ -326,6 +341,11 @@ class AdmProxy : public webrtc::AudioDeviceModule {
   // Platform ADM for real audio I/O (microphone capture, speaker playout with AEC)
   webrtc::scoped_refptr<webrtc::AudioDeviceModule> platform_adm_
       RTC_GUARDED_BY(worker_thread_);
+#if defined(WEBRTC_WIN)
+  // Tether: the same.
+  webrtc::scoped_refptr<WindowsAudioDevice> windows_adm_
+      RTC_GUARDED_BY(worker_thread_);
+#endif
 
   // Reference count for Platform ADM users (PlatformAudio instances)
   int platform_adm_ref_count_ RTC_GUARDED_BY(worker_thread_) = 0;

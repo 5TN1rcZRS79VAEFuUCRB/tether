@@ -101,8 +101,9 @@ pub struct CallWindow {
 struct Full {
     key: String,
     was_full_screen: bool,
-    /// Whether the conversation list was hidden already.
-    was_collapsed: Option<bool>,
+    /// Keeps the conversation list away: from a narrow window, it would come
+    /// back with the room there's then.
+    without_list: Option<(adw::NavigationSplitView, glib::SignalHandlerId)>,
 }
 
 impl CallWindow {
@@ -693,21 +694,29 @@ impl CallWindow {
     /// go back to everyone's.
     fn set_full(&self, key: Option<&str>) {
         let window = self.root.root().and_downcast::<gtk::Window>();
-        // The conversation list beside the call goes too.
-        let split =
-            self.root.ancestor(adw::NavigationSplitView::static_type()).and_downcast::<adw::NavigationSplitView>();
-        let before = self.full.borrow_mut().take();
-        let (was_full_screen, was_collapsed) = match &before {
-            Some(full) => (full.was_full_screen, full.was_collapsed),
-            None => (
-                window.as_ref().is_some_and(|window| window.is_fullscreen()),
-                split.as_ref().map(|split| split.is_collapsed()),
-            ),
+        let (was_full_screen, mut without_list) = match self.full.borrow_mut().take() {
+            Some(full) => (full.was_full_screen, full.without_list),
+            None => (window.as_ref().is_some_and(|window| window.is_fullscreen()), None),
         };
-        if let Some(key) = key.filter(|key| self.tiles.borrow().contains_key(*key)) {
-            *self.full.borrow_mut() = Some(Full { key: key.to_owned(), was_full_screen, was_collapsed });
+        let full = key.filter(|key| self.tiles.borrow().contains_key(*key)).map(str::to_owned);
+        if let Some(key) = full.clone() {
+            // The conversation list beside the call goes too.
+            let without_list = without_list.take().or_else(|| {
+                let split = self
+                    .root
+                    .ancestor(adw::NavigationSplitView::static_type())
+                    .and_downcast::<adw::NavigationSplitView>()?;
+                split.set_collapsed(true);
+                split.set_show_content(true);
+                let handler = split.connect_collapsed_notify(|split| {
+                    if !split.is_collapsed() {
+                        split.set_collapsed(true);
+                    }
+                });
+                Some((split, handler))
+            });
+            *self.full.borrow_mut() = Some(Full { key, was_full_screen, without_list });
         }
-        let full = self.full.borrow().as_ref().map(|full| full.key.clone());
         for (key, tile) in self.tiles.borrow().iter() {
             if let Some(button) = &tile.full {
                 let this = full.as_deref() == Some(key.as_str());
@@ -728,15 +737,10 @@ impl CallWindow {
             self.root.grab_focus();
         }
         set_class(&self.root, "call-full", full.is_some());
-        if let Some(split) = split {
-            match (full.is_some(), was_collapsed) {
-                (true, _) => {
-                    split.set_collapsed(true);
-                    split.set_show_content(true);
-                }
-                (false, Some(collapsed)) => split.set_collapsed(collapsed),
-                (false, None) => {}
-            }
+        if let Some((split, handler)) = without_list {
+            split.disconnect(handler);
+            let window = window.and_downcast_ref::<adw::ApplicationWindow>();
+            split.set_collapsed(window.is_some_and(|window| window.current_breakpoint().is_some()));
         }
         if let Some(window) = window
             && !was_full_screen

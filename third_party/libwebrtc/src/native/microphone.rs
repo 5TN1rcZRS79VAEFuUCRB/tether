@@ -17,6 +17,34 @@ pub fn use_default() -> bool {
     ffi::use_default_microphone()
 }
 
+/// Record from the one with that id or name whenever it's there, and from the
+/// default one while it isn't. That's only known on Windows; false elsewhere.
+pub fn choose(device: &str) -> bool {
+    ffi::choose_microphone(device)
+}
+
+/// Why there's nothing to record.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Trouble {
+    /// The system's privacy settings don't let this app have a microphone.
+    Refused,
+    Missing,
+    /// Another app has it to itself.
+    Busy,
+    Broken,
+}
+
+/// None while all's well, and where it isn't known: that's only on Windows.
+pub fn trouble() -> Option<Trouble> {
+    match ffi::microphone_trouble() {
+        0 => None,
+        1 => Some(Trouble::Refused),
+        2 => Some(Trouble::Missing),
+        3 => Some(Trouble::Busy),
+        _ => Some(Trouble::Broken),
+    }
+}
+
 /// What takes the noise out of the microphone's sound from now on: 10 ms of
 /// it (mono, from -1 to 1) at the given rate, in place. When it returns false,
 /// WebRTC's own noise suppression does the work on what it left.

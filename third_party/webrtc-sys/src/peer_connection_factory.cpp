@@ -402,13 +402,70 @@ void set_microphone_volume(float volume) {
   }
 }
 
-// Tether: the everyday default, not the "communications" one: that can be a
-// headset's low-quality call mode. PulseAudio's list starts with the default.
 #if defined(WEBRTC_WIN)
-static constexpr auto kDefault = webrtc::AudioDeviceModule::kDefaultDevice;
+// Tether: something about the newest factory's devices, or `otherwise`.
+template <typename Result, typename Ask>
+static Result AskDevices(Result otherwise, Ask ask) {
+  std::shared_ptr<RtcRuntime> runtime;
+  webrtc::scoped_refptr<AdmProxy> device = newest_device(runtime);
+  if (!device) {
+    return otherwise;
+  }
+  Result result = ask(*device);
+  // The proxy needs its runtime's threads to go away.
+  device = nullptr;
+  return result;
+}
+
+// Tether
+bool choose_microphone(rust::Str device) {
+  return AskDevices(false, [&](AdmProxy& devices) {
+    return devices.ChooseRecordingDevice(std::string(device));
+  });
+}
+
+// Tether
+bool choose_speakers(rust::Str device) {
+  return AskDevices(false, [&](AdmProxy& devices) {
+    return devices.ChoosePlayoutDevice(std::string(device));
+  });
+}
+
+// Tether
+int32_t microphone_trouble() {
+  return static_cast<int32_t>(AskDevices(
+      SoundTrouble::kNone,
+      [](AdmProxy& devices) { return devices.RecordingTrouble(); }));
+}
+
+// Tether: the everyday default, not the "communications" one: that can be a
+// headset's low-quality call mode.
+bool use_default_microphone() {
+  return choose_microphone("");
+}
+
+// Tether
+bool use_default_speakers() {
+  return choose_speakers("");
+}
 #else
+// Tether
+bool choose_microphone(rust::Str) {
+  return false;
+}
+
+// Tether
+bool choose_speakers(rust::Str) {
+  return false;
+}
+
+// Tether
+int32_t microphone_trouble() {
+  return 0;
+}
+
+// Tether: PulseAudio's list starts with the default.
 static constexpr uint16_t kDefault = 0;
-#endif
 
 // Tether
 bool use_default_microphone() {
@@ -448,6 +505,7 @@ bool use_default_speakers() {
   device = nullptr;
   return done;
 }
+#endif
 
 std::shared_ptr<PeerConnectionFactory> create_peer_connection_factory() {
   return std::make_shared<PeerConnectionFactory>(RtcRuntime::create());

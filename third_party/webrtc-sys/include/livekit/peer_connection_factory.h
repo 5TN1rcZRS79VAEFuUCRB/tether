@@ -108,6 +108,12 @@ void set_microphone_volume(float volume);
 bool use_default_microphone();
 // Tether: and play on its default speakers.
 bool use_default_speakers();
+// Tether: from the one with that id or name, whenever it's there. Only on
+// Windows; false elsewhere.
+bool choose_microphone(rust::Str device);
+bool choose_speakers(rust::Str device);
+// Tether: why nothing is recorded, a SoundTrouble. Always 0 but on Windows.
+int32_t microphone_trouble();
 
 std::shared_ptr<PeerConnectionFactory> create_peer_connection_factory();
 std::shared_ptr<PeerConnectionFactory>

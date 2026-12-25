@@ -13,6 +13,8 @@ mod devices;
 mod dialogs;
 mod files;
 mod forward;
+#[cfg(windows)]
+mod frame;
 mod keystore;
 mod media;
 mod microphone;

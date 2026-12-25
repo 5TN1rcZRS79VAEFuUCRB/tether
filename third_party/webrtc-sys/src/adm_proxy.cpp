@@ -72,6 +72,9 @@ AdmProxy::~AdmProxy() {
       platform_adm_->Terminate();
       platform_adm_ = nullptr;
     }
+#if defined(WEBRTC_WIN)
+    windows_adm_ = nullptr;  // Tether
+#endif
   });
 }
 
@@ -117,6 +120,10 @@ bool AdmProxy::EnsurePlatformAdmCreated() {
                       << "Ensure ContextUtils.initialize() was called.";
     return false;
   }
+#elif defined(WEBRTC_WIN)
+  // Tether: was webrtc::CreateAudioDeviceModule.
+  windows_adm_ = webrtc::make_ref_counted<WindowsAudioDevice>();
+  platform_adm_ = windows_adm_;
 #else
   platform_adm_ = webrtc::CreateAudioDeviceModule(
       env_, webrtc::AudioDeviceModule::kPlatformDefaultAudio);
@@ -532,10 +539,47 @@ int32_t AdmProxy::ChooseRecordingDevice(WindowsDeviceType device) {
 }
 
 #if defined(WEBRTC_WIN)
-static constexpr auto kDefault = webrtc::AudioDeviceModule::kDefaultDevice;
+bool AdmProxy::ChooseRecordingDevice(const std::string& device) {
+  return RunOnWorker([this, &device] {
+    RTC_DCHECK_RUN_ON(worker_thread_);
+    if (!windows_adm_) {
+      return false;
+    }
+    chosen_recording_device_ = device;
+    windows_adm_->ChooseRecording(device);
+    return true;
+  });
+}
+
+bool AdmProxy::ChoosePlayoutDevice(const std::string& device) {
+  return RunOnWorker([this, &device] {
+    RTC_DCHECK_RUN_ON(worker_thread_);
+    if (!windows_adm_) {
+      return false;
+    }
+    chosen_playout_device_ = device;
+    windows_adm_->ChoosePlayout(device);
+    return true;
+  });
+}
+
+SoundTrouble AdmProxy::RecordingTrouble() const {
+  return RunOnWorker([this] {
+    RTC_DCHECK_RUN_ON(worker_thread_);
+    return windows_adm_ ? windows_adm_->RecordingTrouble() : SoundTrouble::kNone;
+  });
+}
+
+// WindowsAudioDevice finds the chosen devices itself, whenever they're there.
+int32_t AdmProxy::OpenPlayoutDevice() {
+  return platform_adm_->InitPlayout();
+}
+
+int32_t AdmProxy::OpenRecordingDevice() {
+  return platform_adm_->InitRecording();
+}
 #else
 static constexpr uint16_t kDefault = 0;
-#endif
 
 // Tether: where a device is in the list now; where it was if it's still there,
 // as two can have the same name.
@@ -617,6 +661,7 @@ int32_t AdmProxy::OpenRecordingDevice() {
   }
   return result;
 }
+#endif
 
 int32_t AdmProxy::PlayoutIsAvailable(bool* available) {
   return RunOnWorker([this, available] {
