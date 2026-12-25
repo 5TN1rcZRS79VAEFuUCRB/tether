@@ -16,7 +16,7 @@ use adw::prelude::*;
 use gst::prelude::{DeviceExt as _, *};
 use gtk::glib::{self, clone};
 use livekit::{prelude::PlatformAudio, webrtc::native::microphone as webrtc};
-use tether_voice::Cleaner;
+use tether_voice::{Cleaner, Echo, EchoFinder};
 
 /// Twice as loud, at most.
 const LOUDEST: f64 = 2.0;
@@ -121,15 +121,42 @@ pub fn process() {
 }
 
 static CLEANER: Mutex<Option<Cleaner>> = Mutex::new(None);
+static ECHO: Mutex<Option<EchoFinder>> = Mutex::new(None);
 
-/// Have the noise taken out of the microphone's sound. Takes a moment the
-/// first time; until it's done, and on a computer too slow for it, WebRTC's
-/// own noise suppression does what it can.
-pub fn prepare_cleaner() {
+/// Have the noise taken out of the microphone's sound, and the echo only where
+/// there is one. Takes a moment the first time; until it's done, and on a
+/// computer too slow for it, WebRTC's own noise suppression does what it can.
+pub fn prepare() {
+    {
+        // Most likely it's as it was in the last call.
+        let mut finder = ECHO.lock().unwrap();
+        let echo = finder.as_ref().map_or(Echo::Unknown, EchoFinder::echo);
+        *finder = Some(EchoFinder::new(echo));
+    }
+    webrtc::set_echo_finder(played, echo);
     // Afresh for each call: nothing of the last one is left in it, and a
     // computer that was too busy then gets another chance.
     *CLEANER.lock().unwrap() = Cleaner::new(48_000);
     webrtc::set_cleaner(clean);
+}
+
+/// On the thread with the speakers' sound.
+fn played(frame: &[f32], rate: u32) {
+    if let Some(finder) = ECHO.lock().unwrap().as_mut() {
+        finder.played(frame, rate);
+    }
+}
+
+/// On the thread with the microphone's: whether there may be an echo in it.
+fn echo(frame: &[f32], rate: u32) -> bool {
+    let mut finder = ECHO.lock().unwrap();
+    let Some(finder) = finder.as_mut() else { return true };
+    let before = finder.echo();
+    let echo = finder.heard(frame, rate);
+    if echo != before {
+        tracing::info!(?echo, "what the speakers play, in the microphone");
+    }
+    echo != Echo::None
 }
 
 /// On the thread with the microphone's sound.

@@ -327,7 +327,7 @@ impl Engine {
                     microphone::choose(&audio);
                     microphone::process();
                     // Not worth waiting for: joining goes on meanwhile.
-                    tokio::task::spawn_blocking(microphone::prepare_cleaner);
+                    tokio::task::spawn_blocking(microphone::prepare);
                     Some(audio)
                 }
                 Err(error) => {

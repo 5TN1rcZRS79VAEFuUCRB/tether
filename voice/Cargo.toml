@@ -9,3 +9,4 @@ description = "Takes the background noise out of a voice, for calls."
 anyhow = "1"
 deep_filter = { path = "../third_party/deep_filter" }
 ndarray = "0.15"
+realfft = "3"

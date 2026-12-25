@@ -1,6 +1,9 @@
 //! What calls do to the microphone's sound, without a microphone.
 
-use std::sync::Mutex;
+use std::sync::{
+    Mutex,
+    atomic::{AtomicBool, Ordering},
+};
 
 use livekit::webrtc::native::{apm::AudioProcessingModule, microphone};
 use tether_voice::Cleaner;
@@ -57,6 +60,30 @@ fn clean(frame: &mut [f32], _rate: u32) -> bool {
     CLEANER.lock().unwrap().as_mut().is_some_and(|cleaner| cleaner.clean(frame))
 }
 
+static ECHO: AtomicBool = AtomicBool::new(true);
+
+/// `voice` with its echo taken out, at that rate, while something plays, …
+fn without_echo(voice: &[i16], rate: usize, there_is_one: bool) -> Vec<i16> {
+    ECHO.store(there_is_one, Ordering::Relaxed);
+    let mut processing = AudioProcessingModule::microphone(true, false, false);
+    let mut out = voice.to_vec();
+    for frame in out.chunks_exact_mut(rate / 100) {
+        processing.process_reverse_stream(&mut vec![0; rate / 100], rate as i32, 1).unwrap();
+        processing.process_stream(frame, rate as i32, 1).unwrap();
+    }
+    out
+}
+
+/// … and how many samples `a` comes after `b`.
+fn later(a: &[i16], b: &[i16], rate: usize) -> isize {
+    let (from, count, most) = (rate, rate / 2, rate as isize / 50);
+    let like = |by: isize| {
+        let a = &a[(from as isize + by) as usize..][..count];
+        a.iter().zip(&b[from..]).map(|(a, b)| f64::from(*a) * f64::from(*b)).sum::<f64>()
+    };
+    (-most..=most).max_by(|a, b| like(*a).total_cmp(&like(*b))).unwrap()
+}
+
 /// One test: there's one cleaner for the whole process.
 #[test]
 fn a_voice_comes_out_loud_whole_and_without_noise() {
@@ -74,6 +101,15 @@ fn a_voice_comes_out_loud_whole_and_without_noise() {
         };
         assert!(changed(85.).abs() < 1.5, "85 Hz changed by {} dB, echo {echo}", changed(85.));
         assert!(changed(12.) < -20., "12 Hz changed by {} dB, echo {echo}", changed(12.));
+    }
+
+    // Where there's no echo the voice is left as it is, and comes neither
+    // sooner nor later than where there is one.
+    microphone::set_echo_finder(|_, _| (), |_, _| ECHO.load(Ordering::Relaxed));
+    for rate in [16_000, 32_000, 48_000] {
+        let voice: Vec<i16> = hiss(2, 0.1).iter().take(2 * rate).map(|sample| (sample * 32_768.) as i16).collect();
+        let (left, removed) = (without_echo(&voice, rate, false), without_echo(&voice, rate, true));
+        assert_eq!(later(&removed, &left, rate), 0, "at {rate} Hz");
     }
 
     // A quiet microphone's voice becomes about as loud as a good one's.

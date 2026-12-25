@@ -4,8 +4,13 @@
 //! A small neural network (DeepFilterNet 3, in `third_party/deep_filter`)
 //! does the work, on this device's processor. It hears the full range of a
 //! voice (48 kHz) and puts it 30 ms behind.
+//!
+//! `EchoFinder` tells whether the microphone hears the speakers.
 
+mod echo;
 mod resample;
+
+pub use echo::{Echo, EchoFinder};
 
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
