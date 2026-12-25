@@ -82,6 +82,11 @@ Each change is marked with a `Tether:` comment.
   several sizes in it drops the bigger ones (`layered_encoding` in
   `src/room/track/local_video_track.rs`); LiveKit does that only for sizes
   sent apart.
+- `livekit`: a shared screen starts as carefully as a camera, at 1 Mbit/s at
+  most (`compute_start_bitrate_kbps` in `src/rtc_engine/peer_transport.rs`),
+  and a second later `try_more_soon` has WebRTC find out how much more the
+  connection carries. LiveKit starts it at its whole bitrate, which makes the
+  voice late over a slow upload.
 - `deep_filter`: only what's needed to run DeepFilterNet3 is here. The model
   is read once and shared by every stream (`DfPlans` in `src/tract.rs`).
 
