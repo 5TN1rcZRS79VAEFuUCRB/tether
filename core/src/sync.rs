@@ -548,7 +548,14 @@ impl Client {
                 {
                     crate::merge::remember_call(connection, call_id, &item.group_id)?;
                 }
-                self.apply_envelope(connection, &shown, &sender_user, item.server_time, envelope, events)
+                let is_meta = matches!(envelope.body, Body::Meta { .. });
+                self.apply_envelope(connection, &shown, &sender_user, item.server_time, envelope, events)?;
+                // From before a change this device made: whoever came in with
+                // that can't read it, and was told what this one knew then.
+                if is_meta && !now {
+                    todo::for_group(connection, Task::Meta, &item.group_id)?;
+                }
+                Ok(())
             }
             ProcessedMessageContent::ProposalMessage(proposal) => {
                 group.store_pending_proposal(provider.storage(), *proposal).map_err(Error::crypto)?;
