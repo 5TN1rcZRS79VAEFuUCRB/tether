@@ -832,6 +832,11 @@ windowcontrols > button.close > image {
 window.csd:not(.maximized):not(.fullscreen) {
     --window-radius: RADIUS;
 }
+/* Windows rounds it off. */
+window.windows-frame.csd:not(.maximized):not(.fullscreen),
+window.windows-frame {
+    --window-radius: 0px;
+}
 "#;
 
 #[cfg(windows)]

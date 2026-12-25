@@ -120,7 +120,8 @@ fn keep_focus_in_dialogs(window: &adw::ApplicationWindow) {
     });
 }
 
-/// The window opens as big as it was last time.
+/// The window opens as big as it was last time, and on Windows where it was.
+/// (Elsewhere the desktop decides that.)
 fn remember_size(window: &adw::ApplicationWindow, profile: Option<&str>) {
     let name = profile.map_or_else(|| "window.ini".to_owned(), |profile| format!("window-{profile}.ini"));
     let path = glib::user_data_dir().join("tether").join(name);
@@ -129,11 +130,20 @@ fn remember_size(window: &adw::ApplicationWindow, profile: Option<&str>) {
     let size = |key: &str, usual: i32| saved.integer("window", key).ok().filter(|size| *size >= 300).unwrap_or(usual);
     window.set_default_size(size("width", 980), size("height", 700));
     window.set_maximized(saved.boolean("window", "maximized").unwrap_or(false));
+    #[cfg(windows)]
+    crate::frame::start(window, saved.integer("window", "x").ok().zip(saved.integer("window", "y").ok()));
     let save = move |window: &adw::ApplicationWindow| {
         let size = glib::KeyFile::new();
         size.set_integer("window", "width", window.default_width());
         size.set_integer("window", "height", window.default_height());
         size.set_boolean("window", "maximized", window.is_maximized());
+        #[cfg(windows)]
+        if let Some(place) = crate::frame::place(window) {
+            size.set_integer("window", "x", place.x);
+            size.set_integer("window", "y", place.y);
+            size.set_integer("window", "width", place.width);
+            size.set_integer("window", "height", place.height);
+        }
         if let Err(error) = size.save_to_file(&path) {
             tracing::info!("couldn't remember the window's size: {error}");
         }
