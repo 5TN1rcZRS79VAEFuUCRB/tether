@@ -31,9 +31,23 @@ Each change is marked with a `Tether:` comment.
   the microphone's processing, volume and device.
 - `libwebrtc`: `native::microphone` (`src/native/microphone.rs`) makes them
   available from Rust.
+- `webrtc-sys`: on Windows the microphone and speakers go through
+  `WindowsAudioDevice` (`include/livekit/windows_audio_device.h`,
+  `src/windows_audio_device.cpp`) instead of WebRTC's own code for them, which
+  opens only devices with a few common rates and numbers of channels, and stays
+  with the one a call began with, even when that's gone. Windows converts from
+  and to 48 kHz. A chosen device is used whenever it's there, the default one
+  whenever it isn't. It takes the everyday default, not the "communications"
+  one, so calls don't make Windows turn every other app down.
+- `webrtc-sys`: `choose_microphone` and `microphone_trouble`
+  (`include/livekit/peer_connection_factory.h`,
+  `src/peer_connection_factory.cpp`, `src/peer_connection_factory.rs`) choose
+  the microphone by name, there or not, and say why nothing is recorded: refused
+  by Windows' privacy settings, none there, taken by another app, or broken.
+  Only on Windows. `libwebrtc`: `native::microphone::choose` and `trouble`
+  make them available from Rust.
 - `webrtc-sys`: the audio device proxy (`src/adm_proxy.cpp`) swaps Windows'
-  "communications" device for the everyday default, so calls don't make
-  Windows turn every other app down.
+  "communications" device for the everyday default.
 - `webrtc-sys`: the audio device proxy (`src/adm_proxy.cpp`) doesn't offer
   Windows' own echo canceller, which records at 16 kHz; WebRTC would turn it on
   for every call.

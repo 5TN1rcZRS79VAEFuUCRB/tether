@@ -390,6 +390,11 @@ void set_microphone_volume(float volume) {
 
 // Tether
 bool use_default_microphone() {
+#if defined(WEBRTC_WIN)
+  // The everyday default, not the "communications" one: that can be a
+  // headset's low-quality call mode.
+  return choose_microphone("");
+#else
   std::shared_ptr<RtcRuntime> runtime;
   webrtc::scoped_refptr<AdmProxy> device;
   {
@@ -404,21 +409,57 @@ bool use_default_microphone() {
   if (recording) {
     device->StopRecording();
   }
-#if defined(WEBRTC_WIN)
-  // The everyday default, not the "communications" one: that can be a
-  // headset's low-quality call mode.
-  bool done = device->ChooseRecordingDevice(
-                  webrtc::AudioDeviceModule::kDefaultDevice) == 0;
-#else
   // PulseAudio's list starts with the default.
-  bool done = device->ChooseRecordingDevice(0) == 0;
-#endif
+  bool done = device->ChooseRecordingDevice(static_cast<uint16_t>(0)) == 0;
   if (recording) {
     done = device->InitRecording() == 0 && device->StartRecording() == 0 && done;
   }
   // The proxy needs its runtime's threads to go away.
   device = nullptr;
   return done;
+#endif
+}
+
+#if defined(WEBRTC_WIN)
+// Tether: something about the newest factory's devices, or `otherwise`.
+template <typename Result, typename Ask>
+static Result AskDevices(Result otherwise, Ask ask) {
+  std::shared_ptr<RtcRuntime> runtime;
+  webrtc::scoped_refptr<AdmProxy> device;
+  {
+    std::lock_guard<std::mutex> lock(microphone().mutex);
+    runtime = microphone().runtime.lock();
+    if (!runtime || !microphone().device) {
+      return otherwise;
+    }
+    device = microphone().device;
+  }
+  Result result = ask(*device);
+  // The proxy needs its runtime's threads to go away.
+  device = nullptr;
+  return result;
+}
+#endif
+
+// Tether
+bool choose_microphone(rust::Str name) {
+#if defined(WEBRTC_WIN)
+  return AskDevices(false, [&](AdmProxy& devices) {
+    return devices.ChooseRecordingDevice(std::string(name));
+  });
+#else
+  return false;
+#endif
+}
+
+// Tether
+int32_t microphone_trouble() {
+#if defined(WEBRTC_WIN)
+  return static_cast<int32_t>(
+      AskDevices(SoundTrouble::kNone, [](AdmProxy& devices) { return devices.RecordingTrouble(); }));
+#else
+  return 0;
+#endif
 }
 
 std::shared_ptr<PeerConnectionFactory> create_peer_connection_factory() {

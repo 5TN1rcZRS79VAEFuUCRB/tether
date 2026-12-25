@@ -106,6 +106,11 @@ void set_microphone_processing(bool echo_cancellation,
 void set_microphone_volume(float volume);
 // Tether: record from the system's default microphone, now and from now on.
 bool use_default_microphone();
+// Tether: from the one with that name, whenever it's there. Only on Windows;
+// false elsewhere.
+bool choose_microphone(rust::Str name);
+// Tether: why nothing is recorded, a SoundTrouble. Always 0 but on Windows.
+int32_t microphone_trouble();
 
 std::shared_ptr<PeerConnectionFactory> create_peer_connection_factory();
 std::shared_ptr<PeerConnectionFactory>

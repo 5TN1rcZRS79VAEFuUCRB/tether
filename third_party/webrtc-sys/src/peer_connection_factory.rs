@@ -96,6 +96,8 @@ pub mod ffi {
         );
         fn set_microphone_volume(volume: f32);
         fn use_default_microphone() -> bool;
+        fn choose_microphone(name: &str) -> bool;
+        fn microphone_trouble() -> i32;
         include!("livekit/microphone_processing.h");
         fn set_microphone_cleaner(clean: fn(&mut [f32], u32) -> bool);
         fn set_echo_finder(played: fn(&[f32], u32), heard: fn(&[f32], u32) -> bool);
