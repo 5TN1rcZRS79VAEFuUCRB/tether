@@ -24,6 +24,28 @@ enum Command {
     },
 }
 
+/// Until someone wants the server to stop. In a container it's the first
+/// process, for which Linux ignores these unless they're asked for: it would
+/// go on until it's killed in the middle of something.
+async fn stop() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        if let (Ok(mut terminate), Ok(mut interrupt)) =
+            (signal(SignalKind::terminate()), signal(SignalKind::interrupt()))
+        {
+            tokio::select! {
+                _ = terminate.recv() => {}
+                _ = interrupt.recv() => {}
+            }
+            return tracing::info!("stopping");
+        }
+    }
+    if tokio::signal::ctrl_c().await.is_err() {
+        std::future::pending::<()>().await;
+    }
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt()
@@ -36,7 +58,7 @@ async fn main() -> anyhow::Result<()> {
             let listener = tokio::net::TcpListener::bind(config.listen).await?;
             tracing::info!("listening on {}", config.listen);
             let state = tether_server::state(config)?;
-            tether_server::serve(state, listener).await
+            tether_server::serve_until(state, listener, stop()).await
         }
         Command::Admin { action } => {
             let state = tether_server::state(config)?;

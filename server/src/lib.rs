@@ -45,14 +45,37 @@ pub fn state(config: Config) -> anyhow::Result<AppState> {
     })
 }
 
-/// Serve until the process is stopped.
+/// How long requests that are underway may take when the server is stopped.
+const STOP_WITHIN: Duration = Duration::from_secs(5);
+
+/// Serve until the process is killed.
 pub async fn serve(state: AppState, listener: TcpListener) -> anyhow::Result<()> {
+    serve_until(state, listener, std::future::pending()).await
+}
+
+/// Serve until `stop`, and then finish what's underway.
+pub async fn serve_until(
+    state: AppState,
+    listener: TcpListener,
+    stop: impl Future<Output = ()> + Send + 'static,
+) -> anyhow::Result<()> {
     tokio::spawn(cleanup(state.clone()));
     if let Some(repo) = state.config.updates.github_repo.clone() {
         tokio::spawn(state.releases.clone().watch(repo, state.http.clone()));
     }
     let app = api::router(state).into_make_service_with_connect_info::<SocketAddr>();
-    axum::serve(listener, app).await?;
+    let (stopping, stopped) = tokio::sync::oneshot::channel();
+    let stop = async move {
+        stop.await;
+        let _ = stopping.send(());
+    };
+    tokio::select! {
+        served = axum::serve(listener, app).with_graceful_shutdown(stop) => served?,
+        () = async {
+            let _ = stopped.await;
+            tokio::time::sleep(STOP_WITHIN).await;
+        } => tracing::warn!("stopped with requests still underway"),
+    }
     Ok(())
 }
 

@@ -146,6 +146,9 @@ docker build -f server/Dockerfile -t tether-server .
 docker run -v ./tether.toml:/etc/tether/tether.toml:ro -v tether-data:/data -p 127.0.0.1:8095:8095 tether-server
 ```
 
+A new version opens the old one's database and upgrades it. Stopping the
+server (`docker stop`) lets it finish what it's doing.
+
 Against spam, sign-ups are limited per address and per hour overall, a new
 account can only start conversations with a few new people a day, and
 strangers' first messages arrive as requests. Admin commands (`ban`,

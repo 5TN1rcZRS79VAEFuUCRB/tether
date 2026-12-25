@@ -238,6 +238,15 @@ async fn note_refusals(request: axum::extract::Request, next: axum::middleware::
     response
 }
 
+/// See each request through, also when whoever asked is gone by then: a
+/// message that's stored has to be told to the people it's for.
+async fn to_the_end(request: axum::extract::Request, next: axum::middleware::Next) -> Response {
+    match tokio::spawn(next.run(request)).await {
+        Ok(response) => response,
+        Err(error) => AppError::internal(error).into_response(),
+    }
+}
+
 pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/v1/health", get(|| async { "ok" }))
@@ -284,6 +293,7 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/devices", get(own_devices))
         .route("/v1/devices/{device_id}", delete(remove_device))
         .with_state(state)
+        .layer(axum::middleware::from_fn(to_the_end))
         .layer(axum::middleware::from_fn(note_refusals))
 }
 
@@ -986,14 +996,18 @@ async fn send_message(
     let sender = (caller.user_id.clone(), group_id.clone());
     let device_id = caller.device_id.clone();
     let once = request.once.clone().filter(|once| once.len() <= proto::MAX_ONCE);
-    if let Some(server_time) = once.as_ref().and_then(|once| state.accepted.find(&device_id, once)) {
-        return Ok(Json(MessageAccepted { server_time }));
-    }
+    let accepted = state.accepted.clone();
     let (deliveries, server_time) = state
         .db
         .call(move |connection| {
+            // One after the other in here, so the second of two sees the first.
+            if let Some(time) = once.as_ref().and_then(|once| accepted.find(&caller.device_id, once)) {
+                return Ok((Vec::new(), time));
+            }
             let (deliveries, server_time) = ds::application_message(connection, &caller, &group_id, &request, &in_use)?;
-            // Don't let anyone fill a device's inbox without bound.
+            if let Some(once) = &once {
+                accepted.add(&caller.device_id, once, server_time);
+            }
             for delivery in &deliveries {
                 let waiting: i64 = connection.query_row(
                     "SELECT COUNT(*) FROM inbox WHERE device_id = ?1",
@@ -1011,9 +1025,6 @@ async fn send_message(
             Ok((deliveries, server_time))
         })
         .await?;
-    if let Some(once) = &once {
-        state.accepted.add(&device_id, once, server_time);
-    }
     state.activity.record(&sender.0, &sender.1, server_time);
     // Sending there means it was looked at here.
     state.shown.take(&device_id, &sender.1);
