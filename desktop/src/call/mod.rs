@@ -228,7 +228,7 @@ impl Calls {
         active.window.hang_up.connect_clicked(clone!(
             #[weak(rename_to = calls)]
             self,
-            move |_| calls.hang_up(None)
+            move |_| calls.leave()
         ));
         active.window.microphone.connect_toggled(clone!(
             #[weak]
@@ -758,6 +758,23 @@ impl Calls {
         }
     }
 
+    /// Leave because someone pressed it. If the others go on without them,
+    /// it may have been a slip: there's a way back in.
+    fn leave(self: &Rc<Self>) {
+        let Some(active) = self.active.borrow().clone() else { return };
+        let call_id = active.call_id.borrow().clone().filter(|_| !active.dm && active.window.people() > 0);
+        self.hang_up(None);
+        let (Some(call_id), Some(ui)) = (call_id, self.ui()) else { return };
+        let conversation_id = active.conversation_id.clone();
+        let toast = adw::Toast::builder().title("You left the call").button_label("Join Again").timeout(8).build();
+        toast.connect_button_clicked(clone!(
+            #[weak(rename_to = calls)]
+            self,
+            move |_| calls.join(&conversation_id, &call_id)
+        ));
+        ui.add_toast(toast);
+    }
+
     /// Leave the current call. In a DM, or as the last one in the room, end
     /// it so nobody keeps ringing.
     pub fn hang_up(self: &Rc<Self>, _reason: Option<&str>) {
@@ -950,7 +967,7 @@ impl Calls {
             Press::Deafen => toggle(&window.deafen),
             Press::Camera => toggle(&window.camera),
             Press::Share => toggle(&window.screen),
-            Press::Leave => self.hang_up(None),
+            Press::Leave => self.leave(),
             Press::FullScreen if window.root.is_mapped() => window.full_screen_pressed(),
             Press::FullScreen => {}
         }
