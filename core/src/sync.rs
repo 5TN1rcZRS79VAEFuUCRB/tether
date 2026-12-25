@@ -11,7 +11,7 @@ use tokio_tungstenite::tungstenite::{self, client::IntoClientRequest};
 use crate::{
     client::Client,
     error::{Error, Result},
-    groups::{group_devices, join_config, load_group, store_message},
+    groups::{group_devices, join_config, load_group, member_ids, store_message},
     notify::Waiting,
     payload::{self, Body, CallAction, Envelope},
     provider::Provider,
@@ -582,8 +582,11 @@ impl Client {
                 let (came, went) = crate::behind::came_and_went(connection, &group, &before, item.server_time)?;
                 let time = item.server_time.to_string();
                 for user in &came {
-                    // Added on another device of yours: you know them.
-                    if sender_user == self.account().user_id {
+                    // Added on another device of yours: you know them. Not
+                    // when it only let a new device of theirs back in, as this
+                    // one was about to.
+                    let back = todo::is_there(connection, Task::AddBack, &item.group_id, user)?;
+                    if sender_user == self.account().user_id && !back {
                         now_contact(connection, user)?;
                     }
                     todo::add(connection, Task::Joined, &item.group_id, user, &time)?;
@@ -624,12 +627,18 @@ impl Client {
             )? > 0
         {
             let provider = Provider::new(self.crypto(), connection);
-            if let Ok(group) = load_group(&provider, conversation_id) {
-                for (user, _) in group_devices(&group) {
-                    if user != me {
-                        now_contact(connection, &user)?;
-                    }
-                }
+            let mut others = member_ids(&provider, connection, conversation_id);
+            others.retain(|user| *user != me);
+            // Unless someone you know is in it, which lets it in without your
+            // say (`let_contacts_in`): the others may still be strangers.
+            let mut known =
+                connection.prepare_cached("SELECT 1 FROM users WHERE user_id = ?1 AND contact = 1 AND blocked = 0")?;
+            let mut let_in = false;
+            for user in &others {
+                let_in |= known.exists(params![user])?;
+            }
+            for user in others.iter().filter(|_| !let_in) {
+                now_contact(connection, user)?;
             }
             events.push(Event::ConversationsChanged);
         }
