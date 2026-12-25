@@ -19,7 +19,7 @@ use super::{
     volume,
 };
 
-use crate::zoom::px;
+use crate::{dialogs, zoom::px};
 
 /// Called with a tile's identity, whether it's a shared screen, and the new volume.
 type VolumeChanged = Rc<RefCell<Option<Box<dyn Fn(&str, bool, f64)>>>>;
@@ -576,6 +576,7 @@ impl CallWindow {
         let popover = gtk::Popover::builder().child(&content).build();
         let button =
             gtk::MenuButton::builder().icon_name(volume_icon(level)).tooltip_text(title).popover(&popover).build();
+        dialogs::hush_while_open(&button);
         button.add_css_class("call-volume");
         reset.connect_clicked(clone!(
             #[weak]

@@ -1,7 +1,7 @@
 //! One open conversation: its messages and the composer.
 
 use std::{
-    cell::{Cell, RefCell},
+    cell::{Cell, OnceCell, RefCell},
     collections::{HashMap, HashSet},
     rc::{Rc, Weak},
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -443,6 +443,7 @@ impl ConversationView {
         };
         let (title, subtitle) = (line("name"), line("detail"));
         let menu = gtk::MenuButton::builder().icon_name("view-more-symbolic").tooltip_text("More").build();
+        dialogs::hush_while_open(&menu);
         let header = HeaderBar::new();
         // Their picture and name: a click shows who's in it.
         let face = pictures::avatar(32, &conversation.title, None);
@@ -526,17 +527,35 @@ impl ConversationView {
             button.add_css_class("circular");
             button
         };
-        let emoji = round("face-smile-symbolic", "Insert an Emoji");
+        let emoji = round("face-smile-symbolic", "Insert an Emoji (Ctrl+.)");
         emoji.add_css_class("flat");
-        // GTK's own emoji chooser, which types into the message at the cursor.
+        // Made when it's first wanted: there's a lot in it.
+        let chooser = OnceCell::new();
         emoji.connect_clicked(clone!(
             #[weak]
             input,
-            move |_| {
-                input.grab_focus();
-                input.emit_insert_emoji();
+            move |button| {
+                let chooser = chooser.get_or_init(|| emoji::chooser_for(&input, button));
+                chooser.popup();
+                emoji::mark_tab(chooser);
             }
         ));
+        // The keys that would open GTK's own, at the cursor.
+        let choose = gtk::CallbackAction::new(clone!(
+            #[weak]
+            emoji,
+            #[upgrade_or]
+            glib::Propagation::Proceed,
+            move |_, _| {
+                emoji.emit_clicked();
+                glib::Propagation::Stop
+            }
+        ));
+        let keys = gtk::ShortcutTrigger::parse_string("<Primary>period|<Primary>semicolon");
+        let shortcuts = gtk::ShortcutController::new();
+        shortcuts.set_propagation_phase(gtk::PropagationPhase::Capture);
+        shortcuts.add_shortcut(gtk::Shortcut::new(keys, Some(choose)));
+        input.add_controller(shortcuts);
         let attach = round("mail-attachment-symbolic", "Send a File");
         attach.add_css_class("flat");
         let mic = round("audio-input-microphone-symbolic", "Record a Voice Message");
@@ -3782,6 +3801,7 @@ impl ConversationView {
             }
         ));
         self.pop_up(chooser.upcast_ref(), bubble, id);
+        emoji::mark_tab(&chooser);
     }
 
     /// Change a message of yours where it is: its text turns into a box.

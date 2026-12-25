@@ -240,10 +240,14 @@ impl Calls {
             unheard: RefCell::default(),
         });
         active.window.set_status(Some(if call_id.is_some() { "Joining…" } else { "Calling…" }));
+        // The chat with who's in the call, whichever was open when it rang.
+        let chat = conversation_id.to_owned();
         active.window.chat.connect_clicked(clone!(
             #[weak]
             ui,
-            move |_| ui.show_chat()
+            move |_| {
+                ui.view(&chat);
+            }
         ));
         active.window.back.connect_clicked(clone!(
             #[weak]

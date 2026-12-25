@@ -415,6 +415,7 @@ fn more_button(
         .menu_model(&menu_of(attachment, link))
         .css_classes(["flat"])
         .build();
+    dialogs::hush_while_open(&button);
     actions(ui, button.upcast_ref(), message, attachment, link, reveal);
     button
 }

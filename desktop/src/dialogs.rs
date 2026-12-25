@@ -37,6 +37,12 @@ pub fn open_on(popover: &gtk::Popover, parent: &gtk::Widget) {
     popover.popup();
 }
 
+/// While its menu is open a button doesn't say what it is: that would lie
+/// over the menu's first entries.
+pub fn hush_while_open(button: &gtk::MenuButton) {
+    button.connect_active_notify(|button| button.set_has_tooltip(!button.is_active()));
+}
+
 /// What a widget's menu opens on: around the list it's in, as a chat's row is
 /// replaced when a message comes in, and the menu would close.
 fn menu_parent(widget: &gtk::Widget) -> gtk::Widget {
@@ -280,6 +286,7 @@ pub fn shortcuts(parent: &impl IsA<gtk::Widget>) {
                 ("New line", "Shift+Enter"),
                 ("Search in this chat", "Ctrl+F"),
                 ("Edit your last message", "↑"),
+                ("Insert an emoji", "Ctrl+."),
                 ("Paste a picture or file", "Ctrl+V"),
                 ("Select all messages", "Ctrl+A"),
             ],
@@ -346,7 +353,8 @@ pub fn children(widget: &gtk::Widget) -> impl Iterator<Item = gtk::Widget> + use
     std::iter::successors(widget.first_child(), gtk::Widget::next_sibling)
 }
 
-fn viewports(within: &gtk::Widget) -> Vec<gtk::Viewport> {
+/// The parts in there that scroll.
+pub fn viewports(within: &gtk::Widget) -> Vec<gtk::Viewport> {
     let here = within.downcast_ref::<gtk::Viewport>().cloned();
     here.into_iter().chain(children(within).flat_map(|child| viewports(&child))).collect()
 }

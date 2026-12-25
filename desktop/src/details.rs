@@ -263,6 +263,7 @@ impl Details {
                     .menu_model(&times)
                     .css_classes(["quick"])
                     .build();
+                dialogs::hush_while_open(&button);
                 buttons.append(&button);
             }
         }
@@ -415,6 +416,7 @@ impl Details {
             .menu_model(&menu)
             .css_classes(["flat"])
             .build();
+        dialogs::hush_while_open(&button);
         let actions = gio::SimpleActionGroup::new();
         let add = |name: &str, run: fn(Rc<Self>, Person)| {
             let action = gio::SimpleAction::new(name, None);

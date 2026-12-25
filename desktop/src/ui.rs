@@ -453,6 +453,7 @@ impl Ui {
             .menu_model(&main_menu)
             .primary(true)
             .build();
+        dialogs::hush_while_open(&menu_button);
         let sidebar_header = adw::HeaderBar::new();
         sidebar_header.pack_start(&new_button);
         sidebar_header.pack_end(&menu_button);
@@ -479,11 +480,7 @@ impl Ui {
         let sidebar = adw::NavigationPage::builder().title("Tether").child(&sidebar_toolbar).build();
 
         let content_slot = adw::Bin::builder().vexpand(true).build();
-        let call_bar = gtk::Revealer::new();
-        let content_box = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        content_box.append(&call_bar);
-        content_box.append(&content_slot);
-        let content = adw::NavigationPage::builder().title("Tether").child(&content_box).build();
+        let content = adw::NavigationPage::builder().title("Tether").child(&content_slot).build();
 
         let split = adw::NavigationSplitView::builder()
             .sidebar(&sidebar)
@@ -523,7 +520,7 @@ impl Ui {
             content,
             content_slot,
             empty: Cell::new(None),
-            call_bar,
+            call_bar: gtk::Revealer::new(),
             call: RefCell::default(),
             showing_call: Cell::new(false),
             toasts,
@@ -1650,7 +1647,14 @@ impl Ui {
     }
 
     /// Put a conversation (or the empty page) on the content side.
-    fn show_page(&self, page: &impl IsA<gtk::Widget>, title: &str) {
+    fn show_page(&self, page: &adw::ToolbarView, title: &str) {
+        // The call's bar comes along, under the page's own: over it, "Leave"
+        // would be in the corner that closes the window.
+        let before = self.call_bar.ancestor(adw::ToolbarView::static_type());
+        if let Some(before) = before.and_downcast::<adw::ToolbarView>() {
+            before.remove(&self.call_bar);
+        }
+        page.add_top_bar(&self.call_bar);
         self.content_slot.set_child(Some(page));
         self.content.set_title(title);
         self.showing_call.set(false);

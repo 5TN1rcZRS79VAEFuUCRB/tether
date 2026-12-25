@@ -341,7 +341,7 @@ button.reaction.mine {
 }
 /* Over the chat while a call goes on. */
 .call-bar {
-    margin: 6px 8px 0 8px;
+    margin: 0 8px 8px 8px;
     padding: 4px;
     border-radius: 999px;
     background-color: #26a269;
