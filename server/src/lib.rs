@@ -92,7 +92,8 @@ pub async fn serve_until(
     Ok(())
 }
 
-/// Every hour: drop expired attachments, link codes and login challenges.
+/// Every hour: drop expired attachments and link codes, conversations nobody
+/// is in any more, and what else is left of things that are over.
 async fn cleanup(state: AppState) {
     let mut tick = tokio::time::interval(Duration::from_secs(3600));
     loop {
@@ -125,6 +126,18 @@ async fn cleanup(state: AppState) {
                 transaction.execute("DELETE FROM challenges WHERE expires_at < ?1", params![now])?;
                 // Items for devices that no longer exist (deleted accounts).
                 transaction.execute("DELETE FROM inbox WHERE device_id NOT IN (SELECT device_id FROM devices)", [])?;
+                let forgotten = ds::forget_empty(&transaction)?;
+                if forgotten > 0 {
+                    tracing::info!(forgotten, "forgot conversations nobody is in any more");
+                }
+                // What an upload took of the space without getting there.
+                transaction.execute(
+                    "UPDATE users SET storage_used = kept.size FROM
+                         (SELECT user_id AS owner, (SELECT COALESCE(SUM(size), 0) FROM blobs WHERE owner_user_id = user_id)
+                                 AS size FROM users) AS kept
+                     WHERE user_id = kept.owner AND storage_used != kept.size",
+                    [],
+                )?;
                 transaction.commit()?;
                 Ok(expired)
             })
@@ -137,5 +150,40 @@ async fn cleanup(state: AppState) {
             }
             Err(error) => tracing::warn!("cleanup failed: {}", error.body.message),
         }
+        if let Err(error) = sweep(&state, cutoff).await {
+            tracing::warn!("couldn't look for forgotten files: {}", error.body.message);
+        }
     }
+}
+
+/// Delete files from before `cutoff` that no upload goes with: the server was
+/// killed before it had written one down, or after it had struck one off.
+async fn sweep(state: &AppState, cutoff: i64) -> error::AppResult<()> {
+    let folder = state.blob_dir();
+    let cutoff = std::time::UNIX_EPOCH + Duration::from_millis(cutoff.max(0) as u64);
+    let list = move || -> std::io::Result<Vec<String>> {
+        let old =
+            |file: &std::fs::DirEntry| file.metadata().is_ok_and(|file| file.modified().is_ok_and(|at| at < cutoff));
+        let files = std::fs::read_dir(folder)?.filter_map(Result::ok).filter(old);
+        Ok(files.filter_map(|file| file.file_name().into_string().ok()).collect())
+    };
+    let old = match tokio::task::spawn_blocking(list).await.map_err(error::AppError::internal)? {
+        // Nobody has uploaded anything yet.
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        old => old.map_err(error::AppError::internal)?,
+    };
+    if old.is_empty() {
+        return Ok(());
+    }
+    let known: std::collections::HashSet<String> = state
+        .db
+        .call(|connection| {
+            let mut uploads = connection.prepare("SELECT blob_id FROM blobs")?;
+            Ok(uploads.query_map([], |row| row.get(0))?.collect::<Result<_, _>>()?)
+        })
+        .await?;
+    for name in old.iter().filter(|name| !known.contains(*name)) {
+        let _ = tokio::fs::remove_file(state.blob_dir().join(name)).await;
+    }
+    Ok(())
 }

@@ -11,7 +11,7 @@ use axum::{
     Json, Router,
     body::{Body, Bytes},
     extract::{
-        ConnectInfo, DefaultBodyLimit, FromRequestParts, Path, Query, Request, State,
+        ConnectInfo, FromRequestParts, Path, Query, Request, State,
         ws::{Message, WebSocket, WebSocketUpgrade},
     },
     http::{HeaderMap, StatusCode, header, request::Parts},
@@ -19,6 +19,7 @@ use axum::{
     routing::{delete, get, post, put},
 };
 use ed25519_dalek::{Signature, Verifier, VerifyingKey};
+use futures_util::StreamExt;
 use hmac::{Hmac, Mac};
 use openmls::prelude::{tls_codec::Deserialize as _, *};
 use openmls_rust_crypto::RustCrypto;
@@ -34,6 +35,7 @@ use tether_proto::{
     RegisterRequest, ReportRequest, SendCommit, SendMessage, SendProposal, SendSignal, SessionResponse, SetBackup,
     SetPicture, SetRecovery, StreamEvent, UploadKeyPackages, UserInfo, cert::DeviceCertificate,
 };
+use tokio::io::AsyncWriteExt;
 use tower_http::services::ServeFile;
 
 use crate::{
@@ -61,6 +63,9 @@ const MAX_DEVICES: i64 = 50;
 /// Connections one device may have. A phone that keeps losing its connection
 /// leaves some behind that take a minute to be noticed.
 const STREAMS_AT_ONCE: usize = 100;
+/// Files one account may be uploading at the same time, with those that broke
+/// off and weren't noticed yet.
+const UPLOADS_AT_ONCE: usize = 30;
 
 #[derive(Clone)]
 pub struct AppState {
@@ -343,7 +348,7 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/inbox", get(inbox))
         .route("/v1/inbox/ack", post(ack_inbox))
         .route("/v1/stream", get(stream))
-        .route("/v1/blobs", post(upload_blob).layer(DefaultBodyLimit::max(proto::MAX_BLOB_SIZE)))
+        .route("/v1/blobs", post(upload_blob))
         .route("/v1/blobs/{blob_id}", get(download_blob))
         .route("/v1/account/picture", put(set_picture))
         .route("/v1/account/username", put(change_username))
@@ -1322,21 +1327,67 @@ async fn run_stream(
     }
 }
 
-async fn upload_blob(State(state): State<AppState>, Auth(caller): Auth, body: Bytes) -> AppResult<Json<BlobUploaded>> {
-    if body.is_empty() {
+/// How long an upload may go without anything more coming.
+const UPLOAD_SILENCE: Duration = Duration::from_secs(120);
+
+/// A file that goes again, unless it's kept.
+struct Unfinished(Option<PathBuf>);
+
+impl Unfinished {
+    fn keep(mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for Unfinished {
+    fn drop(&mut self) {
+        if let Some(path) = self.0.take() {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+/// Write what's uploaded to `path` as it comes, so that nobody's files fill
+/// the memory. How big it is.
+async fn receive(headers: &HeaderMap, body: Body, path: &std::path::Path) -> AppResult<i64> {
+    let announced =
+        headers.get(header::CONTENT_LENGTH).and_then(|size| size.to_str().ok()).and_then(|size| size.parse().ok());
+    let too_big = || AppError::new(StatusCode::PAYLOAD_TOO_LARGE, "too_big", "Files can be at most 100 MB.");
+    if announced.is_some_and(|size: usize| size > proto::MAX_BLOB_SIZE) {
+        return Err(too_big());
+    }
+    let broken_off = || AppError::busy("The upload broke off.");
+    let mut file = tokio::fs::File::create(path).await.map_err(AppError::internal)?;
+    let (mut pieces, mut size) = (body.into_data_stream(), 0);
+    while let Some(piece) = tokio::time::timeout(UPLOAD_SILENCE, pieces.next()).await.map_err(|_| broken_off())? {
+        let piece = piece.map_err(|_| broken_off())?;
+        size += piece.len();
+        if size > proto::MAX_BLOB_SIZE {
+            return Err(too_big());
+        }
+        file.write_all(&piece).await.map_err(AppError::internal)?;
+    }
+    if announced.is_some_and(|announced| announced != size) {
+        return Err(broken_off());
+    }
+    if size == 0 {
         return Err(AppError::bad_request("empty", "The attachment is empty."));
     }
     let size = body.len() as i64;
     let quota = state.config.quota.storage_bytes as i64;
     let blob_id = random_token(16);
     let id = blob_id.clone();
-    let user_id = caller.user_id.clone();
+    // First the file, then its row: without one, it's cleaned up some day
+    // (see `sweep`) and takes nothing of anyone's space.
+    let file = Unfinished(Some(directory.join(&blob_id)));
+    let size = receive(&headers, body, &directory.join(&blob_id)).await?;
     state
         .db
         .call(move |connection| {
-            let updated = connection.execute(
+            let transaction = connection.transaction()?;
+            let updated = transaction.execute(
                 "UPDATE users SET storage_used = storage_used + ?2 WHERE user_id = ?1 AND storage_used + ?2 <= ?3",
-                params![user_id, size, quota],
+                params![caller.user_id, size, quota],
             )?;
             if updated == 0 {
                 return Err(AppError::forbidden(
@@ -1344,16 +1395,15 @@ async fn upload_blob(State(state): State<AppState>, Auth(caller): Auth, body: By
                     "Your attachment space is full. Old attachments expire after a while.",
                 ));
             }
-            connection.execute(
+            transaction.execute(
                 "INSERT INTO blobs (blob_id, owner_user_id, size, created_at) VALUES (?1, ?2, ?3, ?4)",
-                params![id, user_id, size, now_ms()],
+                params![id, caller.user_id, size, now_ms()],
             )?;
+            transaction.commit()?;
             Ok(())
         })
         .await?;
-    let directory = state.blob_dir();
-    tokio::fs::create_dir_all(&directory).await.map_err(AppError::internal)?;
-    tokio::fs::write(directory.join(&blob_id), &body).await.map_err(AppError::internal)?;
+    file.keep();
     Ok(Json(BlobUploaded { blob_id }))
 }
 

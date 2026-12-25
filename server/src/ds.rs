@@ -9,6 +9,7 @@ use std::collections::BTreeSet;
 
 use openmls::prelude::{tls_codec::Deserialize as _, *};
 use openmls_rust_crypto::RustCrypto;
+use openmls_traits::public_storage::PublicStorageProvider as _;
 use rusqlite::{Connection, OptionalExtension, params};
 use tether_proto::{GroupStatus, InboxKind, SendMessage, credential_identity, parse_credential_identity};
 
@@ -230,6 +231,25 @@ pub fn take_out(connection: &Connection, device: &DeviceRef) -> AppResult<(Vec<S
         }
     }
     Ok((groups, deliveries))
+}
+
+/// Forget the conversations nobody is in any more: everyone's devices were
+/// signed out or their accounts deleted.
+pub fn forget_empty(connection: &Connection) -> AppResult<usize> {
+    let empty: Vec<String> = connection
+        .prepare(
+            "SELECT group_id FROM groups WHERE group_id NOT IN (SELECT group_id FROM group_members)
+             AND group_id NOT IN (SELECT group_id FROM rejoins)",
+        )?
+        .query_map([], |row| row.get(0))?
+        .collect::<Result<_, _>>()?;
+    for id in &empty {
+        let (storage, group_id) = (MlsStorage::new(connection), parse_group_id(id)?);
+        PublicGroup::delete(&storage, &group_id)?;
+        storage.clear_proposal_queue::<GroupId, ProposalRef>(&group_id)?;
+        connection.execute("DELETE FROM groups WHERE group_id = ?1", params![id])?;
+    }
+    Ok(empty.len())
 }
 
 fn blocked_between(connection: &Connection, blocker: &str, blocked: &str) -> AppResult<bool> {
