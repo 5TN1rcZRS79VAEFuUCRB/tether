@@ -51,6 +51,11 @@ const NEAR: u32 = 150;
 /// How many older ones come at a time when scrolling up: few enough that
 /// adding them doesn't hold up the scrolling.
 const OLDER: u32 = 25;
+/// Past this many drawn, going down to the newest one starts over with a page.
+const MANY: u32 = 500;
+/// As many as Ctrl+A draws and selects: everything can be years of messages,
+/// and take minutes.
+const MOST_SELECTED: u32 = 2000;
 /// How many messages go in one block of the list.
 const BLOCK: i32 = 50;
 /// The fastest a fling carried on here goes, in pixels a second.
@@ -1987,9 +1992,11 @@ impl ConversationView {
         self.older.set(false);
     }
 
-    /// Draw the newest messages again after going far back.
+    /// Draw the newest messages again after going far back, by a jump or by
+    /// scrolling.
     fn back_to_newest(self: &Rc<Self>) {
-        if self.until.take().is_some() {
+        let many = self.limit.get() > MANY && self.selection.borrow().is_none();
+        if self.until.take().is_some() || many {
             self.limit.set(PAGE);
             self.redraw();
         }
@@ -2221,13 +2228,16 @@ impl ConversationView {
         }
     }
 
-    /// Everything, back to the first message.
+    /// Everything, back to the first message, or as far as that's quick.
     fn select_all(self: &Rc<Self>) {
-        if self.more.get() {
-            self.limit.set(u32::MAX / 2);
-            self.older.set(true);
-            self.reload();
-            self.older.set(false);
+        if self.more.get() && self.limit.get() < MOST_SELECTED {
+            self.limit.set(MOST_SELECTED);
+            self.redraw();
+        }
+        if self.more.get()
+            && let Some(ui) = self.ui.upgrade()
+        {
+            ui.toast("There are more messages than can be selected at once.");
         }
         let selection = {
             let rows = self.rows.borrow();
