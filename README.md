@@ -102,7 +102,11 @@ See the [privacy policy](PRIVACY.md) for what the server keeps.
   pictures, files or a voice message. Voice messages in a row play one after
   the other, up to twice as fast. What you pin, mute or mark
   as unread is kept on that device alone. Other Android apps can share
-  pictures, files and text into a chat; the first few are in the share sheet itself. On the desktop,
+  pictures, files and text into a chat; the first few are in the share sheet itself.
+  On an iPhone, hold the microphone to record for as long as you hold it (slide
+  left to throw it away, up to go on without holding), hold a chat to see its
+  latest messages, too, and what someone shows in a call stays in a corner while
+  you're in your chats. On the desktop,
   point at a message for its buttons, drop files on a chat to send them, and
   press Ctrl+? for the keyboard shortcuts.
   Searching happens on the device, in its encrypted database: the server never
