@@ -229,8 +229,7 @@ fn clean(frame: &mut [f32], rate: u32) -> bool {
 
 /// The microphones there are, by name.
 fn devices() -> Vec<(String, gst::Device)> {
-    let monitor = gst::DeviceMonitor::new();
-    monitor.add_filter(Some("Audio/Source"), None);
+    let monitor = crate::media::device_monitor("Audio/Source");
     if monitor.start().is_err() {
         return Vec::new();
     }

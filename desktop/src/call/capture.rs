@@ -79,8 +79,7 @@ fn camera_sources() -> anyhow::Result<Vec<(String, gst::Element)>> {
             .context("no videotestsrc")?;
         return Ok(vec![("test pattern".into(), pattern)]);
     }
-    let monitor = gst::DeviceMonitor::new();
-    monitor.add_filter(Some("Video/Source"), None);
+    let monitor = crate::media::device_monitor("Video/Source");
     // PipeWire's camera entries hide the direct ones by default; those can
     // fail ("target not found") where opening the device directly works.
     monitor.set_show_all_devices(true);

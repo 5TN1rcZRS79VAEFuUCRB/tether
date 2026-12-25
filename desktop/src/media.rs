@@ -19,6 +19,47 @@ use gtk::{
 
 use crate::call::engine::{Frame, FrameSlot};
 
+/// Get GStreamer ready in the background: the first time after an update it
+/// looks through all its plugins, which would hold up the window for seconds
+/// at the first ring, voice message or video.
+pub fn get_ready() {
+    std::thread::spawn(|| {
+        if let Err(error) = gst::init() {
+            tracing::warn!("GStreamer: {error}");
+        }
+    });
+}
+
+/// Finds the devices of that class (such as "Audio/Source").
+pub fn device_monitor(class: &str) -> gst::DeviceMonitor {
+    #[cfg(target_os = "linux")]
+    keep_pipewire_looking();
+    let monitor = gst::DeviceMonitor::new();
+    monitor.add_filter(Some(class), None);
+    monitor
+}
+
+/// PipeWire's plugin crashes when a device comes or changes just as it stops
+/// looking for them (up to 1.6.12 at least), like when a call starts with
+/// Settings open. So it's started once, and then never stops.
+#[cfg(target_os = "linux")]
+fn keep_pipewire_looking() {
+    static KEPT: Mutex<bool> = Mutex::new(false);
+    let mut kept = KEPT.lock().unwrap();
+    if *kept {
+        return;
+    }
+    let Some(provider) = gst::DeviceProviderFactory::by_name("pipewiredeviceprovider") else { return };
+    if provider.start().is_ok() {
+        // Nothing there: PipeWire may not be running yet.
+        if provider.devices().is_empty() {
+            provider.stop();
+        } else {
+            *kept = true;
+        }
+    }
+}
+
 /// A player for `bytes`, stopped. `on_end` runs (on the main thread) when it
 /// finishes, or with what went wrong.
 pub struct Player {

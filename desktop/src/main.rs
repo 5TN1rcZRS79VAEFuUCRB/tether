@@ -144,6 +144,7 @@ fn main() -> glib::ExitCode {
             settings.set_gtk_im_module(Some("gtk-im-context-simple"));
         }
         style::load();
+        media::get_ready();
     });
     application.connect_activate(move |application| ui::activate(application, profile.clone(), background.take()));
     let code = application.run_with_args::<&str>(&[]);
