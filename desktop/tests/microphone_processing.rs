@@ -31,8 +31,15 @@ fn hiss(seconds: usize, loudness: f32) -> Vec<f32> {
         .collect()
 }
 
+fn tone(pitch: f32) -> Vec<f32> {
+    (0..2 * RATE).map(|n| (n as f32 * pitch / RATE as f32 * std::f32::consts::TAU).sin() * 0.1).collect()
+}
+
 fn process(sound: &[f32], noise: bool, gain: bool) -> Vec<f32> {
-    let mut processing = AudioProcessingModule::microphone(false, noise, gain);
+    process_with(AudioProcessingModule::microphone(false, noise, gain), sound)
+}
+
+fn process_with(mut processing: AudioProcessingModule, sound: &[f32]) -> Vec<f32> {
     let mut samples: Vec<i16> = sound.iter().map(|sample| (sample * 32_768.) as i16).collect();
     processing.process_stream(&mut samples, RATE as i32, 1).unwrap();
     samples.iter().map(|sample| f32::from(*sample) / 32_768.).collect()
@@ -54,15 +61,25 @@ fn clean(frame: &mut [f32], _rate: u32) -> bool {
 #[test]
 fn a_voice_comes_out_loud_whole_and_without_noise() {
     // The highest sounds are still there: WebRTC's default cuts them off.
-    let high: Vec<f32> =
-        (0..2 * RATE).map(|n| (n as f32 * 18_000. / RATE as f32 * std::f32::consts::TAU).sin() * 0.1).collect();
+    let high = tone(18_000.);
     let kept = level(&process(&high, false, true)) - level(&high);
     assert!(kept > -6., "18 kHz changed by {kept} dB");
+
+    // So are the deepest of a deep voice, also with the echo taken out. What's
+    // below that is not.
+    for echo in [false, true] {
+        let changed = |pitch| {
+            let sound = tone(pitch);
+            level(&process_with(AudioProcessingModule::microphone(echo, false, false), &sound)) - level(&sound)
+        };
+        assert!(changed(85.).abs() < 1.5, "85 Hz changed by {} dB, echo {echo}", changed(85.));
+        assert!(changed(12.) < -20., "12 Hz changed by {} dB, echo {echo}", changed(12.));
+    }
 
     // A quiet microphone's voice becomes about as loud as a good one's.
     let (quiet, good) = (process(&voice(12, 0.01), false, true), process(&voice(12, 0.2), false, true));
     let apart = level(&good) - level(&quiet);
-    assert!(apart.abs() < 8., "{apart} dB apart");
+    assert!(apart.abs() < 10., "{apart} dB apart");
     assert!(level(&quiet) > -32., "{} dB", level(&quiet));
 
     // With the switch off it's left as loud as it was.

@@ -8,6 +8,8 @@
 #include "livekit/microphone_processing.h"
 
 #include <algorithm>
+#include <atomic>
+#include <cmath>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -37,13 +39,57 @@ Cleaner& cleaner() {
   return *cleaner;
 }
 
+// Takes out what's below any voice: rumble, breath on the microphone, a
+// constant offset. WebRTC's own filter reaches into the voice itself (23 dB
+// off at 70 Hz and 4 dB at 85 Hz, the pitch of many a man's), which left
+// people sounding thin.
+class RumbleFilter {
+ public:
+  void Process(const int16_t* in, int16_t* out, const StreamConfig& config) {
+    const size_t channels = config.num_channels();
+    if (config.sample_rate_hz() != rate_ || channels != memory_.size()) {
+      rate_ = config.sample_rate_hz();
+      memory_.assign(channels, {});
+      // Second-order Butterworth: 3 dB off at the cutoff, 1 dB at 70 Hz.
+      const double angle = 2.0 * std::acos(-1.0) * kCutoffHz / rate_;
+      const double alpha = std::sin(angle) / std::sqrt(2.0);
+      const double a0 = 1.0 + alpha;
+      b_ = (1.0 + std::cos(angle)) / 2.0 / a0;
+      a1_ = -2.0 * std::cos(angle) / a0;
+      a2_ = (1.0 - alpha) / a0;
+    }
+    for (size_t i = 0; i < config.num_samples(); ++i) {
+      Memory& memory = memory_[i % channels];
+      const double x = in[i];
+      const double y = b_ * x + memory.first;
+      memory.first = -2.0 * b_ * x - a1_ * y + memory.second;
+      memory.second = b_ * x - a2_ * y;
+      out[i] =
+          static_cast<int16_t>(std::clamp(std::round(y), -32768.0, 32767.0));
+    }
+  }
+
+ private:
+  static constexpr double kCutoffHz = 50.0;
+  struct Memory {
+    double first = 0.0;
+    double second = 0.0;
+  };
+  int rate_ = 0;
+  // One for each channel.
+  std::vector<Memory> memory_;
+  double b_ = 1.0;
+  double a1_ = 0.0;
+  double a2_ = 0.0;
+};
+
 // WebRTC's processing in two halves with the noise removal in between: first
 // the echo goes, then the noise, and only then is the voice made as loud as
 // it should be, so the noise isn't made louder with it.
 //
 // It differs from WebRTC's usual ways in two more things. The sound keeps
-// its full range: WebRTC's default cuts off all above 16 kHz. And it never
-// turns the system's own microphone volume up or down, which it would leave
+// its full range: WebRTC's default cuts off all above 16 kHz, and the deepest
+// part of a voice (see `RumbleFilter`). And it never turns the system's own microphone volume up or down, which it would leave
 // changed for every other app; all of it happens to the sound itself.
 class MicrophoneProcessing : public AudioProcessing {
  public:
@@ -80,8 +126,14 @@ class MicrophoneProcessing : public AudioProcessing {
                     const StreamConfig& input_config,
                     const StreamConfig& output_config,
                     int16_t* const dest) override {
-    int result =
-        first_->ProcessStream(src, input_config, output_config, dest);
+    without_rumble_.resize(input_config.num_samples());
+    rumble_.Process(src, without_rumble_.data(), input_config);
+    if (input_config == output_config) {
+      // WebRTC writes nothing when there's nothing for it to do.
+      std::copy(without_rumble_.begin(), without_rumble_.end(), dest);
+    }
+    int result = first_->ProcessStream(without_rumble_.data(), input_config,
+                                       output_config, dest);
     if (result != kNoError) {
       return result;
     }
@@ -205,6 +257,9 @@ class MicrophoneProcessing : public AudioProcessing {
   void Configure() {
     Config first = asked_;
     first.pipeline.maximum_internal_processing_rate = 48000;
+    // `RumbleFilter` does that.
+    first.high_pass_filter.enabled = false;
+    first.echo_canceller.enforce_high_pass_filtering = false;
     first.gain_controller1.enabled = false;
     first.gain_controller2.enabled = false;
     first.capture_level_adjustment.enabled = false;
@@ -264,6 +319,8 @@ class MicrophoneProcessing : public AudioProcessing {
   // Only changed by the thread with the microphone's sound.
   std::atomic<bool> cleaning_{false};
   std::vector<float> frame_;
+  RumbleFilter rumble_;
+  std::vector<int16_t> without_rumble_;
 };
 
 }  // namespace

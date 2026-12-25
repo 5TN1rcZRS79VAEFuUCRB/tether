@@ -34,10 +34,14 @@ Each change is marked with a `Tether:` comment.
 - `webrtc-sys`: the audio device proxy (`src/adm_proxy.cpp`) swaps Windows'
   "communications" device for the everyday default, so calls don't make
   Windows turn every other app down.
+- `webrtc-sys`: the audio device proxy (`src/adm_proxy.cpp`) doesn't offer
+  Windows' own echo canceller, which records at 16 kHz; WebRTC would turn it on
+  for every call.
 - `webrtc-sys`: the microphone goes through `MicrophoneProcessing`
   (`include/livekit/microphone_processing.h`, `src/microphone_processing.cpp`)
   instead of WebRTC's usual processing: echo removal at the full 48 kHz, then
-  the app's own noise remover (`set_microphone_cleaner`), then the level. It
+  the app's own noise remover (`set_microphone_cleaner`), then the level. A
+  gentler filter than WebRTC's takes out rumble and leaves deep voices be. It
   never touches the system's own microphone volume. `create_microphone_apm`
   (`include/livekit/apm.h`, `src/apm.cpp`, `src/apm.rs`) makes one for tests.
 - `webrtc-sys`: each packet of sound carries two spare copies of the ones
