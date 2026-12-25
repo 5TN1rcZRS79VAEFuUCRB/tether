@@ -396,6 +396,8 @@ class Tether(private val app: Application) {
             }
         })
         signedOut.value = client.signedOut()
+        // So the list is there at once, not a moment after its page.
+        listed = withContext(Dispatchers.IO) { runCatching { client.conversations() }.getOrNull() }
         clientState.value = client
         if (foreground) {
             client.setInUse(true)

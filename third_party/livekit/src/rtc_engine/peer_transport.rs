@@ -37,9 +37,6 @@ struct TransportInner {
     single_pc_mode: bool,
     // Publish-side target bitrate (bps) for offer munging
     max_send_bitrate_bps: Option<u64>,
-    // Whether the target above belongs to a screen share, which is exempt from the
-    // start bitrate cap.
-    max_send_bitrate_is_screen_share: bool,
     // How long this peer connection took to set up, set once the initial connect succeeds.
     // `compute_start_bitrate_kbps` lowers the hint for slow connections.
     connection_setup_time: Option<Duration>,
@@ -67,6 +64,9 @@ pub struct PeerTransport {
 
     /// Counts exits from `Connected`; see [`Self::note_connection_state`].
     disconnect_generation: AtomicU32,
+
+    /// Tether: how often [`Self::try_more_soon`] was called; none once it's closed.
+    tried_more: Arc<Mutex<Option<u64>>>,
 }
 
 impl Debug for PeerTransport {
@@ -91,13 +91,13 @@ impl PeerTransport {
                 restarting_ice: false,
                 single_pc_mode,
                 max_send_bitrate_bps: None,
-                max_send_bitrate_is_screen_share: false,
                 connection_setup_time: None,
                 start_bitrate_applied: false,
                 pending_initial_offer: None,
             })),
             connected_generation: AtomicU32::new(0),
             disconnect_generation: AtomicU32::new(0),
+            tried_more: Arc::new(Mutex::new(Some(0))),
         }
     }
 
@@ -146,7 +146,31 @@ impl PeerTransport {
         if let Ok(mut inner) = self.inner.try_lock() {
             inner.pending_initial_offer = None;
         }
+        *self.tried_more.lock() = None;
         self.peer_connection.close();
+    }
+
+    /// Tether: soon after a video has started, find out how much the connection carries.
+    /// WebRTC does that by sending more than needed for a moment, but only when a connection
+    /// is new, or when the most it may send is raised. In a call that began with voices alone
+    /// a video would take half a minute to get all it may use, so raise it by next to nothing.
+    pub fn try_more_soon(&self) {
+        let peer_connection = self.peer_connection.clone();
+        let tried_more = self.tried_more.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Self::TRY_MORE_AFTER).await;
+            // Held until it's done: WebRTC can't take this once it's closed.
+            let mut tried_more = tried_more.lock();
+            let Some(times) = tried_more.as_mut() else { return };
+            *times += 1;
+            let most = libwebrtc::peer_connection::BitrateSettings {
+                max_bitrate_bps: Some(Self::MOST_BITRATE_BPS + *times * 1000),
+                ..Default::default()
+            };
+            if let Err(err) = peer_connection.set_bitrate(most) {
+                log::warn!("can't find out how much the connection carries: {err}");
+            }
+        });
     }
 
     pub async fn add_ice_candidate(&self, ice_candidate: IceCandidate) -> EngineResult<()> {
@@ -254,10 +278,9 @@ impl PeerTransport {
         Ok(Some(offer))
     }
 
-    pub async fn set_max_send_bitrate_bps(&self, bps: Option<u64>, is_screen_share: bool) {
+    pub async fn set_max_send_bitrate_bps(&self, bps: Option<u64>) {
         let mut inner = self.inner.lock().await;
         inner.max_send_bitrate_bps = bps;
-        inner.max_send_bitrate_is_screen_share = is_screen_share;
     }
 
     /// Maximum x-google-start-bitrate (kbps).
@@ -279,6 +302,12 @@ impl PeerTransport {
     const SETUP_TIME_FOR_MAX_BITRATE: Duration = Duration::from_millis(1500);
     const SETUP_TIME_FOR_MIN_BITRATE: Duration = Duration::from_millis(3500);
 
+    /// More than a camera, a screen and their sounds need together.
+    const MOST_BITRATE_BPS: u64 = 10_000_000;
+
+    /// How long after a video was added [`Self::try_more_soon`] waits for its first pictures.
+    const TRY_MORE_AFTER: Duration = Duration::from_secs(1);
+
     /// Record how long this peer connection took to set up. Called once, after the initial
     /// connect succeeds; resumes and ICE restarts keep the estimator and never call this.
     pub async fn set_connection_setup_time(&self, setup: Duration) {
@@ -290,23 +319,25 @@ impl PeerTransport {
     /// 90% of the target leaves ~10% headroom for the estimator to settle. The same
     /// multiplier is used for every codec because the target already reflects the codec's
     /// efficiency. Camera is capped at [`Self::MAX_START_BITRATE_KBPS`] so the estimator does
-    /// not open too aggressively on a high-bitrate track; screen share is exempt, because its
-    /// content needs the bitrate immediately to stay legible.
+    /// not open too aggressively on a high-bitrate track.
+    ///
+    /// Tether: a screen share is capped as well. LiveKit starts it at its whole bitrate, which
+    /// over a slow upload filled the router's buffer at once, so that everybody heard the one
+    /// who shared a second late. [`Self::try_more_soon`] gives it more where there is more.
     ///
     /// Connection setup time (signaling join plus ICE/DTLS) is the only network signal there
     /// is before the first video offer, since libwebrtc cannot probe the path until a video
     /// sender exists. It grows with round-trip time and loss, which also mark the links where
     /// a 1 Mbps seed overshoots, so the cap ramps linearly from
     /// [`Self::MAX_START_BITRATE_KBPS`] at [`Self::SETUP_TIME_FOR_MAX_BITRATE`] down to
-    /// [`Self::MIN_TARGET_BITRATE_KBPS`] at [`Self::SETUP_TIME_FOR_MIN_BITRATE`]. Screen
-    /// share is exempt from this ramp as well, however slow the setup. Without a setup time
-    /// (an offer before the initial connect completed) the cap stays at the 1 Mbps ceiling.
+    /// [`Self::MIN_TARGET_BITRATE_KBPS`] at [`Self::SETUP_TIME_FOR_MIN_BITRATE`]. Without a
+    /// setup time (an offer before the initial connect completed) the cap stays at the 1 Mbps
+    /// ceiling.
     ///
     /// Returns None if no target bitrate is set (initial offer before track publish) or if
     /// the target is below [`Self::MIN_TARGET_BITRATE_KBPS`].
     fn compute_start_bitrate_kbps(
         target_bps: Option<u64>,
-        is_screen_share: bool,
         setup_time: Option<Duration>,
     ) -> Option<u32> {
         let target_bps = target_bps?;
@@ -328,11 +359,7 @@ impl PeerTransport {
         };
 
         let start_kbps = ((target_kbps as f64 * 0.9).round() as u32).min(target_kbps);
-        if is_screen_share {
-            Some(start_kbps)
-        } else {
-            Some(start_kbps.min(cap_kbps))
-        }
+        Some(start_kbps.min(cap_kbps))
     }
 
     /// Munge SDP to add stereo=1 to opus audio fmtp lines for single PC mode
@@ -607,7 +634,6 @@ impl PeerTransport {
         if has_video && !inner.start_bitrate_applied {
             if let Some(start_kbps) = Self::compute_start_bitrate_kbps(
                 inner.max_send_bitrate_bps,
-                inner.max_send_bitrate_is_screen_share,
                 inner.connection_setup_time,
             ) {
                 log::info!(
@@ -868,7 +894,7 @@ mod tests {
             proto::SignalTarget::Publisher,
             /* single_pc_mode= */ true,
         );
-        transport.set_max_send_bitrate_bps(Some(2_000_000), false).await;
+        transport.set_max_send_bitrate_bps(Some(2_000_000)).await;
 
         let offer = transport.create_initial_offer().await.unwrap().expect("single PC mode");
         // 90% of the 2 Mbps target, capped at 1 Mbps without a connection setup time.
@@ -939,41 +965,36 @@ a=fmtp:111 minptime=10;useinbandfec=1\n";
     #[test]
     fn start_bitrate_is_ninety_percent_of_target() {
         assert_eq!(
-            PeerTransport::compute_start_bitrate_kbps(Some(1_000_000), false, None),
+            PeerTransport::compute_start_bitrate_kbps(Some(1_000_000), None),
             Some(900),
             "should be 90% of a 1 Mbps target"
         );
     }
 
     #[test]
-    fn start_bitrate_caps_camera_but_not_screen_share() {
-        // 90% of 3 Mbps is 2700, above the 1 Mbps camera ceiling.
+    fn start_bitrate_is_capped() {
+        // 90% of 6.5 Mbps is 5850, far more than many uploads carry.
         assert_eq!(
-            PeerTransport::compute_start_bitrate_kbps(Some(3_000_000), false, None),
+            PeerTransport::compute_start_bitrate_kbps(Some(6_500_000), None),
             Some(PeerTransport::MAX_START_BITRATE_KBPS),
-            "camera should be capped"
-        );
-        assert_eq!(
-            PeerTransport::compute_start_bitrate_kbps(Some(3_000_000), true, None),
-            Some(2700),
-            "screen share should not be capped; its content needs the bitrate to stay legible"
+            "a screen share should be capped like a camera"
         );
     }
 
     #[test]
     fn start_bitrate_skipped_below_target_floor() {
         assert_eq!(
-            PeerTransport::compute_start_bitrate_kbps(Some(299_000), false, None),
+            PeerTransport::compute_start_bitrate_kbps(Some(299_000), None),
             None,
             "below the floor libwebrtc's own default is left in place"
         );
         assert_eq!(
-            PeerTransport::compute_start_bitrate_kbps(Some(300_000), false, None),
+            PeerTransport::compute_start_bitrate_kbps(Some(300_000), None),
             Some(270),
             "at the floor the hint applies"
         );
         assert_eq!(
-            PeerTransport::compute_start_bitrate_kbps(None, false, None),
+            PeerTransport::compute_start_bitrate_kbps(None, None),
             None,
             "no target means no hint (initial offer before any publish)"
         );
@@ -985,7 +1006,6 @@ a=fmtp:111 minptime=10;useinbandfec=1\n";
         let camera = |ms| {
             PeerTransport::compute_start_bitrate_kbps(
                 Some(3_000_000),
-                false,
                 Some(Duration::from_millis(ms)),
             )
         };
@@ -1003,7 +1023,6 @@ a=fmtp:111 minptime=10;useinbandfec=1\n";
         assert_eq!(
             PeerTransport::compute_start_bitrate_kbps(
                 Some(500_000),
-                false,
                 Some(Duration::from_millis(2500))
             ),
             Some(450),
@@ -1012,26 +1031,11 @@ a=fmtp:111 minptime=10;useinbandfec=1\n";
         assert_eq!(
             PeerTransport::compute_start_bitrate_kbps(
                 Some(300_000),
-                false,
                 Some(Duration::from_millis(3500))
             ),
             Some(270),
             "the hint is still written at the floor rather than skipped"
         );
-    }
-
-    #[test]
-    fn slow_connection_setup_leaves_screen_share_uncapped() {
-        let screen_share = |ms| {
-            PeerTransport::compute_start_bitrate_kbps(
-                Some(3_000_000),
-                true,
-                Some(Duration::from_millis(ms)),
-            )
-        };
-        assert_eq!(screen_share(1273), Some(2700), "a fast setup");
-        assert_eq!(screen_share(2500), Some(2700), "mid-ramp");
-        assert_eq!(screen_share(4061), Some(2700), "past the slow anchor");
     }
 
     #[test]

@@ -100,7 +100,7 @@ impl Pusher {
         };
         let device = crate::ds::short(&delivery.device_id).to_owned();
         match self.due(delivery, wake) {
-            Due::Now => self.send(db, target, &delivery.device_id, wake),
+            Due::Now => self.send(db, target, &delivery.device_id, wake, delivery.seq),
             Due::Covered => tracing::info!(device, ?wake, "push skipped: one is about to go"),
             Due::In(wait) => {
                 tracing::info!(device, ?wake, "push put off: one just went");
@@ -112,15 +112,16 @@ impl Pusher {
                         return tracing::info!(device, ?wake, "push not needed: fetched meanwhile");
                     }
                     if let Some(target) = self::target(&db, &delivery.device_id).await {
-                        pusher.send(&db, target, &delivery.device_id, wake);
+                        pusher.send(&db, target, &delivery.device_id, wake, newest);
                     }
                 });
             }
         }
     }
 
-    /// Never holds up the request that caused the push.
-    fn send(&self, db: &Db, target: Target, device_id: &str, wake: Wake) {
+    /// For what was delivered up to `seq`. Never holds up the request that
+    /// caused the push.
+    fn send(&self, db: &Db, target: Target, device_id: &str, wake: Wake, seq: u64) {
         let device = crate::ds::short(device_id);
         match (target.service.as_str(), &self.fcm, &self.apns) {
             ("fcm", Some(fcm), _) => {
@@ -131,7 +132,7 @@ impl Pusher {
                     let (fcm, to) = (fcm.clone(), to.clone());
                     async move { fcm.send(&to, wake, at_once).await }
                 };
-                tokio::spawn(keep_trying(send, db.clone(), device_id.to_owned(), token, wake));
+                tokio::spawn(keep_trying(send, db.clone(), device_id.to_owned(), token, (wake, seq)));
             }
             ("apns" | "apns-nse", _, Some(apns)) => {
                 let extension = target.service == "apns-nse";
@@ -145,7 +146,7 @@ impl Pusher {
                     let (apns, to) = (apns.clone(), to.clone());
                     async move { apns.send(&to, wake, voip, extension).await }
                 };
-                tokio::spawn(keep_trying(send, db.clone(), device_id.to_owned(), token, wake));
+                tokio::spawn(keep_trying(send, db.clone(), device_id.to_owned(), token, (wake, seq)));
             }
             ("none", ..) => {}
             (service, ..) => tracing::debug!(device, service, "push not sent: no sender configured"),
@@ -222,7 +223,7 @@ pub async fn waiting(db: &Db, device_id: &str, seq: u64) -> bool {
 }
 
 /// Send, and again after a while if the push service couldn't take it just then.
-async fn keep_trying<F>(send: impl Fn() -> F, db: Db, device: String, token: String, wake: Wake)
+async fn keep_trying<F>(send: impl Fn() -> F, db: Db, device: String, token: String, (wake, seq): (Wake, u64))
 where
     F: Future<Output = anyhow::Result<Sent>>,
 {
@@ -232,20 +233,27 @@ where
             Ok(Sent::Refused(why)) => {
                 return tracing::warn!(device = crate::ds::short(&device), ?wake, "push failed: {why}");
             }
-            Ok(sent) => return finish(Ok(sent), &db, device, token, wake).await,
+            Ok(sent) => return finish(Ok(sent), &db, device, token, (wake, seq)).await,
             Err(error) => {
                 tracing::info!(device = crate::ds::short(&device), ?wake, "push failed, trying again: {error:#}");
                 tokio::time::sleep(*wait).await;
             }
         }
     }
-    finish(send().await, &db, device, token, wake).await;
+    finish(send().await, &db, device, token, (wake, seq)).await;
 }
 
-/// Log a failure, and forget a token that no longer reaches the device.
-async fn finish(sent: anyhow::Result<Sent>, db: &Db, device: String, token: String, wake: Wake) {
+/// Note that the device was told, log a failure, and forget a token that no
+/// longer reaches the device.
+async fn finish(sent: anyhow::Result<Sent>, db: &Db, device: String, token: String, (wake, seq): (Wake, u64)) {
     match sent {
-        Ok(Sent::Delivered) => tracing::info!(device = crate::ds::short(&device), ?wake, "push sent"),
+        Ok(Sent::Delivered) => {
+            tracing::info!(device = crate::ds::short(&device), ?wake, "push sent");
+            if wake == Wake::Announce {
+                let told = "UPDATE inbox SET announce = 0 WHERE device_id = ?1 AND seq <= ?2 AND announce = 1";
+                let _ = db.call(move |connection| Ok(connection.execute(told, params![device, seq as i64])?)).await;
+            }
+        }
         Ok(Sent::Unregistered) => {
             tracing::info!(device, "push token is no longer valid; forgetting it");
             let _ = db
@@ -503,7 +511,9 @@ impl Fcm {
             return Ok(Sent::Delivered);
         }
         let text = response.text().await.unwrap_or_default();
-        if status == reqwest::StatusCode::NOT_FOUND || text.contains("UNREGISTERED") {
+        // Only what's said about the token: a "not found" may be about the
+        // project, and that would lose everyone's.
+        if text.contains("UNREGISTERED") || text.contains("not a valid FCM registration token") {
             return Ok(Sent::Unregistered);
         }
         // Perhaps only the access token: start over with a fresh one.

@@ -7,8 +7,9 @@
 
 use std::collections::BTreeSet;
 
-use openmls::prelude::{tls_codec::Deserialize as _, *};
+use openmls::prelude::{hash_ref::ProposalRef, tls_codec::Deserialize as _, *};
 use openmls_rust_crypto::RustCrypto;
+use openmls_traits::public_storage::PublicStorageProvider as _;
 use rusqlite::{Connection, OptionalExtension, params};
 use tether_proto::{GroupStatus, InboxKind, SendMessage, credential_identity, parse_credential_identity};
 
@@ -45,6 +46,22 @@ pub struct Delivery {
     /// Only to take back notifications this device shows for the
     /// conversation: its owner read it on another device.
     pub tidy: bool,
+}
+
+impl Delivery {
+    pub fn new(device_id: &str, seq: u64, group_id: &str) -> Self {
+        Self {
+            device_id: device_id.to_owned(),
+            seq,
+            group_id: group_id.to_owned(),
+            ring: false,
+            quiet: false,
+            announce: false,
+            own: false,
+            held: None,
+            tidy: false,
+        }
+    }
 }
 
 /// What's needed to tell later whether a held message was looked at.
@@ -186,17 +203,7 @@ pub fn enqueue_at(
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
         params![device_id, kind, group_id, sender.user_id, sender.device_id, payload, server_time],
     )?;
-    Ok(Delivery {
-        device_id: device_id.to_owned(),
-        seq: connection.last_insert_rowid() as u64,
-        group_id: group_id.to_owned(),
-        ring,
-        quiet: false,
-        announce: false,
-        own: false,
-        held: None,
-        tidy: false,
-    })
+    Ok(Delivery { ring, ..Delivery::new(device_id, connection.last_insert_rowid() as u64, group_id) })
 }
 
 /// Take a device that's gone out of every conversation, and have the people
@@ -232,6 +239,36 @@ pub fn take_out(connection: &Connection, device: &DeviceRef) -> AppResult<(Vec<S
     Ok((groups, deliveries))
 }
 
+/// Those that aren't in the conversations named with them (any more).
+pub fn still_gone(connection: &Connection, mut gone: Vec<(String, DeviceRef)>) -> AppResult<Vec<(String, DeviceRef)>> {
+    let mut there = Vec::new();
+    for (group_id, device) in &gone {
+        there.push(is_member(connection, group_id, &device.device_id)?);
+    }
+    let mut there = there.into_iter();
+    gone.retain(|_| there.next() == Some(false));
+    Ok(gone)
+}
+
+/// Forget the conversations nobody is in any more: everyone's devices were
+/// signed out or their accounts deleted.
+pub fn forget_empty(connection: &Connection) -> AppResult<usize> {
+    let empty: Vec<String> = connection
+        .prepare(
+            "SELECT group_id FROM groups WHERE group_id NOT IN (SELECT group_id FROM group_members)
+             AND group_id NOT IN (SELECT group_id FROM rejoins)",
+        )?
+        .query_map([], |row| row.get(0))?
+        .collect::<Result<_, _>>()?;
+    for id in &empty {
+        let (storage, group_id) = (MlsStorage::new(connection), parse_group_id(id)?);
+        PublicGroup::delete(&storage, &group_id)?;
+        storage.clear_proposal_queue::<GroupId, ProposalRef>(&group_id)?;
+        connection.execute("DELETE FROM groups WHERE group_id = ?1", params![id])?;
+    }
+    Ok(empty.len())
+}
+
 fn blocked_between(connection: &Connection, blocker: &str, blocked: &str) -> AppResult<bool> {
     Ok(connection
         .query_row(
@@ -262,6 +299,7 @@ pub fn create_group(
         .ratchet_tree()
         .clone();
     let group_id = hex::encode(group_info.group_id().as_slice());
+    parse_group_id(&group_id)?;
 
     let transaction = connection.transaction()?;
     let exists = transaction
@@ -291,7 +329,19 @@ pub fn create_group(
     Ok(group_id)
 }
 
-/// Check a commit, apply it, and queue it for everyone it concerns.
+/// MLS has ways for someone outside a group to put themselves into it. Here
+/// only the people in it add anyone: the server can't tell whether such a
+/// commit was made with the group's keys, and if it wasn't, nobody in the
+/// group could follow it.
+fn from_inside(message: &ProtocolMessage) -> AppResult<()> {
+    if message.is_external() {
+        return Err(AppError::forbidden("not_member", "You're not in this group."));
+    }
+    Ok(())
+}
+
+/// Check a commit, apply it, and queue it for everyone it concerns. Also the
+/// devices it took out.
 pub fn commit(
     connection: &mut Connection,
     crypto: &RustCrypto,
@@ -299,7 +349,7 @@ pub fn commit(
     group_id_hex: &str,
     commit: &[u8],
     welcome: Option<&[u8]>,
-) -> AppResult<(u64, Vec<Delivery>)> {
+) -> AppResult<(u64, Vec<Delivery>, Vec<DeviceRef>)> {
     let group_id = parse_group_id(group_id_hex)?;
     let message = MlsMessageIn::tls_deserialize_exact(commit)
         .map_err(|_| AppError::bad_request("bad_message", "Malformed commit."))?;
@@ -311,6 +361,7 @@ pub fn commit(
     if !matches!(message, ProtocolMessage::PublicMessage(_)) || message.content_type() != ContentType::Commit {
         return Err(AppError::bad_request("bad_message", "Commits must be signed, unencrypted commits."));
     }
+    from_inside(&message)?;
 
     let transaction = connection.transaction()?;
     let epoch = group_epoch(&transaction, group_id_hex)?;
@@ -395,7 +446,7 @@ pub fn commit(
         }
     }
     transaction.commit()?;
-    Ok((new_epoch, deliveries))
+    Ok((new_epoch, deliveries, before.difference(&after).cloned().collect()))
 }
 
 /// Check a proposal (such as "remove me"), remember it so the commit that
@@ -418,6 +469,7 @@ pub fn proposal(
     {
         return Err(AppError::bad_request("bad_message", "Expected a signed, unencrypted proposal for this group."));
     }
+    from_inside(&message)?;
 
     let transaction = connection.transaction()?;
     let epoch = group_epoch(&transaction, group_id_hex)?;
@@ -504,16 +556,23 @@ pub fn application_message(
     if !is_member(&transaction, group_id_hex, &caller.device_id)? {
         return Err(AppError::forbidden("not_member", "You're not in this group."));
     }
-    let recipients: Vec<(String, Option<String>)> = transaction
+    // Whoever blocked the sender gets it like everything else, as what comes
+    // after may build on it, but their phone mustn't ring or buzz for it.
+    let recipients: Vec<(String, Option<String>, bool)> = transaction
         .prepare(
-            "SELECT m.device_id, d.user_id FROM group_members m LEFT JOIN devices d ON d.device_id = m.device_id
+            "SELECT m.device_id, d.user_id,
+                    EXISTS (SELECT 1 FROM blocks WHERE user_id = d.user_id AND blocked_user_id = ?3)
+             FROM group_members m LEFT JOIN devices d ON d.device_id = m.device_id
              WHERE m.group_id = ?1 AND m.device_id != ?2",
         )?
-        .query_map(params![group_id_hex, caller.device_id], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .query_map(params![group_id_hex, caller.device_id, caller.user_id], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })?
         .collect::<Result<_, _>>()?;
     let server_time = message_time();
     let mut deliveries = Vec::new();
-    for (device_id, user_id) in recipients {
+    for (device_id, user_id, blocked) in recipients {
+        let (ring, quiet) = (ring && !blocked, request.quiet || blocked);
         let own = user_id.as_ref() == Some(&caller.user_id);
         let used = |here: bool| {
             in_use
@@ -531,8 +590,8 @@ pub fn application_message(
             ring,
             server_time,
         )?;
-        delivery.quiet = request.quiet && !ring;
-        let worth_announcing = !request.quiet && !request.background && !own;
+        delivery.quiet = quiet && !ring;
+        let worth_announcing = !quiet && !request.background && !own;
         delivery.announce = worth_announcing && !silent;
         if let Some(user_id) = user_id.as_ref().filter(|_| worth_announcing && silent) {
             delivery.held = Some(Held { user_id: user_id.clone(), group_id: group_id_hex.to_owned(), server_time });
@@ -545,8 +604,11 @@ pub fn application_message(
                 .collect();
             tracing::info!(device = short(&device_id), in_use = ?busy, "message kept quiet: another of their devices is in use");
         }
-        if silent {
-            transaction.execute("UPDATE inbox SET silent = 1 WHERE seq = ?1", params![delivery.seq as i64])?;
+        if silent || worth_announcing {
+            transaction.execute(
+                "UPDATE inbox SET silent = ?2, announce = ?3 WHERE seq = ?1",
+                params![delivery.seq as i64, silent, worth_announcing],
+            )?;
         }
         delivery.own = own;
         deliveries.push(delivery);

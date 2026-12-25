@@ -24,6 +24,7 @@
 #include "livekit/peer_connection.h"
 #include "livekit/peer_connection_factory.h"
 #include "livekit/packet_trailer.h"
+#include "livekit/sound_threads.h"
 #include "livekit/webrtc.h"
 #include "rtc_base/thread.h"
 #include "webrtc-sys/src/frame_cryptor.rs.h"
@@ -141,7 +142,13 @@ FrameCryptor::FrameCryptor(
       new webrtc::FrameCryptorTransformer(rtc_runtime->signaling_thread(),
                                           participant_id, mediaType, algorithm,
                                           key_provider_));
-  sender->SetEncoderToPacketizerFrameTransformer(e2ee_transformer_);
+  // Tether: a voice's is told that it carries sound.
+  if (mediaType == webrtc::FrameCryptorTransformer::MediaType::kAudioFrame) {
+    sender->SetEncoderToPacketizerFrameTransformer(
+        OnSoundThread(e2ee_transformer_));
+  } else {
+    sender->SetEncoderToPacketizerFrameTransformer(e2ee_transformer_);
+  }
   e2ee_transformer_->SetEnabled(false);
 }
 
@@ -163,7 +170,13 @@ FrameCryptor::FrameCryptor(
       new webrtc::FrameCryptorTransformer(rtc_runtime->signaling_thread(),
                                           participant_id, mediaType, algorithm,
                                           key_provider_));
-  receiver->SetDepacketizerToDecoderFrameTransformer(e2ee_transformer_);
+  // Tether: a voice's is told that it carries sound.
+  if (mediaType == webrtc::FrameCryptorTransformer::MediaType::kAudioFrame) {
+    receiver->SetDepacketizerToDecoderFrameTransformer(
+        OnSoundThread(e2ee_transformer_));
+  } else {
+    receiver->SetDepacketizerToDecoderFrameTransformer(e2ee_transformer_);
+  }
   e2ee_transformer_->SetEnabled(false);
 }
 

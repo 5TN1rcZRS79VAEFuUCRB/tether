@@ -130,6 +130,22 @@ pub fn mention_before(text: &str) -> Option<&str> {
     (begins && written.chars().all(name)).then_some(written)
 }
 
+/// The name of an emoji someone is writing after a `:`, up to the cursor. Not
+/// after a letter or digit, as in "10:30" and "https:", nor just one letter,
+/// as in ":D".
+pub fn emoji_before(text: &str) -> Option<&str> {
+    let at = text.rfind(':')?;
+    let begins = text[..at].chars().next_back().is_none_or(|before| !before.is_alphanumeric() && before != ':');
+    let written = &text[at + 1..];
+    let name = |letter: char| letter.is_ascii_alphanumeric() || matches!(letter, '_' | '+' | '-');
+    (begins && written.len() > 1 && written.chars().all(name)).then_some(written)
+}
+
+/// The same once it's all there: ":fire:" at the end of `text`.
+pub fn emoji_written(text: &str) -> Option<&str> {
+    emoji_before(text.strip_suffix(':')?)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -170,5 +186,18 @@ mod tests {
         assert_eq!(mention_before("hi @carol "), None);
         assert_eq!(mention_before("mail me@home"), None);
         assert_eq!(mention_before("nobody"), None);
+    }
+
+    #[test]
+    fn emoji_are_offered_while_writing_their_names() {
+        assert_eq!(emoji_before("nice :fi"), Some("fi"));
+        assert_eq!(emoji_before(":+1"), Some("+1"));
+        assert_eq!(emoji_before("🎉:ta"), Some("ta"));
+        for text in [":", ":D", "at 10:30", "https://a", "::ab", "so: this", ":fi re", "nothing"] {
+            assert_eq!(emoji_before(text), None, "{text}");
+        }
+        assert_eq!(emoji_written("nice :fire:"), Some("fire"));
+        assert_eq!(emoji_written("nice :fire"), None);
+        assert_eq!(emoji_written("10:30:"), None);
     }
 }

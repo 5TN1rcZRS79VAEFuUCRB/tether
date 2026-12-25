@@ -11,7 +11,7 @@ use axum::{
     Json, Router,
     body::{Body, Bytes},
     extract::{
-        ConnectInfo, DefaultBodyLimit, FromRequestParts, Path, Query, Request, State,
+        ConnectInfo, FromRequestParts, Path, Query, Request, State,
         ws::{Message, WebSocket, WebSocketUpgrade},
     },
     http::{HeaderMap, StatusCode, header, request::Parts},
@@ -19,6 +19,8 @@ use axum::{
     routing::{delete, get, post, put},
 };
 use ed25519_dalek::{Signature, Verifier, VerifyingKey};
+use futures_util::StreamExt;
+use hmac::{Hmac, Mac};
 use openmls::prelude::{tls_codec::Deserialize as _, *};
 use openmls_rust_crypto::RustCrypto;
 use rand::RngCore;
@@ -33,6 +35,7 @@ use tether_proto::{
     RegisterRequest, ReportRequest, SendCommit, SendMessage, SendProposal, SendSignal, SessionResponse, SetBackup,
     SetPicture, SetRecovery, StreamEvent, UploadKeyPackages, UserInfo, cert::DeviceCertificate,
 };
+use tokio::io::AsyncWriteExt;
 use tower_http::services::ServeFile;
 
 use crate::{
@@ -40,7 +43,7 @@ use crate::{
     db::{Db, now_ms, setting},
     ds::{self, Delivery, DeviceRef},
     error::{AppError, AppResult},
-    limits::RateLimiter,
+    limits::{Allowance, Going, RateLimiter, Underway},
     livekit,
     notify::{InUse, Notifier, Usage},
     push::Pusher,
@@ -48,8 +51,25 @@ use crate::{
 
 /// Key packages one device may keep on the server.
 const MAX_KEY_PACKAGES: i64 = 200;
+/// How long a key package has to be good for yet to count, in seconds.
+/// Everyone in a group checks it when they hear that somebody was added,
+/// which may be weeks later.
+const KEY_PACKAGE_MARGIN: u64 = 28 * 24 * 60 * 60;
 /// Inbox items returned per request.
-const INBOX_PAGE: i64 = 200;
+const INBOX_PAGE: usize = 200;
+/// Fewer when they're big: from here on (bytes) the rest comes next time. On
+/// a slow connection a device would never get all of it before it gives up.
+const INBOX_PAGE_BYTES: usize = 1_000_000;
+/// What may wait for one device, in bytes.
+const INBOX_BYTES: i64 = 512 * 1024 * 1024;
+/// Devices one account may have.
+const MAX_DEVICES: i64 = 50;
+/// Connections one device may have. A phone that keeps losing its connection
+/// leaves some behind that take a minute to be noticed.
+const STREAMS_AT_ONCE: usize = 100;
+/// Files one account may be uploading at the same time, with those that broke
+/// off and weren't noticed yet.
+const UPLOADS_AT_ONCE: usize = 30;
 
 #[derive(Clone)]
 pub struct AppState {
@@ -64,6 +84,15 @@ pub struct AppState {
     pub links: RateLimiter,
     /// Attempts at the recovery endpoints, per address.
     pub recoveries: RateLimiter,
+    /// Everything an account asks for.
+    pub requests: Allowance,
+    /// The link codes an account tries.
+    pub codes: Allowance,
+    /// The calls an account joins.
+    pub call_tokens: Allowance,
+    pub uploads: Underway,
+    pub streams: Underway,
+    pub challenges: Challenges,
     pub crypto: Arc<RustCrypto>,
     pub http: reqwest::Client,
     pub releases: crate::releases::Releases,
@@ -128,6 +157,60 @@ impl Accepted {
     }
 }
 
+/// What devices sign to log in. Anyone may ask for one, so nothing is kept
+/// for those: each says itself until when it's good, sealed for one device
+/// with a key only this server has, and only until it's started again.
+#[derive(Clone)]
+pub struct Challenges {
+    key: [u8; 32],
+    /// The ones that were used, and until when they'd be good.
+    used: Arc<std::sync::Mutex<std::collections::HashMap<Vec<u8>, i64>>>,
+}
+
+impl Default for Challenges {
+    fn default() -> Self {
+        Self { key: rand::random(), used: Default::default() }
+    }
+}
+
+impl Challenges {
+    const GOOD_FOR_MS: i64 = 120_000;
+    /// Something random, then the time.
+    const START: usize = 24;
+
+    fn seal(&self, device_id: &str, start: &[u8]) -> Hmac<Sha256> {
+        let mut seal = <Hmac<Sha256> as Mac>::new_from_slice(&self.key).expect("any length will do");
+        seal.update(start);
+        seal.update(device_id.as_bytes());
+        seal
+    }
+
+    fn give(&self, device_id: &str) -> Vec<u8> {
+        let mut challenge = vec![0; 16];
+        rand::thread_rng().fill_bytes(&mut challenge);
+        challenge.extend_from_slice(&(now_ms() + Self::GOOD_FOR_MS).to_be_bytes());
+        let seal = self.seal(device_id, &challenge).finalize().into_bytes();
+        challenge.extend_from_slice(&seal);
+        challenge
+    }
+
+    /// Until when it's good, if it was given to this device.
+    fn good(&self, device_id: &str, challenge: &[u8]) -> Option<i64> {
+        let (start, seal) = challenge.split_at_checked(Self::START)?;
+        self.seal(device_id, start).verify_slice(seal).ok()?;
+        let until = i64::from_be_bytes(start[16..].try_into().ok()?);
+        (until >= now_ms()).then_some(until)
+    }
+
+    /// `false` if it was used before.
+    fn use_up(&self, challenge: &[u8], until: i64) -> bool {
+        let mut used = self.used.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let now = now_ms();
+        used.retain(|_, until| *until >= now);
+        used.insert(challenge.to_vec(), until).is_none()
+    }
+}
+
 #[derive(Clone, Default)]
 pub struct Activity(Arc<std::sync::Mutex<std::collections::HashMap<(String, String), i64>>>);
 
@@ -160,6 +243,9 @@ impl AppState {
         let device = crate::ds::short(&delivery.device_id).to_owned();
         if self.activity.since(&held.user_id, &held.group_id, held.server_time) {
             tracing::info!(device, "held message was seen elsewhere");
+            // So it isn't announced either when the server is started again.
+            let seen = "UPDATE inbox SET announce = 0 WHERE seq = ?1";
+            let _ = self.db.call(move |connection| Ok(connection.execute(seen, params![delivery.seq as i64])?)).await;
             return;
         }
         let (device_id, seq) = (delivery.device_id.clone(), delivery.seq as i64);
@@ -181,6 +267,66 @@ impl AppState {
         delivery.announce = true;
         self.shown.add(&delivery.device_id, &delivery.group_id);
         self.pusher.wake(&self.db, &delivery).await;
+    }
+
+    /// What a phone was still to be told of when the server was stopped: held
+    /// back, put off, or the push service couldn't take it just then.
+    /// `last` is the newest item from before that.
+    pub async fn announce_waiting(self, last: i64) {
+        // The ones with the app open come back and fetch it by themselves.
+        tokio::time::sleep(Duration::from_secs(self.config.push.taken_seconds)).await;
+        let since = now_ms() - 24 * 3600 * 1000;
+        let waiting = self
+            .db
+            .call(move |connection| {
+                let transaction = connection.transaction()?;
+                let waiting: Vec<(String, i64, String)> = transaction
+                    .prepare(
+                        "SELECT d.device_id, MAX(i.seq), i.group_id FROM devices d
+                         JOIN inbox i ON i.device_id = d.device_id AND i.announce = 1
+                         WHERE d.push_service IS NOT NULL AND i.server_time > ?1 AND i.seq <= ?2 GROUP BY d.device_id",
+                    )?
+                    .query_map(params![since, last], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+                    .collect::<Result<_, _>>()?;
+                for (device_id, seq, _) in &waiting {
+                    // Nobody knows any more whether it was seen elsewhere.
+                    transaction.execute(
+                        "UPDATE inbox SET silent = 0 WHERE device_id = ?1 AND seq <= ?2 AND announce = 1",
+                        params![device_id, seq],
+                    )?;
+                }
+                transaction.commit()?;
+                Ok(waiting)
+            })
+            .await;
+        for (device_id, seq, group_id) in waiting.unwrap_or_default() {
+            tracing::info!(
+                device = crate::ds::short(&device_id),
+                "announcing what waited while the server was stopped"
+            );
+            self.shown.add(&device_id, &group_id);
+            let delivery = Delivery { announce: true, ..Delivery::new(&device_id, seq as u64, &group_id) };
+            self.pusher.wake(&self.db, &delivery).await;
+        }
+    }
+
+    /// Devices aren't in these conversations any more, so neither in their
+    /// calls. Not at once: one that lost track of a group is taken out and put
+    /// back in, which mustn't end its call. Whoever is really gone hears
+    /// nothing in the meantime, as the others have new keys.
+    fn put_out_of_calls(&self, gone: Vec<(String, DeviceRef)>) {
+        let Some(livekit) = self.config.livekit.clone().filter(|_| !gone.is_empty()) else { return };
+        let (http, db) = (self.http.clone(), self.db.clone());
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(livekit.back_seconds)).await;
+            let out = async {
+                let gone = db.call(move |connection| ds::still_gone(connection, gone)).await?;
+                livekit::put_out(&http, &livekit, &gone).await
+            };
+            if let Err(error) = out.await {
+                tracing::warn!("couldn't put them out of calls: {}", error.body.message);
+            }
+        });
     }
 
     /// A message went over the live connection, which a phone may have left
@@ -238,6 +384,15 @@ async fn note_refusals(request: axum::extract::Request, next: axum::middleware::
     response
 }
 
+/// See each request through, also when whoever asked is gone by then: a
+/// message that's stored has to be told to the people it's for.
+async fn to_the_end(request: axum::extract::Request, next: axum::middleware::Next) -> Response {
+    match tokio::spawn(next.run(request)).await {
+        Ok(response) => response,
+        Err(error) => AppError::internal(error).into_response(),
+    }
+}
+
 pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/v1/health", get(|| async { "ok" }))
@@ -260,7 +415,7 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/inbox", get(inbox))
         .route("/v1/inbox/ack", post(ack_inbox))
         .route("/v1/stream", get(stream))
-        .route("/v1/blobs", post(upload_blob).layer(DefaultBodyLimit::max(proto::MAX_BLOB_SIZE)))
+        .route("/v1/blobs", post(upload_blob))
         .route("/v1/blobs/{blob_id}", get(download_blob))
         .route("/v1/account/picture", put(set_picture))
         .route("/v1/account/username", put(change_username))
@@ -284,8 +439,13 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/devices", get(own_devices))
         .route("/v1/devices/{device_id}", delete(remove_device))
         .with_state(state)
+        .layer(axum::middleware::from_fn(to_the_end))
         .layer(axum::middleware::from_fn(note_refusals))
 }
+
+/// How exactly it's known when a device was last here. Not to the moment, as
+/// that would mean writing something down for every request.
+const SEEN_EVERY_MS: i64 = 60_000;
 
 /// The device behind a request's `Authorization: Bearer` token.
 pub struct Auth(pub DeviceRef);
@@ -306,24 +466,34 @@ impl FromRequestParts<AppState> for Auth {
             .call(move |connection| {
                 let device = connection
                     .query_row(
-                        "SELECT d.user_id, d.device_id FROM sessions s
+                        "SELECT d.user_id, d.device_id, d.last_seen FROM sessions s
                          JOIN devices d ON d.device_id = s.device_id
                          JOIN users u ON u.user_id = d.user_id
                          WHERE s.token_hash = ?1 AND d.removed = 0 AND u.banned = 0",
                         params![hash],
-                        |row| Ok(DeviceRef { user_id: row.get(0)?, device_id: row.get(1)? }),
+                        |row| Ok((DeviceRef { user_id: row.get(0)?, device_id: row.get(1)? }, row.get::<_, i64>(2)?)),
                     )
                     .optional()?;
-                if let Some(device) = &device {
-                    connection.execute(
+                let Some((device, seen)) = device else { return Ok(None) };
+                let now = now_ms();
+                if (now - seen).abs() >= SEEN_EVERY_MS {
+                    let seen = connection.execute(
                         "UPDATE devices SET last_seen = ?2 WHERE device_id = ?1",
-                        params![device.device_id, now_ms()],
-                    )?;
+                        params![device.device_id, now],
+                    );
+                    // With the disk full, they can still fetch what's here.
+                    if let Err(error) = seen {
+                        tracing::warn!("couldn't write down when a device was here: {error}");
+                    }
                 }
-                Ok(device)
+                Ok(Some(device))
             })
-            .await?;
-        device.map(Auth).ok_or_else(AppError::unauthorized)
+            .await?
+            .ok_or_else(AppError::unauthorized)?;
+        if !state.requests.take(&device.user_id) {
+            return Err(AppError::busy("That's a lot at once. Wait a moment."));
+        }
+        Ok(Auth(device))
     }
 }
 
@@ -345,11 +515,20 @@ fn random_token(bytes: usize) -> String {
     proto::b64::encode(&buffer)
 }
 
+/// Sessions kept for one device. It uses only the newest; an older one may
+/// still be with a request that's on its way.
+const SESSIONS_KEPT: i64 = 10;
+
 fn new_session(connection: &Connection, device: &DeviceRef) -> AppResult<SessionResponse> {
     let token = random_token(32);
     connection.execute(
         "INSERT INTO sessions (token_hash, device_id, created_at) VALUES (?1, ?2, ?3)",
         params![Sha256::digest(token.as_bytes()).to_vec(), device.device_id, now_ms()],
+    )?;
+    connection.execute(
+        "DELETE FROM sessions WHERE device_id = ?1 AND rowid NOT IN
+         (SELECT rowid FROM sessions WHERE device_id = ?1 ORDER BY rowid DESC LIMIT ?2)",
+        params![device.device_id, SESSIONS_KEPT],
     )?;
     Ok(SessionResponse { user_id: device.user_id.clone(), device_id: device.device_id.clone(), session_token: token })
 }
@@ -367,8 +546,11 @@ fn check_new_device(device: &NewDevice) -> AppResult<()> {
     Ok(())
 }
 
+/// Only as they're usually written: there are more ways, and one with colons
+/// would make a mess of the names devices have in conversations.
 fn check_uuid(id: &str) -> AppResult<()> {
-    uuid::Uuid::parse_str(id).map(|_| ()).map_err(|_| AppError::bad_request("bad_id", "Ids are UUIDs."))
+    let good = uuid::Uuid::parse_str(id).is_ok_and(|uuid| uuid.hyphenated().to_string() == id);
+    if good { Ok(()) } else { Err(AppError::bad_request("bad_id", "Ids are UUIDs.")) }
 }
 
 /// The certificate must be signed by `identity_key` and describe exactly this device.
@@ -398,6 +580,14 @@ fn insert_device(
     certificate: &[u8],
 ) -> AppResult<()> {
     let now = now_ms();
+    let there: i64 = connection.query_row(
+        "SELECT COUNT(*) FROM devices WHERE user_id = ?1 AND removed = 0",
+        params![user_id],
+        |row| row.get(0),
+    )?;
+    if there >= MAX_DEVICES {
+        return Err(AppError::conflict("too_many_devices", "This account has too many devices. Remove one first."));
+    }
     let inserted = connection.execute(
         "INSERT OR IGNORE INTO devices (device_id, user_id, name, platform, signature_key, certificate, created_at, last_seen)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)",
@@ -493,35 +683,18 @@ async fn challenge(
     State(state): State<AppState>,
     Json(request): Json<ChallengeRequest>,
 ) -> AppResult<Json<ChallengeResponse>> {
-    let mut challenge = vec![0; 32];
-    rand::thread_rng().fill_bytes(&mut challenge);
-    let stored = challenge.clone();
-    state
-        .db
-        .call(move |connection| {
-            connection.execute("DELETE FROM challenges WHERE expires_at < ?1", params![now_ms()])?;
-            connection.execute(
-                "INSERT INTO challenges (challenge, device_id, expires_at) VALUES (?1, ?2, ?3)",
-                params![stored, request.device_id, now_ms() + 120_000],
-            )?;
-            Ok(())
-        })
-        .await?;
+    check_uuid(&request.device_id)?;
+    let challenge = state.challenges.give(&request.device_id);
     Ok(Json(ChallengeResponse { challenge }))
 }
 
 async fn login(State(state): State<AppState>, Json(request): Json<LoginRequest>) -> AppResult<Json<SessionResponse>> {
+    let challenges = state.challenges.clone();
+    let until = challenges.good(&request.device_id, &request.challenge).ok_or_else(AppError::unauthorized)?;
     let session = state
         .db
         .call(move |connection| {
             let transaction = connection.transaction()?;
-            let found = transaction.execute(
-                "DELETE FROM challenges WHERE challenge = ?1 AND device_id = ?2 AND expires_at >= ?3",
-                params![request.challenge, request.device_id, now_ms()],
-            )?;
-            if found == 0 {
-                return Err(AppError::unauthorized());
-            }
             let device: Option<(String, Vec<u8>, bool, bool)> = transaction
                 .query_row(
                     "SELECT d.user_id, d.signature_key, d.removed, u.banned FROM devices d
@@ -539,7 +712,7 @@ async fn login(State(state): State<AppState>, Json(request): Json<LoginRequest>)
             if removed {
                 return Err(AppError::signed_out());
             }
-            if banned {
+            if banned || !challenges.use_up(&request.challenge, until) {
                 return Err(AppError::unauthorized());
             }
             let session = new_session(&transaction, &DeviceRef { user_id, device_id: request.device_id })?;
@@ -550,7 +723,9 @@ async fn login(State(state): State<AppState>, Json(request): Json<LoginRequest>)
     Ok(Json(session))
 }
 
-fn load_user(connection: &Connection, by: &str, value: &str) -> AppResult<UserInfo> {
+/// Someone's account as `caller` may see it: what others called their devices
+/// is their own business.
+fn load_user(connection: &Connection, by: &str, value: &str, caller: &DeviceRef) -> AppResult<UserInfo> {
     let query = format!("SELECT user_id, username, identity_key FROM users WHERE {by} = ?1 AND banned = 0");
     let user = connection
         .query_row(&query, params![value], |row| Ok((row.get::<_, String>(0)?, row.get(1)?, row.get(2)?)))
@@ -564,7 +739,7 @@ fn load_user(connection: &Connection, by: &str, value: &str) -> AppResult<UserIn
         .query_map(params![user.0], |row| {
             Ok(DeviceInfo {
                 device_id: row.get(0)?,
-                name: row.get(1)?,
+                name: if user.0 == caller.user_id { row.get(1)? } else { String::new() },
                 platform: row.get(2)?,
                 signature_key: row.get(3)?,
                 certificate: row.get(4)?,
@@ -576,11 +751,11 @@ fn load_user(connection: &Connection, by: &str, value: &str) -> AppResult<UserIn
 
 async fn user_by_name(
     State(state): State<AppState>,
-    _auth: Auth,
+    Auth(caller): Auth,
     Path(username): Path<String>,
 ) -> AppResult<Json<UserInfo>> {
     let username = username.to_lowercase();
-    Ok(Json(state.db.call(move |connection| load_user(connection, "username", &username)).await?))
+    Ok(Json(state.db.call(move |connection| load_user(connection, "username", &username, &caller)).await?))
 }
 
 /// Whether someone else gave up `username` recently: it stays theirs for a
@@ -666,10 +841,43 @@ async fn change_username(
 
 async fn user_by_id(
     State(state): State<AppState>,
-    _auth: Auth,
+    Auth(caller): Auth,
     Path(user_id): Path<String>,
 ) -> AppResult<Json<UserInfo>> {
-    Ok(Json(state.db.call(move |connection| load_user(connection, "user_id", &user_id)).await?))
+    Ok(Json(state.db.call(move |connection| load_user(connection, "user_id", &user_id, &caller)).await?))
+}
+
+/// Whether a stored key package is still good, and for a while.
+fn is_good(crypto: &RustCrypto, bytes: &[u8]) -> (bool, bool) {
+    let key_package = KeyPackageIn::tls_deserialize_exact(bytes)
+        .ok()
+        .and_then(|key_package| key_package.validate(crypto, ProtocolVersion::Mls10).ok());
+    let until = key_package.map(|key_package| key_package.life_time().not_after());
+    (until.is_some(), until.is_some_and(|until| until > now_ms() as u64 / 1000 + KEY_PACKAGE_MARGIN))
+}
+
+/// What to add a device to a group with: one that's good for a while, if need
+/// be the last resort, or else one that's still good at all. The newest first,
+/// as they're good for the longest.
+fn best_key_package(
+    connection: &Connection,
+    crypto: &RustCrypto,
+    device_id: &str,
+) -> rusqlite::Result<Option<(i64, Vec<u8>, bool)>> {
+    let mut statement = connection.prepare(
+        "SELECT id, data, last_resort FROM key_packages WHERE device_id = ?1 ORDER BY last_resort ASC, id DESC",
+    )?;
+    let mut rows = statement.query(params![device_id])?;
+    let mut best = None;
+    while let Some(row) = rows.next()? {
+        let found: (i64, Vec<u8>, bool) = (row.get(0)?, row.get(1)?, row.get(2)?);
+        match is_good(crypto, &found.1) {
+            (_, true) => return Ok(Some(found)),
+            (true, false) => best = best.or(Some(found)),
+            (false, _) => {}
+        }
+    }
+    Ok(best)
 }
 
 /// Parse and check a key package: valid, and made by the uploading device.
@@ -721,20 +929,18 @@ async fn upload_key_packages(
                 ));
             }
             let transaction = connection.transaction()?;
-            let stored: i64 = transaction.query_row(
-                "SELECT COUNT(*) FROM key_packages WHERE device_id = ?1 AND last_resort = 0",
-                params![caller.device_id],
-                |row| row.get(0),
-            )?;
-            if stored + request.key_packages.len() as i64 > MAX_KEY_PACKAGES {
-                return Err(AppError::bad_request("too_many", "This device already has enough key packages."));
-            }
             for key_package in &request.key_packages {
                 transaction.execute(
                     "INSERT INTO key_packages (device_id, data, last_resort) VALUES (?1, ?2, 0)",
                     params![caller.device_id, key_package],
                 )?;
             }
+            // The oldest make room: they may not be good any more.
+            transaction.execute(
+                "DELETE FROM key_packages WHERE device_id = ?1 AND last_resort = 0 AND id NOT IN (
+                     SELECT id FROM key_packages WHERE device_id = ?1 AND last_resort = 0 ORDER BY id DESC LIMIT ?2)",
+                params![caller.device_id, MAX_KEY_PACKAGES],
+            )?;
             if let Some(last_resort) = &request.last_resort {
                 transaction.execute(
                     "DELETE FROM key_packages WHERE device_id = ?1 AND last_resort = 1",
@@ -803,19 +1009,26 @@ async fn upload_key_packages(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// How many a device has that are good for a while: it makes new ones once
+/// they're few.
 async fn key_package_count(State(state): State<AppState>, Auth(caller): Auth) -> AppResult<Json<KeyPackageCount>> {
-    let (count, last_resort) = state
+    let mut stored: Vec<(Vec<u8>, bool)> = state
         .db
         .call(move |connection| {
-            Ok(connection.query_row(
-                "SELECT COALESCE(SUM(last_resort = 0), 0), COALESCE(SUM(last_resort = 1), 0)
-                 FROM key_packages WHERE device_id = ?1",
-                params![caller.device_id],
-                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
-            )?)
+            Ok(connection
+                .prepare("SELECT data, last_resort FROM key_packages WHERE device_id = ?1")?
+                .query_map(params![caller.device_id], |row| Ok((row.get(0)?, row.get(1)?)))?
+                .collect::<Result<_, _>>()?)
         })
         .await?;
-    Ok(Json(KeyPackageCount { count: count as u32, has_last_resort: last_resort > 0 }))
+    // Checking them takes a moment, so not while the database is held.
+    let crypto = state.crypto.clone();
+    let count = tokio::task::spawn_blocking(move || {
+        stored.retain(|(key_package, _)| is_good(&crypto, key_package).1);
+        let last_resort = stored.iter().filter(|(_, last_resort)| *last_resort).count();
+        KeyPackageCount { count: (stored.len() - last_resort) as u32, has_last_resort: last_resort > 0 }
+    });
+    Ok(Json(count.await.map_err(AppError::internal)?))
 }
 
 /// Count a first conversation with someone toward the day's limit, which is
@@ -870,6 +1083,7 @@ async fn claim_key_packages(
         return Err(AppError::bad_request("too_many", "Claim for at most 100 users at once."));
     }
     let limits = (state.config.signup.new_people_first_day, state.config.signup.new_people_per_day);
+    let crypto = state.crypto.clone();
     let claimed = state
         .db
         .call(move |connection| {
@@ -901,15 +1115,7 @@ async fn claim_key_packages(
                     if !request.device_ids.is_empty() && !request.device_ids.contains(&device_id) {
                         continue;
                     }
-                    let key_package: Option<(i64, Vec<u8>, bool)> = transaction
-                        .query_row(
-                            "SELECT id, data, last_resort FROM key_packages WHERE device_id = ?1
-                             ORDER BY last_resort ASC, id ASC LIMIT 1",
-                            params![device_id],
-                            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-                        )
-                        .optional()?;
-                    let Some((id, data, last_resort)) = key_package else {
+                    let Some((id, data, last_resort)) = best_key_package(&transaction, &crypto, &device_id)? else {
                         continue;
                     };
                     if !last_resort {
@@ -942,12 +1148,14 @@ async fn send_commit(
     Json(request): Json<SendCommit>,
 ) -> AppResult<Json<CommitAccepted>> {
     let crypto = state.crypto.clone();
-    let (epoch, deliveries) = state
+    let group = group_id.clone();
+    let (epoch, deliveries, gone) = state
         .db
         .call(move |connection| {
             ds::commit(connection, &crypto, &caller, &group_id, &request.commit, request.welcome.as_deref())
         })
         .await?;
+    state.put_out_of_calls(gone.into_iter().map(|device| (group.clone(), device)).collect());
     state.deliver(deliveries).await;
     Ok(Json(CommitAccepted { epoch }))
 }
@@ -975,6 +1183,37 @@ async fn send_proposal(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// Don't let anyone fill a device's inbox without bound: the oldest messages
+/// go. Counting takes longer the more is waiting, so it's only done now and
+/// then, and after something big.
+fn trim_inbox(connection: &Connection, delivery: &Delivery, size: usize, most: i64) -> AppResult<()> {
+    if !delivery.seq.is_multiple_of((most / 1000).clamp(1, 50) as u64) && size < 64 * 1024 {
+        return Ok(());
+    }
+    let (items, bytes): (i64, i64) = connection.query_row(
+        "SELECT COUNT(*), COALESCE(SUM(LENGTH(payload)), 0) FROM inbox WHERE device_id = ?1",
+        params![delivery.device_id],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    let (mut items, mut bytes) = (items - most, bytes - INBOX_BYTES);
+    if items <= 0 && bytes <= 0 {
+        return Ok(());
+    }
+    let mut last = 0;
+    let mut messages = connection
+        .prepare("SELECT seq, LENGTH(payload) FROM inbox WHERE device_id = ?1 AND kind = 'message' ORDER BY seq")?;
+    let mut rows = messages.query(params![delivery.device_id])?;
+    while let Some(row) = rows.next()?.filter(|_| items > 0 || bytes > 0) {
+        last = row.get(0)?;
+        (items, bytes) = (items - 1, bytes - row.get::<_, i64>(1)?);
+    }
+    connection.execute(
+        "DELETE FROM inbox WHERE device_id = ?1 AND kind = 'message' AND seq <= ?2",
+        params![delivery.device_id, last],
+    )?;
+    Ok(())
+}
+
 async fn send_message(
     State(state): State<AppState>,
     Auth(caller): Auth,
@@ -986,34 +1225,24 @@ async fn send_message(
     let sender = (caller.user_id.clone(), group_id.clone());
     let device_id = caller.device_id.clone();
     let once = request.once.clone().filter(|once| once.len() <= proto::MAX_ONCE);
-    if let Some(server_time) = once.as_ref().and_then(|once| state.accepted.find(&device_id, once)) {
-        return Ok(Json(MessageAccepted { server_time }));
-    }
+    let accepted = state.accepted.clone();
     let (deliveries, server_time) = state
         .db
         .call(move |connection| {
+            // One after the other in here, so the second of two sees the first.
+            if let Some(time) = once.as_ref().and_then(|once| accepted.find(&caller.device_id, once)) {
+                return Ok((Vec::new(), time));
+            }
             let (deliveries, server_time) = ds::application_message(connection, &caller, &group_id, &request, &in_use)?;
-            // Don't let anyone fill a device's inbox without bound.
+            if let Some(once) = &once {
+                accepted.add(&caller.device_id, once, server_time);
+            }
             for delivery in &deliveries {
-                let waiting: i64 = connection.query_row(
-                    "SELECT COUNT(*) FROM inbox WHERE device_id = ?1",
-                    params![delivery.device_id],
-                    |row| row.get(0),
-                )?;
-                if waiting > inbox_limit {
-                    connection.execute(
-                        "DELETE FROM inbox WHERE device_id = ?1 AND kind = 'message' AND seq IN
-                         (SELECT seq FROM inbox WHERE device_id = ?1 AND kind = 'message' ORDER BY seq LIMIT ?2)",
-                        params![delivery.device_id, waiting - inbox_limit],
-                    )?;
-                }
+                trim_inbox(connection, delivery, request.message.len(), inbox_limit)?;
             }
             Ok((deliveries, server_time))
         })
         .await?;
-    if let Some(once) = &once {
-        state.accepted.add(&device_id, once, server_time);
-    }
     state.activity.record(&sender.0, &sender.1, server_time);
     // Sending there means it was looked at here.
     state.shown.take(&device_id, &sender.1);
@@ -1067,26 +1296,30 @@ async fn inbox(
     let page = state
         .db
         .call(move |connection| {
-            let mut items: Vec<InboxItem> = connection
-                .prepare(
-                    "SELECT seq, kind, group_id, sender_user_id, sender_device_id, payload, server_time, silent
-                     FROM inbox WHERE device_id = ?1 AND seq > ?2 ORDER BY seq LIMIT ?3",
-                )?
-                .query_map(params![caller.device_id, query.after as i64, INBOX_PAGE + 1], |row| {
-                    Ok(InboxItem {
-                        seq: row.get::<_, i64>(0)? as u64,
-                        kind: inbox_kind(&row.get::<_, String>(1)?),
-                        group_id: row.get(2)?,
-                        sender_user_id: row.get(3)?,
-                        sender_device_id: row.get(4)?,
-                        payload: row.get(5)?,
-                        server_time: row.get(6)?,
-                        silent: row.get(7)?,
-                    })
-                })?
-                .collect::<Result<_, _>>()?;
-            let more = items.len() as i64 > INBOX_PAGE;
-            items.truncate(INBOX_PAGE as usize);
+            let (mut items, mut size, mut more) = (Vec::new(), 0, false);
+            let mut waiting = connection.prepare(
+                "SELECT seq, kind, group_id, sender_user_id, sender_device_id, payload, server_time, silent
+                 FROM inbox WHERE device_id = ?1 AND seq > ?2 ORDER BY seq",
+            )?;
+            let mut rows = waiting.query(params![caller.device_id, query.after as i64])?;
+            while let Some(row) = rows.next()? {
+                if items.len() == INBOX_PAGE || size >= INBOX_PAGE_BYTES {
+                    more = true;
+                    break;
+                }
+                let payload: Vec<u8> = row.get(5)?;
+                size += payload.len();
+                items.push(InboxItem {
+                    seq: row.get::<_, i64>(0)? as u64,
+                    kind: inbox_kind(&row.get::<_, String>(1)?),
+                    group_id: row.get(2)?,
+                    sender_user_id: row.get(3)?,
+                    sender_device_id: row.get(4)?,
+                    payload,
+                    server_time: row.get(6)?,
+                    silent: row.get(7)?,
+                });
+            }
             Ok(InboxPage { items, more })
         })
         .await?;
@@ -1112,21 +1345,55 @@ async fn ack_inbox(
 }
 
 async fn stream(State(state): State<AppState>, Auth(caller): Auth, upgrade: WebSocketUpgrade) -> Response {
+    let Some(going) = state.streams.start(&caller.device_id, STREAMS_AT_ONCE) else {
+        return AppError::busy("This device has too many connections. Wait a moment.").into_response();
+    };
     let subscription = state.notifier.subscribe(&caller.device_id);
-    let usage = state.in_use.connection(caller);
-    upgrade.on_upgrade(move |socket| run_stream(socket, subscription, usage))
+    let usage = state.in_use.connection(caller.clone());
+    // An app says next to nothing here.
+    upgrade.max_message_size(64 * 1024).on_upgrade(move |socket| async move {
+        run_stream(socket, subscription, usage, &state.db, &caller.device_id).await;
+        drop(going);
+    })
 }
 
 /// Every app answers pings, so this long without a word means it's gone.
 const STREAM_SILENCE: Duration = Duration::from_secs(60);
 
-async fn run_stream(mut socket: WebSocket, subscription: crate::notify::Subscription, usage: Usage) {
+/// Whether a device may still be here: it wasn't signed out, nor its account
+/// deleted or banned (which happens in another process).
+async fn may_stay(db: &Db, device_id: &str) -> bool {
+    let device_id = device_id.to_owned();
+    db.call(move |connection| {
+        Ok(connection.query_row(
+            "SELECT EXISTS (SELECT 1 FROM devices d JOIN users u ON u.user_id = d.user_id
+             WHERE d.device_id = ?1 AND d.removed = 0 AND u.banned = 0)",
+            params![device_id],
+            |row| row.get(0),
+        )?)
+    })
+    .await
+    .unwrap_or(true)
+}
+
+/// Tell the device something. `false` if it takes nothing any more.
+async fn tell(socket: &mut WebSocket, message: Message) -> bool {
+    matches!(tokio::time::timeout(STREAM_SILENCE, socket.send(message)).await, Ok(Ok(())))
+}
+
+async fn run_stream(
+    mut socket: WebSocket,
+    subscription: crate::notify::Subscription,
+    usage: Usage,
+    db: &Db,
+    device_id: &str,
+) {
     let mut heard = tokio::time::Instant::now();
     let crate::notify::Subscription { seq: mut receiver, mut signals } = subscription;
     let mut ping = tokio::time::interval(Duration::from_secs(25));
     // Tell the device to check its inbox once when it connects.
     let hello = serde_json::to_string(&StreamEvent::Inbox { seq: *receiver.borrow() }).unwrap_or_default();
-    if socket.send(Message::Text(hello.into())).await.is_err() {
+    if !tell(&mut socket, Message::Text(hello.into())).await {
         return;
     }
     loop {
@@ -1137,7 +1404,7 @@ async fn run_stream(mut socket: WebSocket, subscription: crate::notify::Subscrip
                 }
                 let seq = *receiver.borrow_and_update();
                 let event = serde_json::to_string(&StreamEvent::Inbox { seq }).unwrap_or_default();
-                if socket.send(Message::Text(event.into())).await.is_err() {
+                if !tell(&mut socket, Message::Text(event.into())).await {
                     break;
                 }
             }
@@ -1145,7 +1412,7 @@ async fn run_stream(mut socket: WebSocket, subscription: crate::notify::Subscrip
                 match signal {
                     Ok(event) => {
                         let event = serde_json::to_string(&event).unwrap_or_default();
-                        if socket.send(Message::Text(event.into())).await.is_err() {
+                        if !tell(&mut socket, Message::Text(event.into())).await {
                             break;
                         }
                     }
@@ -1155,10 +1422,10 @@ async fn run_stream(mut socket: WebSocket, subscription: crate::notify::Subscrip
                 }
             }
             _ = ping.tick() => {
-                if heard.elapsed() >= STREAM_SILENCE {
+                if heard.elapsed() >= STREAM_SILENCE || !may_stay(db, device_id).await {
                     break;
                 }
-                if socket.send(Message::Ping(Bytes::new())).await.is_err() {
+                if !tell(&mut socket, Message::Ping(Bytes::new())).await {
                     break;
                 }
             }
@@ -1178,21 +1445,83 @@ async fn run_stream(mut socket: WebSocket, subscription: crate::notify::Subscrip
     }
 }
 
-async fn upload_blob(State(state): State<AppState>, Auth(caller): Auth, body: Bytes) -> AppResult<Json<BlobUploaded>> {
-    if body.is_empty() {
+/// How long an upload may go without anything more coming.
+const UPLOAD_SILENCE: Duration = Duration::from_secs(120);
+
+/// A file that goes again, unless it's kept.
+struct Unfinished(Option<PathBuf>);
+
+impl Unfinished {
+    fn keep(mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for Unfinished {
+    fn drop(&mut self) {
+        if let Some(path) = self.0.take() {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+/// Write what's uploaded to `path` as it comes, so that nobody's files fill
+/// the memory. How big it is.
+async fn receive(headers: &HeaderMap, body: Body, path: &std::path::Path) -> AppResult<i64> {
+    let announced =
+        headers.get(header::CONTENT_LENGTH).and_then(|size| size.to_str().ok()).and_then(|size| size.parse().ok());
+    let too_big = || AppError::new(StatusCode::PAYLOAD_TOO_LARGE, "too_big", "Files can be at most 100 MB.");
+    if announced.is_some_and(|size: usize| size > proto::MAX_BLOB_SIZE) {
+        return Err(too_big());
+    }
+    let broken_off = || AppError::busy("The upload broke off.");
+    let mut file = tokio::fs::File::create(path).await.map_err(AppError::internal)?;
+    let (mut pieces, mut size) = (body.into_data_stream(), 0);
+    while let Some(piece) = tokio::time::timeout(UPLOAD_SILENCE, pieces.next()).await.map_err(|_| broken_off())? {
+        let piece = piece.map_err(|_| broken_off())?;
+        size += piece.len();
+        if size > proto::MAX_BLOB_SIZE {
+            return Err(too_big());
+        }
+        file.write_all(&piece).await.map_err(AppError::internal)?;
+    }
+    if announced.is_some_and(|announced| announced != size) {
+        return Err(broken_off());
+    }
+    if size == 0 {
         return Err(AppError::bad_request("empty", "The attachment is empty."));
     }
-    let size = body.len() as i64;
+    // It's said to be there, also when the power goes right after.
+    file.sync_all().await.map_err(AppError::internal)?;
+    Ok(size as i64)
+}
+
+async fn upload_blob(
+    State(state): State<AppState>,
+    Auth(caller): Auth,
+    headers: HeaderMap,
+    body: Body,
+) -> AppResult<Json<BlobUploaded>> {
+    let _going: Going = state
+        .uploads
+        .start(&caller.user_id, UPLOADS_AT_ONCE)
+        .ok_or_else(|| AppError::busy("You're uploading a lot at once. Wait a moment."))?;
+    let directory = state.blob_dir();
+    tokio::fs::create_dir_all(&directory).await.map_err(AppError::internal)?;
     let quota = state.config.quota.storage_bytes as i64;
     let blob_id = random_token(16);
     let id = blob_id.clone();
-    let user_id = caller.user_id.clone();
+    // First the file, then its row: without one, it's cleaned up some day
+    // (see `sweep`) and takes nothing of anyone's space.
+    let file = Unfinished(Some(directory.join(&blob_id)));
+    let size = receive(&headers, body, &directory.join(&blob_id)).await?;
     state
         .db
         .call(move |connection| {
-            let updated = connection.execute(
+            let transaction = connection.transaction()?;
+            let updated = transaction.execute(
                 "UPDATE users SET storage_used = storage_used + ?2 WHERE user_id = ?1 AND storage_used + ?2 <= ?3",
-                params![user_id, size, quota],
+                params![caller.user_id, size, quota],
             )?;
             if updated == 0 {
                 return Err(AppError::forbidden(
@@ -1200,16 +1529,15 @@ async fn upload_blob(State(state): State<AppState>, Auth(caller): Auth, body: By
                     "Your attachment space is full. Old attachments expire after a while.",
                 ));
             }
-            connection.execute(
+            transaction.execute(
                 "INSERT INTO blobs (blob_id, owner_user_id, size, created_at) VALUES (?1, ?2, ?3, ?4)",
-                params![id, user_id, size, now_ms()],
+                params![id, caller.user_id, size, now_ms()],
             )?;
+            transaction.commit()?;
             Ok(())
         })
         .await?;
-    let directory = state.blob_dir();
-    tokio::fs::create_dir_all(&directory).await.map_err(AppError::internal)?;
-    tokio::fs::write(directory.join(&blob_id), &body).await.map_err(AppError::internal)?;
+    file.keep();
     Ok(Json(BlobUploaded { blob_id }))
 }
 
@@ -1452,7 +1780,7 @@ async fn recover(
     }
     check_uuid(&request.device_id)?;
     check_new_device(&request.device)?;
-    let (session, deliveries, old) = state
+    let (session, deliveries, old, calls) = state
         .db
         .call(move |connection| {
             let transaction = connection.transaction()?;
@@ -1469,10 +1797,11 @@ async fn recover(
                 .query_map(params![user_id], |row| row.get(0))?
                 .collect::<Result<_, _>>()?;
             let mut groups = std::collections::BTreeSet::new();
-            let mut deliveries = Vec::new();
+            let (mut deliveries, mut calls) = (Vec::new(), Vec::new());
             for device in &old {
                 let device = DeviceRef { user_id: user_id.clone(), device_id: device.clone() };
                 let (theirs, told) = ds::take_out(&transaction, &device)?;
+                calls.extend(theirs.iter().map(|group_id| (group_id.clone(), device.clone())));
                 groups.extend(theirs);
                 deliveries.extend(told);
                 sign_out(&transaction, &device.device_id)?;
@@ -1488,10 +1817,11 @@ async fn recover(
             let device = DeviceRef { user_id, device_id: request.device_id.clone() };
             let session = new_session(&transaction, &device)?;
             transaction.commit()?;
-            Ok((session, deliveries, old))
+            Ok((session, deliveries, old, calls))
         })
         .await?;
     old.iter().for_each(|device| state.notifier.close(device));
+    state.put_out_of_calls(calls);
     state.deliver(deliveries).await;
     Ok(Json(session))
 }
@@ -1505,6 +1835,11 @@ fn sign_out(connection: &Connection, device_id: &str) -> AppResult<()> {
     for table in ["sessions", "key_packages", "inbox", "rejoins"] {
         connection.execute(&format!("DELETE FROM {table} WHERE device_id = ?1"), params![device_id])?;
     }
+    // It may have let another device in just before, to come back with.
+    connection.execute(
+        "DELETE FROM links WHERE approver_user_id = (SELECT user_id FROM devices WHERE device_id = ?1)",
+        params![device_id],
+    )?;
     Ok(())
 }
 
@@ -1543,7 +1878,7 @@ async fn remove_device(
 ) -> AppResult<StatusCode> {
     let device = DeviceRef { user_id: caller.user_id, device_id };
     let gone = device.device_id.clone();
-    let deliveries = state
+    let (deliveries, calls) = state
         .db
         .call(move |connection| {
             let transaction = connection.transaction()?;
@@ -1557,13 +1892,14 @@ async fn remove_device(
             if devices.len() == 1 {
                 return Err(AppError::conflict("last_device", "This is your only device."));
             }
-            let (_, deliveries) = ds::take_out(&transaction, &device)?;
+            let (groups, deliveries) = ds::take_out(&transaction, &device)?;
             sign_out(&transaction, &device.device_id)?;
             transaction.commit()?;
-            Ok(deliveries)
+            Ok((deliveries, groups.into_iter().map(|group_id| (group_id, device.clone())).collect()))
         })
         .await?;
     state.notifier.close(&gone);
+    state.put_out_of_calls(calls);
     state.deliver(deliveries).await;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -1631,20 +1967,34 @@ async fn register_push(
     if request.service.starts_with("apns") && !(hex(&request.token) && hex(&request.voip_token)) {
         return Err(AppError::bad_request("bad_token", "That isn't an APNs token."));
     }
+    if [&request.token, &request.voip_token].into_iter().flatten().any(|token| token.len() > 4096) {
+        return Err(AppError::bad_request("bad_token", "That's too long for a push token."));
+    }
     state
         .db
         .call(move |connection| {
+            let transaction = connection.transaction()?;
+            // A token is one app on one phone. If another device had it, that
+            // was this phone before it was set up again: it would get pushes
+            // for both, and for what it can't fetch any more.
+            for (column, token) in [("push_token", &request.token), ("voip_token", &request.voip_token)] {
+                transaction.execute(
+                    &format!("UPDATE devices SET {column} = NULL WHERE {column} = ?1 AND device_id != ?2"),
+                    params![token, caller.device_id],
+                )?;
+            }
             // iOS hands out the message and call tokens one at a time, so an
             // iPhone may register with only one of them. That mustn't erase
             // the other: no messages would be announced until the app is next
             // opened. One that stops working is forgotten when Apple says so.
-            connection.execute(
+            transaction.execute(
                 "UPDATE devices SET push_service = ?2,
                      push_token = CASE WHEN ?2 LIKE 'apns%' THEN COALESCE(?3, push_token) ELSE ?3 END,
                      voip_token = CASE WHEN ?2 LIKE 'apns%' THEN COALESCE(?4, voip_token) ELSE ?4 END
                  WHERE device_id = ?1",
                 params![caller.device_id, request.service, request.token, request.voip_token],
             )?;
+            transaction.commit()?;
             Ok(())
         })
         .await?;
@@ -1661,6 +2011,9 @@ async fn call_token(
     };
     if request.call_id.len() != 32 || !request.call_id.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(AppError::bad_request("bad_call_id", "Call ids are 32 hex digits."));
+    }
+    if !state.call_tokens.take(&caller.user_id) {
+        return Err(AppError::busy("You're joining a lot of calls. Wait a moment."));
     }
     ds::parse_group_id(&request.group_id)?;
     let (group_id, device_id) = (request.group_id.clone(), caller.device_id.clone());
@@ -1679,7 +2032,7 @@ async fn call_token(
     if !member {
         return Err(AppError::forbidden("not_member", "You're not in this conversation."));
     }
-    let room = format!("tether-{}-{}", request.group_id, request.call_id.to_lowercase());
+    let room = livekit::room_name(&request.group_id, &request.call_id.to_lowercase());
     let identity = proto::credential_identity(&caller.user_id, &caller.device_id);
     livekit::ensure_room(&state.http, &livekit, &room).await?;
     let token = livekit::join_token(&livekit, &room, &identity, &username)?;
@@ -1699,7 +2052,7 @@ async fn ongoing_call(
     if !state.db.call(move |connection| ds::is_member(connection, &group_id, &device_id)).await? {
         return Err(AppError::forbidden("not_member", "You're not in this conversation."));
     }
-    let prefix = format!("tether-{}-", request.group_id);
+    let prefix = livekit::room_name(&request.group_id, "");
     let rooms = livekit::live_rooms(&state.http, &livekit, &prefix).await?;
     let call_ids = rooms
         .iter()
@@ -1782,11 +2135,21 @@ fn live_link(connection: &Connection, link_id: &str) -> AppResult<LiveLink> {
         })
 }
 
+/// Short codes are quickly gone through, and answering one that's someone
+/// else's keeps their new device out.
+fn count_code(state: &AppState, caller: &DeviceRef) -> AppResult<()> {
+    if state.codes.take(&caller.user_id) {
+        return Ok(());
+    }
+    Err(AppError::too_many("You've tried a lot of codes. Wait a few minutes."))
+}
+
 async fn link_info(
     State(state): State<AppState>,
-    _auth: Auth,
+    Auth(caller): Auth,
     Path(link_id): Path<String>,
 ) -> AppResult<Json<LinkInfo>> {
+    count_code(&state, &caller)?;
     let link = state.db.call(move |connection| live_link(connection, &link_id)).await?;
     if link.sealed.is_some() {
         return Err(AppError::conflict("link_used", "That link code was already used."));
@@ -1803,6 +2166,7 @@ async fn approve_link(
     if request.sealed.len() > 4096 || request.pake.as_ref().is_some_and(|pake| pake.len() > 64) {
         return Err(AppError::bad_request("too_big", "The sealed link answer is too big."));
     }
+    count_code(&state, &caller)?;
     state
         .db
         .call(move |connection| {
@@ -1887,6 +2251,8 @@ async fn delete_account(
         })
         .await?;
     if let Some(deleted) = deleted {
+        deleted.devices.iter().for_each(|device| state.notifier.close(device));
+        state.put_out_of_calls(deleted.calls);
         for blob in deleted.blobs {
             delete_blob_file(&state, Some(blob)).await;
         }
@@ -1953,7 +2319,7 @@ async fn block(
         .db
         .call(move |connection| {
             connection.execute(
-                "INSERT OR IGNORE INTO blocks (user_id, blocked_user_id) VALUES (?1, ?2)",
+                "INSERT OR IGNORE INTO blocks (user_id, blocked_user_id) SELECT ?1, user_id FROM users WHERE user_id = ?2",
                 params![caller.user_id, request.user_id],
             )?;
             Ok(())

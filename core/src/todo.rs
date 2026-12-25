@@ -170,6 +170,16 @@ pub(crate) fn say(connection: &Connection, group_id: &str, message_id: &str, bod
     add(connection, Task::Say, group_id, message_id, &envelope)
 }
 
+/// Don't say any more that a call was declined here. Returns whether that was
+/// still to be told.
+pub(crate) fn forget_decline(connection: &Connection, call_id: &str) -> Result<bool> {
+    let gone = connection.execute(
+        "DELETE FROM todo WHERE task = ?1 AND about = ?2 AND json_extract(detail, '$.body.action') = 'decline'",
+        params![Task::Say.name(), call_id],
+    )?;
+    Ok(gone > 0)
+}
+
 /// Whether something done to a message here (`edit` or `reaction`) is still
 /// to be told.
 pub(crate) fn to_say(connection: &Connection, message_id: &str, what: &str) -> Result<bool> {

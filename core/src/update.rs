@@ -33,6 +33,20 @@ fn signed(key: &[u8; 32], signature: &[u8], version: &str, name: &str, bytes: &[
         .is_ok_and(|signature| key.verify_strict(statement(version, name, bytes).as_bytes(), &signature).is_ok())
 }
 
+/// Where the signature is kept, next to what it's for.
+fn signature_of(path: &Path) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(".sig");
+    name.into()
+}
+
+/// Whether what's there is still what was signed.
+async fn intact(key: &[u8; 32], version: &str, path: &Path) -> bool {
+    let name = path.file_name().and_then(|name| name.to_str()).unwrap_or_default();
+    let (bytes, signature) = (tokio::fs::read(path).await, tokio::fs::read(signature_of(path)).await);
+    bytes.is_ok_and(|bytes| signature.is_ok_and(|signature| signed(key, &signature, version, name, &bytes)))
+}
+
 async fn fetch(key: &[u8; 32], version: &str, url: &str, folder: &Path, progress: impl Fn(u8)) -> Result<PathBuf> {
     let storage = |error: std::io::Error| Error::Storage(error.to_string());
     let name = url.rsplit('/').next().unwrap_or_default();
@@ -48,6 +62,7 @@ async fn fetch(key: &[u8; 32], version: &str, url: &str, folder: &Path, progress
     if let Ok(bytes) = tokio::fs::read(&path).await
         && signed(key, &signature, version, name, &bytes)
     {
+        tokio::fs::write(signature_of(&path), &signature).await.map_err(storage)?;
         return Ok(path);
     }
     let bytes = api.download_telling(url, progress).await?;
@@ -59,7 +74,16 @@ async fn fetch(key: &[u8; 32], version: &str, url: &str, folder: &Path, progress
     tokio::fs::create_dir_all(folder).await.map_err(storage)?;
     let part = folder.join("part");
     tokio::fs::write(&part, bytes).await.map_err(storage)?;
-    tokio::fs::rename(&part, &path).await.map_err(storage)?;
+    tokio::fs::write(signature_of(&path), &signature).await.map_err(storage)?;
+    let mut tries = 0;
+    // A virus scanner may be looking at it.
+    while let Err(error) = tokio::fs::rename(&part, &path).await {
+        if tries == 20 {
+            return Err(storage(error));
+        }
+        tries += 1;
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    }
     Ok(path)
 }
 
@@ -80,6 +104,11 @@ impl Client {
         progress(0);
         let _over = Over(self);
         fetch(&KEY, &release.version, url, folder, progress).await
+    }
+
+    /// Whether what `download_release` got is still what was signed.
+    pub async fn release_intact(&self, release: &Release, path: &Path) -> bool {
+        intact(&KEY, &release.version, path).await
     }
 
     /// How many percent of a new version are here, while it's coming.
@@ -127,8 +156,11 @@ mod tests {
 
         let path = get("good.exe").await.unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), b"new");
+        assert!(intact(&key, "0.3.0", &path).await);
+        assert!(!intact(&key, "0.3.1", &path).await);
         // Damaged since: again.
         std::fs::write(&path, b"nw").unwrap();
+        assert!(!intact(&key, "0.3.0", &path).await);
         assert_eq!(std::fs::read(get("good.exe").await.unwrap()).unwrap(), b"new");
         served.abort();
     }

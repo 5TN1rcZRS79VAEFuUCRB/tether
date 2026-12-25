@@ -445,27 +445,16 @@ pub(super) fn add_publication(
     let mut tracks = inner.track_publications.write();
     tracks.insert(publication.sid(), publication.clone());
 
+    // Tether: see `tell_muted`.
+    let telling = Arc::new(tokio::sync::Mutex::new(()));
     publication.on_muted({
         let events = inner.events.clone();
         let participant = participant.clone();
         let rtc_engine = inner.rtc_engine.clone();
+        let telling = telling.clone();
         move |publication| {
             if let Some(cb) = events.track_muted.lock().as_ref() {
-                if !publication.is_remote() {
-                    let rtc_engine = rtc_engine.clone();
-                    let publication_cloned = publication.clone();
-                    tokio::spawn(async move {
-                        let engine_request = rtc_engine
-                            .mute_track(proto::MuteTrackRequest {
-                                sid: publication_cloned.sid().to_string(),
-                                muted: true,
-                            })
-                            .await;
-                        if let Err(e) = engine_request {
-                            log::error!("could not mute track: {e:?}");
-                        }
-                    });
-                }
+                tell_muted(&rtc_engine, &telling, &publication);
                 cb(participant.clone(), publication);
             }
         }
@@ -477,21 +466,7 @@ pub(super) fn add_publication(
         let rtc_engine = inner.rtc_engine.clone();
         move |publication| {
             if let Some(cb) = events.track_unmuted.lock().as_ref() {
-                if !publication.is_remote() {
-                    let rtc_engine = rtc_engine.clone();
-                    let publication_cloned = publication.clone();
-                    tokio::spawn(async move {
-                        let engine_request = rtc_engine
-                            .mute_track(proto::MuteTrackRequest {
-                                sid: publication_cloned.sid().to_string(),
-                                muted: false,
-                            })
-                            .await;
-                        if let Err(e) = engine_request {
-                            log::error!("could not unmute track: {e:?}");
-                        }
-                    });
-                }
+                tell_muted(&rtc_engine, &telling, &publication);
                 cb(participant.clone(), publication);
             }
         }
@@ -500,4 +475,28 @@ pub(super) fn add_publication(
 
     // Update encryption status after adding publication
     update_encryption_status(inner, participant);
+}
+
+/// Tether: tells the server whether a track of ours is muted, one request at a time and each with
+/// how it is by then. Every press had a task of its own that said what the press was about: pressed
+/// twice quickly, or while reconnecting, the first could get there last. The server passes on
+/// nothing from a track it takes for muted, so nobody heard someone who wasn't.
+fn tell_muted(
+    rtc_engine: &Arc<RtcEngine>,
+    telling: &Arc<tokio::sync::Mutex<()>>,
+    publication: &TrackPublication,
+) {
+    if publication.is_remote() {
+        return;
+    }
+    let (rtc_engine, telling) = (rtc_engine.clone(), telling.clone());
+    let publication = publication.clone();
+    tokio::spawn(async move {
+        let _one_at_a_time = telling.lock().await;
+        let muted = publication.is_muted();
+        let request = proto::MuteTrackRequest { sid: publication.sid().to_string(), muted };
+        if let Err(e) = rtc_engine.mute_track(request).await {
+            log::error!("could not tell the server whether a track is muted: {e:?}");
+        }
+    });
 }

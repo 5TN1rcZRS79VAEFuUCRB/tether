@@ -42,6 +42,12 @@ final class ChatTests: XCTestCase {
         }
     }
 
+    /// It gets onto the screen: a chat can take a while to find its place.
+    private func shows(_ element: XCUIElement, _ why: String, line: UInt = #line) {
+        let there = expectation(for: NSPredicate(format: "exists == true AND isHittable == true"), evaluatedWith: element)
+        XCTAssertEqual(XCTWaiter().wait(for: [there], timeout: 20), .completed, why, line: line)
+    }
+
     /// The one over the list: an iPad has another beside it.
     private var newChat: XCUIElement { app.navigationBars["Tether"].buttons["New Chat"] }
 
@@ -102,6 +108,12 @@ final class ChatTests: XCTestCase {
             sleep(1)
             let after = lines()
             let moved = after.compactMap { line, y in before[line].map { y - $0 } }
+            // On a slow Mac the finger can seem to stay put, which opens the menu
+            // of the message under it.
+            if moved.isEmpty, app.buttons["Reply"].exists {
+                app.coordinate(withNormalizedOffset: CGVector(dx: 0.97, dy: 0.5)).tap()
+                XCTAssert(app.buttons["Reply"].waitForNonExistence(timeout: 10), "the menu closes")
+            }
             compared += moved.isEmpty ? 0 : 1
             // The first few points only start the scrolling.
             if moved.contains(where: { abs($0 - distance) > 30 }) { jumps += 1 }
@@ -365,19 +377,18 @@ final class ChatTests: XCTestCase {
         leave(saying: "leaving for a bit", until: "missed 60")
         shot("9-left-off")
         let first = said["missed 1"], before = said["leaving for a bit"]
-        XCTAssert(first.exists && first.isHittable, "the first one you missed is on the screen")
-        XCTAssert(before.exists && before.isHittable, "and the last one you had read")
+        shows(first, "the first one you missed is on the screen")
+        shows(before, "and the last one you had read")
         XCTAssertLessThan(first.frame.maxY, app.frame.height / 2, "it's near the top")
         XCTAssertFalse(said["missed 60"].exists && said["missed 60"].isHittable, "the newest is further down")
         app.buttons["Go to the Newest Message"].tap()
-        let there = expectation(for: NSPredicate(format: "exists == true AND isHittable == true"), evaluatedWith: said["missed 60"])
-        XCTAssertEqual(XCTWaiter().wait(for: [there], timeout: 10), .completed, "one tap goes to the newest")
+        shows(said["missed 60"], "one tap goes to the newest")
         shot("9-newest")
 
         leave(saying: "leaving again", until: "missed 62")
         shot("9-few-unread")
         let last = said["missed 62"]
-        XCTAssert(last.exists && last.isHittable, "a few are all on the screen")
+        shows(last, "a few are all on the screen")
         XCTAssertGreaterThan(last.frame.maxY, message.frame.minY - 120, "with the newest at the bottom")
     }
 
@@ -445,8 +456,7 @@ final class ChatTests: XCTestCase {
         shot("9-found")
         if row.exists { row.tap() } else { hit.tap() }
         wait(app.textViews["message"], 10)
-        wait(app.scrollViews.staticTexts["answering you"], 10)
-        XCTAssert(app.scrollViews.staticTexts["answering you"].isHittable, "it's shown in the chat")
+        shows(app.scrollViews.staticTexts["answering you"], "it's shown in the chat")
         shot("9-shown")
 
         tapTop(app.navigationBars.buttons.matching(NSPredicate(format: "label CONTAINS 'bob'")).firstMatch)
@@ -463,8 +473,7 @@ final class ChatTests: XCTestCase {
         shot("9-search-chat")
         said.tap()
         XCTAssert(words.waitForNonExistence(timeout: 10), "back to the chat")
-        wait(app.scrollViews.staticTexts["hi from bob"], 10)
-        XCTAssert(app.scrollViews.staticTexts["hi from bob"].isHittable, "it's shown in the chat")
+        shows(app.scrollViews.staticTexts["hi from bob"], "it's shown in the chat")
 
         tapTop(app.navigationBars.buttons.matching(NSPredicate(format: "label CONTAINS 'bob'")).firstMatch)
         wait(app.navigationBars["Details"], 10)

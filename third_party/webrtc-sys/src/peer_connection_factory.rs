@@ -96,11 +96,14 @@ pub mod ffi {
         );
         fn set_microphone_volume(volume: f32);
         fn use_default_microphone() -> bool;
+        fn use_default_speakers() -> bool;
         include!("livekit/microphone_processing.h");
         fn set_microphone_cleaner(clean: fn(&mut [f32], u32) -> bool);
         fn set_echo_finder(played: fn(&[f32], u32), heard: fn(&[f32], u32) -> bool);
         fn set_microphone_gain(db: f32);
         fn microphone_gain() -> f32;
+        include!("livekit/sound_threads.h");
+        fn set_sound_thread_start(start: fn());
 
         fn create_peer_connection_factory() -> SharedPtr<PeerConnectionFactory>;
         fn create_peer_connection_factory_with_zero_playout_delay(

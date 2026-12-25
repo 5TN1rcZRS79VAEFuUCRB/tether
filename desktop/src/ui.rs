@@ -2,7 +2,7 @@
 
 use std::{
     cell::{Cell, RefCell},
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     rc::Rc,
     time::{Duration, Instant},
 };
@@ -20,7 +20,7 @@ use crate::{
     clock,
     conversation::{ConversationView, Draft},
     default_server, dialogs, files, keystore,
-    notify::{Notifications, Press},
+    notify::{self, Notifications, Press},
     onboarding, people, pictures, rt, settings, tray,
     update::Updates,
 };
@@ -179,7 +179,11 @@ pub struct Ui {
     search: gtk::SearchEntry,
     /// "Nothing found", and starting a chat with whoever was typed.
     not_found: adw::StatusPage,
-    /// Messages with what's searched for in them, under the chats.
+    /// People there's no chat with yet whose name is searched for, under the
+    /// chats.
+    others: gtk::Box,
+    other_list: gtk::ListBox,
+    /// Messages with what's searched for in them, under those.
     hits: gtk::Box,
     hit_list: gtk::ListBox,
     /// Where each of them is: conversation and message.
@@ -204,6 +208,10 @@ pub struct Ui {
     pub views_made: Cell<usize>,
     clock_banner: adw::Banner,
     pub updates: Updates,
+    /// Do Not Disturb: how to turn it on, or off again.
+    quiet_menu: gio::Menu,
+    /// There while it's on.
+    quiet_button: gtk::Button,
     current: RefCell<Option<Rc<ConversationView>>>,
     refresh_queued: Cell<bool>,
     /// Decrypted attachments.
@@ -228,8 +236,61 @@ pub struct Ui {
 /// as seen. A window left in front with nobody there mustn't mark things
 /// read: that tells the sender "seen", and keeps the phone quiet.
 const PRESENT: Duration = Duration::from_secs(120);
+/// What the core keeps the open conversation under.
+const OPEN: &str = "open";
 /// Older than this when it arrives, a message piled up while Tether was away.
 const PILED_UP_MS: i64 = 60_000;
+
+/// Someone's using this computer, or watching something on the whole screen.
+#[cfg(windows)]
+fn somebody_there() -> bool {
+    use windows_sys::Win32::{
+        System::SystemInformation::GetTickCount,
+        UI::{
+            Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO},
+            Shell::{
+                QUNS_BUSY, QUNS_NOT_PRESENT, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN,
+                SHQueryUserNotificationState,
+            },
+        },
+    };
+    let mut state = 0;
+    let mut last = LASTINPUTINFO { cbSize: size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
+    // SAFETY: both fill in what's given, which is of the right size.
+    unsafe {
+        if SHQueryUserNotificationState(&mut state) == 0 {
+            match state {
+                // Locked, or a screen saver.
+                QUNS_NOT_PRESENT => return false,
+                QUNS_BUSY | QUNS_RUNNING_D3D_FULL_SCREEN | QUNS_PRESENTATION_MODE => return true,
+                _ => {}
+            }
+        }
+        GetLastInputInfo(&mut last) != 0 && GetTickCount().wrapping_sub(last.dwTime) < 300_000
+    }
+}
+
+/// Someone's using this computer, as far as its desktop says: the screen
+/// isn't locked, and it hasn't been left alone.
+#[cfg(not(windows))]
+fn somebody_there() -> bool {
+    let says = |hint: &str| {
+        let bus = gio::bus_get_sync(gio::BusType::System, gio::Cancellable::NONE).ok()?;
+        let answer = bus.call_sync(
+            Some("org.freedesktop.login1"),
+            "/org/freedesktop/login1/session/auto",
+            "org.freedesktop.DBus.Properties",
+            "Get",
+            Some(&("org.freedesktop.login1.Session", hint).to_variant()),
+            None,
+            gio::DBusCallFlags::NONE,
+            1000,
+            gio::Cancellable::NONE,
+        );
+        answer.ok()?.child_value(0).as_variant()?.get::<bool>()
+    };
+    !(says("LockedHint").unwrap_or(false) || says("IdleHint").unwrap_or(false))
+}
 
 /// A conversation as the list shows it.
 #[derive(Clone, PartialEq)]
@@ -238,7 +299,19 @@ struct Listed {
     picture: Option<gdk::Texture>,
     time: String,
     draft: Option<String>,
-    typing: bool,
+    /// Who's typing in it.
+    typing: Vec<String>,
+    /// Something unread in it is meant for you.
+    mentioned: bool,
+    /// The call going on in it.
+    call: Option<Call>,
+}
+
+#[derive(Clone, PartialEq)]
+enum Call {
+    /// This computer is in it.
+    Joined,
+    ToJoin(String),
 }
 
 /// What the content side shows with no conversation open; `username` when
@@ -292,13 +365,19 @@ impl Ui {
     pub fn start(application: &adw::Application, window: &adw::ApplicationWindow, client: Client) -> Rc<Self> {
         let list = gtk::ListBox::new();
         list.add_css_class("navigation-sidebar");
-        let hit_list = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::None).build();
-        hit_list.add_css_class("navigation-sidebar");
-        let hits = gtk::Box::builder().orientation(gtk::Orientation::Vertical).visible(false).build();
-        hits.append(&gtk::Label::builder().label("Messages").xalign(0.0).css_classes(["list-heading"]).build());
-        hits.append(&hit_list);
+        let found = |heading: &str| {
+            let found = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::None).build();
+            found.add_css_class("navigation-sidebar");
+            let part = gtk::Box::builder().orientation(gtk::Orientation::Vertical).visible(false).build();
+            part.append(&gtk::Label::builder().label(heading).xalign(0.0).css_classes(["list-heading"]).build());
+            part.append(&found);
+            (part, found)
+        };
+        let (others, other_list) = found("People");
+        let (hits, hit_list) = found("Messages");
         let lists = gtk::Box::new(gtk::Orientation::Vertical, 0);
         lists.append(&list);
+        lists.append(&others);
         lists.append(&hits);
         let list_scroller = gtk::ScrolledWindow::builder()
             .child(&lists)
@@ -337,15 +416,15 @@ impl Ui {
             .margin_bottom(8)
             .build();
 
-        let new_menu = gio::Menu::new();
-        new_menu.append(Some("New Chat…"), Some("app.new-dm"));
-        new_menu.append(Some("New Group…"), Some("app.new-group"));
-        let new_button = gtk::MenuButton::builder()
+        // The dialog has a button for a group, too.
+        let new_button = gtk::Button::builder()
             .icon_name("list-add-symbolic")
             .tooltip_text("New Chat or Group")
-            .menu_model(&new_menu)
+            .action_name("app.new-dm")
             .build();
         let main_menu = gio::Menu::new();
+        let quiet_menu = gio::Menu::new();
+        main_menu.append_section(None, &quiet_menu);
         for section in [
             [("Settings", "app.account"), ("Link a Device…", "app.link-device")].as_slice(),
             &[("Keyboard Shortcuts", "app.shortcuts"), ("About Tether", "app.about")],
@@ -366,6 +445,13 @@ impl Ui {
         let sidebar_header = adw::HeaderBar::new();
         sidebar_header.pack_start(&new_button);
         sidebar_header.pack_end(&menu_button);
+        let quiet_button = gtk::Button::builder()
+            .icon_name("notifications-disabled-symbolic")
+            .action_name("app.quiet")
+            .action_target(&0i64.to_variant())
+            .visible(false)
+            .build();
+        sidebar_header.pack_end(&quiet_button);
         let sidebar_toolbar = adw::ToolbarView::new();
         sidebar_toolbar.add_top_bar(&sidebar_header);
         // Shown while this computer's clock is too far off for encryption.
@@ -400,7 +486,7 @@ impl Ui {
         toasts.set_child(Some(&split));
         window.set_content(Some(&toasts));
         let narrow =
-            adw::Breakpoint::new(adw::BreakpointCondition::parse("max-width: 640sp").expect("valid condition"));
+            adw::Breakpoint::new(adw::BreakpointCondition::parse("max-width: 660sp").expect("valid condition"));
         narrow.add_setter(&split, "collapsed", Some(&true.to_value()));
         narrow.add_setter(&first_chat, "visible", Some(&true.to_value()));
         window.add_breakpoint(narrow);
@@ -415,6 +501,8 @@ impl Ui {
             list_stack,
             search,
             not_found,
+            others,
+            other_list,
             hits,
             hit_list,
             hit_places: RefCell::default(),
@@ -431,6 +519,8 @@ impl Ui {
             views_made: Cell::default(),
             clock_banner,
             updates,
+            quiet_menu,
+            quiet_button,
             current: RefCell::default(),
             refresh_queued: Cell::new(false),
             files: files::Recent::default(),
@@ -494,6 +584,7 @@ impl Ui {
                 // Back to the list on a narrow window.
                 if ui.split.is_collapsed() {
                     ui.leave_current();
+                    ui.keep_open("");
                     ui.queue_refresh();
                 }
             }
@@ -526,6 +617,8 @@ impl Ui {
             }
         ));
         ui.refresh_list();
+        ui.reopen();
+        ui.show_quiet();
         ui.watch_clock();
         ui.watch_use();
         crate::update::watch(&ui);
@@ -543,14 +636,21 @@ impl Ui {
         application.connect_shutdown(clone!(
             #[weak]
             ui,
-            move |_| {
-                ui.notifications.close_all();
-                if let Some(view) = &*ui.current.borrow() {
-                    view.keep_draft();
-                }
-            }
+            move |_| ui.finish()
         ));
         ui
+    }
+
+    /// Tether is about to be gone: what can't wait for the next time.
+    fn finish(&self) {
+        if let Some(view) = &*self.current.borrow() {
+            view.keep_draft();
+        }
+        // Gone at once, whatever it takes to leave a call.
+        self.window.set_visible(false);
+        gtk::prelude::WidgetExt::display(&self.window).flush();
+        self.calls.quit();
+        self.notifications.close_all();
     }
 
     /// Closing the window leaves Tether running, so messages and calls still
@@ -569,6 +669,7 @@ impl Ui {
                     Ok(tray) => {
                         ui.window.set_hide_on_close(true);
                         tray.set_unread(ui.client.unread_total().unwrap_or(0));
+                        tray.set_quiet(notify::quiet().is_some());
                         *ui.tray.borrow_mut() = Some(tray);
                     }
                     Err(error) => tracing::info!("no tray icon: {error:#}"),
@@ -581,6 +682,8 @@ impl Ui {
                 let Some(ui) = ui.upgrade() else { break };
                 match request {
                     tray::Request::Show => ui.window.present(),
+                    tray::Request::Quiet if notify::quiet().is_some() => ui.set_quiet(0),
+                    tray::Request::Quiet => ui.set_quiet(60),
                     tray::Request::Quit => ui.application.quit(),
                 }
             }
@@ -597,6 +700,70 @@ impl Ui {
                 glib::Propagation::Proceed
             }
         ));
+    }
+
+    /// Do Not Disturb for that many minutes: 0 turns it off, and a negative
+    /// number leaves it on until someone does.
+    fn set_quiet(self: &Rc<Self>, minutes: i64) {
+        notify::set_quiet(match minutes {
+            0 => None,
+            1.. => Some(clock::now_ms() + minutes * 60_000),
+            _ => Some(notify::UNTIL_TURNED_OFF),
+        });
+        self.show_quiet();
+        if minutes != 0 {
+            self.toast("Nothing pops up, rings or makes a sound on this computer now.");
+        }
+    }
+
+    /// Say whether Do Not Disturb is on, and notice when it's over.
+    fn show_quiet(self: &Rc<Self>) {
+        const LOOK: u32 = 15;
+        const FOR: [(&str, i64); 3] = [("For 1 Hour", 60), ("For 4 Hours", 4 * 60), ("Until You Turn It Off", -1)];
+        let quiet = notify::quiet();
+        self.quiet_menu.remove_all();
+        if quiet.is_some() {
+            self.quiet_menu.append(Some("Turn Off Do Not Disturb"), Some("app.quiet(int64 0)"));
+        } else {
+            let times = gio::Menu::new();
+            for (label, minutes) in FOR {
+                times.append(Some(label), Some(&format!("app.quiet(int64 {minutes})")));
+            }
+            self.quiet_menu.append_submenu(Some("Do Not Disturb"), &times);
+        }
+        let until = match quiet {
+            Some(until) if until < notify::UNTIL_TURNED_OFF => format!(" until {}", clock::brief_ahead(until)),
+            _ => String::new(),
+        };
+        self.quiet_button.set_tooltip_text(Some(&format!("Do Not Disturb{until}. Click to Turn It Off")));
+        if let Some(tray) = self.tray.borrow().as_ref() {
+            tray.set_quiet(quiet.is_some());
+        }
+        if self.quiet_button.get_visible() == quiet.is_some() {
+            return;
+        }
+        self.quiet_button.set_visible(quiet.is_some());
+        if quiet.is_none() {
+            return;
+        }
+        // Not one wait until then: that would stand still while the computer
+        // sleeps.
+        glib::timeout_add_seconds_local(
+            LOOK,
+            clone!(
+                #[weak(rename_to = ui)]
+                self,
+                #[upgrade_or]
+                glib::ControlFlow::Break,
+                move || {
+                    if notify::quiet().is_some() {
+                        return glib::ControlFlow::Continue;
+                    }
+                    ui.show_quiet();
+                    glib::ControlFlow::Break
+                }
+            ),
+        );
     }
 
     /// The first time the window closes, say where Tether went.
@@ -678,7 +845,7 @@ impl Ui {
             Event::SignedOut => self.show_signed_out(),
             // The server was wrong about that.
             Event::ConversationsChanged if self.signed_out.get() && !self.client.signed_out() => {
-                crate::start_over();
+                crate::start_over(&[]);
                 self.application.quit();
             }
             Event::ConversationsChanged => {
@@ -744,6 +911,19 @@ impl Ui {
     /// Someone's at the window now.
     fn present(&self) -> bool {
         self.window.is_active() && self.touched.get().elapsed() < PRESENT
+    }
+
+    /// Nobody would notice if Tether were gone for a moment: its window is
+    /// closed, or nobody's at the computer, and nothing is going on in it.
+    pub fn unused(&self) -> bool {
+        const CLOSED: Duration = Duration::from_secs(60);
+        const LEFT_OPEN: Duration = Duration::from_secs(600);
+        let open = self.window.is_visible();
+        let left = self.touched.get().elapsed() >= if open { LEFT_OPEN } else { CLOSED };
+        let still = left && !(open && (self.window.visible_dialog().is_some() || somebody_there()));
+        let picked = || self.drafts.borrow().values().any(Draft::has_files);
+        let busy = || self.current.borrow().as_ref().is_some_and(|view| view.busy());
+        still && !self.calls.busy() && !picked() && !busy()
     }
 
     /// Someone's looking at this conversation, and no call covers it.
@@ -1022,24 +1202,34 @@ impl Ui {
             move |_| {
                 // Whoever's name it starts, before groups they're only in.
                 let wanted = ui.search.text().trim().trim_start_matches('@').to_lowercase();
+                let rank = |name: &str| (!name.starts_with(&wanted), !name.contains(&wanted));
                 let first = {
                     let rows = ui.rows.borrow();
                     let visible = rows.iter().filter(|(_, row)| row.is_visible()).map(|(shown, _)| &shown.conversation);
-                    let rank = |conversation: &&Conversation| {
-                        let title = conversation.title.to_lowercase();
-                        (!title.starts_with(&wanted), !title.contains(&wanted))
-                    };
-                    visible.min_by_key(rank).map(|conversation| conversation.id.clone())
+                    let ranked = visible.map(|chat| (rank(&chat.title.to_lowercase()), chat.id.clone()));
+                    ranked.min_by_key(|(rank, _)| *rank)
                 };
-                match first {
-                    Some(id) => {
+                let other = ui.other_list.row_at_index(0).map(|row| (rank(&row.widget_name()), row));
+                match (first, other) {
+                    (chat, Some((rank, row))) if chat.as_ref().is_none_or(|(chat, _)| rank < *chat) => {
+                        row.emit_activate();
+                    }
+                    (Some((_, id)), _) => {
                         ui.search.set_text("");
                         ui.open(&id);
                     }
                     // The newest message with it in, or a chat with them.
-                    None if ui.hits.is_visible() => ui.open_hit(0),
-                    None => ui.start_with_searched(),
+                    _ if ui.hits.is_visible() => ui.open_hit(0),
+                    _ => ui.start_with_searched(),
                 }
+            }
+        ));
+        self.other_list.connect_row_activated(clone!(
+            #[weak(rename_to = ui)]
+            self,
+            move |_, row| {
+                ui.search.set_text("");
+                glib::spawn_future_local(ui.start_dm(row.widget_name().to_string()));
             }
         ));
         self.hit_list.connect_row_activated(clone!(
@@ -1069,7 +1259,8 @@ impl Ui {
                     return glib::Propagation::Proceed;
                 }
                 let first = ui.rows.borrow().iter().find(|(_, row)| row.is_visible()).map(|(_, row)| row.clone());
-                if let Some(row) = first.or_else(|| ui.hit_list.row_at_index(0).filter(|_| ui.hits.is_visible())) {
+                let found = first.or_else(|| ui.other_list.row_at_index(0)).or_else(|| ui.hit_list.row_at_index(0));
+                if let Some(row) = found {
                     row.grab_focus();
                 }
                 glib::Propagation::Stop
@@ -1104,7 +1295,8 @@ impl Ui {
             row.set_visible(matches);
             found |= matches;
         }
-        let page = match (rows.is_empty(), found || self.hits.is_visible()) {
+        self.show_others(&wanted, &rows);
+        let page = match (rows.is_empty(), found || self.others.is_visible() || self.hits.is_visible()) {
             (true, _) if wanted.is_empty() => "empty",
             (_, true) => "list",
             _ => "not-found",
@@ -1117,6 +1309,26 @@ impl Ui {
             }
         }
         self.list_stack.set_visible_child_name(page);
+    }
+
+    /// Offer the people from groups with that name who there's no chat with
+    /// yet.
+    fn show_others(&self, wanted: &str, rows: &[(Listed, gtk::ListBoxRow)]) {
+        let known = |person: &Person| {
+            let mut chats = rows.iter().map(|(shown, _)| &shown.conversation);
+            chats.any(|chat| chat.kind != ConversationKind::Group && chat.members.first() == Some(person))
+        };
+        let mut people = if wanted.is_empty() { Vec::new() } else { self.people() };
+        people.retain(|person| person.username.contains(wanted) && !known(person));
+        people.sort_by_key(|person| !person.username.starts_with(wanted));
+        let shown: Vec<_> = dialogs::children(self.other_list.upcast_ref()).map(|row| row.widget_name()).collect();
+        if !shown.iter().map(|name| name.as_str()).eq(people.iter().map(|person| person.username.as_str())) {
+            self.other_list.remove_all();
+            for person in &people {
+                self.other_list.append(&other_row(person, self.picture(&person.user_id).as_ref()));
+            }
+        }
+        self.others.set_visible(!people.is_empty());
     }
 
     /// Look for messages with what's typed in them, once typing pauses.
@@ -1189,6 +1401,41 @@ impl Ui {
         }
     }
 
+    /// The pinned chats, from the top.
+    fn pinned(&self) -> Vec<String> {
+        let rows = self.rows.borrow();
+        let pinned = rows.iter().map(|(shown, _)| &shown.conversation).filter(|chat| chat.pinned);
+        pinned.map(|chat| chat.id.clone()).collect()
+    }
+
+    /// Move a pinned chat right above another one, or below it.
+    fn move_pinned(&self, moved: &str, to: &str, below: bool) {
+        if let Err(error) = self.client.order_pinned(&moved_to(self.pinned(), moved, to, below)) {
+            self.toast(&error.to_string());
+        }
+    }
+
+    /// Move a pinned chat up or down by one.
+    pub fn step_pinned(&self, moved: &str, down: bool) {
+        let pinned = self.pinned();
+        let at = pinned.iter().position(|id| id == moved);
+        let next = at.and_then(|at| if down { at.checked_add(1) } else { at.checked_sub(1) });
+        if let Some(to) = next.and_then(|next| pinned.get(next)) {
+            self.move_pinned(moved, to, down);
+        }
+    }
+
+    /// Open that conversation in the list, counted from the top.
+    fn open_nth(self: &Rc<Self>, nth: usize) {
+        let rows = self.rows.borrow();
+        let id =
+            rows.iter().filter(|(_, row)| row.is_visible()).nth(nth).map(|(shown, _)| shown.conversation.id.clone());
+        drop(rows);
+        if let Some(id) = id {
+            self.view(&id);
+        }
+    }
+
     /// What a conversation's picture is: a group's own, or the other person's.
     pub fn picture_of(&self, conversation: &Conversation) -> Option<gdk::Texture> {
         match conversation.kind {
@@ -1231,6 +1478,9 @@ impl Ui {
             Err(error) => return self.toast(&error.to_string()),
         };
         let current = self.current_id();
+        let mentioned = self.client.mentioned().unwrap_or_default();
+        let mut calls = self.client.ongoing_calls().unwrap_or_default();
+        let joined = self.calls.joined();
         let drafts = self.drafts.borrow();
         let wanted: Vec<Listed> = conversations
             .into_iter()
@@ -1238,13 +1488,19 @@ impl Ui {
                 picture: self.picture_of(&conversation),
                 time: clock::brief(conversation.last_activity),
                 draft: drafts.get(&conversation.id).and_then(Draft::summary),
-                typing: !self.client.typing(&conversation.id).is_empty(),
+                typing: self.client.typing(&conversation.id),
+                mentioned: mentioned.contains(&conversation.id),
+                call: match calls.remove(&conversation.id) {
+                    _ if joined.as_ref() == Some(&conversation.id) => Some(Call::Joined),
+                    Some(call) if conversation.state == ConversationState::Active => Some(Call::ToJoin(call)),
+                    _ => None,
+                },
                 conversation,
             })
             .collect();
         drop(drafts);
         if !self.rows.borrow().iter().map(|(shown, _)| shown).eq(wanted.iter()) {
-            // Rebuilding takes the keyboard focus out of the list.
+            // A row that's taken out, even for a moment, loses the keyboard.
             let focused = gtk::prelude::GtkWindowExt::focus(&self.window)
                 .filter(|focus| focus.is_ancestor(&self.list))
                 .and_then(|focus| match focus.downcast::<gtk::ListBoxRow>() {
@@ -1252,16 +1508,37 @@ impl Ui {
                     Err(inside) => inside.ancestor(gtk::ListBoxRow::static_type()).and_downcast(),
                 })
                 .map(|row| row.widget_name());
-            let mut old: HashMap<String, (Listed, gtk::ListBoxRow)> =
+            let mut before: HashMap<String, (Listed, gtk::ListBoxRow)> =
                 self.rows.take().into_iter().map(|row| (row.0.conversation.id.clone(), row)).collect();
-            self.list.remove_all();
+            let still: HashSet<&str> = wanted.iter().map(|shown| shown.conversation.id.as_str()).collect();
+            before.retain(|id, (_, row)| {
+                let stays = still.contains(id.as_str());
+                if !stays {
+                    self.list.remove(row);
+                }
+                stays
+            });
             let mut rows = Vec::with_capacity(wanted.len());
-            for shown in wanted {
-                let row = match old.remove(&shown.conversation.id) {
-                    Some((before, row)) if before == shown => row,
-                    _ => conversation_row(self, &shown),
+            for (at, shown) in (0..).zip(wanted) {
+                let row = match before.remove(&shown.conversation.id) {
+                    Some((old, row)) => {
+                        // Only what's different: with hundreds of chats, all of
+                        // them would take a while each time someone types.
+                        if old != shown {
+                            fill_row(self, &row, &shown);
+                        }
+                        row
+                    }
+                    None => conversation_row(self, &shown),
                 };
-                self.list.append(&row);
+                // A row is never replaced by a new one, and only taken out if it
+                // moves: its menu stays open, and a click on it counts.
+                if self.list.row_at_index(at).as_ref() != Some(&row) {
+                    if row.parent().is_some() {
+                        self.list.remove(&row);
+                    }
+                    self.list.insert(&row, at);
+                }
                 rows.push((shown, row));
             }
             let refocus = rows.iter().find(|(_, row)| Some(row.widget_name()) == focused).map(|(_, row)| row.clone());
@@ -1313,11 +1590,33 @@ impl Ui {
         self.empty.set(None);
         self.show_page(view.root(), &view.title());
         *self.current.borrow_mut() = Some(view.clone());
+        self.keep_open(id);
         self.split.set_show_content(true);
         self.read(id);
         self.fetch_media(id);
         view.focus_composer();
         self.queue_refresh();
+    }
+
+    /// Open the conversation that was open when Tether quit. Not one with
+    /// something new in it: that would be read without anyone choosing to,
+    /// and tell whoever wrote it so. A narrow window has the list first.
+    fn reopen(self: &Rc<Self>) {
+        let Ok(Some(id)) = self.client.kept(OPEN) else { return };
+        let read = self.client.conversation(&id).is_ok_and(|conversation| {
+            conversation.unread == 0 && !conversation.marked_unread && conversation.state == ConversationState::Active
+        });
+        let listed = self.rows.borrow().iter().any(|(shown, _)| shown.conversation.id == id);
+        if read && listed && (self.window.is_maximized() || self.window.default_width() >= 640) {
+            self.open(&id);
+        }
+    }
+
+    /// Remember which conversation is open, for the next time.
+    fn keep_open(&self, id: &str) {
+        if let Err(error) = self.client.keep(OPEN, id) {
+            tracing::info!("couldn't remember the open chat: {error}");
+        }
     }
 
     /// Show the empty page (after leaving a conversation, for example).
@@ -1327,6 +1626,7 @@ impl Ui {
             view.close_details();
         }
         self.show_empty();
+        self.keep_open("");
         self.split.set_show_content(false);
         self.queue_refresh();
     }
@@ -1347,7 +1647,7 @@ impl Ui {
     }
 
     /// A call started or ended.
-    pub fn set_call(&self, call: Option<CallPage>) {
+    pub fn set_call(self: &Rc<Self>, call: Option<CallPage>) {
         let started = call.is_some();
         if let Some(call) = &call {
             self.call_bar.set_child(Some(&call.bar));
@@ -1360,6 +1660,8 @@ impl Ui {
         } else {
             self.update_call_bar();
         }
+        // The list says which chat it's in.
+        self.queue_refresh();
     }
 
     /// Show the running call.
@@ -1411,7 +1713,7 @@ impl Ui {
         action("link-device", Box::new(|ui| drop(glib::spawn_future_local(ui.link_device()))));
         action("account", Box::new(|ui| settings::show(&ui, settings::Page::Account)));
         action("notifications", Box::new(|ui| settings::show(&ui, settings::Page::Notifications)));
-        action("microphone", Box::new(|ui| settings::show(&ui, settings::Page::Microphone)));
+        action("sound", Box::new(|ui| settings::show(&ui, settings::Page::Sound)));
         action("about", Box::new(|ui| dialogs::about(&ui.window)));
         action("quit", Box::new(|ui| ui.application.quit()));
         action("shortcuts", Box::new(|ui| dialogs::shortcuts(&ui.window)));
@@ -1444,6 +1746,31 @@ impl Ui {
         action("call-share", Box::new(|ui| ui.calls.press(call::Press::Share)));
         action("call-leave", Box::new(|ui| ui.calls.press(call::Press::Leave)));
         action("call-full-screen", Box::new(|ui| ui.calls.press(call::Press::FullScreen)));
+        let nth = gio::SimpleAction::new("nth-chat", Some(glib::VariantTy::INT32));
+        nth.connect_activate(clone!(
+            #[weak(rename_to = ui)]
+            self,
+            move |_, nth| {
+                if let Some(nth) = nth.and_then(i32::from_variant) {
+                    ui.open_nth(nth as usize - 1);
+                }
+            }
+        ));
+        app.add_action(&nth);
+        let quiet = gio::SimpleAction::new("quiet", Some(glib::VariantTy::INT64));
+        quiet.connect_activate(clone!(
+            #[weak(rename_to = ui)]
+            self,
+            move |_, minutes| {
+                if let Some(minutes) = minutes.and_then(i64::from_variant) {
+                    ui.set_quiet(minutes);
+                }
+            }
+        ));
+        app.add_action(&quiet);
+        for key in 1..=9 {
+            app.set_accels_for_action(&format!("app.nth-chat({key})"), &[&format!("<Primary>{key}")]);
+        }
         for (action, keys) in [
             ("app.call-mute", ["<Primary>m"].as_slice()),
             ("app.call-deafen", &["<Primary><Shift>m"]),
@@ -1514,7 +1841,7 @@ impl Ui {
     fn erase(&self) -> anyhow::Result<()> {
         let profile = std::env::var("TETHER_PROFILE").ok().filter(|profile| !profile.is_empty());
         std::fs::write(keystore::data_dir(profile.as_deref()).join(DELETED), "")?;
-        crate::start_over();
+        crate::start_over(&[]);
         self.application.quit();
         Ok(())
     }
@@ -1578,6 +1905,22 @@ impl Ui {
     }
 }
 
+/// Someone who was found, to start a chat with.
+fn other_row(person: &Person, picture: Option<&gdk::Texture>) -> gtk::ListBoxRow {
+    let name = one_line();
+    name.set_label(&person.username);
+    name.add_css_class("chat-title");
+    let line = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    line.append(&pictures::avatar(32, &person.username, picture));
+    line.append(&name);
+    gtk::ListBoxRow::builder()
+        .child(&line)
+        .name(&person.username)
+        .tooltip_text(format!("Message {}", person.username))
+        .css_classes(["chat-row"])
+        .build()
+}
+
 /// A message that was found: where, when, and the words around.
 fn hit_row(hit: &Hit, conversation: &Conversation, picture: Option<&gdk::Texture>) -> gtk::ListBoxRow {
     let title = one_line();
@@ -1619,6 +1962,81 @@ fn hit_row(hit: &Hit, conversation: &Conversation, picture: Option<&gdk::Texture
     row
 }
 
+/// `chats` with `moved` right above `to`, or below it.
+fn moved_to(mut chats: Vec<String>, moved: &str, to: &str, below: bool) -> Vec<String> {
+    let Some(from) = chats.iter().position(|id| id == moved) else { return chats };
+    let chat = chats.remove(from);
+    let at = chats.iter().position(|id| id == to).map_or(from, |at| at + usize::from(below));
+    chats.insert(at, chat);
+    chats
+}
+
+/// Pinned chats are dragged into the order someone wants them in.
+fn make_movable(ui: &Rc<Ui>, row: &gtk::ListBoxRow) {
+    const LINES: [&str; 2] = ["drop-above", "drop-below"];
+    let pinned = |ui: &Ui, row: &gtk::Widget| ui.pinned().iter().any(|id| *id == row.widget_name());
+    let drag = gtk::DragSource::builder().actions(gdk::DragAction::MOVE).build();
+    drag.connect_prepare(clone!(
+        #[weak]
+        ui,
+        #[upgrade_or]
+        None,
+        move |drag, x, y| {
+            let row = drag.widget().filter(|row| pinned(&ui, row))?;
+            // A finger scrolls the list.
+            if drag.current_event_device().is_some_and(|device| device.source() == gdk::InputSource::Touchscreen) {
+                return None;
+            }
+            row.add_css_class("dragged");
+            drag.set_icon(Some(&gtk::WidgetPaintable::new(Some(&row))), x as i32, y as i32);
+            // Of a kind that nothing else here takes.
+            let chat = glib::BoxedAnyObject::new(row.widget_name().to_string());
+            Some(gdk::ContentProvider::for_value(&chat.to_value()))
+        }
+    ));
+    drag.connect_drag_end(|drag, _, _| {
+        if let Some(row) = drag.widget() {
+            row.remove_css_class("dragged");
+        }
+    });
+    row.add_controller(drag);
+    let drop = gtk::DropTarget::new(glib::BoxedAnyObject::static_type(), gdk::DragAction::MOVE);
+    let below = |target: &gtk::DropTarget, y: f64| target.widget().is_some_and(|row| y > f64::from(row.height()) / 2.0);
+    let unmark = |target: &gtk::DropTarget| {
+        if let Some(row) = target.widget() {
+            LINES.iter().for_each(|line| row.remove_css_class(line));
+        }
+    };
+    drop.connect_motion(clone!(
+        #[weak]
+        ui,
+        #[upgrade_or]
+        gdk::DragAction::empty(),
+        move |target, _, y| {
+            unmark(target);
+            let Some(row) = target.widget().filter(|row| pinned(&ui, row)) else { return gdk::DragAction::empty() };
+            row.add_css_class(LINES[usize::from(below(target, y))]);
+            gdk::DragAction::MOVE
+        }
+    ));
+    drop.connect_leave(unmark);
+    drop.connect_drop(clone!(
+        #[weak]
+        ui,
+        #[upgrade_or]
+        false,
+        move |target, chat, _, y| {
+            unmark(target);
+            let Some(row) = target.widget().filter(|row| pinned(&ui, row)) else { return false };
+            let Ok(chat) = chat.get::<glib::BoxedAnyObject>() else { return false };
+            let Ok(moved) = chat.try_borrow::<String>() else { return false };
+            ui.move_pinned(&moved, &row.widget_name(), below(target, y));
+            true
+        }
+    ));
+    row.add_controller(drop);
+}
+
 fn one_line() -> gtk::Label {
     gtk::Label::builder()
         .xalign(0.0)
@@ -1629,7 +2047,69 @@ fn one_line() -> gtk::Label {
 }
 
 fn conversation_row(ui: &Rc<Ui>, shown: &Listed) -> gtk::ListBoxRow {
-    let Listed { conversation, picture, time, draft, typing } = shown;
+    // Some texts are far higher than a line, with accents over accents.
+    let row = gtk::ListBoxRow::builder()
+        .name(&shown.conversation.id)
+        .css_classes(["chat-row"])
+        .overflow(gtk::Overflow::Hidden)
+        .build();
+    fill_row(ui, &row, shown);
+    make_movable(ui, &row);
+    open_for_drops(ui, &row);
+    dialogs::add_context_menu(
+        row.upcast_ref(),
+        clone!(
+            #[weak]
+            ui,
+            #[weak]
+            row,
+            #[upgrade_or]
+            None,
+            move |popover| {
+                let id = row.widget_name();
+                let conversation = ui.client.conversation(&id).ok()?;
+                popover.insert_action_group("conv", Some(&actions::group(&ui, &id)));
+                let pinned = ui.pinned();
+                let at = pinned.iter().position(|pinned| *pinned == id);
+                let from = actions::From::List {
+                    up: at.is_some_and(|at| at > 0),
+                    down: at.is_some_and(|at| at + 1 < pinned.len()),
+                };
+                Some(actions::menu(&conversation, from))
+            }
+        ),
+    );
+    row
+}
+
+/// Files held over a chat for a moment open it, to drop them there.
+fn open_for_drops(ui: &Rc<Ui>, row: &gtk::ListBoxRow) {
+    const MOMENT: Duration = Duration::from_millis(600);
+    let over = gtk::DropControllerMotion::new();
+    over.connect_enter(clone!(
+        #[weak]
+        ui,
+        move |over, _, _| {
+            // Not for a chat that's being moved.
+            let files = over.drop().is_some_and(|drop| drop.formats().contains_type(gdk::FileList::static_type()));
+            if !files {
+                return;
+            }
+            let over = over.downgrade();
+            glib::timeout_add_local_once(MOMENT, move || {
+                let Some(over) = over.upgrade().filter(|over| over.contains_pointer()) else { return };
+                if let Some(row) = over.widget() {
+                    ui.view(&row.widget_name());
+                }
+            });
+        }
+    ));
+    row.add_controller(over);
+}
+
+/// What a chat's row says.
+fn fill_row(ui: &Rc<Ui>, row: &gtk::ListBoxRow, shown: &Listed) {
+    let Listed { conversation, picture, time, draft, typing, mentioned, call } = shown;
     let title = one_line();
     title.set_label(&conversation.title);
     title.add_css_class("chat-title");
@@ -1657,8 +2137,12 @@ fn conversation_row(ui: &Rc<Ui>, shown: &Listed) -> gtk::ListBoxRow {
             subtitle.add_css_class("accent");
         }
         (ConversationState::Left, _) => subtitle.set_label("You're no longer in it"),
-        _ if *typing => {
-            subtitle.set_label("Typing…");
+        _ if !typing.is_empty() => {
+            subtitle.set_label(&match typing.as_slice() {
+                _ if conversation.kind != ConversationKind::Group => "Typing…".to_owned(),
+                [one] => format!("{one} is typing…"),
+                several => format!("{} are typing…", several.join(", ")),
+            });
             subtitle.add_css_class("accent");
         }
         (_, Some(draft)) => say("Draft:", if draft.is_empty() { "Attachment" } else { draft }),
@@ -1688,6 +2172,45 @@ fn conversation_row(ui: &Rc<Ui>, shown: &Listed) -> gtk::ListBoxRow {
         muted.add_css_class("dim-label");
         bottom.append(&muted);
     }
+    match call {
+        Some(Call::ToJoin(call)) => {
+            let content = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+            content.append(&gtk::Image::builder().icon_name("call-start-symbolic").pixel_size(12).build());
+            content.append(&gtk::Label::new(Some("Join")));
+            let join = gtk::Button::builder()
+                .child(&content)
+                .tooltip_text("Join the Call")
+                .valign(gtk::Align::Center)
+                .css_classes(["join-call"])
+                .build();
+            let (id, call) = (conversation.id.clone(), call.clone());
+            join.connect_clicked(clone!(
+                #[weak]
+                ui,
+                move |_| ui.calls.join(&id, &call)
+            ));
+            bottom.append(&join);
+        }
+        Some(Call::Joined) => {
+            let joined = gtk::Image::builder()
+                .icon_name("call-start-symbolic")
+                .pixel_size(14)
+                .tooltip_text("You're in This Call")
+                .css_classes(["in-call"])
+                .build();
+            bottom.append(&joined);
+        }
+        None => {}
+    }
+    if *mentioned {
+        let badge = gtk::Label::builder()
+            .label("@")
+            .tooltip_text("Someone Mentioned You")
+            .valign(gtk::Align::Center)
+            .css_classes(["unread-badge"])
+            .build();
+        bottom.append(&badge);
+    }
     if conversation.unread > 0 {
         let count = if conversation.unread > 99 { "99+".into() } else { conversation.unread.to_string() };
         let badge = gtk::Label::new(Some(&count));
@@ -1713,28 +2236,28 @@ fn conversation_row(ui: &Rc<Ui>, shown: &Listed) -> gtk::ListBoxRow {
     let row_box = gtk::Box::new(gtk::Orientation::Horizontal, 12);
     row_box.append(&pictures::avatar(44, &conversation.title, picture.as_ref()));
     row_box.append(&text);
-    let row = gtk::ListBoxRow::builder().child(&row_box).build();
-    row.add_css_class("chat-row");
+    row.set_child(Some(&row_box));
     if conversation.unread > 0 || conversation.marked_unread {
         row.add_css_class("unread");
+    } else {
+        row.remove_css_class("unread");
     }
-    row.set_widget_name(&conversation.id);
-    dialogs::add_context_menu(
-        row.upcast_ref(),
-        clone!(
-            #[weak]
-            ui,
-            #[weak]
-            row,
-            #[strong]
-            conversation,
-            #[upgrade_or]
-            None,
-            move || {
-                row.insert_action_group("conv", Some(&actions::group(&ui, &conversation.id)));
-                Some(actions::menu(&conversation, actions::From::List))
-            }
-        ),
-    );
-    row
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_dragged_chat_goes_where_its_dropped() {
+        let after = |moved: &str, to: &str, below: bool| {
+            moved_to(["a", "b", "c", "d"].map(str::to_owned).to_vec(), moved, to, below).concat()
+        };
+        assert_eq!(after("a", "c", false), "bacd");
+        assert_eq!(after("a", "c", true), "bcad");
+        assert_eq!(after("d", "a", false), "dabc");
+        assert_eq!(after("d", "a", true), "adbc");
+        assert_eq!(after("b", "b", true), "abcd");
+        assert_eq!(after("x", "b", true), "abcd");
+    }
 }

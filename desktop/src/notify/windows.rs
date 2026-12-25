@@ -26,8 +26,11 @@ use windows::{
             Com::{CLSCTX_LOCAL_SERVER, CoRegisterClassObject, IClassFactory, IClassFactory_Impl, REGCLS_MULTIPLEUSE},
             WinRT::{RO_INIT_MULTITHREADED, RoInitialize},
         },
-        UI::Notifications::{
-            INotificationActivationCallback, INotificationActivationCallback_Impl, NOTIFICATION_USER_INPUT_DATA,
+        UI::{
+            Notifications::{
+                INotificationActivationCallback, INotificationActivationCallback_Impl, NOTIFICATION_USER_INPUT_DATA,
+            },
+            Shell::{QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN, SHQueryUserNotificationState},
         },
     },
     core::{BOOL, GUID, HSTRING, IInspectable, IUnknown, Interface, PCWSTR, Ref, Result, h, implement},
@@ -52,6 +55,13 @@ const GROUP: &HSTRING = h!("tether");
 /// Clicking the notification itself, and its reply box.
 const OPEN: &str = "open";
 const REPLY: &str = "reply";
+
+/// A game or a film has the whole screen, or someone's presenting.
+pub fn something_full_screen() -> bool {
+    // SAFETY: it only asks.
+    let state = unsafe { SHQueryUserNotificationState() };
+    state.is_ok_and(|state| [QUNS_BUSY, QUNS_RUNNING_D3D_FULL_SCREEN, QUNS_PRESENTATION_MODE].contains(&state))
+}
 
 pub fn start(orders: UnboundedReceiver<Order>, happened: async_channel::Sender<Happened>) {
     let icon = icon();

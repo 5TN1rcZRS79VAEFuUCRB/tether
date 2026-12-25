@@ -1,4 +1,5 @@
-//! Settings: your account, what notifies you, and how calls hear you.
+//! Settings: your account, what notifies you, and how calls hear you and you
+//! hear them.
 
 use std::{
     cell::{Cell, RefCell},
@@ -14,13 +15,13 @@ use gtk::{
 use tether_core::{Device, Event};
 use tokio::sync::broadcast::error::RecvError;
 
-use crate::{autostart, clock, dialogs, microphone, notify, people, pictures, rt, ui::Ui};
+use crate::{autostart, call, clock, dialogs, microphone, notify, people, pictures, rt, ui::Ui};
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Page {
     Account,
     Notifications,
-    Microphone,
+    Sound,
 }
 
 impl Page {
@@ -28,7 +29,7 @@ impl Page {
         match self {
             Self::Account => "account",
             Self::Notifications => "notifications",
-            Self::Microphone => "microphone",
+            Self::Sound => "sound",
         }
     }
 }
@@ -48,12 +49,15 @@ pub fn show(ui: &Rc<Ui>, open: Page) {
         (Page::Account, "Account", "avatar-default-symbolic", account(ui, &dialog)),
         (Page::Notifications, "Notifications", "preferences-system-notifications-symbolic", notify::settings_page(ui)),
         (
-            Page::Microphone,
-            "Microphone",
-            "audio-input-microphone-symbolic",
-            microphone::page(move |change| calls.microphone_changed(change)),
+            Page::Sound,
+            "Sound",
+            "audio-volume-high-symbolic",
+            microphone::page(move |change| calls.sound_changed(change)),
         ),
     ] {
+        if page == Page::Sound {
+            content.add(&call::keys::group(ui));
+        }
         content.set_title(title);
         content.set_icon_name(Some(icon));
         content.set_name(Some(page.name()));

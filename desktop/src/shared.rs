@@ -428,7 +428,23 @@ fn add_menu(
     link: Option<&str>,
     reveal: &Reveal,
 ) {
-    actions(ui, widget, message, attachment, link, reveal);
-    let menu = menu_of(attachment, link);
-    dialogs::add_context_menu(widget, move || Some(menu.clone()));
+    let (attachment, link) = (attachment.cloned(), link.map(str::to_owned));
+    let menu = menu_of(attachment.as_ref(), link.as_deref());
+    dialogs::add_context_menu(
+        widget,
+        clone!(
+            #[weak]
+            ui,
+            #[strong]
+            message,
+            #[strong]
+            reveal,
+            #[upgrade_or]
+            None,
+            move |popover| {
+                actions(&ui, popover, &message, attachment.as_ref(), link.as_deref(), &reveal);
+                Some(menu.clone())
+            }
+        ),
+    );
 }

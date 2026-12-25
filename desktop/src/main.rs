@@ -9,6 +9,7 @@ mod call;
 mod clock;
 mod conversation;
 mod details;
+mod devices;
 mod dialogs;
 mod files;
 mod forward;
@@ -92,11 +93,34 @@ pub fn program() -> std::io::Result<std::path::PathBuf> {
     found.clone().ok_or_else(|| std::io::ErrorKind::NotFound.into())
 }
 
-static START_OVER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static START_OVER: std::sync::Mutex<Option<&[&str]>> = std::sync::Mutex::new(None);
 
-/// Once Tether has quit, start it afresh.
-pub fn start_over() {
-    START_OVER.store(true, std::sync::atomic::Ordering::Relaxed);
+/// Once Tether has quit, start it afresh, with these arguments.
+pub fn start_over(arguments: &'static [&'static str]) {
+    *START_OVER.lock().expect("start over lock") = Some(arguments);
+}
+
+/// The session is ending, or someone ended Tether: quit as from the menu, which
+/// leaves a call and keeps what was being written.
+#[cfg(unix)]
+fn quit_when_told() {
+    use tokio::signal::unix::{SignalKind, signal};
+    let _runtime = rt::runtime().enter();
+    for kind in [SignalKind::terminate(), SignalKind::interrupt()] {
+        let Ok(mut told) = signal(kind) else { continue };
+        rt::runtime().spawn(async move {
+            told.recv().await;
+            tracing::info!("told to quit");
+            glib::MainContext::default().invoke(|| {
+                if let Some(application) = gio::Application::default() {
+                    application.quit();
+                }
+            });
+            // Only when it's stuck: nobody should have to wait for that to log out.
+            tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+            std::process::exit(1);
+        });
+    }
 }
 
 fn main() -> glib::ExitCode {
@@ -144,11 +168,14 @@ fn main() -> glib::ExitCode {
             settings.set_gtk_im_module(Some("gtk-im-context-simple"));
         }
         style::load();
+        #[cfg(unix)]
+        quit_when_told();
+        media::get_ready();
     });
     application.connect_activate(move |application| ui::activate(application, profile.clone(), background.take()));
     let code = application.run_with_args::<&str>(&[]);
     files::forget_opened();
-    if START_OVER.load(std::sync::atomic::Ordering::Relaxed) {
+    if let Some(arguments) = *START_OVER.lock().expect("start over lock") {
         // This copy mustn't be found running.
         #[cfg(windows)]
         one_copy::release();
@@ -156,10 +183,10 @@ fn main() -> glib::ExitCode {
         // started when the service itself is over.
         #[cfg(unix)]
         let started = program().and_then(|program| {
-            Err::<(), _>(std::os::unix::process::CommandExt::exec(&mut std::process::Command::new(program)))
+            Err::<(), _>(std::os::unix::process::CommandExt::exec(std::process::Command::new(program).args(arguments)))
         });
         #[cfg(not(unix))]
-        let started = program().and_then(|program| std::process::Command::new(program).spawn());
+        let started = program().and_then(|program| std::process::Command::new(program).args(arguments).spawn());
         if let Err(error) = started {
             tracing::warn!("couldn't start again: {error}");
         }

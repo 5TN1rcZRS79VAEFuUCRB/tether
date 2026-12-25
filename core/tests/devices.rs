@@ -199,3 +199,33 @@ async fn your_devices_agree_on_whom_you_know() {
     assert_eq!(there, expected);
     assert_eq!(tablet.conversation(&group).unwrap().state, Active);
 }
+
+/// Someone Alice knows lets a stranger's group in. Reading it on one device
+/// isn't accepting the stranger on another, which hears of both at once.
+#[tokio::test(flavor = "multi_thread")]
+async fn reading_a_group_accepts_no_strangers_in_it() {
+    let server = server("").await;
+    let phone = server.register("alice", "phone").await;
+    let laptop = server.link(&phone, "laptop").await;
+    let carol = server.register("carol", "phone").await;
+    let dave = server.register("dave", "phone").await;
+    let request = carol.start_dm("alice").await.unwrap();
+    let group = carol.create_group("Trip", &["alice".into(), "dave".into()]).await.unwrap();
+    sync_all(&[&phone, &laptop, &dave]).await;
+    // The phone is off meanwhile.
+    laptop.start_dm("dave").await.unwrap();
+    laptop.sync().await.unwrap();
+    carol.send_text(&group, "hello all").await.unwrap();
+    laptop.sync().await.unwrap();
+    laptop.mark_read(&group).unwrap();
+    laptop.send_read_receipt(&group).await.unwrap();
+    sync_all(&[&phone, &laptop]).await;
+    sync_all(&[&phone, &laptop]).await;
+    use tether_core::ConversationState::{Active, Request};
+    for client in [&phone, &laptop] {
+        assert_eq!(client.conversation(&group).unwrap().state, Active);
+        assert_eq!(client.conversation(&request).unwrap().state, Request);
+        let known = client.person(&carol.account().user_id).is_ok_and(|person| person.contact);
+        assert!(!known, "Alice never accepted Carol");
+    }
+}

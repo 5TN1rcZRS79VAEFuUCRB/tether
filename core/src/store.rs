@@ -240,32 +240,57 @@ CREATE TABLE came (
     PRIMARY KEY (group_id, user_id, device_id)
 );
 "#,
+    r#"
+-- The few messages that are calls, by the call (see IS_CALL in sync.rs). A
+-- damaged one mustn't keep this from being made.
+CREATE INDEX messages_calls ON messages(group_id, json_extract(body, '$.call_id'))
+    WHERE substr(body, 1, 14) = '{"type":"call"' AND json_valid(body);
+"#,
+    r#"
+-- And when that was, and how many times it came in lately.
+ALTER TABLE came ADD COLUMN at INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE came ADD COLUMN times INTEGER NOT NULL DEFAULT 1;
+"#,
+    r#"
+-- Whether the server has key packages of this device that last (see
+-- `replenish_key_packages`): those of versions up to 0.2.51 didn't.
+ALTER TABLE account ADD COLUMN lasting_keys INTEGER NOT NULL DEFAULT 0;
+"#,
 ];
 
 /// Open (or create) the database at `path`, unlocked with `key`.
 pub fn open(path: &Path, key: &[u8; 32]) -> Result<Connection> {
+    // On iPhones the database is shared with the notification extension,
+    // in a folder iOS ends the app for holding a file lock in when it
+    // suspends it. A WAL database is locked as long as it's open; a
+    // rollback journal only while writing.
+    let journal = if cfg!(target_os = "ios") { "DELETE" } else { "WAL" };
+    let mut connection = connect(path, key, journal)?;
+    migrate(&mut connection)?;
+    Ok(connection)
+}
+
+fn connect(path: &Path, key: &[u8; 32], journal: &str) -> Result<Connection> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|error| Error::Storage(error.to_string()))?;
     }
     let mut connection = Connection::open(path)?;
-    connection.execute_batch(&format!("PRAGMA key = \"x'{}'\";", hex::encode(key)))?;
-    // Fails here, rather than later, when the key is wrong.
-    connection
-        .query_row("SELECT count(*) FROM sqlite_master", [], |row| row.get::<_, i64>(0))
-        .map_err(|_| Error::Storage("the database key is wrong or the file is damaged".into()))?;
     // Another process (the iPhone app's notification extension) can be
     // writing for a moment: wait for it rather than fail.
     connection.busy_timeout(std::time::Duration::from_secs(10))?;
     // It only waits before a change has begun: one that starts out reading
     // and then finds someone else writing fails at once.
     connection.set_transaction_behavior(rusqlite::TransactionBehavior::Immediate);
-    // On iPhones the database is shared with the notification extension,
-    // in a folder iOS ends the app for holding a file lock in when it
-    // suspends it. A WAL database is locked as long as it's open; a
-    // rollback journal only while writing.
-    let journal = if cfg!(target_os = "ios") { "DELETE" } else { "WAL" };
+    connection.execute_batch(&format!("PRAGMA key = \"x'{}'\";", hex::encode(key)))?;
+    // Fails here, rather than later, when the key is wrong.
+    connection.query_row("SELECT count(*) FROM sqlite_master", [], |row| row.get::<_, i64>(0)).map_err(|error| {
+        match Error::from(error) {
+            // That says nothing about the key.
+            unavailable @ Error::StorageUnavailable(_) => unavailable,
+            _ => Error::Storage("the database key is wrong or the file is damaged".into()),
+        }
+    })?;
     connection.execute_batch(&format!("PRAGMA journal_mode = {journal}; PRAGMA foreign_keys = ON;"))?;
-    migrate(&mut connection)?;
     Ok(connection)
 }
 
@@ -273,13 +298,24 @@ fn migrate(connection: &mut Connection) -> Result<()> {
     let version: usize = connection.query_row("PRAGMA user_version", [], |row| row.get(0))?;
     for (index, migration) in MIGRATIONS.iter().enumerate().skip(version) {
         let transaction = connection.transaction()?;
+        // Another process may have done it while this one waited for it.
+        if transaction.query_row("PRAGMA user_version", [], |row| row.get::<_, usize>(0))? > index {
+            continue;
+        }
         transaction.execute_batch(migration)?;
         transaction.execute_batch(&format!("PRAGMA user_version = {}", index + 1))?;
         transaction.commit()?;
     }
-    SqliteStorageProvider::<JsonCodec, &mut Connection>::new(connection)
-        .run_migrations()
-        .map_err(|error| Error::Storage(format!("OpenMLS storage migration failed: {error}")))?;
+    // OpenMLS doesn't look: what another process did meanwhile fails here. The
+    // next time it's found done.
+    let mut tries = 0;
+    while let Err(error) = SqliteStorageProvider::<JsonCodec, &mut Connection>::new(&mut *connection).run_migrations() {
+        if tries == 20 {
+            return Err(Error::Storage(format!("OpenMLS storage migration failed: {error}")));
+        }
+        tries += 1;
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
     Ok(())
 }
 
@@ -337,4 +373,70 @@ pub fn save_account(connection: &Connection, account: &AccountRow) -> Result<()>
         ],
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Barrier;
+
+    use super::*;
+
+    const KEY: [u8; 32] = [1; 32];
+
+    /// By the iPhone app and its notification extension, say right after an
+    /// update, or before there is one.
+    #[test]
+    fn several_can_open_and_upgrade_it_at_once() {
+        for (journal, tables) in [("DELETE", 17), ("DELETE", 0), ("WAL", 17)].repeat(20) {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("tether.db");
+            // As version 0.2.51 left it, or empty.
+            let older = connect(&path, &KEY, journal).unwrap();
+            MIGRATIONS[..tables].iter().for_each(|migration| older.execute_batch(migration).unwrap());
+            older.execute_batch(&format!("PRAGMA user_version = {tables}")).unwrap();
+            drop(older);
+            let start = Barrier::new(3);
+            let open = || {
+                start.wait();
+                let mut connection = connect(&path, &KEY, journal)?;
+                migrate(&mut connection)?;
+                Ok::<usize, Error>(connection.query_row("PRAGMA user_version", [], |row| row.get(0))?)
+            };
+            let versions: Vec<_> = std::thread::scope(|scope| {
+                let opening: Vec<_> = (0..3).map(|_| scope.spawn(open)).collect();
+                opening.into_iter().map(|opening| opening.join().unwrap().map_err(|error| error.to_string())).collect()
+            });
+            assert_eq!(versions, vec![Ok(MIGRATIONS.len()); 3], "{journal}, {tables} tables");
+        }
+    }
+
+    #[test]
+    fn a_call_is_found_without_reading_everything() {
+        let dir = tempfile::tempdir().unwrap();
+        let connection = open(&dir.path().join("tether.db"), &KEY).unwrap();
+        let body = crate::views::MessageBody::Call {
+            call_id: "a1".into(),
+            video: true,
+            ended: false,
+            record: Default::default(),
+        };
+        connection
+            .execute(
+                "INSERT INTO messages (id, group_id, sender_user_id, sender_device_id, sent_at, received_at, body, status)
+                 VALUES ('1', 'group', 'them', '', 1, 1, ?1, 'received')",
+                params![serde_json::to_string(&body).unwrap()],
+            )
+            .unwrap();
+        let find = format!(
+            "SELECT id FROM messages WHERE group_id = 'group' AND {} AND json_extract(body, '$.call_id') = 'a1'",
+            crate::sync::IS_CALL
+        );
+        assert_eq!(connection.query_row(&find, [], |row| row.get::<_, String>(0)).unwrap(), "1");
+        let plan: String = connection.query_row(&format!("EXPLAIN QUERY PLAN {find}"), [], |row| row.get(3)).unwrap();
+        assert!(plan.contains("messages_calls (group_id=? AND <expr>=?)"), "{plan}");
+        // One that's damaged isn't found, and does no harm.
+        connection.execute("UPDATE messages SET body = substr(body, 1, 30)", []).unwrap();
+        connection.execute_batch("REINDEX messages_calls").unwrap();
+        assert_eq!(connection.query_row(&find, [], |row| row.get::<_, String>(0)).optional().unwrap(), None);
+    }
 }

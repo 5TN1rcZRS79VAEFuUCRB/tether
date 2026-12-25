@@ -79,8 +79,7 @@ fn camera_sources() -> anyhow::Result<Vec<(String, gst::Element)>> {
             .context("no videotestsrc")?;
         return Ok(vec![("test pattern".into(), pattern)]);
     }
-    let monitor = gst::DeviceMonitor::new();
-    monitor.add_filter(Some("Video/Source"), None);
+    let monitor = crate::media::device_monitor(&["Video/Source"]);
     // PipeWire's camera entries hide the direct ones by default; those can
     // fail ("target not found") where opening the device directly works.
     monitor.set_show_all_devices(true);
@@ -462,12 +461,17 @@ impl Capture {
     /// A screen (or window) from the ScreenCast portal: `fd` is the portal's
     /// PipeWire connection and `node` the stream on it.
     /// `window`: a single window rather than a whole screen.
+    ///
+    /// The desktop is asked for no more pictures than are sent: reading each
+    /// one back from the graphics card costs a game dearly. One that can't
+    /// do that sends them all.
     #[cfg(target_os = "linux")]
     pub fn screen(fd: RawFd, node: u32, window: bool, outputs: Outputs) -> anyhow::Result<Self> {
         Self::screen_from(
             &format!(
                 "pipewiresrc name=screen fd={fd} path={node} do-timestamp=true keepalive-time=1000 \
-                 resend-last=true always-copy=true"
+                 resend-last=true always-copy=true ! \
+                 capsfilter caps=\"video/x-raw,framerate=0/1,max-framerate=30/1;video/x-raw\""
             ),
             window,
             outputs,

@@ -68,8 +68,10 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -108,6 +110,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import xyz.t3500000.tether.R
@@ -117,6 +120,9 @@ import xyz.t3500000.tether.calls.Calls
 import xyz.t3500000.tether.core.ConversationState
 import xyz.t3500000.tether.core.PendingLink
 import xyz.t3500000.tether.core.TetherClient
+
+/** Whether a call covers the app. */
+val LocalCovered = compositionLocalOf { false }
 
 @Composable
 fun App(tether: Tether) {
@@ -151,12 +157,16 @@ fun App(tether: Tether) {
         val signedIn = client
         // Screen readers don't read the chat behind a call.
         val covered = (current != null && !callHidden) || incoming != null
+        // Nor does its keyboard stay over the call.
+        val focus = LocalFocusManager.current
+        LaunchedEffect(covered) { if (covered) focus.clearFocus() }
+        CompositionLocalProvider(LocalCovered provides covered) {
         Column(Modifier.fillMaxSize().then(if (covered) Modifier.clearAndSetSemantics {} else Modifier)) {
             if (bar && current != null) CallBar(current, tether.calls, onReturn = { current.hidden.value = false })
             // The bar already keeps clear of the status bar.
             Box(Modifier.weight(1f).then(if (bar) Modifier.consumeWindowInsets(WindowInsets.statusBars) else Modifier)) {
                 when {
-                    starting -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+                    starting -> Starting()
                     problem != null -> Message("Tether couldn't open your account on this phone.", problem!!)
                     signedIn == null -> Onboarding(tether)
                     signedOut -> SignedOut(tether, remember(signedIn) { signedIn.account().username })
@@ -185,6 +195,7 @@ fun App(tether: Tether) {
                 }
             }
         }
+        }
         if (current != null && !callHidden) {
             CallScreen(current, tether.calls, onHide = {
                 tether.openRequest.value = current.conversationId
@@ -194,6 +205,17 @@ fun App(tether: Tether) {
             IncomingCall(incoming, tether.calls) { video -> askForCall(video) { tether.calls.answer(video) } }
         }
     }
+}
+
+/** Most often it's a blink, and then the chats are there: only say so when it isn't. */
+@Composable
+private fun Starting() {
+    var late by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        delay(800)
+        late = true
+    }
+    if (late) Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
 }
 
 /** The bar over the app while a call goes on behind it: back to it, or mute and hang up from here. */
@@ -262,7 +284,8 @@ private fun Signedin(
     onJoin: (String, String, Boolean) -> Unit,
 ) {
     // The pages over the list of chats, the last one on top.
-    var pages by rememberSaveable { mutableStateOf(emptyList<String>()) }
+    // Opened by a notification: at once at its chat, not by way of the list.
+    var pages by rememberSaveable { mutableStateOf(listOfNotNull(tether.openRequest.value?.let { CHAT + it })) }
     /** The pages about the chat that's open, over it, so it's still there as it was underneath. */
     var over by rememberSaveable { mutableStateOf(emptyList<String>()) }
     /** The message a chat should open at, for the moment that takes. */

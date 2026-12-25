@@ -903,10 +903,7 @@ impl PlatformAudio {
             runtime.set_recording_device_by_guid(guid)
         };
 
-        if !success {
-            return Err(AudioError::DeviceNotFound);
-        }
-
+        // Tether: goes on with the device from before if this one is gone.
         if was_initialized {
             if !runtime.init_recording() {
                 return Err(AudioError::OperationFailed("init_recording failed".to_string()));
@@ -915,6 +912,10 @@ impl PlatformAudio {
             if !runtime.start_recording() {
                 return Err(AudioError::OperationFailed("start_recording failed".to_string()));
             }
+        }
+
+        if !success {
+            return Err(AudioError::DeviceNotFound);
         }
 
         Ok(())
@@ -994,10 +995,7 @@ impl PlatformAudio {
             runtime.set_playout_device_by_guid(guid)
         };
 
-        if !success {
-            return Err(AudioError::DeviceNotFound);
-        }
-
+        // Tether: goes on with the device from before if this one is gone.
         if was_initialized {
             if !runtime.init_playout() {
                 return Err(AudioError::OperationFailed("init_playout failed".to_string()));
@@ -1006,6 +1004,10 @@ impl PlatformAudio {
             if !runtime.start_playout() {
                 return Err(AudioError::OperationFailed("start_playout failed".to_string()));
             }
+        }
+
+        if !success {
+            return Err(AudioError::DeviceNotFound);
         }
 
         Ok(())

@@ -166,8 +166,8 @@ impl CallWindow {
         }
         let settings = gtk::Button::builder()
             .icon_name("pan-up-symbolic")
-            .tooltip_text("Microphone Settings")
-            .action_name("app.microphone")
+            .tooltip_text("Sound Settings")
+            .action_name("app.sound")
             .valign(gtk::Align::Center)
             .build();
         settings.add_css_class("circular");
@@ -426,6 +426,19 @@ impl CallWindow {
             button
         });
         overlay.add_overlay(&tools);
+        if let Some(volume) = &volume {
+            let click = gtk::GestureClick::builder().button(gdk::BUTTON_SECONDARY).build();
+            click.connect_pressed(clone!(
+                #[weak]
+                volume,
+                move |_, _, _, _| {
+                    if volume.is_visible() {
+                        volume.popup();
+                    }
+                }
+            ));
+            overlay.add_controller(click);
+        }
         overlay.add_css_class("call-tile");
         overlay.set_overflow(gtk::Overflow::Hidden);
         self.add_click(&overlay, key);

@@ -864,3 +864,129 @@ async fn a_busy_database_skips_nothing() {
     assert_eq!(texts(&bob, &group), ["alice: all here"]);
     assert_eq!(bob.conversation(&group).unwrap().members.len(), 2);
 }
+
+async fn call_server() -> TestServer {
+    let livekit = fake_livekit().await;
+    server(&format!(
+        "[livekit]\nws_url = \"wss://calls.example\"\napi_url = \"{livekit}\"\napi_key = \"key\"\napi_secret = \"{}\"\n",
+        "s".repeat(32)
+    ))
+    .await
+}
+
+fn rings(events: &mut tokio::sync::broadcast::Receiver<Event>) -> usize {
+    std::iter::from_fn(|| events.try_recv().ok()).filter(|event| matches!(event, Event::Ring { .. })).count()
+}
+
+/// Bob answers on his tablet. His phone just lost its connection and rings
+/// on, so he declines there: that mustn't end the call he's in.
+#[tokio::test(flavor = "multi_thread")]
+async fn silencing_a_phone_doesnt_end_the_call_answered_elsewhere() {
+    let server = call_server().await;
+    let line = BadConnection::to(&server).await;
+    let alice = server.register("alice", "laptop").await;
+    let phone = server.register_over(&line, "bob", "phone").await;
+    let tablet = server.link(&phone, "tablet").await;
+    let dm = alice.start_dm("bob").await.unwrap();
+    sync_all(&[&phone, &tablet]).await;
+    phone.accept_request(&dm).unwrap();
+    sync_all(&[&phone, &tablet, &alice]).await;
+
+    let call = alice.start_call(&dm, false).await.unwrap().call_id;
+    sync_all(&[&phone, &tablet]).await;
+    line.set_offline(true);
+    tablet.join_call(&dm, &call).await.unwrap();
+    tablet.sync().await.unwrap();
+    phone.end_call(&dm, &call, true).await.unwrap();
+    line.set_offline(false);
+    sync_all(&[&phone, &tablet, &alice]).await;
+    assert!(!phone.anything_to_send().unwrap());
+    let call_there = |client: &Client| match newest(client, &dm).body {
+        MessageBody::Call { ended, record, .. } => (ended, record),
+        other => panic!("{other:?}"),
+    };
+    for client in [&alice, &tablet, &phone] {
+        assert!(!call_there(client).0, "{}", client.account().device_id);
+    }
+    // And his devices agree on what became of it.
+    alice.end_call(&dm, &call, false).await.unwrap();
+    sync_all(&[&phone, &tablet]).await;
+    let ((over, on_phone), (_, on_tablet)) = (call_there(&phone), call_there(&tablet));
+    assert!(over && on_phone.joined && !on_phone.declined, "{on_phone:?}");
+    assert_eq!(on_phone.ended_at, on_tablet.ended_at);
+}
+
+/// A call whose answer got lost is sent again, and older servers pass that
+/// on. It doesn't ring again: Bob declined it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_sent_twice_rings_once() {
+    let server = call_server().await;
+    let (line, alice, bob, dm) = alice_and_bob(&server).await;
+    line.set_older_server();
+    let mut events = bob.events();
+    line.lose_next("/messages", Lost::Reply);
+    let (caller, chat) = (alice.clone(), dm.clone());
+    let starting = tokio::spawn(async move { caller.start_call(&chat, false).await });
+    let call = loop {
+        bob.sync().await.unwrap();
+        if let Some(MessageBody::Call { call_id, .. }) =
+            bob.messages(&dm, None, 1).unwrap().pop().map(|message| message.body)
+        {
+            break call_id;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    };
+    bob.end_call(&dm, &call, true).await.unwrap();
+    assert_eq!(starting.await.unwrap().unwrap().call_id, call);
+    assert!(line.all_lost());
+    sync_all(&[&bob, &alice, &bob]).await;
+    assert_eq!(rings(&mut events), 1);
+}
+
+/// Setting up allows for a clock that's minutes off, so calls have to.
+#[tokio::test(flavor = "multi_thread")]
+async fn calls_ring_where_the_clock_is_ahead() {
+    let server = call_server().await;
+    let (line, alice, bob, dm) = alice_and_bob(&server).await;
+    let mut events = alice.events();
+    line.set_clock_ahead(90);
+    bob.start_call(&dm, false).await.unwrap();
+    let changed = server
+        .database()
+        .execute(
+            "UPDATE inbox SET server_time = server_time - 90000 WHERE device_id = ?1",
+            [&alice.account().device_id],
+        )
+        .unwrap();
+    assert!(changed > 0);
+    alice.sync().await.unwrap();
+    assert_eq!(rings(&mut events), 1);
+}
+
+/// Accepting a request tells that it was read. Without a connection that's
+/// told later: not about what was said since then.
+#[tokio::test(flavor = "multi_thread")]
+async fn accepting_a_request_offline_reads_only_what_was_there() {
+    let server = server("").await;
+    let line = BadConnection::to(&server).await;
+    let phone = server.register_over(&line, "alice", "phone").await;
+    let laptop = server.link(&phone, "laptop").await;
+    let bob = server.register("bob", "phone").await;
+    let dm = bob.start_dm("alice").await.unwrap();
+    let one = bob.send_text(&dm, "one").await.unwrap();
+    sync_all(&[&phone, &laptop, &bob]).await;
+    line.set_offline(true);
+    phone.accept_request(&dm).unwrap();
+    phone.mark_read(&dm).unwrap();
+    assert!(phone.sync().await.is_err());
+    let two = bob.send_text(&dm, "two").await.unwrap();
+    laptop.sync().await.unwrap();
+    line.set_offline(false);
+    sync_all(&[&phone, &laptop, &bob]).await;
+    let seen = |message: &Message| bob.message(&dm, &message.id).unwrap().unwrap().seen_by;
+    assert_eq!((seen(&one), seen(&two)), (1, 0));
+    for client in [&phone, &laptop] {
+        assert_eq!(client.conversation(&dm).unwrap().state, ConversationState::Active);
+        assert_eq!(client.conversation(&dm).unwrap().unread, 1);
+    }
+}

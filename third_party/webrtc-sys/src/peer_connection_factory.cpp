@@ -41,9 +41,11 @@
 #include "pc/local_audio_source.h"
 #include "livekit/audio_track.h"
 #include "livekit/microphone_processing.h"
+#include "livekit/voice_delay.h"
 #include "livekit/peer_connection.h"
 #include "livekit/rtc_error.h"
 #include "livekit/rtp_parameters.h"
+#include "livekit/sound_threads.h"
 #include "livekit/video_decoder_factory.h"
 #include "livekit/video_encoder_factory.h"
 #include "livekit/webrtc.h"
@@ -71,6 +73,16 @@ Microphone& microphone() {
   // Never destroyed: WebRTC's threads can outlive static destructors.
   static Microphone* settings = new Microphone();
   return *settings;
+}
+
+// Tether: what the newest call records and plays with, if there is one, and the
+// runtime it needs.
+webrtc::scoped_refptr<AdmProxy> newest_device(
+    std::shared_ptr<RtcRuntime>& runtime) {
+  std::lock_guard<std::mutex> lock(microphone().mutex);
+  runtime = microphone().runtime.lock();
+  return webrtc::scoped_refptr<AdmProxy>(runtime ? microphone().device
+                                                 : nullptr);
 }
 
 // Tether: see microphone_processing.h.
@@ -195,6 +207,7 @@ webrtc::Environment CreateEnvironment(bool zero_playout_delay,
   }
 
   return webrtc::CreateEnvironment(
+      CreateSoundTaskQueueFactory(),  // Tether: was the default one.
       std::make_unique<CompositeFieldTrials>(std::move(views)));
 }
 
@@ -254,6 +267,7 @@ PeerConnectionFactory::PeerConnectionFactory(
       std::move(std::make_unique<livekit_ffi::VideoDecoderFactory>());
   dependencies.audio_encoder_factory = webrtc::CreateBuiltinAudioEncoderFactory();
   dependencies.audio_decoder_factory = webrtc::CreateBuiltinAudioDecoderFactory();
+  dependencies.neteq_factory = create_voice_delay_neteq_factory();  // Tether
   // Tether: was webrtc::BuiltinAudioProcessingBuilder.
   dependencies.audio_processing_builder = std::make_unique<MicrophoneProcessingBuilder>();
   {
@@ -388,35 +402,49 @@ void set_microphone_volume(float volume) {
   }
 }
 
+// Tether: the everyday default, not the "communications" one: that can be a
+// headset's low-quality call mode. PulseAudio's list starts with the default.
+#if defined(WEBRTC_WIN)
+static constexpr auto kDefault = webrtc::AudioDeviceModule::kDefaultDevice;
+#else
+static constexpr uint16_t kDefault = 0;
+#endif
+
 // Tether
 bool use_default_microphone() {
   std::shared_ptr<RtcRuntime> runtime;
-  webrtc::scoped_refptr<AdmProxy> device;
-  {
-    std::lock_guard<std::mutex> lock(microphone().mutex);
-    runtime = microphone().runtime.lock();
-    if (!runtime || !microphone().device) {
-      return false;
-    }
-    device = microphone().device;
+  webrtc::scoped_refptr<AdmProxy> device = newest_device(runtime);
+  if (!device) {
+    return false;
   }
   bool recording = device->RecordingIsInitialized();
   if (recording) {
     device->StopRecording();
   }
-#if defined(WEBRTC_WIN)
-  // The everyday default, not the "communications" one: that can be a
-  // headset's low-quality call mode.
-  bool done = device->ChooseRecordingDevice(
-                  webrtc::AudioDeviceModule::kDefaultDevice) == 0;
-#else
-  // PulseAudio's list starts with the default.
-  bool done = device->ChooseRecordingDevice(0) == 0;
-#endif
+  bool done = device->ChooseRecordingDevice(kDefault) == 0;
   if (recording) {
     done = device->InitRecording() == 0 && device->StartRecording() == 0 && done;
   }
   // The proxy needs its runtime's threads to go away.
+  device = nullptr;
+  return done;
+}
+
+// Tether
+bool use_default_speakers() {
+  std::shared_ptr<RtcRuntime> runtime;
+  webrtc::scoped_refptr<AdmProxy> device = newest_device(runtime);
+  if (!device) {
+    return false;
+  }
+  bool playing = device->PlayoutIsInitialized();
+  if (playing) {
+    device->StopPlayout();
+  }
+  bool done = device->ChoosePlayoutDevice(kDefault) == 0;
+  if (playing) {
+    done = device->InitPlayout() == 0 && device->StartPlayout() == 0 && done;
+  }
   device = nullptr;
   return done;
 }

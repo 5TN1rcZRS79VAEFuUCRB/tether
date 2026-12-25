@@ -8,7 +8,10 @@ enum Film {
     /// and lower again if that wasn't enough.
     static func shrink(_ from: URL, into: URL, most: Int = Outgoing.most, progress: @escaping (Double) -> Void) async throws {
         let asset = AVURLAsset(url: from)
-        guard let track = try? await asset.loadTracks(withMediaType: .video).first else { throw Outgoing.Failure.tooBig }
+        guard let track = try? await asset.loadTracks(withMediaType: .video).first else {
+            try Task.checkCancellation()
+            throw Outgoing.Failure.tooBig
+        }
         // The first is the ordinary one: newer iPhones add one with sound from all around.
         let sound = try await asset.loadTracks(withMediaType: .audio).first
         let length = try await asset.load(.duration)
@@ -54,12 +57,12 @@ enum Film {
             try await write(asset, track, picture, Int(bits), sound, into: into) { progress($0 / length.seconds) }
             let got = try FileManager.default.size(of: into)
             if got <= most { return }
-            // It doesn't get any smaller.
-            if got >= last { break }
+            // Some won't go below a quality they think decent: fewer pixels then.
+            let fewer = sides.first { $0 < side }, stuck = Double(got) > Double(last) * 0.97
+            if stuck, fewer == nil { break }
             last = got
             bits *= Double(most) * 0.9 / Double(got)
-            // Some won't go below a quality they think decent: fewer pixels then.
-            if Double(got) > Double(most) * 1.1, let fewer = sides.first(where: { $0 < side }) { side = fewer }
+            if stuck || Double(got) > Double(most) * 1.1, let fewer { side = fewer }
         }
         throw Outgoing.Failure.tooBig
     }

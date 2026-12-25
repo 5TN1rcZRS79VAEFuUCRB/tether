@@ -308,6 +308,11 @@ class AdmProxy : public webrtc::AudioDeviceModule {
   void FindPlayoutDevice() RTC_RUN_ON(worker_thread_);
   void FindRecordingDevice() RTC_RUN_ON(worker_thread_);
 
+  // Tether: get the chosen devices ready, or the default ones if those can't be
+  // opened, as when another app has them to itself.
+  int32_t OpenPlayoutDevice() RTC_RUN_ON(worker_thread_);
+  int32_t OpenRecordingDevice() RTC_RUN_ON(worker_thread_);
+
   const webrtc::Environment env_;
   webrtc::Thread* const worker_thread_;
 
