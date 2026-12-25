@@ -38,7 +38,6 @@ pub fn activate(application: &adw::Application, profile: Option<String>, backgro
     }
     let window = adw::ApplicationWindow::builder().application(application).title("Tether").build();
     keep_focus_in_dialogs(&window);
-    free_shortcuts(&window);
     remember_size(&window, profile.as_deref());
     let spinner = adw::Spinner::builder().width_request(32).height_request(32).build();
     window.set_content(Some(&spinner));
@@ -119,32 +118,6 @@ fn keep_focus_in_dialogs(window: &adw::ApplicationWindow) {
             }
         });
     });
-}
-
-/// With a dialog open, or after it, Ctrl+Shift+M opened libadwaita's preview
-/// of small screens, which is for developers. Here it's for the sound of calls.
-fn free_shortcuts(window: &adw::ApplicationWindow) {
-    let theirs = |controller: &gtk::ShortcutController| {
-        // The window has the same one in a list of all of them, which stays.
-        controller.scope() == gtk::ShortcutScope::Global
-            && controller.iter::<glib::Object>().flatten().any(|shortcut| {
-                shortcut.downcast::<gtk::Shortcut>().is_ok_and(|shortcut| {
-                    let keys = shortcut.trigger().map(|trigger| trigger.to_str());
-                    keys.as_deref() == Some("<Shift><Control>m")
-                        && shortcut.action().is_some_and(|action| action.is::<gtk::CallbackAction>())
-                })
-            })
-    };
-    let controllers: Vec<_> = window
-        .observe_controllers()
-        .iter::<glib::Object>()
-        .flatten()
-        .filter_map(|controller| controller.downcast::<gtk::ShortcutController>().ok())
-        .filter(theirs)
-        .collect();
-    for controller in controllers {
-        window.remove_controller(&controller);
-    }
 }
 
 /// The window opens as big as it was last time.
