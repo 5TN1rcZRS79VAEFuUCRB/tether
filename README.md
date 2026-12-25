@@ -108,8 +108,10 @@ See the [privacy policy](PRIVACY.md) for what the server keeps.
   Searching happens on the device, in its encrypted database: the server never
   hears what you look for.
 - **Updates**: the apps ask their own Tether server about newer versions, not
-  GitHub. On Android, Windows and Linux a banner by the chats gets and
-  installs one, and Apple updates iPhones. An app
+  GitHub, every hour. On Windows and Linux a new one comes by itself and is
+  put in place while the window is closed or nobody's at the computer, never
+  in a call; a banner by the chats does it right away. On Android the banner
+  gets and installs it, and Apple updates iPhones. An app
   only takes a version signed with the project's key, which neither the
   server nor GitHub has (`core/src/update.rs`).
 - **Formatting**: messages are sent as typed, and shown with the part of
@@ -192,8 +194,7 @@ To install it for your user, with a launcher entry and icon, run
 Without building: releases have an archive for Linux (`linux-x86_64.tar.gz`)
 to unpack and install with the `install.sh` in it. It runs on Debian 13,
 Ubuntu 25.04, Fedora 42, Arch and anything newer. Installed either way, Tether
-then updates itself from its banner. `desktop/linux/bundle.sh` makes that
-archive, with Docker.
+then updates itself. `desktop/linux/bundle.sh` makes that archive, with Docker.
 
 The local database key is kept in the system keyring (GNOME Keyring, KWallet
 or any Secret Service). To try several accounts on one machine, give each a

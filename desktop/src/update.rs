@@ -33,6 +33,9 @@ const SOON: Duration = Duration::from_secs(180);
 /// How long one that couldn't be installed isn't tried again without being
 /// asked.
 const LATER: Duration = Duration::from_secs(24 * 3600);
+/// How long notifications nobody has looked at yet, which go when Tether
+/// quits, keep it from doing that by itself.
+const UNSEEN: Duration = Duration::from_secs(12 * 3600);
 
 pub struct Updates {
     pub banner: adw::Banner,
@@ -41,6 +44,7 @@ pub struct Updates {
     installer: RefCell<Option<PathBuf>>,
     /// Its download, to stop it.
     getting: RefCell<Option<AbortHandle>>,
+    here_since: Cell<Option<Instant>>,
     installing: Cell<bool>,
     button_since: Cell<Option<Instant>>,
     /// When to look next, by the clock on the wall: that one goes on while
@@ -92,6 +96,7 @@ impl Updates {
             found: RefCell::default(),
             installer: RefCell::default(),
             getting: RefCell::default(),
+            here_since: Cell::default(),
             installing: Cell::default(),
             button_since: Cell::default(),
             next: Cell::new(SystemTime::now() + Duration::from_secs(10)),
@@ -147,13 +152,20 @@ pub fn watch(ui: &Rc<Ui>) {
                     glib::spawn_future_local(check(ui.clone()));
                 }
                 let known = updates.found.borrow().as_ref().is_some_and(|release| !failed(&release.version));
-                if known && updates.installer.borrow().is_some() && ui.unused() {
+                if known && updates.installer.borrow().is_some() && unused(&ui) {
                     glib::spawn_future_local(install(ui.clone(), false));
                 }
                 glib::ControlFlow::Continue
             }
         ),
     );
+}
+
+/// Nobody would notice if Tether were gone for a moment, or miss what it told
+/// them.
+fn unused(ui: &Ui) -> bool {
+    let long = ui.updates.here_since.get().is_some_and(|since| since.elapsed() > UNSEEN);
+    ui.unused() && (long || !ui.notifications.any())
 }
 
 async fn check(ui: Rc<Ui>) {
@@ -210,6 +222,7 @@ async fn get(ui: &Rc<Ui>, release: &Release, url: &str) -> Option<Result<(), Err
     Some(got.map(|path| {
         tracing::info!(version = release.version, "a newer Tether is here");
         updates.installer.replace(Some(path));
+        updates.here_since.set(Some(Instant::now()));
     }))
 }
 
@@ -293,7 +306,7 @@ async fn install(ui: Rc<Ui>, asked: bool) {
     };
     match done {
         // Someone called or came back meanwhile: another time, then.
-        Ok(waiting) if ui.calls.busy() || !(asked || ui.unused()) => {
+        Ok(waiting) if ui.calls.busy() || !(asked || unused(&ui)) => {
             tracing::info!("not now");
             waiting.gives_up().await;
             let _ = std::fs::remove_file(tried());

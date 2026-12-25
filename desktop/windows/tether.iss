@@ -167,6 +167,13 @@ begin
   Result := (PageID = wpSelectTasks) and FileExists(AddBackslash(WizardDirValue) + 'bin\tether.exe');
 end;
 
+// That a running Tether is closed for its update is nothing to ask either.
+procedure CurPageChanged(PageID: Integer);
+begin
+  if (PageID = wpPreparing) and WizardForm.PreparingYesRadio.Visible then
+    WizardForm.NextButton.OnClick(WizardForm.NextButton);
+end;
+
 const
   // What a running Tether holds (desktop/src/one_copy.rs).
   Running = 'Local\xyz._3500000.Tether';

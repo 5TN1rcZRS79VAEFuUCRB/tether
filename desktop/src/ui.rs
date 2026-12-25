@@ -260,10 +260,26 @@ fn somebody_there() -> bool {
     }
 }
 
-/// Only known for this window.
+/// Someone's using this computer, as far as its desktop says: the screen
+/// isn't locked, and it hasn't been left alone.
 #[cfg(not(windows))]
 fn somebody_there() -> bool {
-    false
+    let says = |hint: &str| {
+        let bus = gio::bus_get_sync(gio::BusType::System, gio::Cancellable::NONE).ok()?;
+        let answer = bus.call_sync(
+            Some("org.freedesktop.login1"),
+            "/org/freedesktop/login1/session/auto",
+            "org.freedesktop.DBus.Properties",
+            "Get",
+            Some(&("org.freedesktop.login1.Session", hint).to_variant()),
+            None,
+            gio::DBusCallFlags::NONE,
+            1000,
+            gio::Cancellable::NONE,
+        );
+        answer.ok()?.child_value(0).as_variant()?.get::<bool>()
+    };
+    !(says("LockedHint").unwrap_or(false) || says("IdleHint").unwrap_or(false))
 }
 
 /// A conversation as the list shows it.
