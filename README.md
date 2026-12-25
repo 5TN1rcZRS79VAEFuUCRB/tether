@@ -96,10 +96,12 @@ See the [privacy policy](PRIVACY.md) for what the server keeps.
   reaction) says who reacted. People you blocked are listed in the settings, to let back
   in, and a group you're no longer in can be deleted from the list.
   On the phones, hold a chat to pin it, mute it or mark it
-  as unread, drag a message
+  as unread, or drag it to the side to mark it as read or to mute it. Drag a message
   sideways to answer it (to the right on Android, to the left on iPhones and
   iPads), hold one to react, and tap one for its time. An answer can be text,
-  pictures, files or a voice message. Voice messages in a row play one after
+  pictures, files or a voice message. On Android, hold the microphone to record
+  one and let go to send it: slide away to cancel, or up to let go without
+  sending yet, as a tap does. Voice messages in a row play one after
   the other, up to twice as fast. What you pin, mute or mark
   as unread is kept on that device alone. Other Android apps can share
   pictures, files and text into a chat; the first few are in the share sheet itself. On the desktop,

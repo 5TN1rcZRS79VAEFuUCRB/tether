@@ -13,6 +13,8 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -47,6 +49,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
@@ -74,7 +77,6 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material.icons.filled.Videocam
@@ -111,6 +113,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -121,6 +124,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.keepScreenOn
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
@@ -210,7 +214,11 @@ fun Chat(
     onCall: (Boolean) -> Unit,
     onJoin: (String, Boolean) -> Unit,
 ) {
-    var conversation by remember { mutableStateOf<Conversation?>(null) }
+    // As the list has it, so its name and picture are there at once.
+    var conversation by remember { mutableStateOf(tether.listed?.firstOrNull { it.id == conversationId }) }
+    /** Its messages have been read. */
+    var loadedOnce by remember(conversationId) { mutableStateOf(false) }
+    val cameIn = remember(conversationId) { System.currentTimeMillis() }
     var messages by remember { mutableStateOf<List<Message>>(emptyList()) }
     /** How many messages to show: more load as you scroll up to the oldest. */
     var limit by remember(conversationId) { mutableStateOf(PAGE) }
@@ -235,7 +243,6 @@ fun Chat(
     /** The newest message when you were last at the bottom: what came after it is counted on the way down. */
     var lastSeen by remember(conversationId) { mutableStateOf<String?>(null) }
     var recorder by remember { mutableStateOf<VoiceRecorder?>(null) }
-    var recordedMs by remember { mutableStateOf(0L) }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val picks = remember(conversationId) { tether.picks(conversationId) }
@@ -299,12 +306,6 @@ fun Chat(
     }
     val askMicrophone = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) startRecording() else error = "Tether needs the microphone to record."
-    }
-    LaunchedEffect(recorder) {
-        while (true) {
-            recordedMs = recorder?.elapsedMs() ?: break
-            delay(250)
-        }
     }
     DisposableEffect(conversationId) {
         // Several voice messages in a row play one after another.
@@ -370,7 +371,7 @@ fun Chat(
     val density = LocalDensity.current
     LaunchedEffect(conversationId, limit) {
         suspend fun reload() {
-            val opening = conversation == null
+            val opening = !loadedOnce
             val (loaded, newest) = withContext(Dispatchers.IO) {
                 runCatching {
                     // From where you left off, unless that's very far.
@@ -396,6 +397,7 @@ fun Chat(
             if (opened && !away && newest.isNotEmpty() && newest.first().id != messages.firstOrNull()?.id) following = true
             conversation = loaded
             messages = newest
+            loadedOnce = true
             withContext(Dispatchers.IO) { runCatching { client.markRead(conversationId) } }
             // On screen, so the others may hear it was read. Nothing waits
             // for that: on a bad connection it takes a while.
@@ -604,7 +606,7 @@ fun Chat(
                     onEditLast = {
                         messages.firstOrNull { editable(it) }?.let { editing = it; replyingTo = null }
                     },
-                    recordingMs = recorder?.let { recordedMs },
+                    recorder = recorder,
                     onRecord = {
                         val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
                             PackageManager.PERMISSION_GRANTED
@@ -697,7 +699,8 @@ fun Chat(
                     previous.body !is MessageBody.Notice &&
                     message.sentAt - previous.sentAt < RUN_GAP_MS &&
                     sameDay(previous.sentAt, message.sentAt)
-                Column(Modifier.animateItem()) {
+                // What comes while you're here fades in; the rest is just there.
+                Column(Modifier.animateItem(fadeInSpec = if (message.sentAt > cameIn) spring(stiffness = Spring.StiffnessMediumLow) else null)) {
                 if (day || new) ChatDivider(if (day) dayName(context, message.sentAt) else null, new)
                 MessageItem(
                     client, message, group,
@@ -754,7 +757,7 @@ fun Chat(
                 }
             }
         }
-        if (messages.isEmpty() && current?.state == ConversationState.ACTIVE) {
+        if (loadedOnce && messages.isEmpty() && current?.state == ConversationState.ACTIVE) {
             Column(Modifier.align(Alignment.Center).padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 Avatar(current.title, 80.dp, rememberPicture(tether, pictureId(current)))
                 Text(current.title, Modifier.padding(top = 12.dp), style = MaterialTheme.typography.titleLarge)
@@ -766,6 +769,7 @@ fun Chat(
                 )
             }
         }
+        ScrolledDay(list, away, Modifier.align(Alignment.TopCenter)) { index -> messages.getOrNull(index)?.sentAt }
         val missed = if (away) messages.takeWhile { it.id != lastSeen }.count { !it.outgoing } else 0
         // Not the column's own version, which this is inside too.
         androidx.compose.animation.AnimatedVisibility(
@@ -807,6 +811,29 @@ private fun typingText(typing: List<String>, group: Boolean): String = when {
     else -> "Several people are typing…"
 }
 
+/** The day of what's at the top, while scrolling through what's further up. */
+@Composable
+private fun ScrolledDay(list: LazyListState, away: Boolean, modifier: Modifier, sentAt: (Int) -> Long?) {
+    var shown by remember { mutableStateOf(false) }
+    LaunchedEffect(list.isScrollInProgress && away) {
+        if (list.isScrollInProgress && away) {
+            shown = true
+        } else {
+            delay(900)
+            shown = false
+        }
+    }
+    val context = LocalContext.current
+    val at by rememberUpdatedState(sentAt)
+    val day by remember { derivedStateOf { list.layoutInfo.visibleItemsInfo.lastOrNull()?.let { at(it.index) }?.let { dayName(context, it) } } }
+    // Not the column's own version, which this is inside too.
+    androidx.compose.animation.AnimatedVisibility(shown && day != null, modifier.padding(top = 8.dp), enter = fadeIn(), exit = fadeOut()) {
+        Surface(shape = CircleShape, color = MaterialTheme.colorScheme.surfaceContainerHigh, shadowElevation = 2.dp) {
+            Text(day.orEmpty(), Modifier.padding(horizontal = 14.dp, vertical = 6.dp), style = MaterialTheme.typography.labelMedium)
+        }
+    }
+}
+
 /** The day over its first message, and the line over what's new. */
 @Composable
 private fun ChatDivider(day: String?, new: Boolean) {
@@ -836,7 +863,7 @@ private fun SwipeToReply(enabled: Boolean, onReply: () -> Unit, content: @Compos
         // Harder to pull the further it goes.
         val next = (moved.value + delta * (1f - moved.value / (far * 2f))).coerceIn(0f, far * 1.5f)
         val now = next >= far
-        if (now && !ready) haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+        if (now && !ready) haptics.performHapticFeedback(HapticFeedbackType.GestureThresholdActivate)
         ready = now
         scope.launch { moved.snapTo(next) }
     }
@@ -1198,7 +1225,7 @@ private fun MessageItem(
                 if (answerable) {
                     // Choosing your current reaction again takes it back.
                     QuickReactions(mine, onMore = { close { picker = true } }) { emoji ->
-                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        haptics.performHapticFeedback(HapticFeedbackType.Confirm)
                         close { onReact(if (mine == emoji) null else emoji) }
                     }
                 }
@@ -1328,16 +1355,17 @@ private fun AlbumView(client: TetherClient, members: List<Message>, onSave: (Lis
     val (pictures, others) = all.partition { (_, attachment) -> attachment.viewable }
     val open = LocalViewer.current
     val pager = rememberPagerState { pictures.size }
+    val room = remember(pictures) { albumPage(pictures.map { it.second }) }
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         if (pictures.isNotEmpty()) {
-            Box(Modifier.clip(RoundedCornerShape(12.dp))) {
-                HorizontalPager(pager, Modifier.size(ALBUM_PAGE), pageSpacing = 8.dp) { page ->
+            Box(Modifier.clip(RoundedCornerShape(12.dp)).background(MaterialTheme.colorScheme.surfaceContainerHigh)) {
+                HorizontalPager(pager, Modifier.size(room), pageSpacing = 8.dp) { page ->
                     val (message, shown) = pictures[page]
                     val look = { open(Sight(shown, message)) }
                     if (shown.mime.startsWith("video/")) {
-                        VideoMessage(client, shown, look, onMenu, square = ALBUM_PAGE)
+                        VideoMessage(client, shown, look, onMenu, page = room)
                     } else {
-                        Picture(client, shown, look, onLongPress = onMenu, square = ALBUM_PAGE)
+                        Picture(client, shown, look, onLongPress = onMenu, page = room)
                     }
                 }
                 if (pictures.size > 1) {
@@ -1352,7 +1380,7 @@ private fun AlbumView(client: TetherClient, members: List<Message>, onSave: (Lis
             }
         }
         if (pictures.size > 1) {
-            Row(Modifier.width(ALBUM_PAGE), horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally)) {
+            Row(Modifier.width(room.width), horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally)) {
                 repeat(pictures.size) { page ->
                     val color = if (page == pager.currentPage) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
                     Box(Modifier.size(6.dp).background(color, CircleShape))
@@ -1365,9 +1393,6 @@ private fun AlbumView(client: TetherClient, members: List<Message>, onSave: (Lis
         all.mapNotNull { it.second.caption }.forEach { FormattedText(it) }
     }
 }
-
-/** How big each picture of an album is, swiping through them. */
-private val ALBUM_PAGE = 260.dp
 
 /** A run of messages from one person continues while they're this close together. */
 private const val RUN_GAP_MS = 5 * 60 * 1000L
@@ -1496,7 +1521,8 @@ private fun Composer(
     onCancelReply: () -> Unit,
     /** Up on a keyboard, in an empty box: change your last message. */
     onEditLast: () -> Unit,
-    recordingMs: Long?,
+    /** Running while a voice message is recorded. */
+    recorder: VoiceRecorder?,
     onRecord: () -> Unit,
     onCancelRecording: () -> Unit,
     onSendRecording: () -> Unit,
@@ -1507,6 +1533,9 @@ private fun Composer(
 ) {
     val focus = remember { FocusRequester() }
     val draft = field.text.toString()
+    /** The microphone button is held down. Let go early, or slid up, it records by itself. */
+    var held by remember { mutableStateOf(false) }
+    var slid by remember { mutableFloatStateOf(0f) }
     val take by rememberUpdatedState(picks::add)
     val pasted = remember {
         ReceiveContentListener { content ->
@@ -1549,15 +1578,6 @@ private fun Composer(
         error?.let {
             Text(it, Modifier.padding(horizontal = 16.dp).semantics { liveRegion = LiveRegionMode.Polite }, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
         }
-        if (recordingMs != null) {
-            Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onCancelRecording) { Icon(Icons.Default.Delete, "Throw Away the Recording") }
-                Text("●", color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(horizontal = 8.dp))
-                Text("Recording ${formatDuration(recordingMs)}", Modifier.weight(1f))
-                FilledIconButton(onSendRecording) { Icon(Icons.AutoMirrored.Filled.Send, "Send") }
-            }
-            return@Column
-        }
         // "@" and the start of a name, right before the cursor: whom it could be.
         val typed = draft.take(field.selection.start)
         val mention = Regex("(?:^|\\s)@([A-Za-z0-9_.]*)$").find(typed)?.groupValues?.get(1)?.lowercase()
@@ -1592,6 +1612,11 @@ private fun Composer(
         if (picks.any) PickedRow(picks, onLook)
         // The buttons stay at the bottom as the text grows.
         Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.Bottom) {
+            if (recorder != null && !held) {
+                RecordingBar(recorder, false, 0f, onCancelRecording, Modifier.weight(1f))
+            } else Box(Modifier.weight(1f)) {
+            // Under the recording it's still there: the keyboard would go with it, and the button from under the finger.
+            Row(Modifier.alpha(if (recorder != null) 0f else 1f), verticalAlignment = Alignment.Bottom) {
             var attaching by remember { mutableStateOf(false) }
             IconButton({ attaching = true }, Modifier.padding(bottom = 4.dp), enabled = enabled) {
                 Icon(Icons.Default.Add, "Send a File")
@@ -1625,13 +1650,17 @@ private fun Composer(
                     }
                 },
             )
-            if (draft.isBlank() && !picks.any) {
-                FilledIconButton(onRecord, Modifier.padding(start = 8.dp, bottom = 4.dp).size(48.dp), enabled = enabled) {
-                    Icon(Icons.Default.Mic, "Record a Voice Message")
-                }
+            }
+            if (recorder != null) RecordingBar(recorder, true, slid, onCancelRecording, Modifier.matchParentSize())
+            }
+            val beside = Modifier.padding(start = 8.dp, bottom = 4.dp)
+            if (held || recorder == null && draft.isBlank() && !picks.any) {
+                RecordButton(recorder, held, enabled, onRecord, { held = it }, { slid = it }, onCancelRecording, onSendRecording, beside)
+            } else if (recorder != null) {
+                FilledIconButton(onSendRecording, beside.size(48.dp)) { Icon(Icons.AutoMirrored.Filled.Send, "Send") }
             } else {
                 // Once everything that's meant to go is ready.
-                FilledIconButton(onSend, Modifier.padding(start = 8.dp, bottom = 4.dp).size(48.dp), enabled = enabled && picks.preparing.isEmpty()) {
+                FilledIconButton(onSend, beside.size(48.dp), enabled = enabled && picks.preparing.isEmpty()) {
                     Icon(Icons.AutoMirrored.Filled.Send, "Send")
                 }
             }
