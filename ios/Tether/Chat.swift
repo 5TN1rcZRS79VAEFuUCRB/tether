@@ -633,8 +633,9 @@ private struct FollowNewest: ViewModifier {
 
     func body(content: Content) -> some View {
         let moved = content.onChange(of: newest?.id) { old, _ in
-            // Not while reading further up, unless you sent it.
-            guard following || newest?.outgoing == true else { return }
+            // Not while reading further up, unless you sent it. The first ones
+            // to load weren't sent just now.
+            guard following || old != nil && newest?.outgoing == true else { return }
             following = true
             if old == nil {
                 begun = true
