@@ -3,6 +3,11 @@ name: Android
 on:
   push:
     branches: [main]
+    # Words about the app, not the app.
+    paths-ignore:
+      - '*.md'
+      - docs/**
+      - LICENSE
   pull_request:
 
 # Pushes to main build on our own server (tether-arch: warm caches, many

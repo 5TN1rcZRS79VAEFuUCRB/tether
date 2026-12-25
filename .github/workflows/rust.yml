@@ -3,6 +3,11 @@ name: Rust
 on:
   push:
     branches: [main]
+    # Words about the app, not the app.
+    paths-ignore:
+      - '*.md'
+      - docs/**
+      - LICENSE
   pull_request:
 
 env:

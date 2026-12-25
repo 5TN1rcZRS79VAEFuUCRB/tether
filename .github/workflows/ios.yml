@@ -9,6 +9,7 @@ on:
     # Nothing the app's tests would see.
     paths-ignore:
       - '*.md'
+      - docs/**
       - LICENSE
       - ios/screenshots.sh
       - ios/Tests/store/**
