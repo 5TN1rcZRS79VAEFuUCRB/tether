@@ -164,6 +164,14 @@ pub struct LivekitConfig {
     pub api_url: String,
     pub api_key: String,
     pub api_secret: String,
+    /// How long someone taken out of a conversation has to be put back in
+    /// before they're put out of its calls.
+    #[serde(default = "back_seconds")]
+    pub back_seconds: u64,
+}
+
+fn back_seconds() -> u64 {
+    20
 }
 
 fn default_listen() -> SocketAddr {

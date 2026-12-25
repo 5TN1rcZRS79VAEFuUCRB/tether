@@ -233,6 +233,17 @@ pub fn take_out(connection: &Connection, device: &DeviceRef) -> AppResult<(Vec<S
     Ok((groups, deliveries))
 }
 
+/// Those that aren't in the conversations named with them (any more).
+pub fn still_gone(connection: &Connection, mut gone: Vec<(String, DeviceRef)>) -> AppResult<Vec<(String, DeviceRef)>> {
+    let mut there = Vec::new();
+    for (group_id, device) in &gone {
+        there.push(is_member(connection, group_id, &device.device_id)?);
+    }
+    let mut there = there.into_iter();
+    gone.retain(|_| there.next() == Some(false));
+    Ok(gone)
+}
+
 /// Forget the conversations nobody is in any more: everyone's devices were
 /// signed out or their accounts deleted.
 pub fn forget_empty(connection: &Connection) -> AppResult<usize> {
@@ -332,7 +343,7 @@ pub fn commit(
     group_id_hex: &str,
     commit: &[u8],
     welcome: Option<&[u8]>,
-) -> AppResult<(u64, Vec<Delivery>)> {
+) -> AppResult<(u64, Vec<Delivery>, Vec<DeviceRef>)> {
     let group_id = parse_group_id(group_id_hex)?;
     let message = MlsMessageIn::tls_deserialize_exact(commit)
         .map_err(|_| AppError::bad_request("bad_message", "Malformed commit."))?;
@@ -429,7 +440,7 @@ pub fn commit(
         }
     }
     transaction.commit()?;
-    Ok((new_epoch, deliveries))
+    Ok((new_epoch, deliveries, before.difference(&after).cloned().collect()))
 }
 
 /// Check a proposal (such as "remove me"), remember it so the commit that

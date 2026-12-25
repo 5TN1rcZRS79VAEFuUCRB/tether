@@ -40,6 +40,10 @@ pub struct Deleted {
     pub blobs: Vec<String>,
     /// For the people it had conversations with.
     pub deliveries: Vec<Delivery>,
+    /// Its devices, whose connections end.
+    pub devices: Vec<String>,
+    /// The conversations they were in, whose calls they leave.
+    pub calls: Vec<(String, DeviceRef)>,
 }
 
 /// Delete an account: its devices leave every conversation (the other
@@ -58,9 +62,12 @@ pub fn delete_account(connection: &mut Connection, username: &str) -> AppResult<
         .prepare("SELECT device_id FROM devices WHERE user_id = ?1")?
         .query_map(params![user_id], |row| row.get(0))?
         .collect::<Result<_, _>>()?;
+    let mut calls = Vec::new();
     for device_id in &devices {
         let device = DeviceRef { user_id: user_id.clone(), device_id: device_id.clone() };
-        deliveries.extend(ds::take_out(&transaction, &device)?.1);
+        let (groups, told) = ds::take_out(&transaction, &device)?;
+        calls.extend(groups.into_iter().map(|group_id| (group_id, device.clone())));
+        deliveries.extend(told);
         transaction.execute("DELETE FROM inbox WHERE device_id = ?1", params![device_id])?;
     }
     let blobs: Vec<String> = transaction
@@ -69,13 +76,15 @@ pub fn delete_account(connection: &mut Connection, username: &str) -> AppResult<
         .collect::<Result<_, _>>()?;
     transaction.execute("DELETE FROM blobs WHERE owner_user_id = ?1", params![user_id])?;
     transaction.execute("DELETE FROM blocks WHERE user_id = ?1 OR blocked_user_id = ?1", params![user_id])?;
+    transaction.execute("DELETE FROM reached WHERE user_id = ?1 OR other_user_id = ?1", params![user_id])?;
+    transaction.execute("DELETE FROM links WHERE approver_user_id = ?1", params![user_id])?;
     // Devices, sessions and key packages go with the user.
     transaction.execute("DELETE FROM users WHERE user_id = ?1", params![user_id])?;
     transaction.execute("DELETE FROM reports WHERE reporter_user_id = ?1", params![user_id])?;
     transaction.commit()?;
     // Its own devices were in those conversations too.
     deliveries.retain(|delivery| !devices.contains(&delivery.device_id));
-    Ok(Some(Deleted { blobs, deliveries }))
+    Ok(Some(Deleted { blobs, deliveries, devices, calls }))
 }
 
 pub fn run(db: &Db, blob_dir: &Path, action: Action) -> anyhow::Result<()> {

@@ -262,6 +262,25 @@ impl AppState {
         self.pusher.wake(&self.db, &delivery).await;
     }
 
+    /// Devices aren't in these conversations any more, so neither in their
+    /// calls. Not at once: one that lost track of a group is taken out and put
+    /// back in, which mustn't end its call. Whoever is really gone hears
+    /// nothing in the meantime, as the others have new keys.
+    fn put_out_of_calls(&self, gone: Vec<(String, DeviceRef)>) {
+        let Some(livekit) = self.config.livekit.clone().filter(|_| !gone.is_empty()) else { return };
+        let (http, db) = (self.http.clone(), self.db.clone());
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(livekit.back_seconds)).await;
+            let out = async {
+                let gone = db.call(move |connection| ds::still_gone(connection, gone)).await?;
+                livekit::put_out(&http, &livekit, &gone).await
+            };
+            if let Err(error) = out.await {
+                tracing::warn!("couldn't put them out of calls: {}", error.body.message);
+            }
+        });
+    }
+
     /// A message went over the live connection, which a phone may have left
     /// a moment ago without either end knowing: if it's still here after a
     /// while, push after all.
@@ -1048,12 +1067,14 @@ async fn send_commit(
     Json(request): Json<SendCommit>,
 ) -> AppResult<Json<CommitAccepted>> {
     let crypto = state.crypto.clone();
-    let (epoch, deliveries) = state
+    let group = group_id.clone();
+    let (epoch, deliveries, gone) = state
         .db
         .call(move |connection| {
             ds::commit(connection, &crypto, &caller, &group_id, &request.commit, request.welcome.as_deref())
         })
         .await?;
+    state.put_out_of_calls(gone.into_iter().map(|device| (group.clone(), device)).collect());
     state.deliver(deliveries).await;
     Ok(Json(CommitAccepted { epoch }))
 }
@@ -1258,6 +1279,22 @@ async fn stream(State(state): State<AppState>, Auth(caller): Auth, upgrade: WebS
 /// Every app answers pings, so this long without a word means it's gone.
 const STREAM_SILENCE: Duration = Duration::from_secs(60);
 
+/// Whether a device may still be here: it wasn't signed out, nor its account
+/// deleted or banned (which happens in another process).
+async fn may_stay(db: &Db, device_id: &str) -> bool {
+    let device_id = device_id.to_owned();
+    db.call(move |connection| {
+        Ok(connection.query_row(
+            "SELECT EXISTS (SELECT 1 FROM devices d JOIN users u ON u.user_id = d.user_id
+             WHERE d.device_id = ?1 AND d.removed = 0 AND u.banned = 0)",
+            params![device_id],
+            |row| row.get(0),
+        )?)
+    })
+    .await
+    .unwrap_or(true)
+}
+
 /// Tell the device something. `false` if it takes nothing any more.
 async fn tell(socket: &mut WebSocket, message: Message) -> bool {
     matches!(tokio::time::timeout(STREAM_SILENCE, socket.send(message)).await, Ok(Ok(())))
@@ -1304,7 +1341,7 @@ async fn run_stream(
                 }
             }
             _ = ping.tick() => {
-                if heard.elapsed() >= STREAM_SILENCE {
+                if heard.elapsed() >= STREAM_SILENCE || !may_stay(db, device_id).await {
                     break;
                 }
                 if !tell(&mut socket, Message::Ping(Bytes::new())).await {
@@ -1646,7 +1683,7 @@ async fn recover(
     }
     check_uuid(&request.device_id)?;
     check_new_device(&request.device)?;
-    let (session, deliveries, old) = state
+    let (session, deliveries, old, calls) = state
         .db
         .call(move |connection| {
             let transaction = connection.transaction()?;
@@ -1663,10 +1700,11 @@ async fn recover(
                 .query_map(params![user_id], |row| row.get(0))?
                 .collect::<Result<_, _>>()?;
             let mut groups = std::collections::BTreeSet::new();
-            let mut deliveries = Vec::new();
+            let (mut deliveries, mut calls) = (Vec::new(), Vec::new());
             for device in &old {
                 let device = DeviceRef { user_id: user_id.clone(), device_id: device.clone() };
                 let (theirs, told) = ds::take_out(&transaction, &device)?;
+                calls.extend(theirs.iter().map(|group_id| (group_id.clone(), device.clone())));
                 groups.extend(theirs);
                 deliveries.extend(told);
                 sign_out(&transaction, &device.device_id)?;
@@ -1682,10 +1720,11 @@ async fn recover(
             let device = DeviceRef { user_id, device_id: request.device_id.clone() };
             let session = new_session(&transaction, &device)?;
             transaction.commit()?;
-            Ok((session, deliveries, old))
+            Ok((session, deliveries, old, calls))
         })
         .await?;
     old.iter().for_each(|device| state.notifier.close(device));
+    state.put_out_of_calls(calls);
     state.deliver(deliveries).await;
     Ok(Json(session))
 }
@@ -1699,6 +1738,11 @@ fn sign_out(connection: &Connection, device_id: &str) -> AppResult<()> {
     for table in ["sessions", "key_packages", "inbox", "rejoins"] {
         connection.execute(&format!("DELETE FROM {table} WHERE device_id = ?1"), params![device_id])?;
     }
+    // It may have let another device in just before, to come back with.
+    connection.execute(
+        "DELETE FROM links WHERE approver_user_id = (SELECT user_id FROM devices WHERE device_id = ?1)",
+        params![device_id],
+    )?;
     Ok(())
 }
 
@@ -1737,7 +1781,7 @@ async fn remove_device(
 ) -> AppResult<StatusCode> {
     let device = DeviceRef { user_id: caller.user_id, device_id };
     let gone = device.device_id.clone();
-    let deliveries = state
+    let (deliveries, calls) = state
         .db
         .call(move |connection| {
             let transaction = connection.transaction()?;
@@ -1751,13 +1795,14 @@ async fn remove_device(
             if devices.len() == 1 {
                 return Err(AppError::conflict("last_device", "This is your only device."));
             }
-            let (_, deliveries) = ds::take_out(&transaction, &device)?;
+            let (groups, deliveries) = ds::take_out(&transaction, &device)?;
             sign_out(&transaction, &device.device_id)?;
             transaction.commit()?;
-            Ok(deliveries)
+            Ok((deliveries, groups.into_iter().map(|group_id| (group_id, device.clone())).collect()))
         })
         .await?;
     state.notifier.close(&gone);
+    state.put_out_of_calls(calls);
     state.deliver(deliveries).await;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -1876,7 +1921,7 @@ async fn call_token(
     if !member {
         return Err(AppError::forbidden("not_member", "You're not in this conversation."));
     }
-    let room = format!("tether-{}-{}", request.group_id, request.call_id.to_lowercase());
+    let room = livekit::room_name(&request.group_id, &request.call_id.to_lowercase());
     let identity = proto::credential_identity(&caller.user_id, &caller.device_id);
     livekit::ensure_room(&state.http, &livekit, &room).await?;
     let token = livekit::join_token(&livekit, &room, &identity, &username)?;
@@ -1896,7 +1941,7 @@ async fn ongoing_call(
     if !state.db.call(move |connection| ds::is_member(connection, &group_id, &device_id)).await? {
         return Err(AppError::forbidden("not_member", "You're not in this conversation."));
     }
-    let prefix = format!("tether-{}-", request.group_id);
+    let prefix = livekit::room_name(&request.group_id, "");
     let rooms = livekit::live_rooms(&state.http, &livekit, &prefix).await?;
     let call_ids = rooms
         .iter()
@@ -2095,6 +2140,8 @@ async fn delete_account(
         })
         .await?;
     if let Some(deleted) = deleted {
+        deleted.devices.iter().for_each(|device| state.notifier.close(device));
+        state.put_out_of_calls(deleted.calls);
         for blob in deleted.blobs {
             delete_blob_file(&state, Some(blob)).await;
         }
