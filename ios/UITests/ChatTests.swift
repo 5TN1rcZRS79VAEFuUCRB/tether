@@ -574,6 +574,93 @@ final class ChatTests: XCTestCase {
         wait(app.buttons["Create an Account"])
     }
 
+    /// What saves a step here and there: a keyboard's Return, what's in a
+    /// message's menu, looking into a chat from the list, and a shared screen
+    /// that stays while you're in the chat.
+    func testTouches() {
+        // One of them not working says nothing about the next.
+        continueAfterFailure = true
+        app.launch()
+        // The other test deletes its account in the end, if it gets that far.
+        if app.buttons["Create an Account"].waitForExistence(timeout: 20) {
+            app.buttons["Create an Account"].tap()
+            let username = app.textFields["Username"]
+            wait(username)
+            username.tap()
+            username.typeText("carol")
+            app.buttons["Agree and Create Account"].tap()
+            wait(app.buttons["New Chat"])
+            tapTop(newChat)
+            let them = app.textFields["Their Username"]
+            wait(them)
+            them.tap()
+            them.typeText("bob")
+            app.buttons["Start"].tap()
+        } else {
+            app.staticTexts["bob"].firstMatch.tap()
+        }
+        let message = app.textViews["message"]
+        wait(message)
+        message.tap()
+        message.typeText("look at https://example.org please")
+        app.typeKey(.return, modifierFlags: [])
+        let mine = app.scrollViews.staticTexts["look at https://example.org please"].firstMatch
+        if !mine.waitForExistence(timeout: 5) {
+            shot("12-return")
+            XCTFail("Return on a keyboard sends")
+            app.buttons["Send"].tap()
+            wait(mine, 10)
+        }
+        sleep(2)
+        hold(mine, for: app.buttons["Copy Link"])
+        shot("12-menu")
+        app.buttons["Copy Link"].tap()
+        sleep(1)
+        hold(mine, for: app.buttons["Select Text"])
+        app.buttons["Select Text"].tap()
+        wait(app.textViews["select text"], 10)
+        sleep(2)
+        shot("12-select-text")
+        XCTAssertFalse(app.keyboards.firstMatch.exists, "there's nothing to type")
+        app.buttons["Done"].firstMatch.tap()
+
+        app.terminate()
+        app.launch()
+        wait(app.staticTexts["bob"])
+        hold(app.staticTexts["bob"].firstMatch, for: app.buttons["Mark as Unread"])
+        sleep(1)
+        shot("12-peek")
+        app.buttons["Pin"].firstMatch.tap()
+        wait(app.images["Pinned"], 10)
+        app.staticTexts["bob"].firstMatch.tap()
+        wait(message)
+
+        tapTop(app.buttons["Call"])
+        wait(app.buttons["Full Screen"])
+        app.buttons["Mute"].tap()
+        wait(app.buttons["Unmute"], 10)
+        app.buttons["Full Screen"].tap()
+        // Once the buttons are gone.
+        wait(app.images["You're muted"], 20)
+        shot("12-muted")
+        app.buttons["Exit Full Screen"].tap()
+        wait(app.buttons["Full Screen"])
+        tapBeside(app.buttons["Back to Chat"], dx: 0, dy: 16)
+        let watched = app.buttons["Watching bob"]
+        wait(watched, 10)
+        sleep(1)
+        shot("12-watching")
+        XCTAssert(app.navigationBars.buttons["Video Call"].isHittable, "it isn't over the chat's buttons")
+        watched.press(forDuration: 0.1, thenDragTo: message)
+        sleep(1)
+        shot("12-watching-below")
+        XCTAssertLessThanOrEqual(watched.frame.maxY, message.frame.minY, "nor over the message box")
+        watched.tap()
+        wait(app.buttons["Full Screen"], 10)
+        app.buttons["Hang Up"].tap()
+        wait(message, 10)
+    }
+
     /// Another device joins the account with the code it shows (which Bob
     /// passes on here), and is in the list then.
     private func linkLaptop() {
