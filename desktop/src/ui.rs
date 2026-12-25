@@ -1331,7 +1331,8 @@ impl Ui {
     /// Open that conversation in the list, counted from the top.
     fn open_nth(self: &Rc<Self>, nth: usize) {
         let rows = self.rows.borrow();
-        let id = rows.iter().filter(|(_, row)| row.is_visible()).nth(nth).map(|(shown, _)| shown.conversation.id.clone());
+        let id =
+            rows.iter().filter(|(_, row)| row.is_visible()).nth(nth).map(|(shown, _)| shown.conversation.id.clone());
         drop(rows);
         if let Some(id) = id {
             self.view(&id);
