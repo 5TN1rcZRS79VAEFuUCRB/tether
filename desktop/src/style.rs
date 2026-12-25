@@ -69,6 +69,17 @@ const CSS: &str = r#"
     padding: 8px 10px;
     border-radius: 12px;
 }
+/* Legible over the others. */
+.chat-row.dragged {
+    background: var(--sidebar-bg-color);
+}
+/* Where a chat goes that's being dragged. */
+.chat-row.drop-above {
+    box-shadow: inset 0 2px var(--accent-color);
+}
+.chat-row.drop-below {
+    box-shadow: inset 0 -2px var(--accent-color);
+}
 .chat-title {
     font-weight: 500;
 }
@@ -100,6 +111,20 @@ const CSS: &str = r#"
 .unread .chat-time {
     color: var(--accent-color);
     opacity: 1;
+}
+button.join-call {
+    min-height: 0;
+    padding: 1px 9px;
+    border-radius: 999px;
+    font-size: 0.8em;
+    background-color: #26a269;
+    color: white;
+}
+button.join-call:hover {
+    background-color: #2eb97a;
+}
+.in-call {
+    color: #26a269;
 }
 /* GTK's own drawing (4.24) can leave a row of the last chat's name behind
    when another takes its place. Every other chat has this shade, which can't

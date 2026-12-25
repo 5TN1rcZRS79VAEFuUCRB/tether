@@ -319,6 +319,9 @@ async fn calls_ring_and_share_a_key() {
     }
     assert!(rang, "bob's device rang");
 
+    let ongoing = |client: &tether_core::Client| client.ongoing_calls().unwrap().get(&dm).cloned();
+    assert_eq!((ongoing(&alice), ongoing(&bob)), (Some(call.call_id.clone()), Some(call.call_id.clone())));
+
     let joined = bob.join_call(&dm, &call.call_id).await.unwrap();
     assert!(call.started && !joined.started);
     assert_eq!(joined.key, call.key, "both sides derive the same media key");
@@ -359,6 +362,7 @@ async fn calls_ring_and_share_a_key() {
             )
         };
     assert!(call_ended(&alice, &call.call_id) && call_ended(&bob, &call.call_id));
+    assert_eq!((ongoing(&alice), ongoing(&bob)), (None, None));
     let second = alice.start_call(&dm, false).await.unwrap();
     assert_ne!(second.call_id, call.call_id, "an ended call isn't joined again");
     sync_all(&[&bob, &bob_phone_two]).await;
@@ -982,6 +986,7 @@ async fn pinned_chats_come_first_and_muting_is_remembered() {
     let alice = server.register("alice", "laptop").await;
     let _bob = server.register("bob", "phone").await;
     let _carol = server.register("carol", "phone").await;
+    let _dave = server.register("dave", "phone").await;
     let bob = alice.start_dm("bob").await.unwrap();
     alice.send_text(&bob, "first").await.unwrap();
     let carol = alice.start_dm("carol").await.unwrap();
@@ -993,8 +998,30 @@ async fn pinned_chats_come_first_and_muting_is_remembered() {
     alice.send_text(&carol, "third").await.unwrap();
     assert_eq!(order(), ["bob", "carol"], "newer messages don't pass a pinned chat");
     assert!(alice.conversation(&bob).unwrap().pinned && !alice.conversation(&carol).unwrap().pinned);
-    alice.set_pinned(&bob, false).unwrap();
+
+    // In the order they were put in, whatever's new in them.
+    alice.set_pinned(&carol, true).unwrap();
     assert_eq!(order(), ["carol", "bob"]);
+    alice.order_pinned(&[bob.clone(), carol.clone()]).unwrap();
+    alice.send_text(&carol, "fourth").await.unwrap();
+    assert_eq!(order(), ["bob", "carol"]);
+    let dave = alice.start_dm("dave").await.unwrap();
+    alice.send_text(&dave, "fifth").await.unwrap();
+    assert_eq!(order(), ["bob", "carol", "dave"], "one that isn't pinned stays under them");
+    alice.set_pinned(&dave, true).unwrap();
+    assert_eq!(order(), ["bob", "carol", "dave"], "and so does one pinned later");
+    alice.set_pinned(&dave, false).unwrap();
+    alice.order_pinned(std::slice::from_ref(&dave)).unwrap();
+    assert!(!alice.conversation(&dave).unwrap().pinned, "that doesn't pin it");
+    alice.set_pinned(&carol, false).unwrap();
+    alice.set_pinned(&bob, false).unwrap();
+    assert_eq!(order(), ["dave", "carol", "bob"]);
+
+    // What the app keeps for itself is the last thing it said.
+    assert_eq!(alice.kept("open").unwrap(), None);
+    alice.keep("open", &bob).unwrap();
+    alice.keep("open", &carol).unwrap();
+    assert_eq!(alice.kept("open").unwrap(), Some(carol.clone()));
 
     // Marked as unread, a chat stands out until it's read, without a number.
     let marked = || (alice.conversation(&bob).unwrap().marked_unread, alice.unread_total().unwrap());

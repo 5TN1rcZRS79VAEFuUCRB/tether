@@ -78,10 +78,14 @@ See the [privacy policy](PRIVACY.md) for what the server keeps.
   message is edited, and go when it's deleted or read on another device.
   Reactions to your messages, and mentions in groups you muted, count too;
   what they show is up to you, on each device: name and message, just the
-  name, or neither. A missed call offers to call back. Push notifications
+  name, or neither. A missed call offers to call back. On the desktop, Do Not
+  Disturb (in the main menu, and the tray's) keeps them and the ringing away
+  for a while, and on Windows only what's meant for you makes a sound while a
+  game or a film has the whole screen. Push notifications
   only wake the app and carry nothing but ids.
 - **Finding your way**: the box over the chats finds them by name or by who's
-  in them, finds messages in all of them by their words, and starts a chat
+  in them, finds people from your groups (on the desktop), finds messages in
+  all of them by their words, and starts a chat
   with a username you haven't talked to yet. Someone who isn't here can be
   sent an invitation from a new chat, or from the account page on the phones.
   What you were writing stays in its chat, also after the app was closed (in
@@ -107,6 +111,9 @@ See the [privacy policy](PRIVACY.md) for what the server keeps.
   pictures, files and text into a chat; the first few are in the share sheet itself. On the desktop,
   point at a message for its buttons, drop files on a chat to send them, and
   press Ctrl+? for the keyboard shortcuts.
+  The list there says where there's a call to join and where someone mentioned you.
+  Pinned chats go where you drag them.
+  The chat that was open when you quit is open again the next time.
   Searching happens on the device, in its encrypted database: the server never
   hears what you look for.
 - **Updates**: the apps ask their own Tether server about newer versions, not
