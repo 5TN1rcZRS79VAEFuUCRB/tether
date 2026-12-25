@@ -452,7 +452,7 @@ impl Capture {
         gst::init()?;
         // decodebin only links up reliably at the top level, so the camera
         // joins the parsed pipeline rather than the other way round.
-        // Each camera in turn, until one gets as far as delivering a picture.
+        // Each camera in turn, until one delivers a picture.
         let mut failures = Vec::new();
         for (name, source) in camera_sources()? {
             let pipeline = parse(&format!(
@@ -471,12 +471,16 @@ impl Capture {
             let preferred: gst::Caps =
                 format!("image/jpeg,{size}; video/x-raw,{size}; image/jpeg; video/x-raw").parse()?;
             source.link_filtered(&decode, &preferred)?;
-            match Self::check_camera(&pipeline) {
+            match Self::try_camera(&pipeline, &outputs.wanted) {
                 Ok(()) => {
                     tracing::info!(camera = name, "starting the camera");
                     return Self::run(pipeline, outputs, 2, "camera", None);
                 }
                 Err(error) => {
+                    let _ = pipeline.set_state(gst::State::Null);
+                    if outputs.wanted.strong_count() == 0 {
+                        return Err(anyhow!("The camera isn't wanted any more."));
+                    }
                     tracing::warn!(camera = name, "camera won't start: {error}");
                     failures.push(error);
                 }
@@ -488,17 +492,28 @@ impl Capture {
         Err(anyhow!("Couldn't start the camera: {}", failures.join("; ")))
     }
 
-    /// Start a camera's pipeline briefly, frames going nowhere, to see that it
-    /// works; it's left stopped either way.
-    fn check_camera(pipeline: &gst::Pipeline) -> Result<(), String> {
-        let started = pipeline.set_state(gst::State::Paused);
-        let (result, _, _) = pipeline.state(gst::ClockTime::from_seconds(5));
-        let error = bus_error(pipeline);
-        let _ = pipeline.set_state(gst::State::Null);
-        match (error, started.and(result)) {
-            (Some(error), _) => Err(error),
-            (None, Err(_)) => Err("it wouldn't open".into()),
-            (None, Ok(_)) => Ok(()),
+    /// Start a camera and wait for its first picture. It goes on running then:
+    /// started a second time, one that sends its pictures uncompressed isn't
+    /// linked to the rest any more ("not-linked"), as the pipeline's
+    /// description only does that once.
+    fn try_camera(pipeline: &gst::Pipeline, wanted: &Weak<()>) -> Result<(), String> {
+        let sink =
+            pipeline.by_name("sink").and_then(|sink| sink.downcast::<gst_app::AppSink>().ok()).ok_or("no appsink")?;
+        let started = pipeline.set_state(gst::State::Playing);
+        let asked = Instant::now();
+        loop {
+            if sink.try_pull_sample(gst::ClockTime::from_mseconds(100)).is_some() {
+                return Ok(());
+            }
+            if let Some(error) = bus_error(pipeline) {
+                return Err(error);
+            }
+            if started.is_err() || sink.is_eos() {
+                return Err("it wouldn't open".into());
+            }
+            if wanted.strong_count() == 0 || asked.elapsed() >= Duration::from_secs(5) {
+                return Err("it sends no pictures".into());
+            }
         }
     }
 
