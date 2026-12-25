@@ -27,7 +27,7 @@ use gtk::glib::{self, clone};
 use tether_core::{CallJoin, ConversationKind};
 
 use self::{
-    engine::{Connection, Engine, Update},
+    engine::{Connection, Engine, Switches, Update},
     ring::{Ringer, Sound},
     view::{CallWindow, ME},
 };
@@ -93,10 +93,13 @@ struct Active {
     /// This device's identity in the room.
     identity: RefCell<String>,
     engine: RefCell<Option<Arc<Engine>>>,
+    switches: Arc<Switches>,
     window: Rc<CallWindow>,
     names: RefCell<HashMap<String, String>>,
     someone_came: Cell<bool>,
     over: Cell<bool>,
+    /// Told when it's over, so that joining it stops.
+    hung_up: Arc<tokio::sync::Notify>,
     /// The other side ended it: when they're gone from the room, that's it.
     ended: Cell<bool>,
     /// The connection was lost for good and this device is joining again.
@@ -186,10 +189,12 @@ impl Calls {
             call_id: RefCell::new(call_id.clone()),
             identity: RefCell::default(),
             engine: RefCell::default(),
+            switches: Arc::default(),
             window,
             names: RefCell::default(),
             someone_came: Cell::new(false),
             over: Cell::new(false),
+            hung_up: Arc::default(),
             ended: Cell::new(false),
             rejoining: Cell::new(false),
             comings: Cell::new(0),
@@ -226,9 +231,7 @@ impl Calls {
             #[weak]
             active,
             move |button| {
-                if let Some(engine) = active.engine.borrow().as_ref() {
-                    engine.set_microphone(button.is_active());
-                }
+                active.switches.set_microphone(button.is_active());
                 active.window.set_muted(ME, !button.is_active());
                 // Talking means listening too.
                 if button.is_active() && active.window.deafen.is_active() {
@@ -250,8 +253,9 @@ impl Calls {
                 } else if active.mic_before_deafen.replace(false) {
                     microphone.set_active(true);
                 }
+                active.switches.set_deafened(deafened);
                 if let Some(engine) = active.engine.borrow().as_ref() {
-                    engine.set_deafened(deafened);
+                    engine.deafened();
                 }
             }
         ));
@@ -313,14 +317,13 @@ impl Calls {
                     return;
                 }
             };
-            *active.engine.borrow_mut() = Some(engine.clone());
-            // Pressed while it was connecting.
-            engine.set_microphone(active.window.microphone.is_active());
-            engine.set_deafened(active.window.deafen.is_active());
             if active.over.get() {
                 rt::run(async move { engine.leave().await }).await;
                 return;
             }
+            *active.engine.borrow_mut() = Some(engine.clone());
+            // Pressed just as it connected.
+            engine.deafened();
             if !engine.has_microphone() {
                 active.window.microphone.set_sensitive(false);
                 active.window.set_muted(ME, true);
@@ -419,16 +422,19 @@ impl Calls {
         let client = self.ui().context("the window is gone")?.client.clone();
         let id = active.conversation_id.clone();
         let call_id = active.call_id.borrow().clone().context("no call")?;
+        let (switches, hung_up) = (active.switches.clone(), active.hung_up.clone());
         let (identity, connected) = rt::run(async move {
-            tokio::time::timeout(REJOIN_TRY, async move {
+            let joining = tokio::time::timeout(REJOIN_TRY, async move {
                 let join = match started {
                     Some(join) => join,
                     None => client.join_call(&id, &call_id).await?,
                 };
-                anyhow::Ok((join.identity.clone(), Engine::connect(&join).await?))
-            })
-            .await
-            .unwrap_or_else(|_| Err(anyhow::anyhow!("it took too long")))
+                anyhow::Ok((join.identity.clone(), Engine::connect(&join, switches).await?))
+            });
+            tokio::select! {
+                joined = joining => joined.unwrap_or_else(|_| Err(anyhow::anyhow!("it took too long"))),
+                () = hung_up.notified() => Err(anyhow::anyhow!("hung up meanwhile")),
+            }
         })
         .await?;
         *active.identity.borrow_mut() = identity;
@@ -477,8 +483,7 @@ impl Calls {
             return None;
         }
         tracing::info!("back in the call");
-        engine.set_microphone(window.microphone.is_active());
-        engine.set_deafened(window.deafen.is_active());
+        engine.deafened();
         window.videos_stopped();
         let here = engine.identities();
         *active.engine.borrow_mut() = Some(engine);
@@ -754,6 +759,7 @@ impl Calls {
     pub fn hang_up(self: &Rc<Self>, _reason: Option<&str>) {
         let Some(active) = self.active.borrow_mut().take() else { return };
         active.over.set(true);
+        active.hung_up.notify_one();
         active.ringback.borrow_mut().take();
         // By what's on screen: while reconnecting, the room itself is empty.
         // Who never got into someone else's call can't tell who's there.
