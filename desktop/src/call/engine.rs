@@ -1087,6 +1087,8 @@ impl Engine {
     }
 
     pub async fn leave(&self) {
+        // First: when Tether quits, there isn't much time.
+        microphone::remember();
         self.camera.lock().await.take();
         if let Some(share) = self.screen.lock().await.take() {
             share.stop(self).await;
@@ -1104,7 +1106,6 @@ impl Engine {
             Err(_) => tracing::warn!("leaving the call took too long"),
         }
         self.switches.use_microphone(None);
-        microphone::remember();
     }
 }
 
