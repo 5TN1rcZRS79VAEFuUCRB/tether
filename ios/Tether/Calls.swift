@@ -566,6 +566,8 @@ final class Calls: NSObject {
     /// While the sound comes from the earpiece, the screen goes dark at the
     /// ear, so the cheek presses nothing.
     private func watchEar() {
+        // A voice message does, too.
+        if active == nil, VoicePlayer.shared.watchesEar { return }
         let outputs = AVAudioSession.sharedInstance().currentRoute.outputs
         let earpiece = active?.speaker == false && outputs.contains { $0.portType == .builtInReceiver }
         if UIDevice.current.isProximityMonitoringEnabled != earpiece {

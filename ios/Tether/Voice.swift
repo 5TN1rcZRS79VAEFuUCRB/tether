@@ -259,6 +259,8 @@ final class VoicePlayer: NSObject, AVAudioPlayerDelegate {
     /// The voice message playing or paused, by its blob id.
     private(set) var fileId: String?
     private(set) var playing = false
+    /// It's the one listening for the ear, not a call.
+    var watchesEar: Bool { playing || atEar }
     private(set) var loading: String?
     private(set) var failed: String?
     /// Moved by hand: what's shown follows even while paused.
@@ -272,10 +274,15 @@ final class VoicePlayer: NSObject, AVAudioPlayerDelegate {
     @ObservationIgnored private var holding = false
     /// Something else (an alarm, Siri) stopped the one playing.
     @ObservationIgnored private var interrupted = false
+    /// The iPhone is at the ear: it plays there, for nobody else to hear.
+    @ObservationIgnored private var atEar = false
 
     override private init() {
         super.init()
         let center = NotificationCenter.default
+        center.addObserver(forName: UIDevice.proximityStateDidChangeNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.ear(UIDevice.current.proximityState) }
+        }
         // Headphones unplugged: don't go on out loud.
         center.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] note in
             let reason = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt
@@ -316,6 +323,34 @@ final class VoicePlayer: NSObject, AVAudioPlayerDelegate {
         player?.pause()
         playing = false
         interrupted = false
+        watchEar()
+    }
+
+    /// While one plays out loud, the iPhone tells when it's held to the ear,
+    /// and darkens there. Not with a headset, and calls see to it themselves.
+    private func watchEar() {
+        guard !Self.inCall else { return }
+        let loud = AVAudioSession.sharedInstance().currentRoute.outputs.allSatisfy { $0.portType == .builtInSpeaker }
+        // At the ear, until it's taken away: or the cheek would press things.
+        let watch = atEar || playing && loud
+        if UIDevice.current.isProximityMonitoringEnabled != watch { UIDevice.current.isProximityMonitoringEnabled = watch }
+    }
+
+    /// Held to the ear, or taken away from it.
+    private func ear(_ near: Bool) {
+        guard near != atEar else { return }
+        if near {
+            guard playing, !Self.inCall, let player else { return }
+            atEar = true
+            player.pause()
+            // What was said on the way to the ear.
+            player.currentTime = max(0, player.currentTime - 1)
+            play(player)
+        } else {
+            atEar = false
+            // Not suddenly out loud: Play goes on with it.
+            if !Self.inCall { pause() }
+        }
     }
 
     private func interruption(began: Bool, goOn: Bool) {
@@ -385,12 +420,21 @@ final class VoicePlayer: NSObject, AVAudioPlayerDelegate {
     }
 
     private func play(_ player: AVAudioPlayer) {
-        Self.useSpeaker()
+        // It may have been taken away while Tether was in the background.
+        atEar = atEar && UIDevice.current.proximityState
+        if atEar {
+            // There's sound at the ear only for apps that could record, too.
+            try? AVAudioSession.sharedInstance().setCategory(.playAndRecord)
+            try? AVAudioSession.sharedInstance().setActive(true)
+        } else {
+            Self.useSpeaker()
+        }
         holding = true
         player.rate = speed
         player.play()
         playing = player.isPlaying
         interrupted = false
+        watchEar()
     }
 
     /// Get the sound ready for playing something, unless a call has it.
@@ -418,6 +462,7 @@ final class VoicePlayer: NSObject, AVAudioPlayerDelegate {
         player = nil
         playing = false
         interrupted = false
+        watchEar()
     }
 
     private func finished() {
