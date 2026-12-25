@@ -11,7 +11,7 @@ use tokio_tungstenite::tungstenite::{self, client::IntoClientRequest};
 use crate::{
     client::Client,
     error::{Error, Result},
-    groups::{group_devices, join_config, load_group, store_message},
+    groups::{group_devices, join_config, load_group, member_ids, store_message},
     notify::Waiting,
     payload::{self, Body, CallAction, Envelope},
     provider::Provider,
@@ -24,6 +24,10 @@ const RING_WINDOW_MS: i64 = 60_000;
 /// Two calls started in a conversation this close together are one: neither
 /// knew of the other yet.
 const AT_ONCE_MS: i64 = 10_000;
+
+/// The messages that are calls, in the words of the index that has only those
+/// (`messages_calls`): without it, all of a chat is read to find one.
+pub(crate) const IS_CALL: &str = r#"substr(body, 1, 14) = '{"type":"call"' AND json_valid(body)"#;
 
 /// How often the live connection is pinged, and how long it may stay
 /// silent before it counts as dead (much less in tests that ask).
@@ -589,8 +593,11 @@ impl Client {
                 let (came, went) = crate::behind::came_and_went(connection, &group, &before, item.server_time)?;
                 let time = item.server_time.to_string();
                 for user in &came {
-                    // Added on another device of yours: you know them.
-                    if sender_user == self.account().user_id {
+                    // Added on another device of yours: you know them. Not
+                    // when it only let a new device of theirs back in, as this
+                    // one was about to.
+                    let back = todo::is_there(connection, Task::AddBack, &item.group_id, user)?;
+                    if sender_user == self.account().user_id && !back {
                         now_contact(connection, user)?;
                     }
                     todo::add(connection, Task::Joined, &item.group_id, user, &time)?;
@@ -631,12 +638,18 @@ impl Client {
             )? > 0
         {
             let provider = Provider::new(self.crypto(), connection);
-            if let Ok(group) = load_group(&provider, conversation_id) {
-                for (user, _) in group_devices(&group) {
-                    if user != me {
-                        now_contact(connection, &user)?;
-                    }
-                }
+            let mut others = member_ids(&provider, connection, conversation_id);
+            others.retain(|user| *user != me);
+            // Unless someone you know is in it, which lets it in without your
+            // say (`let_contacts_in`): the others may still be strangers.
+            let mut known =
+                connection.prepare_cached("SELECT 1 FROM users WHERE user_id = ?1 AND contact = 1 AND blocked = 0")?;
+            let mut let_in = false;
+            for user in &others {
+                let_in |= known.exists(params![user])?;
+            }
+            for user in others.iter().filter(|_| !let_in) {
+                now_contact(connection, user)?;
             }
             events.push(Event::ConversationsChanged);
         }
@@ -858,9 +871,11 @@ impl Client {
                         ended: false,
                         record: Default::default(),
                     });
-                    if store_message(connection, &message)? {
-                        events.push(Event::Message { message, silent: false });
+                    // Sent again as its answer got lost: it rang already.
+                    if !store_message(connection, &message)? {
+                        return Ok(());
                     }
+                    events.push(Event::Message { message, silent: false });
                     let state: Option<String> = connection
                         .query_row(
                             "SELECT state FROM conversations WHERE group_id = ?1",
@@ -868,7 +883,9 @@ impl Client {
                             |row| row.get(0),
                         )
                         .optional()?;
-                    let fresh = crate::now_ms() - server_time < RING_WINDOW_MS;
+                    // By the server's clock: this device's can be minutes off.
+                    let now = crate::now_ms() - self.api().clock_skew().unwrap_or_default() * 1000;
+                    let fresh = now - server_time < RING_WINDOW_MS;
                     if !outgoing && fresh && state.as_deref() == Some("active") {
                         events.push(Event::Ring {
                             conversation_id: conversation_id.to_owned(),
@@ -920,7 +937,12 @@ impl Client {
                 }
             },
             Body::Answered { call_id } => {
+                // Declining it here, which nobody has heard yet, would end it.
+                let declined = outgoing && todo::forget_decline(connection, call_id)?;
                 update_call(connection, conversation_id, call_id, events, |call| {
+                    if declined {
+                        call.go_on();
+                    }
                     call.answer(sender, outgoing, server_time);
                 })?;
                 if outgoing {
@@ -1083,7 +1105,7 @@ impl Client {
                     serde_json::from_str(&todo.detail).map_err(|error| Error::Invalid(error.to_string()))?;
                 let quiet = matches!(envelope.body, Body::Preview { .. });
                 let time = self.send_envelope_with(id, &envelope, false, quiet).await?;
-                self.note_said(&envelope.body, time)
+                self.note_said(id, &envelope.body, time)
             }
             Task::Read => self.send_read(id, todo.detail.parse().unwrap_or_default()).await,
             Task::Answer => self.note_answered(id, about, todo.detail.parse().unwrap_or_default()).map(drop),
@@ -1113,23 +1135,25 @@ impl Client {
             }
             Task::Renamed => self.send_envelope_with(id, &Envelope::new(Body::Profile), false, true).await.map(drop),
             Task::Name => self.look_up_name(about).await,
-            Task::Accepted => self.send_accepted(id).await,
+            Task::Accepted => self.send_accepted(id, todo.detail.parse().ok()).await,
             Task::KeyPackages => self.replenish_key_packages().await,
         }
     }
 
     /// The server's time of what this device did to a message, to compare
     /// with what the account's other devices did.
-    fn note_said(&self, body: &Body, time: i64) -> Result<()> {
+    fn note_said(&self, group_id: &str, body: &Body, time: i64) -> Result<()> {
         let me = &self.account().user_id;
+        let id = crate::merge::shown_in(&self.db(), group_id)?;
         match body {
             Body::Edit { target, .. } => self.db().execute(
-                "UPDATE messages SET edited_at = ?2 WHERE id = ?1 AND sender_user_id = ?3 AND edited_at IS NOT NULL",
-                params![target, time, me],
+                "UPDATE messages SET edited_at = ?2
+                 WHERE group_id = ?4 AND id = ?1 AND sender_user_id = ?3 AND edited_at IS NOT NULL",
+                params![target, time, me, id],
             )?,
             Body::Reaction { target, .. } => self.db().execute(
-                "UPDATE reactions SET at = ?2 WHERE message_id = ?1 AND user_id = ?3",
-                params![target, time, me],
+                "UPDATE reactions SET at = ?2 WHERE group_id = ?4 AND message_id = ?1 AND user_id = ?3",
+                params![target, time, me, id],
             )?,
             _ => 0,
         };
@@ -1506,6 +1530,13 @@ impl StoredCall {
         self.record.ended_at.get_or_insert(at);
     }
 
+    /// It wasn't declined after all, so it isn't over.
+    fn go_on(&mut self) {
+        self.ended = false;
+        self.record.ended_at = None;
+        self.record.declined = false;
+    }
+
     /// Someone joined. `me`: on one of your devices.
     pub fn answer(&mut self, user: &str, me: bool, at: i64) {
         if user != self.starter {
@@ -1542,16 +1573,23 @@ pub(crate) fn first_call(
 /// news any more. The unread ones are the newest: with something older to read,
 /// it stays one of them.
 pub(crate) fn heard_call(connection: &Connection, me: &str, conversation_id: &str, call_id: &str) -> Result<bool> {
+    let came: Option<i64> = connection
+        .query_row(
+            &format!(
+                "SELECT received_at FROM messages WHERE group_id = ?1 AND sender_user_id != ?3
+                 AND {IS_CALL} AND json_extract(body, '$.call_id') = ?2"
+            ),
+            params![conversation_id, call_id, me],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let Some(came) = came else { return Ok(false) };
     let changed = connection.execute(
         "UPDATE conversations SET unread = unread - 1
          WHERE group_id = ?1 AND unread = 1 + (
-             SELECT COUNT(later.id) FROM messages this LEFT JOIN messages later
-             ON later.group_id = ?1 AND later.received_at > this.received_at
-             AND later.sender_user_id NOT IN (?3, '') AND later.deleted = 0
-             WHERE this.group_id = ?1 AND this.sender_user_id != ?3
-             AND json_extract(this.body, '$.type') = 'call' AND json_extract(this.body, '$.call_id') = ?2
-             GROUP BY this.id)",
-        params![conversation_id, call_id, me],
+             SELECT COUNT(*) FROM messages
+             WHERE group_id = ?1 AND received_at > ?2 AND sender_user_id NOT IN (?3, '') AND deleted = 0)",
+        params![conversation_id, came, me],
     )?;
     Ok(changed > 0)
 }
@@ -1566,8 +1604,10 @@ pub(crate) fn update_call(
 ) -> Result<bool> {
     let row: Option<(String, String, String)> = connection
         .query_row(
-            "SELECT id, sender_user_id, body FROM messages WHERE group_id = ?1
-             AND json_extract(body, '$.type') = 'call' AND json_extract(body, '$.call_id') = ?2",
+            &format!(
+                "SELECT id, sender_user_id, body FROM messages WHERE group_id = ?1
+                 AND {IS_CALL} AND json_extract(body, '$.call_id') = ?2"
+            ),
             params![conversation_id, call_id],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )

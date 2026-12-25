@@ -2,7 +2,11 @@
 
 #![allow(dead_code)]
 
-use std::{path::PathBuf, sync::Once};
+use std::{
+    path::PathBuf,
+    sync::Once,
+    time::{Duration, SystemTime},
+};
 
 use tether_core::{Client, ClientConfig, Message, MessageBody};
 use tokio::{
@@ -203,6 +207,20 @@ pub struct BadConnection {
     flaky: std::sync::Arc<std::sync::atomic::AtomicU32>,
     sent: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     asked: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    older: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// How many seconds the server's clock is behind.
+    behind: std::sync::Arc<std::sync::atomic::AtomicU64>,
+}
+
+/// An answer, dated by a clock that's so many seconds behind.
+fn dated(answer: &[u8], behind: u64) -> Vec<u8> {
+    let end = answer.windows(4).position(|bytes| bytes == b"\r\n\r\n").unwrap_or(answer.len());
+    let date = httpdate::fmt_http_date(SystemTime::now() - Duration::from_secs(behind));
+    let head: Vec<String> = String::from_utf8_lossy(&answer[..end])
+        .split("\r\n")
+        .map(|line| if line.to_lowercase().starts_with("date:") { format!("date: {date}") } else { line.to_owned() })
+        .collect();
+    [head.join("\r\n").as_bytes(), &answer[end..]].concat()
 }
 
 impl BadConnection {
@@ -216,6 +234,8 @@ impl BadConnection {
             flaky: Default::default(),
             sent: Default::default(),
             asked: Default::default(),
+            older: Default::default(),
+            behind: Default::default(),
         };
         let (this, upstream) = (connection.clone(), server.url.trim_start_matches("http://").to_owned());
         tokio::spawn(async move {
@@ -250,6 +270,17 @@ impl BadConnection {
     /// Lose so many requests in a hundred, at random.
     pub fn set_flaky(&self, percent: u32) {
         self.flaky.store(percent, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Up to 0.2.51, servers didn't know `once`: a message sent again goes to
+    /// everyone again.
+    pub fn set_older_server(&self) {
+        self.older.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Have this device's clock so many seconds ahead of the server's.
+    pub fn set_clock_ahead(&self, seconds: u64) {
+        self.behind.store(seconds, std::sync::atomic::Ordering::SeqCst);
     }
 
     /// How many bytes of answers have come through.
@@ -331,11 +362,20 @@ impl BadConnection {
                 tokio::time::sleep(std::time::Duration::from_millis(20)).await;
             }
         }
+        if self.older.load(std::sync::atomic::Ordering::SeqCst) {
+            while let Some(at) = request.windows(6).position(|bytes| bytes == b"\"once\"") {
+                request[at..at + 6].copy_from_slice(b"\"what\"");
+            }
+        }
         server.write_all(&request[..head_end - 2]).await.ok()?;
         server.write_all(b"Connection: close\r\n\r\n").await.ok()?;
         server.write_all(&request[head_end..]).await.ok()?;
         let mut reply = Vec::new();
         server.read_to_end(&mut reply).await.ok()?;
+        let behind = self.behind.load(std::sync::atomic::Ordering::SeqCst);
+        if behind > 0 {
+            reply = dated(&reply, behind);
+        }
         if fate != Some(Lost::Reply) {
             let sent = if fate == Some(Lost::Rest) { reply.len() / 2 } else { reply.len() };
             socket.write_all(&reply[..sent]).await.ok()?;

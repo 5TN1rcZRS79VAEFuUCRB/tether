@@ -42,11 +42,12 @@ fn needs_upload(body: &MessageBody) -> Option<&Attachment> {
 /// What still waits comes after a message that was sent at `time`, in the
 /// order it was in: it was written before, but gets there later.
 fn stay_behind(connection: &Connection, conversation_id: &str, time: i64) -> Result<()> {
+    // By the index of what's waiting: the whole chat would be read instead.
     connection.execute(
-        "UPDATE messages SET received_at = MAX(received_at, ?2 + place) FROM
-             (SELECT id AS waiting, ROW_NUMBER() OVER (ORDER BY received_at, rowid) AS place FROM messages
-              WHERE group_id = ?1 AND status = 'sending')
-         WHERE group_id = ?1 AND id = waiting",
+        "UPDATE messages INDEXED BY messages_waiting SET received_at = MAX(received_at, ?2 + place) FROM
+             (SELECT id AS waiting, ROW_NUMBER() OVER (ORDER BY received_at, rowid) AS place
+              FROM messages INDEXED BY messages_waiting WHERE group_id = ?1 AND status = 'sending')
+         WHERE group_id = ?1 AND id = waiting AND status = 'sending'",
         params![conversation_id, time],
     )?;
     Ok(())

@@ -1,7 +1,7 @@
 mod common;
 
 use common::{server, sync_all, texts};
-use tether_core::{Client, Error};
+use tether_core::{Client, ConversationState, Error};
 
 /// Every device lost: the recovery key restores the account on a new one,
 /// with its history, and the people in its conversations add it back.
@@ -62,4 +62,44 @@ async fn a_recovery_key_restores_the_account() {
     tablet.turn_off_recovery().await.unwrap();
     assert!(!tablet.recovery_enabled().await.unwrap());
     assert!(Client::recover(server.client_config("alice-again"), "alice", &key, "again", "cli").await.is_err());
+}
+
+/// Alice's device lets Carol's new one back into a group. That's not
+/// accepting Carol, on any of Alice's devices.
+#[tokio::test(flavor = "multi_thread")]
+async fn letting_someone_back_in_isnt_accepting_them() {
+    let server = server("").await;
+    let phone = server.register("alice", "phone").await;
+    let laptop = server.link(&phone, "laptop").await;
+    let bob = server.register("bob", "phone").await;
+    let carol = server.register("carol", "phone").await;
+    phone.start_dm("bob").await.unwrap();
+    sync_all(&[&phone, &laptop, &bob]).await;
+    let group = bob.create_group("Trip", &["alice".into(), "carol".into()]).await.unwrap();
+    sync_all(&[&phone, &laptop, &carol, &bob]).await;
+    carol.accept_request(&group).unwrap();
+    let request = carol.start_dm("alice").await.unwrap();
+    carol.send_text(&request, "may I?").await.unwrap();
+    sync_all(&[&phone, &laptop, &carol, &bob]).await;
+    let id = carol.account().user_id.clone();
+    let known = |client: &Client| client.person(&id).is_ok_and(|person| person.contact);
+    for client in [&phone, &laptop] {
+        assert_eq!(client.conversation(&group).unwrap().state, ConversationState::Active);
+        assert_eq!(client.conversation(&request).unwrap().state, ConversationState::Request);
+        assert!(!known(client));
+    }
+
+    let key = carol.set_up_recovery().await.unwrap();
+    carol.sync().await.unwrap();
+    let again = Client::recover(server.client_config("carol-new"), "carol", &key, "new", "cli").await.unwrap();
+    for _ in 0..3 {
+        // The laptop is the first to hear of it.
+        sync_all(&[&laptop, &phone, &bob, &again]).await;
+    }
+    again.send_text(&group, "back").await.unwrap();
+    sync_all(&[&laptop, &phone]).await;
+    for client in [&phone, &laptop] {
+        assert_eq!(texts(client, &group), ["carol: back"]);
+        assert!(!known(client), "Alice never accepted Carol");
+    }
 }
