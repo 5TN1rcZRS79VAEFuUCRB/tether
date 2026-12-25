@@ -9,8 +9,10 @@
 //! Someone else in the group can: they take the device out and put it back,
 //! as if it were new. It asks them to in another conversation it has with
 //! them, or a new one. That's no way in for anybody else: whoever asks is
-//! known by their own keys, and only devices of people who are in the group
-//! are put back, each checked like any new one.
+//! known by their own keys, and only a device that's in the group is put
+//! back, checked like any new one, by the very device that took it out for
+//! that. So whoever is taken out on purpose stays out, no matter who hears of
+//! what first.
 
 use std::collections::BTreeSet;
 
@@ -22,10 +24,10 @@ use tether_proto::{self as proto, GroupStatus};
 use crate::{
     client::Client,
     error::{Error, Result},
-    groups::{group_devices, group_id_from_hex, load_group, member_ids},
+    groups::{cant_be_reached, group_devices, group_id_from_hex, load_group, member_ids},
     payload::{Body, Envelope},
     provider::Provider,
-    todo::{self, Task},
+    todo::{self, Task, Todo},
     views::{ConversationKind, Event},
 };
 
@@ -34,10 +36,17 @@ const ASK_AGAIN_MS: i64 = 6 * 60 * 60 * 1000;
 /// How `Task::Behind` says since when it's trying to ask; once it has, it's
 /// just the time.
 const TRIED: &str = "trying ";
+/// How it says when it last found nobody to ask.
+const ALONE: &str = "alone ";
+/// How `Task::PutBack` says that this device is taking it out.
+const TAKING: &str = "taking ";
 /// After asking, how long being out of the group can mean being put back.
 const SOON_MS: i64 = 10 * 60 * 1000;
 /// How long someone who's taken out counts as about to be put back.
 const RETURNING_MS: i64 = 24 * 60 * 60 * 1000;
+/// How often a device is put back into a group with less than a day between:
+/// a broken one mustn't keep everybody busy.
+const TIMES: i64 = 10;
 /// In how many conversations to ask at most.
 const ASK_IN: usize = 5;
 
@@ -47,9 +56,22 @@ pub(crate) fn is_behind(connection: &Connection, group_id: &str) -> Result<bool>
     todo::is_there(connection, Task::Behind, group_id, "")
 }
 
-/// Whether it did for certain, and has asked to be put back.
-pub(crate) fn has_asked(connection: &Connection, group_id: &str) -> Result<bool> {
-    Ok(todo::list(connection, &[Task::Behind], Some(group_id))?.iter().any(|lost| lost.detail.parse::<i64>().is_ok()))
+/// What to say in a conversation this device lost track of for certain.
+pub(crate) fn warning(connection: &Connection, group_id: &str, kind: ConversationKind) -> Result<Option<String>> {
+    let lost = todo::list(connection, &[Task::Behind], Some(group_id))?.pop();
+    Ok(lost.and_then(|lost| match lost.detail.strip_prefix(ALONE) {
+        Some(_) if kind == ConversationKind::Group => Some(
+            "This device missed something in this chat, and can't read what's new. Someone here has to remove you \
+             and add you again."
+                .into(),
+        ),
+        None if lost.detail.parse::<i64>().is_err() => None,
+        _ => Some(
+            "This device missed something in this chat, and can't read what's new until it's added again. That \
+             happens by itself once someone else here is online."
+                .into(),
+        ),
+    }))
 }
 
 /// What it can't read, though it was said while the group was as it is here.
@@ -70,19 +92,42 @@ pub(crate) fn lost_track(connection: &Connection, group_id: &str) -> Result<()> 
 pub(crate) fn back_in(connection: &Connection, group_id: &str) -> Result<bool> {
     // What it noted about the others may be from another way it went.
     connection.execute("DELETE FROM came WHERE group_id = ?1", params![group_id])?;
+    // Nor does it know what became of them meanwhile.
+    for todo in todo::list(connection, &[Task::AddBack], Some(group_id))? {
+        if !todo.detail.is_empty() {
+            todo::done(connection, &todo)?;
+        }
+    }
     todo::forget(connection, Task::Behind, group_id, "")
 }
 
-/// The epoch a device came in with, as far as this one knows.
-fn came_with(connection: &Connection, group_id: &str, user_id: &str, device_id: &str) -> Result<Option<u64>> {
-    let epoch: Option<i64> = connection
+/// Someone was let in here: maybe there's someone to ask now.
+pub(crate) fn may_ask(connection: &Connection, group_id: &str) -> Result<()> {
+    for lost in todo::list(connection, &[Task::Behind], Some(group_id))? {
+        if lost.detail.starts_with(ALONE) {
+            todo::keep_detail(connection, &lost, "")?;
+        }
+    }
+    Ok(())
+}
+
+/// How a device came into a group, as far as this one knows.
+struct Came {
+    /// The group's epoch from then on.
+    epoch: u64,
+    at: i64,
+    /// How many times, with less than a day between.
+    times: i64,
+}
+
+fn came(connection: &Connection, group_id: &str, user_id: &str, device_id: &str) -> Result<Option<Came>> {
+    Ok(connection
         .query_row(
-            "SELECT epoch FROM came WHERE group_id = ?1 AND user_id = ?2 AND device_id = ?3",
+            "SELECT epoch, at, times FROM came WHERE group_id = ?1 AND user_id = ?2 AND device_id = ?3",
             params![group_id, user_id, device_id],
-            |row| row.get(0),
+            |row| Ok(Came { epoch: row.get::<_, i64>(0)? as u64, at: row.get(1)?, times: row.get(2)? }),
         )
-        .optional()?;
-    Ok(epoch.map(|epoch| epoch as u64))
+        .optional()?)
 }
 
 fn named(user_id: &str, device_id: &str) -> String {
@@ -112,21 +157,73 @@ pub(crate) fn asked(
     epoch: u64,
     at: i64,
 ) -> Result<()> {
-    // It asks in more than one conversation, and has been put back by now.
-    if came_with(connection, group_id, sender, device_id)?.is_some_and(|came| came > epoch) {
-        return Ok(());
+    if let Some(came) = came(connection, group_id, sender, device_id)? {
+        // It asks in more than one conversation, and has been put back by
+        // now. Later on, that didn't work out: what let it in got lost, say.
+        if came.epoch > epoch && at < came.at + SOON_MS {
+            return Ok(());
+        }
+        if came.times >= TIMES && at < came.at + RETURNING_MS {
+            tracing::warn!(group = %group_id, device = %device_id, "put back too often already");
+            return Ok(());
+        }
     }
     let Ok(group) = load_group(provider, group_id) else { return Ok(()) };
-    if !group.is_active() || !group_devices(&group).iter().any(|(user, _)| user == sender) {
+    // One that isn't there was taken out: to be put back by whoever did it,
+    // or for good.
+    let Some((_, key)) = leaf_of(&group, sender, device_id).filter(|_| group.is_active()) else { return Ok(()) };
+    let device = named(sender, device_id);
+    todo::forget(connection, Task::Returning, group_id, &device)?;
+    todo::add(connection, Task::Returning, group_id, &device, &at.to_string())?;
+    // As it's there now: once someone has done it, it's there anew.
+    let taking = format!("{TAKING}{key}");
+    let before = todo::list(connection, &[Task::PutBack], Some(group_id))?;
+    if before.iter().any(|todo| todo.about == device && todo.detail == taking) {
         return Ok(());
     }
-    let device = named(sender, device_id);
-    todo::add(connection, Task::Returning, group_id, &device, &at.to_string())?;
-    match leaf_of(&group, sender, device_id) {
-        // As it's there now: once someone has done it, it's there anew.
-        Some((_, key)) => todo::add(connection, Task::PutBack, group_id, &device, &key),
-        None => todo::add(connection, Task::AddBack, group_id, sender, ""),
+    todo::forget(connection, Task::PutBack, group_id, &device)?;
+    todo::add(connection, Task::PutBack, group_id, &device, &key)
+}
+
+/// Whether a device asked for it lately enough to be put back.
+fn is_returning(connection: &Connection, group_id: &str, device: &str, now: i64) -> Result<bool> {
+    Ok(todo::list(connection, &[Task::Returning], Some(group_id))?
+        .iter()
+        .any(|todo| todo.about == device && now - todo.detail.parse::<i64>().unwrap_or_default() < RETURNING_MS))
+}
+
+/// Someone is to be taken out on purpose: then nothing of theirs is put back.
+pub(crate) fn is_to_stay_out(connection: &Connection, group_id: &str, user_id: &str) -> Result<()> {
+    for todo in todo::list(connection, &[Task::Returning, Task::PutBack, Task::AddBack], Some(group_id))? {
+        if todo.about.split(':').next() == Some(user_id) {
+            todo::done(connection, &todo)?;
+        }
     }
+    Ok(())
+}
+
+/// Those this device's own change, not made yet, takes out to put them back.
+pub(crate) fn being_taken(connection: &Connection, group: &MlsGroup) -> Result<Vec<Todo>> {
+    let group_id = &hex::encode(group.group_id().as_slice());
+    let mut taking = todo::list(connection, &[Task::PutBack], Some(group_id))?;
+    taking.retain(|todo| {
+        let key = todo.about.split_once(':').and_then(|(user, device)| leaf_of(group, user, device));
+        key.is_some_and(|(_, key)| todo.detail.strip_prefix(TAKING) == Some(key.as_str()))
+    });
+    Ok(taking)
+}
+
+/// It has been made: putting back those it took out is up to this device now,
+/// and nobody else.
+pub(crate) fn took_out(connection: &Connection, group: &MlsGroup, taken: Vec<Todo>) -> Result<()> {
+    for todo in taken {
+        let Some((user, device)) = todo.about.split_once(':') else { continue };
+        if leaf_of(group, user, device).is_none() {
+            todo::add(connection, Task::AddBack, &todo.group_id, user, device)?;
+            todo::done(connection, &todo)?;
+        }
+    }
+    Ok(())
 }
 
 /// A conversation that was begun only to ask in, on either side, shows once
@@ -154,17 +251,32 @@ pub(crate) fn came_and_went(
 ) -> Result<(BTreeSet<String>, BTreeSet<String>)> {
     let group_id = &hex::encode(group.group_id().as_slice());
     let after = &group_devices(group);
+    let returning = todo::list(connection, &[Task::Returning], Some(group_id))?;
     for (user, device) in after.iter().filter(|device| !before.contains(device)) {
+        // Not before it asked, which is by the server's clock: this device's
+        // may be slow.
+        let asked = returning.iter().filter(|todo| todo.about == named(user, device));
+        let at = asked.filter_map(|todo| todo.detail.parse().ok()).fold(at, i64::max);
         connection.execute(
-            "INSERT OR REPLACE INTO came (group_id, user_id, device_id, epoch) VALUES (?1, ?2, ?3, ?4)",
-            params![group_id, user, device, group.epoch().as_u64() as i64],
+            "INSERT INTO came (group_id, user_id, device_id, epoch, at) VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT (group_id, user_id, device_id) DO UPDATE SET
+                 epoch = excluded.epoch, at = excluded.at,
+                 times = CASE WHEN excluded.at - at < ?6 THEN times + 1 ELSE 1 END",
+            params![group_id, user, device, group.epoch().as_u64() as i64, at, RETURNING_MS],
         )?;
     }
     let users = |devices: &[(String, String)]| devices.iter().map(|(user, _)| user.clone()).collect::<BTreeSet<_>>();
     let (were, are) = (users(before), users(after));
     let mut came: BTreeSet<String> = are.difference(&were).cloned().collect();
     let mut went: BTreeSet<String> = were.difference(&are).cloned().collect();
-    for todo in todo::list(connection, &[Task::Returning], Some(group_id))? {
+    // Nobody is left there of whose other devices one was to be put back:
+    // they were taken out on purpose.
+    for todo in todo::list(connection, &[Task::AddBack], Some(group_id))? {
+        if !todo.detail.is_empty() && went.contains(&todo.about) {
+            todo::done(connection, &todo)?;
+        }
+    }
+    for todo in returning {
         let late = at - todo.detail.parse::<i64>().unwrap_or_default() > RETURNING_MS;
         let there = |devices: &[(String, String)]| devices.iter().any(|(user, id)| named(user, id) == todo.about);
         if !late && there(before) != there(after) {
@@ -184,66 +296,161 @@ impl Client {
         is_behind(&self.db(), group_id)
     }
 
-    /// Take a device out of a group that asked for it, to be put back. `key`:
-    /// what it was there with then.
-    pub(crate) async fn take_out(&self, group_id: &str, device: &str, key: &str) -> Result<()> {
-        let Some((user, device)) = device.split_once(':') else { return Ok(()) };
-        // First, as it's worse off if only half of this gets done.
-        todo::add(&self.db(), Task::AddBack, group_id, user, "")?;
-        self.commit_with_retry(group_id, |group, provider, signer| {
-            let Some((leaf, there)) = leaf_of(group, user, device) else { return Ok(None) };
-            if !group.is_active() || there != key {
-                return Ok(None);
+    /// Take a device out of a group that asked for it, and put it back.
+    /// Caller holds the op lock.
+    pub(crate) async fn put_back(&self, todo: &Todo) -> Result<()> {
+        let id = &todo.group_id;
+        let Some((user, device)) = todo.about.split_once(':') else { return Ok(()) };
+        let key = todo.detail.strip_prefix(TAKING).unwrap_or(&todo.detail);
+        let leaf = |group: &MlsGroup| {
+            let (leaf, there) = leaf_of(group, user, device)?;
+            (group.is_active() && there == key).then_some(leaf)
+        };
+        self.settle_pending_commit(id).await?;
+        let there = {
+            let connection = self.db();
+            leaf(&load_group(&Provider::new(self.crypto(), &connection), id)?).is_some()
+        };
+        if !there {
+            // Somebody else has seen to it.
+            return Ok(());
+        }
+        // What it needs to be put back comes first: it's worse off out of the
+        // group than behind in it.
+        self.refresh_user(user).await?;
+        let key_packages = self.claim(&[user.to_owned()], &[device.to_owned()]).await?;
+        if key_packages.is_empty() {
+            tracing::warn!(group = %id, device = %device, "it can't be put back, so it isn't taken out either");
+            return Ok(());
+        }
+        todo::keep_detail(&self.db(), todo, &format!("{TAKING}{key}"))?;
+        let taken = self
+            .commit_with_retry(id, |group, provider, signer| {
+                let Some(leaf) = leaf(group) else { return Ok(None) };
+                let (commit, welcome, _) = group.remove_members(provider, signer, &[leaf]).map_err(Error::crypto)?;
+                Ok(Some((commit, welcome)))
+            })
+            .await?;
+        if taken { self.add_back_with(id, user, device, key_packages).await } else { Ok(()) }
+    }
+
+    /// Put back a device that this one took out for that, unless something
+    /// came of it meanwhile. Caller holds the op lock.
+    pub(crate) async fn finish_putting_back(&self, group_id: &str, user: &str, device: &str) -> Result<()> {
+        self.settle_pending_commit(group_id).await?;
+        let (back, returning) = {
+            let connection = self.db();
+            let group = load_group(&Provider::new(self.crypto(), &connection), group_id)?;
+            let returning = is_returning(&connection, group_id, &named(user, device), crate::now_ms())?;
+            (leaf_of(&group, user, device).is_some(), returning)
+        };
+        if back {
+            return self.tell_whats_new(group_id, user);
+        }
+        if !returning {
+            return Ok(());
+        }
+        self.refresh_user(user).await?;
+        let key_packages = self.claim(&[user.to_owned()], &[device.to_owned()]).await?;
+        if key_packages.is_empty() {
+            return Err(cant_be_reached(user));
+        }
+        self.add_back_with(group_id, user, device, key_packages).await
+    }
+
+    async fn add_back_with(&self, group_id: &str, user: &str, device: &str, with: Vec<KeyPackage>) -> Result<()> {
+        // Unless it was taken out for good between the two.
+        let still = |connection: &Connection| -> Result<bool> {
+            let todo = todo::list(connection, &[Task::AddBack], Some(group_id))?;
+            Ok(todo.iter().any(|todo| todo.about == user && todo.detail == device))
+        };
+        if self.add_claimed(group_id, &with, still).await? {
+            self.tell_whats_new(group_id, user)?;
+        }
+        let connection = self.db();
+        for todo in todo::list(&connection, &[Task::AddBack], Some(group_id))? {
+            if todo.about == user && todo.detail == device {
+                todo::done(&connection, &todo)?;
             }
-            let (commit, welcome, _) = group.remove_members(provider, signer, &[leaf]).map_err(Error::crypto)?;
-            Ok(Some((commit, welcome)))
-        })
-        .await
-        .map(drop)
+        }
+        Ok(())
+    }
+
+    /// For a device that's back in a group.
+    fn tell_whats_new(&self, group_id: &str, user: &str) -> Result<()> {
+        todo::for_group(&self.db(), Task::Meta, group_id)?;
+        if user == self.account().user_id {
+            // What it missed, it can only get from there.
+            self.backup_soon()?;
+        }
+        Ok(())
     }
 
     /// Ask to be put back into the groups this device lost track of. Once
     /// everything waiting is in; caller holds the op lock.
     pub(crate) async fn get_back_in(&self) -> Result<()> {
+        let mut result = Ok(());
         let lost = todo::list(&self.db(), &[Task::Behind], None)?;
         for lost in lost {
-            let id = &lost.group_id;
-            let asked: i64 = lost.detail.parse().unwrap_or_default();
-            if crate::now_ms() - asked < ASK_AGAIN_MS {
-                continue;
-            }
-            // It may have asked, but never got to hear whether that went out.
-            let tried: i64 = lost.detail.strip_prefix(TRIED).and_then(|at| at.parse().ok()).unwrap_or_default();
-            let there = match self.really_behind(id).await {
-                Ok(Some(there)) => there,
-                Ok(None) => {
-                    todo::done(&self.db(), &lost)?;
-                    // What waited for this can go on.
-                    self.inner.outbox.notify_one();
-                    self.inner.news.notify_one();
-                    continue;
-                }
-                // This device was taken out meanwhile, or all of the account.
-                Err(Error::Server { status: 403 | 404, .. }) => {
-                    // Or it's just about to be put back.
-                    if crate::now_ms() - tried > SOON_MS {
-                        self.is_out_of(id)?;
-                    }
-                    continue;
-                }
-                Err(error) => return Err(error),
-            };
-            if !self.wants_in(id)? {
-                continue;
-            }
-            todo::keep_detail(&self.db(), &lost, &format!("{TRIED}{}", crate::now_ms()))?;
-            let asked = self.ask_to_be_put_back(id, there).await?;
-            let detail = if asked { crate::now_ms().to_string() } else { String::new() };
-            todo::keep_detail(&self.db(), &lost, &detail)?;
-            if asked {
-                self.emit(Event::ConversationsChanged);
+            let got_in = self.get_back_into(&lost).await;
+            result = result.and(self.bear_with(&lost, got_in)?);
+        }
+        result
+    }
+
+    /// One group in which that went wrong doesn't keep this device from the
+    /// others. Returns what it's worth trying again for, and fails if it's no
+    /// use to go on.
+    fn bear_with(&self, lost: &Todo, result: Result<()>) -> Result<Result<()>> {
+        match result {
+            Ok(()) => Ok(Ok(())),
+            Err(error @ (Error::Network(_) | Error::StorageUnavailable(_))) => Err(error),
+            Err(error) if error.is_temporary() => Ok(Err(error)),
+            // This device doesn't have that group.
+            Err(Error::NotFound(_)) => todo::done(&self.db(), lost).map(Ok),
+            Err(error) => {
+                tracing::warn!(group = %lost.group_id, "couldn't get back into a group: {error}");
+                Ok(Ok(()))
             }
         }
+    }
+
+    async fn get_back_into(&self, lost: &Todo) -> Result<()> {
+        let id = &lost.group_id;
+        let looked: i64 = lost.detail.strip_prefix(ALONE).unwrap_or(&lost.detail).parse().unwrap_or_default();
+        if crate::now_ms() - looked < ASK_AGAIN_MS {
+            return Ok(());
+        }
+        // It may have asked, but never got to hear whether that went out.
+        let tried: i64 = lost.detail.strip_prefix(TRIED).and_then(|at| at.parse().ok()).unwrap_or_default();
+        let there = match self.really_behind(id).await {
+            Ok(Some(there)) => there,
+            Ok(None) => {
+                todo::done(&self.db(), lost)?;
+                // What waited for this can go on.
+                self.inner.outbox.notify_one();
+                self.inner.news.notify_one();
+                return Ok(());
+            }
+            // This device was taken out meanwhile, or all of the account.
+            Err(Error::Server { status: 403 | 404, .. }) => {
+                // Or it's just about to be put back.
+                if crate::now_ms() - tried > SOON_MS {
+                    self.is_out_of(id)?;
+                }
+                return Ok(());
+            }
+            Err(error) => return Err(error),
+        };
+        let asked = if self.wants_in(id)? {
+            todo::keep_detail(&self.db(), lost, &format!("{TRIED}{}", crate::now_ms()))?;
+            self.ask_to_be_put_back(id, there).await?
+        } else {
+            false
+        };
+        let alone = if asked { "" } else { ALONE };
+        todo::keep_detail(&self.db(), lost, &format!("{alone}{}", crate::now_ms()))?;
+        self.emit(Event::ConversationsChanged);
         Ok(())
     }
 
@@ -301,22 +508,35 @@ impl Client {
                 todo::done(&self.db(), &lost)?;
                 Ok(false)
             }
-            Ok(Some(_)) | Err(Error::Server { status: 403 | 404, .. }) => {
-                self.inner.news.notify_one();
-                Ok(true)
-            }
+            // The next sync sees to it: see `get_back_in`.
+            Ok(Some(_)) | Err(Error::Server { status: 403 | 404, .. }) => Ok(true),
             Err(error) => Err(error),
         }
+    }
+
+    /// `still_behind`, before saying or changing something there, which has
+    /// to wait then.
+    pub(crate) async fn check_not_behind(&self, group_id: &str) -> Result<()> {
+        if !self.still_behind(group_id).await? {
+            return Ok(());
+        }
+        // Only if nothing was done about it yet: this isn't news otherwise.
+        if todo::list(&self.db(), &[Task::Behind], Some(group_id))?.iter().any(|lost| lost.detail.is_empty()) {
+            self.inner.news.notify_one();
+        }
+        Err(Error::Behind)
     }
 
     /// The groups this device may have lost track of but hasn't: what's to be
     /// done in them can be.
     pub(crate) async fn clear_doubts(&self) -> Result<()> {
+        let mut result = Ok(());
         let lost = todo::list(&self.db(), &[Task::Behind], None)?;
         for lost in lost.into_iter().filter(|lost| lost.detail.is_empty()) {
-            self.still_behind(&lost.group_id).await?;
+            let behind = self.still_behind(&lost.group_id).await;
+            result = result.and(self.bear_with(&lost, behind.map(drop))?);
         }
-        Ok(())
+        result
     }
 
     /// The server says this device is in a group no longer.
@@ -383,8 +603,10 @@ impl Client {
         };
         for user in known.into_iter().take(ASK_IN) {
             let asking = async {
-                let id = self.new_group(ConversationKind::Dm, None).await?;
-                self.db().execute("UPDATE conversations SET dm_peer = ?2 WHERE group_id = ?1", params![id, user])?;
+                let id = match self.unfinished_dms(&user)?.into_iter().find(|id| id != group_id) {
+                    Some(id) => id,
+                    None => self.new_dm(&user).await?,
+                };
                 self.finish_dm(&id).await?;
                 self.send_envelope(&id, &Envelope::new(request.clone()), false).await?;
                 let connection = self.db();

@@ -2,21 +2,35 @@
 
 mod common;
 
+use std::time::Duration;
+
 use common::*;
 use tether_core::{Client, ConversationState, MessageStatus};
 
-/// The next changes to a group never get to a device: it lost them, say
-/// while its disk was full.
-fn lose_changes(server: &TestServer, client: &Client) {
+/// What's waiting for a device of some kind never gets to it.
+fn lose(server: &TestServer, client: &Client, kind: &str) {
     let lost = server
         .database()
-        .execute("DELETE FROM inbox WHERE kind = 'commit' AND device_id = ?1", [&client.account().device_id])
+        .execute("DELETE FROM inbox WHERE kind = ?1 AND device_id = ?2", [kind, &client.account().device_id])
         .unwrap();
     assert!(lost > 0, "there was one to lose");
 }
 
+/// The next changes to a group never get to a device: it lost them, say
+/// while its disk was full.
+fn lose_changes(server: &TestServer, client: &Client) {
+    lose(server, client, "commit");
+}
+
 fn warned(client: &Client, conversation: &str) -> bool {
     client.conversation(conversation).unwrap().warning.is_some_and(|warning| warning.contains("missed something"))
+}
+
+fn people(client: &Client, conversation: &str) -> Vec<String> {
+    let members = client.conversation(conversation).unwrap().members;
+    let mut names: Vec<String> = members.into_iter().map(|person| person.username).collect();
+    names.sort();
+    names
 }
 
 /// Who it says came or went.
@@ -386,4 +400,333 @@ async fn it_asks_someone_who_is_still_there() {
     settle(&[&alice, &bob]).await;
     assert_eq!(texts(&alice, &group), ["alice: just the two of us", "bob: so it is"]);
     assert_eq!(texts(&bob, &group), ["bob: so it is"]);
+}
+
+/// alice, bob and carol are in "Trip" and in "Work".
+async fn two_groups(server: &TestServer) -> (Client, Client, Client, String) {
+    let alice = server.register("alice", "phone").await;
+    let bob = server.register("bob", "phone").await;
+    let carol = server.register("carol", "phone").await;
+    let group = alice.create_group("Trip", &["bob".into(), "carol".into()]).await.unwrap();
+    let other = alice.create_group("Work", &["bob".into(), "carol".into()]).await.unwrap();
+    settle(&[&alice, &bob, &carol]).await;
+    for client in [&bob, &carol] {
+        client.accept_request(&group).unwrap();
+        client.accept_request(&other).unwrap();
+    }
+    settle(&[&alice, &bob, &carol]).await;
+    (alice, bob, carol, group)
+}
+
+/// He's taken out on purpose before her device hears that he asks to be put
+/// back. Another one hears of both at once, later.
+#[tokio::test(flavor = "multi_thread")]
+async fn someone_taken_out_while_asking_stays_out() {
+    let server = server("").await;
+    let (alice, bob, carol, group) = two_groups(&server).await;
+    server.register("dave", "phone").await;
+    alice.add_members(&group, &["dave".into()]).await.unwrap();
+    lose_changes(&server, &bob);
+    alice.send_text(&group, "hi").await.unwrap();
+    bob.sync().await.unwrap();
+    assert!(warned(&bob, &group), "he asked");
+    alice.remove_member(&group, &bob.account().user_id).await.unwrap();
+    assert_eq!(people(&alice, &group), ["carol", "dave"]);
+    settle(&[&carol]).await;
+    settle(&[&alice, &bob, &carol]).await;
+    assert_eq!(people(&alice, &group), ["carol", "dave"]);
+    assert_eq!(people(&carol, &group), ["alice", "dave"]);
+}
+
+/// He was put back, and goes for good later on, one way or the other. A phone
+/// that was off all the while hears of all of it at once.
+#[tokio::test(flavor = "multi_thread")]
+async fn someone_who_goes_after_being_put_back_stays_out() {
+    for by_himself in [false, true] {
+        let server = server("").await;
+        let (alice, bob, carol, group) = two_groups(&server).await;
+        let dave = server.register("dave", "phone").await;
+        alice.add_members(&group, &["dave".into()]).await.unwrap();
+        lose_changes(&server, &bob);
+        alice.send_text(&group, "hi").await.unwrap();
+        settle(&[&bob, &alice, &dave]).await;
+        assert!(!warned(&bob, &group), "he's back");
+        bob.send_text(&group, "I'm back").await.unwrap();
+        settle(&[&bob, &alice, &dave]).await;
+        if by_himself {
+            bob.leave(&group).await.unwrap();
+        } else {
+            alice.remove_member(&group, &bob.account().user_id).await.unwrap();
+        }
+        settle(&[&bob, &alice, &dave]).await;
+        assert_eq!(bob.conversation(&group).unwrap().state, ConversationState::Left);
+
+        settle(&[&carol]).await;
+        settle(&[&alice, &bob, &carol, &dave]).await;
+        assert_eq!(people(&alice, &group), ["carol", "dave"], "carol's phone let it be");
+        assert_eq!(bob.conversation(&group).unwrap().state, ConversationState::Left);
+        assert_eq!(texts(&carol, &group), ["alice: hi", "bob: I'm back"]);
+    }
+}
+
+/// To leave, he has to be put back first, so his device asks for it. A phone
+/// that was off meanwhile hears that late.
+#[tokio::test(flavor = "multi_thread")]
+async fn leaving_after_missing_a_change_lasts() {
+    let server = server("").await;
+    let (alice, bob, carol, group) = two_groups(&server).await;
+    let dave = server.register("dave", "phone").await;
+    alice.add_members(&group, &["dave".into()]).await.unwrap();
+    lose_changes(&server, &bob);
+    bob.leave(&group).await.unwrap();
+    settle(&[&bob, &alice, &dave]).await;
+    settle(&[&bob, &alice, &dave]).await;
+    assert_eq!(people(&alice, &group), ["carol", "dave"]);
+    settle(&[&carol]).await;
+    settle(&[&alice, &bob, &carol, &dave]).await;
+    assert_eq!(people(&alice, &group), ["carol", "dave"], "carol's phone let it be");
+    assert_eq!(bob.conversation(&group).unwrap().state, ConversationState::Left);
+}
+
+/// The only one who could put him back can't: he blocked her. Then he had
+/// better stay in as he is than be out for good.
+#[tokio::test(flavor = "multi_thread")]
+async fn nobody_is_taken_out_who_cant_be_put_back() {
+    let server = server("").await;
+    let carol = server.register("carol", "phone").await;
+    let bob = server.register("bob", "phone").await;
+    server.register("dave", "phone").await;
+    let dm = carol.start_dm("bob").await.unwrap();
+    let group = carol.create_group("Trip", &["bob".into()]).await.unwrap();
+    bob.sync().await.unwrap();
+    bob.accept_request(&dm).unwrap();
+    bob.accept_request(&group).unwrap();
+    settle(&[&carol, &bob]).await;
+    bob.block(&carol.account().user_id).await.unwrap();
+    carol.add_members(&group, &["dave".into()]).await.unwrap();
+    lose_changes(&server, &bob);
+    carol.send_text(&group, "hi").await.unwrap();
+    settle(&[&bob, &carol]).await;
+    assert_eq!(people(&carol, &group), ["bob", "dave"]);
+}
+
+/// The same if the server has nothing good to put the device back with.
+#[tokio::test(flavor = "multi_thread")]
+async fn nobody_is_taken_out_without_a_key_package() {
+    let server = server("").await;
+    let (alice, bob, carol, group) = two_groups(&server).await;
+    server.register("dave", "phone").await;
+    alice.add_members(&group, &["dave".into()]).await.unwrap();
+    lose_changes(&server, &bob);
+    alice.send_text(&group, "hi").await.unwrap();
+    server
+        .database()
+        .execute("UPDATE key_packages SET data = x'00' WHERE device_id = ?1", [&bob.account().device_id])
+        .unwrap();
+    settle(&[&bob, &alice, &carol]).await;
+    assert_eq!(people(&alice, &group), ["bob", "carol", "dave"]);
+}
+
+/// The device that took him out was cut off before it could put him back:
+/// it does so as soon as it can, with nobody asking again.
+#[tokio::test(flavor = "multi_thread")]
+async fn putting_back_goes_on_after_an_interruption() {
+    // Taking him out is one change to the group, adding him again the next.
+    for lost in [&[Lost::Reply][..], &[Lost::Nothing, Lost::Request], &[Lost::Nothing, Lost::Reply]] {
+        let server = server("").await;
+        let line = BadConnection::to(&server).await;
+        let alice = server.register_over(&line, "alice", "phone").await;
+        let bob = server.register("bob", "phone").await;
+        server.register("dave", "phone").await;
+        let group = alice.create_group("Trip", &["bob".into()]).await.unwrap();
+        bob.sync().await.unwrap();
+        bob.accept_request(&group).unwrap();
+        settle(&[&alice, &bob]).await;
+        alice.add_members(&group, &["dave".into()]).await.unwrap();
+        lose_changes(&server, &bob);
+        alice.send_text(&group, "hi").await.unwrap();
+        bob.sync().await.unwrap();
+        for what in lost {
+            line.lose_next(&format!("/v1/groups/{group}/commit"), *what);
+        }
+        alice.sync().await.ok();
+        assert!(line.all_lost());
+        settle(&[&alice, &bob]).await;
+        assert!(!warned(&bob, &group));
+        assert_eq!(people(&alice, &group), ["bob", "dave"]);
+        assert_eq!(news(&alice, &group), ["dave joined."]);
+        bob.send_text(&group, "back").await.unwrap();
+        alice.sync().await.unwrap();
+        assert_eq!(texts(&alice, &group), ["alice: hi", "bob: back"]);
+    }
+}
+
+/// How often a client asks the server for something in three seconds, once
+/// it has had some to come to rest.
+async fn asked_at_rest(client: &Client, line: &BadConnection) -> usize {
+    let stream = client.spawn_stream();
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    line.take_asked();
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    stream.abort();
+    line.take_asked().len()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_request_it_lost_track_of_is_let_be_until_its_accepted() {
+    let server = server("").await;
+    let line = BadConnection::to(&server).await;
+    let alice = server.register("alice", "phone").await;
+    let bob = server.register_over(&line, "bob", "phone").await;
+    server.register("carol", "phone").await;
+    let group = alice.create_group("Trip", &["bob".into()]).await.unwrap();
+    bob.sync().await.unwrap();
+    alice.add_members(&group, &["carol".into()]).await.unwrap();
+    lose_changes(&server, &bob);
+    alice.send_text(&group, "hi").await.unwrap();
+    let asked = asked_at_rest(&bob, &line).await;
+    assert!(asked < 20, "{asked} requests in 3 seconds");
+    assert!(!warned(&bob, &group));
+
+    bob.accept_request(&group).unwrap();
+    settle(&[&bob, &alice]).await;
+    alice.send_text(&group, "there you are").await.unwrap();
+    bob.sync().await.unwrap();
+    assert_eq!(texts(&bob, &group), ["alice: there you are"]);
+}
+
+/// The only other one there has blocked this account.
+#[tokio::test(flavor = "multi_thread")]
+async fn asking_someone_who_blocked_you_ends() {
+    let server = server("").await;
+    let line = BadConnection::to(&server).await;
+    let alice = server.register_over(&line, "alice", "phone").await;
+    let bob = server.register("bob", "phone").await;
+    let dm = alice.start_dm("bob").await.unwrap();
+    bob.sync().await.unwrap();
+    bob.accept_request(&dm).unwrap();
+    settle(&[&alice, &bob]).await;
+    bob.block(&alice.account().user_id).await.unwrap();
+    let laptop = server.link(&bob, "laptop").await;
+    settle(&[&bob, &laptop]).await;
+    lose_changes(&server, &alice);
+    alice.send_text(&dm, "hello?").await.unwrap();
+    let groups =
+        || -> i64 { server.database().query_row("SELECT COUNT(*) FROM groups", [], |row| row.get(0)).unwrap() };
+    let before = groups();
+    let asked = asked_at_rest(&alice, &line).await;
+    assert!(asked < 20, "{asked} requests in 3 seconds");
+    assert!(groups() <= before + 1, "{} groups made on the server", groups() - before);
+}
+
+/// A group of people this account doesn't know, by way of someone who has
+/// left since.
+#[tokio::test(flavor = "multi_thread")]
+async fn with_nobody_to_ask_it_says_so_and_comes_to_rest() {
+    let server = server("").await;
+    let line = BadConnection::to(&server).await;
+    let alice = server.register("alice", "phone").await;
+    let bob = server.register_over(&line, "bob", "phone").await;
+    let carol = server.register("carol", "phone").await;
+    server.register("dave", "phone").await;
+    // He knows her, and so is in the group without having to accept it.
+    let dm = bob.start_dm("alice").await.unwrap();
+    alice.sync().await.unwrap();
+    alice.accept_request(&dm).unwrap();
+    settle(&[&alice, &bob]).await;
+    let group = alice.create_group("Trip", &["bob".into(), "carol".into()]).await.unwrap();
+    settle(&[&bob, &carol]).await;
+    carol.accept_request(&group).unwrap();
+    settle(&[&alice, &bob, &carol]).await;
+    alice.leave(&group).await.unwrap();
+    settle(&[&alice, &bob, &carol]).await;
+    assert_eq!(people(&bob, &group), ["carol"]);
+    carol.add_members(&group, &["dave".into()]).await.unwrap();
+    lose_changes(&server, &bob);
+    carol.send_text(&group, "hi").await.unwrap();
+    let asked = asked_at_rest(&bob, &line).await;
+    assert!(asked < 20, "{asked} requests in 3 seconds");
+    let warning = bob.conversation(&group).unwrap().warning.unwrap();
+    assert!(warning.contains("remove you and add you again"), "{warning}");
+
+    // Which does help.
+    carol.remove_member(&group, &bob.account().user_id).await.unwrap();
+    carol.add_members(&group, &["bob".into()]).await.unwrap();
+    settle(&[&bob, &carol]).await;
+    assert_eq!(bob.conversation(&group).unwrap().warning, None);
+    carol.send_text(&group, "better?").await.unwrap();
+    bob.sync().await.unwrap();
+    assert_eq!(texts(&bob, &group), ["carol: better?"]);
+}
+
+/// What let a device into a group got lost, too. It never had that one, and
+/// everything else it has to do goes on.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_group_it_never_got_into_stops_nothing_else() {
+    let server = server("").await;
+    let alice = server.register("alice", "phone").await;
+    let bob = server.register("bob", "phone").await;
+    let laptop = server.link(&bob, "laptop").await;
+    server.register("carol", "phone").await;
+    let dm = alice.start_dm("bob").await.unwrap();
+    settle(&[&bob, &laptop]).await;
+    bob.accept_request(&dm).unwrap();
+    settle(&[&alice, &bob, &laptop]).await;
+
+    let group = alice.create_group("Trip", &["bob".into()]).await.unwrap();
+    lose(&server, &bob, "welcome");
+    laptop.sync().await.unwrap();
+    laptop.accept_request(&group).unwrap();
+    settle(&[&alice, &bob, &laptop]).await;
+    // His phone knows of it from the laptop, but isn't in it.
+    laptop.share_history_now(true).await.unwrap();
+    bob.share_history_now(false).await.unwrap();
+    assert!(bob.conversation(&group).is_ok());
+    alice.add_members(&group, &["carol".into()]).await.unwrap();
+    bob.sync().await.unwrap();
+
+    // The laptop is off when he gets another device.
+    let tablet = server.link(&bob, "tablet").await;
+    settle(&[&bob, &tablet, &alice]).await;
+    tablet.send_text(&dm, "from my tablet").await.unwrap();
+    alice.sync().await.unwrap();
+    assert_eq!(texts(&alice, &dm), ["bob: from my tablet"]);
+    settle(&[&laptop, &tablet, &alice]).await;
+    tablet.send_text(&group, "here too").await.unwrap();
+    alice.sync().await.unwrap();
+    assert_eq!(texts(&alice, &group), ["bob: here too"]);
+}
+
+/// Taken out, while the group went on.
+#[tokio::test(flavor = "multi_thread")]
+async fn being_taken_out_is_said_once() {
+    let server = server("").await;
+    let (alice, bob, _carol, group) = two_groups(&server).await;
+    server.register("dave", "phone").await;
+    alice.remove_member(&group, &bob.account().user_id).await.unwrap();
+    alice.add_members(&group, &["dave".into()]).await.unwrap();
+    let error = bob.send_text(&group, "hello?").await.unwrap_err().to_string();
+    assert_eq!(error, "You're no longer in this conversation.");
+    settle(&[&bob]).await;
+    assert_eq!(bob.conversation(&group).unwrap().state, ConversationState::Left);
+    assert_eq!(news(&bob, &group), ["You're no longer in this conversation."]);
+}
+
+/// Bob links a laptop while his phone can't add it to the group.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_newer_device_gets_in_once_the_older_one_is_back() {
+    let server = server("").await;
+    let (alice, bob, _carol, group) = two_groups(&server).await;
+    server.register("dave", "phone").await;
+    alice.add_members(&group, &["dave".into()]).await.unwrap();
+    lose_changes(&server, &bob);
+    alice.send_text(&group, "hi").await.unwrap();
+    bob.sync().await.unwrap();
+    assert!(warned(&bob, &group));
+    let laptop = server.link(&bob, "laptop").await;
+    settle(&[&bob, &laptop]).await;
+    settle(&[&alice, &bob, &laptop]).await;
+    laptop.send_text(&group, "from my laptop").await.unwrap();
+    alice.sync().await.unwrap();
+    assert_eq!(texts(&alice, &group), ["alice: hi", "bob: from my laptop"]);
 }

@@ -240,6 +240,11 @@ CREATE TABLE came (
     PRIMARY KEY (group_id, user_id, device_id)
 );
 "#,
+    r#"
+-- And when that was, and how many times it came in lately.
+ALTER TABLE came ADD COLUMN at INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE came ADD COLUMN times INTEGER NOT NULL DEFAULT 1;
+"#,
 ];
 
 /// Open (or create) the database at `path`, unlocked with `key`.
