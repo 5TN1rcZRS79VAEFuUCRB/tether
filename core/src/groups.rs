@@ -179,13 +179,16 @@ fn username(connection: &Connection, user_id: &str) -> String {
         .unwrap_or_else(|| "someone".into())
 }
 
+/// The longest text a message can have.
+pub const MAX_TEXT_SIZE: usize = 64 * 1024;
+
 /// A message's text as it's sent.
 fn checked_text(text: &str) -> Result<&str> {
     let text = text.trim_end();
     if text.trim().is_empty() {
         return Err(Error::Invalid("The message is empty.".into()));
     }
-    if text.len() > 64 * 1024 {
+    if text.len() > MAX_TEXT_SIZE {
         return Err(Error::Invalid("The message is too long.".into()));
     }
     Ok(text)

@@ -13,8 +13,8 @@ use gtk::{
     glib::{self, clone},
 };
 use tether_core::{
-    Attachment, Content, Conversation, ConversationKind, ConversationState, LinkPreview, MAX_FILE_SIZE, Message,
-    MessageBody, MessageStatus, NewFile, Person,
+    Attachment, Content, Conversation, ConversationKind, ConversationState, LinkPreview, MAX_FILE_SIZE, MAX_TEXT_SIZE,
+    Message, MessageBody, MessageStatus, NewFile, Person,
 };
 
 use crate::{
@@ -3818,6 +3818,16 @@ impl ConversationView {
 
     /// Stop editing, saving what's in the box if `save`.
     fn end_edit(self: &Rc<Self>, save: bool) {
+        let length = self.editing.borrow().as_ref().map_or(0, |editing| {
+            let buffer = editing.editor.buffer();
+            buffer.text(&buffer.start_iter(), &buffer.end_iter(), false).trim().len()
+        });
+        if save && length > MAX_TEXT_SIZE {
+            if let Some(ui) = self.ui.upgrade() {
+                ui.toast(TOO_LONG);
+            }
+            return;
+        }
         let Some(editing) = self.editing.borrow_mut().take() else { return };
         let buffer = editing.editor.buffer();
         let (start, end) = buffer.bounds();
@@ -3889,6 +3899,10 @@ impl ConversationView {
         let buffer = self.input.buffer();
         let (start, end) = buffer.bounds();
         let text = buffer.text(&start, &end, false).trim().to_owned();
+        if text.len() > MAX_TEXT_SIZE {
+            // It stays in the box.
+            return ui.toast(TOO_LONG);
+        }
         if !self.picked.borrow().is_empty() {
             // What's written goes with them, as their caption.
             buffer.set_text("");
@@ -4108,6 +4122,8 @@ impl ConversationView {
         }
     }
 }
+
+const TOO_LONG: &str = "That's too long for one message. Send it in parts, or as a file.";
 
 /// Sending usually takes a moment; only say so when it takes longer.
 const SLOW_SEND: Duration = Duration::from_millis(1500);
