@@ -438,7 +438,12 @@ impl Client {
         if let Ok(mut old) = load_group(&provider, &item.group_id) {
             old.delete(provider.storage()).map_err(Error::crypto)?;
         }
-        let group = StagedWelcome::new_from_welcome(&provider, &join_config(), welcome, None)
+        // Whoever has been in it for a while came with keys that were only good
+        // for adding them back then (up to 0.2.51: for 84 days).
+        let group = StagedWelcome::build_from_welcome(&provider, &join_config(), welcome)
+            .map_err(Error::crypto)?
+            .skip_lifetime_validation()
+            .build()
             .map_err(Error::crypto)?
             .into_group(&provider)
             .map_err(Error::crypto)?;
