@@ -44,9 +44,9 @@ struct ChatView: View {
     @State private var leftOff: String?
     /// The newest message is kept in view as more come.
     @State private var following = true
-    /// Well up from the newest message, and what was newest when you left it.
+    /// Well up from the newest message, and whether it shows.
     @State private var away = false
-    @State private var lastSeen: String?
+    @State private var atEnd = true
     /// How often the button to the newest message was tapped.
     @State private var goneDown = 0
     /// How many messages to show: more load as you scroll up to the oldest.
@@ -102,15 +102,17 @@ struct ChatView: View {
             .scrollDismissesKeyboard(.interactively)
             .modifier(FollowNewest(
                 newest: messages.last, leftOff: leftOff, goneDown: goneDown, scroll: scroll, place: place,
-                following: $following, away: $away, opening: $opening
+                following: $following, away: $away, atEnd: $atEnd, opening: $opening
             ))
-            .overlay(alignment: .bottomTrailing) { if away { downButton } }
-            .animation(.snappy(duration: 0.2), value: away)
-            .onChange(of: away, initial: true) { lastSeen = messages.last?.id }
+            .overlay(alignment: .bottomTrailing) {
+                DownButton(messages: messages, following: $following, away: $away, atEnd: $atEnd) { goneDown += 1 }
+            }
             .overlay { if messages.isEmpty, conversation?.state == .active { hello } }
             // The message being changed comes into view, so its box can take the cursor.
             .onChange(of: editing?.id) {
-                if let id = editing?.id { withAnimation { scroll.scrollTo(id, anchor: .center) } }
+                guard let id = editing?.id else { return }
+                place.leave()
+                withAnimation { scroll.scrollTo(id, anchor: .center) }
             }
             .task(id: goTo) {
                 guard let wanted = goTo else { return }
@@ -273,33 +275,6 @@ struct ChatView: View {
         .accessibilityElement(children: .combine)
     }
 
-    /// Back to the newest message, with how many came while you were away from it.
-    private var downButton: some View {
-        let missed = messages.reversed().prefix { $0.id != lastSeen }.filter { !$0.outgoing }.count
-        return Button { goneDown += 1 } label: {
-            Image(systemName: "chevron.down")
-                .font(.body.weight(.semibold))
-                .frame(width: 40, height: 40)
-                .background(.regularMaterial, in: .circle)
-                .contentShape(Circle().inset(by: -4))
-        }
-        .accessibilityLabel("Go to the Newest Message")
-        .overlay(alignment: .top) {
-            if missed > 0 {
-                Text(missed > 99 ? "99+" : "\(missed)")
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 1)
-                    .background(.tint, in: .capsule)
-                    .offset(y: -8)
-            }
-        }
-        .shadow(color: .black.opacity(0.15), radius: 4, y: 1)
-        .padding(12)
-        .transition(.scale.combined(with: .opacity))
-    }
-
     @ViewBuilder
     private var bottomBar: some View {
         switch conversation?.state {
@@ -441,6 +416,8 @@ struct ChatView: View {
         Task {
             try? await Task.sleep(for: .seconds(1.8))
             if highlighted == row { withAnimation { highlighted = nil } }
+            // One right at the end moves nothing, so nothing else says that it's there.
+            if #available(iOS 18, *), !following, !opening, place.short < 8 { following = true }
         }
     }
 
@@ -606,6 +583,34 @@ private final class Place {
     var goingTo: String? { didSet { turn += 1 } }
     /// Only the last one asked for goes on.
     private var turn = 0
+    /// Going to the newest message was just asked for: what starts to glide
+    /// now is that, and not a tap on the clock, which goes to the top.
+    private(set) var justAsked = false
+    private var asks = 0
+
+    func ask() {
+        justAsked = true
+        asks += 1
+        let mine = asks
+        Task {
+            // For a second, in steps: a phone too busy to draw starts to glide
+            // seconds later, and only one step goes by meanwhile.
+            for _ in 0..<10 {
+                try? await Task.sleep(for: .milliseconds(100))
+                guard asks == mine else { return }
+            }
+            justAsked = false
+        }
+    }
+
+    /// Going elsewhere: what starts to glide now is that.
+    func leave() {
+        asks += 1
+        justAsked = false
+    }
+
+    /// Where the bottom edge was when something nobody asked for here began to glide.
+    var glidesFrom: CGFloat?
 
     /// Go to a row without gliding. What's on the way there isn't laid out
     /// yet, so where it is only shows as it gets there: until it has stayed
@@ -645,12 +650,12 @@ private struct FollowNewest: ViewModifier {
     @Binding var following: Bool
     /// Well up from the newest message.
     @Binding var away: Bool
+    /// The newest message shows.
+    @Binding var atEnd: Bool
     @Binding var opening: Bool
     /// The first messages came.
     @State private var begun = false
-    /// When going to the newest message was last asked for from here.
-    @State private var asked = Date.distantPast
-    /// One is going on, for as long as it takes: on a busy phone that can be seconds.
+    /// On its way to the newest message, for as long as it takes: on a busy phone that can be seconds.
     @State private var gliding = false
     @State private var settling = false
     /// A finger on the chat: past its end then is the finger's doing.
@@ -680,23 +685,25 @@ private struct FollowNewest: ViewModifier {
                 .onScrollPhaseChange { old, new, context in
                     touching = new == .tracking || new == .interacting
                     if touching { opening = false }
+                    place.glidesFrom = nil
                     switch new {
                     case .tracking:
                         break
                     case .animating:
                         // What moves while the chat opens is SwiftUI making
                         // room, even when nothing here asked for a glide.
-                        gliding = opening || asked > .now - 1
-                        // To somewhere else in the chat.
-                        if !gliding { following = false }
+                        gliding = opening || place.justAsked
+                        // Later it can be that too, or going to somewhere else
+                        // in the chat: which one shows on the way.
+                        if !gliding { place.glidesFrom = context.geometry.bottom }
                     case .idle:
-                        if gliding, following {
-                            // A picture loading halfway can leave it short.
+                        if following, gliding || old == .animating {
+                            // A picture loading halfway, or a phone too busy to draw, can leave it short.
                             toNewest(animated: false)
                         } else if old != .tracking || !following, !opening {
                             // A tap too, when it came while the chat was still finding its place.
-                            following = context.geometry.contentSize.height - context.geometry.visibleRect.maxY < 60
-                            // A glide that took long can end a little short too.
+                            following = context.geometry.short < 60
+                            // A glide to somewhere near can end a little short too.
                             if following, old == .animating { toNewest(animated: false) }
                         }
                         gliding = false
@@ -715,18 +722,27 @@ private struct FollowNewest: ViewModifier {
                     settling = true
                     Task {
                         try? await Task.sleep(for: .milliseconds(20))
+                        // Until it shows where that's going.
+                        if place.glidesFrom != nil { try? await Task.sleep(for: .milliseconds(100)) }
                         settling = false
                         guard following else { return }
                         toNewest(animated: !opening)
-                        // Heights that settled on the way can leave it short.
-                        try? await Task.sleep(for: .milliseconds(400))
-                        if following { toNewest(animated: false) }
+                        // Heights that settled on the way can leave it short, on a busy phone more than once.
+                        for _ in 0..<5 {
+                            try? await Task.sleep(for: .milliseconds(400))
+                            guard following, place.short > 1 else { return }
+                            toNewest(animated: false)
+                        }
                     }
                 }
-                .onScrollGeometryChange(for: CGFloat.self) {
-                    $0.contentSize.height + $0.contentInsets.bottom - $0.visibleRect.maxY
-                } action: { _, now in
-                    place.short = now
+                .onScrollGeometryChange(for: [CGFloat].self) { [$0.short, $0.bottom] } action: { _, now in
+                    place.short = now[0]
+                    // Up, away from the newest message, as after a tap on the
+                    // clock. Room for something new is made going down.
+                    if let from = place.glidesFrom, now[1] < from - 30, now[0] > 30 {
+                        place.glidesFrom = nil
+                        following = false
+                    }
                 }
                 .task(id: begun) {
                     guard begun else { return }
@@ -741,16 +757,15 @@ private struct FollowNewest: ViewModifier {
                     // Unless it's on its way to a message meanwhile.
                     if !Task.isCancelled, following { opening = false }
                 }
-                .onScrollGeometryChange(for: Bool.self) {
-                    $0.contentSize.height + $0.contentInsets.bottom - $0.visibleRect.maxY > $0.containerSize.height / 2
-                } action: { _, now in
+                .onScrollGeometryChange(for: Bool.self) { $0.short > $0.containerSize.height / 2 } action: { _, now in
                     away = now
+                }
+                .onScrollGeometryChange(for: Bool.self) { $0.short < 60 } action: { _, now in
+                    atEnd = now
                 }
                 // Left below its end, as when the keyboard went away with the
                 // app in the background: blank space under the newest message.
-                .onScrollGeometryChange(for: Bool.self) {
-                    $0.visibleRect.maxY - $0.contentSize.height - $0.contentInsets.bottom > 30
-                } action: { _, past in
+                .onScrollGeometryChange(for: Bool.self) { $0.short < -30 } action: { _, past in
                     pastEnd = past
                     if past, !touching { toNewest(animated: true) }
                 }
@@ -779,8 +794,76 @@ private struct FollowNewest: ViewModifier {
 
     private func toNewest(animated: Bool) {
         guard newest != nil else { return }
-        asked = .now
+        place.ask()
         withAnimation(animated ? .snappy(duration: 0.25) : nil) { scroll.scrollTo(Self.end, anchor: .bottom) }
+    }
+}
+
+@available(iOS 18, *)
+extension ScrollGeometry {
+    /// Where in the chat the bottom edge is, over the message box. What's under the bars counts as visible.
+    fileprivate var bottom: CGFloat { visibleRect.maxY - contentInsets.bottom }
+    /// How far it is from there to the end.
+    fileprivate var short: CGFloat { contentSize.height - bottom }
+}
+
+/// Back to the newest message: well up from it, or when something came that
+/// doesn't show, however little is missing. With how many came meanwhile.
+private struct DownButton: View {
+    let messages: [Message]
+    // Bindings, so that only this is drawn anew when they change, not the chat.
+    @Binding var following: Bool
+    @Binding var away: Bool
+    @Binding var atEnd: Bool
+    let action: () -> Void
+    /// The newest one that showed.
+    @State private var seen: String?
+
+    private var missed: Int {
+        guard let last = messages.lastIndex(where: { $0.id == seen }) else { return 0 }
+        return messages[(last + 1)...].filter { !$0.outgoing }.count
+    }
+
+    var body: some View {
+        let missed = missed
+        let shows = following || atEnd
+        let wanted = away || !shows && missed > 0
+        ZStack {
+            // Something that's always there, for what follows to hold on to.
+            Color.clear.frame(width: 0, height: 0)
+            if wanted {
+                Button(action: action) {
+                    Image(systemName: "chevron.down")
+                        .font(.body.weight(.semibold))
+                        .frame(width: 40, height: 40)
+                        .background(.regularMaterial, in: .circle)
+                        .contentShape(Circle().inset(by: -4))
+                }
+                .accessibilityLabel("Go to the Newest Message")
+                .overlay(alignment: .top) {
+                    if missed > 0 {
+                        Text(missed > 99 ? "99+" : "\(missed)")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 1)
+                            .background(.tint, in: .capsule)
+                            .offset(y: -8)
+                    }
+                }
+                .shadow(color: .black.opacity(0.15), radius: 4, y: 1)
+                .padding(12)
+                .transition(.scale.combined(with: .opacity))
+            }
+        }
+        .animation(.snappy(duration: 0.2), value: wanted)
+        // What was there when you came in isn't new here.
+        .onChange(of: messages.last?.id, initial: true) { _, new in if seen == nil { seen = new } }
+        .task(id: shows ? messages.last?.id : nil) {
+            // Once it's laid out, a new one may not show after all.
+            guard shows, (try? await Task.sleep(for: .milliseconds(300))) != nil else { return }
+            seen = messages.last?.id
+        }
     }
 }
 

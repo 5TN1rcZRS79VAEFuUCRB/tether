@@ -27,6 +27,9 @@ struct CallView: View {
     /// not: the icon of what the sound comes out of then.
     @State private var output: String?
 
+    /// The largest text that fits in the round buttons and on the pictures.
+    fileprivate static let fits = DynamicTypeSize.xxxLarge
+
     private var full: Tile? { fullID.flatMap { id in call.tiles.first { $0.id == id } } }
     private var fullScreen: Bool { full != nil }
 
@@ -204,7 +207,7 @@ struct CallView: View {
                         .padding(8)
                         .overlay { Circle().strokeBorder(speakingGreen, lineWidth: 4).opacity(duo.speaking ? 1 : 0) }
                         .animation(.easeOut(duration: 0.2), value: duo.speaking)
-                    Text(duo.name).font(.title.weight(.semibold)).lineLimit(1)
+                    Text(duo.name).font(.title.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.5)
                 }
                 .foregroundStyle(.white)
                 .padding(.horizontal, 32)
@@ -244,13 +247,13 @@ struct CallView: View {
                 HStack {
                     // Only what's in the label takes taps, so the room around the icon is too.
                     Button { call.hidden = true } label: {
-                        Image(systemName: "chevron.down").font(.title2).frame(width: 44, height: 44).contentShape(.rect)
+                        Image(systemName: "chevron.down").font(.title2).dynamicTypeSize(...Self.fits).frame(width: 44, height: 44).contentShape(.rect)
                     }
                     .accessibilityLabel("Back to Chat")
                     Spacer()
                     if call.camera {
                         Button(action: calls.switchCamera) {
-                            Image(systemName: "arrow.triangle.2.circlepath.camera").font(.title3).frame(width: 44, height: 44).contentShape(.rect)
+                            Image(systemName: "arrow.triangle.2.circlepath.camera").font(.title3).dynamicTypeSize(...Self.fits).frame(width: 44, height: 44).contentShape(.rect)
                         }
                         .accessibilityLabel("Switch Camera")
                     }
@@ -267,6 +270,8 @@ struct CallView: View {
         }
         .foregroundStyle(.white)
         .padding(.top, 4)
+        // The rest of the room is for the pictures.
+        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
     }
 
     private func note(_ text: String, _ color: Color) -> some View {
@@ -309,6 +314,7 @@ struct CallView: View {
         Button { setFullScreen(tile) } label: {
             Image(systemName: "arrow.up.left.and.arrow.down.right")
                 .font(small ? .footnote : .body)
+                .dynamicTypeSize(...Self.fits)
                 .frame(width: small ? 30 : 38, height: small ? 30 : 38)
                 .background(.black.opacity(0.55), in: .circle)
                 .foregroundStyle(.white)
@@ -343,6 +349,7 @@ struct CallView: View {
             Spacer()
             if controls { buttons(captions: false) }
         }
+        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
         .padding(16)
     }
 
@@ -466,8 +473,11 @@ struct CallView: View {
                 }
             }
             .contentShape(.rect)
+            .dynamicTypeSize(...Self.fits)
         }
         .accessibilityLabel(label)
+        // With larger text, holding a finger on it shows it large.
+        .accessibilityShowsLargeContentViewer { Label(label, systemImage: icon) }
         .frame(maxWidth: .infinity)
     }
 
@@ -701,11 +711,14 @@ private struct TileView: View {
                 .background(.black.opacity(0.5), in: .rect(cornerRadius: 6))
                 .foregroundStyle(.white)
                 .padding(8)
+                // Any larger, and it covers who it's about.
+                .dynamicTypeSize(...CallView.fits)
             }
         }
         .overlay(alignment: .top) {
             if tile.undecryptable, !bare {
                 Text("Can't decrypt").font(.caption).padding(6).background(.red, in: .rect(cornerRadius: 6)).padding(8)
+                    .dynamicTypeSize(...CallView.fits)
             }
         }
         .clipShape(.rect(cornerRadius: bare ? 0 : 16))
@@ -734,6 +747,7 @@ private struct VolumeButton: View {
             Button { open = true } label: {
                 Image(systemName: volume == 0 ? "speaker.slash.fill" : volume <= 1 ? "speaker.wave.1.fill" : "speaker.wave.3.fill")
                     .font(.footnote)
+                    .dynamicTypeSize(...CallView.fits)
                     .frame(width: 34, height: 34)
                     .background(.black.opacity(0.55), in: .circle)
                     .foregroundStyle(.white)
