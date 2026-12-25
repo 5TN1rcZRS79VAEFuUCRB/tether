@@ -93,6 +93,20 @@ Each change is marked with a `Tether:` comment.
   `src/peer_connection_factory.cpp`), not WebRTC's own `DelayManager`: only
   what the network does again and again counts, so after a hiccup the voice
   soon comes without delay again.
+- `webrtc-sys`: how much video is sent is decided by `VoicesFirst`
+  (`include/livekit/voices_first.h`, `src/voices_first.cpp`,
+  `src/peer_connection_factory.cpp`) on top of WebRTC's own control, so that
+  voices don't have to wait behind it. WebRTC only sees queues that grow, and
+  takes half a second for it.
+  - video goes out evenly, not 40 ms of it at once;
+  - while packets have to wait somewhere on their way, there's a bit less video
+    than the connection carries, until none do;
+  - when a voice would wait more than 100 ms behind the video that's under way
+    already, none is sent until that's through, nor made if it takes long;
+  - while pictures still have to be sent, `LayeredVp9Encoder` makes the next
+    ones with fewer bits, but not smaller: the connection isn't any slower;
+  - when the queue doesn't get shorter by that, it's someone else's, and WebRTC
+    is left alone for a while.
 - `webrtc-sys`: VP9 video goes through `LayeredVp9Encoder`
   (`include/livekit/layered_vp9_encoder.h`, `src/layered_vp9_encoder.cpp`,
   `src/video_encoder_factory.cpp`): libvpx as WebRTC uses it, but

@@ -70,6 +70,7 @@ fn main() {
         "src/microphone_processing.cpp", // Tether
         "src/sound_threads.cpp",         // Tether
         "src/voice_delay.cpp",           // Tether
+        "src/voices_first.cpp",          // Tether
         "src/audio_device_controller.cpp",
         "src/media_stream.cpp",
         "src/media_stream_track.cpp",

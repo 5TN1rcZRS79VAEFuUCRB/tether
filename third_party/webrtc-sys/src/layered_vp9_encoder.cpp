@@ -13,12 +13,15 @@
 #include <utility>
 #include <vector>
 
+#include "api/units/time_delta.h"
 #include "api/video/video_frame.h"
 #include "api/video/video_frame_buffer.h"
+#include "livekit/voices_first.h"
 #include "modules/video_coding/codecs/interface/libvpx_interface.h"
 #include "modules/video_coding/codecs/vp9/libvpx_vp9_encoder.h"
 #include "modules/video_coding/include/video_error_codes.h"
 #include "rtc_base/logging.h"
+#include "system_wrappers/include/clock.h"
 
 namespace livekit_ffi {
 
@@ -41,6 +44,12 @@ constexpr int kSmallRoughest = 60;
 // a quarter sooner with twice as many, for the same work.
 constexpr int kBigSize = 1'400'000;
 constexpr int kMostThreads = 8;
+// A picture is left out if it'd be sent only after more than this.
+constexpr webrtc::TimeDelta kLongWait = webrtc::TimeDelta::Millis(200);
+// How much more or less the next picture may get than the last one. libvpx
+// forgets that it has spent too much when it's half as much again, or less than
+// half.
+constexpr double kMostChange = 1.4;
 }  // namespace
 
 bool DrawnContentDetector::Look(const uint8_t* luma,
@@ -140,14 +149,13 @@ bool ChangeDetector::Look(const uint8_t* luma,
   return fresh;
 }
 
-double SizeChooser::Finer() const {
-  return kFinerWithBits * std::log2(std::max<int64_t>(bits_, 1000) / 1e6);
+double SizeChooser::Has() const {
+  return std::max<int64_t>(bits_, 1000) * every_ / 1000;
 }
 
 double SizeChooser::Roughness(int pixels) const {
-  // Skipping half of the pictures leaves twice the bits for the others.
-  return *roughness_ - Finer() -
-         kFinerWithBits * std::log2(1 - std::min(skipped_, 0.95)) +
+  // When half of them are skipped, each of the others takes twice as many.
+  return *roughness_ + kFinerWithBits * std::log2(took_ / Has()) +
          kRougherWithPixels * std::log2(static_cast<double>(pixels) / of_);
 }
 
@@ -176,9 +184,9 @@ void SizeChooser::Send(size_t sizes) {
   since_ = std::nullopt;
   if (roughness_) {
     // What's to be expected, until the first pictures tell.
-    roughness_ = Roughness(pixels_[sizes - 1]) + Finer();
+    roughness_ = Roughness(pixels_[sizes - 1]);
+    took_ = Has();
     of_ = pixels_[sizes - 1];
-    skipped_ = 0;
     looks_ = kGuess;
   }
 }
@@ -206,7 +214,6 @@ void SizeChooser::Give(int64_t bits, size_t sizes) {
 
 void SizeChooser::Forget() {
   roughness_ = std::nullopt;
-  skipped_ = 0;
   looks_ = 0;
 }
 
@@ -215,6 +222,7 @@ void SizeChooser::Expect(int64_t at, bool fresh, bool drawn) {
   const int64_t after = at - last_.value_or(at);
   last_ = at;
   began_ = began_.value_or(at);
+  every_ += (std::clamp<int64_t>(after, 1, kLongPause) - every_) / kLooks;
   if (fresh) {
     fresh_ = at;
     if (after < kMoves && ++moves_ >= kMoving) {
@@ -238,18 +246,20 @@ void SizeChooser::Expect(int64_t at, bool fresh, bool drawn) {
   since_ = since_.value_or(at);
 }
 
-void SizeChooser::Look(bool sent, int roughness) {
+void SizeChooser::Look(int64_t took, int roughness) {
   if (drawn_ || (still_ && moves_ == 0)) {
     return;
   }
   const int64_t age = *last_ - *since_;
   if (age >= kSettles) {
     looks_ = std::min(looks_ + 1, kLooks);
-    skipped_ += ((sent ? 0 : 1) - skipped_) / looks_;
-    if (sent) {
-      const double now = roughness + Finer();
-      roughness_ = roughness_.value_or(now);
-      *roughness_ += (now - *roughness_) / looks_;
+    if (took > 0) {
+      if (!roughness_) {
+        roughness_ = roughness;
+        took_ = took;
+      }
+      *roughness_ += (roughness - *roughness_) / looks_;
+      took_ += (took - took_) / looks_;
       of_ = pixels_[sizes_ - 1];
     }
   }
@@ -564,15 +574,23 @@ class LayeredVp9Encoder final : public webrtc::LibvpxVp9Encoder,
     if (too_small_) {
       return WEBRTC_VIDEO_CODEC_OK;
     }
+    // One that would only wait isn't worth it. There'll be a newer one, and if
+    // this had to be a whole one, that has to.
+    if (video_waits(clock_.CurrentTime()) > kLongWait) {
+      anew_ = anew_ || (types != nullptr && !types->empty() &&
+                        types->front() == webrtc::VideoFrameType::kVideoFrameKey);
+      return WEBRTC_VIDEO_CODEC_OK;
+    }
     frame_ = &frame;
-    sent_ = false;
+    took_ = 0;
+    part_ = std::clamp(video_part(), part_ / kMostChange, part_ * kMostChange);
     Expect(*frame.video_frame_buffer(), frame.timestamp_us() / 1000);
     static const std::vector<webrtc::VideoFrameType> kWhole{
         webrtc::VideoFrameType::kVideoFrameKey};
     const int result = LibvpxVp9Encoder::Encode(frame, anew_ ? &kWhole : types);
-    anew_ = anew_ && !sent_;
+    anew_ = anew_ && took_ == 0;
     if (result == WEBRTC_VIDEO_CODEC_OK && given_.bitrate.get_sum_bps() > 0) {
-      chooser_.Look(sent_, roughness_);
+      chooser_.Look(took_, roughness_);
       ShareBitsAgain();
     }
     return result;
@@ -604,6 +622,7 @@ class LayeredVp9Encoder final : public webrtc::LibvpxVp9Encoder,
  private:
   LayeredVp9Encoder(const webrtc::Environment& env, ContentAwareVpx* vpx)
       : LibvpxVp9Encoder(env, {}, std::unique_ptr<webrtc::LibvpxInterface>(vpx)),
+        clock_(env.clock()),
         vpx_(vpx) {}
 
   // A picture taken at `at`, in milliseconds, comes next.
@@ -637,7 +656,7 @@ class LayeredVp9Encoder final : public webrtc::LibvpxVp9Encoder,
   }
 
   void ShareBitsAgain() {
-    if (chooser_.sizes() != sizes_) {
+    if (chooser_.sizes() != sizes_ || part_ != shared_) {
       ShareBits();
     }
   }
@@ -660,6 +679,7 @@ class LayeredVp9Encoder final : public webrtc::LibvpxVp9Encoder,
       anew_ = sizes < sizes_;
       sizes_ = sizes;
     }
+    shared_ = part_;
     RateControlParameters shared = given_;
     double share = 1;
     double shares = 0;
@@ -674,7 +694,7 @@ class LayeredVp9Encoder final : public webrtc::LibvpxVp9Encoder,
       const size_t like =
           given_.bitrate.GetSpatialLayerSum(size) > 0 ? size : 0;
       if (size < sizes) {
-        times = Bits() * share / shares /
+        times = Bits() * part_ * share / shares /
                 std::max<uint32_t>(given_.bitrate.GetSpatialLayerSum(like), 1);
         share *= kShareOfBigger;
       }
@@ -693,7 +713,7 @@ class LayeredVp9Encoder final : public webrtc::LibvpxVp9Encoder,
   // webrtc::EncodedImageCallback, for each size of a picture, small ones first.
   Result OnEncodedImage(const webrtc::EncodedImage& image,
                         const webrtc::CodecSpecificInfo* info) override {
-    sent_ = true;
+    took_ += 8 * image.size();
     roughness_ = image.qp_;
     // WebRTC fills these in, but not for a size it would have left out.
     webrtc::EncodedImage whole = image;
@@ -709,6 +729,7 @@ class LayeredVp9Encoder final : public webrtc::LibvpxVp9Encoder,
                               is_end_of_temporal_unit);
   }
 
+  webrtc::Clock& clock_;
   // The base class owns it.
   ContentAwareVpx* const vpx_;
   webrtc::EncodedImageCallback* callback_ = nullptr;
@@ -726,9 +747,13 @@ class LayeredVp9Encoder final : public webrtc::LibvpxVp9Encoder,
   // be a whole one.
   size_t sizes_ = 1;
   bool anew_ = false;
-  // Of the picture encoded last.
+  // The part of the bits the next picture gets, and with which they were shared
+  // last.
+  double part_ = 1;
+  double shared_ = 1;
+  // Of the picture encoded last, and how many bits it took.
   const webrtc::VideoFrame* frame_ = nullptr;
-  bool sent_ = false;
+  int64_t took_ = 0;
   int roughness_ = 0;
 };
 

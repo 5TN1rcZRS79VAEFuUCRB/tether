@@ -86,9 +86,9 @@ class SizeChooser {
   // anything is new in it, and whether it's drawn.
   void Expect(int64_t at, bool fresh, bool drawn);
 
-  // Call after it: whether it was sent, not skipped, and the quantizer of the
-  // biggest size sent, 0 to 255.
-  void Look(bool sent, int roughness);
+  // Call after it: how many bits it took, 0 if it was skipped, and the quantizer
+  // of the biggest size sent, 0 to 255.
+  void Look(int64_t took, int roughness);
 
   // How many of the sizes to send, the smallest first.
   size_t sizes() const { return sizes_; }
@@ -112,9 +112,10 @@ class SizeChooser {
   // skipped on any connection. That passes.
   static constexpr int64_t kSettles = 1000;
   // How many of the last pictures count, and how many of them what's expected
-  // of another size is worth.
+  // of another size is worth. A pause between two isn't longer than this.
   static constexpr double kLooks = 40;
   static constexpr double kGuess = 10;
+  static constexpr int64_t kLongPause = 200;
   // How long to wait before a size is sent again that was too big, unless the
   // connection got much better; twice as long each time that it is again.
   static constexpr int64_t kPatience = 5000;
@@ -125,9 +126,8 @@ class SizeChooser {
   static constexpr int64_t kMoves = 300;
   static constexpr int kMoving = 30;
 
-  // How much finer a picture is with what the connection has than with a
-  // megabit a second.
-  double Finer() const;
+  // How many bits the connection has for each picture.
+  double Has() const;
   // How rough a size of that many pixels would be now if none were skipped.
   double Roughness(int pixels) const;
   // By how much one of the sizes is too rough now, or less than 0.
@@ -149,12 +149,14 @@ class SizeChooser {
   int64_t fresh_ = 0;
   int moves_ = 0;
 
-  // Of the last pictures, with a megabit a second, and how many of them were
-  // skipped. They had `of_` pixels.
+  // Of the last pictures that were sent, and how many bits one took. They had
+  // `of_` pixels.
   std::optional<double> roughness_;
-  double skipped_ = 0;
+  double took_ = 0;
   double looks_ = 0;
   int of_ = 0;
+  // How much time there is from one picture to the next, sent or not.
+  double every_ = 33;
 
   // When the first picture was taken, the first one in these sizes, and the
   // last one.
