@@ -63,6 +63,8 @@ struct ConversationsView: View {
                         } else {
                             Menu("Mute", systemImage: "bell.slash") { MuteChoices { mute(conversation, until: $0) } }
                         }
+                    } preview: {
+                        ChatPeek(client: client, chat: conversation).environment(model)
                     }
                 }
                 if let username = searchedUsername { startRow(username) }
@@ -339,6 +341,55 @@ private struct ConversationRow: View {
             .lineLimit(1)
         }
         .padding(.vertical, 2)
+    }
+}
+
+/// The end of a chat, while it's held in the list. Looking in doesn't count
+/// as having read it.
+private struct ChatPeek: View {
+    let client: TetherClient
+    let chat: Conversation
+    @Environment(AppModel.self) private var model
+    /// Nil until they've been read.
+    @State private var rows: [ShownMessage]?
+    private let actions = RowActions()
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 10) {
+                Avatar(name: chat.title, size: 30, picture: model.picture(chat.pictureId))
+                Text(chat.title).font(.headline).lineLimit(1)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            Divider()
+            // As high as there's room for, with the newest at the bottom.
+            Color(.systemBackground)
+                .overlay(alignment: .bottom) {
+                    VStack(alignment: .leading, spacing: 0) {
+                        ForEach(rows ?? []) { shown in
+                            if shown.day != nil { ChatDivider(day: shown.day, new: false) }
+                            MessageRow(
+                                client: client, shown: shown, group: chat.kind == .group, showSeen: false, canAnswer: false,
+                                highlighted: false, editing: false, actions: actions
+                            )
+                        }
+                    }
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.bottom, 12)
+                }
+                .overlay { if rows?.isEmpty == true { Text("No messages yet").foregroundStyle(.secondary) } }
+                .clipped()
+        }
+        .frame(width: 340, height: 420)
+        .background(Color(.systemBackground))
+        .environment(\.people, chat.members.map(\.username) + [client.account().username])
+        .task {
+            let (client, id) = (client, chat.id)
+            let newest = (try? await offMain { try client.messages(conversationId: id, before: nil, limit: 20) }) ?? []
+            rows = shownMessages(newest, newFrom: nil, all: false)
+        }
     }
 }
 
