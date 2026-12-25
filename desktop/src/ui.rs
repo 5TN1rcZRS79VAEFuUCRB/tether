@@ -1971,6 +1971,7 @@ fn conversation_row(ui: &Rc<Ui>, shown: &Listed) -> gtk::ListBoxRow {
     let row = gtk::ListBoxRow::builder().name(&shown.conversation.id).css_classes(["chat-row"]).build();
     fill_row(ui, &row, shown);
     make_movable(ui, &row);
+    open_for_drops(ui, &row);
     dialogs::add_context_menu(
         row.upcast_ref(),
         clone!(
@@ -1995,6 +1996,31 @@ fn conversation_row(ui: &Rc<Ui>, shown: &Listed) -> gtk::ListBoxRow {
         ),
     );
     row
+}
+
+/// Files held over a chat for a moment open it, to drop them there.
+fn open_for_drops(ui: &Rc<Ui>, row: &gtk::ListBoxRow) {
+    const MOMENT: Duration = Duration::from_millis(600);
+    let over = gtk::DropControllerMotion::new();
+    over.connect_enter(clone!(
+        #[weak]
+        ui,
+        move |over, _, _| {
+            // Not for a chat that's being moved.
+            let files = over.drop().is_some_and(|drop| drop.formats().contains_type(gdk::FileList::static_type()));
+            if !files {
+                return;
+            }
+            let over = over.downgrade();
+            glib::timeout_add_local_once(MOMENT, move || {
+                let Some(over) = over.upgrade().filter(|over| over.contains_pointer()) else { return };
+                if let Some(row) = over.widget() {
+                    ui.view(&row.widget_name());
+                }
+            });
+        }
+    ));
+    row.add_controller(over);
 }
 
 /// What a chat's row says.
