@@ -9,6 +9,7 @@ mod call;
 mod clock;
 mod conversation;
 mod details;
+mod devices;
 mod dialogs;
 mod files;
 mod forward;

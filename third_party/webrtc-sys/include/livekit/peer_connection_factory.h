@@ -106,6 +106,8 @@ void set_microphone_processing(bool echo_cancellation,
 void set_microphone_volume(float volume);
 // Tether: record from the system's default microphone, now and from now on.
 bool use_default_microphone();
+// Tether: and play on its default speakers.
+bool use_default_speakers();
 
 std::shared_ptr<PeerConnectionFactory> create_peer_connection_factory();
 std::shared_ptr<PeerConnectionFactory>

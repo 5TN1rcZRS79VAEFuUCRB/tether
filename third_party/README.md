@@ -28,9 +28,11 @@ Each change is marked with a `Tether:` comment.
 - `webrtc-sys`: `set_microphone_processing`, `set_microphone_volume` and
   `use_default_microphone` (`include/livekit/peer_connection_factory.h`,
   `src/peer_connection_factory.cpp`, `src/peer_connection_factory.rs`) change
-  the microphone's processing, volume and device.
-- `libwebrtc`: `native::microphone` (`src/native/microphone.rs`) makes them
-  available from Rust.
+  the microphone's processing, volume and device, and `use_default_speakers`
+  what calls play on.
+- `libwebrtc`: `native::microphone` and `native::speakers`
+  (`src/native/microphone.rs`, `src/native/speakers.rs`) make them available
+  from Rust.
 - `webrtc-sys`: the audio device proxy (`src/adm_proxy.cpp`) swaps Windows'
   "communications" device for the everyday default, so calls don't make
   Windows turn every other app down.

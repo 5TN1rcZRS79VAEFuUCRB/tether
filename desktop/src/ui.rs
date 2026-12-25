@@ -1411,7 +1411,7 @@ impl Ui {
         action("link-device", Box::new(|ui| drop(glib::spawn_future_local(ui.link_device()))));
         action("account", Box::new(|ui| settings::show(&ui, settings::Page::Account)));
         action("notifications", Box::new(|ui| settings::show(&ui, settings::Page::Notifications)));
-        action("microphone", Box::new(|ui| settings::show(&ui, settings::Page::Microphone)));
+        action("sound", Box::new(|ui| settings::show(&ui, settings::Page::Sound)));
         action("about", Box::new(|ui| dialogs::about(&ui.window)));
         action("quit", Box::new(|ui| ui.application.quit()));
         action("shortcuts", Box::new(|ui| dialogs::shortcuts(&ui.window)));
