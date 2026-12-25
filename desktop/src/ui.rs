@@ -1403,7 +1403,7 @@ impl Ui {
             .collect();
         drop(drafts);
         if !self.rows.borrow().iter().map(|(shown, _)| shown).eq(wanted.iter()) {
-            // Rebuilding takes the keyboard focus out of the list.
+            // A row that's taken out, even for a moment, loses the keyboard.
             let focused = gtk::prelude::GtkWindowExt::focus(&self.window)
                 .filter(|focus| focus.is_ancestor(&self.list))
                 .and_then(|focus| match focus.downcast::<gtk::ListBoxRow>() {
@@ -1411,16 +1411,34 @@ impl Ui {
                     Err(inside) => inside.ancestor(gtk::ListBoxRow::static_type()).and_downcast(),
                 })
                 .map(|row| row.widget_name());
-            let mut old: HashMap<String, (Listed, gtk::ListBoxRow)> =
-                self.rows.take().into_iter().map(|row| (row.0.conversation.id.clone(), row)).collect();
-            self.list.remove_all();
+            let mut before = self.rows.take();
+            before.retain(|(shown, row)| {
+                let stays = wanted.iter().any(|wanted| wanted.conversation.id == shown.conversation.id);
+                if !stays {
+                    self.list.remove(row);
+                }
+                stays
+            });
             let mut rows = Vec::with_capacity(wanted.len());
-            for shown in wanted {
-                let row = match old.remove(&shown.conversation.id) {
-                    Some((before, row)) if before == shown => row,
-                    _ => conversation_row(self, &shown),
+            for (at, shown) in wanted.into_iter().enumerate() {
+                let known = before.iter().position(|(old, _)| old.conversation.id == shown.conversation.id);
+                let row = match known.map(|known| before.remove(known)) {
+                    Some((old, row)) => {
+                        if old != shown {
+                            fill_row(self, &row, &shown);
+                        }
+                        row
+                    }
+                    None => conversation_row(self, &shown),
                 };
-                self.list.append(&row);
+                // A row is never replaced by a new one, and only taken out if it
+                // moves: its menu stays open, and a click on it counts.
+                if self.list.row_at_index(at as i32).as_ref() != Some(&row) {
+                    if row.parent().is_some() {
+                        self.list.remove(&row);
+                    }
+                    self.list.insert(&row, at as i32);
+                }
                 rows.push((shown, row));
             }
             let refocus = rows.iter().find(|(_, row)| Some(row.widget_name()) == focused).map(|(_, row)| row.clone());
@@ -1832,6 +1850,30 @@ fn one_line() -> gtk::Label {
 }
 
 fn conversation_row(ui: &Rc<Ui>, shown: &Listed) -> gtk::ListBoxRow {
+    let row = gtk::ListBoxRow::builder().name(&shown.conversation.id).css_classes(["chat-row"]).build();
+    fill_row(ui, &row, shown);
+    dialogs::add_context_menu(
+        row.upcast_ref(),
+        clone!(
+            #[weak]
+            ui,
+            #[weak]
+            row,
+            #[upgrade_or]
+            None,
+            move || {
+                let id = row.widget_name();
+                let conversation = ui.client.conversation(&id).ok()?;
+                row.insert_action_group("conv", Some(&actions::group(&ui, &id)));
+                Some(actions::menu(&conversation, actions::From::List))
+            }
+        ),
+    );
+    row
+}
+
+/// What a chat's row says.
+fn fill_row(ui: &Rc<Ui>, row: &gtk::ListBoxRow, shown: &Listed) {
     let Listed { conversation, picture, time, draft, typing, mentioned, call } = shown;
     let title = one_line();
     title.set_label(&conversation.title);
@@ -1959,28 +2001,10 @@ fn conversation_row(ui: &Rc<Ui>, shown: &Listed) -> gtk::ListBoxRow {
     let row_box = gtk::Box::new(gtk::Orientation::Horizontal, 12);
     row_box.append(&pictures::avatar(44, &conversation.title, picture.as_ref()));
     row_box.append(&text);
-    let row = gtk::ListBoxRow::builder().child(&row_box).build();
-    row.add_css_class("chat-row");
+    row.set_child(Some(&row_box));
     if conversation.unread > 0 || conversation.marked_unread {
         row.add_css_class("unread");
+    } else {
+        row.remove_css_class("unread");
     }
-    row.set_widget_name(&conversation.id);
-    dialogs::add_context_menu(
-        row.upcast_ref(),
-        clone!(
-            #[weak]
-            ui,
-            #[weak]
-            row,
-            #[strong]
-            conversation,
-            #[upgrade_or]
-            None,
-            move || {
-                row.insert_action_group("conv", Some(&actions::group(&ui, &conversation.id)));
-                Some(actions::menu(&conversation, actions::From::List))
-            }
-        ),
-    );
-    row
 }
