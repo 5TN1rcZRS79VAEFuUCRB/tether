@@ -1755,7 +1755,8 @@ fn conversation_row(ui: &Rc<Ui>, shown: &Listed) -> gtk::ListBoxRow {
     let row_box = gtk::Box::new(gtk::Orientation::Horizontal, 12);
     row_box.append(&pictures::avatar(44, &conversation.title, picture.as_ref()));
     row_box.append(&text);
-    let row = gtk::ListBoxRow::builder().child(&row_box).build();
+    // Some texts are far higher than a line, with accents over accents.
+    let row = gtk::ListBoxRow::builder().child(&row_box).overflow(gtk::Overflow::Hidden).build();
     row.add_css_class("chat-row");
     if conversation.unread > 0 || conversation.marked_unread {
         row.add_css_class("unread");
