@@ -665,7 +665,8 @@ private struct FollowNewest: ViewModifier {
                         if gliding, following {
                             // A picture loading halfway can leave it short.
                             toNewest(animated: false)
-                        } else if old != .tracking, !opening {
+                        } else if old != .tracking || !following, !opening {
+                            // A tap too, when it came while the chat was still finding its place.
                             following = context.geometry.contentSize.height - context.geometry.visibleRect.maxY < 60
                             // A glide that took long can end a little short too.
                             if following, old == .animating { toNewest(animated: false) }
