@@ -1,4 +1,5 @@
 import AVFoundation
+import AVKit
 import LiveKit
 import SwiftUI
 
@@ -22,6 +23,9 @@ struct CallView: View {
     @State private var corner = Corner()
     @State private var headerHeight: CGFloat = 0
     @State private var buttonsHeight: CGFloat = 0
+    /// With a headset or a car there's more to choose from than the speaker or
+    /// not: the icon of what the sound comes out of then.
+    @State private var output: String?
 
     private var full: Tile? { fullID.flatMap { id in call.tiles.first { $0.id == id } } }
     private var fullScreen: Bool { full != nil }
@@ -405,8 +409,12 @@ struct CallView: View {
                 call.camera ? "Turn Camera Off" : "Turn Camera On", call.camera ? "video.fill" : "video.slash.fill",
                 fill: call.camera ? .white : nil, caption: captions ? "Camera" : nil, calls.toggleCamera
             )
-            // An iPad has no earpiece.
-            if !iPad {
+            if let output {
+                button("Audio", output, fill: nil, caption: captions ? "Audio" : nil) {}
+                    .accessibilityHidden(true)
+                    .overlay { OutputPicker().accessibilityLabel("Audio Output") }
+            } else if !iPad {
+                // An iPad has no earpiece.
                 button(
                     call.speaker ? "Use Earpiece" : "Use Speaker", call.speaker ? "speaker.wave.3.fill" : "speaker.fill",
                     fill: call.speaker ? .white : nil, caption: captions ? "Speaker" : nil, calls.toggleSpeaker
@@ -416,6 +424,21 @@ struct CallView: View {
         }
         .frame(maxWidth: 480)
         .padding(.vertical, 12)
+        .onAppear { output = Self.findOutput() }
+        .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.routeChangeNotification).receive(on: DispatchQueue.main)) { _ in
+            output = Self.findOutput()
+        }
+    }
+
+    private static func findOutput() -> String? {
+        let session = AVAudioSession.sharedInstance()
+        let now = session.currentRoute.outputs.map(\.portType)
+        let there = now + (session.availableInputs ?? []).map(\.portType)
+        let others: [AVAudioSession.Port] = [.bluetoothHFP, .bluetoothA2DP, .bluetoothLE, .headphones, .headsetMic, .usbAudio, .carAudio]
+        guard there.contains(where: { others.contains($0) }) else { return nil }
+        if now.contains(.builtInSpeaker) { return "speaker.wave.3.fill" }
+        if now.contains(.builtInReceiver) { return "iphone" }
+        return now.contains(.carAudio) ? "car.fill" : "earbuds"
     }
 
     /// `fill` when it stands out; `slashed` crosses the icon out, for symbols
@@ -460,6 +483,20 @@ struct CallView: View {
         let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene
         scene?.requestGeometryUpdate(.iOS(interfaceOrientations: tile != nil && wide ? .landscape : .portrait)) { _ in }
     }
+}
+
+/// Opens the iPhone's own list of what the sound can come out of, from
+/// whatever it lies on: it can't be opened any other way.
+private struct OutputPicker: UIViewRepresentable {
+    func makeUIView(context: Context) -> AVRoutePickerView {
+        let view = AVRoutePickerView()
+        view.tintColor = .clear
+        view.activeTintColor = .clear
+        view.prioritizesVideoDevices = false
+        return view
+    }
+
+    func updateUIView(_: AVRoutePickerView, context: Context) {}
 }
 
 /// The bar over the app while a call goes on behind it.
