@@ -38,7 +38,9 @@ fn tone(pitch: f32) -> Vec<f32> {
     (0..2 * RATE).map(|n| (n as f32 * pitch / RATE as f32 * std::f32::consts::TAU).sin() * 0.1).collect()
 }
 
+/// As in someone's first call.
 fn process(sound: &[f32], noise: bool, gain: bool) -> Vec<f32> {
+    microphone::set_gain(None);
     process_with(AudioProcessingModule::microphone(false, noise, gain), sound)
 }
 
@@ -117,6 +119,16 @@ fn a_voice_comes_out_loud_whole_and_without_noise() {
     let apart = level(&good) - level(&quiet);
     assert!(apart.abs() < 10., "{apart} dB apart");
     assert!(level(&quiet) > -32., "{} dB", level(&quiet));
+
+    // In the next call that's so from the start.
+    let sound = voice(12, 0.002);
+    let first = process(&sound, false, true);
+    let found = microphone::gain().expect("it had 12 seconds to find out");
+    assert!((level(&first) - level(&sound) - found).abs() < 1., "{found} dB");
+    let next = process_with(AudioProcessingModule::microphone(false, false, true), &sound);
+    let start = |sound: &[f32]| level(&sound[..RATE]);
+    assert!(start(&next) > level(&first) - 5., "{} dB, later {} dB", start(&next), level(&first));
+    assert!(start(&next) > start(&first) + 8., "{} dB, before {} dB", start(&next), start(&first));
 
     // With the switch off it's left as loud as it was.
     let change = level(&process(&voice(3, 0.05), false, false)) - level(&voice(3, 0.05));

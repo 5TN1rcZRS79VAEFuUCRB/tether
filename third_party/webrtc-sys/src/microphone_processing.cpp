@@ -50,6 +50,11 @@ Finder& finder() {
   return *finder;
 }
 
+// How much louder the automatic volume makes a voice, in dB: found with one
+// microphone's sound and what the next one starts with. Not a number while
+// that isn't known.
+std::atomic<float> known_gain{NAN};
+
 // All channels in one, from -1 to 1.
 void ToMono(const int16_t* samples,
             const StreamConfig& config,
@@ -154,6 +159,44 @@ class UntouchedVoice {
   std::vector<int16_t> waiting_;
 };
 
+// How much louder a voice was made lately. WebRTC doesn't tell.
+class LouderBy {
+ public:
+  void Heard(const std::vector<int16_t>& before,
+             const std::vector<int16_t>& after,
+             float volume) {
+    float was = 0.0f;
+    float is = 0.0f;
+    float peak = 0.0f;
+    for (size_t i = 0; i < before.size(); ++i) {
+      const float sample = before[i];
+      const float louder = after[i] / volume;
+      was += sample * sample;
+      is += louder * louder;
+      peak = std::max(peak, std::abs(louder));
+    }
+    // Not what's hardly there, nor what the limiter made quieter again.
+    if (was < kQuietest * kQuietest * before.size() || peak > kLoudest) {
+      return;
+    }
+    was_ = was_ * kKept + was;
+    is_ = is_ * kKept + is;
+    if (++frames_ >= kEnough) {
+      known_gain = 10.0f * std::log10(is_ / was_);
+    }
+  }
+
+ private:
+  static constexpr float kQuietest = 15.0f;
+  static constexpr float kLoudest = 0.7f * 32768.0f;
+  // The last three seconds of voice or so.
+  static constexpr float kKept = 1.0f - 1.0f / 300.0f;
+  static constexpr int kEnough = 300;
+  float was_ = 0.0f;
+  float is_ = 0.0f;
+  int frames_ = 0;
+};
+
 // WebRTC's processing in two halves with the noise removal in between: first
 // the echo goes, then the noise, and only then is the voice made as loud as
 // it should be, so the noise isn't made louder with it.
@@ -174,6 +217,11 @@ class MicrophoneProcessing : public AudioProcessing {
                        webrtc::scoped_refptr<AudioProcessing> last,
                        float volume)
       : first_(std::move(first)), last_(std::move(last)) {
+    const float gain = known_gain;
+    if (!std::isnan(gain)) {
+      // Rather too quiet at first than too loud.
+      first_gain_ = std::clamp(gain - 3.0f, 0.0f, 30.0f);
+    }
     asked_ = first_->GetConfig();
     asked_.capture_level_adjustment.enabled = true;
     asked_.capture_level_adjustment.post_gain_factor = volume;
@@ -222,10 +270,16 @@ class MicrophoneProcessing : public AudioProcessing {
       untouched_.Forget();
     }
     Clean(processed_.data(), out);
+    if (making_louder_) {
+      before_ = processed_;
+    }
     result = last_->ProcessStream(processed_.data(), out, out,
                                   processed_.data());
     if (result != kNoError) {
       return result;
+    }
+    if (making_louder_ && volume_ > 0.0f) {
+      louder_by_.Heard(before_, processed_, volume_);
     }
     const size_t channels = output_config.num_channels();
     for (size_t i = 0; i < output_config.num_samples(); ++i) {
@@ -253,6 +307,7 @@ class MicrophoneProcessing : public AudioProcessing {
     if (setting.type() == RuntimeSetting::Type::kCapturePostGain) {
       std::lock_guard<std::mutex> lock(mutex_);
       setting.GetFloat(&asked_.capture_level_adjustment.post_gain_factor);
+      volume_ = asked_.capture_level_adjustment.post_gain_factor;
       return last_->PostRuntimeSetting(setting);
     }
     if (setting.type() == RuntimeSetting::Type::kCaptureOutputUsed) {
@@ -375,16 +430,23 @@ class MicrophoneProcessing : public AudioProcessing {
     last.noise_suppression.enabled =
         asked_.noise_suppression.enabled && !cleaning_;
     // WebRTC still asks for the older of its two gain controllers.
-    bool gain =
+    const bool gain =
         asked_.gain_controller1.enabled || asked_.gain_controller2.enabled;
     last.gain_controller2.enabled = gain;
     last.gain_controller2.adaptive_digital.enabled = gain;
-    // The default, 15 dB, is too loud a start for most microphones.
-    last.gain_controller2.adaptive_digital.initial_gain_db = 6.0f;
+    last.gain_controller2.adaptive_digital.initial_gain_db = first_gain_;
+    // The default, 6 dB, leaves someone with a quiet microphone hard to hear
+    // for ten seconds. It isn't what keeps the volume from going up and down:
+    // how loud the voice is taken to be changes far slower than either.
+    last.gain_controller2.adaptive_digital.max_gain_change_db_per_second =
+        24.0f;
     last.gain_controller2.adaptive_digital.headroom_db = 3.0f;
     last.capture_level_adjustment = asked_.capture_level_adjustment;
     last_->ApplyConfig(last);
     wanted_ = asked_.noise_suppression.enabled;
+    volume_ = asked_.capture_level_adjustment.post_gain_factor;
+    // WebRTC's noise removal changes how loud it is too.
+    making_louder_ = gain && !last.noise_suppression.enabled;
   }
 
   // All of the microphone's channels, in `voice_`.
@@ -447,13 +509,19 @@ class MicrophoneProcessing : public AudioProcessing {
   Config asked_;
   std::atomic<bool> wanted_{false};
   std::atomic<bool> removing_echo_{false};
+  std::atomic<bool> making_louder_{false};
+  std::atomic<float> volume_{1.0f};
+  // WebRTC's default, 15 dB, is too loud a start for most microphones.
+  float first_gain_ = 6.0f;
   // Only changed by the thread with the microphone's sound.
   std::atomic<bool> cleaning_{false};
   std::vector<int16_t> voice_;
   std::vector<int16_t> processed_;
   std::vector<float> frame_;
+  std::vector<int16_t> before_;
   RumbleFilter rumble_;
   UntouchedVoice untouched_;
+  LouderBy louder_by_;
   std::vector<float> heard_;
   // Only used by the thread with the speakers' sound.
   std::vector<float> played_;
@@ -470,6 +538,14 @@ void set_echo_finder(SpeakersPlayed played, MicrophoneHeard heard) {
   std::lock_guard<std::mutex> lock(finder().mutex);
   finder().played = played;
   finder().heard = heard;
+}
+
+void set_microphone_gain(float db) {
+  known_gain = db;
+}
+
+float microphone_gain() {
+  return known_gain;
 }
 
 webrtc::scoped_refptr<webrtc::AudioProcessing> CreateMicrophoneProcessing(
