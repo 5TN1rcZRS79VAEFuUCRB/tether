@@ -79,8 +79,6 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import androidx.core.net.toUri
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -511,7 +509,7 @@ fun PickedPreview(item: Outgoing, onDone: () -> Unit) {
         VideoScreen(remember(item) { StoredSource(item.file) }, onError = { unplayable = true }, onClose = onDone)
         return
     }
-    Dialog(onDone, DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+    WholeScreen(onDone) {
         Column(Modifier.fillMaxSize().background(Color.Black).safeDrawingPadding()) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onDone) { Icon(Icons.Default.Close, "Close", tint = Color.White) }

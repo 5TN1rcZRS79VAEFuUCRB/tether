@@ -68,8 +68,10 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -118,6 +120,9 @@ import xyz.t3500000.tether.core.ConversationState
 import xyz.t3500000.tether.core.PendingLink
 import xyz.t3500000.tether.core.TetherClient
 
+/** Whether a call covers the app. */
+val LocalCovered = compositionLocalOf { false }
+
 @Composable
 fun App(tether: Tether) {
     val client by tether.client.collectAsStateWithLifecycle()
@@ -154,6 +159,7 @@ fun App(tether: Tether) {
         // Nor does its keyboard stay over the call.
         val focus = LocalFocusManager.current
         LaunchedEffect(covered) { if (covered) focus.clearFocus() }
+        CompositionLocalProvider(LocalCovered provides covered) {
         Column(Modifier.fillMaxSize().then(if (covered) Modifier.clearAndSetSemantics {} else Modifier)) {
             if (bar && current != null) CallBar(current, tether.calls, onReturn = { current.hidden.value = false })
             // The bar already keeps clear of the status bar.
@@ -187,6 +193,7 @@ fun App(tether: Tether) {
                     )
                 }
             }
+        }
         }
         if (current != null && !callHidden) {
             CallScreen(current, tether.calls, onHide = {

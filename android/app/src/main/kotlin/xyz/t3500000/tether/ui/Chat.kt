@@ -899,6 +899,7 @@ private val QUICK_REACTIONS = listOf("👍", "❤️", "😂", "😮", "😢", "
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun EmojiPicker(onDismiss: () -> Unit, onPick: (String) -> Unit) {
+    if (LocalCovered.current) return
     ModalBottomSheet(onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         AndroidView(
             factory = { context ->

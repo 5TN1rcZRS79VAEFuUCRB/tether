@@ -79,6 +79,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import java.io.IOException
 import java.util.Calendar
 import kotlinx.coroutines.Dispatchers
@@ -102,6 +104,16 @@ import xyz.t3500000.tether.core.SharedLink
 import xyz.t3500000.tether.core.TetherClient
 import xyz.t3500000.tether.toast
 import xyz.t3500000.tether.writeTo
+
+/**
+ * Something on the whole screen. It has a window of its own, which would lie
+ * over a call too: it's away for as long as one covers the app.
+ */
+@Composable
+fun WholeScreen(onClose: () -> Unit, content: @Composable () -> Unit) {
+    if (LocalCovered.current) return
+    Dialog(onClose, DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false), content)
+}
 
 /**
  * Saves files where the phone keeps such things, and says where. Before
