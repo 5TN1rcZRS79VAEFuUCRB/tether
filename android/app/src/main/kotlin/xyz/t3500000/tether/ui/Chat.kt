@@ -13,6 +13,8 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -75,7 +77,6 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material.icons.filled.Videocam
@@ -212,7 +213,11 @@ fun Chat(
     onCall: (Boolean) -> Unit,
     onJoin: (String, Boolean) -> Unit,
 ) {
-    var conversation by remember { mutableStateOf<Conversation?>(null) }
+    // As the list has it, so its name and picture are there at once.
+    var conversation by remember { mutableStateOf(tether.listed?.firstOrNull { it.id == conversationId }) }
+    /** Its messages have been read. */
+    var loadedOnce by remember(conversationId) { mutableStateOf(false) }
+    val cameIn = remember(conversationId) { System.currentTimeMillis() }
     var messages by remember { mutableStateOf<List<Message>>(emptyList()) }
     /** How many messages to show: more load as you scroll up to the oldest. */
     var limit by remember(conversationId) { mutableStateOf(PAGE) }
@@ -350,7 +355,7 @@ fun Chat(
     val density = LocalDensity.current
     LaunchedEffect(conversationId, limit) {
         suspend fun reload() {
-            val opening = conversation == null
+            val opening = !loadedOnce
             val (loaded, newest) = withContext(Dispatchers.IO) {
                 runCatching {
                     // From where you left off, unless that's very far.
@@ -374,6 +379,7 @@ fun Chat(
             }
             conversation = loaded
             messages = newest
+            loadedOnce = true
             withContext(Dispatchers.IO) { runCatching { client.markRead(conversationId) } }
             // On screen, so the others may hear it was read.
             runCatching { client.sendReadReceipt(conversationId) }
@@ -674,7 +680,8 @@ fun Chat(
                     previous.body !is MessageBody.Notice &&
                     message.sentAt - previous.sentAt < RUN_GAP_MS &&
                     sameDay(previous.sentAt, message.sentAt)
-                Column(Modifier.animateItem()) {
+                // What comes while you're here fades in; the rest is just there.
+                Column(Modifier.animateItem(fadeInSpec = if (message.sentAt > cameIn) spring(stiffness = Spring.StiffnessMediumLow) else null)) {
                 if (day || new) ChatDivider(if (day) dayName(context, message.sentAt) else null, new)
                 MessageItem(
                     client, message, group,
@@ -731,7 +738,7 @@ fun Chat(
                 }
             }
         }
-        if (messages.isEmpty() && current?.state == ConversationState.ACTIVE) {
+        if (loadedOnce && messages.isEmpty() && current?.state == ConversationState.ACTIVE) {
             Column(Modifier.align(Alignment.Center).padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 Avatar(current.title, 80.dp, rememberPicture(tether, pictureId(current)))
                 Text(current.title, Modifier.padding(top = 12.dp), style = MaterialTheme.typography.titleLarge)
