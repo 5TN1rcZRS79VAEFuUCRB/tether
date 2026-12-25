@@ -1874,6 +1874,7 @@ impl Client {
         members.sort_by(|a, b| a.username.cmp(&b.username));
         let kind: ConversationKind =
             serde_json::from_value(serde_json::Value::String(kind)).unwrap_or(ConversationKind::Pending);
+        let name = name.map(|name| on_one_line(&name)).filter(|name| !name.is_empty());
         let title = match (&kind, name) {
             (ConversationKind::Group, Some(name)) => name,
             _ if members.is_empty() => "Just you".into(),
@@ -2052,6 +2053,13 @@ impl Client {
         self.emit(Event::ConversationsChanged);
         Ok(())
     }
+}
+
+/// A group's name as apps show it. Some were pasted with line breaks in them,
+/// which would push apart what's around it.
+fn on_one_line(name: &str) -> String {
+    let words = name.split(|c: char| c.is_whitespace() || c.is_control());
+    words.filter(|word| !word.is_empty()).collect::<Vec<_>>().join(" ")
 }
 
 /// Everyone in a conversation (user ids, this account's included): from its

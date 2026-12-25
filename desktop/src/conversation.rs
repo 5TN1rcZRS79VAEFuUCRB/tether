@@ -423,7 +423,11 @@ impl ConversationView {
     pub fn new(ui: &Rc<Ui>, id: &str) -> tether_core::Result<Rc<Self>> {
         let conversation = ui.client.conversation(id)?;
         let line = |class: &str| {
-            let label = gtk::Label::builder().xalign(0.0).ellipsize(gtk::pango::EllipsizeMode::End).build();
+            let label = gtk::Label::builder()
+                .xalign(0.0)
+                .ellipsize(gtk::pango::EllipsizeMode::End)
+                .single_line_mode(true)
+                .build();
             label.add_css_class(class);
             label
         };
@@ -500,6 +504,7 @@ impl ConversationView {
             .xalign(0.0)
             .yalign(0.5)
             .ellipsize(gtk::pango::EllipsizeMode::End)
+            .single_line_mode(true)
             .can_target(false)
             .build();
         hint.add_css_class("composer-hint");
