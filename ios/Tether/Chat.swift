@@ -558,13 +558,15 @@ struct ChatView: View {
             // to them is the movement, and the two animated together made
             // the chat drop and spring back when you sent one.
             let arrived = loaded.1.last?.id != messages.last?.id || loaded.1.count != messages.count
-            if firstTime {
+            // Something may have come in during the first time: that makes two,
+            // and the second finds everything read already.
+            if firstTime, let left {
                 newFrom = left
             } else if arrived, loaded.1.last?.outgoing == true {
                 newFrom = nil
             }
             let rows = shownMessages(loaded.1, newFrom: newFrom, all: loaded.1.count < Int(most))
-            if firstTime { leftOff = rows.first(where: \.new)?.id }
+            if firstTime, leftOff == nil { leftOff = rows.first(where: \.new)?.id }
             if conversation != loaded.0 || messages != loaded.1 || self.rows != rows {
                 withAnimation(arrived ? nil : .snappy(duration: 0.25)) {
                     (conversation, messages) = (loaded.0, loaded.1)
