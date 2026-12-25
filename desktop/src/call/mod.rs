@@ -5,6 +5,7 @@
 
 mod capture;
 pub mod engine;
+pub mod priority;
 pub mod ring;
 mod screen;
 mod stage;

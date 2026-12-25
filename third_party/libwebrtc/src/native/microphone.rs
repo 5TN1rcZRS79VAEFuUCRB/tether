@@ -19,7 +19,7 @@ pub fn use_default() -> bool {
 
 /// What takes the noise out of the microphone's sound from now on: 10 ms of
 /// it (mono, from -1 to 1) at the given rate, in place. When it returns false,
-/// WebRTC's own noise suppression does the work.
+/// WebRTC's own noise suppression does the work on what it left.
 pub fn set_cleaner(clean: fn(&mut [f32], u32) -> bool) {
     ffi::set_microphone_cleaner(clean);
 }

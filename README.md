@@ -276,6 +276,10 @@ sound of everything on the computer except Tether goes along with it. HDR
 screens are shared at the brightness Windows shows ordinary windows at
 (needs Direct3D 12; without it they come out too bright).
 
+During a call, the few threads a voice goes through run before everything
+else, so it also arrives whole behind a game that takes every processor, and
+Windows is kept from slowing the app down while its window is out of sight.
+
 ## The Android app
 
 It needs JDK 21, the Android SDK with NDK 28.2.13676358 and the

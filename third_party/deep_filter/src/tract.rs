@@ -448,6 +448,15 @@ impl DfTract {
         Ok((lsnr, m, coefs))
     }
 
+    /// Tether: the sound that's still inside goes; what it learned about the noise stays.
+    pub fn forget(&mut self) -> Result<()> {
+        for spec in self.rolling_spec_buf_x.iter_mut().chain(&mut self.rolling_spec_buf_y) {
+            spec.as_slice_mut::<f32>()?.fill(0.);
+        }
+        self.df_states.iter_mut().for_each(DFState::reset);
+        Ok(())
+    }
+
     /// Process a noisy time domain sample and return the enhanced sample via mutable argument.
     pub fn process(&mut self, noisy: ArrayView2<f32>, mut enh: ArrayViewMut2<f32>) -> Result<f32> {
         debug_assert_eq!(noisy.len_of(Axis(0)), enh.len_of(Axis(0)));

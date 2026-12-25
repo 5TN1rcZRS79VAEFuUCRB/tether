@@ -60,6 +60,14 @@ Each change is marked with a `Tether:` comment.
   `set_microphone_gain`). It never touches the system's own microphone volume.
   `create_microphone_apm` (`include/livekit/apm.h`, `src/apm.cpp`,
   `src/apm.rs`) makes one for tests.
+- `webrtc-sys`: each thread that a voice goes through says so as it starts
+  (`include/livekit/sound_threads.h`, `src/sound_threads.cpp`, and where they
+  are made: `src/webrtc.cpp`, `src/peer_connection_factory.cpp`,
+  `src/frame_cryptor.cpp`), so that the app can have it go before others.
+  `libwebrtc`: `native::sound_threads` makes that available from Rust.
+- `webrtc-sys`: while the microphone is muted, `MicrophoneProcessing` only
+  keeps listening for an echo; and the audio device that stands in for real
+  ones (`src/synthetic_audio_device.cpp`) sleeps while there are some.
 - `webrtc-sys`: each packet of sound carries two spare copies of the ones
   before it, not one (`SpareCopiesFieldTrials` in
   `src/peer_connection_factory.cpp`).
@@ -87,7 +95,8 @@ Each change is marked with a `Tether:` comment.
   `src/room/track/local_video_track.rs`); LiveKit does that only for sizes
   sent apart.
 - `deep_filter`: only what's needed to run DeepFilterNet3 is here. The model
-  is read once and shared by every stream (`DfPlans` in `src/tract.rs`).
+  is read once and shared by every stream (`DfPlans` in `src/tract.rs`), and
+  a stream can forget the sound that's still inside (`forget`).
 
 Tether uses these for its microphone settings, noise removal, sound that
 survives lost packets, video that suits each viewer's connection, and each

@@ -25,6 +25,7 @@
 #include "livekit/media_stream_track.h"
 #include "livekit/rtp_receiver.h"
 #include "livekit/rtp_sender.h"
+#include "livekit/sound_threads.h"
 #include "livekit/video_track.h"
 #include "rtc_base/logging.h"
 #include "rtc_base/crypto_random.h"
@@ -67,6 +68,9 @@ RtcRuntime::RtcRuntime() {
   signaling_thread_ = webrtc::Thread::Create();
   signaling_thread_->SetName("signaling_thread", &signaling_thread_);
   signaling_thread_->Start();
+  // Tether
+  network_thread_->PostTask([] { CarriesSound(); });
+  worker_thread_->PostTask([] { CarriesSound(); });
 }
 
 RtcRuntime::~RtcRuntime() {

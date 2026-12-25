@@ -22,7 +22,10 @@ use livekit::{
 use tether_voice::{Cleaner, Echo, EchoFinder};
 
 use crate::{
-    call::ring::{self, Sound},
+    call::{
+        priority,
+        ring::{self, Sound},
+    },
     devices::{self, Devices},
 };
 
@@ -218,7 +221,13 @@ pub fn prepare() {
     webrtc::set_echo_finder(played, there_may_be_echo);
     // Afresh for each call: nothing of the last one is left in it, and a
     // computer that was too busy then gets another chance.
-    let cleaner = Cleaner::new(48_000).inspect_err(|error| tracing::warn!("the better noise removal: {error:#}")).ok();
+    let mut cleaner =
+        Cleaner::new(48_000).inspect_err(|error| tracing::warn!("the better noise removal: {error:#}")).ok();
+    if let Some(cleaner) = &mut cleaner {
+        // As it'll run in the call.
+        priority::go_first();
+        cleaner.try_out();
+    }
     *CLEANER.lock().unwrap() = cleaner.map(|cleaner| Cleaning { cleaner, does: None });
     webrtc::set_cleaner(clean);
 }
@@ -258,7 +267,7 @@ fn clean(frame: &mut [f32], rate: u32) -> bool {
     let Some(Cleaning { cleaner, does }) = cleaning.as_mut() else { return false };
     if cleaner.rate() != rate {
         // Quick, now the model has been read.
-        let Ok(other) = Cleaner::new(rate) else { return false };
+        let Ok(other) = cleaner.at_rate(rate) else { return false };
         (*cleaner, *does) = (other, None);
     }
     let cleaned = cleaner.clean(frame);
