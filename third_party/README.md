@@ -43,8 +43,10 @@ Each change is marked with a `Tether:` comment.
   the app's own noise remover (`set_microphone_cleaner`), then the level, all
   of it in one channel, also when the microphone has two. The echo removal's
   result is only used while the app finds an echo (`set_echo_finder`). A
-  gentler filter than WebRTC's takes out rumble and leaves deep voices be. It
-  never touches the system's own microphone volume.
+  gentler filter than WebRTC's takes out rumble and leaves deep voices be. The
+  automatic volume gets there four times as fast as WebRTC's default, and
+  starts where it was in the last call (`microphone_gain`,
+  `set_microphone_gain`). It never touches the system's own microphone volume.
   `create_microphone_apm` (`include/livekit/apm.h`, `src/apm.cpp`,
   `src/apm.rs`) makes one for tests.
 - `webrtc-sys`: each packet of sound carries two spare copies of the ones
@@ -57,13 +59,15 @@ Each change is marked with a `Tether:` comment.
   text and windows are told from games and films by what moves, and encoded
   accordingly. Pictures too small for libvpx, which crashes on them, are left
   out.
-- `libwebrtc`: `native::microphone::set_cleaner`,
-  `native::microphone::set_echo_finder` and
-  `native::apm::AudioProcessingModule::microphone` make those available from
-  Rust.
+- `libwebrtc`: `native::microphone::set_cleaner`, `set_echo_finder`, `gain` and
+  `set_gain`, and `native::apm::AudioProcessingModule::microphone` make those
+  available from Rust.
 - `livekit`: encrypted calls send spare copies of the sound too
   (`src/room/participant/local_participant.rs`), as LiveKit's phone SDKs do.
   Its examples and tests are left out.
+- `livekit`: a sound with two channels is announced as one
+  (`src/room/participant/local_participant.rs`). Otherwise the server has it
+  sent in mono in most calls.
 - `livekit`: when nobody watches a video at its full size, a stream with
   several sizes in it drops the bigger ones (`layered_encoding` in
   `src/room/track/local_video_track.rs`); LiveKit does that only for sizes
