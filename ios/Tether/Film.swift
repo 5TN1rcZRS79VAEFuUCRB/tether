@@ -54,12 +54,12 @@ enum Film {
             try await write(asset, track, picture, Int(bits), sound, into: into) { progress($0 / length.seconds) }
             let got = try FileManager.default.size(of: into)
             if got <= most { return }
-            // It doesn't get any smaller.
-            if got >= last { break }
+            // Some won't go below a quality they think decent: fewer pixels then.
+            let fewer = sides.first { $0 < side }, stuck = Double(got) > Double(last) * 0.97
+            if stuck, fewer == nil { break }
             last = got
             bits *= Double(most) * 0.9 / Double(got)
-            // Some won't go below a quality they think decent: fewer pixels then.
-            if Double(got) > Double(most) * 1.1, let fewer = sides.first(where: { $0 < side }) { side = fewer }
+            if stuck || Double(got) > Double(most) * 1.1, let fewer { side = fewer }
         }
         throw Outgoing.Failure.tooBig
     }
