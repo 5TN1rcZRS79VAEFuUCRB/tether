@@ -1572,7 +1572,8 @@ private struct Composer: View {
             if !draft.empty { Task { try? await client.setTyping(conversationId: id, typing: false) } }
         }
         .fullScreenCover(isPresented: $takingPhoto) {
-            CameraView { photo in picks.add(made: [{ try Outgoing(photo: photo) }]) }.ignoresSafeArea()
+            CameraView { photo in picks.add(made: [{ try Outgoing(photo: photo) }]) } onVideo: { picks.add(taken: $0) }
+                .ignoresSafeArea()
         }
         .fullScreenCover(item: $looking) { item in
             PickedView(item: item) { looking = nil }
@@ -1619,7 +1620,7 @@ private struct Composer: View {
     private var entry: some View {
         HStack(alignment: .bottom) {
             Menu("Send a File", systemImage: "plus.circle.fill") {
-                if CameraView.available { Button("Take Photo", systemImage: "camera") { takingPhoto = true } }
+                if CameraView.available { Button("Take Photo or Video", systemImage: "camera") { takingPhoto = true } }
                 Button("Photo or Video", systemImage: "photo") { choosingPhoto = true }
                 Button("File", systemImage: "folder") { choosingFile = true }
             }
@@ -1644,7 +1645,7 @@ private struct Composer: View {
                 }
                 .overlay(alignment: .trailing) {
                     if CameraView.available, draft.empty {
-                        Button("Take Photo", systemImage: "camera") { takingPhoto = true }
+                        Button("Take Photo or Video", systemImage: "camera") { takingPhoto = true }
                             .labelStyle(.iconOnly)
                             .padding(.horizontal, 12)
                     }

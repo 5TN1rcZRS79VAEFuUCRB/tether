@@ -1,10 +1,13 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
-/// The iPhone's camera, for a photo to send. It isn't saved to Photos.
+/// The iPhone's camera, for a photo or video to send. It isn't saved to Photos.
 struct CameraView: UIViewControllerRepresentable {
     static var available: Bool { UIImagePickerController.isSourceTypeAvailable(.camera) }
 
     let onPhoto: (UIImage) -> Void
+    /// With where the camera put it.
+    let onVideo: (URL) -> Void
     @Environment(\.dismiss) private var dismiss
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
@@ -12,6 +15,8 @@ struct CameraView: UIViewControllerRepresentable {
     func makeUIViewController(context: Context) -> UIImagePickerController {
         let picker = UIImagePickerController()
         picker.sourceType = .camera
+        picker.mediaTypes = [UTType.image.identifier, UTType.movie.identifier]
+        picker.videoQuality = .typeHigh
         picker.delegate = context.coordinator
         return picker
     }
@@ -26,7 +31,11 @@ struct CameraView: UIViewControllerRepresentable {
         func imagePickerController(
             _ picker: UIImagePickerController, didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]
         ) {
-            if let photo = info[.originalImage] as? UIImage { view.onPhoto(photo) }
+            if let video = info[.mediaURL] as? URL {
+                view.onVideo(video)
+            } else if let photo = info[.originalImage] as? UIImage {
+                view.onPhoto(photo)
+            }
             view.dismiss()
         }
 
