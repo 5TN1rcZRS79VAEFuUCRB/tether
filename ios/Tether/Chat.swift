@@ -1549,7 +1549,10 @@ private struct Composer: View {
             }
             .labelStyle(.iconOnly)
             .font(.title)
-            MessageField(draft: draft, onEdit: edited, onUp: onEditLast) { picks.add(made: $0) }
+            MessageField(
+                draft: draft, onEdit: edited, onUp: onEditLast, onReturn: returned,
+                onEscape: replyingTo == nil ? nil : { replyingTo = nil }
+            ) { picks.add(made: $0) }
                 .overlay(alignment: .topLeading) {
                     if draft.empty {
                         Text(to.map { "Message \($0)" } ?? "Message")
@@ -1673,6 +1676,12 @@ private struct Composer: View {
         try? await Task.sleep(for: .milliseconds(50))
         answered = nil
         keepDraft()
+    }
+
+    /// On a keyboard: takes the name it suggests, or sends.
+    private func returned() {
+        if let person = meant.first { return draft.finishMention(person.username) }
+        if !draft.blank || !picks.ready.isEmpty, picks.preparing.isEmpty { sendText() }
     }
 
     private func sendText() {

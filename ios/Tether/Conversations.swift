@@ -11,6 +11,7 @@ struct ConversationsView: View {
     @State private var columns = NavigationSplitViewVisibility.all
     @State private var sheet: Sheet?
     @State private var search = ""
+    @State private var searching = false
     /// Messages with what's searched for in them.
     @State private var hits: [Hit] = []
     @State private var typing: [String: [String]] = [:]
@@ -81,7 +82,11 @@ struct ConversationsView: View {
             }
             .listStyle(.plain)
             .safeAreaInset(edge: .top, spacing: 0) { OfflineBar() }
-            .searchable(text: $search, prompt: "Search or type a username")
+            .searchable(text: $search, isPresented: $searching, prompt: "Search or type a username")
+            .background {
+                // For a keyboard only.
+                Button("Search") { searching = true }.keyboardShortcut("f").opacity(0).accessibilityHidden(true)
+            }
             .textInputAutocapitalization(.never)
             .autocorrectionDisabled()
             .onChange(of: search) { startError = nil }
