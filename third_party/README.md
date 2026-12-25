@@ -59,6 +59,10 @@ Each change is marked with a `Tether:` comment.
   did so over the app's choice. Nor does it matter anymore if others are plugged
   in or out before the device is opened. If it can't be opened, the default one
   is (`OpenRecordingDevice`, `OpenPlayoutDevice`).
+- `webrtc-sys`: the audio device proxy starts the devices again (`Init` in
+  `src/adm_proxy.cpp`). WebRTC ends them with its last connection. If the
+  factory lives on, as it does while a lost call is joined again with a shared
+  screen, the next connection had neither microphone nor speakers.
 - `webrtc-sys`: a device's name may be too long for WebRTC, which cuts it, also
   in the middle of a character (`src/audio_device_controller.cpp`). That ended
   the app.

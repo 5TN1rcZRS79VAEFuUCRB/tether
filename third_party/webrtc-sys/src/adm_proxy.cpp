@@ -348,8 +348,22 @@ int32_t AdmProxy::RegisterAudioCallback(webrtc::AudioTransport* transport) {
 }
 
 int32_t AdmProxy::Init() {
-  // Init is a no-op - the sub ADMs are initialized at creation time
-  return 0;
+  // Tether: this did nothing, as the sub ADMs are initialized at creation time.
+  // But WebRTC terminates them with its last connection, and with something
+  // else still holding on to the factory (a shared screen, which goes on while
+  // a lost call is joined again), the next connection comes to the same proxy:
+  // nobody heard anything any more, or was heard.
+  return RunOnWorker([this] {
+    RTC_DCHECK_RUN_ON(worker_thread_);
+    if (synthetic_adm_ && synthetic_adm_->Init() != 0) {
+      RTC_LOG(LS_ERROR) << "AdmProxy: Failed to initialize synthetic ADM";
+    }
+    if (platform_adm_ref_count_ > 0 && !EnsurePlatformAdmCreated()) {
+      RTC_LOG(LS_ERROR) << "AdmProxy::Init() - Failed to create Platform ADM";
+    }
+    // WebRTC aborts on anything else.
+    return 0;
+  });
 }
 
 int32_t AdmProxy::Terminate() {
@@ -362,7 +376,14 @@ int32_t AdmProxy::Terminate() {
     if (platform_adm_) {
       int32_t platform_result = platform_adm_->Terminate();
       if (result == 0) result = platform_result;
+#if !defined(WEBRTC_WIN)
+      // Tether: PulseAudio's can't be started a second time, so there'll be a
+      // new one. (Windows' is ours, and can.)
+      platform_adm_ = nullptr;
+#endif
     }
+    playing_ = false;
+    recording_ = false;
     return result;
   });
 }
