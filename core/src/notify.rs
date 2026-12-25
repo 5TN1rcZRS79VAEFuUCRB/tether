@@ -207,8 +207,7 @@ pub(crate) fn of_message(
     }
     let (text, mention, picture, kind) = match serde_json::from_str(&body).ok()? {
         MessageBody::Text { text, reply_to, .. } => {
-            let mention = is_mine(connection, me, conversation_id, reply_to.as_deref())
-                || !mentions(&text, &me.username).is_empty();
+            let mention = is_for(connection, me, conversation_id, &text, reply_to.as_deref());
             (crate::markup::plain(&text), mention, None, AnnouncementKind::Message)
         }
         MessageBody::Attachment(file) => of_files(connection, me, conversation_id, &[&file], 1),
@@ -234,6 +233,12 @@ type Said = (String, bool, Option<Attachment>, AnnouncementKind);
 fn is_mine(connection: &Connection, me: &Me, conversation_id: &str, reply_to: Option<&str>) -> bool {
     reply_to
         .is_some_and(|target| sender_of(connection, conversation_id, target).as_deref() == Some(me.user_id.as_str()))
+}
+
+/// Whether something someone wrote is meant for you: it answers you, or has
+/// your @name in it.
+fn is_for(connection: &Connection, me: &Me, conversation_id: &str, text: &str, reply_to: Option<&str>) -> bool {
+    is_mine(connection, me, conversation_id, reply_to) || !mentions(text, &me.username).is_empty()
 }
 
 /// `count` files that were sent together, of which `files` are here.
@@ -492,6 +497,42 @@ impl Client {
             params![SETTINGS, value],
         )?;
         Ok(())
+    }
+
+    /// The groups with something unread that's meant for you: an answer to a
+    /// message of yours, or your @name.
+    pub fn mentioned(&self) -> Result<Vec<String>> {
+        /// Of more than this, only the newest are looked at.
+        const MOST: u32 = 500;
+        let (connection, me) = (self.db(), self.me());
+        let unread: Vec<(String, u32)> = connection
+            .prepare_cached("SELECT group_id, unread FROM conversations WHERE kind = 'group' AND unread > 0")?
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        let mut mentioned = Vec::new();
+        for (id, unread) in unread {
+            let bodies: Vec<String> = connection
+                .prepare_cached(
+                    "SELECT body FROM messages WHERE group_id = ?1 AND sender_user_id NOT IN (?2, '') AND deleted = 0
+                     ORDER BY received_at DESC LIMIT ?3",
+                )?
+                .query_map(params![id, me.user_id, unread.min(MOST)], |row| row.get(0))?
+                .collect::<rusqlite::Result<_>>()?;
+            let found = bodies.iter().any(|body| match serde_json::from_str(body) {
+                Ok(MessageBody::Text { text, reply_to, .. }) => {
+                    is_for(&connection, &me, &id, &text, reply_to.as_deref())
+                }
+                Ok(MessageBody::Attachment(file)) => {
+                    let caption = file.caption.as_deref().unwrap_or_default();
+                    is_for(&connection, &me, &id, caption, file.reply_to.as_deref())
+                }
+                _ => false,
+            });
+            if found {
+                mentioned.push(id);
+            }
+        }
+        Ok(mentioned)
     }
 
     /// How many unread messages there are, for the number on the app's icon.

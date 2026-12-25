@@ -18,7 +18,7 @@ use tether_core::{Announcement, AnnouncementKind, Attachment, Client, Conversati
 use crate::{call::ring, pictures, rt, ui::Ui};
 
 mod settings;
-pub use settings::page as settings_page;
+pub use settings::{UNTIL_TURNED_OFF, page as settings_page, quiet, set_quiet};
 
 #[cfg(target_os = "linux")]
 #[path = "linux.rs"]
@@ -129,6 +129,8 @@ struct Chat {
     changed: bool,
     /// Something in it hasn't made a sound yet.
     news: bool,
+    /// And that's meant for you: an answer, or your @name.
+    for_you: bool,
     shown: Option<Instant>,
 }
 
@@ -194,10 +196,11 @@ impl Notifications {
     }
 
     /// One sound for what comes at once, and none into a call: the others
-    /// would hear it.
-    fn may_sound(&self, ui: &Ui) -> bool {
+    /// would hear it. While a game or a film has the whole screen, only for
+    /// what's meant for you.
+    fn may_sound(&self, ui: &Ui, for_you: bool) -> bool {
         let quiet = self.alerted.get().is_some_and(|at| at.elapsed() < QUIET);
-        let sound = settings::sound() && !quiet && !ui.calls.in_call();
+        let sound = settings::sound() && !quiet && !ui.calls.in_call() && (for_you || !system::something_full_screen());
         if sound {
             self.alerted.set(Some(Instant::now()));
         }
@@ -206,6 +209,10 @@ impl Notifications {
 
     /// Something new, as the core tells it.
     pub fn announce(&self, ui: &Rc<Ui>, announcement: Announcement) {
+        // It's unread in the list, and that's all.
+        if quiet().is_some() {
+            return;
+        }
         let hidden = announcement.sender_user_id.is_empty();
         match announcement.kind {
             AnnouncementKind::MissedCall { video } => {
@@ -229,6 +236,7 @@ impl Notifications {
                 lines: Vec::new(),
                 changed: false,
                 news: false,
+                for_you: false,
                 shown: None,
             });
             chat.title.clone_from(&announcement.title);
@@ -241,6 +249,7 @@ impl Notifications {
             chat.lines.drain(..more);
             chat.changed = true;
             chat.news = true;
+            chat.for_you |= announcement.mention;
         }
         match announcement.picture {
             Some(photo) if photo.size <= PHOTO_LIMIT => {
@@ -395,9 +404,10 @@ impl Notifications {
     fn show_changed(&self, ui: &Ui) {
         for (key, chat) in self.chats.borrow_mut().iter_mut().filter(|(_, chat)| chat.changed) {
             let news = std::mem::take(&mut chat.news);
+            let for_you = std::mem::take(&mut chat.for_you);
             chat.changed = false;
             chat.shown = Some(Instant::now());
-            self.show(Card { news, sound: news && self.may_sound(ui), ..chat.card(key) });
+            self.show(Card { news, sound: news && self.may_sound(ui, for_you), ..chat.card(key) });
         }
     }
 
@@ -417,7 +427,7 @@ impl Notifications {
             reply: None,
             news: true,
             // Another emoji instead makes no second sound.
-            sound: !again && self.may_sound(ui),
+            sound: !again && self.may_sound(ui, false),
         });
     }
 
@@ -437,7 +447,7 @@ impl Notifications {
             buttons: Vec::new(),
             reply: None,
             news: true,
-            sound: !again && self.may_sound(ui),
+            sound: !again && self.may_sound(ui, false),
         });
     }
 
@@ -472,6 +482,9 @@ impl Notifications {
     }
 
     pub fn missed_call(&self, ui: &Ui, conversation_id: &str, text: &str, video: bool) {
+        if quiet().is_some() {
+            return;
+        }
         let Ok(conversation) = ui.client.conversation(conversation_id) else { return };
         let times = {
             let mut missed = self.missed.borrow_mut();
@@ -496,7 +509,7 @@ impl Notifications {
             buttons: if hidden || group { Vec::new() } else { vec![("Call Back", back)] },
             reply: (!hidden && !group).then(|| (conversation_id.to_owned(), conversation.title.clone())),
             news: true,
-            sound: self.may_sound(ui),
+            sound: self.may_sound(ui, true),
         });
     }
 

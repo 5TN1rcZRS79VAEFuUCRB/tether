@@ -946,7 +946,8 @@ impl Calls {
         dialog.present(Some(&ui.window));
         // The window doesn't come up by itself: whoever is typing elsewhere
         // would answer with their next Enter.
-        if !ui.window.is_active() {
+        let quiet = crate::notify::quiet().is_some();
+        if !ui.window.is_active() && !quiet {
             ui.notifications.ringing(&ui, conversation_id, call_id, from_user_id, &heading, video);
         }
 
@@ -968,7 +969,7 @@ impl Calls {
             call_id: call_id.to_owned(),
             video,
             dialog,
-            _ringer: Ringer::start(Sound::Ring),
+            _ringer: (!quiet).then(|| Ringer::start(Sound::Ring)).flatten(),
             timeout: Some(timeout),
         });
     }
@@ -1056,6 +1057,11 @@ impl Calls {
 
     pub fn in_call(&self) -> bool {
         self.active.borrow().is_some()
+    }
+
+    /// The conversation of the call this computer is in.
+    pub fn joined(&self) -> Option<String> {
+        self.active.borrow().as_ref().map(|active| active.conversation_id.clone())
     }
 
     /// The conversation's keys changed: the call switches to the new key.

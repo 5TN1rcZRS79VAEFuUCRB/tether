@@ -90,6 +90,11 @@ async fn run(mut orders: UnboundedReceiver<Order>, happened: async_channel::Send
     }
 }
 
+/// The desktop knows, and has its own Do Not Disturb for that (see `inhibited`).
+pub fn something_full_screen() -> bool {
+    false
+}
+
 struct Up {
     id: u32,
     since: Instant,

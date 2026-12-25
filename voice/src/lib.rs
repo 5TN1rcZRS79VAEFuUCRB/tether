@@ -359,7 +359,7 @@ mod tests {
             if !cleaned {
                 assert_eq!(frame, sound(n - LAG));
             }
-            let step = (frame[0] - last as f32).abs();
+            let step = (frame[0] - last).abs();
             assert!(n == 50 || step < 0.03, "a jump of {step} at {n}");
             last = frame[FRAME - 1];
         }

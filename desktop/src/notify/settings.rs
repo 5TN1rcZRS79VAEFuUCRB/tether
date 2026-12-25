@@ -1,4 +1,5 @@
-//! What notifications say on this computer, and whether they make a sound.
+//! What notifications say on this computer, whether they make a sound, and
+//! when there are none.
 
 use std::{
     rc::Rc,
@@ -9,20 +10,50 @@ use adw::prelude::*;
 use gtk::glib::{self, clone};
 use tether_core::{NotificationContent, NotificationSettings};
 
-use crate::{call::ring, ui::Ui};
+use crate::{call::ring, clock, ui::Ui};
 
 const GROUP: &str = "Notifications";
 const SOUND: &str = "sound";
+const QUIET: &str = "quiet-until";
 
 fn path() -> std::path::PathBuf {
     glib::user_data_dir().join("tether").join("notifications.ini")
 }
 
-static WITH_SOUND: LazyLock<Mutex<bool>> = LazyLock::new(|| {
+fn saved() -> glib::KeyFile {
     let file = glib::KeyFile::new();
-    let read = file.load_from_file(path(), glib::KeyFileFlags::NONE).and_then(|()| file.boolean(GROUP, SOUND));
-    Mutex::new(read.unwrap_or(true))
-});
+    // None yet: then it's all as usual.
+    let _ = file.load_from_file(path(), glib::KeyFileFlags::NONE);
+    file
+}
+
+fn save(file: &glib::KeyFile) {
+    if let Err(error) = file.save_to_file(path()) {
+        tracing::warn!("saving the notification settings: {error}");
+    }
+}
+
+static WITH_SOUND: LazyLock<Mutex<bool>> = LazyLock::new(|| Mutex::new(saved().boolean(GROUP, SOUND).unwrap_or(true)));
+
+/// Until when nothing here disturbs anyone (ms).
+static QUIET_UNTIL: LazyLock<Mutex<i64>> = LazyLock::new(|| Mutex::new(saved().int64(GROUP, QUIET).unwrap_or(0)));
+
+/// It's over when someone says so.
+pub const UNTIL_TURNED_OFF: i64 = i64::MAX;
+
+/// Do Not Disturb is on, until then (ms).
+pub fn quiet() -> Option<i64> {
+    let until = *QUIET_UNTIL.lock().unwrap();
+    (until > clock::now_ms()).then_some(until)
+}
+
+/// Turn Do Not Disturb on until then, or off.
+pub fn set_quiet(until: Option<i64>) {
+    *QUIET_UNTIL.lock().unwrap() = until.unwrap_or(0);
+    let file = saved();
+    file.set_int64(GROUP, QUIET, until.unwrap_or(0));
+    save(&file);
+}
 
 /// The core keeps the rest; only computers leave the sound to Tether.
 pub fn sound() -> bool {
@@ -31,11 +62,9 @@ pub fn sound() -> bool {
 
 fn set_sound(on: bool) {
     *WITH_SOUND.lock().unwrap() = on;
-    let file = glib::KeyFile::new();
+    let file = saved();
     file.set_boolean(GROUP, SOUND, on);
-    if let Err(error) = file.save_to_file(path()) {
-        tracing::warn!("saving the notification settings: {error}");
-    }
+    save(&file);
 }
 
 const CONTENTS: [(NotificationContent, &str, &str); 3] = [
