@@ -317,12 +317,13 @@ impl Calls {
             active,
             move |button| calls.screen_toggled(&active, button.is_active())
         ));
+        // Before it's shown: the chat's own button says that this is in it.
+        *self.active.borrow_mut() = Some(active.clone());
         ui.set_call(Some(CallPage {
             root: active.window.root.clone().upcast(),
             title: conversation.title.clone(),
             bar: active.window.bar.clone().upcast(),
         }));
-        *self.active.borrow_mut() = Some(active.clone());
         self.hold_keys();
         if let Some(toast) = self.left.take() {
             toast.dismiss();
