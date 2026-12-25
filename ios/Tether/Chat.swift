@@ -1515,6 +1515,10 @@ private struct Composer: View {
     /// What the draft from last time answers, until that's been looked up.
     @State private var answered: String?
     @State private var recorder: VoiceRecorder?
+    /// Recording for as long as the microphone is held, and how far the
+    /// finger has gone towards throwing it away.
+    @State private var holding = false
+    @State private var slid = 0.0
     @State private var takingPhoto = false
     @State private var choosingPhoto = false
     @State private var choosingFile = false
@@ -1550,7 +1554,7 @@ private struct Composer: View {
             if let error = picks.error ?? error { ErrorText(error).font(.caption) }
             if recorder == nil, picks.any { pickedRow }
             if recorder == nil, !meant.isEmpty { mentions }
-            if let recorder { recording(recorder) } else { entry }
+            entry
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
@@ -1619,48 +1623,68 @@ private struct Composer: View {
 
     private var entry: some View {
         HStack(alignment: .bottom) {
-            Menu("Send a File", systemImage: "plus.circle.fill") {
-                if CameraView.available { Button("Take Photo or Video", systemImage: "camera") { takingPhoto = true } }
-                Button("Photo or Video", systemImage: "photo") { choosingPhoto = true }
-                Button("File", systemImage: "folder") { choosingFile = true }
+            HStack(alignment: .bottom) {
+                Menu("Send a File", systemImage: "plus.circle.fill") {
+                    if CameraView.available { Button("Take Photo or Video", systemImage: "camera") { takingPhoto = true } }
+                    Button("Photo or Video", systemImage: "photo") { choosingPhoto = true }
+                    Button("File", systemImage: "folder") { choosingFile = true }
+                }
+                .labelStyle(.iconOnly)
+                .font(.title)
+                box
             }
-            .labelStyle(.iconOnly)
-            .font(.title)
-            MessageField(
-                draft: draft, onEdit: edited, onUp: onEditLast, onReturn: returned,
-                onEscape: replyingTo == nil ? nil : { replyingTo = nil }
-            ) { picks.add(made: $0) }
-                .overlay(alignment: .topLeading) {
-                    if draft.empty {
-                        Text(to.map { "Message \($0)" } ?? "Message")
-                            .foregroundStyle(.tertiary)
-                            .lineLimit(1)
-                            // Not under the camera.
-                            .padding(.trailing, 32)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 8)
-                            .allowsHitTesting(false)
-                            .accessibilityHidden(true)
-                    }
+            // Under the recording rather than gone, or the keyboard would go
+            // and the microphone move away from the finger.
+            .opacity(recorder == nil ? 1 : 0)
+            .allowsHitTesting(recorder == nil)
+            .accessibilityHidden(recorder != nil)
+            .overlay { if let recorder { recording(recorder) } }
+            if holding || recorder == nil && draft.blank && !picks.any {
+                RecordButton(holding: $holding, slid: $slid, onStart: record) {
+                    if let recorder { sendRecording(recorder) }
+                } onThrowAway: {
+                    throwAway()
                 }
-                .overlay(alignment: .trailing) {
-                    if CameraView.available, draft.empty {
-                        Button("Take Photo or Video", systemImage: "camera") { takingPhoto = true }
-                            .labelStyle(.iconOnly)
-                            .padding(.horizontal, 12)
-                    }
-                }
-                .background(.quaternary, in: .rect(cornerRadius: 20))
-            if draft.blank, !picks.any {
-                Button("Record a Voice Message", systemImage: "mic.circle.fill", action: record).labelStyle(.iconOnly).font(.title)
             } else {
-                Button("Send", systemImage: "arrow.up.circle.fill", action: sendText)
-                    .labelStyle(.iconOnly)
-                    .font(.title)
-                    // Once everything that's meant to go is ready.
-                    .disabled(!picks.preparing.isEmpty)
+                Button("Send", systemImage: "arrow.up.circle.fill") {
+                    if let recorder { sendRecording(recorder) } else { sendText() }
+                }
+                .labelStyle(.iconOnly)
+                .font(.title)
+                // Once everything that's meant to go is ready.
+                .disabled(recorder == nil && !picks.preparing.isEmpty)
             }
         }
+        // It starts, and it's sent, locked or thrown away.
+        .sensoryFeedback(.impact(weight: .medium), trigger: holding)
+    }
+
+    private var box: some View {
+        MessageField(
+            draft: draft, onEdit: edited, onUp: onEditLast, onReturn: returned,
+            onEscape: replyingTo == nil ? nil : { replyingTo = nil }
+        ) { picks.add(made: $0) }
+            .overlay(alignment: .topLeading) {
+                if draft.empty {
+                    Text(to.map { "Message \($0)" } ?? "Message")
+                        .foregroundStyle(.tertiary)
+                        .lineLimit(1)
+                        // Not under the camera.
+                        .padding(.trailing, 32)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
+            }
+            .overlay(alignment: .trailing) {
+                if CameraView.available, draft.empty {
+                    Button("Take Photo or Video", systemImage: "camera") { takingPhoto = true }
+                        .labelStyle(.iconOnly)
+                        .padding(.horizontal, 12)
+                }
+            }
+            .background(.quaternary, in: .rect(cornerRadius: 20))
     }
 
     /// What's picked to send: tap one to see it, or take it out.
@@ -1720,18 +1744,29 @@ private struct Composer: View {
 
     private func recording(_ recorder: VoiceRecorder) -> some View {
         HStack {
-            Button("Throw Away the Recording", systemImage: "trash", role: .destructive) {
-                recorder.cancel()
-                self.recorder = nil
+            if holding {
+                Image(systemName: "circle.fill").foregroundStyle(.red).accessibilityHidden(true)
+            } else {
+                Button("Throw Away the Recording", systemImage: "trash", role: .destructive, action: throwAway)
+                    .labelStyle(.iconOnly)
+                    .font(.title2)
             }
-            .labelStyle(.iconOnly)
-            .font(.title2)
-            Image(systemName: "circle.fill").foregroundStyle(.red).accessibilityHidden(true)
             TimelineView(.periodic(from: recorder.startedAt, by: 0.5)) { context in
-                Text("Recording \(clock(max(0, context.date.timeIntervalSince(recorder.startedAt))))").monospacedDigit()
+                let time = clock(max(0, context.date.timeIntervalSince(recorder.startedAt)))
+                Text(time).monospacedDigit().accessibilityLabel("Recording \(time)")
             }
-            Spacer()
-            Button("Send", systemImage: "arrow.up.circle.fill") { sendRecording(recorder) }.labelStyle(.iconOnly).font(.title)
+            if holding {
+                Label("Slide to Cancel", systemImage: "chevron.left")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .frame(maxWidth: .infinity)
+                    .offset(x: CGFloat(-60 * slid))
+                    .opacity(1 - slid)
+                    .padding(.trailing, 20)
+            } else {
+                Levels(levels: recorder.levels)
+            }
         }
     }
 
@@ -1805,19 +1840,28 @@ private struct Composer: View {
         }
     }
 
-    private func record() {
+    /// False if it doesn't record.
+    private func record() async -> Bool {
+        guard recorder == nil else { return false }
         guard model.calls.active == nil else {
             error = "You can record once your call is over."
-            return
+            return false
         }
         error = nil
-        Task {
+        // Asked only if it must be: nothing comes between a finger and the recording it holds.
+        if AVAudioApplication.shared.recordPermission != .granted {
             guard await AVAudioApplication.requestRecordPermission() else {
                 error = "Tether needs the microphone to record. You can allow it in Settings."
-                return
+                return false
             }
-            do { recorder = try VoiceRecorder() } catch { self.error = "Couldn't record: \(error.text)" }
         }
+        do { recorder = try VoiceRecorder() } catch { self.error = "Couldn't record: \(error.text)" }
+        return recorder != nil
+    }
+
+    private func throwAway() {
+        recorder?.cancel()
+        recorder = nil
     }
 
     private func sendRecording(_ recorder: VoiceRecorder) {
