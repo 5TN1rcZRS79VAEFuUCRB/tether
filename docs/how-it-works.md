@@ -1,0 +1,101 @@
+# How Tether works
+
+- **Messages** are encrypted with [MLS](https://www.rfc-editor.org/rfc/rfc9420)
+  (via [OpenMLS](https://github.com/openmls/openmls)). Every conversation,
+  one-to-one or group, is an MLS group holding every device of every member.
+  The server sees who talks to whom, but not what they say.
+- **Accounts** have an identity key that signs a certificate for each device.
+  A new device is linked by typing the 12-digit code it shows on one you
+  already have. Half of the code never goes to the server: the two devices
+  run a password check with it (SPAKE2), so the server can't step in
+  between. The account page lists your devices and when each was last used. One
+  you lost can be removed there: it's signed out at once, and everyone's
+  conversations go on without it. You can sign out a device itself too, which
+  erases what's on it. Compare safety
+  numbers to be sure you're talking to the right person.
+- **Group changes** are signed but not encrypted, so the server can check them
+  and keep one order: the first change for each epoch wins, and the other
+  device catches up and tries again. A device that missed a change can't read
+  what comes after it. It finds that out by asking the server, and then asks
+  the others, encrypted, to put it back in; what it had to say waits until
+  then.
+- **No connection?** Messages and files wait on the device and go by
+  themselves, in order, once the server can be reached, for up to a day. A
+  phone does that with the app closed, too (an iPhone when it sees fit).
+  Any that still weren't sent say so, also in the chat list and with a
+  notification, and one tap tries them again. Reactions, edits and deletions
+  show at once and reach the others the same way, and a group you leave is
+  left at once, on all your devices; the others hear of it when they can. When
+  two of your devices edit a message or react to it at about the same time,
+  the later one counts everywhere.
+- **Files** are encrypted on the device before upload; the key travels inside
+  the encrypted message. The app says how far a transfer is, and a download that
+  broke off goes on from where it was. Photos and videos go without the place
+  they were taken at, and otherwise as they are. A file can be 100 MB; phones
+  make a longer video just small enough, in the ordinary colours if it was
+  filmed in HDR. What you picked stays with its chat until you send it.
+- **Calls** run through [LiveKit](https://livekit.io) with end-to-end
+  encryption. The media key comes from the conversation's MLS state, and
+  changes whenever members do. The server only hands call tokens to members.
+  Your own picture sits in a corner you can drag it to, a shared screen gets
+  the room by itself, and whoever is talking has a green ring. On a computer,
+  keys of your choice mute and deafen you while a game has the keyboard. On
+  Android, someone's picture stays in a small window when you go to another
+  app.
+- **On the device**, everything is kept in a SQLCipher database whose key lives
+  in the platform's key store.
+- **Notifications** say what a message says, show its photo and who it's from,
+  and can be answered or marked as read where they are. They change when the
+  message is edited, and go when it's deleted or read on another device.
+  Reactions to your messages, and mentions in groups you muted, count too;
+  what they show is up to you, on each device: name and message, just the
+  name, or neither. A missed call offers to call back. On the desktop, Do Not
+  Disturb (in the main menu, and the tray's) keeps them and the ringing away
+  for a while, and on Windows only what's meant for you makes a sound while a
+  game or a film has the whole screen. Push notifications
+  only wake the app and carry nothing but ids.
+- **Finding your way**: the box over the chats finds them by name or by who's
+  in them, finds people from your groups (on the desktop), finds messages in
+  all of them by their words, and starts a chat
+  with a username you haven't talked to yet. Someone who isn't here can be
+  sent an invitation from a new chat, or from the account page on the phones.
+  What you were writing stays in its chat, also after the app was closed (in
+  the same encrypted database), lines mark each day and what's new, a chat
+  with a lot unread opens where you left off, and a chat's name at the top
+  opens its details: who's in it, a search of just that chat, every photo,
+  file and link in it, safety numbers, leaving and blocking.
+  A chat can be muted for an hour, eight hours, a week, or until you turn it
+  back on. Messages can be sent on to other chats, and photos and videos open
+  on the whole screen, to swipe through and save. Typing `@` in a group offers
+  the people in it, and a message's menu (on the desktop, pointing at a
+  reaction) says who reacted. People you blocked are listed in the settings, to let back
+  in, and a group you're no longer in can be deleted from the list.
+  On the phones, hold a chat to pin it, mute it or mark it
+  as unread, or drag it to the side to mark it as read or to mute it. Drag a message
+  sideways to answer it (to the right on Android, to the left on iPhones and
+  iPads), hold one to react, and tap one for its time. An answer can be text,
+  pictures, files or a voice message. On Android, hold the microphone to record
+  one and let go to send it: slide away to cancel, or up to let go without
+  sending yet, as a tap does. Voice messages in a row play one after
+  the other, up to twice as fast. What you pin, mute or mark
+  as unread is kept on that device alone. Other Android apps can share
+  pictures, files and text into a chat; the first few are in the share sheet itself. On the desktop,
+  point at a message for its buttons, drop files on a chat to send them, and
+  press Ctrl+? for the keyboard shortcuts.
+  The list there says where there's a call to join and where someone mentioned you.
+  Pinned chats go where you drag them.
+  The chat that was open when you quit is open again the next time.
+  Searching happens on the device, in its encrypted database: the server never
+  hears what you look for.
+- **Updates**: the apps ask their own Tether server about newer versions, not
+  GitHub, every hour. On Windows and Linux a new one comes by itself and is
+  put in place while the window is closed or nobody's at the computer, never
+  in a call; a banner by the chats does it right away. On Android the banner
+  gets and installs it, and Apple updates iPhones. An app
+  only takes a version signed with the project's key, which neither the
+  server nor GitHub has (`core/src/update.rs`).
+- **Formatting**: messages are sent as typed, and shown with the part of
+  Markdown that suits chat (`**bold**`, `*italic*`, `~~struck~~`, `` `code` ``,
+  code blocks, `> ` quotes and lists). The core works it out
+  (`core/src/markup.rs`), so every app shows it alike; previews and
+  notifications leave the markers out.

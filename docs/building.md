@@ -1,0 +1,180 @@
+# Building Tether
+
+| Folder        | What                                                                 |
+|---------------|----------------------------------------------------------------------|
+| `proto/`      | Types shared by the server and clients: the HTTP API, device certificates |
+| `server/`     | The server: accounts, delivery, attachments, call tokens (axum + SQLite) |
+| `core/`       | The client core every app uses: keys, MLS, storage, sync, calls      |
+| `tools/cli/`  | `tether-cli`, a terminal client for testing and for bots             |
+| `voice/`      | Takes the noise out of the desktop app's microphone                  |
+| `desktop/`    | The Linux and Windows app (GTK 4 + libadwaita)                       |
+| `ffi/`        | The core for the phone apps, through UniFFI (Kotlin, Swift)          |
+| `android/`    | The Android app (Kotlin + Jetpack Compose)                           |
+| `ios/`        | The iPhone and iPad app (SwiftUI)                                    |
+
+## The desktop app
+
+It needs GTK 4.14+, libadwaita 1.7+, GStreamer, PipeWire, and clang to build
+WebRTC (on Arch: `pacman -S gtk4 libadwaita gstreamer gst-plugins-base
+gst-plugins-good gst-libav gst-plugin-pipewire pipewire clang`). Cameras and
+sharing a single window need gst-plugins-good; playing videos needs gst-libav.
+
+```sh
+cargo run -p tether-desktop --release
+```
+
+To install it for your user, with a launcher entry and icon, run
+`desktop/linux/install.sh` (it builds first; files go under `~/.local`).
+Without building: releases have an archive for Linux (`linux-x86_64.tar.gz`)
+to unpack and install with the `install.sh` in it. It runs on Debian 13,
+Ubuntu 25.04, Fedora 42, Arch and anything newer. Installed either way, Tether
+then updates itself. `desktop/linux/bundle.sh` makes that archive, with Docker.
+
+The local database key is kept in the system keyring (GNOME Keyring, KWallet
+or any Secret Service). To try several accounts on one machine, give each a
+profile: `TETHER_PROFILE=second cargo run -p tether-desktop`. To use a server
+of your own, start it with `TETHER_SERVER=http://127.0.0.1:8095`.
+
+Files picked with the paperclip, or pictures and files pasted with Ctrl+V,
+wait above the message box until you send; what you type goes with them as
+their caption. The phone apps work the same way, also with GIFs and pictures
+that come from the keyboard. GIFs move in the chat and on the whole screen,
+unless animations are turned off on the device.
+
+Calls use the microphone and speakers through PulseAudio or PipeWire: the
+system's default ones, or those chosen in Settings, under Sound, where both can
+be tried. A call that's on follows a change there, and while a chosen one isn't
+plugged in, calls use the default. Ringing and the app's other sounds always
+come from the default speakers.
+
+Each call's media is encrypted with a key only the conversation's devices can
+derive; a person whose device can't decrypt shows as "Can't decrypt" in the
+call window. Click someone to make them large, or double-click for full
+screen, where the buttons hide until the mouse moves. The shortcuts, such as
+Ctrl+M to mute, are listed under Keyboard Shortcuts.
+
+The microphone is cleaned of echo and noise, and brought to an even level, on
+the computer itself. The noise is removed by
+[DeepFilterNet](https://github.com/Rikorose/DeepFilterNet), a small neural
+network built into the app; a computer too slow for it falls back to WebRTC's
+simpler noise suppression. It takes music for noise too: to play some into a
+call, through a virtual cable for instance, turn off Remove Background Noise in
+Settings, Sound. Taking out the echo costs some of the voice while others
+talk, so it's only done where the microphone really hears the speakers; with
+headphones on, the voice is left as it is. Every packet of sound also carries
+copies of the two before it, so a poor connection is heard much less.
+
+Screen sharing goes through the desktop's screen-cast portal, so the system
+asks which screen or window to share. The sound of every app on the computer
+goes along with it, except Tether's own (so nobody hears themselves back). A
+small helper, `tether-sound`, captures it from PipeWire; it's built alongside
+`tether` and must sit next to it.
+
+### On Windows
+
+The same app builds with the MSVC toolchain. `desktop/windows/deps.ps1`
+downloads and checks GTK 4 with libadwaita, GStreamer and a prebuilt WebRTC,
+then sets up the environment for the current PowerShell session (it needs
+the Visual Studio Build Tools):
+
+```powershell
+. desktop\windows\deps.ps1
+cargo run -p tether-desktop --release
+```
+
+To make the installer, bundle the app with everything it loads, then build
+it with [Inno Setup](https://jrsoftware.org/isinfo.php) 6. CI does this on
+every push and keeps the result as a download on the run.
+
+```powershell
+desktop\windows\bundle.ps1
+iscc /DVersion=0.2.52 desktop\windows\tether.iss
+```
+
+It installs for the current user, without an administrator prompt, and
+upgrading or uninstalling keeps your account and messages.
+
+`tools/sign-release.sh VERSION FILE...` signs the installer, the APK and the
+archive for Linux. Publish a release with those three and their `.sig` files
+at once (`gh release create` takes them all): a file without one opens in the
+browser, where the app would have updated itself.
+
+The database key is sealed with Windows' own data protection for your user
+account. Screen sharing shows Tether's own list of screens and windows; the
+sound of everything on the computer except Tether goes along with it. HDR
+screens are shared at the brightness Windows shows ordinary windows at
+(needs Direct3D 12; without it they come out too bright).
+
+During a call, the few threads a voice goes through run before everything
+else, so it also arrives whole behind a game that takes every processor, and
+Windows is kept from slowing the app down while its window is out of sight.
+
+## The Android app
+
+It needs JDK 21, the Android SDK with NDK 28.2.13676358 and the
+`android-37.1` platform, Rust's `aarch64-linux-android` and
+`x86_64-linux-android` targets, and `cargo install cargo-ndk`. Then:
+
+```sh
+cd android
+./gradlew assembleDebug
+```
+
+Gradle builds the Rust core for the phone and generates its Kotlin bindings
+on the way. The database key is sealed by a key in the Android Keystore, so
+it never leaves the phone.
+
+APKs come out one per CPU type (`arm64-v8a` for phones, `x86_64` for the
+emulator); `-PforEmulator` builds only the latter, in a third of the time. `./gradlew assembleRelease` signs with the key described in
+`~/.config/tether-release/signing.properties` (`storeFile`, `storePassword`,
+`keyAlias`, `keyPassword`); keep that key safe, since updates must be signed
+with the same one.
+
+## The iPhone and iPad app
+
+It needs a Mac with Xcode, Rust's iOS targets and
+[XcodeGen](https://github.com/yonaskolb/XcodeGen):
+
+```sh
+sh ios/core.sh                      # the core and its Swift bindings
+xcodegen --spec ios/project.yml     # then open ios/Tether.xcodeproj
+bash ios/test.sh iPhone             # UI tests against a local server
+```
+
+CI builds it on every push to main and checks signing up and chatting on an
+iPhone simulator. Before a release, `gh workflow run ios.yml -f full=true` runs
+every test on an iPhone and an iPad and builds the app for real devices
+(unsigned); `ios/testflight.py RUN_ID --upload` signs that build and sends it to
+TestFlight, with keys that stay off GitHub, and
+`ios/appstore.py VERSION NOTES.md` sends it on to App Store review. Calls ring
+through CallKit, and notifications come through Apple's push service, which
+carries ids only. A notification service extension (`ios/NotificationService`)
+fetches and decrypts each message as its push arrives, even when Tether was
+swiped away, and shows it with the sender's picture. It shares the account
+with the app through the App Group `group.xyz.t3500000.tether`, so signing
+needs a second profile, `notifications.mobileprovision`, for
+`xyz.t3500000.tether.notifications`.
+
+## Tests
+
+```sh
+cargo test --workspace
+```
+
+The integration tests in `core/tests/` start a real server on a temporary
+database and check, among other things, that several people and devices can
+all read each other, that racing group changes both land, that offline
+devices catch up, and that no message text or file content can be found in
+the server's files.
+
+`core/tests/chaos.rs` has four people do things at random over connections
+that lose requests and answers, on devices that get restarted and sometimes
+miss a change to a group, and checks that everyone ends up with the same
+chats. `CHAOS_SEED=7` has it do others,
+`CHAOS_STEPS=500` more of them.
+
+CI builds pushes to `main` on the project's own server: Linux and Android
+jobs on runners labelled `tether-arch`, and the Windows build in a Windows
+VM (`tether-win`) that is started for the one job and thrown away after.
+Pull requests, which anyone can open, build on GitHub's machines, as do the
+iPhone builds.
