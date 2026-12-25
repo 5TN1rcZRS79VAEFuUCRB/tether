@@ -75,6 +75,7 @@ struct CallView: View {
                 .padding(.horizontal, 8)
             }
         }
+        .overlay(alignment: .bottomLeading) { if !shown, !call.microphone { mutedMark } }
         .environment(\.colorScheme, .dark)
         // The iPhone's own clock and battery are light on it, too.
         .preferredColorScheme(.dark)
@@ -110,6 +111,19 @@ struct CallView: View {
                 startPoint: .top, endPoint: .center
             )
         }
+    }
+
+    /// With the buttons out of the way, nothing else says so.
+    private var mutedMark: some View {
+        Image(systemName: "mic.slash.fill")
+            .font(.footnote)
+            .foregroundStyle(.black)
+            .frame(width: 34, height: 34)
+            .background(offRed, in: .circle)
+            .padding(16)
+            .allowsHitTesting(false)
+            .accessibilityLabel("You're muted")
+            .transition(.opacity)
     }
 
     // MARK: Just the two of you, or nobody else yet
