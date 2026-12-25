@@ -187,7 +187,10 @@ private val TileBackground = Color(0xFF24262C)
 @Composable
 private fun CallTheme(content: @Composable () -> Unit) {
     LightSigns()
-    MaterialTheme(colorScheme = darkColorScheme(), content = content)
+    MaterialTheme(colorScheme = darkColorScheme()) {
+        // A tap beside the buttons isn't one on the chat underneath.
+        Box(Modifier.fillMaxSize().pointerInput(Unit) {}) { content() }
+    }
 }
 
 /** `onAnswer` with whether to turn the camera on. */
