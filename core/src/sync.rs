@@ -991,7 +991,7 @@ impl Client {
             Task::Settle => self.settle_pending_commit(id).await,
             Task::Leave => self.finish_leaving(todo).await,
             Task::AddPerson => self.finish_group(id).await,
-            Task::Meta => self.send_meta(id).await,
+            Task::Meta => self.tell_meta(id).await,
             Task::Say => {
                 let envelope: Envelope =
                     serde_json::from_str(&todo.detail).map_err(|error| Error::Invalid(error.to_string()))?;

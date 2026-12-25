@@ -230,6 +230,11 @@ impl BadConnection {
         self.lose.lock().unwrap().push((path.to_owned(), what));
     }
 
+    /// Nothing else gets lost.
+    pub fn lose_no_more(&self) {
+        self.lose.lock().unwrap().clear();
+    }
+
     /// Lose so many requests in a hundred, at random.
     pub fn set_flaky(&self, percent: u32) {
         self.flaky.store(percent, std::sync::atomic::Ordering::SeqCst);

@@ -1,6 +1,9 @@
 //! Conversations: creating them, changing who's in them, and sending.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    time::{Duration, Instant},
+};
 
 use openmls::{
     group::GroupContext,
@@ -33,7 +36,10 @@ use crate::{
 const ATTEMPTS: usize = 4;
 
 /// How long the server gets to answer a message.
-const SEND_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+const SEND_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// How long to go on trying to get a call going. Nobody waits much longer.
+const CALL_TRIES: Duration = Duration::from_secs(6);
 
 pub(crate) fn create_config() -> MlsGroupCreateConfig {
     MlsGroupCreateConfig::builder()
@@ -63,6 +69,20 @@ pub(crate) fn load_group(provider: &Provider, id: &str) -> Result<MlsGroup> {
     MlsGroup::load(provider.storage(), &group_id_from_hex(id)?)
         .map_err(Error::crypto)?
         .ok_or_else(|| Error::NotFound(format!("Conversation {id}")))
+}
+
+/// Ask again when there's no answer, for as long as a call is worth it.
+async fn insist<T, A: Future<Output = Result<T>>>(ask: impl Fn() -> A) -> Result<T> {
+    let begun = Instant::now();
+    loop {
+        match ask().await {
+            Err(error) if error.is_temporary() && begun.elapsed() < CALL_TRIES => {
+                tracing::info!("trying again for the call: {error}");
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            }
+            result => return result,
+        }
+    }
 }
 
 /// `(user_id, device_id)` of every device in a group.
@@ -265,7 +285,10 @@ impl Client {
             )));
         }
         let _op = self.inner.op.lock().await;
-        // One that an earlier try didn't get to the end of, first.
+        if let Some(existing) = self.dm_with(&peer.user_id)? {
+            return Ok(existing);
+        }
+        // One that an earlier try didn't get to the end of.
         let unfinished: Option<String> = self
             .db()
             .query_row(
@@ -277,9 +300,6 @@ impl Client {
         let id = match unfinished {
             Some(id) => id,
             None => {
-                if let Some(existing) = self.dm_with(&peer.user_id)? {
-                    return Ok(existing);
-                }
                 let id = self.new_group(ConversationKind::Dm, None).await?;
                 self.db()
                     .execute("UPDATE conversations SET dm_peer = ?2 WHERE group_id = ?1", params![id, peer.user_id])?;
@@ -301,6 +321,9 @@ impl Client {
             .optional()?
             .flatten();
         let Some(peer) = peer else { return Ok(()) };
+        // They may be in it without this device hearing so, or without what it
+        // is: that's told later, if not now.
+        todo::for_group(&self.db(), Task::Meta, id)?;
         self.settle_pending_commit(id).await?;
         if !self.in_group(id, &peer)? {
             self.add_devices(id, &[self.account().user_id.clone(), peer.clone()]).await?;
@@ -310,8 +333,27 @@ impl Client {
                 return Err(cant_be_reached(&username(&self.db(), &peer)));
             }
         }
+        self.run_tasks(&[&[Task::Meta]], Some(id)).await
+    }
+
+    /// Tell the others in a conversation what it is. Not in a new direct one
+    /// that the other isn't in yet: that's taken up again when it's needed.
+    pub(crate) async fn tell_meta(&self, id: &str) -> Result<()> {
+        self.settle_pending_commit(id).await?;
+        let peer: Option<String> = self
+            .db()
+            .query_row("SELECT dm_peer FROM conversations WHERE group_id = ?1", params![id], |row| row.get(0))
+            .optional()?
+            .flatten();
+        if let Some(peer) = &peer
+            && !self.in_group(id, peer)?
+        {
+            return Ok(());
+        }
         self.send_meta(id).await?;
-        self.db().execute("UPDATE conversations SET dm_peer = NULL WHERE group_id = ?1", params![id])?;
+        if peer.is_some() {
+            self.db().execute("UPDATE conversations SET dm_peer = NULL WHERE group_id = ?1", params![id])?;
+        }
         Ok(())
     }
 
@@ -648,7 +690,7 @@ impl Client {
             .db()
             .prepare(
                 "SELECT group_id FROM conversations
-                 WHERE kind = 'dm' AND state != 'left' AND merged_into IS NULL ORDER BY created_at",
+                 WHERE kind = 'dm' AND state != 'left' AND merged_into IS NULL AND dm_peer IS NULL ORDER BY created_at",
             )?
             .query_map([], |row| row.get(0))?
             .collect::<std::result::Result<_, _>>()?;
@@ -1014,7 +1056,8 @@ impl Client {
         // What's done to one counts from the last time it's told, as this
         // device ignores what the account's others do to it until then. Not
         // the envelope's id itself, which is the members' business.
-        let once = matches!(envelope.body, Body::Text { .. } | Body::Attachment(_))
+        let start = matches!(envelope.body, Body::Call { action: CallAction::Start { .. }, .. });
+        let once = (start || matches!(envelope.body, Body::Text { .. } | Body::Attachment(_)))
             .then(|| hex::encode(&Sha256::digest(format!("tether once {}", envelope.id))[..16]));
         self.settle_pending_commit(conversation_id).await?;
         for _ in 0..ATTEMPTS {
@@ -1074,7 +1117,8 @@ impl Client {
             return result.map(|()| message);
         }
         let _op = self.inner.op.lock().await;
-        let result = self.send_envelope(conversation_id, &envelope, ring).await;
+        // It may be ringing there already, and only the answer got lost.
+        let result = insist(|| self.send_envelope(conversation_id, &envelope, ring)).await;
         message.status = if result.is_ok() { MessageStatus::Sent } else { MessageStatus::Failed };
         set_status(&self.db(), conversation_id, &message.id, message.status)?;
         if let Ok(server_time) = result {
@@ -1563,16 +1607,15 @@ impl Client {
     /// Join a call someone started.
     pub async fn join_call(&self, conversation_id: &str, call_id: &str) -> Result<CallJoin> {
         let group_id = crate::merge::call_group(&self.db(), conversation_id, call_id)?;
-        let token: CallToken = self
-            .api()
-            .post("/v1/calls/token", &CallTokenRequest { group_id: group_id.clone(), call_id: call_id.to_owned() })
-            .await?;
-        // Not worth holding up the call for.
-        let (client, answered) = (self.clone(), Body::Answered { call_id: call_id.to_owned() });
-        let group = group_id.clone();
+        let wanted = CallTokenRequest { group_id: group_id.clone(), call_id: call_id.to_owned() };
+        let token: CallToken = insist(|| self.api().post("/v1/calls/token", &wanted)).await?;
+        // Written down, as your other devices would ring on without it. Not
+        // worth holding up the call for.
+        todo::say(&self.db(), &group_id, call_id, Body::Answered { call_id: call_id.to_owned() })?;
+        let client = self.clone();
         tokio::spawn(async move {
             let _op = client.inner.op.lock().await;
-            if let Err(error) = client.send_envelope(&group, &Envelope::new(answered), false).await {
+            if let Err(error) = client.do_soon(Task::Say, &group_id).await {
                 tracing::info!("couldn't tell your other devices about the call: {error}");
             }
         });
@@ -1670,7 +1713,6 @@ impl Client {
     /// can't tell who's there.
     pub async fn end_call(&self, conversation_id: &str, call_id: &str, declined: bool) -> Result<()> {
         let action = if declined { CallAction::Decline } else { CallAction::End };
-        let _op = self.inner.op.lock().await;
         let group_id = crate::merge::call_group(&self.db(), conversation_id, call_id)?;
         // Here it is also when the others can't be told.
         let dm = self.conversation(conversation_id).is_ok_and(|conversation| conversation.kind == ConversationKind::Dm);
@@ -1680,12 +1722,14 @@ impl Client {
                 call.end(crate::now_ms());
             }
         })?;
+        // They'd go on ringing, or offer to join what's over: so it's sent once
+        // there's a connection, if there's none now.
+        todo::say(&self.db(), &group_id, call_id, Body::Call { call_id: call_id.to_owned(), action })?;
         if declined {
             self.heard_call(conversation_id, call_id)?;
         }
-        self.send_envelope(&group_id, &Envelope::new(Body::Call { call_id: call_id.to_owned(), action }), false)
-            .await?;
-        Ok(())
+        let _op = self.inner.op.lock().await;
+        self.do_soon(Task::Say, &group_id).await
     }
 
     /// Every conversation: the pinned ones, then the rest, newest activity first.

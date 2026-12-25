@@ -7,9 +7,13 @@
 
 mod common;
 
-use std::{collections::BTreeMap, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
-use common::{BadConnection, TestServer, server};
+use common::{BadConnection, TestServer, fake_livekit, server};
 use rand::{Rng, SeedableRng, rngs::StdRng, seq::SliceRandom};
 use tether_core::{
     Client, ClientConfig, Content, ConversationKind, ConversationState, Message, MessageBody, MessageStatus, NewFile,
@@ -20,6 +24,9 @@ use tokio::task::JoinHandle;
 const TOO_LONG: Duration = Duration::from_secs(60);
 const EMOJI: [&str; 3] = ["👍", "❤️", "😂"];
 
+/// Who's in which call, as the call server knows.
+type Calls = Arc<Mutex<BTreeMap<String, BTreeSet<String>>>>;
+
 struct Phone {
     name: String,
     user: String,
@@ -27,13 +34,39 @@ struct Phone {
     config: ClientConfig,
     client: Client,
     stream: JoinHandle<()>,
+    /// The call it's in, and where that is.
+    call: Mutex<Option<(String, String)>>,
+    calls: Calls,
 }
 
 impl Phone {
     async fn restart(&mut self) {
         self.stream.abort();
+        if let Some((_, call)) = self.call.get_mut().unwrap().take() {
+            self.calls.lock().unwrap().get_mut(&call).unwrap().remove(&self.name);
+        }
         self.client = Client::open(self.config.clone()).await.unwrap();
         self.stream = self.client.spawn_stream();
+    }
+
+    fn go_in(&self, chat: &str, call: &str) {
+        *self.call.lock().unwrap() = Some((chat.to_owned(), call.to_owned()));
+        self.calls.lock().unwrap().entry(call.to_owned()).or_default().insert(self.name.clone());
+    }
+
+    async fn hang_up(&self) -> String {
+        let Some((chat, call)) = self.call.lock().unwrap().take() else { return "not in a call".into() };
+        let empty = {
+            let mut calls = self.calls.lock().unwrap();
+            let there = calls.get_mut(&call).unwrap();
+            there.remove(&self.name);
+            there.is_empty()
+        };
+        let dm = self.client.conversation(&chat).unwrap().kind == ConversationKind::Dm;
+        if !dm && !empty {
+            return format!("hang up {call}, others go on");
+        }
+        format!("hang up {call}: {:?}", self.client.end_call(&chat, &call, false).await)
     }
 
     /// Something someone might do now, whether or not it works out.
@@ -110,6 +143,31 @@ impl Phone {
             93..=94 if chat.kind == ConversationKind::Group && ["carol", "dave"].contains(&&*self.user) => {
                 format!("leave {title}: {:?}", client.leave(id).await)
             }
+            100..=103 if self.call.lock().unwrap().is_none() => {
+                let started = client.start_call(id, pick.gen_bool(0.5)).await;
+                if let Ok(call) = &started {
+                    self.go_in(id, &call.call_id);
+                }
+                format!("call in {title}: {:?}", started.map(|call| (call.call_id, call.started)))
+            }
+            104..=109 => {
+                let ringing = recent.iter().rev().find_map(|message| match &message.body {
+                    MessageBody::Call { call_id, ended: false, .. } if !message.outgoing => Some(call_id.clone()),
+                    _ => None,
+                });
+                let Some(call) = ringing.filter(|_| self.call.lock().unwrap().is_none()) else {
+                    return self.hang_up().await;
+                };
+                if what > 107 {
+                    return format!("decline {call} in {title}: {:?}", client.end_call(id, &call, true).await);
+                }
+                let joined = client.join_call(id, &call).await;
+                if joined.is_ok() {
+                    self.go_in(id, &call);
+                }
+                format!("answer {call} in {title}: {:?}", joined.map(drop))
+            }
+            110..=113 => self.hang_up().await,
             _ => format!("catch up: {:?}", client.sync().await),
         }
     }
@@ -120,6 +178,9 @@ fn told(message: &Message, user: &str) -> String {
     let body = match &message.body {
         MessageBody::Text { text, reply_to, .. } => format!("{text:?}, to {reply_to:?}"),
         MessageBody::Attachment(attachment) => format!("file {:?}", attachment.name),
+        MessageBody::Call { call_id, video, ended, record } => {
+            format!("call {call_id}, video {video}, ended {ended}, answered {}", record.answered_at.is_some())
+        }
         other => format!("{other:?}"),
     };
     let mut reactions: Vec<_> = message
@@ -134,7 +195,7 @@ fn told(message: &Message, user: &str) -> String {
     format!("{} {}: {body}{edited} {reactions:?}", message.id, message.sender_username)
 }
 
-async fn phone(server: &TestServer, user: &str, device: &str, first: Option<&Client>) -> Phone {
+async fn phone(server: &TestServer, calls: &Calls, user: &str, device: &str, first: Option<&Client>) -> Phone {
     let line = BadConnection::to(server).await;
     let name = format!("{user}-{device}");
     let config = ClientConfig { server_url: line.url.clone(), ..server.client_config(&name) };
@@ -149,7 +210,7 @@ async fn phone(server: &TestServer, user: &str, device: &str, first: Option<&Cli
         }
     };
     let stream = client.spawn_stream();
-    Phone { name, user: user.into(), line, config, client, stream }
+    Phone { name, user: user.into(), line, config, client, stream, call: Mutex::new(None), calls: calls.clone() }
 }
 
 fn setting(name: &str, otherwise: u64) -> u64 {
@@ -161,16 +222,23 @@ async fn everyone_ends_up_with_the_same() {
     let seed = setting("CHAOS_SEED", 1);
     let steps = setting("CHAOS_STEPS", 120) as usize;
     let mut dice = StdRng::seed_from_u64(seed);
-    let server = server("[signup]\nper_ip_per_day = 100\nper_hour = 100\nnew_people_per_day = 100\n").await;
+    let livekit = fake_livekit().await;
+    let server = server(&format!(
+        "[signup]\nper_ip_per_day = 100\nper_hour = 100\nnew_people_per_day = 100\n
+         [livekit]\nws_url = \"wss://calls.example\"\napi_url = \"{livekit}\"\napi_key = \"key\"\napi_secret = \"{}\"\n",
+        "s".repeat(32)
+    ))
+    .await;
+    let calls = Calls::default();
     let mut phones = vec![
-        phone(&server, "alice", "phone", None).await,
-        phone(&server, "bob", "phone", None).await,
-        phone(&server, "carol", "phone", None).await,
-        phone(&server, "dave", "phone", None).await,
+        phone(&server, &calls, "alice", "phone", None).await,
+        phone(&server, &calls, "bob", "phone", None).await,
+        phone(&server, &calls, "carol", "phone", None).await,
+        phone(&server, &calls, "dave", "phone", None).await,
     ];
     let group = phones[0].client.create_group("Group", &["bob".into(), "carol".into()]).await.unwrap();
     for (user, at) in [("alice", 0), ("bob", 1)] {
-        let laptop = phone(&server, user, "laptop", Some(&phones[at].client)).await;
+        let laptop = phone(&server, &calls, user, "laptop", Some(&phones[at].client)).await;
         phones.push(laptop);
     }
     let mut log = Vec::new();
@@ -198,7 +266,7 @@ async fn everyone_ends_up_with_the_same() {
             _ => {
                 let mut doing = Vec::new();
                 for at in who {
-                    let (what, mut pick) = (dice.gen_range(0..100), StdRng::seed_from_u64(dice.r#gen()));
+                    let (what, mut pick) = (dice.gen_range(0..114), StdRng::seed_from_u64(dice.r#gen()));
                     let phone = &phones[at];
                     doing.push(async move {
                         let done = tokio::time::timeout(TOO_LONG, phone.act(what, &mut pick, count)).await;
@@ -219,6 +287,9 @@ async fn everyone_ends_up_with_the_same() {
         phone.line.set_flaky(0);
     }
     let mut wrong = Vec::new();
+    for phone in &phones {
+        log.push(format!("{} {}", phone.name, phone.hang_up().await));
+    }
     for round in 0..8 {
         for phone in &phones {
             match tokio::time::timeout(TOO_LONG, phone.client.finish_sending()).await {
@@ -228,8 +299,14 @@ async fn everyone_ends_up_with_the_same() {
         }
     }
 
+    // Calls of those whose app was closed.
+    reqwest::get(format!("{livekit}/everyone-left")).await.unwrap();
+    for phone in &phones {
+        phone.client.settle_calls(0, i64::MAX).await.unwrap();
+    }
+
     // One that comes last has everything as well.
-    let tablet = phone(&server, "alice", "tablet", Some(&phones[0].client)).await;
+    let tablet = phone(&server, &calls, "alice", "tablet", Some(&phones[0].client)).await;
     phones.push(tablet);
     for _ in 0..3 {
         for phone in &phones {
@@ -278,10 +355,18 @@ async fn everyone_ends_up_with_the_same() {
             let unsaid = |body: &MessageBody| matches!(body, MessageBody::Notice { .. } | MessageBody::Deleted);
             messages.into_iter().filter(|message| !unsaid(&message.body)).collect::<Vec<_>>()
         };
+        // A call rings now or never: every answer about it may have got lost.
+        let never: BTreeSet<String> = all
+            .iter()
+            .flat_map(|(phone, chat)| has(phone, &chat.id))
+            .filter(|m| m.status == MessageStatus::Failed && matches!(m.body, MessageBody::Call { .. }))
+            .map(|message| message.id)
+            .collect();
         let mut everyone: BTreeMap<String, Vec<String>> = BTreeMap::new();
         let mut orders: BTreeMap<Vec<String>, Vec<&str>> = BTreeMap::new();
         for (phone, conversation) in &all {
-            let messages = has(phone, &conversation.id);
+            let mut messages = has(phone, &conversation.id);
+            messages.retain(|message| !never.contains(&message.id));
             for message in &messages {
                 if message.status == MessageStatus::Failed {
                     log.push(format!("{} {name}: not sent: {}", phone.name, told(message, &phone.user)));
@@ -320,9 +405,26 @@ async fn everyone_ends_up_with_the_same() {
                 ));
             }
         }
-        let ids: std::collections::BTreeSet<_> =
+        // How a call went for someone is the same on all their devices.
+        type Devices<'a> = BTreeMap<(bool, bool), Vec<&'a str>>;
+        let mut took_part: BTreeMap<(&str, String), Devices> = BTreeMap::new();
+        for (phone, conversation) in &all {
+            for message in phone.client.messages(&conversation.id, None, 500).unwrap() {
+                if let MessageBody::Call { call_id, ended, record, .. } = message.body {
+                    if !ended {
+                        wrong.push(format!("{name}: {call_id} goes on, on {}", phone.name));
+                    }
+                    let how = (record.joined, record.declined);
+                    took_part.entry((&phone.user, call_id)).or_default().entry(how).or_default().push(&phone.name);
+                }
+            }
+        }
+        for ((_, call), how) in took_part.iter().filter(|(_, how)| how.len() > 1) {
+            wrong.push(format!("{name}: {call}, by whether they joined and declined: {how:?}"));
+        }
+        let ids: BTreeSet<_> =
             all.iter().map(|(phone, chat)| format!("{} {} {:?}", phone.name, chat.id, chat.state)).collect();
-        let phones: std::collections::BTreeSet<_> = all.iter().map(|(phone, _)| &phone.name).collect();
+        let phones: BTreeSet<_> = all.iter().map(|(phone, _)| &phone.name).collect();
         if phones.len() != all.len() {
             wrong.push(format!("{name}: shown more than once: {ids:?}"));
         }

@@ -47,6 +47,8 @@ struct ChatView: View {
     /// Well up from the newest message, and what was newest when you left it.
     @State private var away = false
     @State private var lastSeen: String?
+    /// How often the button to the newest message was tapped.
+    @State private var goneDown = 0
     /// How many messages to show: more load as you scroll up to the oldest.
     @State private var limit: UInt32 = Self.page
     @State private var loadingOlder = false
@@ -97,8 +99,11 @@ struct ChatView: View {
             }
             .defaultScrollAnchor(.bottom)
             .scrollDismissesKeyboard(.interactively)
-            .modifier(FollowNewest(newest: messages.last, leftOff: leftOff, scroll: scroll, following: $following, away: $away, opening: $opening))
-            .overlay(alignment: .bottomTrailing) { if away { downButton(scroll) } }
+            .modifier(FollowNewest(
+                newest: messages.last, leftOff: leftOff, goneDown: goneDown, scroll: scroll,
+                following: $following, away: $away, opening: $opening
+            ))
+            .overlay(alignment: .bottomTrailing) { if away { downButton } }
             .animation(.snappy(duration: 0.2), value: away)
             .onChange(of: away, initial: true) { lastSeen = messages.last?.id }
             .overlay { if messages.isEmpty, conversation?.state == .active { hello } }
@@ -249,10 +254,10 @@ struct ChatView: View {
     }
 
     /// Back to the newest message, with how many came while you were away from it.
-    private func downButton(_ scroll: ScrollViewProxy) -> some View {
+    private var downButton: some View {
         let missed = messages.reversed().prefix { $0.id != lastSeen }.filter { !$0.outgoing }.count
         return Button("Go to the Newest Message", systemImage: "chevron.down") {
-            withAnimation(.snappy(duration: 0.25)) { scroll.scrollTo(FollowNewest.end, anchor: .bottom) }
+            goneDown += 1
         }
         .labelStyle(.iconOnly)
         .font(.body.weight(.semibold))
@@ -572,6 +577,8 @@ private struct FollowNewest: ViewModifier {
     /// over. When all of that fits, the newest message is at the bottom all
     /// the same.
     let leftOff: String?
+    /// How often you asked for the newest message, wherever it is from here.
+    let goneDown: Int
     let scroll: ScrollViewProxy
     @Binding var following: Bool
     /// Well up from the newest message.
@@ -600,6 +607,11 @@ private struct FollowNewest: ViewModifier {
                 if #available(iOS 18, *), leftOff != nil { following = false }
             }
             if following { toNewest(animated: !opening) }
+        }
+        .onChange(of: goneDown) {
+            opening = false
+            following = true
+            toNewest(animated: true)
         }
         if #available(iOS 18, *) {
             moved

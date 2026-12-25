@@ -703,30 +703,76 @@ async fn a_call_that_couldnt_start_isnt_there_to_join() {
     for (path, what, rings) in
         [("/messages", Lost::Request, 0), ("/messages", Lost::Reply, 1), ("/v1/calls/token", Lost::Request, 1)]
     {
-        let before = (calls(&alice).len(), calls(&bob).len());
-        let mut events = bob.events();
-        line.lose_next(path, what);
-        let started = alice.start_call(&dm, false).await;
-        assert!(line.all_lost() && started.is_err(), "{path} {what:?}: {started:?}");
-        let here = calls(&alice);
-        assert!(here.len() == before.0 + 1 && here.iter().all(|ended| *ended), "{path} {what:?}: {here:?}");
-        // Bob's phone stops ringing.
-        let (mut rang, mut stopped) = (0, 0);
-        for _ in 0..50 {
-            bob.sync().await.unwrap();
-            while let Ok(event) = events.try_recv() {
-                rang += matches!(event, Event::Ring { .. }) as usize;
-                stopped += matches!(event, Event::CallEnded { .. }) as usize;
+        // Once makes no difference.
+        for times in [1, 50] {
+            let before = (calls(&alice).len(), calls(&bob).len());
+            let mut events = bob.events();
+            (0..times).for_each(|_| line.lose_next(path, what));
+            let started = alice.start_call(&dm, false).await;
+            let rings = if times == 1 {
+                assert!(line.all_lost());
+                bob.sync().await.unwrap();
+                alice.end_call(&dm, &started.unwrap().call_id, false).await.unwrap();
+                1
+            } else {
+                assert!(started.is_err(), "{path} {what:?}: {started:?}");
+                bob.sync().await.unwrap();
+                line.lose_no_more();
+                rings
+            };
+            let here = calls(&alice);
+            assert!(here.len() == before.0 + 1 && here.iter().all(|ended| *ended), "{path} {what:?}: {here:?}");
+            alice.sync().await.unwrap();
+            // Bob's phone stops ringing.
+            let (mut rang, mut stopped) = (0, 0);
+            for _ in 0..50 {
+                bob.sync().await.unwrap();
+                while let Ok(event) = events.try_recv() {
+                    rang += matches!(event, Event::Ring { .. }) as usize;
+                    stopped += matches!(event, Event::CallEnded { .. }) as usize;
+                }
+                if stopped > 0 {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
             }
-            if stopped > 0 {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(100)).await;
+            assert!(rang == rings && stopped > 0, "{path} {what:?} {times}: {rang} {stopped}");
+            let there = calls(&bob);
+            assert!(there.len() == before.1 + rings && there.iter().all(|ended| *ended), "{path} {what:?}: {there:?}");
         }
-        assert_eq!((rang, stopped), (rings, 1), "{path} {what:?}");
-        let there = calls(&bob);
-        assert!(there.len() == before.1 + rings && there.iter().all(|ended| *ended), "{path} {what:?}: {there:?}");
     }
+}
+
+/// Hanging up or answering on a dead line is told once there's a connection.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_ended_without_a_connection_ends_for_everyone() {
+    let livekit = fake_livekit().await;
+    let server = server(&format!(
+        "[livekit]\nws_url = \"wss://calls.example\"\napi_url = \"{livekit}\"\napi_key = \"key\"\napi_secret = \"{}\"\n",
+        "s".repeat(32)
+    ))
+    .await;
+    let line = BadConnection::to(&server).await;
+    let alice = server.register("alice", "laptop").await;
+    let bob = server.register_over(&line, "bob", "phone").await;
+    let tablet = server.link(&bob, "tablet").await;
+    let dm = alice.start_dm("bob").await.unwrap();
+    sync_all(&[&bob, &tablet]).await;
+    bob.accept_request(&dm).unwrap();
+    sync_all(&[&bob, &tablet]).await;
+
+    let call = alice.start_call(&dm, false).await.unwrap().call_id;
+    sync_all(&[&bob, &tablet]).await;
+    let (mut hers, mut theirs) = (alice.events(), tablet.events());
+    line.set_offline(true);
+    bob.end_call(&dm, &call, true).await.unwrap();
+    line.set_offline(false);
+    sync_all(&[&bob, &alice, &tablet]).await;
+    let told = |events: &mut tokio::sync::broadcast::Receiver<Event>, wanted: fn(&Event) -> bool| {
+        std::iter::from_fn(|| events.try_recv().ok()).any(|event| wanted(&event))
+    };
+    assert!(told(&mut hers, |event| matches!(event, Event::CallEnded { declined: true, .. })));
+    assert!(told(&mut theirs, |event| matches!(event, Event::CallHandled { .. })));
 }
 
 #[tokio::test(flavor = "multi_thread")]

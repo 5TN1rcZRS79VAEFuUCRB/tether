@@ -19,7 +19,8 @@ final class FilmTests: XCTestCase {
         XCTAssertEqual(length.seconds, 3, accuracy: 0.15)
         let sound = try await film.loadTracks(withMediaType: .audio)
         XCTAssertEqual(sound.count, 1)
-        XCTAssertEqual(parts.all, parts.all.sorted())
+        // It may take more than one go to get it small enough.
+        XCTAssert(parts.all.allSatisfy { (0...1).contains($0) }, "\(parts.all)")
         XCTAssertGreaterThan(parts.all.last ?? 0, 0.5)
         // Red at the top when held upright, blue at the bottom.
         let (top, bottom) = try await (color(film, 0.5, 0.1), color(film, 0.5, 0.9))

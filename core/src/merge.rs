@@ -85,7 +85,7 @@ pub(crate) fn merge_duplicate_dms(provider: &Provider, connection: &Connection, 
     let ids: Vec<String> = connection
         .prepare(
             "SELECT group_id FROM conversations
-             WHERE kind = 'dm' AND state = 'active' AND merged_into IS NULL ORDER BY group_id",
+             WHERE kind = 'dm' AND state IN ('active', 'request') AND merged_into IS NULL ORDER BY group_id",
         )?
         .query_map([], |row| row.get(0))?
         .collect::<std::result::Result<_, _>>()?;
@@ -136,6 +136,8 @@ fn merge(connection: &Connection, keep: &str, duplicate: &str) -> Result<()> {
     transaction.execute("DELETE FROM drafts WHERE group_id = ?1", params![duplicate])?;
     transaction.execute(
         "UPDATE conversations SET
+            state = CASE WHEN 'active' IN (state, (SELECT state FROM conversations WHERE group_id = ?2))
+                    THEN 'active' ELSE state END,
             unread = unread + (SELECT unread FROM conversations WHERE group_id = ?2),
             marked = MAX(marked, (SELECT marked FROM conversations WHERE group_id = ?2)),
             last_activity = MAX(last_activity, (SELECT last_activity FROM conversations WHERE group_id = ?2)),
