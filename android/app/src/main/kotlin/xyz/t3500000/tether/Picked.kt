@@ -285,11 +285,12 @@ object Picked {
         throw IOException(TOO_BIG)
     }
 
-    @OptIn(UnstableApi::class)
-    private val HDR_WAYS = listOf(
-        Composition.HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_OPEN_GL,
-        Composition.HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_MEDIACODEC,
-    )
+    private val HDR_WAYS
+        @OptIn(UnstableApi::class)
+        get() = listOf(
+            Composition.HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_OPEN_GL,
+            Composition.HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_MEDIACODEC,
+        )
 
     /** What looks good with a short side of [size]: 8 Mbit/s for full HD. */
     private fun bitsFor(size: Int, film: Film): Int {

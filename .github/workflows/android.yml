@@ -32,7 +32,8 @@ jobs:
         if: github.event_name != 'push'
       - run: cargo install cargo-ndk --locked
       - run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;28.2.13676358" "platforms;android-37.1" > /dev/null
-      - run: ./gradlew --no-daemon assembleDebug
+      # Lint finds what would crash on older phones: things only newer Android has.
+      - run: ./gradlew --no-daemon assembleDebug lintDebug
         working-directory: android
       - uses: actions/upload-artifact@v5
         with:

@@ -99,7 +99,6 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -127,9 +126,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -187,7 +188,7 @@ private val TileBackground = Color(0xFF24262C)
 @Composable
 private fun CallTheme(content: @Composable () -> Unit) {
     LightSigns()
-    MaterialTheme(colorScheme = darkColorScheme()) {
+    TetherTheme(dark = true) {
         // A tap beside the buttons isn't one on the chat underneath.
         Box(Modifier.fillMaxSize().pointerInput(Unit) {}) { content() }
     }
@@ -1042,16 +1043,22 @@ private fun FullScreenMode(on: Boolean, landscape: Boolean) {
 
 /** Over something dark whatever the theme: the phone's clock and signs are light. */
 @Composable
+@Suppress("DEPRECATION")
 internal fun LightSigns(navigation: Boolean = true) {
     val activity = LocalContext.current.findActivity() ?: return
     val light = !isSystemInDarkTheme()
-    DisposableEffect(light, navigation) {
+    // Turning the phone sets them back.
+    DisposableEffect(light, navigation, LocalConfiguration.current) {
         val bars = WindowCompat.getInsetsController(activity.window, activity.window.decorView)
         bars.isAppearanceLightStatusBars = false
         if (navigation) bars.isAppearanceLightNavigationBars = false
+        // Before Android 10, the phone's buttons lie on a colour of their own.
+        val behind = activity.window.navigationBarColor
+        if (navigation && Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) activity.window.navigationBarColor = Color.Transparent.toArgb()
         onDispose {
             bars.isAppearanceLightStatusBars = light
             bars.isAppearanceLightNavigationBars = light
+            if (navigation && Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) activity.window.navigationBarColor = behind
         }
     }
 }

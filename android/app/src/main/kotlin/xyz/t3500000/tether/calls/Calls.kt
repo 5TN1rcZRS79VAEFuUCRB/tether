@@ -18,6 +18,7 @@ import android.os.Vibrator
 import android.os.VibratorManager
 import android.util.Log
 import android.widget.Toast
+import androidx.annotation.RequiresApi
 import androidx.core.content.ContextCompat
 import com.twilio.audioswitch.AudioDevice
 import io.livekit.android.LiveKit
@@ -80,6 +81,7 @@ private const val SCREEN_NOTIFICATION = 2
  * Mixes the phone's app sound into what the microphone hears; while the
  * microphone is muted, only the app sound goes out.
  */
+@RequiresApi(Build.VERSION_CODES.Q)
 private class ScreenSound(private val screen: ScreenAudioCapturer, private val voice: () -> Boolean) : AudioBufferCallback {
     override fun onBuffer(
         buffer: ByteBuffer,
@@ -637,7 +639,10 @@ class Calls(private val app: Application, val tether: Tether, private val scope:
         }
     }
 
+    @SuppressLint("MissingPermission") // It looks for that first.
     private suspend fun startScreenSound(call: Call, room: Room) {
+        // Before Android 10 no app gets to hear the others: the picture goes out alone.
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
         if (!granted(Manifest.permission.RECORD_AUDIO)) {
             toast("Allow the microphone in Settings to share your screen's sound too.")
             return
@@ -676,7 +681,7 @@ class Calls(private val app: Application, val tether: Tether, private val scope:
         call.screenSound = null
         (room?.localParticipant?.getTrackPublication(Track.Source.MICROPHONE)?.track as? LocalAudioTrack)
             ?.setAudioBufferCallback(null)
-        capturer.releaseAudioResources()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) capturer.releaseAudioResources()
     }
 
     fun setSpeaker(on: Boolean) {
