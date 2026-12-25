@@ -242,6 +242,8 @@ async fn go(ui: Rc<Ui>) {
         }
         return install(ui, true).await;
     }
+    // Asked for: what went wrong before doesn't count any more.
+    let _ = std::fs::remove_file(tried());
     let Some(url) = download(&release) else {
         updates.banner.set_revealed(false);
         return open(&ui, &release.page_url);
