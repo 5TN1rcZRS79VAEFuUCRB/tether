@@ -59,6 +59,7 @@ Name: desktopicon; Description: "Put Tether on the desktop"; Flags: unchecked
 ; From one that was cut off.
 Type: filesandordirs; Name: "{app}\new"
 Type: filesandordirs; Name: "{app}\old"
+Type: files; Name: "{app}\is-*.tmp"
 
 [Files]
 ; Beside the Tether that's there, which stays whole until this one is all
@@ -70,6 +71,7 @@ Source: "{#Bundle}\*"; DestDir: "{app}\new"; Flags: recursesubdirs createallsubd
 ; Program files only.
 Type: filesandordirs; Name: "{app}\new"
 Type: filesandordirs; Name: "{app}\old"
+Type: files; Name: "{app}\is-*.tmp"
 Type: filesandordirs; Name: "{app}\bin"
 Type: filesandordirs; Name: "{app}\lib"
 Type: filesandordirs; Name: "{app}\libexec"
