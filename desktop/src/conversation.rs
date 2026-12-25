@@ -2407,6 +2407,7 @@ impl ConversationView {
             let label = gtk::Label::builder()
                 .label(text)
                 .wrap(true)
+                .wrap_mode(gtk::pango::WrapMode::WordChar)
                 .justify(gtk::Justification::Center)
                 .margin_top(10)
                 .margin_bottom(4)
