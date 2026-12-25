@@ -132,8 +132,8 @@ struct Viewer: View {
                     }
                 }
             }
-            .labelStyle(.iconOnly)
-            Button("Share", systemImage: "square.and.arrow.up", action: share).labelStyle(.iconOnly)
+            .labelStyle(.roomyIcon(10))
+            Button("Share", systemImage: "square.and.arrow.up", action: share).labelStyle(.roomyIcon(10))
         }
         .disabled(busy)
         .font(.title3)
@@ -451,14 +451,17 @@ private struct VideoPage: View {
         if bars || !started {
             VStack {
                 Spacer()
-                Button(playing ? "Pause" : "Play", systemImage: playing ? "pause.fill" : "play.fill") {
+                Button {
                     if playing { player?.pause() } else { play() }
+                } label: {
+                    Image(systemName: playing ? "pause.fill" : "play.fill")
+                        .font(.title)
+                        .foregroundStyle(loading ? .clear : .white)
+                        .frame(width: 72, height: 72)
+                        .background(.black.opacity(0.5), in: .circle)
+                        .contentShape(.circle)
                 }
-                .labelStyle(.iconOnly)
-                .font(.title)
-                .foregroundStyle(loading ? .clear : .white)
-                .frame(width: 72, height: 72)
-                .background(.black.opacity(0.5), in: .circle)
+                .accessibilityLabel(playing ? "Pause" : "Play")
                 .overlay { if loading { Fetching(client: client, attachment: attachment).tint(.white) } }
                 .disabled(loading)
                 if failed { Text("Couldn't play it").padding(8).background(.black.opacity(0.5), in: .capsule) }

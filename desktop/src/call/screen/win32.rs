@@ -5,7 +5,7 @@ use windows_sys::{
     Win32::{
         Foundation::{CloseHandle, HWND, LPARAM, RECT},
         Graphics::{
-            Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute},
+            Dwm::{DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute},
             Gdi::{EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO},
         },
         System::Threading::{
@@ -13,7 +13,7 @@ use windows_sys::{
         },
         UI::WindowsAndMessaging::{
             EnumWindows, GW_OWNER, GWL_EXSTYLE, GetWindow, GetWindowLongPtrW, GetWindowTextLengthW, GetWindowTextW,
-            GetWindowThreadProcessId, IsWindowVisible, MONITORINFOF_PRIMARY, WS_EX_TOOLWINDOW,
+            GetWindowThreadProcessId, IsIconic, IsWindowVisible, MONITORINFOF_PRIMARY, WS_EX_TOOLWINDOW,
         },
     },
     core::BOOL,
@@ -105,6 +105,23 @@ pub fn windows() -> Vec<Window> {
     // SAFETY: the callback only touches `found`, which outlives the call.
     unsafe { EnumWindows(Some(each), &mut found as *mut _ as LPARAM) };
     found
+}
+
+/// How big a window is as its capture sees it: without the invisible edges to
+/// drag it by. `None` while it's minimised, or gone.
+pub fn window_size(handle: u64) -> Option<(u32, u32)> {
+    let mut area = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+    // SAFETY: plain queries, with room for a RECT; a stale handle just fails.
+    let found = unsafe {
+        IsIconic(handle as HWND) == 0
+            && DwmGetWindowAttribute(
+                handle as HWND,
+                DWMWA_EXTENDED_FRAME_BOUNDS as u32,
+                &mut area as *mut RECT as *mut _,
+                size_of::<RECT>() as u32,
+            ) == 0
+    };
+    found.then_some(((area.right - area.left) as u32, (area.bottom - area.top) as u32))
 }
 
 /// The process whose sound goes with a shared window: the one that owns it.

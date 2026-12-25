@@ -44,9 +44,9 @@ struct ChatView: View {
     @State private var leftOff: String?
     /// The newest message is kept in view as more come.
     @State private var following = true
-    /// Well up from the newest message, and what was newest when you left it.
+    /// Well up from the newest message, and whether it shows.
     @State private var away = false
-    @State private var lastSeen: String?
+    @State private var atEnd = true
     /// How often the button to the newest message was tapped.
     @State private var goneDown = 0
     /// How many messages to show: more load as you scroll up to the oldest.
@@ -102,15 +102,17 @@ struct ChatView: View {
             .scrollDismissesKeyboard(.interactively)
             .modifier(FollowNewest(
                 newest: messages.last, leftOff: leftOff, goneDown: goneDown, scroll: scroll, place: place,
-                following: $following, away: $away, opening: $opening
+                following: $following, away: $away, atEnd: $atEnd, opening: $opening
             ))
-            .overlay(alignment: .bottomTrailing) { if away { downButton } }
-            .animation(.snappy(duration: 0.2), value: away)
-            .onChange(of: away, initial: true) { lastSeen = messages.last?.id }
+            .overlay(alignment: .bottomTrailing) {
+                DownButton(messages: messages, following: $following, away: $away, atEnd: $atEnd) { goneDown += 1 }
+            }
             .overlay { if messages.isEmpty, conversation?.state == .active { hello } }
             // The message being changed comes into view, so its box can take the cursor.
             .onChange(of: editing?.id) {
-                if let id = editing?.id { withAnimation { scroll.scrollTo(id, anchor: .center) } }
+                guard let id = editing?.id else { return }
+                place.leave()
+                withAnimation { scroll.scrollTo(id, anchor: .center) }
             }
             .task(id: goTo) {
                 guard let wanted = goTo else { return }
@@ -157,8 +159,16 @@ struct ChatView: View {
             }
             if let conversation, conversation.state == .active {
                 ToolbarItemGroup(placement: .topBarTrailing) {
-                    Button("Call", systemImage: "phone") { model.calls.start(conversation, video: false) }
-                    Button("Video Call", systemImage: "video") { model.calls.start(conversation, video: true) }
+                    if let going {
+                        Button("Join Call") { model.calls.start(conversation, callId: going.callId, video: going.video) }
+                            .buttonStyle(.borderedProminent)
+                            .buttonBorderShape(.capsule)
+                            .controlSize(.small)
+                            .tint(CallBar.green)
+                    } else {
+                        Button("Call", systemImage: "phone") { model.calls.start(conversation, video: false) }
+                        Button("Video Call", systemImage: "video") { model.calls.start(conversation, video: true) }
+                    }
                 }
             }
         }
@@ -229,6 +239,16 @@ struct ChatView: View {
         .sheet(item: $sharing, onDismiss: { lastShared?.delete() }) { ShareSheet(file: $0) }
     }
 
+    /// The newest call here, if others are in it and you aren't: wherever
+    /// you've scrolled to, it can be joined.
+    private var going: (callId: String, video: Bool)? {
+        for message in messages.reversed() {
+            guard case .call(let callId, let video, let ended, _, _) = message.body else { continue }
+            return ended || model.calls.active?.callId == callId ? nil : (callId: callId, video: video)
+        }
+        return nil
+    }
+
     /// Under the name: who's typing, or how many are in it.
     private var under: String? {
         let group = conversation?.kind == .group
@@ -253,32 +273,6 @@ struct ChatView: View {
         }
         .padding(32)
         .accessibilityElement(children: .combine)
-    }
-
-    /// Back to the newest message, with how many came while you were away from it.
-    private var downButton: some View {
-        let missed = messages.reversed().prefix { $0.id != lastSeen }.filter { !$0.outgoing }.count
-        return Button("Go to the Newest Message", systemImage: "chevron.down") {
-            goneDown += 1
-        }
-        .labelStyle(.iconOnly)
-        .font(.body.weight(.semibold))
-        .frame(width: 40, height: 40)
-        .background(.regularMaterial, in: .circle)
-        .overlay(alignment: .top) {
-            if missed > 0 {
-                Text(missed > 99 ? "99+" : "\(missed)")
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 1)
-                    .background(.tint, in: .capsule)
-                    .offset(y: -8)
-            }
-        }
-        .shadow(color: .black.opacity(0.15), radius: 4, y: 1)
-        .padding(12)
-        .transition(.scale.combined(with: .opacity))
     }
 
     @ViewBuilder
@@ -422,6 +416,8 @@ struct ChatView: View {
         Task {
             try? await Task.sleep(for: .seconds(1.8))
             if highlighted == row { withAnimation { highlighted = nil } }
+            // One right at the end moves nothing, so nothing else says that it's there.
+            if #available(iOS 18, *), !following, !opening, place.short < 8 { following = true }
         }
     }
 
@@ -587,6 +583,34 @@ private final class Place {
     var goingTo: String? { didSet { turn += 1 } }
     /// Only the last one asked for goes on.
     private var turn = 0
+    /// Going to the newest message was just asked for: what starts to glide
+    /// now is that, and not a tap on the clock, which goes to the top.
+    private(set) var justAsked = false
+    private var asks = 0
+
+    func ask() {
+        justAsked = true
+        asks += 1
+        let mine = asks
+        Task {
+            // For a second, in steps: a phone too busy to draw starts to glide
+            // seconds later, and only one step goes by meanwhile.
+            for _ in 0..<10 {
+                try? await Task.sleep(for: .milliseconds(100))
+                guard asks == mine else { return }
+            }
+            justAsked = false
+        }
+    }
+
+    /// Going elsewhere: what starts to glide now is that.
+    func leave() {
+        asks += 1
+        justAsked = false
+    }
+
+    /// Where the bottom edge was when something nobody asked for here began to glide.
+    var glidesFrom: CGFloat?
 
     /// Go to a row without gliding. What's on the way there isn't laid out
     /// yet, so where it is only shows as it gets there: until it has stayed
@@ -626,12 +650,12 @@ private struct FollowNewest: ViewModifier {
     @Binding var following: Bool
     /// Well up from the newest message.
     @Binding var away: Bool
+    /// The newest message shows.
+    @Binding var atEnd: Bool
     @Binding var opening: Bool
     /// The first messages came.
     @State private var begun = false
-    /// When going to the newest message was last asked for from here.
-    @State private var asked = Date.distantPast
-    /// One is going on, for as long as it takes: on a busy phone that can be seconds.
+    /// On its way to the newest message, for as long as it takes: on a busy phone that can be seconds.
     @State private var gliding = false
     @State private var settling = false
     /// A finger on the chat: past its end then is the finger's doing.
@@ -661,23 +685,25 @@ private struct FollowNewest: ViewModifier {
                 .onScrollPhaseChange { old, new, context in
                     touching = new == .tracking || new == .interacting
                     if touching { opening = false }
+                    place.glidesFrom = nil
                     switch new {
                     case .tracking:
                         break
                     case .animating:
                         // What moves while the chat opens is SwiftUI making
                         // room, even when nothing here asked for a glide.
-                        gliding = opening || asked > .now - 1
-                        // To somewhere else in the chat.
-                        if !gliding { following = false }
+                        gliding = opening || place.justAsked
+                        // Later it can be that too, or going to somewhere else
+                        // in the chat: which one shows on the way.
+                        if !gliding { place.glidesFrom = context.geometry.bottom }
                     case .idle:
-                        if gliding, following {
-                            // A picture loading halfway can leave it short.
+                        if following, gliding || old == .animating {
+                            // A picture loading halfway, or a phone too busy to draw, can leave it short.
                             toNewest(animated: false)
                         } else if old != .tracking || !following, !opening {
                             // A tap too, when it came while the chat was still finding its place.
-                            following = context.geometry.contentSize.height - context.geometry.visibleRect.maxY < 60
-                            // A glide that took long can end a little short too.
+                            following = context.geometry.short < 60
+                            // A glide to somewhere near can end a little short too.
                             if following, old == .animating { toNewest(animated: false) }
                         }
                         gliding = false
@@ -696,18 +722,27 @@ private struct FollowNewest: ViewModifier {
                     settling = true
                     Task {
                         try? await Task.sleep(for: .milliseconds(20))
+                        // Until it shows where that's going.
+                        if place.glidesFrom != nil { try? await Task.sleep(for: .milliseconds(100)) }
                         settling = false
                         guard following else { return }
                         toNewest(animated: !opening)
-                        // Heights that settled on the way can leave it short.
-                        try? await Task.sleep(for: .milliseconds(400))
-                        if following { toNewest(animated: false) }
+                        // Heights that settled on the way can leave it short, on a busy phone more than once.
+                        for _ in 0..<5 {
+                            try? await Task.sleep(for: .milliseconds(400))
+                            guard following, place.short > 1 else { return }
+                            toNewest(animated: false)
+                        }
                     }
                 }
-                .onScrollGeometryChange(for: CGFloat.self) {
-                    $0.contentSize.height + $0.contentInsets.bottom - $0.visibleRect.maxY
-                } action: { _, now in
-                    place.short = now
+                .onScrollGeometryChange(for: [CGFloat].self) { [$0.short, $0.bottom] } action: { _, now in
+                    place.short = now[0]
+                    // Up, away from the newest message, as after a tap on the
+                    // clock. Room for something new is made going down.
+                    if let from = place.glidesFrom, now[1] < from - 30, now[0] > 30 {
+                        place.glidesFrom = nil
+                        following = false
+                    }
                 }
                 .task(id: begun) {
                     guard begun else { return }
@@ -722,16 +757,15 @@ private struct FollowNewest: ViewModifier {
                     // Unless it's on its way to a message meanwhile.
                     if !Task.isCancelled, following { opening = false }
                 }
-                .onScrollGeometryChange(for: Bool.self) {
-                    $0.contentSize.height + $0.contentInsets.bottom - $0.visibleRect.maxY > $0.containerSize.height / 2
-                } action: { _, now in
+                .onScrollGeometryChange(for: Bool.self) { $0.short > $0.containerSize.height / 2 } action: { _, now in
                     away = now
+                }
+                .onScrollGeometryChange(for: Bool.self) { $0.short < 60 } action: { _, now in
+                    atEnd = now
                 }
                 // Left below its end, as when the keyboard went away with the
                 // app in the background: blank space under the newest message.
-                .onScrollGeometryChange(for: Bool.self) {
-                    $0.visibleRect.maxY - $0.contentSize.height - $0.contentInsets.bottom > 30
-                } action: { _, past in
+                .onScrollGeometryChange(for: Bool.self) { $0.short < -30 } action: { _, past in
                     pastEnd = past
                     if past, !touching { toNewest(animated: true) }
                 }
@@ -760,8 +794,76 @@ private struct FollowNewest: ViewModifier {
 
     private func toNewest(animated: Bool) {
         guard newest != nil else { return }
-        asked = .now
+        place.ask()
         withAnimation(animated ? .snappy(duration: 0.25) : nil) { scroll.scrollTo(Self.end, anchor: .bottom) }
+    }
+}
+
+@available(iOS 18, *)
+extension ScrollGeometry {
+    /// Where in the chat the bottom edge is, over the message box. What's under the bars counts as visible.
+    fileprivate var bottom: CGFloat { visibleRect.maxY - contentInsets.bottom }
+    /// How far it is from there to the end.
+    fileprivate var short: CGFloat { contentSize.height - bottom }
+}
+
+/// Back to the newest message: well up from it, or when something came that
+/// doesn't show, however little is missing. With how many came meanwhile.
+private struct DownButton: View {
+    let messages: [Message]
+    // Bindings, so that only this is drawn anew when they change, not the chat.
+    @Binding var following: Bool
+    @Binding var away: Bool
+    @Binding var atEnd: Bool
+    let action: () -> Void
+    /// The newest one that showed.
+    @State private var seen: String?
+
+    private var missed: Int {
+        guard let last = messages.lastIndex(where: { $0.id == seen }) else { return 0 }
+        return messages[(last + 1)...].filter { !$0.outgoing }.count
+    }
+
+    var body: some View {
+        let missed = missed
+        let shows = following || atEnd
+        let wanted = away || !shows && missed > 0
+        ZStack {
+            // Something that's always there, for what follows to hold on to.
+            Color.clear.frame(width: 0, height: 0)
+            if wanted {
+                Button(action: action) {
+                    Image(systemName: "chevron.down")
+                        .font(.body.weight(.semibold))
+                        .frame(width: 40, height: 40)
+                        .background(.regularMaterial, in: .circle)
+                        .contentShape(Circle().inset(by: -4))
+                }
+                .accessibilityLabel("Go to the Newest Message")
+                .overlay(alignment: .top) {
+                    if missed > 0 {
+                        Text(missed > 99 ? "99+" : "\(missed)")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 1)
+                            .background(.tint, in: .capsule)
+                            .offset(y: -8)
+                    }
+                }
+                .shadow(color: .black.opacity(0.15), radius: 4, y: 1)
+                .padding(12)
+                .transition(.scale.combined(with: .opacity))
+            }
+        }
+        .animation(.snappy(duration: 0.2), value: wanted)
+        // What was there when you came in isn't new here.
+        .onChange(of: messages.last?.id, initial: true) { _, new in if seen == nil { seen = new } }
+        .task(id: shows ? messages.last?.id : nil) {
+            // Once it's laid out, a new one may not show after all.
+            guard shows, (try? await Task.sleep(for: .milliseconds(300))) != nil else { return }
+            seen = messages.last?.id
+        }
     }
 }
 
@@ -1108,6 +1210,7 @@ struct MessageRow: View {
             case .text(let text, _):
                 answers
                 Button("Copy Text", systemImage: "doc.on.doc") { UIPasteboard.general.string = text }
+                CopyLinks(text: text)
                 Button("Select Text", systemImage: "text.cursor") { onAction(.select) }
             case .attachment(let attachment):
                 answers
@@ -1331,20 +1434,77 @@ private struct QuoteView: View {
     }
 }
 
+/// For the links in a message: holding one opens the message's menu.
+private struct CopyLinks: View {
+    let text: String
+
+    var body: some View {
+        // Copying all of it does the same when it's nothing but a link.
+        let whole = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let found = links.filter { $0 != whole }
+        if found.count == 1 {
+            Button("Copy Link", systemImage: "link") { UIPasteboard.general.string = found[0] }
+        } else if found.count > 1 {
+            Menu("Copy Link", systemImage: "link") {
+                ForEach(found, id: \.self) { link in Button(link) { UIPasteboard.general.string = link } }
+            }
+        }
+    }
+
+    private var links: [String] {
+        var found: [String] = []
+        for block in formatText(text: text, people: []) {
+            var spans: [TextSpan] = []
+            switch block {
+            case .paragraph(let words), .quote(let words): spans = words
+            case .item(_, _, let words): spans = words
+            case .code: break
+            }
+            for link in spans.compactMap(\.link) where !found.contains(link) { found.append(link) }
+        }
+        return found
+    }
+}
+
 private struct SelectTextView: View {
     let text: String
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         NavigationStack {
-            // A text view selects word by word; SwiftUI's Text only copies it all.
-            TextEditor(text: .constant(text))
-                .padding(.horizontal)
+            SelectableText(text: text)
+                .ignoresSafeArea(edges: .bottom)
                 .navigationTitle("Select Text")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
         }
+        .presentationDetents([.medium, .large])
     }
+}
+
+/// A text view selects word by word; SwiftUI's Text only copies it all. It
+/// starts with everything selected.
+private struct SelectableText: UIViewRepresentable {
+    let text: String
+
+    func makeUIView(context: Context) -> UITextView {
+        let view = UITextView()
+        view.isEditable = false
+        view.font = .preferredFont(forTextStyle: .body)
+        view.adjustsFontForContentSizeCategory = true
+        view.textContainerInset = UIEdgeInsets(top: 12, left: 12, bottom: 24, right: 12)
+        view.text = text
+        view.accessibilityIdentifier = "select text"
+        Task {
+            // Once it's on the screen.
+            try? await Task.sleep(for: .milliseconds(400))
+            view.becomeFirstResponder()
+            view.selectAll(nil)
+        }
+        return view
+    }
+
+    func updateUIView(_ view: UITextView, context: Context) {}
 }
 
 /// Where the message box was, in a group you're out of.
@@ -1459,6 +1619,10 @@ private struct Composer: View {
     /// What the draft from last time answers, until that's been looked up.
     @State private var answered: String?
     @State private var recorder: VoiceRecorder?
+    /// Recording for as long as the microphone is held, and how far the
+    /// finger has gone towards throwing it away.
+    @State private var holding = false
+    @State private var slid = 0.0
     @State private var takingPhoto = false
     @State private var choosingPhoto = false
     @State private var choosingFile = false
@@ -1488,13 +1652,13 @@ private struct Composer: View {
                     .padding(.leading, 10)
                     .overlay(alignment: .leading) { Capsule().fill(.tint).frame(width: 3) }
                     Spacer()
-                    Button("Cancel Reply", systemImage: "xmark") { replyingTo = nil }.labelStyle(.iconOnly)
+                    Button("Cancel Reply", systemImage: "xmark") { replyingTo = nil }.labelStyle(.roomyIcon(14))
                 }
             }
             if let error = picks.error ?? error { ErrorText(error).font(.caption) }
             if recorder == nil, picks.any { pickedRow }
             if recorder == nil, !meant.isEmpty { mentions }
-            if let recorder { recording(recorder) } else { entry }
+            entry
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
@@ -1516,7 +1680,8 @@ private struct Composer: View {
             if !draft.empty { Task { try? await client.setTyping(conversationId: id, typing: false) } }
         }
         .fullScreenCover(isPresented: $takingPhoto) {
-            CameraView { photo in picks.add(made: [{ try Outgoing(photo: photo) }]) }.ignoresSafeArea()
+            CameraView { photo in picks.add(made: [{ try Outgoing(photo: photo) }]) } onVideo: { picks.add(taken: $0) }
+                .ignoresSafeArea()
         }
         .fullScreenCover(item: $looking) { item in
             PickedView(item: item) { looking = nil }
@@ -1562,45 +1727,73 @@ private struct Composer: View {
 
     private var entry: some View {
         HStack(alignment: .bottom) {
-            Menu("Send a File", systemImage: "plus.circle.fill") {
-                if CameraView.available { Button("Take Photo", systemImage: "camera") { takingPhoto = true } }
-                Button("Photo or Video", systemImage: "photo") { choosingPhoto = true }
-                Button("File", systemImage: "folder") { choosingFile = true }
+            HStack(alignment: .bottom) {
+                Menu("Send a File", systemImage: "plus.circle.fill") {
+                    if CameraView.available { Button("Take Photo or Video", systemImage: "camera") { takingPhoto = true } }
+                    Button("Photo or Video", systemImage: "photo") { choosingPhoto = true }
+                    Button("File", systemImage: "folder") { choosingFile = true }
+                }
+                .labelStyle(.roomyIcon(8))
+                .font(.title)
+                box
             }
-            .labelStyle(.iconOnly)
-            .font(.title)
-            MessageField(draft: draft, onEdit: edited, onUp: onEditLast) { picks.add(made: $0) }
-                .overlay(alignment: .topLeading) {
-                    if draft.empty {
-                        Text(to.map { "Message \($0)" } ?? "Message")
-                            .foregroundStyle(.tertiary)
-                            .lineLimit(1)
-                            // Not under the camera.
-                            .padding(.trailing, 32)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 8)
-                            .allowsHitTesting(false)
-                            .accessibilityHidden(true)
-                    }
+            // Under the recording rather than gone, or the keyboard would go
+            // and the microphone move away from the finger.
+            .opacity(recorder == nil ? 1 : 0)
+            .allowsHitTesting(recorder == nil)
+            .accessibilityHidden(recorder != nil)
+            .overlay { if let recorder { recording(recorder) } }
+            if holding || recorder == nil && draft.blank && !picks.any {
+                RecordButton(holding: $holding, slid: $slid, onStart: record) {
+                    if let recorder { sendRecording(recorder) }
+                } onThrowAway: {
+                    throwAway()
                 }
-                .overlay(alignment: .trailing) {
-                    if CameraView.available, draft.empty {
-                        Button("Take Photo", systemImage: "camera") { takingPhoto = true }
-                            .labelStyle(.iconOnly)
-                            .padding(.horizontal, 12)
-                    }
-                }
-                .background(.quaternary, in: .rect(cornerRadius: 20))
-            if draft.blank, !picks.any {
-                Button("Record a Voice Message", systemImage: "mic.circle.fill", action: record).labelStyle(.iconOnly).font(.title)
             } else {
-                Button("Send", systemImage: "arrow.up.circle.fill", action: sendText)
-                    .labelStyle(.iconOnly)
-                    .font(.title)
-                    // Once everything that's meant to go is ready.
-                    .disabled(!picks.preparing.isEmpty)
+                Button("Send", systemImage: "arrow.up.circle.fill") {
+                    if let recorder { sendRecording(recorder) } else { sendText() }
+                }
+                .labelStyle(.roomyIcon(8))
+                .font(.title)
+                // Once everything that's meant to go is ready.
+                .disabled(recorder == nil && !picks.preparing.isEmpty)
             }
         }
+        // It starts, and it's sent, locked or thrown away.
+        .sensoryFeedback(.impact(weight: .medium), trigger: holding)
+        .padding(.trailing, corner)
+    }
+
+    /// An iPad's window is made smaller by its bottom right corner, which takes
+    /// the finger off a microphone that's there (also in a window as big as
+    /// the screen, where `containerCornerOffset` changes nothing).
+    private var corner: CGFloat {
+        if #available(iOS 26, *), UIDevice.current.userInterfaceIdiom == .pad { 48 } else { 0 }
+    }
+
+    private var box: some View {
+        MessageField(draft: draft, onEdit: edited, onUp: onEditLast, onReturn: returned, onEscape: callOff) { picks.add(made: $0) }
+            .overlay(alignment: .topLeading) {
+                if draft.empty {
+                    Text(to.map { "Message \($0)" } ?? "Message")
+                        .foregroundStyle(.tertiary)
+                        .lineLimit(1)
+                        // Not under the camera.
+                        .padding(.trailing, 32)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
+            }
+            .overlay(alignment: .trailing) {
+                if CameraView.available, draft.empty {
+                    Button("Take Photo or Video", systemImage: "camera") { takingPhoto = true }
+                        .labelStyle(.roomyIcon(12))
+                        .padding(.horizontal, 12)
+                }
+            }
+            .background(.quaternary, in: .rect(cornerRadius: 20))
     }
 
     /// What's picked to send: tap one to see it, or take it out.
@@ -1628,7 +1821,7 @@ private struct Composer: View {
 
     private func takeOut(_ label: String, action: @escaping () -> Void) -> some View {
         Button(label, systemImage: "xmark.circle.fill", action: action)
-            .labelStyle(.iconOnly)
+            .labelStyle(.roomyIcon(6))
             .symbolRenderingMode(.palette)
             .foregroundStyle(.white, .black.opacity(0.6))
             .font(.title3)
@@ -1660,18 +1853,29 @@ private struct Composer: View {
 
     private func recording(_ recorder: VoiceRecorder) -> some View {
         HStack {
-            Button("Throw Away the Recording", systemImage: "trash", role: .destructive) {
-                recorder.cancel()
-                self.recorder = nil
+            if holding {
+                Image(systemName: "circle.fill").foregroundStyle(.red).accessibilityHidden(true)
+            } else {
+                Button("Throw Away the Recording", systemImage: "trash", role: .destructive, action: throwAway)
+                    .labelStyle(.roomyIcon(10))
+                    .font(.title2)
             }
-            .labelStyle(.iconOnly)
-            .font(.title2)
-            Image(systemName: "circle.fill").foregroundStyle(.red).accessibilityHidden(true)
             TimelineView(.periodic(from: recorder.startedAt, by: 0.5)) { context in
-                Text("Recording \(clock(max(0, context.date.timeIntervalSince(recorder.startedAt))))").monospacedDigit()
+                let time = clock(max(0, context.date.timeIntervalSince(recorder.startedAt)))
+                Text(time).monospacedDigit().accessibilityLabel("Recording \(time)")
             }
-            Spacer()
-            Button("Send", systemImage: "arrow.up.circle.fill") { sendRecording(recorder) }.labelStyle(.iconOnly).font(.title)
+            if holding {
+                Label("Slide to Cancel", systemImage: "chevron.left")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .frame(maxWidth: .infinity)
+                    .offset(x: CGFloat(-60 * slid))
+                    .opacity(1 - slid)
+                    .padding(.trailing, 20)
+            } else {
+                Levels(recorder: recorder)
+            }
         }
     }
 
@@ -1693,6 +1897,20 @@ private struct Composer: View {
         try? await Task.sleep(for: .milliseconds(50))
         answered = nil
         keepDraft()
+    }
+
+    /// What Escape is for just now.
+    private var callOff: (() -> Void)? {
+        if recorder != nil { return throwAway }
+        if replyingTo != nil { return { replyingTo = nil } }
+        return nil
+    }
+
+    /// On a keyboard: takes the name it suggests, or sends.
+    private func returned() {
+        if let recorder { return sendRecording(recorder) }
+        if let person = meant.first { return draft.finishMention(person.username) }
+        if !draft.blank || !picks.ready.isEmpty, picks.preparing.isEmpty { sendText() }
     }
 
     private func sendText() {
@@ -1739,19 +1957,28 @@ private struct Composer: View {
         }
     }
 
-    private func record() {
+    /// False if it doesn't record.
+    private func record() async -> Bool {
+        guard recorder == nil else { return false }
         guard model.calls.active == nil else {
             error = "You can record once your call is over."
-            return
+            return false
         }
         error = nil
-        Task {
+        // Asked only if it must be: nothing comes between a finger and the recording it holds.
+        if AVAudioApplication.shared.recordPermission != .granted {
             guard await AVAudioApplication.requestRecordPermission() else {
                 error = "Tether needs the microphone to record. You can allow it in Settings."
-                return
+                return false
             }
-            do { recorder = try VoiceRecorder() } catch { self.error = "Couldn't record: \(error.text)" }
         }
+        do { recorder = try VoiceRecorder() } catch { self.error = "Couldn't record: \(error.text)" }
+        return recorder != nil
+    }
+
+    private func throwAway() {
+        recorder?.cancel()
+        recorder = nil
     }
 
     private func sendRecording(_ recorder: VoiceRecorder) {

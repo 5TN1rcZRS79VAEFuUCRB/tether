@@ -3,6 +3,7 @@ import SwiftUI
 struct ConversationsView: View {
     let client: TetherClient
     @Environment(AppModel.self) private var model
+    @Environment(\.horizontalSizeClass) private var width
     @State private var conversations: [Conversation] = []
     /// The conversation that's open: beside the list on an iPad, over it on an iPhone.
     @State private var open: String?
@@ -11,6 +12,7 @@ struct ConversationsView: View {
     @State private var columns = NavigationSplitViewVisibility.all
     @State private var sheet: Sheet?
     @State private var search = ""
+    @State private var searching = false
     /// Messages with what's searched for in them.
     @State private var hits: [Hit] = []
     @State private var typing: [String: [String]] = [:]
@@ -35,7 +37,7 @@ struct ConversationsView: View {
                     NavigationLink(value: conversation.id) {
                         ConversationRow(
                             conversation: conversation, isOpen: open == conversation.id, typing: typing[conversation.id] ?? []
-                        )
+                        ) { model.calls.start(conversation, callId: $0, video: false) }
                     }
                     .swipeActions(edge: .leading) {
                         pinButton(conversation).tint(.orange)
@@ -62,6 +64,8 @@ struct ConversationsView: View {
                         } else {
                             Menu("Mute", systemImage: "bell.slash") { MuteChoices { mute(conversation, until: $0) } }
                         }
+                    } preview: {
+                        ChatPeek(client: client, chat: conversation).environment(model)
                     }
                 }
                 if let username = searchedUsername { startRow(username) }
@@ -79,9 +83,13 @@ struct ConversationsView: View {
                     }
                 }
             }
-            .listStyle(.plain)
+            .chatListStyle(besideChat: width == .regular)
             .safeAreaInset(edge: .top, spacing: 0) { OfflineBar() }
-            .searchable(text: $search, prompt: "Search or type a username")
+            .searchable(text: $search, isPresented: $searching, prompt: "Search or type a username")
+            .background {
+                // For a keyboard only.
+                Button("Search") { searching = true }.keyboardShortcut("f").opacity(0).accessibilityHidden(true)
+            }
             .textInputAutocapitalization(.never)
             .autocorrectionDisabled()
             .onChange(of: search) { startError = nil }
@@ -263,12 +271,22 @@ struct ConversationsView: View {
     }
 }
 
+private extension View {
+    /// Beside a chat, on an iPad, the one that's open lies on a rounded ground.
+    @ViewBuilder func chatListStyle(besideChat: Bool) -> some View {
+        if besideChat { listStyle(.sidebar) } else { listStyle(.plain) }
+    }
+}
+
 private struct ConversationRow: View {
     let conversation: Conversation
     /// Beside the list, on an iPad.
     let isOpen: Bool
     let typing: [String]
+    /// Get into the call that's going on, or back to it.
+    let onJoin: (String) -> Void
     @Environment(AppModel.self) private var model
+    @Environment(\.dynamicTypeSize) private var textSize
 
     private var unread: UInt32 { isOpen && model.active ? 0 : conversation.unread }
 
@@ -293,7 +311,15 @@ private struct ConversationRow: View {
         return Text(verbatim: conversation.lastSender.map { "\($0): \(last)" } ?? last)
     }
 
+    private var time: some View {
+        Text(Date(timeIntervalSince1970: Double(conversation.lastActivity) / 1000).brief)
+            .font(.footnote)
+            .foregroundStyle(standsOut ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
+    }
+
     var body: some View {
+        // Beside very large text nothing else fits.
+        let large = textSize.isAccessibilitySize
         HStack(spacing: 12) {
             Avatar(name: conversation.title, size: 52, picture: model.picture(conversation.pictureId))
             VStack(alignment: .leading, spacing: 2) {
@@ -303,24 +329,18 @@ private struct ConversationRow: View {
                         Image(systemName: "bell.slash.fill").font(.caption).foregroundStyle(.secondary).accessibilityLabel(conversation.mutedNote ?? "Muted")
                     }
                     Spacer(minLength: 8)
-                    Text(Date(timeIntervalSince1970: Double(conversation.lastActivity) / 1000).brief)
-                        .font(.footnote)
-                        .foregroundStyle(standsOut ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
+                    if !large { time }
                 }
                 HStack {
-                    subtitle.font(.subheadline).foregroundStyle(standsOut ? .primary : .secondary)
+                    subtitle.font(.subheadline).foregroundStyle(standsOut ? .primary : .secondary).lineLimit(large ? 2 : 1)
                     Spacer(minLength: 8)
                     if conversation.pinned {
                         Image(systemName: "pin.fill").font(.caption).foregroundStyle(.secondary).accessibilityLabel("Pinned")
                     }
                     if unread > 0 {
-                        Text(unread > 99 ? "99+" : "\(unread)")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 2)
-                            // Muted: it's there, but doesn't call out.
-                            .background(conversation.muted ? AnyShapeStyle(.gray) : AnyShapeStyle(.tint), in: .capsule)
+                        if conversation.mentioned { badge("@", behind: .tint).accessibilityLabel("Someone mentioned you") }
+                        // Muted: it's there, but doesn't call out.
+                        badge(unread > 99 ? "99+" : "\(unread)", behind: conversation.muted ? AnyShapeStyle(.gray) : AnyShapeStyle(.tint))
                             .accessibilityLabel("\(unread) unread")
                     } else if conversation.markedUnread {
                         Circle()
@@ -330,10 +350,85 @@ private struct ConversationRow: View {
                             .accessibilityLabel("Marked as unread")
                     }
                 }
+                if large { time }
             }
             .lineLimit(1)
+            if let call = conversation.ongoingCall, conversation.state == .active {
+                let word = model.calls.active?.callId == call ? "Return" : "Join"
+                // With a look of its own, or a tap would open the chat.
+                Button { onJoin(call) } label: {
+                    Group {
+                        if large { Image(systemName: "phone.fill") } else { Label(word, systemImage: "phone.fill") }
+                    }
+                    .font(.subheadline.weight(.semibold))
+                    .accessibilityLabel(word)
+                }
+                .buttonStyle(.borderedProminent)
+                .buttonBorderShape(.capsule)
+                .controlSize(.small)
+                .tint(.green)
+                .fixedSize()
+            }
         }
         .padding(.vertical, 2)
+    }
+
+    private func badge(_ text: String, behind: some ShapeStyle) -> some View {
+        Text(text)
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(.white)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 2)
+            .background(behind, in: .capsule)
+    }
+}
+
+/// The end of a chat, while it's held in the list. Looking in doesn't count
+/// as having read it.
+private struct ChatPeek: View {
+    let client: TetherClient
+    let chat: Conversation
+    @Environment(AppModel.self) private var model
+    /// Nil until they've been read.
+    @State private var rows: [ShownMessage]?
+    private let actions = RowActions()
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 10) {
+                Avatar(name: chat.title, size: 30, picture: model.picture(chat.pictureId))
+                Text(chat.title).font(.headline).lineLimit(1)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            Divider()
+            // As high as there's room for, with the newest at the bottom.
+            Color(.systemBackground)
+                .overlay(alignment: .bottom) {
+                    VStack(alignment: .leading, spacing: 0) {
+                        ForEach(rows ?? []) { shown in
+                            if shown.day != nil { ChatDivider(day: shown.day, new: false) }
+                            MessageRow(
+                                client: client, shown: shown, group: chat.kind == .group, showSeen: false, canAnswer: false,
+                                highlighted: false, editing: false, actions: actions
+                            )
+                        }
+                    }
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.bottom, 12)
+                }
+                .overlay { if rows?.isEmpty == true { Text("No messages yet").foregroundStyle(.secondary) } }
+                .clipped()
+        }
+        .frame(width: 340, height: 420)
+        .background(Color(.systemBackground))
+        .environment(\.people, chat.members.map(\.username) + [client.account().username])
+        .task {
+            let (client, id) = (client, chat.id)
+            let newest = (try? await offMain { try client.messages(conversationId: id, before: nil, limit: 20) }) ?? []
+            rows = shownMessages(newest, newFrom: nil, all: false)
+        }
     }
 }
 

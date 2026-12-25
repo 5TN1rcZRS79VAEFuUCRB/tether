@@ -62,6 +62,17 @@ final class ChatTests: XCTestCase {
         wait(item, line: line)
     }
 
+    /// Swipe to what's on the right. A slow Mac loses a swipe now and then, so
+    /// it's made again when nothing came of it.
+    private func swipeLeft(_ element: XCUIElement, to item: XCUIElement, line: UInt = #line) {
+        for _ in 1...2 {
+            element.swipeLeft()
+            if item.waitForExistence(timeout: 8) { return }
+        }
+        element.swipeLeft()
+        wait(item, 10, line: line)
+    }
+
     /// A tap that many points off the middle of a button.
     private func tapBeside(_ button: XCUIElement, dx: CGFloat, dy: CGFloat) {
         button.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).withOffset(CGVector(dx: dx, dy: dy)).tap()
@@ -177,8 +188,7 @@ final class ChatTests: XCTestCase {
         XCTAssertEqual(app.scrollViews.staticTexts.matching(NSPredicate(format: "label == 'our photos'")).count, 1)
         shot("5-album")
         // Swiping shows the next one.
-        app.scrollViews.buttons.matching(identifier: "Photo.jpg").firstMatch.swipeLeft()
-        wait(app.scrollViews.staticTexts["2 of \(count)"], 10)
+        swipeLeft(app.scrollViews.buttons.matching(identifier: "Photo.jpg").firstMatch, to: app.scrollViews.staticTexts["2 of \(count)"])
         shot("5-album-swiped")
         // Held, there's more to do with all of them.
         hold(app.scrollViews.staticTexts["our photos"], for: app.buttons["Save All \(count)"])
@@ -341,10 +351,17 @@ final class ChatTests: XCTestCase {
             sleep(1)
         }
         let start = theirs.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5))
-        start.press(forDuration: 0.01, thenDragTo: start.withOffset(CGVector(dx: -110, dy: 0)), withVelocity: .slow, thenHoldForDuration: 0.1)
-        wait(app.buttons["Cancel Reply"], 10)
+        // Like a press, a drag can get lost on a busy Mac.
+        for _ in 1...3 {
+            start.press(forDuration: 0.01, thenDragTo: start.withOffset(CGVector(dx: -110, dy: 0)), withVelocity: .slow, thenHoldForDuration: 0.1)
+            if app.buttons["Cancel Reply"].waitForExistence(timeout: 5) { break }
+            shot("missed-drag")
+        }
+        wait(app.buttons["Cancel Reply"], 1)
         shot("3-dragged-to-answer")
-        app.buttons["Cancel Reply"].tap()
+        // A finger that lands beside the icon counts as well.
+        tapBeside(app.buttons["Cancel Reply"], dx: -16, dy: 0)
+        XCTAssert(app.buttons["Cancel Reply"].waitForNonExistence(timeout: 5), "no answer after all")
         let loves = app.buttons.matching(NSPredicate(format: "label == '❤️'"))
         hold(theirs, for: loves.firstMatch)
         sleep(1)
@@ -381,7 +398,8 @@ final class ChatTests: XCTestCase {
         shows(before, "and the last one you had read")
         XCTAssertLessThan(first.frame.maxY, app.frame.height / 2, "it's near the top")
         XCTAssertFalse(said["missed 60"].exists && said["missed 60"].isHittable, "the newest is further down")
-        app.buttons["Go to the Newest Message"].tap()
+        // Beside its arrow, a tap once went to the message under the button.
+        tapBeside(app.buttons["Go to the Newest Message"], dx: 13, dy: 11)
         shows(said["missed 60"], "one tap goes to the newest")
         shot("9-newest")
 
@@ -534,6 +552,14 @@ final class ChatTests: XCTestCase {
         sleep(1)
         shot("10-group")
 
+        // Bob answers while it isn't open: the list says it's for you.
+        app.terminate()
+        app.launch()
+        wait(app.staticTexts["Someone mentioned you"], 60)
+        shot("10-mentioned")
+        app.staticTexts["Lake trip"].firstMatch.tap()
+        wait(app.scrollViews.staticTexts["@alice sure"], 10)
+
         tapTop(header)
         wait(app.navigationBars["Details"], 10)
         sleep(1)
@@ -581,6 +607,156 @@ final class ChatTests: XCTestCase {
         wait(app.buttons["Erase"], 10)
         app.buttons["Erase"].firstMatch.tap()
         wait(app.buttons["Create an Account"])
+    }
+
+    /// What saves a step here and there: a keyboard's Return, what's in a
+    /// message's menu, looking into a chat from the list, and a shared screen
+    /// that stays while you're in the chat.
+    func testTouches() {
+        // One of them not working says nothing about the next.
+        continueAfterFailure = true
+        app.launch()
+        // The other test deletes its account in the end, if it gets that far.
+        if app.buttons["Create an Account"].waitForExistence(timeout: 20) {
+            app.buttons["Create an Account"].tap()
+            let username = app.textFields["Username"]
+            wait(username)
+            username.tap()
+            username.typeText("carol")
+            app.buttons["Agree and Create Account"].tap()
+            wait(app.buttons["New Chat"])
+            tapTop(newChat)
+            let them = app.textFields["Their Username"]
+            wait(them)
+            them.tap()
+            them.typeText("bob")
+            app.buttons["Start"].tap()
+        } else {
+            app.staticTexts["bob"].firstMatch.tap()
+        }
+        let message = app.textViews["message"]
+        wait(message)
+        message.tap()
+        message.typeText("look at https://example.org please")
+        let mine = app.scrollViews.staticTexts["look at https://example.org please"].firstMatch
+        // A test has no keyboard of its own on an iPhone.
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            // `.return` would come as Control-M.
+            app.typeKey("\n", modifierFlags: [])
+            XCTAssert(mine.waitForExistence(timeout: 5), "Return on a keyboard sends")
+        }
+        if !mine.exists { app.buttons["Send"].tap() }
+        wait(mine, 10)
+        sleep(2)
+        hold(mine, for: app.buttons["Copy Link"])
+        shot("12-menu")
+        app.buttons["Copy Link"].tap()
+        sleep(1)
+        hold(mine, for: app.buttons["Select Text"])
+        app.buttons["Select Text"].tap()
+        wait(app.textViews["select text"], 10)
+        sleep(2)
+        shot("12-select-text")
+        XCTAssertFalse(app.keyboards.firstMatch.exists, "there's nothing to type")
+        app.buttons["Done"].firstMatch.tap()
+
+        app.terminate()
+        app.launch()
+        wait(app.staticTexts["bob"])
+        hold(app.staticTexts["bob"].firstMatch, for: app.buttons["Mark as Unread"])
+        sleep(1)
+        shot("12-peek")
+        app.buttons["Pin"].firstMatch.tap()
+        wait(app.images["Pinned"], 10)
+        app.staticTexts["bob"].firstMatch.tap()
+        wait(message)
+
+        tapTop(app.buttons["Call"])
+        wait(app.buttons["Full Screen"])
+        app.buttons["Mute"].tap()
+        wait(app.buttons["Unmute"], 10)
+        app.buttons["Full Screen"].tap()
+        // Once the buttons are gone.
+        wait(app.images["You're muted"], 20)
+        shot("12-muted")
+        app.buttons["Exit Full Screen"].tap()
+        wait(app.buttons["Full Screen"])
+        tapBeside(app.buttons["Back to Chat"], dx: 0, dy: 16)
+        let watched = app.buttons["Watching bob"]
+        wait(watched, 10)
+        sleep(1)
+        shot("12-watching")
+        XCTAssert(app.navigationBars.buttons["Video Call"].isHittable, "it isn't over the chat's buttons")
+        watched.press(forDuration: 0.1, thenDragTo: message)
+        sleep(1)
+        shot("12-watching-below")
+        XCTAssertLessThanOrEqual(watched.frame.maxY, message.frame.minY, "nor over the message box")
+        watched.tap()
+        wait(app.buttons["Full Screen"], 10)
+        app.buttons["Hang Up"].tap()
+        wait(message, 10)
+
+        recordByHolding()
+        largestTextInTheDark()
+    }
+
+    /// Slid up it goes on without the finger, slid to the left nothing goes
+    /// out, and let go of it's sent.
+    private func recordByHolding() {
+        let microphone = app.buttons["Record a Voice Message"]
+        let throwAway = app.buttons["Throw Away the Recording"]
+        let sent = app.buttons.matching(identifier: "Play")
+        wait(microphone, 10)
+        let place = microphone.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        let window = app.windows.firstMatch.frame
+        place.press(forDuration: 1.5, thenDragTo: place.withOffset(CGVector(dx: 0, dy: -120)))
+        // An iPad makes the window smaller by its corner.
+        XCTAssertEqual(app.windows.firstMatch.frame, window, "sliding is for the microphone")
+        guard throwAway.waitForExistence(timeout: 5) else {
+            shot("13-not-recording")
+            // A Mac with nothing to record from.
+            if app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH \"Couldn't record\"")).count == 0 {
+                XCTFail("Slid up, it goes on recording")
+            }
+            return
+        }
+        sleep(2)
+        shot("13-recording")
+        app.buttons["Send"].tap()
+        wait(sent.element(boundBy: 0), 15)
+        wait(microphone, 10)
+        sleep(3)
+        // An iPad has room for Bob's too.
+        let shown = sent.count
+        place.press(forDuration: 1.5, thenDragTo: place.withOffset(CGVector(dx: -220, dy: 0)))
+        sleep(2)
+        shot("13-thrown-away")
+        XCTAssertFalse(throwAway.exists, "it's over")
+        XCTAssertEqual(sent.count, shown, "slid to the left, nothing goes out")
+        XCTAssertEqual(app.windows.firstMatch.frame, window, "sliding is for the microphone")
+        place.press(forDuration: 2.5)
+        wait(sent.element(boundBy: shown), 15)
+        shot("13-recorded")
+    }
+
+    /// Nothing cut off or on top of something else, to look at.
+    private func largestTextInTheDark() {
+        app.terminate()
+        app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
+        XCUIDevice.shared.appearance = .dark
+        defer { XCUIDevice.shared.appearance = .light }
+        app.launch()
+        wait(app.staticTexts["bob"].firstMatch)
+        shot("14-large-list")
+        app.staticTexts["bob"].firstMatch.tap()
+        wait(app.textViews["message"])
+        sleep(2)
+        shot("14-large-chat")
+        tapTop(app.buttons["Call"])
+        wait(app.buttons["Hang Up"])
+        shot("14-large-call")
+        app.buttons["Hang Up"].tap()
+        wait(app.textViews["message"])
     }
 
     /// Another device joins the account with the code it shows (which Bob

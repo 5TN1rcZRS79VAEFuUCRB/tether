@@ -1,6 +1,6 @@
 //! Video capture for calls: the camera and the screen. GStreamer captures,
-//! converts each frame to I420 and hands it to WebRTC; a share of the frames
-//! also goes to your own tile.
+//! and each frame goes to WebRTC as I420; a share of the frames also goes to
+//! your own tile.
 
 #[cfg(target_os = "linux")]
 use std::os::fd::RawFd;
@@ -16,6 +16,7 @@ use anyhow::{Context, anyhow};
 use gst::prelude::*;
 use gst_video::prelude::*;
 use livekit::webrtc::{
+    native::yuv_helper,
     prelude::{I420Buffer, VideoBuffer, VideoFormatType, VideoFrame, VideoRotation},
     video_source::native::NativeVideoSource,
 };
@@ -31,11 +32,30 @@ pub const SCREEN_HEIGHT: u32 = 1080;
 /// make pictures under 48 pixels wide or high, also not of a quarter of it.
 const SCREEN_LEAST_WIDTH: u32 = 512;
 const SCREEN_LEAST_HEIGHT: u32 = 288;
+/// The colours everyone's WebRTC takes a video to be in. GStreamer's own choice
+/// for anything as big as this is another one, with which reds arrived too dark
+/// and greens too yellow.
+const COLORS: &str = "bt601";
+/// What [`screen_to_i420`] reads. A screen in any other format is converted to
+/// one of these first.
+const SCREEN_FORMATS: &str = "{BGRx,BGRA,RGBx,RGBA}";
 /// Send the last frame again when nothing new has come for this long.
 const REPEAT_AFTER: Duration = Duration::from_secs(1);
+/// A screen that holds still gets sharper with every frame, so the first ones
+/// come sooner.
+const REPEAT_SOON: Duration = Duration::from_millis(130);
+const REPEATS_SOON: u32 = 12;
 
-/// The newest frame and when it was last sent.
-pub type Latest = Arc<Mutex<Option<(gst::Sample, Instant)>>>;
+/// The newest frame, when it was last sent, and how often again.
+pub struct Newest {
+    picture: I420Buffer,
+    sent: Instant,
+    again: u32,
+}
+pub type Latest = Arc<Mutex<Option<Newest>>>;
+
+/// Asks how big the shared window is now; `None` while it can't be seen.
+pub type WindowSize = Box<dyn Fn() -> Option<(u32, u32)> + Send>;
 
 /// Where frames go.
 pub struct Outputs {
@@ -97,6 +117,9 @@ fn camera_sources() -> anyhow::Result<Vec<(String, gst::Element)>> {
                 }
             };
             let kind = element.factory().map(|factory| factory.name().to_string()).unwrap_or_default();
+            if kind == "v4l2src" {
+                keep_pace(&element);
+            }
             let rank = camera_rank(&device, &kind);
             let name = format!("{} ({kind})", device.display_name());
             tracing::info!(camera = name, rank, "found a camera");
@@ -114,6 +137,18 @@ fn camera_sources() -> anyhow::Result<Vec<(String, gst::Element)>> {
         anyhow::bail!("No camera found.");
     }
     Ok(cameras.into_iter().map(|(_, name, element)| (name, element)).collect())
+}
+
+/// Many cameras take twice as long for each picture when it's dim, and come
+/// down to 15 a second or fewer. For a call that's worse than a darker
+/// picture: have this one keep its pace, as browsers do.
+fn keep_pace(camera: &gst::Element) {
+    let controls = gst::Structure::builder("controls")
+        .field("exposure_dynamic_framerate", 0)
+        // As older versions of Linux call it.
+        .field("exposure_auto_priority", 0)
+        .build();
+    camera.set_property("extra-controls", controls);
 }
 
 /// Lower is better: ordinary cameras before infrared-only ones, and opened
@@ -168,14 +203,22 @@ fn square_pixels(pipeline: &gst::Pipeline) {
 /// until the capture starts over. A window that's merely still looks the
 /// same, so there every change of size gets one restart (see
 /// [`Watch::starves`]).
-/// Only the Linux screen source is named "screen".
-fn watch_resizes(pipeline: &gst::Pipeline, trim: Option<gst::Element>) -> Option<Arc<Mutex<Watch>>> {
+///
+/// Windows' capture throws away the frame that a new size comes with. A window
+/// that holds still after that would go on looking as it did before, so there
+/// `size` tells how big it is (see [`Watch::looks_old`]).
+/// Only sources that need any of this are named "screen".
+fn watch_resizes(
+    pipeline: &gst::Pipeline,
+    trim: Option<gst::Element>,
+    size: Option<WindowSize>,
+) -> Option<Arc<Mutex<Watch>>> {
     let source = pipeline.by_name("screen")?.static_pad("src")?;
     // With a trim, what reaches it: by then it's in a format that can be measured.
     let pad = trim.as_ref().and_then(|trim| trim.static_pad("sink")).unwrap_or(source);
     let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
     let starves = desktop.split(':').any(|name| name == "KDE");
-    let watch = Arc::new(Mutex::new(Watch { starves, ..Default::default() }));
+    let watch = Arc::new(Mutex::new(Watch { starves, size, ..Default::default() }));
     pad.add_probe(gst::PadProbeType::EVENT_DOWNSTREAM | gst::PadProbeType::BUFFER, {
         let watch = watch.clone();
         move |_, info| {
@@ -238,6 +281,10 @@ struct Watch {
     /// a desktop that starves, by a restart).
     resized: Option<Instant>,
     since_resize: u32,
+    /// Asks how big the window is, where a new size may come without a frame.
+    size: Option<WindowSize>,
+    /// The size it had when that was last a reason to start over.
+    tried: Option<(u32, u32)>,
     last_frame: Option<Instant>,
     last_restart: Option<Instant>,
     /// Frames since the stream started or changed size.
@@ -267,11 +314,14 @@ impl Watch {
 
     /// Whether frames stopped after a size change and it's time to start over.
     fn should_restart(&mut self) -> bool {
-        let Some(resized) = self.resized else { return false };
-        let stalled =
-            self.last_frame.is_none_or(|last| last.elapsed() >= STALLED_AFTER) && resized.elapsed() >= STALLED_AFTER;
-        let settled = self.starves && resized.elapsed() >= SETTLED_AFTER;
-        if !(stalled || settled) || self.last_restart.is_some_and(|last| last.elapsed() < RESTART_AT_MOST_EVERY) {
+        if self.last_restart.is_some_and(|last| last.elapsed() < RESTART_AT_MOST_EVERY) {
+            return false;
+        }
+        let quiet = self.last_frame.is_none_or(|last| last.elapsed() >= STALLED_AFTER);
+        let changed = self.resized.is_some_and(|resized| {
+            quiet && resized.elapsed() >= STALLED_AFTER || self.starves && resized.elapsed() >= SETTLED_AFTER
+        });
+        if !changed && !(quiet && self.looks_old()) {
             return false;
         }
         self.resized = None;
@@ -279,6 +329,14 @@ impl Watch {
         self.info = None;
         self.last_restart = Some(Instant::now());
         true
+    }
+
+    /// Whether the last frame has another size than the window. Starting over
+    /// for the same size a second time wouldn't change that.
+    fn looks_old(&mut self) -> bool {
+        let Some(info) = &self.info else { return false };
+        let Some(size) = self.size.as_ref().and_then(|size| size()) else { return false };
+        size != (info.width(), info.height()) && self.tried.replace(size) != Some(size)
     }
 
     /// Cut off the empty border some windows come with. wlroots desktops
@@ -409,12 +467,13 @@ impl Capture {
         gst::init()?;
         // decodebin only links up reliably at the top level, so the camera
         // joins the parsed pipeline rather than the other way round.
-        // Each camera in turn, until one gets as far as delivering a picture.
+        // Each camera in turn, until one delivers a picture.
         let mut failures = Vec::new();
         for (name, source) in camera_sources()? {
             let pipeline = parse(&format!(
                 "decodebin name=decode ! videoconvert ! videoscale add-borders=true ! \
-                 video/x-raw,format=I420,width={CAMERA_WIDTH},height={CAMERA_HEIGHT},pixel-aspect-ratio=1/1 ! \
+                 video/x-raw,format=I420,colorimetry={COLORS},width={CAMERA_WIDTH},height={CAMERA_HEIGHT},\
+                 pixel-aspect-ratio=1/1 ! \
                  appsink name=sink sync=false max-buffers=1 drop=true"
             ))?;
             pipeline.add(&source)?;
@@ -427,12 +486,16 @@ impl Capture {
             let preferred: gst::Caps =
                 format!("image/jpeg,{size}; video/x-raw,{size}; image/jpeg; video/x-raw").parse()?;
             source.link_filtered(&decode, &preferred)?;
-            match Self::check_camera(&pipeline) {
+            match Self::try_camera(&pipeline, &outputs.wanted) {
                 Ok(()) => {
                     tracing::info!(camera = name, "starting the camera");
                     return Self::run(pipeline, outputs, 2, "camera", None);
                 }
                 Err(error) => {
+                    let _ = pipeline.set_state(gst::State::Null);
+                    if outputs.wanted.strong_count() == 0 {
+                        return Err(anyhow!("The camera isn't wanted any more."));
+                    }
                     tracing::warn!(camera = name, "camera won't start: {error}");
                     failures.push(error);
                 }
@@ -444,17 +507,28 @@ impl Capture {
         Err(anyhow!("Couldn't start the camera: {}", failures.join("; ")))
     }
 
-    /// Start a camera's pipeline briefly, frames going nowhere, to see that it
-    /// works; it's left stopped either way.
-    fn check_camera(pipeline: &gst::Pipeline) -> Result<(), String> {
-        let started = pipeline.set_state(gst::State::Paused);
-        let (result, _, _) = pipeline.state(gst::ClockTime::from_seconds(5));
-        let error = bus_error(pipeline);
-        let _ = pipeline.set_state(gst::State::Null);
-        match (error, started.and(result)) {
-            (Some(error), _) => Err(error),
-            (None, Err(_)) => Err("it wouldn't open".into()),
-            (None, Ok(_)) => Ok(()),
+    /// Start a camera and wait for its first picture. It goes on running then:
+    /// started a second time, one that sends its pictures uncompressed isn't
+    /// linked to the rest any more ("not-linked"), as the pipeline's
+    /// description only does that once.
+    fn try_camera(pipeline: &gst::Pipeline, wanted: &Weak<()>) -> Result<(), String> {
+        let sink =
+            pipeline.by_name("sink").and_then(|sink| sink.downcast::<gst_app::AppSink>().ok()).ok_or("no appsink")?;
+        let started = pipeline.set_state(gst::State::Playing);
+        let asked = Instant::now();
+        loop {
+            if sink.try_pull_sample(gst::ClockTime::from_mseconds(100)).is_some() {
+                return Ok(());
+            }
+            if let Some(error) = bus_error(pipeline) {
+                return Err(error);
+            }
+            if started.is_err() || sink.is_eos() {
+                return Err("it wouldn't open".into());
+            }
+            if wanted.strong_count() == 0 || asked.elapsed() >= Duration::from_secs(5) {
+                return Err("it sends no pictures".into());
+            }
         }
     }
 
@@ -474,12 +548,18 @@ impl Capture {
                  capsfilter caps=\"video/x-raw,framerate=0/1,max-framerate=30/1;video/x-raw\""
             ),
             window,
+            None,
             outputs,
         )
     }
 
     /// A screen from any GStreamer source `description`.
-    pub fn screen_from(description: &str, window: bool, outputs: Outputs) -> anyhow::Result<Self> {
+    pub fn screen_from(
+        description: &str,
+        window: bool,
+        size: Option<WindowSize>,
+        outputs: Outputs,
+    ) -> anyhow::Result<Self> {
         gst::init()?;
         // Windows captures into GPU memory; bring it back for converting.
         let download = if !cfg!(windows) {
@@ -497,15 +577,15 @@ impl Capture {
         } else {
             String::new()
         };
-        // Keep the screen's shape, at most 1080p, at most 30 frames a second.
+        // At most 30 frames a second. `screen_to_i420` does the rest: it takes a
+        // quarter of the time videoconvert and videoscale need.
         let pipeline = parse(&format!(
-            "{description} ! {trim}videorate max-rate=30 drop-only=true ! {download}videoconvert ! videoscale ! \
-             video/x-raw,format=I420,width=[{SCREEN_LEAST_WIDTH},{SCREEN_WIDTH}],height=[{SCREEN_LEAST_HEIGHT},{SCREEN_HEIGHT}],\
-             pixel-aspect-ratio=1/1 ! \
+            "{description} ! {trim}videorate max-rate=30 drop-only=true ! {download}videoconvert dither=none ! \
+             video/x-raw,format={SCREEN_FORMATS} ! \
              appsink name=sink sync=false max-buffers=1 drop=true"
         ))?;
         square_pixels(&pipeline);
-        let watch = watch_resizes(&pipeline, pipeline.by_name("trim"));
+        let watch = watch_resizes(&pipeline, pipeline.by_name("trim"), size);
         // A preview of your own screen is only a reminder; keep it cheap.
         Self::run(pipeline, outputs, 6, "screen", watch)
     }
@@ -545,8 +625,11 @@ impl Capture {
                                 on_preview();
                             }
                         }
-                        send(&video, i420);
-                        *latest.lock().unwrap() = Some((sample, Instant::now()));
+                        // Locked first, so the one before can't be sent again
+                        // after this one.
+                        let mut latest = latest.lock().unwrap();
+                        send(&video, &i420);
+                        *latest = Some(Newest { picture: i420, sent: Instant::now(), again: 0 });
                         Ok(gst::FlowSuccess::Ok)
                     }
                 })
@@ -592,12 +675,15 @@ impl Capture {
 
         // Notice when it stops by itself.
         let stopping = Arc::new(AtomicBool::new(false));
+        let soon = if what == "screen" { REPEATS_SOON } else { 0 };
         std::thread::spawn({
             let stopping = stopping.clone();
             let pipeline = pipeline.downgrade();
             move || {
+                let mut wait = Duration::ZERO;
                 while !stopping.load(Ordering::Relaxed) {
-                    std::thread::sleep(REPEAT_AFTER / 4);
+                    std::thread::sleep(wait.clamp(REPEAT_SOON / 10, REPEAT_AFTER / 4));
+                    wait = REPEAT_AFTER;
                     if let Some(watch) = &watch
                         && watch.lock().unwrap().should_restart()
                         && let Some(pipeline) = pipeline.upgrade()
@@ -615,14 +701,15 @@ impl Capture {
                         }
                     }
                     let mut latest = latest.lock().unwrap();
-                    let Some((sample, at)) = latest.as_mut() else { continue };
-                    if at.elapsed() < REPEAT_AFTER {
+                    let Some(newest) = latest.as_mut() else { continue };
+                    let after = if newest.again < soon { REPEAT_SOON } else { REPEAT_AFTER };
+                    wait = after.saturating_sub(newest.sent.elapsed());
+                    if !wait.is_zero() {
                         continue;
                     }
-                    *at = Instant::now();
-                    if let Some(i420) = sample_to_i420(sample) {
-                        send(&video, i420);
-                    }
+                    newest.sent = Instant::now();
+                    newest.again += 1;
+                    send(&video, &newest.picture);
                 }
             }
         });
@@ -663,18 +750,26 @@ fn parse(description: &str) -> anyhow::Result<gst::Pipeline> {
     gst::parse::launch(description)?.downcast::<gst::Pipeline>().map_err(|_| anyhow!("not a pipeline"))
 }
 
-/// Copy a GStreamer I420 frame into a WebRTC one, row by row (the strides
-/// can differ).
+/// A frame as WebRTC wants it: a camera's as it is, a screen's (in one of
+/// [`SCREEN_FORMATS`]) in the size it's sent in.
 fn sample_to_i420(sample: &gst::Sample) -> Option<I420Buffer> {
     let (buffer, caps) = (sample.buffer()?, sample.caps()?);
     let info = gst_video::VideoInfo::from_caps(caps).ok()?;
     let frame = gst_video::VideoFrameRef::from_buffer_ref_readable(buffer, &info).ok()?;
-    Some(to_i420(&frame))
+    if frame.format() != gst_video::VideoFormat::I420 {
+        return screen_to_i420(&frame);
+    }
+    let mut i420 = I420Buffer::new(frame.width(), frame.height());
+    let to = planes(&mut i420);
+    for (plane, to) in to.into_iter().enumerate() {
+        to.put(frame.plane_data(plane as u32).ok()?, frame.plane_stride()[plane] as usize);
+    }
+    Some(i420)
 }
 
 /// Hand a frame to WebRTC, stamped now: it's a live picture, even when it's
 /// the same one again.
-fn send(video: &NativeVideoSource, buffer: I420Buffer) {
+fn send(video: &NativeVideoSource, buffer: &I420Buffer) {
     video.capture_frame(&VideoFrame {
         rotation: VideoRotation::VideoRotation0,
         timestamp_us: 0,
@@ -683,32 +778,121 @@ fn send(video: &NativeVideoSource, buffer: I420Buffer) {
     });
 }
 
-fn to_i420(frame: &gst_video::VideoFrameRef<&gst::BufferRef>) -> I420Buffer {
-    let (width, height) = (frame.width(), frame.height());
+fn screen_to_i420(frame: &gst_video::VideoFrameRef<&gst::BufferRef>) -> Option<I420Buffer> {
+    use gst_video::VideoFormat::{Bgra, Bgrx, Rgba, Rgbx};
+    // libyuv names formats by word order: its "ARGB" is B, G, R, A in memory.
+    let convert = match frame.format() {
+        Bgrx | Bgra => yuv_helper::argb_to_i420,
+        Rgbx | Rgba => yuv_helper::abgr_to_i420,
+        _ => return None,
+    };
+    let Fit { picture, whole } = Fit::new(frame.width(), frame.height());
+    // Up to three pixels at the edge are left out rather than blurring it all.
+    let as_it_is = (frame.width() & !3, frame.height() & !3) == picture;
+    let (width, height) = if as_it_is { picture } else { (frame.width(), frame.height()) };
     let mut i420 = I420Buffer::new(width, height);
     let (stride_y, stride_u, stride_v) = i420.strides();
-    let strides = [stride_y as usize, stride_u as usize, stride_v as usize];
     let (y, u, v) = i420.data_mut();
-    for (plane, target) in [y, u, v].into_iter().enumerate() {
-        let Ok(source) = frame.plane_data(plane as u32) else { continue };
-        let source_stride = frame.plane_stride()[plane] as usize;
-        let rows = if plane == 0 { height } else { height.div_ceil(2) } as usize;
-        let row_bytes = if plane == 0 { width } else { width.div_ceil(2) } as usize;
-        for row in 0..rows {
-            let from = &source[row * source_stride..row * source_stride + row_bytes];
-            target[row * strides[plane]..row * strides[plane] + row_bytes].copy_from_slice(from);
+    let (from, stride) = (frame.plane_data(0).ok()?, frame.plane_stride()[0] as u32);
+    convert(from, stride, y, stride_y, u, stride_u, v, stride_v, width as i32, height as i32);
+    if !as_it_is {
+        i420 = i420.scale(picture.0 as i32, picture.1 as i32);
+    }
+    Some(if whole == picture { i420 } else { on_black(&i420, whole) })
+}
+
+/// How big a screen or window is sent: in its own shape, at most 1080p, and
+/// not too small. All sides can be divided by 4, as the smallest size WebRTC
+/// sends is a quarter of it.
+#[derive(Debug, PartialEq)]
+struct Fit {
+    picture: (u32, u32),
+    /// With the black edges that something very narrow needs.
+    whole: (u32, u32),
+}
+
+impl Fit {
+    fn new(width: u32, height: u32) -> Self {
+        let (across, down) = (f64::from(width), f64::from(height));
+        let least = (f64::from(SCREEN_LEAST_WIDTH) / across).max(f64::from(SCREEN_LEAST_HEIGHT) / down);
+        let most = (f64::from(SCREEN_WIDTH) / across).min(f64::from(SCREEN_HEIGHT) / down);
+        let scale = least.max(1.0).min(most);
+        let picture = if scale == 1.0 {
+            (width & !3, height & !3)
+        } else {
+            let side = |side: f64| ((side * scale / 4.0).round() as u32).max(1) * 4;
+            (side(across), side(down))
+        };
+        Self { picture, whole: (picture.0.max(SCREEN_LEAST_WIDTH), picture.1.max(SCREEN_LEAST_HEIGHT)) }
+    }
+}
+
+/// A picture in the middle of something black.
+fn on_black(picture: &I420Buffer, (width, height): (u32, u32)) -> I420Buffer {
+    let mut whole = I420Buffer::new(width, height);
+    // Even, so that the colours stay where they belong.
+    let (left, top) = (((width - picture.width()) / 2) & !1, ((height - picture.height()) / 2) & !1);
+    let (y, u, v) = picture.data();
+    let (stride_y, stride_u, stride_v) = picture.strides();
+    let from = [(y, stride_y, 1, 16), (u, stride_u, 2, 128), (v, stride_v, 2, 128)];
+    for (to, (data, stride, part, black)) in planes(&mut whole).into_iter().zip(from) {
+        to.data.fill(black);
+        let (left, top) = ((left / part) as usize, (top / part) as usize);
+        let inside = Plane {
+            data: &mut to.data[top * to.stride + left..],
+            stride: to.stride,
+            across: picture.width().div_ceil(part) as usize,
+            rows: picture.height().div_ceil(part) as usize,
+        };
+        inside.put(data, stride as usize);
+    }
+    whole
+}
+
+/// Brightness or one of the colours of a picture.
+struct Plane<'a> {
+    data: &'a mut [u8],
+    stride: usize,
+    across: usize,
+    rows: usize,
+}
+
+impl Plane<'_> {
+    /// Copy it from somewhere with another stride.
+    fn put(self, from: &[u8], stride: usize) {
+        for (to, from) in self.data.chunks_mut(self.stride).zip(from.chunks(stride)).take(self.rows) {
+            to[..self.across].copy_from_slice(&from[..self.across]);
         }
     }
-    i420
+}
+
+fn planes(i420: &mut I420Buffer) -> [Plane<'_>; 3] {
+    let (width, height) = (i420.width() as usize, i420.height() as usize);
+    let (stride_y, stride_u, stride_v) = i420.strides();
+    let (y, u, v) = i420.data_mut();
+    let (across, rows) = (width.div_ceil(2), height.div_ceil(2));
+    [
+        Plane { data: y, stride: stride_y as usize, across: width, rows: height },
+        Plane { data: u, stride: stride_u as usize, across, rows },
+        Plane { data: v, stride: stride_v as usize, across, rows },
+    ]
 }
 
 #[cfg(test)]
 mod tests {
-    use std::{sync::Arc, time::Duration};
+    use std::{
+        sync::{Arc, Mutex},
+        time::Duration,
+    };
 
-    use livekit::webrtc::{prelude::VideoResolution, video_source::native::NativeVideoSource};
+    use livekit::webrtc::{
+        prelude::{VideoBuffer, VideoResolution},
+        video_source::native::NativeVideoSource,
+    };
 
-    use super::{Capture, FrameSlot, Latest, Outputs, SETTLED_AFTER, STALLED_AFTER, Watch, drawn_area, empty_edges};
+    use super::{
+        Capture, Fit, Frame, FrameSlot, Latest, Outputs, SETTLED_AFTER, STALLED_AFTER, Watch, drawn_area, empty_edges,
+    };
 
     /// Shared windows that keep moving while they change size: a desktop
     /// that copes is left alone, and one that starves the capture isn't
@@ -740,8 +924,38 @@ mod tests {
         assert!(watch.should_restart());
     }
 
-    /// A window shared from `source`: the size it's sent in, once it settles.
-    fn shared_size(source: &str) -> (u32, u32) {
+    /// Where a new size comes without a frame, a window that holds still is
+    /// captured afresh, once for every size.
+    #[test]
+    fn a_window_whose_new_size_never_came_is_captured_afresh() {
+        let window = Arc::new(Mutex::new(Some((640, 480))));
+        let size = window.clone();
+        let came = |width, height| {
+            Some(gst_video::VideoInfo::builder(gst_video::VideoFormat::Bgra, width, height).build().unwrap())
+        };
+        gst::init().unwrap();
+        let mut watch =
+            Watch { info: came(640, 480), size: Some(Box::new(move || *size.lock().unwrap())), ..Default::default() };
+        watch.frame_came();
+        std::thread::sleep(STALLED_AFTER + Duration::from_millis(20));
+        assert!(!watch.should_restart(), "it only holds still");
+        *window.lock().unwrap() = None;
+        assert!(!watch.should_restart(), "it's minimised");
+        *window.lock().unwrap() = Some((1280, 720));
+        assert!(watch.should_restart());
+        assert!(!watch.should_restart(), "it has just started over");
+        watch.last_restart = None;
+        watch.info = came(1278, 718);
+        assert!(!watch.should_restart(), "that didn't help, so it wouldn't again");
+        *window.lock().unwrap() = Some((640, 480));
+        watch.frame_came();
+        assert!(!watch.should_restart(), "frames still come");
+        watch.last_frame = None;
+        assert!(watch.should_restart(), "it's back to a size from before");
+    }
+
+    /// A window shared from `source`, as everyone sees it once it settles.
+    fn shared(source: &str) -> Frame {
         let _runtime = crate::rt::runtime().enter();
         let preview = FrameSlot::default();
         let video = NativeVideoSource::new(VideoResolution { width: 640, height: 480 }, true);
@@ -755,10 +969,72 @@ mod tests {
             on_stall: None,
             wanted: Arc::downgrade(&wanted),
         };
-        let _capture = Capture::screen_from(source, true, outputs).unwrap();
+        let _capture = Capture::screen_from(source, true, None, outputs).unwrap();
         std::thread::sleep(Duration::from_millis(1500));
-        let frame = preview.take().expect("a frame");
-        (frame.width, frame.height)
+        preview.take().expect("a frame")
+    }
+
+    /// Whether what's `across` and `down` in it, in parts of its size, looks
+    /// like that colour.
+    fn looks(frame: &Frame, across: f64, down: f64, color: [u8; 3]) -> bool {
+        let (x, y) = ((f64::from(frame.width) * across) as usize, (f64::from(frame.height) * down) as usize);
+        let at = (y * frame.width as usize + x) * 4;
+        // Every conversion rounds a little, GStreamer's the most.
+        frame.rgba[at..at + 3].iter().zip(color).all(|(is, should)| is.abs_diff(should) <= 8)
+    }
+
+    #[test]
+    fn screens_keep_their_shape() {
+        let sent = |width, height| {
+            let Fit { picture, whole } = Fit::new(width, height);
+            assert!([picture.0, picture.1, whole.0, whole.1].iter().all(|side| side % 4 == 0));
+            (picture, whole)
+        };
+        for same in [(1920, 1080), (1280, 720), (512, 288), (700, 1080)] {
+            assert_eq!(sent(same.0, same.1), (same, same));
+        }
+        // Bigger ones get smaller.
+        assert_eq!(sent(2560, 1440).0, (1920, 1080));
+        assert_eq!(sent(3840, 2160).0, (1920, 1080));
+        assert_eq!(sent(2560, 1600).0, (1728, 1080));
+        assert_eq!(sent(3440, 1440).0, (1920, 804));
+        // An edge goes, so that the rest stays sharp.
+        assert_eq!(sent(1366, 768).0, (1364, 768));
+        assert_eq!(sent(1003, 701).0, (1000, 700));
+        // Small ones get bigger, up to where they fit.
+        assert_eq!(sent(256, 144), ((512, 288), (512, 288)));
+        assert_eq!(sent(300, 1080), ((300, 1080), (512, 1080)));
+        assert_eq!(sent(100, 900), ((120, 1080), (512, 1080)));
+        assert_eq!(sent(3840, 100), ((1920, 52), (1920, 288)));
+        assert_eq!(sent(1, 1), ((512, 512), (512, 512)));
+    }
+
+    #[test]
+    fn screens_keep_their_colors() {
+        gst::init().unwrap();
+        let screen = |pattern: &str, format: &str, width: u32, height: u32| {
+            shared(&format!(
+                "videotestsrc is-live=true pattern={pattern} ! \
+                 video/x-raw,format={format},width={width},height={height} ! identity name=other"
+            ))
+        };
+        // Seven bars, as big as they come and made smaller.
+        for (format, width, height) in [("BGRx", 1920, 1080), ("RGBA", 2560, 1440), ("NV12", 1920, 1080)] {
+            let frame = screen("smpte100", format, width, height);
+            assert_eq!((frame.width, frame.height), (1920, 1080));
+            for (bar, bits) in [7, 6, 3, 2, 5, 4, 1].into_iter().enumerate() {
+                let color = [4, 2, 1].map(|bit| if bits & bit == 0 { 0 } else { 255 });
+                assert!(looks(&frame, (bar as f64 + 0.5) / 7.0, 0.3, color), "{format}: {color:?}");
+            }
+        }
+        // Something narrow is in the middle, with black beside it.
+        let frame = screen("white", "BGRx", 302, 1080);
+        assert_eq!((frame.width, frame.height), (512, 1080));
+        for (across, color) in [(0.19, 0), (0.22, 255), (0.5, 255), (0.78, 255), (0.81, 0)] {
+            for down in [0.01, 0.99] {
+                assert!(looks(&frame, across, down, [color; 3]), "{across}");
+            }
+        }
     }
 
     /// What a real window under a real desktop gives, for a rig to run:
@@ -794,14 +1070,14 @@ mod tests {
             let (second, mut last, mut pictures, mut size) = (std::time::Instant::now(), 0, 0, None);
             while second.elapsed() < Duration::from_secs(1) {
                 std::thread::sleep(Duration::from_millis(8));
-                let Some(sample) = latest.lock().unwrap().as_ref().map(|(sample, _)| sample.clone()) else { continue };
+                let latest = latest.lock().unwrap();
+                let Some(newest) = latest.as_ref() else { continue };
                 let mut hasher = DefaultHasher::new();
-                sample.buffer().unwrap().map_readable().unwrap().as_slice().hash(&mut hasher);
+                newest.picture.data().hash(&mut hasher);
                 let hash = hasher.finish();
                 pictures += u32::from(hash != last);
                 last = hash;
-                let caps = sample.caps().unwrap().structure(0).unwrap().to_owned();
-                size = Some((caps.get::<i32>("width").unwrap(), caps.get::<i32>("height").unwrap()));
+                size = Some((newest.picture.width(), newest.picture.height()));
             }
             println!("PICTURES {pictures} {size:?}");
         }
@@ -816,10 +1092,13 @@ mod tests {
         // 8 bits in three and four bytes, 10 bits, 16 bits, and not RGB at all.
         for format in ["RGB", "BGR", "BGRx", "xRGB", "RGB10A2_LE", "BGR10A2_LE", "ARGB64", "I420"] {
             let source = format!(
-                "videotestsrc is-live=true pattern=white ! video/x-raw,format=BGRx,width=640,height=480 ! \
+                "videotestsrc is-live=true pattern=solid-color foreground-color=0xffe63c1e ! \
+                 video/x-raw,format=BGRx,width=640,height=480 ! \
                  videobox left=-200 top=-200 ! videoconvert ! video/x-raw,format={format} ! identity name=screen"
             );
-            assert_eq!(shared_size(&source), (640, 480), "{format}");
+            let frame = shared(&source);
+            assert_eq!((frame.width, frame.height), (640, 480), "{format}");
+            assert!(looks(&frame, 0.5, 0.5, [230, 60, 30]), "{format}");
         }
     }
 

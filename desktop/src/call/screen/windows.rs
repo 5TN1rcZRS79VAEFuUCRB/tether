@@ -6,7 +6,7 @@ use gst::prelude::*;
 
 use super::{SOUND_CHUNK, SOUND_RATE, Sound, win32};
 use crate::{
-    call::capture::{Capture, Outputs},
+    call::capture::{Capture, Outputs, WindowSize},
     zoom::px,
 };
 
@@ -59,7 +59,9 @@ pub async fn pick(parent: &impl IsA<gtk::Widget>) -> Option<Choice> {
     dialog.set_default_response(Some("share"));
     dialog.set_close_response("cancel");
     dialog.set_extra_child(Some(&scroller));
-    // Double-click (or Enter) on a row shares it straight away.
+    // One click only picks a row, so that a slip doesn't show everyone the
+    // wrong window. Double-click (or Enter) shares it straight away.
+    list.set_activate_on_single_click(false);
     let activated = Rc::new(RefCell::new(None));
     list.connect_row_activated({
         let activated = activated.clone();
@@ -104,7 +106,7 @@ impl Session {
     }
 }
 
-pub async fn start(choice: Choice, outputs: Outputs) -> anyhow::Result<(Capture, Session)> {
+pub async fn start(choice: Choice, mut outputs: Outputs) -> anyhow::Result<(Capture, Session)> {
     // Windows Graphics Capture can follow a single window; whole screens use
     // the default (DXGI desktop duplication), which works on more machines.
     let direct3d12 = match choice {
@@ -123,12 +125,18 @@ pub async fn start(choice: Choice, outputs: Outputs) -> anyhow::Result<(Capture,
         ),
         Choice::Monitor(handle) => (format!("d3d11screencapturesrc monitor-handle={handle} show-cursor=true"), None),
         Choice::Window(handle) => (
-            format!("d3d11screencapturesrc capture-api=wgc window-handle={handle} show-cursor=true"),
+            format!("d3d11screencapturesrc name=screen capture-api=wgc window-handle={handle} show-cursor=true"),
             win32::window_process(handle).map(|pid| App { pid }),
         ),
     };
     tracing::info!(?app, "sharing");
-    let capture = tokio::task::spawn_blocking(move || Capture::screen_from(&source, false, outputs)).await??;
+    let size: Option<WindowSize> = match choice {
+        Choice::Window(handle) => Some(Box::new(move || win32::window_size(handle))),
+        Choice::Monitor(_) => None,
+    };
+    // There's no portal here to be careful with: the same capture starts over.
+    outputs.on_stall = None;
+    let capture = tokio::task::spawn_blocking(move || Capture::screen_from(&source, false, size, outputs)).await??;
     Ok((capture, Session { app }))
 }
 

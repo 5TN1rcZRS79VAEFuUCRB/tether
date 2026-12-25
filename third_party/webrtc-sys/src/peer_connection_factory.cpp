@@ -42,6 +42,7 @@
 #include "livekit/audio_track.h"
 #include "livekit/microphone_processing.h"
 #include "livekit/voice_delay.h"
+#include "livekit/voices_first.h"
 #include "livekit/peer_connection.h"
 #include "livekit/rtc_error.h"
 #include "livekit/rtp_parameters.h"
@@ -147,16 +148,45 @@ class EnableWarpFieldTrials final : public webrtc::FieldTrialsView {
   }
 };
 
-// Tether: each packet of a voice carries the two before it as well (the
-// default is one), so it takes three lost in a row to hear a gap.
-class SpareCopiesFieldTrials final : public webrtc::FieldTrialsView {
+class TetherFieldTrials final : public webrtc::FieldTrialsView {
  public:
   std::string Lookup(absl::string_view key) const override {
-    return key == "WebRTC-Audio-Red-For-Opus" ? "Enabled-2" : "";
+    // Each packet of a voice carries the two before it as well (the default is
+    // one), so it takes three lost in a row to hear a gap.
+    if (key == "WebRTC-Audio-Red-For-Opus") {
+      return "Enabled-2";
+    }
+    // LayeredVp9Encoder chooses the sizes. WebRTC would make the whole picture
+    // smaller as well, and take up to ten seconds to notice anything.
+    if (key == "WebRTC-Video-QualityScaling") {
+      return "Disabled";
+    }
+    // When a whole picture follows because the connection got slower, what's
+    // left of the big ones before it isn't sent any more. That's up to a
+    // second of video nobody would see.
+    if (key == "WebRTC-Pacer-KeyframeFlushing") {
+      return "Enabled";
+    }
+    // How many milliseconds of video may be on their way before the picture
+    // gets rougher. By default every second picture is left out as well then,
+    // for about ten seconds. Don't leave out the last part: with it the
+    // encoder is held back, without it the pacer is, and a stream can wait
+    // forever for word of its last packets. The server only sends that when
+    // more video comes, as it doesn't count the packets of a voice.
+    if (key == "WebRTC-CongestionWindow") {
+      return "QueueSize:350,MinBitrate:30000";
+    }
+    // Without these, create_voices_first_factory() isn't used, and it isn't
+    // told how much video hasn't been sent yet.
+    if (key == "WebRTC-Bwe-InjectedCongestionController" ||
+        key == "WebRTC-AddPacingToCongestionWindowPushback") {
+      return "Enabled";
+    }
+    return "";
   }
 
   std::unique_ptr<webrtc::FieldTrialsView> CreateCopy() const override {
-    return std::make_unique<SpareCopiesFieldTrials>();
+    return std::make_unique<TetherFieldTrials>();
   }
 };
 
@@ -198,7 +228,7 @@ class CompositeFieldTrials final : public webrtc::FieldTrialsView {
 webrtc::Environment CreateEnvironment(bool zero_playout_delay,
                                       bool enable_warp) {
   std::vector<std::unique_ptr<webrtc::FieldTrialsView>> views;
-  views.push_back(std::make_unique<SpareCopiesFieldTrials>());  // Tether
+  views.push_back(std::make_unique<TetherFieldTrials>());
   if (zero_playout_delay) {
     views.push_back(std::make_unique<ZeroPlayoutDelayFieldTrials>());
   }
@@ -268,6 +298,8 @@ PeerConnectionFactory::PeerConnectionFactory(
   dependencies.audio_encoder_factory = webrtc::CreateBuiltinAudioEncoderFactory();
   dependencies.audio_decoder_factory = webrtc::CreateBuiltinAudioDecoderFactory();
   dependencies.neteq_factory = create_voice_delay_neteq_factory();  // Tether
+  dependencies.network_controller_factory =
+      create_voices_first_factory();  // Tether
   // Tether: was webrtc::BuiltinAudioProcessingBuilder.
   dependencies.audio_processing_builder = std::make_unique<MicrophoneProcessingBuilder>();
   {

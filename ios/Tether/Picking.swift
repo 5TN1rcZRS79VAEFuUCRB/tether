@@ -63,7 +63,7 @@ struct Outgoing {
             let video = Outgoing(url: movie.url, mime: UTType(filenameExtension: movie.url.pathExtension)?.preferredMIMEType ?? "video/mp4")
             guard try FileManager.default.size(of: movie.url) > most else { return video }
             defer { video.delete() }
-            return try await smaller(movie.url, progress)
+            return try await smaller(movie.url, name: video.name, progress)
         }
         guard let data = try await item.loadTransferable(type: Data.self) else { throw Failure.unreadable }
         if type.conforms(to: .image), !moves(data), !(type.conforms(to: .png) && seeThrough(data)) {
@@ -79,7 +79,9 @@ struct Outgoing {
         )
     }
 
-    static func file(_ from: URL, progress: @escaping (Double) -> Void) async throws -> Outgoing {
+    /// `name`: if not its own.
+    static func file(_ from: URL, name: String? = nil, progress: @escaping (Double) -> Void) async throws -> Outgoing {
+        let name = name ?? from.lastPathComponent
         let scoped = from.startAccessingSecurityScopedResource()
         defer { if scoped { from.stopAccessingSecurityScopedResource() } }
         let about = try from.resourceValues(forKeys: [.fileSizeKey, .isDirectoryKey])
@@ -87,15 +89,15 @@ struct Outgoing {
         let type = UTType(filenameExtension: from.pathExtension)
         if about.fileSize ?? 0 > most {
             guard type?.conforms(to: .movie) == true else { throw Failure.tooBig }
-            return try await smaller(from, progress)
+            return try await smaller(from, name: name, progress)
         }
-        let copy = Outgoing(url: try place(from.lastPathComponent), mime: type?.preferredMIMEType ?? "application/octet-stream")
+        let copy = Outgoing(url: try place(name), mime: type?.preferredMIMEType ?? "application/octet-stream")
         try FileManager.default.copyItem(at: from, to: copy.url)
         return copy
     }
 
-    private static func smaller(_ video: URL, _ progress: @escaping (Double) -> Void) async throws -> Outgoing {
-        let made = Outgoing(url: try place(video.deletingPathExtension().lastPathComponent + ".mp4"), mime: "video/mp4")
+    private static func smaller(_ video: URL, name: String, _ progress: @escaping (Double) -> Void) async throws -> Outgoing {
+        let made = Outgoing(url: try place((name as NSString).deletingPathExtension + ".mp4"), mime: "video/mp4")
         do {
             try await Film.shrink(video, into: made.url, progress: progress)
             return made
@@ -166,6 +168,15 @@ final class Picks {
 
     func add(files: [URL]) {
         for url in files { add { try await Outgoing.file(url, progress: $0) } }
+    }
+
+    /// A video just taken. The camera's own copy goes once there's another.
+    func add(taken video: URL) {
+        add {
+            let file = try await Outgoing.file(video, name: "Video.\(video.pathExtension.lowercased())", progress: $0)
+            try? FileManager.default.removeItem(at: video)
+            return file
+        }
     }
 
     /// Just taken, or pasted.

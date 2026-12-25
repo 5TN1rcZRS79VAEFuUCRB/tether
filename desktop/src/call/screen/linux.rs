@@ -65,7 +65,8 @@ pub async fn start(choice: Choice, mut outputs: Outputs) -> anyhow::Result<(Capt
     if let Some(file) = std::env::var_os("TETHER_TEST_SCREEN") {
         let source = std::fs::read_to_string(file)?;
         outputs.on_stall = None;
-        let capture = tokio::task::spawn_blocking(move || Capture::screen_from(source.trim(), true, outputs)).await??;
+        let capture =
+            tokio::task::spawn_blocking(move || Capture::screen_from(source.trim(), true, None, outputs)).await??;
         return Ok((capture, Session { portal: None, picked: None, app: None }));
     }
     if let Err(error) = ready_picker().await {

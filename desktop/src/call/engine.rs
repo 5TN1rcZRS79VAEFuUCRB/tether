@@ -79,6 +79,30 @@ impl Drop for Sending {
     }
 }
 
+/// Keeps a shared screen's sound in step with its picture. It's sent at the
+/// pace it's played, so what piles up while this computer is busy would make
+/// all that follows late, for as long as the share goes on.
+#[derive(Default)]
+struct Backlog {
+    chunks: u32,
+    least: usize,
+}
+
+impl Backlog {
+    /// How many chunks to leave out, with `waiting` of them behind the one
+    /// that's next. Only what's been waiting for a whole second (100 chunks)
+    /// is too much; the rest evens out how irregularly they come.
+    fn skip(&mut self, waiting: usize) -> usize {
+        self.least = if self.chunks == 0 { waiting } else { self.least.min(waiting) };
+        self.chunks += 1;
+        if self.chunks < 100 {
+            return 0;
+        }
+        self.chunks = 0;
+        if self.least < 3 { 0 } else { self.least }
+    }
+}
+
 /// The call a shared screen is in: another engine once the call was joined
 /// again.
 type Home = Arc<Mutex<Weak<Engine>>>;
@@ -417,6 +441,8 @@ pub struct Engine {
     /// comes back the same track again, so the one before has to go: it
     /// would do everything twice, and blank the new video when it ends.
     receiving: Mutex<HashMap<(String, bool), tokio::task::JoinHandle<()>>>,
+    /// Who looks after how each track gets here, while it does.
+    watching: Mutex<HashMap<TrackSid, tokio::task::JoinHandle<()>>>,
     /// Everyone's sound coming in: their identity, whether it's a shared
     /// screen's, and the track (for its volume).
     sounds: Mutex<Vec<(String, bool, RemoteAudioTrack)>>,
@@ -523,6 +549,7 @@ impl Engine {
             captures: AtomicU64::default(),
             updates: sender.clone(),
             tasks: Mutex::default(),
+            watching: Mutex::default(),
             receiving: Mutex::default(),
             sounds: Mutex::default(),
             asked: Arc::default(),
@@ -587,8 +614,8 @@ impl Engine {
                 }
                 RoomEvent::TrackSubscribed { track, publication, participant } => {
                     let identity = participant.identity().to_string();
-                    let handle = tokio::spawn(watch_decryption(track.clone(), identity.clone(), sender.clone()));
-                    self.tasks.lock().unwrap().push(handle);
+                    let watch = tokio::spawn(watch_decryption(track.clone(), identity.clone(), sender.clone()));
+                    self.watch(track.sid(), Some(watch));
                     match track {
                         RemoteTrack::Video(video) => {
                             let screen = publication.source() == TrackSource::Screenshare;
@@ -629,13 +656,15 @@ impl Engine {
                     }
                 }
                 RoomEvent::TrackUnsubscribed { track: RemoteTrack::Audio(audio), publication, participant } => {
+                    self.watch(audio.sid(), None);
                     self.sounds.lock().unwrap().retain(|(_, _, track)| track.sid() != audio.sid());
                     if publication.source() == TrackSource::ScreenshareAudio {
                         send(Update::ScreenSound { identity: participant.identity().to_string(), present: false })
                             .await;
                     }
                 }
-                RoomEvent::TrackUnsubscribed { track: RemoteTrack::Video(_), publication, participant } => {
+                RoomEvent::TrackUnsubscribed { track: RemoteTrack::Video(video), publication, participant } => {
+                    self.watch(video.sid(), None);
                     let screen = publication.source() == TrackSource::Screenshare;
                     let identity = participant.identity().to_string();
                     self.stop_receiving(&identity, screen);
@@ -1088,11 +1117,15 @@ impl Engine {
             noise_suppression: settings.noise_suppression,
             auto_gain_control: settings.auto_gain,
         };
-        let source = NativeAudioSource::new(options, SOUND_RATE, 2, 100);
+        let source = NativeAudioSource::new(options, SOUND_RATE, 2, 50);
         let feed = tokio::spawn({
             let source = source.clone();
             async move {
+                let mut backlog = Backlog::default();
                 while let Some(samples) = chunks.recv().await {
+                    for _ in 0..backlog.skip(chunks.len()) {
+                        let _ = chunks.try_recv();
+                    }
                     debug_assert_eq!(samples.len(), SOUND_CHUNK);
                     let frame = AudioFrame {
                         data: samples.into(),
@@ -1182,6 +1215,18 @@ impl Engine {
         }
     }
 
+    /// Who looks after this track from now on, if anyone.
+    fn watch(&self, track: TrackSid, watch: Option<tokio::task::JoinHandle<()>>) {
+        let mut watching = self.watching.lock().unwrap();
+        let before = match watch {
+            Some(watch) => watching.insert(track, watch),
+            None => watching.remove(&track),
+        };
+        if let Some(before) = before {
+            before.abort();
+        }
+    }
+
     /// Everyone else in the room.
     pub fn identities(&self) -> HashSet<String> {
         self.room.remote_participants().keys().map(ToString::to_string).collect()
@@ -1236,6 +1281,9 @@ impl Engine {
         for (_, handle) in self.receiving.lock().unwrap().drain() {
             handle.abort();
         }
+        for (_, handle) in self.watching.lock().unwrap().drain() {
+            handle.abort();
+        }
         // Without a connection there may be nobody to say goodbye to.
         match tokio::time::timeout(Duration::from_secs(5), self.room.close()).await {
             Ok(Ok(())) => {}
@@ -1267,7 +1315,7 @@ async fn watch_microphone(updates: async_channel::Sender<Update>) {
 
 /// At most this much for a video, with all its sizes; the connection's own
 /// limits still apply. A game in 1080p has a use for all of it.
-const SCREEN_BITRATE: u64 = 6_500_000;
+const SCREEN_BITRATE: u64 = 8_000_000;
 const CAMERA_BITRATE: u64 = 2_500_000;
 
 /// How videos are sent: once, as VP9 with a quarter and a half of the size
@@ -1394,11 +1442,13 @@ fn seen(before: &InboundRtpStats, now: &InboundRtpStats, time: Duration) -> Opti
     let waited = (now.jitter_buffer_delay - before.jitter_buffer_delay).max(0.0);
     let out = now.jitter_buffer_emitted_count.saturating_sub(before.jitter_buffer_emitted_count).max(1);
     Some(format!(
-        "{:.0} pictures a second, {}x{}, {:.1} Mbit/s, {:.1}% lost, {:.0} ms held back, stuck {} times, asked for {} whole pictures",
+        "{:.0} pictures a second, {}x{}, {:.1} Mbit/s, roughness {} of 255, {:.1}% lost, {:.0} ms held back, stuck {} times, \
+         asked for {} whole pictures",
         f64::from(pictures) / time,
         now.frame_width,
         now.frame_height,
         now.bytes_received.saturating_sub(before.bytes_received) as f64 * 8.0 / time / 1e6,
+        now.qp_sum.saturating_sub(before.qp_sum) / u64::from(pictures).max(1),
         100.0 * lost / (lost + packets as f64),
         1_000.0 * waited / out as f64,
         now.freeze_count.saturating_sub(before.freeze_count),
@@ -1427,13 +1477,13 @@ async fn tell_sending(track: LocalVideoTrack) {
         if pictures > 0 {
             let (new, old) = (&now.outbound, &before.outbound);
             tracing::info!(
-                "video sent: {}x{}, {:.1} Mbit/s, limited by {:?}, {:.0} ms to encode a picture, roughness {} of 255",
+                "video sent: {:.0} pictures a second, {}x{}, {:.1} Mbit/s, limited by {:?}, {:.0} ms to encode a picture",
+                new.frames_per_second,
                 new.frame_width,
                 new.frame_height,
                 now.sent.bytes_sent.saturating_sub(before.sent.bytes_sent) as f64 * 8.0 / time / 1e6,
                 new.quality_limitation_reason,
                 1_000.0 * (new.total_encode_time - old.total_encode_time).max(0.0) / f64::from(pictures),
-                new.qp_sum.saturating_sub(old.qp_sum) / u64::from(pictures),
             );
         }
         before = now;
@@ -1557,6 +1607,19 @@ mod tests {
     }
 
     #[test]
+    fn shared_sound_that_fell_behind_catches_up() {
+        let mut backlog = Backlog::default();
+        // Chunks that come in bursts are all needed.
+        assert_eq!((0..300).map(|chunk| backlog.skip(chunk % 5)).sum::<usize>(), 0);
+        // 300 ms piled up in a hiccup.
+        let mut waiting = 30;
+        for _ in 0..300 {
+            waiting -= backlog.skip(waiting);
+        }
+        assert_eq!(waiting, 0);
+    }
+
+    #[test]
     fn how_video_arrived_is_told_for_the_time_since() {
         let mut before = InboundRtpStats::default();
         (before.received.packets_received, before.received.packets_lost) = (1_000, 500);
@@ -1570,13 +1633,14 @@ mod tests {
         (now.inbound.frame_width, now.inbound.frame_height) = (1920, 1080);
         now.inbound.frames_decoded += 1_800;
         now.inbound.bytes_received += 15_000_000;
+        now.inbound.qp_sum += 1_800 * 90;
         now.inbound.jitter_buffer_emitted_count += 1_800;
         now.inbound.jitter_buffer_delay += 1_800.0 * 0.05;
         now.inbound.freeze_count += 1;
         now.inbound.pli_count += 2;
         let told = seen(&before, &now, minute);
-        let expected = "30 pictures a second, 1920x1080, 2.0 Mbit/s, 2.0% lost, 50 ms held back, stuck 1 times, \
-                        asked for 2 whole pictures";
+        let expected = "30 pictures a second, 1920x1080, 2.0 Mbit/s, roughness 90 of 255, 2.0% lost, 50 ms held back, \
+                        stuck 1 times, asked for 2 whole pictures";
         assert_eq!(told.as_deref(), Some(expected));
     }
 

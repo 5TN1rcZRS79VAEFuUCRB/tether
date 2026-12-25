@@ -3,7 +3,7 @@ import SwiftUI
 
 /// Records a voice message. The file sits in the app's private temporary
 /// folder only until it's sent or thrown away.
-@MainActor
+@MainActor @Observable
 final class VoiceRecorder {
     struct Failure: LocalizedError {
         let errorDescription: String?
@@ -19,17 +19,33 @@ final class VoiceRecorder {
     private let file = FileManager.default.temporaryDirectory.appending(path: "voice-\(UUID().uuidString).caf")
     private let recorder: AVAudioRecorder
     let startedAt = Date.now
+    /// How loud it was lately, of 1, ten times a second: to see that it hears you.
+    private(set) var levels: [Double] = []
+    @ObservationIgnored private var listening: Task<Void, Never>?
 
     init() throws {
         VoicePlayer.stopCurrent()
         let session = AVAudioSession.sharedInstance()
         try session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .allowBluetoothHFP])
+        // Sliding it away or locking it is felt.
+        try? session.setAllowHapticsAndSystemSoundsDuringRecording(true)
         try session.setActive(true)
         recorder = try AVAudioRecorder(url: file, settings: Self.settings)
+        recorder.isMeteringEnabled = true
         guard recorder.record() else {
             cancel()
             throw Failure(errorDescription: "Couldn't start recording.")
         }
+        listening = Task { [weak self] in
+            while (try? await Task.sleep(for: .milliseconds(100))) != nil, let self { self.listen() }
+        }
+    }
+
+    private func listen() {
+        recorder.updateMeters()
+        // Quiet rooms are around -50 dB, talking at -30 to -10.
+        let level = (Double(recorder.averagePower(forChannel: 0)) + 50) / 45
+        levels = levels.suffix(39) + [min(max(level, 0), 1)]
     }
 
     /// Stop and hand back the recording as Ogg Opus and how long it lasts;
@@ -48,8 +64,186 @@ final class VoiceRecorder {
     }
 
     private func cleanUp() {
+        listening?.cancel()
         try? FileManager.default.removeItem(at: file)
-        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        let session = AVAudioSession.sharedInstance()
+        try? session.setAllowHapticsAndSystemSoundsDuringRecording(false)
+        try? session.setActive(false, options: .notifyOthersOnDeactivation)
+    }
+}
+
+/// The microphone beside the message box. Held, it records until it's let go
+/// of, which sends; slid to the left that's thrown away, and slid up it goes
+/// on without the finger. A tap records without holding, too.
+struct RecordButton: View {
+    /// Recording for as long as it's held.
+    @Binding var holding: Bool
+    /// How far the finger has gone, of what throws it away.
+    @Binding var slid: Double
+    /// Start recording; false if that didn't work.
+    let onStart: @MainActor () async -> Bool
+    let onSend: () -> Void
+    let onThrowAway: () -> Void
+    @Environment(\.isEnabled) private var enabled
+    @State private var press = Press.none
+    @State private var up: CGFloat = 0
+    private static let away: CGFloat = 120
+    private static let lock: CGFloat = 70
+
+    private enum Press {
+        case none, waiting, holding
+        /// It has done all it will: the finger is only still there.
+        case over
+    }
+
+    var body: some View {
+        Image(systemName: "mic.circle.fill")
+            .font(.title)
+            .foregroundStyle(.tint)
+            .opacity(enabled ? 1 : 0.4)
+            .scaleEffect(holding ? 1.5 : 1)
+            .overlay { Finger(on: touched).padding(-6) }
+            .overlay(alignment: .bottom) { if holding { lockHint } }
+            .animation(.snappy(duration: 0.2), value: holding)
+            .accessibilityElement()
+            .accessibilityLabel("Record a Voice Message")
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction { Task { _ = await onStart() } }
+    }
+
+    private var lockHint: some View {
+        VStack(spacing: 6) {
+            Image(systemName: "lock.fill")
+            Image(systemName: "chevron.up").font(.caption2.bold())
+        }
+        .foregroundStyle(.secondary)
+        .padding(.vertical, 10)
+        .frame(width: 34)
+        .background(.regularMaterial, in: .capsule)
+        .shadow(color: .black.opacity(0.15), radius: 4, y: 1)
+        .offset(y: -Self.lock + min(up, Self.lock) * 0.3)
+        .allowsHitTesting(false)
+        .transition(.opacity)
+    }
+
+    private func touched(_ phase: Finger.Phase) {
+        switch phase {
+        case .down: if enabled { pressed() }
+        case .moved(let by): moved(by)
+        case .up: letGo()
+        case .taken:
+            // For a call, say: nothing goes out that wasn't meant to, it only goes on recording.
+            if press == .holding { done() }
+            press = .none
+        }
+    }
+
+    private func pressed() {
+        press = .waiting
+        Task {
+            try? await Task.sleep(for: .milliseconds(200))
+            guard press == .waiting else { return }
+            // Nothing to hold while the iPhone asks whether Tether may use the microphone.
+            let allowed = AVAudioApplication.shared.recordPermission == .granted
+            press = allowed ? .holding : .over
+            holding = allowed
+            let began = await onStart()
+            if !began, press == .holding { done() }
+        }
+    }
+
+    private func moved(_ by: CGSize) {
+        guard press == .holding else { return }
+        slid = Double(min(max(-by.width / Self.away, 0), 1))
+        up = max(-by.height, 0)
+        if slid == 1 {
+            done()
+            onThrowAway()
+        } else if up > Self.lock {
+            done()
+        }
+    }
+
+    private func letGo() {
+        let was = press
+        done()
+        press = .none
+        switch was {
+        case .holding: onSend()
+        case .waiting: Task { _ = await onStart() }
+        case .none, .over: break
+        }
+    }
+
+    private func done() {
+        press = .over
+        holding = false
+        slid = 0
+        up = 0
+    }
+}
+
+/// Where a finger goes from where it came down. SwiftUI's own gestures don't
+/// say when the iPhone takes it away.
+private struct Finger: UIViewRepresentable {
+    enum Phase {
+        case down, moved(CGSize), up, taken
+    }
+
+    let on: (Phase) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(on: on) }
+
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView()
+        let press = UILongPressGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.changed))
+        press.minimumPressDuration = 0
+        view.addGestureRecognizer(press)
+        return view
+    }
+
+    func updateUIView(_: UIView, context: Context) {
+        context.coordinator.on = on
+    }
+
+    @MainActor
+    final class Coordinator: NSObject {
+        var on: (Phase) -> Void
+        private var start = CGPoint.zero
+
+        init(on: @escaping (Phase) -> Void) {
+            self.on = on
+        }
+
+        @objc func changed(_ press: UILongPressGestureRecognizer) {
+            let at = press.location(in: nil)
+            switch press.state {
+            case .began:
+                start = at
+                on(.down)
+            case .changed: on(.moved(CGSize(width: at.x - start.x, height: at.y - start.y)))
+            case .ended: on(.up)
+            case .cancelled, .failed: on(.taken)
+            default: break
+            }
+        }
+    }
+}
+
+/// How loud the last few seconds were.
+struct Levels: View {
+    let recorder: VoiceRecorder
+
+    var body: some View {
+        HStack(spacing: 2) {
+            ForEach(Array(recorder.levels.enumerated()), id: \.offset) { _, level in
+                Capsule().frame(width: 2.5, height: CGFloat(3 + 19 * level))
+            }
+        }
+        .foregroundStyle(.tint)
+        .frame(minWidth: 0, maxWidth: .infinity, minHeight: 22, alignment: .trailing)
+        .clipped()
+        .accessibilityHidden(true)
     }
 }
 
@@ -65,6 +259,8 @@ final class VoicePlayer: NSObject, AVAudioPlayerDelegate {
     /// The voice message playing or paused, by its blob id.
     private(set) var fileId: String?
     private(set) var playing = false
+    /// It's the one listening for the ear, not a call.
+    var watchesEar: Bool { playing || atEar }
     private(set) var loading: String?
     private(set) var failed: String?
     /// Moved by hand: what's shown follows even while paused.
@@ -78,10 +274,15 @@ final class VoicePlayer: NSObject, AVAudioPlayerDelegate {
     @ObservationIgnored private var holding = false
     /// Something else (an alarm, Siri) stopped the one playing.
     @ObservationIgnored private var interrupted = false
+    /// The iPhone is at the ear: it plays there, for nobody else to hear.
+    @ObservationIgnored private var atEar = false
 
     override private init() {
         super.init()
         let center = NotificationCenter.default
+        center.addObserver(forName: UIDevice.proximityStateDidChangeNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.ear(UIDevice.current.proximityState) }
+        }
         // Headphones unplugged: don't go on out loud.
         center.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] note in
             let reason = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt
@@ -122,6 +323,34 @@ final class VoicePlayer: NSObject, AVAudioPlayerDelegate {
         player?.pause()
         playing = false
         interrupted = false
+        watchEar()
+    }
+
+    /// While one plays out loud, the iPhone tells when it's held to the ear,
+    /// and darkens there. Not with a headset, and calls see to it themselves.
+    private func watchEar() {
+        guard !Self.inCall else { return }
+        let loud = AVAudioSession.sharedInstance().currentRoute.outputs.allSatisfy { $0.portType == .builtInSpeaker }
+        // At the ear, until it's taken away: or the cheek would press things.
+        let watch = atEar || playing && loud
+        if UIDevice.current.isProximityMonitoringEnabled != watch { UIDevice.current.isProximityMonitoringEnabled = watch }
+    }
+
+    /// Held to the ear, or taken away from it.
+    private func ear(_ near: Bool) {
+        guard near != atEar else { return }
+        if near {
+            guard playing, !Self.inCall, let player else { return }
+            atEar = true
+            player.pause()
+            // What was said on the way to the ear.
+            player.currentTime = max(0, player.currentTime - 1)
+            play(player)
+        } else {
+            atEar = false
+            // Not suddenly out loud: Play goes on with it.
+            if !Self.inCall { pause() }
+        }
     }
 
     private func interruption(began: Bool, goOn: Bool) {
@@ -191,12 +420,21 @@ final class VoicePlayer: NSObject, AVAudioPlayerDelegate {
     }
 
     private func play(_ player: AVAudioPlayer) {
-        Self.useSpeaker()
+        // It may have been taken away while Tether was in the background.
+        atEar = atEar && UIDevice.current.proximityState
+        if atEar {
+            // There's sound at the ear only for apps that could record, too.
+            try? AVAudioSession.sharedInstance().setCategory(.playAndRecord)
+            try? AVAudioSession.sharedInstance().setActive(true)
+        } else {
+            Self.useSpeaker()
+        }
         holding = true
         player.rate = speed
         player.play()
         playing = player.isPlaying
         interrupted = false
+        watchEar()
     }
 
     /// Get the sound ready for playing something, unless a call has it.
@@ -224,6 +462,7 @@ final class VoicePlayer: NSObject, AVAudioPlayerDelegate {
         player = nil
         playing = false
         interrupted = false
+        watchEar()
     }
 
     private func finished() {

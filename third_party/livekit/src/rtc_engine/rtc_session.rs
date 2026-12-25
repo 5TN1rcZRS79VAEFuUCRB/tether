@@ -2240,7 +2240,7 @@ impl SessionInner {
                 (sum > 0).then_some(sum)
             };
             publisher_pc.set_max_send_bitrate_bps(ultimate_bps).await;
-            publisher_pc.try_more_soon(); // Tether
+            publisher_pc.keep_trying_more(); // Tether
         }
 
         let init = RtpTransceiverInit {
