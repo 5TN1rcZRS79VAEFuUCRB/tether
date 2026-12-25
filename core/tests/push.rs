@@ -379,15 +379,19 @@ async fn a_connected_phone_that_takes_nothing_gets_a_push_after_all() {
     drop(connection);
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn android_wakes_at_once_only_for_what_shows() {
-    let (sender, mut pushes) = mpsc::unbounded_channel::<Value>();
+/// A server that pushes to a stand-in for Google's, which answers each push
+/// with what `answer` says for its token.
+async fn fcm_server(answer: fn(&str) -> (StatusCode, Value)) -> (TestServer, mpsc::UnboundedReceiver<Value>) {
+    let (sender, pushes) = mpsc::unbounded_channel::<Value>();
     let router = Router::new()
         .route("/token", post(|| async { Json(json!({ "access_token": "token", "expires_in": 3600 })) }))
         .route(
             "/v1/projects/tests/messages:send",
             post(move |Json(body): Json<Value>| async move {
-                let _ = sender.send(body["message"].clone());
+                let message = body["message"].clone();
+                let (status, said) = answer(message["token"].as_str().unwrap());
+                let _ = sender.send(message);
+                (status, Json(said))
             }),
         );
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -403,7 +407,12 @@ async fn android_wakes_at_once_only_for_what_shows() {
         "fcm_url": google,
     });
     std::fs::write(&credentials, account.to_string()).unwrap();
-    let server = server(&format!("[push]\nfcm_credentials = {credentials:?}\n")).await;
+    (server(&format!("[push]\nfcm_credentials = {credentials:?}\n")).await, pushes)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn android_wakes_at_once_only_for_what_shows() {
+    let (server, mut pushes) = fcm_server(|_| (StatusCode::OK, json!({}))).await;
     let (alice, bob, chat) = alice_and_bob(&server).await;
     alice.register_push("fcm", Some("aa".into()), None).await.unwrap();
 
@@ -421,4 +430,144 @@ async fn android_wakes_at_once_only_for_what_shows() {
     let push = timeout(Duration::from_secs(5), pushes.recv()).await.expect("a push").unwrap();
     assert_eq!(push["data"], json!({ "wake": "inbox" }));
     assert_eq!(push["android"], json!({ "priority": "NORMAL", "ttl": "86400s", "collapse_key": "inbox" }));
+}
+
+/// Google says in several ways that a token is no good any more. A "not
+/// found" that isn't about the token (the project is gone, say) mustn't cost
+/// everyone theirs.
+#[tokio::test(flavor = "multi_thread")]
+async fn androids_dead_tokens_are_forgotten_and_only_those() {
+    let (server, mut pushes) = fcm_server(|token| match token {
+        "uninstalled" => (
+            StatusCode::NOT_FOUND,
+            json!({ "error": { "code": 404, "status": "NOT_FOUND", "details": [{ "errorCode": "UNREGISTERED" }] } }),
+        ),
+        "garbled" => (
+            StatusCode::BAD_REQUEST,
+            json!({ "error": {
+                "code": 400, "status": "INVALID_ARGUMENT",
+                "message": "The registration token is not a valid FCM registration token",
+            } }),
+        ),
+        "another-project" => (
+            StatusCode::FORBIDDEN,
+            json!({ "error": { "code": 403, "details": [{ "errorCode": "SENDER_ID_MISMATCH" }] } }),
+        ),
+        _ => (StatusCode::NOT_FOUND, json!({ "error": { "code": 404, "status": "NOT_FOUND" } })),
+    })
+    .await;
+    let (alice, bob, chat) = alice_and_bob(&server).await;
+    for (token, kept) in [("uninstalled", false), ("garbled", false), ("another-project", true), ("good", true)] {
+        alice.register_push("fcm", Some(token.into()), None).await.unwrap();
+        bob.send_text(&chat, "hello").await.unwrap();
+        // At most one every few seconds.
+        let push = timeout(Duration::from_secs(8), pushes.recv()).await.expect("a push").unwrap();
+        assert_eq!(push["token"], token);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let now: Option<String> = server
+            .database()
+            .query_row("SELECT push_token FROM devices WHERE push_service = 'fcm'", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(now.as_deref(), kept.then_some(token));
+    }
+}
+
+/// Blocking someone hides what they write. Their phone mustn't buzz or ring
+/// for it either.
+#[tokio::test(flavor = "multi_thread")]
+async fn blocked_people_cant_make_a_phone_ring() {
+    let (apns, mut pushes) = fake_apns().await;
+    let livekit = fake_livekit().await;
+    let calls = format!(
+        "[livekit]\nws_url = \"wss://calls.example\"\napi_url = \"{livekit}\"\napi_key = \"key\"\napi_secret = \"{}\"",
+        "s".repeat(32)
+    );
+    let server = apns_server(&apns, "", &calls).await;
+    let (alice, bob, chat) = alice_and_bob(&server).await;
+    alice.register_push("apns", Some("aa".into()), Some("bb".into())).await.unwrap();
+    alice.block(&bob.account().user_id).await.unwrap();
+    bob.send_text(&chat, "let me in").await.unwrap();
+    let call = bob.start_call(&chat, false).await.unwrap();
+    none(&mut pushes).await;
+    bob.end_call(&chat, &call.call_id, false).await.unwrap();
+    none(&mut pushes).await;
+
+    alice.sync().await.unwrap();
+    alice.unblock(&bob.account().user_id).await.unwrap();
+    bob.send_text(&chat, "thanks").await.unwrap();
+    assert_eq!(next(&mut pushes).await.kind, "alert");
+    bob.start_call(&chat, false).await.unwrap();
+    assert_eq!(next(&mut pushes).await.kind, "voip");
+}
+
+/// A message kept quiet for a moment, and then the server is killed: the
+/// phone is told once it's back, and only once.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_is_announced_also_when_the_server_stops_before_that() {
+    let (apns, mut pushes) = fake_apns().await;
+    let keys = tempfile::tempdir().unwrap();
+    let key = keys.path().join("apns.p8");
+    let secret = p256::SecretKey::random(&mut rand::rngs::OsRng);
+    std::fs::write(&key, secret.to_pkcs8_pem(LineEnding::LF).unwrap().as_bytes()).unwrap();
+    let settings = format!(
+        "[push]\nhold_seconds = 2\ntaken_seconds = 1\n[push.apns]\nkey = {key:?}\nkey_id = \"KEY\"\n\
+         team_id = \"TEAM\"\ntopic = \"app\"\nurl = \"{apns}\""
+    );
+    let first = tokio::runtime::Runtime::new().unwrap();
+    let server = first.spawn(async move { server(&settings).await }).await.unwrap();
+    let laptop = server.register("alice", "laptop").await;
+    let bob = server.register("bob", "laptop").await;
+    let chat = bob.start_dm("alice").await.unwrap();
+    laptop.sync().await.unwrap();
+    laptop.accept_request(&chat).unwrap();
+    let phone = server.link(&laptop, "phone").await;
+    for client in [&laptop, &phone, &bob, &laptop, &phone] {
+        client.sync().await.unwrap();
+    }
+    phone.register_push("apns", Some("aa".into()), None).await.unwrap();
+    laptop.set_in_use(true);
+    let _stream = laptop.spawn_stream();
+    timeout(Duration::from_secs(5), async {
+        while server.state.in_use.devices().is_empty() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the server heard");
+    while pushes.try_recv().is_ok() {}
+
+    // One that's read on the laptop in the meantime is done with.
+    let to_announce = || -> i64 {
+        let query = "SELECT COUNT(*) FROM inbox WHERE announce = 1 AND device_id = ?1";
+        server.database().query_row(query, [&phone.account().device_id], |row| row.get(0)).unwrap()
+    };
+    bob.send_text(&chat, "good morning").await.unwrap();
+    assert_eq!(to_announce(), 1);
+    laptop.sync().await.unwrap();
+    laptop.mark_read(&chat).unwrap();
+    laptop.send_read_receipt(&chat).await.unwrap();
+    timeout(Duration::from_secs(6), async {
+        while to_announce() > 0 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("it's not to be announced any more");
+    while pushes.try_recv().is_ok() {}
+
+    bob.send_text(&chat, "are you there").await.unwrap();
+    none(&mut pushes).await;
+    first.shutdown_background();
+    let start = || async {
+        let config = tether_server::config::Config::load(&server.dir.path().join("tether.toml")).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        tokio::spawn(tether_server::serve(tether_server::state(config).unwrap(), listener));
+    };
+    start().await;
+    let push = next(&mut pushes).await;
+    assert_eq!((push.token.as_str(), push.kind.as_str()), ("aa", "alert"));
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    start().await;
+    tokio::time::sleep(Duration::from_millis(1_500)).await;
+    none(&mut pushes).await;
 }
