@@ -71,11 +71,10 @@ void ToMono(const int16_t* samples,
 // people sounding thin.
 class RumbleFilter {
  public:
-  void Process(const int16_t* in, int16_t* out, const StreamConfig& config) {
-    const size_t channels = config.num_channels();
-    if (config.sample_rate_hz() != rate_ || channels != memory_.size()) {
+  void Process(int16_t* samples, const StreamConfig& config) {
+    if (config.sample_rate_hz() != rate_) {
       rate_ = config.sample_rate_hz();
-      memory_.assign(channels, {});
+      first_ = second_ = 0.0;
       // Second-order Butterworth: 3 dB off at the cutoff, 1 dB at 70 Hz.
       const double angle = 2.0 * std::acos(-1.0) * kCutoffHz / rate_;
       const double alpha = std::sin(angle) / std::sqrt(2.0);
@@ -84,26 +83,21 @@ class RumbleFilter {
       a1_ = -2.0 * std::cos(angle) / a0;
       a2_ = (1.0 - alpha) / a0;
     }
-    for (size_t i = 0; i < config.num_samples(); ++i) {
-      Memory& memory = memory_[i % channels];
-      const double x = in[i];
-      const double y = b_ * x + memory.first;
-      memory.first = -2.0 * b_ * x - a1_ * y + memory.second;
-      memory.second = b_ * x - a2_ * y;
-      out[i] =
+    for (size_t i = 0; i < config.num_frames(); ++i) {
+      const double x = samples[i];
+      const double y = b_ * x + first_;
+      first_ = -2.0 * b_ * x - a1_ * y + second_;
+      second_ = b_ * x - a2_ * y;
+      samples[i] =
           static_cast<int16_t>(std::clamp(std::round(y), -32768.0, 32767.0));
     }
   }
 
  private:
   static constexpr double kCutoffHz = 50.0;
-  struct Memory {
-    double first = 0.0;
-    double second = 0.0;
-  };
   int rate_ = 0;
-  // One for each channel.
-  std::vector<Memory> memory_;
+  double first_ = 0.0;
+  double second_ = 0.0;
   double b_ = 1.0;
   double a1_ = 0.0;
   double a2_ = 0.0;
@@ -114,7 +108,7 @@ class RumbleFilter {
 // and goes over into that and back without a click.
 class UntouchedVoice {
  public:
-  // Puts it in place of `processed` unless there's an `echo`. Mono.
+  // Puts it in place of `processed` unless there's an `echo`.
   void Process(const int16_t* voice,
                const StreamConfig& config,
                bool echo,
@@ -170,6 +164,10 @@ class UntouchedVoice {
 // that has an echo in it (see `UntouchedVoice`). And nothing turns the
 // system's own microphone volume up or down, which would stay changed for
 // every other app; all of it happens to the sound itself.
+//
+// One voice is one channel. The sound comes in two when the microphone has
+// two and anything is sent in two, be it the sound of a shared screen; it's
+// mixed down first, and goes out the same in both.
 class MicrophoneProcessing : public AudioProcessing {
  public:
   MicrophoneProcessing(webrtc::scoped_refptr<AudioProcessing> first,
@@ -205,26 +203,35 @@ class MicrophoneProcessing : public AudioProcessing {
                     const StreamConfig& input_config,
                     const StreamConfig& output_config,
                     int16_t* const dest) override {
-    without_rumble_.resize(input_config.num_samples());
-    rumble_.Process(src, without_rumble_.data(), input_config);
-    if (input_config == output_config) {
-      // WebRTC writes nothing when there's nothing for it to do.
-      std::copy(without_rumble_.begin(), without_rumble_.end(), dest);
-    }
-    int result = first_->ProcessStream(without_rumble_.data(), input_config,
-                                       output_config, dest);
+    const StreamConfig in(input_config.sample_rate_hz(), 1);
+    const StreamConfig out(output_config.sample_rate_hz(), 1);
+    MixDown(src, input_config);
+    rumble_.Process(voice_.data(), in);
+    // WebRTC writes nothing when there's nothing for it to do.
+    processed_ = voice_;
+    processed_.resize(out.num_frames());
+    int result =
+        first_->ProcessStream(voice_.data(), in, out, processed_.data());
     if (result != kNoError) {
       return result;
     }
-    if (removing_echo_ && input_config == output_config &&
-        input_config.num_channels() == 1) {
-      untouched_.Process(without_rumble_.data(), input_config,
-                         EchoIn(without_rumble_.data(), input_config), dest);
+    if (removing_echo_ && in == out) {
+      untouched_.Process(voice_.data(), in, EchoIn(voice_.data(), in),
+                         processed_.data());
     } else {
       untouched_.Forget();
     }
-    Clean(dest, output_config);
-    return last_->ProcessStream(dest, output_config, output_config, dest);
+    Clean(processed_.data(), out);
+    result = last_->ProcessStream(processed_.data(), out, out,
+                                  processed_.data());
+    if (result != kNoError) {
+      return result;
+    }
+    const size_t channels = output_config.num_channels();
+    for (size_t i = 0; i < output_config.num_samples(); ++i) {
+      dest[i] = processed_[i / channels];
+    }
+    return kNoError;
   }
   int ProcessStream(const float* const* src,
                     const StreamConfig& input_config,
@@ -380,6 +387,19 @@ class MicrophoneProcessing : public AudioProcessing {
     wanted_ = asked_.noise_suppression.enabled;
   }
 
+  // All of the microphone's channels, in `voice_`.
+  void MixDown(const int16_t* samples, const StreamConfig& config) {
+    const size_t channels = config.num_channels();
+    voice_.resize(config.num_frames());
+    for (size_t i = 0; i < voice_.size(); ++i) {
+      int sum = 0;
+      for (size_t channel = 0; channel < channels; ++channel) {
+        sum += samples[i * channels + channel];
+      }
+      voice_[i] = static_cast<int16_t>(sum / static_cast<int>(channels));
+    }
+  }
+
   // Whether there may be an echo in it. There may, as long as nobody knows.
   bool EchoIn(const int16_t* samples, const StreamConfig& config) {
     std::lock_guard<std::mutex> lock(finder().mutex);
@@ -396,7 +416,7 @@ class MicrophoneProcessing : public AudioProcessing {
   // can't, as when it's still starting or the computer is too slow.
   void Clean(int16_t* samples, const StreamConfig& config) {
     bool cleaned = false;
-    if (wanted_ && config.num_channels() == 1) {
+    if (wanted_) {
       std::lock_guard<std::mutex> lock(cleaner().mutex);
       if (cleaner().clean) {
         frame_.resize(config.num_frames());
@@ -429,9 +449,10 @@ class MicrophoneProcessing : public AudioProcessing {
   std::atomic<bool> removing_echo_{false};
   // Only changed by the thread with the microphone's sound.
   std::atomic<bool> cleaning_{false};
+  std::vector<int16_t> voice_;
+  std::vector<int16_t> processed_;
   std::vector<float> frame_;
   RumbleFilter rumble_;
-  std::vector<int16_t> without_rumble_;
   UntouchedVoice untouched_;
   std::vector<float> heard_;
   // Only used by the thread with the speakers' sound.

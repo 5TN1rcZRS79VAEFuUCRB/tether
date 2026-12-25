@@ -126,10 +126,21 @@ fn a_voice_comes_out_loud_whole_and_without_noise() {
     let noise = hiss(4, 0.03);
     let without = level(&process(&noise, true, false)) - level(&noise);
     assert!(without < -8., "WebRTC's own: {without} dB");
-    *CLEANER.lock().unwrap() = Cleaner::new(RATE as u32);
+    *CLEANER.lock().unwrap() = Some(Cleaner::new(RATE as u32).unwrap());
     microphone::set_cleaner(clean);
     let with = level(&process(&noise, true, false)) - level(&noise);
     assert!(with < -30., "ours: {with} dB");
+    // As much of it with a microphone that has two channels, in both.
+    let both: Vec<f32> = noise.iter().zip(&hiss(4, 0.03)[1..]).flat_map(|(left, right)| [*left, *right]).collect();
+    let mut samples: Vec<i16> = both.iter().map(|sample| (sample * 32_768.) as i16).collect();
+    samples.truncate(3 * 2 * RATE);
+    AudioProcessingModule::microphone(true, true, false).process_stream(&mut samples, RATE as i32, 2).unwrap();
+    for channel in 0..2 {
+        let one: Vec<f32> =
+            samples.iter().skip(channel).step_by(2).map(|sample| f32::from(*sample) / 32_768.).collect();
+        let with = level(&one) - level(&noise);
+        assert!(with < -30., "channel {channel}: {with} dB");
+    }
     // And stays when that's wanted.
     let kept = level(&process(&noise, false, false)) - level(&noise);
     assert!(kept > -3., "switched off: {kept} dB");

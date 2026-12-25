@@ -8,15 +8,17 @@
 //! `EchoFinder` tells whether the microphone hears the speakers.
 
 mod echo;
+mod pace;
 mod resample;
 
 pub use echo::{Echo, EchoFinder};
 
 use std::sync::OnceLock;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use df::tract::{DfParams, DfPlans, DfTract, RuntimeParams};
 use ndarray::{ArrayView2, ArrayViewMut2};
+use pace::{Next, Pace};
 use resample::Resampler;
 
 static MODEL: &[u8] = include_bytes!("../../third_party/deep_filter/model/DeepFilterNet3_onnx.tar.gz");
@@ -26,12 +28,6 @@ const FRAME: usize = RATE / 100;
 
 /// How many frames behind its input the model's output is.
 const LAG: usize = 3;
-
-/// A second of them: how long this device's speed is judged over.
-const JUDGED: u32 = 100;
-/// Slower than this per 10 ms frame, on average, leaves too little time for
-/// the rest of a call.
-const TOO_SLOW: Duration = Duration::from_micros(5_000);
 
 /// A microphone whose loudest moments stay below this is made louder for the
 /// model, which would take so quiet a voice for noise.
@@ -48,9 +44,11 @@ fn how() -> RuntimeParams {
 }
 
 /// Read once: it takes a while.
-fn plans() -> Option<&'static DfPlans> {
-    static READ: OnceLock<Option<DfPlans>> = OnceLock::new();
-    READ.get_or_init(|| DfParams::from_bytes(MODEL).and_then(|params| DfPlans::new(params, &how())).ok()).as_ref()
+fn model() -> anyhow::Result<DfTract> {
+    static READ: OnceLock<Result<DfPlans, String>> = OnceLock::new();
+    let read = || DfParams::from_bytes(MODEL).and_then(|params| DfPlans::new(params, &how()));
+    let plans = READ.get_or_init(|| read().map_err(|error| format!("{error:#}")));
+    DfTract::new(plans.as_ref().map_err(|error| anyhow::anyhow!("reading the model: {error}"))?, &how())
 }
 
 /// Cleans one microphone's sound, a 10 ms frame at a time.
@@ -66,9 +64,7 @@ pub struct Cleaner {
     /// What the frames still inside the model were made louder by, oldest first:
     /// at the start and end of each.
     gains: [f32; LAG + 2],
-    spent: Duration,
-    frames: u32,
-    slow: bool,
+    pace: Pace,
 }
 
 // SAFETY: the model's state counts its references to its own buffers without
@@ -79,22 +75,18 @@ unsafe impl Send for Cleaner {}
 impl Cleaner {
     /// The first takes a moment (it reads the model), so not on a thread
     /// that carries sound. `rate` is 8, 16, 32 or 48 kHz.
-    pub fn new(rate: u32) -> Option<Self> {
+    pub fn new(rate: u32) -> anyhow::Result<Self> {
         let rate = rate as usize;
-        if !matches!(rate, 8_000 | 16_000 | 32_000 | 48_000) {
-            return None;
-        }
-        Some(Self {
-            model: DfTract::new(plans()?, &how()).ok()?,
+        anyhow::ensure!(matches!(rate, 8_000 | 16_000 | 32_000 | 48_000), "sound at {rate} Hz");
+        Ok(Self {
+            model: model()?,
             rate,
             resamplers: (rate != RATE).then(|| (Resampler::new(rate, RATE), Resampler::new(RATE, rate))),
             input: vec![0.; FRAME],
             output: vec![0.; FRAME],
             peaks: [0.; 10],
             gains: [1.; LAG + 2],
-            spent: Duration::ZERO,
-            frames: 0,
-            slow: false,
+            pace: Pace::new(),
         })
     }
 
@@ -103,11 +95,22 @@ impl Cleaner {
     }
 
     /// Clean 10 ms of mono sound (from -1 to 1) in place. False when it
-    /// couldn't, or when this device is too slow for it; the frame is then
-    /// as it was, and so will the rest be.
+    /// couldn't, or while this device is too slow for it; the frame is then
+    /// as it was.
     pub fn clean(&mut self, frame: &mut [f32]) -> bool {
-        if self.slow || frame.len() != self.rate / 100 {
+        if frame.len() != self.rate / 100 {
             return false;
+        }
+        match self.pace.next() {
+            Next::Go => {}
+            Next::Rest => return false,
+            Next::Afresh => match Self::new(self.rate as u32) {
+                Ok(new) => *self = Self { pace: std::mem::replace(&mut self.pace, Pace::new()), ..new },
+                Err(_) => {
+                    self.pace.give_up();
+                    return false;
+                }
+            },
         }
         let start = Instant::now();
         match &mut self.resamplers {
@@ -118,7 +121,7 @@ impl Cleaner {
         let input = ArrayView2::from_shape((1, FRAME), &self.input).expect("a frame");
         let output = ArrayViewMut2::from_shape((1, FRAME), &mut self.output).expect("a frame");
         if self.model.process(input, output).is_err() {
-            self.slow = true;
+            self.pace.give_up();
             return false;
         }
         self.make_as_loud_as_it_was();
@@ -126,11 +129,7 @@ impl Cleaner {
             Some((_, down)) => down.process(&self.output, frame),
             None => frame.copy_from_slice(&self.output),
         }
-        self.spent += start.elapsed();
-        self.frames += 1;
-        if self.frames == JUDGED {
-            self.slow = self.spent > TOO_SLOW * JUDGED;
-            (self.spent, self.frames) = (Duration::ZERO, 0);
+        if self.pace.took(start.elapsed()) {
             self.peaks.rotate_left(1);
             self.peaks[9] = 0.;
         }
@@ -157,9 +156,9 @@ impl Cleaner {
         }
     }
 
-    /// Too slow a device, found out while cleaning.
-    pub fn gave_up(&self) -> bool {
-        self.slow
+    /// Whether it leaves the sound alone for now, as this device was too slow.
+    pub fn resting(&self) -> bool {
+        self.pace.resting()
     }
 }
 

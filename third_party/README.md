@@ -40,10 +40,11 @@ Each change is marked with a `Tether:` comment.
 - `webrtc-sys`: the microphone goes through `MicrophoneProcessing`
   (`include/livekit/microphone_processing.h`, `src/microphone_processing.cpp`)
   instead of WebRTC's usual processing: echo removal at the full 48 kHz, then
-  the app's own noise remover (`set_microphone_cleaner`), then the level. The
-  echo removal's result is only used while the app finds an echo
-  (`set_echo_finder`). A gentler filter than WebRTC's takes out rumble and
-  leaves deep voices be. It never touches the system's own microphone volume.
+  the app's own noise remover (`set_microphone_cleaner`), then the level, all
+  of it in one channel, also when the microphone has two. The echo removal's
+  result is only used while the app finds an echo (`set_echo_finder`). A
+  gentler filter than WebRTC's takes out rumble and leaves deep voices be. It
+  never touches the system's own microphone volume.
   `create_microphone_apm` (`include/livekit/apm.h`, `src/apm.cpp`,
   `src/apm.rs`) makes one for tests.
 - `webrtc-sys`: each packet of sound carries two spare copies of the ones

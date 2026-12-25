@@ -22,9 +22,9 @@ fn hiss_goes_away_at_every_rate() {
         let input: Vec<f32> = (0..rate * 2).map(|_| noise.next() * 0.05).collect();
         let mut output = input.clone();
         for frame in output.chunks_exact_mut(rate as usize / 100) {
-            assert!(cleaner.clean(frame) || cleaner.gave_up());
+            assert!(cleaner.clean(frame) || cleaner.resting());
         }
-        if cleaner.gave_up() {
+        if cleaner.resting() {
             return; // a debug build, or a very busy computer
         }
         let half = rate as usize;
@@ -35,7 +35,7 @@ fn hiss_goes_away_at_every_rate() {
 
 #[test]
 fn odd_rates_and_frames_are_left_alone() {
-    assert!(Cleaner::new(44_100).is_none());
+    assert!(Cleaner::new(44_100).is_err());
     let mut cleaner = Cleaner::new(48_000).expect("the model");
     let mut frame = [0.25; 100];
     assert!(!cleaner.clean(&mut frame));

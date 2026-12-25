@@ -133,8 +133,14 @@ pub fn process() {
     webrtc::set_volume(settings.volume as f32);
 }
 
-static CLEANER: Mutex<Option<Cleaner>> = Mutex::new(None);
+static CLEANER: Mutex<Option<Cleaning>> = Mutex::new(None);
 static FINDER: Mutex<Option<EchoFinder>> = Mutex::new(None);
+
+struct Cleaning {
+    cleaner: Cleaner,
+    /// Whether it did the last frame; none before the first.
+    does: Option<bool>,
+}
 
 /// Have the noise taken out of the microphone's sound, and the echo only where
 /// there is one. Takes a moment the first time; until it's done, and on a
@@ -151,7 +157,8 @@ pub fn prepare() {
     webrtc::set_echo_finder(played, there_may_be_echo);
     // Afresh for each call: nothing of the last one is left in it, and a
     // computer that was too busy then gets another chance.
-    *CLEANER.lock().unwrap() = Cleaner::new(48_000);
+    let cleaner = Cleaner::new(48_000).inspect_err(|error| tracing::warn!("the better noise removal: {error:#}")).ok();
+    *CLEANER.lock().unwrap() = cleaner.map(|cleaner| Cleaning { cleaner, does: None });
     webrtc::set_cleaner(clean);
 }
 
@@ -180,17 +187,20 @@ fn there_may_be_echo(frame: &[f32], rate: u32) -> bool {
 
 /// On the thread with the microphone's sound.
 fn clean(frame: &mut [f32], rate: u32) -> bool {
-    let Ok(mut cleaner) = CLEANER.try_lock() else { return false };
-    let Some(cleaner) = cleaner.as_mut() else { return false };
+    let Ok(mut cleaning) = CLEANER.try_lock() else { return false };
+    let Some(Cleaning { cleaner, does }) = cleaning.as_mut() else { return false };
     if cleaner.rate() != rate {
         // Quick, now the model has been read.
-        let Some(other) = Cleaner::new(rate) else { return false };
-        *cleaner = other;
+        let Ok(other) = Cleaner::new(rate) else { return false };
+        (*cleaner, *does) = (other, None);
     }
-    let before = cleaner.gave_up();
     let cleaned = cleaner.clean(frame);
-    if cleaner.gave_up() && !before {
-        tracing::warn!("this computer is too slow for the better noise removal");
+    if does.replace(cleaned) != Some(cleaned) {
+        if cleaned {
+            tracing::info!(rate, "the better noise removal is on");
+        } else {
+            tracing::warn!("this computer is too slow for the better noise removal just now");
+        }
     }
     cleaned
 }
