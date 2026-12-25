@@ -158,6 +158,43 @@ async fn your_other_device_puts_it_back() {
     assert_eq!(news(&bob, &group), ["carol joined."]);
 }
 
+/// What's written in other chats goes also when it only turns out on sending
+/// that this device lost track of some.
+#[tokio::test(flavor = "multi_thread")]
+async fn other_chats_dont_wait_for_it() {
+    let server = server("").await;
+    let line = BadConnection::to(&server).await;
+    let alice = server.register("alice", "phone").await;
+    let bob = server.register_over(&line, "bob", "phone").await;
+    let carol = server.register("carol", "phone").await;
+    let mut groups = Vec::new();
+    for name in ["Trip", "Work", "Family"] {
+        groups.push(alice.create_group(name, &["bob".into(), "carol".into()]).await.unwrap());
+    }
+    settle(&[&alice, &bob]).await;
+    for group in &groups {
+        bob.accept_request(group).unwrap();
+    }
+    settle(&[&bob, &alice]).await;
+
+    line.set_offline(true);
+    for group in &groups {
+        bob.send_text(group, "hi").await.unwrap();
+    }
+    for group in &groups[..2] {
+        alice.remove_member(group, &carol.account().user_id).await.unwrap();
+    }
+    lose_changes(&server, &bob);
+    line.set_offline(false);
+    bob.finish_sending().await.unwrap();
+    alice.sync().await.unwrap();
+    assert_eq!(texts(&alice, &groups[2]), ["bob: hi"]);
+    settle(&[&bob, &alice]).await;
+    for group in &groups {
+        assert_eq!(texts(&alice, group), ["bob: hi"]);
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_group_can_be_left_also_after_missing_a_change() {
     let server = server("").await;

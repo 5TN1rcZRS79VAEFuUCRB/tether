@@ -548,7 +548,14 @@ impl Client {
                 {
                     crate::merge::remember_call(connection, call_id, &item.group_id)?;
                 }
-                self.apply_envelope(connection, &shown, &sender_user, item.server_time, envelope, events)
+                let is_meta = matches!(envelope.body, Body::Meta { .. });
+                self.apply_envelope(connection, &shown, &sender_user, item.server_time, envelope, events)?;
+                // From before a change this device made: whoever came in with
+                // that can't read it, and was told what this one knew then.
+                if is_meta && !now {
+                    todo::for_group(connection, Task::Meta, &item.group_id)?;
+                }
+                Ok(())
             }
             ProcessedMessageContent::ProposalMessage(proposal) => {
                 group.store_pending_proposal(provider.storage(), *proposal).map_err(Error::crypto)?;
@@ -775,6 +782,9 @@ impl Client {
                     let name = if kind == "group" { name.clone() } else { None };
                     // Whoever sends this may not have heard of a newer name.
                     let (name, named_at) = match named_at {
+                        // Every group has a name: this is from an older app that
+                        // didn't know it.
+                        _ if name.is_none() => (old_name.clone(), old_named_at),
                         Some(named_at) if *named_at < old_named_at => (old_name.clone(), old_named_at),
                         Some(named_at) => (name, *named_at),
                         None if name == old_name => (name, old_named_at),

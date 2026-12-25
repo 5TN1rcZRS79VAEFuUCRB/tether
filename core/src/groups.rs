@@ -349,6 +349,11 @@ impl Client {
     /// that the other isn't in yet: that's taken up again when it's needed.
     pub(crate) async fn tell_meta(&self, id: &str) -> Result<()> {
         self.settle_pending_commit(id).await?;
+        // This device doesn't know yet either. Whoever it added hears it from
+        // the others, or from this one when it does.
+        if self.conversation_kind(id)? == ConversationKind::Pending {
+            return Ok(());
+        }
         let peer: Option<String> = self
             .db()
             .query_row("SELECT dm_peer FROM conversations WHERE group_id = ?1", params![id], |row| row.get(0))

@@ -193,12 +193,14 @@ impl Client {
             if self.is_behind(&message.conversation_id)? {
                 continue;
             }
-            if let Err(error) = self.send_one(&message.conversation_id, &message.message_id).await {
-                if error.is_temporary() {
-                    return Err(error);
+            match self.send_one(&message.conversation_id, &message.message_id).await {
+                // Nor if that only turned out now.
+                Ok(()) | Err(Error::Behind) => {}
+                Err(error) if error.is_temporary() => return Err(error),
+                Err(error) => {
+                    tracing::warn!("a waiting message wasn't sent: {error}");
+                    self.tell_not_sent(&message.conversation_id);
                 }
-                tracing::warn!("a waiting message wasn't sent: {error}");
-                self.tell_not_sent(&message.conversation_id);
             }
         }
         Ok(())
