@@ -1,5 +1,6 @@
 package xyz.t3500000.tether.calls
 
+import com.twilio.audioswitch.AudioDevice
 import io.livekit.android.audio.ScreenAudioCapturer
 import io.livekit.android.room.Room
 import io.livekit.android.room.participant.ConnectionQuality
@@ -71,7 +72,16 @@ class Call(
     val hidden = MutableStateFlow(false)
     val microphone = MutableStateFlow(true)
     val camera = MutableStateFlow(false)
+    /** The speaker rather than the earpiece, where there's no headset. */
     val speaker = MutableStateFlow(video)
+    /** What the sound can come out of, */
+    val outputs = MutableStateFlow<List<AudioDevice>>(emptyList())
+    /** what it does come out of, */
+    val output = MutableStateFlow<AudioDevice?>(null)
+    /** and what kind of them was chosen by hand, though there's a headset, or of two. */
+    var chosen: Class<out AudioDevice>? = null
+    /** Android lets no sound of the microphone through: another app has it, or it's switched off for all of them. */
+    val silenced = MutableStateFlow(false)
     /** Filming with the front camera rather than the back one. */
     val frontCamera = MutableStateFlow(true)
     /** This phone's screen is going out to the call. */
