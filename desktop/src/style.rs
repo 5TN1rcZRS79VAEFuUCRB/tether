@@ -517,6 +517,15 @@ button.reaction.mine {
     background-color: rgba(0, 0, 0, 0.7);
     color: #f8e45c;
 }
+.call-status > button {
+    margin-right: -6px;
+    border-radius: 999px;
+    background-color: rgba(255, 255, 255, 0.16);
+    color: white;
+}
+.call-status > button:hover {
+    background-color: rgba(255, 255, 255, 0.26);
+}
 .call-name {
     margin: 8px;
     padding: 2px 8px;

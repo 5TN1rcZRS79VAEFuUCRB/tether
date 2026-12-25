@@ -5,6 +5,7 @@
 
 mod capture;
 pub mod engine;
+pub mod hearing;
 pub mod keys;
 pub mod priority;
 pub mod ring;
@@ -171,6 +172,9 @@ impl Calls {
 
     /// The sound settings changed; a call that's on follows.
     pub fn sound_changed(&self, change: crate::microphone::Change) {
+        if change == crate::microphone::Change::Device {
+            hearing::start();
+        }
         let engine = self.active.borrow().as_ref().and_then(|active| active.engine.borrow().clone());
         if let Some(engine) = engine {
             rt::runtime().spawn_blocking(move || engine.sound_changed(change));
@@ -366,6 +370,7 @@ impl Calls {
             active.window.connected();
             active.connected.set(Some(Instant::now()));
             calls.watch_sizes(&active);
+            Self::watch_microphone(&active);
             if video {
                 active.window.camera.set_active(true);
             }
@@ -655,6 +660,33 @@ impl Calls {
                             }
                         }
                     }
+                    glib::ControlFlow::Continue
+                }
+            ),
+        );
+    }
+
+    /// Tell someone whose microphone is silent. They'd wonder why nobody
+    /// answers.
+    fn watch_microphone(active: &Rc<Active>) {
+        hearing::start();
+        glib::timeout_add_seconds_local(
+            1,
+            clone!(
+                #[weak]
+                active,
+                #[upgrade_or]
+                glib::ControlFlow::Break,
+                move || {
+                    if active.over.get() {
+                        return glib::ControlFlow::Break;
+                    }
+                    let microphone = &active.window.microphone;
+                    let on = microphone.is_active() && microphone.is_sensitive();
+                    if !on {
+                        hearing::muted();
+                    }
+                    active.window.set_silent(on && hearing::silent());
                     glib::ControlFlow::Continue
                 }
             ),

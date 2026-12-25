@@ -4,7 +4,7 @@ use std::{
     cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
     rc::Rc,
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use adw::prelude::*;
@@ -32,6 +32,9 @@ const IDLE_SECONDS: u32 = 3;
 const SMALL_AVATAR: i32 = 48;
 const AVATAR: i32 = 112;
 
+/// How long a connection has to be bad before the line over the tiles says so.
+const BAD_FOR: Duration = Duration::from_secs(5);
+
 struct Tile {
     child: gtk::Overlay,
     avatar: adw::Avatar,
@@ -40,6 +43,8 @@ struct Tile {
     muted: gtk::Image,
     /// Says so when their connection is weak or gone.
     connection: gtk::Label,
+    /// Since when it is.
+    bad: Cell<Option<Instant>>,
     warning: gtk::Label,
     slot: RefCell<Option<FrameSlot>>,
     /// Their camera is off for now (muted, not gone): show the avatar.
@@ -60,6 +65,7 @@ pub struct CallWindow {
     pub bar: gtk::Box,
     /// The bar's way back to the call.
     pub back: gtk::Button,
+    bar_name: gtk::Label,
     bar_time: gtk::Label,
     title: adw::WindowTitle,
     stage: Stage,
@@ -72,8 +78,14 @@ pub struct CallWindow {
     pinned: RefCell<Option<String>>,
     /// A shared screen is large by itself, unless it was clicked away.
     screen_large: Cell<bool>,
-    /// What's up with the call, over the tiles.
-    status: gtk::Label,
+    /// What's up with the call.
+    status: RefCell<Option<String>>,
+    /// The microphone is on, but there's nothing to hear.
+    silent: Cell<bool>,
+    /// The line over the tiles that says the most important of it.
+    note: gtk::Box,
+    note_text: gtk::Label,
+    choose_microphone: gtk::Button,
     pub microphone: gtk::ToggleButton,
     /// On: hearing nobody.
     pub deafen: gtk::ToggleButton,
@@ -143,10 +155,15 @@ impl CallWindow {
 
         let stage = Stage::new();
         stage.add_css_class("call-stage");
-        let status = gtk::Label::builder().visible(false).halign(gtk::Align::Center).valign(gtk::Align::Start).build();
-        status.add_css_class("call-status");
+        let note_text = gtk::Label::builder().ellipsize(gtk::pango::EllipsizeMode::End).build();
+        let choose_microphone = gtk::Button::builder().label("Choose Another…").action_name("app.sound").build();
+        let note =
+            gtk::Box::builder().spacing(10).visible(false).halign(gtk::Align::Center).valign(gtk::Align::Start).build();
+        note.add_css_class("call-status");
+        note.append(&note_text);
+        note.append(&choose_microphone);
         let content = gtk::Overlay::builder().child(&stage).build();
-        content.add_overlay(&status);
+        content.add_overlay(&note);
 
         let toggle = |icon: &str, class: &str| {
             let button = gtk::ToggleButton::builder().icon_name(icon).halign(gtk::Align::Center).build();
@@ -203,12 +220,13 @@ impl CallWindow {
         toolbar.add_css_class("call-window");
         toolbar.set_focusable(true);
 
-        let (bar, back, bar_time) = call_bar(conversation, &microphone, &hang_up);
+        let (bar, back, bar_name, bar_time) = call_bar(conversation, &microphone, &hang_up);
         let view = Rc::new(Self {
             root: toolbar,
             chat,
             bar,
             back,
+            bar_name,
             bar_time,
             title,
             stage,
@@ -217,7 +235,11 @@ impl CallWindow {
             order: RefCell::default(),
             pinned: RefCell::default(),
             screen_large: Cell::new(true),
-            status,
+            status: RefCell::default(),
+            silent: Cell::default(),
+            note,
+            note_text,
+            choose_microphone,
             microphone,
             deafen,
             camera,
@@ -292,6 +314,7 @@ impl CallWindow {
                 glib::ControlFlow::Break,
                 move || {
                     view.update_subtitle();
+                    view.show_note();
                     glib::ControlFlow::Continue
                 }
             ),
@@ -300,11 +323,47 @@ impl CallWindow {
     }
 
     pub fn set_status(&self, text: Option<&str>) {
-        let text = text.unwrap_or("");
-        self.waiting_status.set_label(text);
-        self.status.set_label(text);
+        self.waiting_status.set_label(text.unwrap_or(""));
+        *self.status.borrow_mut() = text.map(str::to_owned);
+        self.show_note();
+    }
+
+    pub fn set_silent(&self, silent: bool) {
+        if self.silent.replace(silent) != silent {
+            self.show_note();
+        }
+    }
+
+    /// The line over the tiles, which takes the name's place in the bar over
+    /// the chat.
+    fn show_note(&self) {
         // While waiting it's under their name already.
-        self.status.set_visible(!text.is_empty() && self.people() > 0);
+        let alone = self.people() == 0;
+        let status = self.status.borrow().clone();
+        let silent = !alone && status.is_none() && self.silent.get();
+        let text = match status {
+            _ if alone => None,
+            Some(status) => Some(status),
+            None if silent => Some("Your microphone is silent".to_owned()),
+            None => self.weak_connection(),
+        };
+        self.note.set_visible(text.is_some());
+        self.choose_microphone.set_visible(silent);
+        self.note_text.set_label(text.as_deref().unwrap_or_default());
+        self.bar_name.set_label(text.as_deref().unwrap_or(&self.title.title()));
+    }
+
+    /// Whose connection has been bad for more than a moment.
+    fn weak_connection(&self) -> Option<String> {
+        let tiles = self.tiles.borrow();
+        let bad = |tile: &Tile| tile.bad.get().is_some_and(|since| since.elapsed() >= BAD_FOR);
+        if tiles.get(ME).is_some_and(bad) {
+            return Some("Your connection is weak: others may not hear you well".to_owned());
+        }
+        let order = self.order.borrow();
+        let names: Vec<&str> =
+            order.iter().filter_map(|key| tiles.get(key)).filter(|tile| bad(tile)).map(|tile| &*tile.name).collect();
+        whose_connection(&names)
     }
 
     /// The call is up.
@@ -464,6 +523,7 @@ impl CallWindow {
                 picture,
                 muted,
                 connection,
+                bad: Cell::default(),
                 warning,
                 slot: RefCell::default(),
                 paused: Cell::new(false),
@@ -801,7 +861,10 @@ impl CallWindow {
             };
             tile.connection.set_label(text);
             tile.connection.set_visible(!text.is_empty());
+            let since = tile.bad.get().or_else(|| Some(Instant::now()));
+            tile.bad.set(since.filter(|_| connection != Connection::Fine));
         }
+        self.show_note();
     }
 
     /// Everyone else in the call, as shown.
@@ -986,7 +1049,7 @@ fn call_bar(
     conversation: &str,
     microphone: &gtk::ToggleButton,
     hang_up: &gtk::Button,
-) -> (gtk::Box, gtk::Button, gtk::Label) {
+) -> (gtk::Box, gtk::Button, gtk::Label, gtk::Label) {
     let name = gtk::Label::builder()
         .label(conversation)
         .ellipsize(gtk::pango::EllipsizeMode::End)
@@ -1024,7 +1087,17 @@ fn call_bar(
     bar.append(&back);
     bar.append(&mute);
     bar.append(&leave);
-    (bar, back, time)
+    (bar, back, name, time)
+}
+
+/// Says that these people's connections are weak.
+fn whose_connection(names: &[&str]) -> Option<String> {
+    match names {
+        [] => None,
+        [one] => Some(format!("{one}'s connection is weak")),
+        [one, two] => Some(format!("{one} and {two} have a weak connection")),
+        [first, others @ ..] => Some(format!("{first} and {} others have a weak connection", others.len())),
+    }
 }
 
 fn showing_video(stack: &gtk::Stack) -> bool {
@@ -1070,7 +1143,16 @@ fn filled_short_side(width: i32, height: i32, aspect: f64) -> i32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{filled_short_side, fitted_short_side};
+    use super::{filled_short_side, fitted_short_side, whose_connection};
+
+    #[test]
+    fn says_whose_connection_it_is() {
+        assert_eq!(whose_connection(&[]), None);
+        assert_eq!(whose_connection(&["leo"]).as_deref(), Some("leo's connection is weak"));
+        assert_eq!(whose_connection(&["leo", "sam"]).as_deref(), Some("leo and sam have a weak connection"));
+        let three = whose_connection(&["leo", "sam", "kim"]);
+        assert_eq!(three.as_deref(), Some("leo and 2 others have a weak connection"));
+    }
 
     #[test]
     fn a_picture_that_fills_its_tile_counts_what_is_cut_off() {

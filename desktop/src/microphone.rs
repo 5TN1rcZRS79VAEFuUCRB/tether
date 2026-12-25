@@ -26,7 +26,7 @@ use tether_voice::{Cleaner, Echo, EchoFinder};
 
 use crate::{
     call::{
-        priority,
+        hearing, priority,
         ring::{self, Sound},
     },
     devices::{self, Devices},
@@ -279,6 +279,7 @@ fn played(frame: &[f32], rate: u32) {
 
 /// On the thread with the microphone's.
 fn there_may_be_echo(frame: &[f32], rate: u32) -> bool {
+    hearing::raw(frame);
     let mut finder = FINDER.lock().unwrap();
     let Some(finder) = finder.as_mut() else { return true };
     let before = finder.echo();
@@ -293,6 +294,7 @@ fn there_may_be_echo(frame: &[f32], rate: u32) -> bool {
 
 /// On the thread with the microphone's sound.
 fn clean(frame: &mut [f32], rate: u32) -> bool {
+    hearing::without_echo(frame);
     let Ok(mut cleaning) = CLEANER.try_lock() else { return false };
     let Some(Cleaning { cleaner, does }) = cleaning.as_mut() else { return false };
     if cleaner.rate() != rate {
