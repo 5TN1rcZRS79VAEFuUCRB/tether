@@ -505,7 +505,7 @@ private fun Header(call: Call, calls: Calls, status: String?, duo: Tile?, shade:
 private fun Note(text: String, color: Color, action: String? = null, onAction: () -> Unit = {}) {
     Surface(color = Color(0xF0343842), shape = CircleShape) {
         Row(Modifier.heightIn(min = NoteHeight).padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(text, color = color, style = MaterialTheme.typography.labelLarge)
+            Text(text, Modifier.weight(1f, fill = false), color = color, style = MaterialTheme.typography.labelLarge)
             if (action != null) TextButton(onAction) { Text(action) }
         }
     }
