@@ -17,6 +17,7 @@
 #pragma once
 
 #include <optional>
+#include <string>
 #include <utility>
 #include <variant>
 
@@ -143,6 +144,23 @@ class AdmProxy : public webrtc::AudioDeviceModule {
   bool playout_enabled() const;
 
   // ===========================================================================
+  // Tether: The App's Choice of Devices
+  // ===========================================================================
+
+  /// The device to use from now on: one from the list, or a Windows default.
+  ///
+  /// WebRTC's voice engine selects the default devices when the first peer
+  /// connection is made, which is after the app chose. So SetPlayoutDevice and
+  /// SetRecordingDevice, its way to do that, change nothing after these.
+  ///
+  /// The choice is of that device, wherever it is in the list by the time it's
+  /// opened. While it isn't there, that's the default one.
+  int32_t ChoosePlayoutDevice(uint16_t index);
+  int32_t ChoosePlayoutDevice(WindowsDeviceType device);
+  int32_t ChooseRecordingDevice(uint16_t index);
+  int32_t ChooseRecordingDevice(WindowsDeviceType device);
+
+  // ===========================================================================
   // AudioDeviceModule Interface
   // ===========================================================================
 
@@ -231,6 +249,8 @@ class AdmProxy : public webrtc::AudioDeviceModule {
   int32_t SetObserver(webrtc::AudioDeviceObserver* observer) override;
 
  private:
+  using DeviceSelection = std::variant<uint16_t, WindowsDeviceType>;
+
   // Runs fn on the worker thread, inline when already on it.
   template <typename Fn>
   auto RunOnWorker(Fn&& fn) const {
@@ -278,6 +298,16 @@ class AdmProxy : public webrtc::AudioDeviceModule {
   // checker there. Returns true if the ADM is available after the call.
   bool EnsurePlatformAdmCreated() RTC_RUN_ON(worker_thread_);
 
+  // Tether: select a device, whoever asks for it.
+  int32_t UsePlayoutDevice(DeviceSelection device) RTC_RUN_ON(worker_thread_);
+  int32_t UseRecordingDevice(DeviceSelection device) RTC_RUN_ON(worker_thread_);
+
+  // Tether: select the chosen devices anew, right before they're opened.
+  // Others may have come or gone since, and WebRTC only knows a device's place
+  // in the list.
+  void FindPlayoutDevice() RTC_RUN_ON(worker_thread_);
+  void FindRecordingDevice() RTC_RUN_ON(worker_thread_);
+
   const webrtc::Environment env_;
   webrtc::Thread* const worker_thread_;
 
@@ -314,10 +344,16 @@ class AdmProxy : public webrtc::AudioDeviceModule {
   // numeric index or a Windows default device type, matching the two
   // SetPlayoutDevice/SetRecordingDevice overloads, so an explicit index 0
   // and a Windows default device type both survive the replay.
-  using DeviceSelection = std::variant<uint16_t, WindowsDeviceType>;
   std::optional<DeviceSelection> selected_playout_device_
       RTC_GUARDED_BY(worker_thread_);
   std::optional<DeviceSelection> selected_recording_device_
+      RTC_GUARDED_BY(worker_thread_);
+
+  // Tether: what the app chose, by its identity (see DeviceIdentity); empty
+  // for a default device. None before it chose.
+  std::optional<std::string> chosen_playout_device_
+      RTC_GUARDED_BY(worker_thread_);
+  std::optional<std::string> chosen_recording_device_
       RTC_GUARDED_BY(worker_thread_);
 
   // Observer registered before the Platform ADM exists, stored for the same

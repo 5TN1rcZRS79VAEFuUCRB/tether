@@ -407,11 +407,11 @@ bool use_default_microphone() {
 #if defined(WEBRTC_WIN)
   // The everyday default, not the "communications" one: that can be a
   // headset's low-quality call mode.
-  bool done = device->SetRecordingDevice(
+  bool done = device->ChooseRecordingDevice(
                   webrtc::AudioDeviceModule::kDefaultDevice) == 0;
 #else
   // PulseAudio's list starts with the default.
-  bool done = device->SetRecordingDevice(0) == 0;
+  bool done = device->ChooseRecordingDevice(0) == 0;
 #endif
   if (recording) {
     done = device->InitRecording() == 0 && device->StartRecording() == 0 && done;
