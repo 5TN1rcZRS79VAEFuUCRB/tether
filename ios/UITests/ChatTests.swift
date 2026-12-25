@@ -108,6 +108,12 @@ final class ChatTests: XCTestCase {
             sleep(1)
             let after = lines()
             let moved = after.compactMap { line, y in before[line].map { y - $0 } }
+            // On a slow Mac the finger can seem to stay put, which opens the menu
+            // of the message under it.
+            if moved.isEmpty, app.buttons["Reply"].exists {
+                app.coordinate(withNormalizedOffset: CGVector(dx: 0.97, dy: 0.5)).tap()
+                XCTAssert(app.buttons["Reply"].waitForNonExistence(timeout: 10), "the menu closes")
+            }
             compared += moved.isEmpty ? 0 : 1
             // The first few points only start the scrolling.
             if moved.contains(where: { abs($0 - distance) > 30 }) { jumps += 1 }
