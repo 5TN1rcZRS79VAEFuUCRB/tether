@@ -151,6 +151,9 @@ fun App(tether: Tether) {
         val signedIn = client
         // Screen readers don't read the chat behind a call.
         val covered = (current != null && !callHidden) || incoming != null
+        // Nor does its keyboard stay over the call.
+        val focus = LocalFocusManager.current
+        LaunchedEffect(covered) { if (covered) focus.clearFocus() }
         Column(Modifier.fillMaxSize().then(if (covered) Modifier.clearAndSetSemantics {} else Modifier)) {
             if (bar && current != null) CallBar(current, tether.calls, onReturn = { current.hidden.value = false })
             // The bar already keeps clear of the status bar.
