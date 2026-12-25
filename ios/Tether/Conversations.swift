@@ -286,6 +286,7 @@ private struct ConversationRow: View {
     /// Get into the call that's going on, or back to it.
     let onJoin: (String) -> Void
     @Environment(AppModel.self) private var model
+    @Environment(\.dynamicTypeSize) private var textSize
 
     private var unread: UInt32 { isOpen && model.active ? 0 : conversation.unread }
 
@@ -310,7 +311,15 @@ private struct ConversationRow: View {
         return Text(verbatim: conversation.lastSender.map { "\($0): \(last)" } ?? last)
     }
 
+    private var time: some View {
+        Text(Date(timeIntervalSince1970: Double(conversation.lastActivity) / 1000).brief)
+            .font(.footnote)
+            .foregroundStyle(standsOut ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
+    }
+
     var body: some View {
+        // Beside very large text nothing else fits.
+        let large = textSize.isAccessibilitySize
         HStack(spacing: 12) {
             Avatar(name: conversation.title, size: 52, picture: model.picture(conversation.pictureId))
             VStack(alignment: .leading, spacing: 2) {
@@ -320,12 +329,10 @@ private struct ConversationRow: View {
                         Image(systemName: "bell.slash.fill").font(.caption).foregroundStyle(.secondary).accessibilityLabel(conversation.mutedNote ?? "Muted")
                     }
                     Spacer(minLength: 8)
-                    Text(Date(timeIntervalSince1970: Double(conversation.lastActivity) / 1000).brief)
-                        .font(.footnote)
-                        .foregroundStyle(standsOut ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
+                    if !large { time }
                 }
                 HStack {
-                    subtitle.font(.subheadline).foregroundStyle(standsOut ? .primary : .secondary)
+                    subtitle.font(.subheadline).foregroundStyle(standsOut ? .primary : .secondary).lineLimit(large ? 2 : 1)
                     Spacer(minLength: 8)
                     if conversation.pinned {
                         Image(systemName: "pin.fill").font(.caption).foregroundStyle(.secondary).accessibilityLabel("Pinned")
@@ -343,13 +350,18 @@ private struct ConversationRow: View {
                             .accessibilityLabel("Marked as unread")
                     }
                 }
+                if large { time }
             }
             .lineLimit(1)
             if let call = conversation.ongoingCall, conversation.state == .active {
+                let word = model.calls.active?.callId == call ? "Return" : "Join"
                 // With a look of its own, or a tap would open the chat.
                 Button { onJoin(call) } label: {
-                    Label(model.calls.active?.callId == call ? "Return" : "Join", systemImage: "phone.fill")
-                        .font(.subheadline.weight(.semibold))
+                    Group {
+                        if large { Image(systemName: "phone.fill") } else { Label(word, systemImage: "phone.fill") }
+                    }
+                    .font(.subheadline.weight(.semibold))
+                    .accessibilityLabel(word)
                 }
                 .buttonStyle(.borderedProminent)
                 .buttonBorderShape(.capsule)
