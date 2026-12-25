@@ -484,7 +484,7 @@ internal fun SearchBox(
     TextField(
         value = text,
         onValueChange = onText,
-        placeholder = { Text(prompt) },
+        placeholder = { Text(prompt, maxLines = 1, overflow = TextOverflow.Ellipsis) },
         leadingIcon = { Icon(Icons.Default.Search, null) },
         trailingIcon = when {
             busy -> ({ CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp) })
