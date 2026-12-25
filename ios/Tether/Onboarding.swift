@@ -112,7 +112,7 @@ private struct RestoreView: View {
                     .submitLabel(.go)
                     .onSubmit(submit)
                     Button(shown ? "Hide Key" : "Show Key", systemImage: shown ? "eye.slash" : "eye") { shown.toggle() }
-                        .labelStyle(.iconOnly)
+                        .labelStyle(.roomyIcon(10))
                         .buttonStyle(.borderless)
                 }
             } footer: {

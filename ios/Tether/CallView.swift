@@ -1,4 +1,5 @@
 import AVFoundation
+import AVKit
 import LiveKit
 import SwiftUI
 
@@ -22,6 +23,12 @@ struct CallView: View {
     @State private var corner = Corner()
     @State private var headerHeight: CGFloat = 0
     @State private var buttonsHeight: CGFloat = 0
+    /// With a headset or a car there's more to choose from than the speaker or
+    /// not: the icon of what the sound comes out of then.
+    @State private var output: String?
+
+    /// The largest text that fits in the round buttons and on the pictures.
+    fileprivate static let fits = DynamicTypeSize.xxxLarge
 
     private var full: Tile? { fullID.flatMap { id in call.tiles.first { $0.id == id } } }
     private var fullScreen: Bool { full != nil }
@@ -75,6 +82,7 @@ struct CallView: View {
                 .padding(.horizontal, 8)
             }
         }
+        .overlay(alignment: .bottomLeading) { if !shown, !call.microphone { mutedMark } }
         .environment(\.colorScheme, .dark)
         // The iPhone's own clock and battery are light on it, too.
         .preferredColorScheme(.dark)
@@ -110,6 +118,19 @@ struct CallView: View {
                 startPoint: .top, endPoint: .center
             )
         }
+    }
+
+    /// With the buttons out of the way, nothing else says so.
+    private var mutedMark: some View {
+        Image(systemName: "mic.slash.fill")
+            .font(.footnote)
+            .foregroundStyle(.black)
+            .frame(width: 34, height: 34)
+            .background(offRed, in: .circle)
+            .padding(16)
+            .allowsHitTesting(false)
+            .accessibilityLabel("You're muted")
+            .transition(.opacity)
     }
 
     // MARK: Just the two of you, or nobody else yet
@@ -186,7 +207,7 @@ struct CallView: View {
                         .padding(8)
                         .overlay { Circle().strokeBorder(speakingGreen, lineWidth: 4).opacity(duo.speaking ? 1 : 0) }
                         .animation(.easeOut(duration: 0.2), value: duo.speaking)
-                    Text(duo.name).font(.title.weight(.semibold)).lineLimit(1)
+                    Text(duo.name).font(.title.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.5)
                 }
                 .foregroundStyle(.white)
                 .padding(.horizontal, 32)
@@ -226,13 +247,13 @@ struct CallView: View {
                 HStack {
                     // Only what's in the label takes taps, so the room around the icon is too.
                     Button { call.hidden = true } label: {
-                        Image(systemName: "chevron.down").font(.title2).frame(width: 44, height: 44).contentShape(.rect)
+                        Image(systemName: "chevron.down").font(.title2).dynamicTypeSize(...Self.fits).frame(width: 44, height: 44).contentShape(.rect)
                     }
                     .accessibilityLabel("Back to Chat")
                     Spacer()
                     if call.camera {
                         Button(action: calls.switchCamera) {
-                            Image(systemName: "arrow.triangle.2.circlepath.camera").font(.title3).frame(width: 44, height: 44).contentShape(.rect)
+                            Image(systemName: "arrow.triangle.2.circlepath.camera").font(.title3).dynamicTypeSize(...Self.fits).frame(width: 44, height: 44).contentShape(.rect)
                         }
                         .accessibilityLabel("Switch Camera")
                     }
@@ -249,6 +270,8 @@ struct CallView: View {
         }
         .foregroundStyle(.white)
         .padding(.top, 4)
+        // The rest of the room is for the pictures.
+        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
     }
 
     private func note(_ text: String, _ color: Color) -> some View {
@@ -291,6 +314,7 @@ struct CallView: View {
         Button { setFullScreen(tile) } label: {
             Image(systemName: "arrow.up.left.and.arrow.down.right")
                 .font(small ? .footnote : .body)
+                .dynamicTypeSize(...Self.fits)
                 .frame(width: small ? 30 : 38, height: small ? 30 : 38)
                 .background(.black.opacity(0.55), in: .circle)
                 .foregroundStyle(.white)
@@ -325,6 +349,7 @@ struct CallView: View {
             Spacer()
             if controls { buttons(captions: false) }
         }
+        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
         .padding(16)
     }
 
@@ -391,8 +416,12 @@ struct CallView: View {
                 call.camera ? "Turn Camera Off" : "Turn Camera On", call.camera ? "video.fill" : "video.slash.fill",
                 fill: call.camera ? .white : nil, caption: captions ? "Camera" : nil, calls.toggleCamera
             )
-            // An iPad has no earpiece.
-            if !iPad {
+            if let output {
+                button("Audio", output, fill: nil, caption: captions ? "Audio" : nil) {}
+                    .accessibilityHidden(true)
+                    .overlay { OutputPicker().accessibilityLabel("Audio Output") }
+            } else if !iPad {
+                // An iPad has no earpiece.
                 button(
                     call.speaker ? "Use Earpiece" : "Use Speaker", call.speaker ? "speaker.wave.3.fill" : "speaker.fill",
                     fill: call.speaker ? .white : nil, caption: captions ? "Speaker" : nil, calls.toggleSpeaker
@@ -402,6 +431,21 @@ struct CallView: View {
         }
         .frame(maxWidth: 480)
         .padding(.vertical, 12)
+        .onAppear { output = Self.findOutput() }
+        .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.routeChangeNotification).receive(on: DispatchQueue.main)) { _ in
+            output = Self.findOutput()
+        }
+    }
+
+    private static func findOutput() -> String? {
+        let session = AVAudioSession.sharedInstance()
+        let now = session.currentRoute.outputs.map(\.portType)
+        let there = now + (session.availableInputs ?? []).map(\.portType)
+        let others: [AVAudioSession.Port] = [.bluetoothHFP, .bluetoothA2DP, .bluetoothLE, .headphones, .headsetMic, .usbAudio, .carAudio]
+        guard there.contains(where: { others.contains($0) }) else { return nil }
+        if now.contains(.builtInSpeaker) { return "speaker.wave.3.fill" }
+        if now.contains(.builtInReceiver) { return "iphone" }
+        return now.contains(.carAudio) ? "car.fill" : "earbuds"
     }
 
     /// `fill` when it stands out; `slashed` crosses the icon out, for symbols
@@ -429,8 +473,11 @@ struct CallView: View {
                 }
             }
             .contentShape(.rect)
+            .dynamicTypeSize(...Self.fits)
         }
         .accessibilityLabel(label)
+        // With larger text, holding a finger on it shows it large.
+        .accessibilityShowsLargeContentViewer { Label(label, systemImage: icon) }
         .frame(maxWidth: .infinity)
     }
 
@@ -448,8 +495,23 @@ struct CallView: View {
     }
 }
 
+/// Opens the iPhone's own list of what the sound can come out of, from
+/// whatever it lies on: it can't be opened any other way.
+private struct OutputPicker: UIViewRepresentable {
+    func makeUIView(context: Context) -> AVRoutePickerView {
+        let view = AVRoutePickerView()
+        view.tintColor = .clear
+        view.activeTintColor = .clear
+        view.prioritizesVideoDevices = false
+        return view
+    }
+
+    func updateUIView(_: AVRoutePickerView, context: Context) {}
+}
+
 /// The bar over the app while a call goes on behind it.
 struct CallBar: View {
+    static let green = Color(red: 0.12, green: 0.48, blue: 0.28)
     let call: Call
     @Environment(AppModel.self) private var model
 
@@ -496,7 +558,7 @@ struct CallBar: View {
         .padding(.leading)
         .padding(.trailing, 8)
         .frame(height: 52)
-        .background(Color(red: 0.12, green: 0.48, blue: 0.28))
+        .background(Self.green)
         .foregroundStyle(.white)
     }
 }
@@ -536,6 +598,8 @@ private struct Floating<Content: View>: View {
     let top: CGFloat
     let bottom: CGFloat
     let label: String
+    /// Suits a person, unless it's told another.
+    var size: CGSize?
     @ViewBuilder let content: Content
     let onTap: () -> Void
     @State private var drag = CGSize.zero
@@ -543,7 +607,7 @@ private struct Floating<Content: View>: View {
     var body: some View {
         GeometryReader { area in
             let wide = area.size.width > area.size.height
-            let size = wide ? CGSize(width: 160, height: 108) : CGSize(width: 108, height: 156)
+            let size = size ?? (wide ? CGSize(width: 160, height: 108) : CGSize(width: 108, height: 156))
             let x = corner.right ? area.size.width - size.width : 0
             let y = corner.low ? area.size.height - size.height - bottom : top
             content
@@ -572,6 +636,46 @@ private struct Floating<Content: View>: View {
                 .animation(.spring(duration: 0.35), value: bottom)
         }
         .padding(12)
+    }
+}
+
+/// What someone shows in the call, small, while you're in your chats: drag it
+/// to any corner, tap it to go back to the call.
+struct WatchedView: View {
+    let call: Call
+    @State private var corner = Corner()
+    /// Kept clear for the bars over and under a chat.
+    private static let top: CGFloat = 108, bottom: CGFloat = 64
+
+    /// A shared screen, or else someone's camera.
+    private var tile: Tile? {
+        call.tiles.first { !$0.local && $0.screen } ?? call.tiles.first { !$0.local && $0.video != nil }
+    }
+
+    var body: some View {
+        if let tile {
+            Floating(
+                corner: $corner, top: Self.top, bottom: Self.bottom,
+                label: tile.screen ? "Watching \(tile.name)" : "Watching \(tile.name)'s camera", size: size(tile)
+            ) {
+                TileView(tile: tile, fit: true, small: true, label: false)
+            } onTap: {
+                call.hidden = false
+            }
+            // Watching someone doesn't count as using the iPhone.
+            .onAppear { Awake.stay(true, for: ObjectIdentifier(WatchedView.self)) }
+            .onDisappear { Awake.stay(false, for: ObjectIdentifier(WatchedView.self)) }
+        }
+    }
+
+    /// The picture's own shape, about half as wide as an iPhone.
+    private func size(_ tile: Tile) -> CGSize {
+        let most: CGFloat = UIDevice.current.userInterfaceIdiom == .pad ? 320 : 192
+        guard let pixels = tile.video?.dimensions, pixels.width > 0, pixels.height > 0 else {
+            return CGSize(width: most, height: most * 9 / 16)
+        }
+        let scale = most / CGFloat(max(pixels.width, pixels.height))
+        return CGSize(width: CGFloat(pixels.width) * scale, height: CGFloat(pixels.height) * scale)
     }
 }
 
@@ -607,11 +711,14 @@ private struct TileView: View {
                 .background(.black.opacity(0.5), in: .rect(cornerRadius: 6))
                 .foregroundStyle(.white)
                 .padding(8)
+                // Any larger, and it covers who it's about.
+                .dynamicTypeSize(...CallView.fits)
             }
         }
         .overlay(alignment: .top) {
             if tile.undecryptable, !bare {
                 Text("Can't decrypt").font(.caption).padding(6).background(.red, in: .rect(cornerRadius: 6)).padding(8)
+                    .dynamicTypeSize(...CallView.fits)
             }
         }
         .clipShape(.rect(cornerRadius: bare ? 0 : 16))
@@ -640,6 +747,7 @@ private struct VolumeButton: View {
             Button { open = true } label: {
                 Image(systemName: volume == 0 ? "speaker.slash.fill" : volume <= 1 ? "speaker.wave.1.fill" : "speaker.wave.3.fill")
                     .font(.footnote)
+                    .dynamicTypeSize(...CallView.fits)
                     .frame(width: 34, height: 34)
                     .background(.black.opacity(0.55), in: .circle)
                     .foregroundStyle(.white)

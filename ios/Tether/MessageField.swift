@@ -156,6 +156,10 @@ struct MessageField: UIViewRepresentable {
     let onEdit: () -> Void
     /// Up arrow on a keyboard while the box is empty.
     var onUp: () -> Void = {}
+    /// Return on a keyboard. (The one on the screen starts a new line.)
+    var onReturn: () -> Void = {}
+    /// Escape, while there's something to call off.
+    var onEscape: (() -> Void)?
     /// Pictures pasted in, to be read.
     var onPasted: ([@Sendable () throws -> Outgoing]) -> Void = { _ in }
 
@@ -171,6 +175,8 @@ struct MessageField: UIViewRepresentable {
         context.coordinator.draft = draft
         context.coordinator.onEdit = onEdit
         view.onUp = onUp
+        view.onReturn = onReturn
+        view.onEscape = onEscape
         view.onPasted = onPasted
         view.isEditable = context.environment.isEnabled
     }
@@ -198,7 +204,24 @@ struct MessageField: UIViewRepresentable {
 
 final class GrowingTextView: UITextView {
     var onUp: () -> Void = {}
+    var onReturn: () -> Void = {}
+    var onEscape: (() -> Void)?
     var onPasted: ([@Sendable () throws -> Outgoing]) -> Void = { _ in }
+
+    /// Only a keyboard's own keys come here, not those on the screen. With
+    /// Shift, Return starts a new line as ever.
+    override var keyCommands: [UIKeyCommand]? {
+        // While writing Japanese, say, they choose among the suggestions.
+        guard markedTextRange == nil else { return super.keyCommands }
+        var mine = [UIKeyCommand(title: "Send", action: #selector(returned), input: "\r")]
+        if onEscape != nil { mine.append(UIKeyCommand(title: "Cancel", action: #selector(escaped), input: UIKeyCommand.inputEscape)) }
+        for command in mine { command.wantsPriorityOverSystemBehavior = true }
+        return mine + (super.keyCommands ?? [])
+    }
+
+    @objc private func returned() { onReturn() }
+
+    @objc private func escaped() { onEscape?() }
 
     override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
         if action == #selector(paste(_:)), UIPasteboard.general.hasImages { return isEditable }
