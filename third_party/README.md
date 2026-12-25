@@ -71,6 +71,11 @@ Each change is marked with a `Tether:` comment.
 - `webrtc-sys`: each packet of sound carries two spare copies of the ones
   before it, not one (`SpareCopiesFieldTrials` in
   `src/peer_connection_factory.cpp`).
+- `webrtc-sys`: how long the voices that arrive are held back is worked out by
+  `VoiceDelay` (`include/livekit/voice_delay.h`, `src/voice_delay.cpp`,
+  `src/peer_connection_factory.cpp`), not WebRTC's own `DelayManager`: only
+  what the network does again and again counts, so after a hiccup the voice
+  soon comes without delay again.
 - `webrtc-sys`: VP9 video goes through `LayeredVp9Encoder`
   (`include/livekit/layered_vp9_encoder.h`, `src/layered_vp9_encoder.cpp`,
   `src/video_encoder_factory.cpp`): libvpx as WebRTC uses it, but the biggest
@@ -98,6 +103,11 @@ Each change is marked with a `Tether:` comment.
   several sizes in it drops the bigger ones (`layered_encoding` in
   `src/room/track/local_video_track.rs`); LiveKit does that only for sizes
   sent apart.
+- `livekit`: a shared screen starts as carefully as a camera, at 1 Mbit/s at
+  most (`compute_start_bitrate_kbps` in `src/rtc_engine/peer_transport.rs`),
+  and a second later `try_more_soon` has WebRTC find out how much more the
+  connection carries. LiveKit starts it at its whole bitrate, which makes the
+  voice late over a slow upload.
 - `deep_filter`: only what's needed to run DeepFilterNet3 is here. The model
   is read once and shared by every stream (`DfPlans` in `src/tract.rs`), and
   a stream can forget the sound that's still inside (`forget`).
