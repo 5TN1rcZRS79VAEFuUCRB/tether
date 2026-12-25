@@ -111,6 +111,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -121,6 +122,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.keepScreenOn
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
@@ -234,7 +236,6 @@ fun Chat(
     /** The newest message when you were last at the bottom: what came after it is counted on the way down. */
     var lastSeen by remember(conversationId) { mutableStateOf<String?>(null) }
     var recorder by remember { mutableStateOf<VoiceRecorder?>(null) }
-    var recordedMs by remember { mutableStateOf(0L) }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val picks = remember(conversationId) { tether.picks(conversationId) }
@@ -298,12 +299,6 @@ fun Chat(
     }
     val askMicrophone = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) startRecording() else error = "Tether needs the microphone to record."
-    }
-    LaunchedEffect(recorder) {
-        while (true) {
-            recordedMs = recorder?.elapsedMs() ?: break
-            delay(250)
-        }
     }
     DisposableEffect(conversationId) {
         // Several voice messages in a row play one after another.
@@ -585,7 +580,7 @@ fun Chat(
                     onEditLast = {
                         messages.firstOrNull { editable(it) }?.let { editing = it; replyingTo = null }
                     },
-                    recordingMs = recorder?.let { recordedMs },
+                    recorder = recorder,
                     onRecord = {
                         val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
                             PackageManager.PERMISSION_GRANTED
@@ -1476,7 +1471,8 @@ private fun Composer(
     onCancelReply: () -> Unit,
     /** Up on a keyboard, in an empty box: change your last message. */
     onEditLast: () -> Unit,
-    recordingMs: Long?,
+    /** Running while a voice message is recorded. */
+    recorder: VoiceRecorder?,
     onRecord: () -> Unit,
     onCancelRecording: () -> Unit,
     onSendRecording: () -> Unit,
@@ -1487,6 +1483,9 @@ private fun Composer(
 ) {
     val focus = remember { FocusRequester() }
     val draft = field.text.toString()
+    /** The microphone button is held down. Let go early, or slid up, it records by itself. */
+    var held by remember { mutableStateOf(false) }
+    var slid by remember { mutableFloatStateOf(0f) }
     val take by rememberUpdatedState(picks::add)
     val pasted = remember {
         ReceiveContentListener { content ->
@@ -1529,15 +1528,6 @@ private fun Composer(
         error?.let {
             Text(it, Modifier.padding(horizontal = 16.dp).semantics { liveRegion = LiveRegionMode.Polite }, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
         }
-        if (recordingMs != null) {
-            Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onCancelRecording) { Icon(Icons.Default.Delete, "Throw Away the Recording") }
-                Text("●", color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(horizontal = 8.dp))
-                Text("Recording ${formatDuration(recordingMs)}", Modifier.weight(1f))
-                FilledIconButton(onSendRecording) { Icon(Icons.AutoMirrored.Filled.Send, "Send") }
-            }
-            return@Column
-        }
         // "@" and the start of a name, right before the cursor: whom it could be.
         val typed = draft.take(field.selection.start)
         val mention = Regex("(?:^|\\s)@([A-Za-z0-9_.]*)$").find(typed)?.groupValues?.get(1)?.lowercase()
@@ -1572,6 +1562,11 @@ private fun Composer(
         if (picks.any) PickedRow(picks, onLook)
         // The buttons stay at the bottom as the text grows.
         Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.Bottom) {
+            if (recorder != null && !held) {
+                RecordingBar(recorder, false, 0f, onCancelRecording, Modifier.weight(1f))
+            } else Box(Modifier.weight(1f)) {
+            // Under the recording it's still there: the keyboard would go with it, and the button from under the finger.
+            Row(Modifier.alpha(if (recorder != null) 0f else 1f), verticalAlignment = Alignment.Bottom) {
             var attaching by remember { mutableStateOf(false) }
             IconButton({ attaching = true }, Modifier.padding(bottom = 4.dp), enabled = enabled) {
                 Icon(Icons.Default.Add, "Send a File")
@@ -1605,13 +1600,17 @@ private fun Composer(
                     }
                 },
             )
-            if (draft.isBlank() && !picks.any) {
-                FilledIconButton(onRecord, Modifier.padding(start = 8.dp, bottom = 4.dp).size(48.dp), enabled = enabled) {
-                    Icon(Icons.Default.Mic, "Record a Voice Message")
-                }
+            }
+            if (recorder != null) RecordingBar(recorder, true, slid, onCancelRecording, Modifier.matchParentSize())
+            }
+            val beside = Modifier.padding(start = 8.dp, bottom = 4.dp)
+            if (held || recorder == null && draft.isBlank() && !picks.any) {
+                RecordButton(recorder, held, enabled, onRecord, { held = it }, { slid = it }, onCancelRecording, onSendRecording, beside)
+            } else if (recorder != null) {
+                FilledIconButton(onSendRecording, beside.size(48.dp)) { Icon(Icons.AutoMirrored.Filled.Send, "Send") }
             } else {
                 // Once everything that's meant to go is ready.
-                FilledIconButton(onSend, Modifier.padding(start = 8.dp, bottom = 4.dp).size(48.dp), enabled = enabled && picks.preparing.isEmpty()) {
+                FilledIconButton(onSend, beside.size(48.dp), enabled = enabled && picks.preparing.isEmpty()) {
                     Icon(Icons.AutoMirrored.Filled.Send, "Send")
                 }
             }

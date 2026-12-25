@@ -1,5 +1,8 @@
 package xyz.t3500000.tether.ui
 
+import kotlin.math.log10
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.Canvas
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -13,21 +16,33 @@ import android.os.Build
 import android.os.SystemClock
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
@@ -37,17 +52,29 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.core.content.edit
 import java.io.File
@@ -103,6 +130,12 @@ class VoiceRecorder(context: Context) {
     }
 
     fun elapsedMs(): Long = SystemClock.elapsedRealtime() - startedAt
+
+    /** How loud it got since this was last asked, of 1: quiet talk is well above 0, as ears have it. */
+    fun loudness(): Float {
+        val most = runCatching { recorder.maxAmplitude }.getOrDefault(0)
+        return if (most <= 0) 0f else (1f + 20f * log10(most / 32767f) / 50f).coerceIn(0f, 1f)
+    }
 
     /** Stop and hand back the recording and how long it lasts; null if it was too short. */
     fun finish(): Pair<ByteArray, Long>? {
@@ -325,6 +358,165 @@ fun formatDuration(milliseconds: Long): String {
     val seconds = (milliseconds + 500) / 1000
     return "%d:%02d".format(seconds / 60, seconds % 60)
 }
+
+/** In place of the message box while it records: for how long, whether it hears you, and the way out. */
+@Composable
+internal fun RecordingBar(
+    recorder: VoiceRecorder,
+    /** The button is held down, and lets go to send. */
+    held: Boolean,
+    /** How far the finger has slid towards throwing it away, of 1. */
+    slid: Float,
+    onCancel: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    var elapsed by remember(recorder) { mutableLongStateOf(0L) }
+    val levels = remember(recorder) { mutableStateListOf<Float>() }
+    LaunchedEffect(recorder) {
+        while (true) {
+            elapsed = recorder.elapsedMs()
+            levels += recorder.loudness()
+            if (levels.size > LEVELS) levels.removeAt(0)
+            delay(80)
+        }
+    }
+    val red = MaterialTheme.colorScheme.error
+    val time = formatDuration(elapsed)
+    Row(modifier.heightIn(min = 56.dp), verticalAlignment = Alignment.CenterVertically) {
+        if (!held) IconButton(onCancel) { Icon(Icons.Default.Delete, "Throw Away the Recording") }
+        Box(Modifier.padding(start = if (held) 16.dp else 4.dp).size(10.dp).background(red, CircleShape))
+        Text(
+            time,
+            Modifier.padding(horizontal = 10.dp).semantics { contentDescription = "Recording, $time" },
+            style = MaterialTheme.typography.bodyLarge.copy(fontFeatureSettings = "tnum"),
+        )
+        val color = MaterialTheme.colorScheme.primary
+        Canvas(Modifier.weight(1f).height(32.dp)) {
+            // The newest at the right, moving to the left.
+            val step = 5.dp.toPx()
+            val thick = 3.dp.toPx()
+            levels.asReversed().forEachIndexed { index, level ->
+                val x = size.width - thick / 2 - index * step
+                if (x < 0f) return@forEachIndexed
+                val tall = (size.height - thick) * level / 2
+                drawLine(color, Offset(x, size.height / 2 - tall), Offset(x, size.height / 2 + tall), thick, StrokeCap.Round)
+            }
+        }
+        if (held) {
+            Row(
+                Modifier.graphicsLayer {
+                    translationX = -slid * 48.dp.toPx()
+                    alpha = 1f - 0.7f * slid
+                }.padding(start = 12.dp, end = 20.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("Slide to cancel", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium, maxLines = 1)
+            }
+        }
+    }
+}
+
+/** As many as fit on the widest phone. */
+private const val LEVELS = 160
+
+/** Let go sooner than this, it was a tap. */
+private const val TAP_MS = 350L
+
+/**
+ * Records while it's held down, and letting go sends it. Sliding away from it
+ * throws the recording away, and sliding up lets it go on by itself, as a tap does.
+ */
+@Composable
+internal fun RecordButton(
+    /** What it's recording to: none if that didn't start. */
+    recorder: VoiceRecorder?,
+    held: Boolean,
+    enabled: Boolean,
+    onRecord: () -> Unit,
+    onHeld: (Boolean) -> Unit,
+    onSlid: (Float) -> Unit,
+    onCancel: () -> Unit,
+    onSend: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val touch = LocalHapticFeedback.current
+    val now by rememberUpdatedState(recorder)
+    val record by rememberUpdatedState(onRecord)
+    val cancel by rememberUpdatedState(onCancel)
+    val send by rememberUpdatedState(onSend)
+    val away = if (LocalLayoutDirection.current == LayoutDirection.Rtl) 1f else -1f
+    val recording = recorder != null && held
+    val large by animateFloatAsState(if (recording) 1.5f else 1f, label = "held")
+    Box(
+        modifier.pointerInput(enabled, away) {
+            if (!enabled) return@pointerInput
+            awaitEachGesture {
+                // Before the button gets it, which is there for keyboards and screen readers.
+                val down = awaitFirstDown(pass = PointerEventPass.Initial)
+                down.consume()
+                touch.performHapticFeedback(HapticFeedbackType.ContextClick)
+                onHeld(true)
+                try {
+                    record()
+                    while (true) {
+                        val change = awaitPointerEvent(PointerEventPass.Initial).changes.firstOrNull { it.id == down.id } ?: break
+                        if (!change.pressed) {
+                            // Taken away, by a call say, it goes on by itself.
+                            val letGo = !change.isConsumed && change.uptimeMillis - down.uptimeMillis >= TAP_MS
+                            if (letGo && now != null) send()
+                            break
+                        }
+                        change.consume()
+                        val moved = change.position - down.position
+                        val slid = moved.x * away / CANCEL_AT.toPx()
+                        onSlid(slid.coerceIn(0f, 1f))
+                        if (slid >= 1f) {
+                            touch.performHapticFeedback(HapticFeedbackType.Reject)
+                            cancel()
+                            break
+                        }
+                        if (-moved.y >= LOCK_AT.toPx()) {
+                            touch.performHapticFeedback(HapticFeedbackType.ToggleOn)
+                            break
+                        }
+                    }
+                } finally {
+                    onHeld(false)
+                    onSlid(0f)
+                }
+            }
+        },
+        contentAlignment = Alignment.BottomCenter,
+    ) {
+        if (recording) {
+            // Over the messages, out of the way of the finger.
+            Column(
+                Modifier.requiredSize(40.dp, 76.dp).offset(y = (-94).dp)
+                    .background(MaterialTheme.colorScheme.surfaceContainerHigh, CircleShape).padding(vertical = 10.dp),
+                Arrangement.SpaceBetween,
+                Alignment.CenterHorizontally,
+            ) {
+                Icon(Icons.Outlined.Lock, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                Icon(Icons.Default.KeyboardArrowUp, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+        FilledIconButton(
+            onRecord,
+            Modifier.size(48.dp).graphicsLayer {
+                scaleX = large
+                scaleY = large
+            },
+            enabled = enabled,
+        ) { Icon(Icons.Default.Mic, "Record a Voice Message") }
+    }
+}
+
+/** How far to slide from the button to throw a recording away, */
+private val CANCEL_AT = 120.dp
+
+/** and up, to let it go on by itself. */
+private val LOCK_AT = 72.dp
 
 @Composable
 fun VoiceMessage(client: TetherClient, attachment: Attachment) {
