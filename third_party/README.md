@@ -57,6 +57,11 @@ Each change is marked with a `Tether:` comment.
 - `webrtc-sys`: each packet of sound carries two spare copies of the ones
   before it, not one (`SpareCopiesFieldTrials` in
   `src/peer_connection_factory.cpp`).
+- `webrtc-sys`: how long the voices that arrive are held back is worked out by
+  `VoiceDelay` (`include/livekit/voice_delay.h`, `src/voice_delay.cpp`,
+  `src/peer_connection_factory.cpp`), not WebRTC's own `DelayManager`: only
+  what the network does again and again counts, so after a hiccup the voice
+  soon comes without delay again.
 - `webrtc-sys`: VP9 video goes through `LayeredVp9Encoder`
   (`include/livekit/layered_vp9_encoder.h`, `src/layered_vp9_encoder.cpp`,
   `src/video_encoder_factory.cpp`): libvpx as WebRTC uses it, but the biggest
