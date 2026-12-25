@@ -7,7 +7,7 @@
 
 use std::collections::BTreeSet;
 
-use openmls::prelude::{tls_codec::Deserialize as _, *};
+use openmls::prelude::{hash_ref::ProposalRef, tls_codec::Deserialize as _, *};
 use openmls_rust_crypto::RustCrypto;
 use openmls_traits::public_storage::PublicStorageProvider as _;
 use rusqlite::{Connection, OptionalExtension, params};
@@ -46,6 +46,22 @@ pub struct Delivery {
     /// Only to take back notifications this device shows for the
     /// conversation: its owner read it on another device.
     pub tidy: bool,
+}
+
+impl Delivery {
+    pub fn new(device_id: &str, seq: u64, group_id: &str) -> Self {
+        Self {
+            device_id: device_id.to_owned(),
+            seq,
+            group_id: group_id.to_owned(),
+            ring: false,
+            quiet: false,
+            announce: false,
+            own: false,
+            held: None,
+            tidy: false,
+        }
+    }
 }
 
 /// What's needed to tell later whether a held message was looked at.
@@ -187,17 +203,7 @@ pub fn enqueue_at(
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
         params![device_id, kind, group_id, sender.user_id, sender.device_id, payload, server_time],
     )?;
-    Ok(Delivery {
-        device_id: device_id.to_owned(),
-        seq: connection.last_insert_rowid() as u64,
-        group_id: group_id.to_owned(),
-        ring,
-        quiet: false,
-        announce: false,
-        own: false,
-        held: None,
-        tidy: false,
-    })
+    Ok(Delivery { ring, ..Delivery::new(device_id, connection.last_insert_rowid() as u64, group_id) })
 }
 
 /// Take a device that's gone out of every conversation, and have the people
@@ -550,16 +556,23 @@ pub fn application_message(
     if !is_member(&transaction, group_id_hex, &caller.device_id)? {
         return Err(AppError::forbidden("not_member", "You're not in this group."));
     }
-    let recipients: Vec<(String, Option<String>)> = transaction
+    // Whoever blocked the sender gets it like everything else, as what comes
+    // after may build on it, but their phone mustn't ring or buzz for it.
+    let recipients: Vec<(String, Option<String>, bool)> = transaction
         .prepare(
-            "SELECT m.device_id, d.user_id FROM group_members m LEFT JOIN devices d ON d.device_id = m.device_id
+            "SELECT m.device_id, d.user_id,
+                    EXISTS (SELECT 1 FROM blocks WHERE user_id = d.user_id AND blocked_user_id = ?3)
+             FROM group_members m LEFT JOIN devices d ON d.device_id = m.device_id
              WHERE m.group_id = ?1 AND m.device_id != ?2",
         )?
-        .query_map(params![group_id_hex, caller.device_id], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .query_map(params![group_id_hex, caller.device_id, caller.user_id], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })?
         .collect::<Result<_, _>>()?;
     let server_time = message_time();
     let mut deliveries = Vec::new();
-    for (device_id, user_id) in recipients {
+    for (device_id, user_id, blocked) in recipients {
+        let (ring, quiet) = (ring && !blocked, request.quiet || blocked);
         let own = user_id.as_ref() == Some(&caller.user_id);
         let used = |here: bool| {
             in_use
@@ -577,8 +590,8 @@ pub fn application_message(
             ring,
             server_time,
         )?;
-        delivery.quiet = request.quiet && !ring;
-        let worth_announcing = !request.quiet && !request.background && !own;
+        delivery.quiet = quiet && !ring;
+        let worth_announcing = !quiet && !request.background && !own;
         delivery.announce = worth_announcing && !silent;
         if let Some(user_id) = user_id.as_ref().filter(|_| worth_announcing && silent) {
             delivery.held = Some(Held { user_id: user_id.clone(), group_id: group_id_hex.to_owned(), server_time });
@@ -591,8 +604,11 @@ pub fn application_message(
                 .collect();
             tracing::info!(device = short(&device_id), in_use = ?busy, "message kept quiet: another of their devices is in use");
         }
-        if silent {
-            transaction.execute("UPDATE inbox SET silent = 1 WHERE seq = ?1", params![delivery.seq as i64])?;
+        if silent || worth_announcing {
+            transaction.execute(
+                "UPDATE inbox SET silent = ?2, announce = ?3 WHERE seq = ?1",
+                params![delivery.seq as i64, silent, worth_announcing],
+            )?;
         }
         delivery.own = own;
         deliveries.push(delivery);

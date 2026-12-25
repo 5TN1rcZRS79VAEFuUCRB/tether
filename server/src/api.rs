@@ -239,6 +239,9 @@ impl AppState {
         let device = crate::ds::short(&delivery.device_id).to_owned();
         if self.activity.since(&held.user_id, &held.group_id, held.server_time) {
             tracing::info!(device, "held message was seen elsewhere");
+            // So it isn't announced either when the server is started again.
+            let seen = "UPDATE inbox SET announce = 0 WHERE seq = ?1";
+            let _ = self.db.call(move |connection| Ok(connection.execute(seen, params![delivery.seq as i64])?)).await;
             return;
         }
         let (device_id, seq) = (delivery.device_id.clone(), delivery.seq as i64);
@@ -260,6 +263,47 @@ impl AppState {
         delivery.announce = true;
         self.shown.add(&delivery.device_id, &delivery.group_id);
         self.pusher.wake(&self.db, &delivery).await;
+    }
+
+    /// What a phone was still to be told of when the server was stopped: held
+    /// back, put off, or the push service couldn't take it just then.
+    /// `last` is the newest item from before that.
+    pub async fn announce_waiting(self, last: i64) {
+        // The ones with the app open come back and fetch it by themselves.
+        tokio::time::sleep(Duration::from_secs(self.config.push.taken_seconds)).await;
+        let since = now_ms() - 24 * 3600 * 1000;
+        let waiting = self
+            .db
+            .call(move |connection| {
+                let transaction = connection.transaction()?;
+                let waiting: Vec<(String, i64, String)> = transaction
+                    .prepare(
+                        "SELECT d.device_id, MAX(i.seq), i.group_id FROM devices d
+                         JOIN inbox i ON i.device_id = d.device_id AND i.announce = 1
+                         WHERE d.push_service IS NOT NULL AND i.server_time > ?1 AND i.seq <= ?2 GROUP BY d.device_id",
+                    )?
+                    .query_map(params![since, last], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+                    .collect::<Result<_, _>>()?;
+                for (device_id, seq, _) in &waiting {
+                    // Nobody knows any more whether it was seen elsewhere.
+                    transaction.execute(
+                        "UPDATE inbox SET silent = 0 WHERE device_id = ?1 AND seq <= ?2 AND announce = 1",
+                        params![device_id, seq],
+                    )?;
+                }
+                transaction.commit()?;
+                Ok(waiting)
+            })
+            .await;
+        for (device_id, seq, group_id) in waiting.unwrap_or_default() {
+            tracing::info!(
+                device = crate::ds::short(&device_id),
+                "announcing what waited while the server was stopped"
+            );
+            self.shown.add(&device_id, &group_id);
+            let delivery = Delivery { announce: true, ..Delivery::new(&device_id, seq as u64, &group_id) };
+            self.pusher.wake(&self.db, &delivery).await;
+        }
     }
 
     /// Devices aren't in these conversations any more, so neither in their
@@ -1870,20 +1914,34 @@ async fn register_push(
     if request.service.starts_with("apns") && !(hex(&request.token) && hex(&request.voip_token)) {
         return Err(AppError::bad_request("bad_token", "That isn't an APNs token."));
     }
+    if [&request.token, &request.voip_token].into_iter().flatten().any(|token| token.len() > 4096) {
+        return Err(AppError::bad_request("bad_token", "That's too long for a push token."));
+    }
     state
         .db
         .call(move |connection| {
+            let transaction = connection.transaction()?;
+            // A token is one app on one phone. If another device had it, that
+            // was this phone before it was set up again: it would get pushes
+            // for both, and for what it can't fetch any more.
+            for (column, token) in [("push_token", &request.token), ("voip_token", &request.voip_token)] {
+                transaction.execute(
+                    &format!("UPDATE devices SET {column} = NULL WHERE {column} = ?1 AND device_id != ?2"),
+                    params![token, caller.device_id],
+                )?;
+            }
             // iOS hands out the message and call tokens one at a time, so an
             // iPhone may register with only one of them. That mustn't erase
             // the other: no messages would be announced until the app is next
             // opened. One that stops working is forgotten when Apple says so.
-            connection.execute(
+            transaction.execute(
                 "UPDATE devices SET push_service = ?2,
                      push_token = CASE WHEN ?2 LIKE 'apns%' THEN COALESCE(?3, push_token) ELSE ?3 END,
                      voip_token = CASE WHEN ?2 LIKE 'apns%' THEN COALESCE(?4, voip_token) ELSE ?4 END
                  WHERE device_id = ?1",
                 params![caller.device_id, request.service, request.token, request.voip_token],
             )?;
+            transaction.commit()?;
             Ok(())
         })
         .await?;

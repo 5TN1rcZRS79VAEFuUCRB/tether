@@ -73,6 +73,13 @@ pub async fn serve_until(
     stop: impl Future<Output = ()> + Send + 'static,
 ) -> anyhow::Result<()> {
     tokio::spawn(cleanup(state.clone()));
+    let last = state
+        .db
+        .call(|connection| Ok(connection.query_row("SELECT COALESCE(MAX(seq), 0) FROM inbox", [], |row| row.get(0))?));
+    match last.await {
+        Ok(last) => drop(tokio::spawn(state.clone().announce_waiting(last))),
+        Err(error) => tracing::warn!("couldn't look what's waiting: {}", error.body.message),
+    }
     if let Some(repo) = state.config.updates.github_repo.clone() {
         tokio::spawn(state.releases.clone().watch(repo, state.http.clone()));
     }

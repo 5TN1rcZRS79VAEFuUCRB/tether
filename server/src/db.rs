@@ -195,6 +195,17 @@ CREATE TABLE reached (
     PRIMARY KEY (user_id, other_user_id)
 );
 "#,
+    // What's looked up by these without going through all of them, and the
+    // messages a phone is still to be told of, for when the server stops
+    // before that.
+    r#"
+CREATE INDEX sessions_device ON sessions(device_id);
+CREATE INDEX blobs_owner ON blobs(owner_user_id);
+CREATE INDEX blocks_blocked ON blocks(blocked_user_id);
+CREATE INDEX links_expiry ON links(expires_at);
+ALTER TABLE inbox ADD COLUMN announce INTEGER NOT NULL DEFAULT 0;
+CREATE INDEX inbox_announce ON inbox(device_id, seq) WHERE announce = 1;
+"#,
 ];
 
 /// Milliseconds since the Unix epoch.
