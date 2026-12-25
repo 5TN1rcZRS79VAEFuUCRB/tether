@@ -10,7 +10,7 @@ use std::{
 };
 
 use openmls_sqlite_storage::{Codec, SqliteStorageProvider};
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
 use crate::error::{AppError, AppResult};
 
@@ -205,8 +205,13 @@ pub fn now_ms() -> i64 {
 impl Db {
     pub fn open(path: &Path) -> anyhow::Result<Self> {
         let mut connection = Connection::open(path)?;
-        connection
-            .execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON;")?;
+        // An admin command may be writing too. One that only starts to write
+        // halfway wouldn't wait for that, but fail.
+        connection.set_transaction_behavior(TransactionBehavior::Immediate);
+        // FULL, so that a power cut takes back nothing that was accepted: if a
+        // group's last change were gone, its people's devices would be ahead
+        // of it for good.
+        connection.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON;")?;
         migrate(&mut connection)?;
         Ok(Self(Arc::new(Mutex::new(connection))))
     }
