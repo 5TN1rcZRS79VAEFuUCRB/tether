@@ -686,7 +686,10 @@ final class ChatTests: XCTestCase {
         let sent = app.buttons.matching(identifier: "Play")
         wait(microphone, 10)
         let place = microphone.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        let window = app.windows.firstMatch.frame
         place.press(forDuration: 1.5, thenDragTo: place.withOffset(CGVector(dx: 0, dy: -120)))
+        // An iPad makes the window smaller by its corner.
+        XCTAssertEqual(app.windows.firstMatch.frame, window, "sliding is for the microphone")
         guard throwAway.waitForExistence(timeout: 5) else {
             shot("13-not-recording")
             // A Mac with nothing to record from.
@@ -705,6 +708,7 @@ final class ChatTests: XCTestCase {
         shot("13-thrown-away")
         XCTAssertFalse(throwAway.exists, "it's over")
         XCTAssertEqual(sent.count, 1, "slid to the left, nothing goes out")
+        XCTAssertEqual(app.windows.firstMatch.frame, window, "sliding is for the microphone")
         place.press(forDuration: 2.5)
         wait(sent.element(boundBy: 1), 15)
         shot("13-recorded")
