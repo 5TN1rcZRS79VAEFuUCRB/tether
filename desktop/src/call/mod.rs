@@ -5,6 +5,7 @@
 
 mod capture;
 pub mod engine;
+pub mod keys;
 pub mod priority;
 pub mod ring;
 mod screen;
@@ -61,6 +62,8 @@ pub struct Calls {
     ringing: RefCell<Option<Ringing>>,
     /// Leaving, and telling the others: quitting waits for it.
     finishing: RefCell<Vec<tokio::task::JoinHandle<()>>>,
+    /// Keys that work whatever has the keyboard, during a call.
+    keys: RefCell<Option<keys::Held>>,
 }
 
 /// What the main window shows of a call.
@@ -136,6 +139,7 @@ impl Calls {
             active: RefCell::default(),
             ringing: RefCell::default(),
             finishing: RefCell::default(),
+            keys: RefCell::default(),
         })
     }
 
@@ -235,7 +239,7 @@ impl Calls {
         active.window.hang_up.connect_clicked(clone!(
             #[weak(rename_to = calls)]
             self,
-            move |_| calls.hang_up(None)
+            move |_| calls.leave()
         ));
         active.window.microphone.connect_toggled(clone!(
             #[weak]
@@ -289,6 +293,7 @@ impl Calls {
             bar: active.window.bar.clone().upcast(),
         }));
         *self.active.borrow_mut() = Some(active.clone());
+        self.hold_keys();
 
         let calls = self.clone();
         glib::spawn_future_local(async move {
@@ -803,6 +808,23 @@ impl Calls {
         }
     }
 
+    /// Leave because someone pressed it. If the others go on without them,
+    /// it may have been a slip: there's a way back in.
+    fn leave(self: &Rc<Self>) {
+        let Some(active) = self.active.borrow().clone() else { return };
+        let call_id = active.call_id.borrow().clone().filter(|_| !active.dm && active.window.people() > 0);
+        self.hang_up(None);
+        let (Some(call_id), Some(ui)) = (call_id, self.ui()) else { return };
+        let conversation_id = active.conversation_id.clone();
+        let toast = adw::Toast::builder().title("You left the call").button_label("Join Again").timeout(8).build();
+        toast.connect_button_clicked(clone!(
+            #[weak(rename_to = calls)]
+            self,
+            move |_| calls.join(&conversation_id, &call_id)
+        ));
+        ui.add_toast(toast);
+    }
+
     /// Leave the current call. In a DM, or as the last one in the room, end
     /// it so nobody keeps ringing.
     pub fn hang_up(self: &Rc<Self>, _reason: Option<&str>) {
@@ -810,6 +832,7 @@ impl Calls {
         active.over.set(true);
         active.hung_up.notify_one();
         active.ringback.borrow_mut().take();
+        self.let_go_of_keys();
         // By what's on screen: while reconnecting, the room itself is empty.
         // Who never got into someone else's call can't tell who's there.
         let alone = active.window.people() == 0 && (active.started.get() || active.connected.get().is_some());
@@ -1021,7 +1044,7 @@ impl Calls {
             Press::Deafen => toggle(&window.deafen),
             Press::Camera => toggle(&window.camera),
             Press::Share => toggle(&window.screen),
-            Press::Leave => self.hang_up(None),
+            Press::Leave => self.leave(),
             Press::FullScreen if window.root.is_mapped() => window.full_screen_pressed(),
             Press::FullScreen => {}
         }
@@ -1030,6 +1053,40 @@ impl Calls {
     /// In a call, or someone's calling.
     pub fn busy(&self) -> bool {
         self.in_call() || self.ringing.borrow().is_some()
+    }
+
+    /// During a call, take the keys that work everywhere, if they're wanted.
+    pub fn hold_keys(self: &Rc<Self>) {
+        self.let_go_of_keys();
+        if !self.in_call() || !keys::wanted() {
+            return;
+        }
+        let (pressed, presses) = async_channel::unbounded();
+        *self.keys.borrow_mut() = Some(keys::hold(pressed));
+        let calls = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            while let Ok(press) = presses.recv().await {
+                let Some(calls) = calls.upgrade() else { break };
+                calls.pressed_anywhere(press);
+            }
+        });
+    }
+
+    pub fn let_go_of_keys(&self) {
+        self.keys.take();
+    }
+
+    /// Pressed with a game in front, most likely: a sound says that it worked.
+    fn pressed_anywhere(self: &Rc<Self>, press: Press) {
+        self.press(press);
+        let Some(active) = self.active.borrow().clone() else { return };
+        let window = &active.window;
+        ring::play(match press {
+            Press::Deafen if window.deafen.is_active() => Sound::Deafened,
+            Press::Deafen => Sound::Undeafened,
+            _ if window.microphone.is_active() => Sound::Unmuted,
+            _ => Sound::Muted,
+        });
     }
 
     pub fn in_call(&self) -> bool {

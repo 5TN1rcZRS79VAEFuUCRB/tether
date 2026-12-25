@@ -69,8 +69,10 @@ See the [privacy policy](PRIVACY.md) for what the server keeps.
   encryption. The media key comes from the conversation's MLS state, and
   changes whenever members do. The server only hands call tokens to members.
   Your own picture sits in a corner you can drag it to, a shared screen gets
-  the room by itself, and whoever is talking has a green ring. On Android,
-  someone's picture stays in a small window when you go to another app.
+  the room by itself, and whoever is talking has a green ring. On a computer,
+  keys of your choice mute and deafen you while a game has the keyboard. On
+  Android, someone's picture stays in a small window when you go to another
+  app.
 - **On the device**, everything is kept in a SQLCipher database whose key lives
   in the platform's key store.
 - **Notifications** say what a message says, show its photo and who it's from,

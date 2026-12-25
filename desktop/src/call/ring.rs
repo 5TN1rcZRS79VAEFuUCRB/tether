@@ -1,6 +1,6 @@
 //! Tether's sounds: the ringtone, what the caller hears while it rings,
-//! someone coming or going, a new message, and one to try the speakers with. All
-//! made in code and played through GStreamer.
+//! someone coming or going, muting and deafening, a new message, and one to try
+//! the speakers with. All made in code and played through GStreamer.
 
 use gst::prelude::*;
 
@@ -12,6 +12,11 @@ pub enum Sound {
     Ringback,
     Joined,
     Left,
+    /// You muted yourself out of sight of the button. The four only you hear.
+    Muted,
+    Unmuted,
+    Deafened,
+    Undeafened,
     /// A message came.
     Message,
     /// To hear which speakers it comes from.
@@ -76,6 +81,10 @@ fn sound_file(sound: Sound) -> Option<std::path::PathBuf> {
         Sound::Ringback => "ringback-v1.wav",
         Sound::Joined => "joined-v1.wav",
         Sound::Left => "left-v1.wav",
+        Sound::Muted => "muted-v1.wav",
+        Sound::Unmuted => "unmuted-v1.wav",
+        Sound::Deafened => "deafened-v1.wav",
+        Sound::Undeafened => "undeafened-v1.wav",
         Sound::Message => "message-v1.wav",
         Sound::Test => "test-v1.wav",
     };
@@ -102,6 +111,15 @@ fn wav(sound: Sound) -> Vec<u8> {
         Sound::Ringback => (4.5, &[(0.0, 1.5, &[440.0, 480.0], 3000.0)]),
         Sound::Joined => (1.0, &[(0.0, 0.12, &[523.0], 4000.0), (0.12, 0.32, &[784.0], 4000.0)]),
         Sound::Left => (1.0, &[(0.0, 0.12, &[523.0], 4000.0), (0.12, 0.32, &[349.0], 4000.0)]),
+        // Down is off and up is on, shorter than someone coming or going.
+        Sound::Muted => (1.0, &[(0.0, 0.07, &[660.0], 3500.0), (0.08, 0.17, &[440.0], 3500.0)]),
+        Sound::Unmuted => (1.0, &[(0.0, 0.07, &[440.0], 3500.0), (0.08, 0.17, &[660.0], 3500.0)]),
+        Sound::Deafened => {
+            (1.0, &[(0.0, 0.07, &[660.0], 3500.0), (0.08, 0.15, &[440.0], 3500.0), (0.16, 0.25, &[294.0], 3500.0)])
+        }
+        Sound::Undeafened => {
+            (1.0, &[(0.0, 0.07, &[294.0], 3500.0), (0.08, 0.15, &[440.0], 3500.0), (0.16, 0.25, &[660.0], 3500.0)])
+        }
         // Short, soft and higher than what calls make.
         Sound::Message => (1.0, &[(0.0, 0.07, &[1047.0], 3500.0), (0.09, 0.24, &[1568.0], 3000.0)]),
         // Long enough for speakers that take a moment to wake up.

@@ -15,7 +15,7 @@ use gtk::{
 use tether_core::{Device, Event};
 use tokio::sync::broadcast::error::RecvError;
 
-use crate::{autostart, clock, dialogs, microphone, notify, people, pictures, rt, ui::Ui};
+use crate::{autostart, call, clock, dialogs, microphone, notify, people, pictures, rt, ui::Ui};
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Page {
@@ -55,6 +55,9 @@ pub fn show(ui: &Rc<Ui>, open: Page) {
             microphone::page(move |change| calls.sound_changed(change)),
         ),
     ] {
+        if page == Page::Sound {
+            content.add(&call::keys::group(ui));
+        }
         content.set_title(title);
         content.set_icon_name(Some(icon));
         content.set_name(Some(page.name()));
