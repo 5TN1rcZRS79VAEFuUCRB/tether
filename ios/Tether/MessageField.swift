@@ -230,7 +230,23 @@ final class GrowingTextView: UITextView {
     /// Only a keyboard's own keys come here, not those on the screen. With
     /// Shift, Return starts a new line as ever. (As key commands, Return and
     /// Escape would do nothing at all.)
+    private var tryCommands: Bool { UserDefaults.standard.bool(forKey: "tryCommands") }
+
+    override var keyCommands: [UIKeyCommand]? {
+        guard tryCommands, markedTextRange == nil else { return super.keyCommands }
+        var mine = [UIKeyCommand(title: "Send", action: #selector(returned), input: "\r")]
+        if onEscape != nil { mine.append(UIKeyCommand(title: "Cancel", action: #selector(escaped), input: UIKeyCommand.inputEscape)) }
+        for command in mine { command.wantsPriorityOverSystemBehavior = true }
+        return mine + (super.keyCommands ?? [])
+    }
+
+    @objc private func returned() { NSLog("TRY command return"); onReturn() }
+
+    @objc private func escaped() { NSLog("TRY command escape"); onEscape?() }
+
     override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        NSLog("TRY press %@ marked %d", "\(presses.map { "\($0.key?.keyCode.rawValue ?? -1) \($0.key?.modifierFlags.rawValue ?? -1)" })", markedTextRange == nil ? 0 : 1)
+        if tryCommands, presses.first?.key?.keyCode != .keyboardUpArrow { return super.pressesBegan(presses, with: event) }
         let held: UIKeyModifierFlags = [.shift, .control, .alternate, .command]
         // While writing Japanese, say, they choose among the suggestions.
         if let key = presses.first?.key, markedTextRange == nil, key.modifierFlags.isDisjoint(with: held) {

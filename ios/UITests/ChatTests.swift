@@ -811,6 +811,89 @@ final class ChatTests: XCTestCase {
         XCTAssertEqual(result, .completed, "the newest message is in view")
     }
 
+    func testTry() {
+        continueAfterFailure = true
+        var told: [String] = []
+        defer { XCTFail("TOLD " + told.joined(separator: " | ")) }
+        signUpAndChat()
+        let arguments = app.launchArguments
+        let message = app.textViews["message"]
+        let cancel = app.buttons["Cancel Reply"]
+        let editor = app.descendants(matching: .any).matching(identifier: "edit message").firstMatch
+        func inBox() -> String { (message.value as? String ?? "").debugDescription }
+        /// The Mac presses it (ios/test.sh).
+        func press(_ key: String) {
+            let wish = URL(fileURLWithPath: "/tmp/tether-key")
+            do { try Data(key.utf8).write(to: wish, options: .atomic) } catch {
+                told.append("can't ask: \(error)")
+                return
+            }
+            for _ in 0..<100 {
+                usleep(200_000)
+                if !FileManager.default.fileExists(atPath: wish.path) { return }
+            }
+            told.append("no answer")
+        }
+        for commands in [false, true] {
+            app.terminate()
+            app.launchArguments = arguments + ["-tryCommands", commands ? "YES" : "NO"]
+            app.launch()
+            app.staticTexts["bob"].firstMatch.tap()
+            wait(message)
+            let mode = commands ? "commands" : "presses"
+            let ways: [(String, () -> Void)] = [
+                ("mac", { press("key code 36") }),
+                ("newline", { self.app.typeKey("\n", modifierFlags: []) }),
+                ("enter", { self.app.typeKey(.enter, modifierFlags: []) }),
+                ("typed", { self.app.typeText("\n") }),
+            ]
+            for (way, send) in ways {
+                NSLog("TRY ---- %@ %@", mode, way)
+                message.tap()
+                let text = "\(mode) \(way)"
+                message.typeText(text)
+                send()
+                let sent = app.scrollViews.staticTexts[text].firstMatch.waitForExistence(timeout: 4)
+                told.append("\(text): \(sent) box \(inBox())")
+                if app.buttons["Send"].exists { app.buttons["Send"].tap(); sleep(1) }
+            }
+            message.tap()
+            message.typeText("shift")
+            press("key code 36 using shift down")
+            sleep(1)
+            told.append("\(mode) mac shift return: box \(inBox())")
+            if app.buttons["Send"].exists { app.buttons["Send"].tap(); sleep(1) }
+            // Answering, called off.
+            let mine = app.scrollViews.staticTexts["\(mode) typed"].firstMatch
+            if mine.exists {
+                let start = mine.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5))
+                start.press(forDuration: 0.01, thenDragTo: start.withOffset(CGVector(dx: -110, dy: 0)), withVelocity: .slow, thenHoldForDuration: 0.1)
+                told.append("\(mode) replying: \(cancel.waitForExistence(timeout: 4))")
+                press("key code 53")
+                told.append("\(mode) mac escape: \(cancel.waitForNonExistence(timeout: 4))")
+                if cancel.exists { cancel.tap() }
+            }
+            message.tap()
+            press("key code 126")
+            told.append("\(mode) mac up: \(editor.waitForExistence(timeout: 4))")
+            if editor.exists {
+                press("key code 53")
+                told.append("\(mode) mac escape editing: \(editor.waitForNonExistence(timeout: 4))")
+                if !editor.exists {
+                    message.tap()
+                    press("key code 126")
+                    _ = editor.waitForExistence(timeout: 4)
+                }
+                app.typeText(" more")
+                press("key code 36")
+                told.append("\(mode) mac return editing: \(editor.waitForNonExistence(timeout: 4))")
+                shot("try-edited-" + mode)
+                if editor.exists { app.buttons["Cancel"].firstMatch.tap() }
+            }
+        }
+        recordByHolding()
+    }
+
     func testSignUpChatAndComeBack() {
         signUpAndChat()
         let message = app.textViews["message"]

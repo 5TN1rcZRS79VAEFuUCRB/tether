@@ -8,8 +8,9 @@ kind=${1:-iPhone}
 cd "$(dirname "$0")/.."
 work=$(mktemp -d)
 pids=()
-trap 'kill "${pids[@]}" 2>/dev/null || true; echo "--- bob"; cat "$work/bob.log" || true; mkdir -p ios/build/screenshots; cp "$work/server.log" "ios/build/screenshots/$kind-server.log" || true; rm -rf "$work"' EXIT
+trap 'mkdir -p ios/build/screenshots; xcrun simctl spawn "$device" log show --last 20m --style compact --predicate "eventMessage BEGINSWITH \"TRY \"" > ios/build/screenshots/try.log 2>&1 || true; wc -l ios/build/screenshots/try.log; cat ios/build/screenshots/keys.log || true; kill "${pids[@]}" 2>/dev/null || true; echo "--- bob"; cat "$work/bob.log" || true; mkdir -p ios/build/screenshots; cp "$work/server.log" "ios/build/screenshots/$kind-server.log" || true; rm -rf "$work"' EXIT
 
+defaults write com.apple.iphonesimulator ConnectHardwareKeyboard -bool true
 device=$(xcrun simctl list devices available -j | KIND=$kind python3 -c '
 import json, os, sys
 found = [d for r, ds in sorted(json.load(sys.stdin)["devices"].items()) if "iOS" in r for d in ds if d["name"].startswith(os.environ["KIND"])]
@@ -142,6 +143,26 @@ xcodebuild build-for-testing "${test[@]}" -quiet
 # Fully started before the tests: on a busy machine the app wouldn't open.
 echo "$(date +%T) waiting for the simulator"
 wait "$booting"
+# Real keys: the test asks, the Mac presses them.
+rm -f /tmp/tether-key
+mkdir -p ios/build/screenshots
+open -a Simulator --args -CurrentDeviceUDID "$device"
+sleep 15
+keys() {
+    set +e
+    n=0
+    while sleep 0.1; do
+        [ -f /tmp/tether-key ] || continue
+        key=$(cat /tmp/tether-key)
+        n=$((n + 1))
+        osascript -e 'tell application "Simulator" to activate' -e 'delay 0.5' -e "tell application \"System Events\" to $key" > "$work/said" 2>&1
+        echo "$(date +%T) $key: $? $(cat "$work/said")" >> ios/build/screenshots/keys.log
+        if [ "$n" -le 4 ]; then screencapture -x "ios/build/screenshots/mac-$n.png"; fi
+        rm -f /tmp/tether-key
+    done
+}
+keys > /dev/null 2>&1 &
+pids+=($!)
 echo "$(date +%T) testing"
 # Calls turn the microphone back on after Deafen; without the permission the
 # app (rightly) refuses and says to allow it in Settings.
