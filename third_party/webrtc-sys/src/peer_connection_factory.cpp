@@ -44,6 +44,7 @@
 #include "livekit/peer_connection.h"
 #include "livekit/rtc_error.h"
 #include "livekit/rtp_parameters.h"
+#include "livekit/sound_threads.h"
 #include "livekit/video_decoder_factory.h"
 #include "livekit/video_encoder_factory.h"
 #include "livekit/webrtc.h"
@@ -195,6 +196,7 @@ webrtc::Environment CreateEnvironment(bool zero_playout_delay,
   }
 
   return webrtc::CreateEnvironment(
+      CreateSoundTaskQueueFactory(),  // Tether: was the default one.
       std::make_unique<CompositeFieldTrials>(std::move(views)));
 }
 

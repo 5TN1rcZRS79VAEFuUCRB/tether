@@ -68,7 +68,9 @@ int32_t SyntheticAudioDevice::Init() {
               n_samples_out, &elapsed_time_ms, &ntp_time_ms);
         }
 
-        return webrtc::TimeDelta::Millis(10);
+        // Tether: was always 10 ms, which kept a processor awake for nothing
+        // whenever real speakers play.
+        return webrtc::TimeDelta::Millis(playing_ ? 10 : 100);
       });
 
   initialized_ = true;

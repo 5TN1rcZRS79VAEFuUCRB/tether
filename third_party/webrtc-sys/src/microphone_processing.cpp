@@ -20,6 +20,7 @@
 
 #include "api/audio/builtin_audio_processing_builder.h"
 #include "api/make_ref_counted.h"
+#include "livekit/sound_threads.h"
 #include "modules/audio_processing/include/aec_dump.h"
 
 namespace livekit_ffi {
@@ -251,6 +252,7 @@ class MicrophoneProcessing : public AudioProcessing {
                     const StreamConfig& input_config,
                     const StreamConfig& output_config,
                     int16_t* const dest) override {
+    CarriesSound();
     const StreamConfig in(input_config.sample_rate_hz(), 1);
     const StreamConfig out(output_config.sample_rate_hz(), 1);
     MixDown(src, input_config);
@@ -268,6 +270,11 @@ class MicrophoneProcessing : public AudioProcessing {
                          processed_.data());
     } else {
       untouched_.Forget();
+    }
+    if (muted_) {
+      // Nobody hears it, and the rest is most of the work.
+      std::fill_n(dest, output_config.num_samples(), int16_t{0});
+      return kNoError;
     }
     Clean(processed_.data(), out);
     if (making_louder_) {
@@ -316,6 +323,7 @@ class MicrophoneProcessing : public AudioProcessing {
     return first_->PostRuntimeSetting(setting);
   }
   void set_output_will_be_muted(bool muted) override {
+    muted_ = muted;
     first_->set_output_will_be_muted(muted);
     last_->set_output_will_be_muted(muted);
   }
@@ -346,6 +354,7 @@ class MicrophoneProcessing : public AudioProcessing {
                            const StreamConfig& input_config,
                            const StreamConfig& output_config,
                            int16_t* const dest) override {
+    CarriesSound();
     if (removing_echo_) {
       ToMono(src, input_config, played_);
       std::lock_guard<std::mutex> lock(finder().mutex);
@@ -510,6 +519,7 @@ class MicrophoneProcessing : public AudioProcessing {
   std::atomic<bool> wanted_{false};
   std::atomic<bool> removing_echo_{false};
   std::atomic<bool> making_louder_{false};
+  std::atomic<bool> muted_{false};
   std::atomic<float> volume_{1.0f};
   // WebRTC's default, 15 dB, is too loud a start for most microphones.
   float first_gain_ = 6.0f;

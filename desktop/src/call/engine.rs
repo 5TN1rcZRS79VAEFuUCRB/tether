@@ -40,6 +40,7 @@ use livekit::options::{AudioEncoding, DegradationPreference, VideoCodec, VideoEn
 
 use super::{
     capture::{self, Capture, Latest, Outputs},
+    priority::{self, FullSpeed},
     screen::{self, SOUND_CHUNK, SOUND_RATE},
 };
 
@@ -308,6 +309,7 @@ pub struct Engine {
     deafened: AtomicBool,
     /// The picture size asked for, by the video's track.
     asked: Arc<Mutex<HashMap<TrackSid, Asked>>>,
+    _full_speed: FullSpeed,
 }
 
 /// Test rigs without sound hardware send a tone and log what they hear.
@@ -317,6 +319,8 @@ fn test_audio() -> bool {
 
 impl Engine {
     pub async fn connect(join: &CallJoin) -> anyhow::Result<(Arc<Self>, async_channel::Receiver<Update>)> {
+        let full_speed = FullSpeed::keep();
+        priority::put_sound_first();
         // The microphone and speakers go through WebRTC's own audio device
         // module, which also cancels echo.
         let audio = if test_audio() {
@@ -402,6 +406,7 @@ impl Engine {
             sounds: Mutex::default(),
             deafened: AtomicBool::new(false),
             asked: Arc::default(),
+            _full_speed: full_speed,
         });
         // People already in the room.
         for participant in engine.room.remote_participants().values() {

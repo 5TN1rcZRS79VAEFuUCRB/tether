@@ -54,6 +54,14 @@ Each change is marked with a `Tether:` comment.
   `set_microphone_gain`). It never touches the system's own microphone volume.
   `create_microphone_apm` (`include/livekit/apm.h`, `src/apm.cpp`,
   `src/apm.rs`) makes one for tests.
+- `webrtc-sys`: each thread that a voice goes through says so as it starts
+  (`include/livekit/sound_threads.h`, `src/sound_threads.cpp`, and where they
+  are made: `src/webrtc.cpp`, `src/peer_connection_factory.cpp`,
+  `src/frame_cryptor.cpp`), so that the app can have it go before others.
+  `libwebrtc`: `native::sound_threads` makes that available from Rust.
+- `webrtc-sys`: while the microphone is muted, `MicrophoneProcessing` only
+  keeps listening for an echo; and the audio device that stands in for real
+  ones (`src/synthetic_audio_device.cpp`) sleeps while there are some.
 - `webrtc-sys`: each packet of sound carries two spare copies of the ones
   before it, not one (`SpareCopiesFieldTrials` in
   `src/peer_connection_factory.cpp`).
