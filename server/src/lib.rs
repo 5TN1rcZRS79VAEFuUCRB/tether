@@ -17,7 +17,13 @@ use std::{net::SocketAddr, sync::Arc, time::Duration};
 use rusqlite::params;
 use tokio::net::TcpListener;
 
-use crate::{api::AppState, config::Config, db::Db, limits::RateLimiter, push::Pusher};
+use crate::{
+    api::AppState,
+    config::Config,
+    db::Db,
+    limits::{Allowance, RateLimiter},
+    push::Pusher,
+};
 
 /// Build the server's state from its settings, opening the database.
 pub fn state(config: Config) -> anyhow::Result<AppState> {
@@ -32,6 +38,13 @@ pub fn state(config: Config) -> anyhow::Result<AppState> {
         all_signups: RateLimiter::new(config.signup.per_hour, Duration::from_secs(3600)),
         links: RateLimiter::new(20, Duration::from_secs(3600)),
         recoveries: RateLimiter::new(20, Duration::from_secs(3600)),
+        // A device that was away for long, or is new, asks for a lot at once.
+        requests: Allowance::new(3000, 20.0),
+        codes: Allowance::new(30, 1.0 / 60.0),
+        call_tokens: Allowance::new(120, 0.5),
+        uploads: Default::default(),
+        streams: Default::default(),
+        challenges: Default::default(),
         config: Arc::new(config),
         notifier: Default::default(),
         in_use: Default::default(),

@@ -19,6 +19,7 @@ use axum::{
     routing::{delete, get, post, put},
 };
 use ed25519_dalek::{Signature, Verifier, VerifyingKey};
+use hmac::{Hmac, Mac};
 use openmls::prelude::{tls_codec::Deserialize as _, *};
 use openmls_rust_crypto::RustCrypto;
 use rand::RngCore;
@@ -40,7 +41,7 @@ use crate::{
     db::{Db, now_ms, setting},
     ds::{self, Delivery, DeviceRef},
     error::{AppError, AppResult},
-    limits::RateLimiter,
+    limits::{Allowance, Going, RateLimiter, Underway},
     livekit,
     notify::{InUse, Notifier, Usage},
     push::Pusher,
@@ -49,7 +50,17 @@ use crate::{
 /// Key packages one device may keep on the server.
 const MAX_KEY_PACKAGES: i64 = 200;
 /// Inbox items returned per request.
-const INBOX_PAGE: i64 = 200;
+const INBOX_PAGE: usize = 200;
+/// Fewer when they're big: from here on (bytes) the rest comes next time. On
+/// a slow connection a device would never get all of it before it gives up.
+const INBOX_PAGE_BYTES: usize = 1_000_000;
+/// What may wait for one device, in bytes.
+const INBOX_BYTES: i64 = 512 * 1024 * 1024;
+/// Devices one account may have.
+const MAX_DEVICES: i64 = 50;
+/// Connections one device may have. A phone that keeps losing its connection
+/// leaves some behind that take a minute to be noticed.
+const STREAMS_AT_ONCE: usize = 100;
 
 #[derive(Clone)]
 pub struct AppState {
@@ -64,6 +75,15 @@ pub struct AppState {
     pub links: RateLimiter,
     /// Attempts at the recovery endpoints, per address.
     pub recoveries: RateLimiter,
+    /// Everything an account asks for.
+    pub requests: Allowance,
+    /// The link codes an account tries.
+    pub codes: Allowance,
+    /// The calls an account joins.
+    pub call_tokens: Allowance,
+    pub uploads: Underway,
+    pub streams: Underway,
+    pub challenges: Challenges,
     pub crypto: Arc<RustCrypto>,
     pub http: reqwest::Client,
     pub releases: crate::releases::Releases,
@@ -125,6 +145,60 @@ impl Accepted {
             accepted.retain(|_, when| at - *when < Self::KEPT_MS);
         }
         accepted.insert((device_id.to_owned(), once.to_owned()), at);
+    }
+}
+
+/// What devices sign to log in. Anyone may ask for one, so nothing is kept
+/// for those: each says itself until when it's good, sealed for one device
+/// with a key only this server has, and only until it's started again.
+#[derive(Clone)]
+pub struct Challenges {
+    key: [u8; 32],
+    /// The ones that were used, and until when they'd be good.
+    used: Arc<std::sync::Mutex<std::collections::HashMap<Vec<u8>, i64>>>,
+}
+
+impl Default for Challenges {
+    fn default() -> Self {
+        Self { key: rand::random(), used: Default::default() }
+    }
+}
+
+impl Challenges {
+    const GOOD_FOR_MS: i64 = 120_000;
+    /// Something random, then the time.
+    const START: usize = 24;
+
+    fn seal(&self, device_id: &str, start: &[u8]) -> Hmac<Sha256> {
+        let mut seal = <Hmac<Sha256> as Mac>::new_from_slice(&self.key).expect("any length will do");
+        seal.update(start);
+        seal.update(device_id.as_bytes());
+        seal
+    }
+
+    fn give(&self, device_id: &str) -> Vec<u8> {
+        let mut challenge = vec![0; 16];
+        rand::thread_rng().fill_bytes(&mut challenge);
+        challenge.extend_from_slice(&(now_ms() + Self::GOOD_FOR_MS).to_be_bytes());
+        let seal = self.seal(device_id, &challenge).finalize().into_bytes();
+        challenge.extend_from_slice(&seal);
+        challenge
+    }
+
+    /// Until when it's good, if it was given to this device.
+    fn good(&self, device_id: &str, challenge: &[u8]) -> Option<i64> {
+        let (start, seal) = challenge.split_at_checked(Self::START)?;
+        self.seal(device_id, start).verify_slice(seal).ok()?;
+        let until = i64::from_be_bytes(start[16..].try_into().ok()?);
+        (until >= now_ms()).then_some(until)
+    }
+
+    /// `false` if it was used before.
+    fn use_up(&self, challenge: &[u8], until: i64) -> bool {
+        let mut used = self.used.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let now = now_ms();
+        used.retain(|_, until| *until >= now);
+        used.insert(challenge.to_vec(), until).is_none()
     }
 }
 
@@ -297,6 +371,10 @@ pub fn router(state: AppState) -> Router {
         .layer(axum::middleware::from_fn(note_refusals))
 }
 
+/// How exactly it's known when a device was last here. Not to the moment, as
+/// that would mean writing something down for every request.
+const SEEN_EVERY_MS: i64 = 60_000;
+
 /// The device behind a request's `Authorization: Bearer` token.
 pub struct Auth(pub DeviceRef);
 
@@ -316,24 +394,34 @@ impl FromRequestParts<AppState> for Auth {
             .call(move |connection| {
                 let device = connection
                     .query_row(
-                        "SELECT d.user_id, d.device_id FROM sessions s
+                        "SELECT d.user_id, d.device_id, d.last_seen FROM sessions s
                          JOIN devices d ON d.device_id = s.device_id
                          JOIN users u ON u.user_id = d.user_id
                          WHERE s.token_hash = ?1 AND d.removed = 0 AND u.banned = 0",
                         params![hash],
-                        |row| Ok(DeviceRef { user_id: row.get(0)?, device_id: row.get(1)? }),
+                        |row| Ok((DeviceRef { user_id: row.get(0)?, device_id: row.get(1)? }, row.get::<_, i64>(2)?)),
                     )
                     .optional()?;
-                if let Some(device) = &device {
-                    connection.execute(
+                let Some((device, seen)) = device else { return Ok(None) };
+                let now = now_ms();
+                if (now - seen).abs() >= SEEN_EVERY_MS {
+                    let seen = connection.execute(
                         "UPDATE devices SET last_seen = ?2 WHERE device_id = ?1",
-                        params![device.device_id, now_ms()],
-                    )?;
+                        params![device.device_id, now],
+                    );
+                    // With the disk full, they can still fetch what's here.
+                    if let Err(error) = seen {
+                        tracing::warn!("couldn't write down when a device was here: {error}");
+                    }
                 }
-                Ok(device)
+                Ok(Some(device))
             })
-            .await?;
-        device.map(Auth).ok_or_else(AppError::unauthorized)
+            .await?
+            .ok_or_else(AppError::unauthorized)?;
+        if !state.requests.take(&device.user_id) {
+            return Err(AppError::busy("That's a lot at once. Wait a moment."));
+        }
+        Ok(Auth(device))
     }
 }
 
@@ -355,11 +443,20 @@ fn random_token(bytes: usize) -> String {
     proto::b64::encode(&buffer)
 }
 
+/// Sessions kept for one device. It uses only the newest; an older one may
+/// still be with a request that's on its way.
+const SESSIONS_KEPT: i64 = 10;
+
 fn new_session(connection: &Connection, device: &DeviceRef) -> AppResult<SessionResponse> {
     let token = random_token(32);
     connection.execute(
         "INSERT INTO sessions (token_hash, device_id, created_at) VALUES (?1, ?2, ?3)",
         params![Sha256::digest(token.as_bytes()).to_vec(), device.device_id, now_ms()],
+    )?;
+    connection.execute(
+        "DELETE FROM sessions WHERE device_id = ?1 AND rowid NOT IN
+         (SELECT rowid FROM sessions WHERE device_id = ?1 ORDER BY rowid DESC LIMIT ?2)",
+        params![device.device_id, SESSIONS_KEPT],
     )?;
     Ok(SessionResponse { user_id: device.user_id.clone(), device_id: device.device_id.clone(), session_token: token })
 }
@@ -377,8 +474,11 @@ fn check_new_device(device: &NewDevice) -> AppResult<()> {
     Ok(())
 }
 
+/// Only as they're usually written: there are more ways, and one with colons
+/// would make a mess of the names devices have in conversations.
 fn check_uuid(id: &str) -> AppResult<()> {
-    uuid::Uuid::parse_str(id).map(|_| ()).map_err(|_| AppError::bad_request("bad_id", "Ids are UUIDs."))
+    let good = uuid::Uuid::parse_str(id).is_ok_and(|uuid| uuid.hyphenated().to_string() == id);
+    if good { Ok(()) } else { Err(AppError::bad_request("bad_id", "Ids are UUIDs.")) }
 }
 
 /// The certificate must be signed by `identity_key` and describe exactly this device.
@@ -408,6 +508,14 @@ fn insert_device(
     certificate: &[u8],
 ) -> AppResult<()> {
     let now = now_ms();
+    let there: i64 = connection.query_row(
+        "SELECT COUNT(*) FROM devices WHERE user_id = ?1 AND removed = 0",
+        params![user_id],
+        |row| row.get(0),
+    )?;
+    if there >= MAX_DEVICES {
+        return Err(AppError::conflict("too_many_devices", "This account has too many devices. Remove one first."));
+    }
     let inserted = connection.execute(
         "INSERT OR IGNORE INTO devices (device_id, user_id, name, platform, signature_key, certificate, created_at, last_seen)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)",
@@ -503,35 +611,18 @@ async fn challenge(
     State(state): State<AppState>,
     Json(request): Json<ChallengeRequest>,
 ) -> AppResult<Json<ChallengeResponse>> {
-    let mut challenge = vec![0; 32];
-    rand::thread_rng().fill_bytes(&mut challenge);
-    let stored = challenge.clone();
-    state
-        .db
-        .call(move |connection| {
-            connection.execute("DELETE FROM challenges WHERE expires_at < ?1", params![now_ms()])?;
-            connection.execute(
-                "INSERT INTO challenges (challenge, device_id, expires_at) VALUES (?1, ?2, ?3)",
-                params![stored, request.device_id, now_ms() + 120_000],
-            )?;
-            Ok(())
-        })
-        .await?;
+    check_uuid(&request.device_id)?;
+    let challenge = state.challenges.give(&request.device_id);
     Ok(Json(ChallengeResponse { challenge }))
 }
 
 async fn login(State(state): State<AppState>, Json(request): Json<LoginRequest>) -> AppResult<Json<SessionResponse>> {
+    let challenges = state.challenges.clone();
+    let until = challenges.good(&request.device_id, &request.challenge).ok_or_else(AppError::unauthorized)?;
     let session = state
         .db
         .call(move |connection| {
             let transaction = connection.transaction()?;
-            let found = transaction.execute(
-                "DELETE FROM challenges WHERE challenge = ?1 AND device_id = ?2 AND expires_at >= ?3",
-                params![request.challenge, request.device_id, now_ms()],
-            )?;
-            if found == 0 {
-                return Err(AppError::unauthorized());
-            }
             let device: Option<(String, Vec<u8>, bool, bool)> = transaction
                 .query_row(
                     "SELECT d.user_id, d.signature_key, d.removed, u.banned FROM devices d
@@ -549,7 +640,7 @@ async fn login(State(state): State<AppState>, Json(request): Json<LoginRequest>)
             if removed {
                 return Err(AppError::signed_out());
             }
-            if banned {
+            if banned || !challenges.use_up(&request.challenge, until) {
                 return Err(AppError::unauthorized());
             }
             let session = new_session(&transaction, &DeviceRef { user_id, device_id: request.device_id })?;
@@ -985,6 +1076,37 @@ async fn send_proposal(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// Don't let anyone fill a device's inbox without bound: the oldest messages
+/// go. Counting takes longer the more is waiting, so it's only done now and
+/// then, and after something big.
+fn trim_inbox(connection: &Connection, delivery: &Delivery, size: usize, most: i64) -> AppResult<()> {
+    if !delivery.seq.is_multiple_of((most / 1000).clamp(1, 50) as u64) && size < 64 * 1024 {
+        return Ok(());
+    }
+    let (items, bytes): (i64, i64) = connection.query_row(
+        "SELECT COUNT(*), COALESCE(SUM(LENGTH(payload)), 0) FROM inbox WHERE device_id = ?1",
+        params![delivery.device_id],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    let (mut items, mut bytes) = (items - most, bytes - INBOX_BYTES);
+    if items <= 0 && bytes <= 0 {
+        return Ok(());
+    }
+    let mut last = 0;
+    let mut messages = connection
+        .prepare("SELECT seq, LENGTH(payload) FROM inbox WHERE device_id = ?1 AND kind = 'message' ORDER BY seq")?;
+    let mut rows = messages.query(params![delivery.device_id])?;
+    while let Some(row) = rows.next()?.filter(|_| items > 0 || bytes > 0) {
+        last = row.get(0)?;
+        (items, bytes) = (items - 1, bytes - row.get::<_, i64>(1)?);
+    }
+    connection.execute(
+        "DELETE FROM inbox WHERE device_id = ?1 AND kind = 'message' AND seq <= ?2",
+        params![delivery.device_id, last],
+    )?;
+    Ok(())
+}
+
 async fn send_message(
     State(state): State<AppState>,
     Auth(caller): Auth,
@@ -1009,18 +1131,7 @@ async fn send_message(
                 accepted.add(&caller.device_id, once, server_time);
             }
             for delivery in &deliveries {
-                let waiting: i64 = connection.query_row(
-                    "SELECT COUNT(*) FROM inbox WHERE device_id = ?1",
-                    params![delivery.device_id],
-                    |row| row.get(0),
-                )?;
-                if waiting > inbox_limit {
-                    connection.execute(
-                        "DELETE FROM inbox WHERE device_id = ?1 AND kind = 'message' AND seq IN
-                         (SELECT seq FROM inbox WHERE device_id = ?1 AND kind = 'message' ORDER BY seq LIMIT ?2)",
-                        params![delivery.device_id, waiting - inbox_limit],
-                    )?;
-                }
+                trim_inbox(connection, delivery, request.message.len(), inbox_limit)?;
             }
             Ok((deliveries, server_time))
         })
@@ -1078,26 +1189,30 @@ async fn inbox(
     let page = state
         .db
         .call(move |connection| {
-            let mut items: Vec<InboxItem> = connection
-                .prepare(
-                    "SELECT seq, kind, group_id, sender_user_id, sender_device_id, payload, server_time, silent
-                     FROM inbox WHERE device_id = ?1 AND seq > ?2 ORDER BY seq LIMIT ?3",
-                )?
-                .query_map(params![caller.device_id, query.after as i64, INBOX_PAGE + 1], |row| {
-                    Ok(InboxItem {
-                        seq: row.get::<_, i64>(0)? as u64,
-                        kind: inbox_kind(&row.get::<_, String>(1)?),
-                        group_id: row.get(2)?,
-                        sender_user_id: row.get(3)?,
-                        sender_device_id: row.get(4)?,
-                        payload: row.get(5)?,
-                        server_time: row.get(6)?,
-                        silent: row.get(7)?,
-                    })
-                })?
-                .collect::<Result<_, _>>()?;
-            let more = items.len() as i64 > INBOX_PAGE;
-            items.truncate(INBOX_PAGE as usize);
+            let (mut items, mut size, mut more) = (Vec::new(), 0, false);
+            let mut waiting = connection.prepare(
+                "SELECT seq, kind, group_id, sender_user_id, sender_device_id, payload, server_time, silent
+                 FROM inbox WHERE device_id = ?1 AND seq > ?2 ORDER BY seq",
+            )?;
+            let mut rows = waiting.query(params![caller.device_id, query.after as i64])?;
+            while let Some(row) = rows.next()? {
+                if items.len() == INBOX_PAGE || size >= INBOX_PAGE_BYTES {
+                    more = true;
+                    break;
+                }
+                let payload: Vec<u8> = row.get(5)?;
+                size += payload.len();
+                items.push(InboxItem {
+                    seq: row.get::<_, i64>(0)? as u64,
+                    kind: inbox_kind(&row.get::<_, String>(1)?),
+                    group_id: row.get(2)?,
+                    sender_user_id: row.get(3)?,
+                    sender_device_id: row.get(4)?,
+                    payload,
+                    server_time: row.get(6)?,
+                    silent: row.get(7)?,
+                });
+            }
             Ok(InboxPage { items, more })
         })
         .await?;
@@ -1123,21 +1238,39 @@ async fn ack_inbox(
 }
 
 async fn stream(State(state): State<AppState>, Auth(caller): Auth, upgrade: WebSocketUpgrade) -> Response {
+    let Some(going) = state.streams.start(&caller.device_id, STREAMS_AT_ONCE) else {
+        return AppError::busy("This device has too many connections. Wait a moment.").into_response();
+    };
     let subscription = state.notifier.subscribe(&caller.device_id);
-    let usage = state.in_use.connection(caller);
-    upgrade.on_upgrade(move |socket| run_stream(socket, subscription, usage))
+    let usage = state.in_use.connection(caller.clone());
+    // An app says next to nothing here.
+    upgrade.max_message_size(64 * 1024).on_upgrade(move |socket| async move {
+        run_stream(socket, subscription, usage, &state.db, &caller.device_id).await;
+        drop(going);
+    })
 }
 
 /// Every app answers pings, so this long without a word means it's gone.
 const STREAM_SILENCE: Duration = Duration::from_secs(60);
 
-async fn run_stream(mut socket: WebSocket, subscription: crate::notify::Subscription, usage: Usage) {
+/// Tell the device something. `false` if it takes nothing any more.
+async fn tell(socket: &mut WebSocket, message: Message) -> bool {
+    matches!(tokio::time::timeout(STREAM_SILENCE, socket.send(message)).await, Ok(Ok(())))
+}
+
+async fn run_stream(
+    mut socket: WebSocket,
+    subscription: crate::notify::Subscription,
+    usage: Usage,
+    db: &Db,
+    device_id: &str,
+) {
     let mut heard = tokio::time::Instant::now();
     let crate::notify::Subscription { seq: mut receiver, mut signals } = subscription;
     let mut ping = tokio::time::interval(Duration::from_secs(25));
     // Tell the device to check its inbox once when it connects.
     let hello = serde_json::to_string(&StreamEvent::Inbox { seq: *receiver.borrow() }).unwrap_or_default();
-    if socket.send(Message::Text(hello.into())).await.is_err() {
+    if !tell(&mut socket, Message::Text(hello.into())).await {
         return;
     }
     loop {
@@ -1148,7 +1281,7 @@ async fn run_stream(mut socket: WebSocket, subscription: crate::notify::Subscrip
                 }
                 let seq = *receiver.borrow_and_update();
                 let event = serde_json::to_string(&StreamEvent::Inbox { seq }).unwrap_or_default();
-                if socket.send(Message::Text(event.into())).await.is_err() {
+                if !tell(&mut socket, Message::Text(event.into())).await {
                     break;
                 }
             }
@@ -1156,7 +1289,7 @@ async fn run_stream(mut socket: WebSocket, subscription: crate::notify::Subscrip
                 match signal {
                     Ok(event) => {
                         let event = serde_json::to_string(&event).unwrap_or_default();
-                        if socket.send(Message::Text(event.into())).await.is_err() {
+                        if !tell(&mut socket, Message::Text(event.into())).await {
                             break;
                         }
                     }
@@ -1169,7 +1302,7 @@ async fn run_stream(mut socket: WebSocket, subscription: crate::notify::Subscrip
                 if heard.elapsed() >= STREAM_SILENCE {
                     break;
                 }
-                if socket.send(Message::Ping(Bytes::new())).await.is_err() {
+                if !tell(&mut socket, Message::Ping(Bytes::new())).await {
                     break;
                 }
             }
@@ -1673,6 +1806,9 @@ async fn call_token(
     if request.call_id.len() != 32 || !request.call_id.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(AppError::bad_request("bad_call_id", "Call ids are 32 hex digits."));
     }
+    if !state.call_tokens.take(&caller.user_id) {
+        return Err(AppError::busy("You're joining a lot of calls. Wait a moment."));
+    }
     ds::parse_group_id(&request.group_id)?;
     let (group_id, device_id) = (request.group_id.clone(), caller.device_id.clone());
     let (member, username) = state
@@ -1793,11 +1929,21 @@ fn live_link(connection: &Connection, link_id: &str) -> AppResult<LiveLink> {
         })
 }
 
+/// Short codes are quickly gone through, and answering one that's someone
+/// else's keeps their new device out.
+fn count_code(state: &AppState, caller: &DeviceRef) -> AppResult<()> {
+    if state.codes.take(&caller.user_id) {
+        return Ok(());
+    }
+    Err(AppError::too_many("You've tried a lot of codes. Wait a few minutes."))
+}
+
 async fn link_info(
     State(state): State<AppState>,
     _auth: Auth,
     Path(link_id): Path<String>,
 ) -> AppResult<Json<LinkInfo>> {
+    count_code(&state, &caller)?;
     let link = state.db.call(move |connection| live_link(connection, &link_id)).await?;
     if link.sealed.is_some() {
         return Err(AppError::conflict("link_used", "That link code was already used."));
@@ -1814,6 +1960,7 @@ async fn approve_link(
     if request.sealed.len() > 4096 || request.pake.as_ref().is_some_and(|pake| pake.len() > 64) {
         return Err(AppError::bad_request("too_big", "The sealed link answer is too big."));
     }
+    count_code(&state, &caller)?;
     state
         .db
         .call(move |connection| {
@@ -1964,7 +2111,7 @@ async fn block(
         .db
         .call(move |connection| {
             connection.execute(
-                "INSERT OR IGNORE INTO blocks (user_id, blocked_user_id) VALUES (?1, ?2)",
+                "INSERT OR IGNORE INTO blocks (user_id, blocked_user_id) SELECT ?1, user_id FROM users WHERE user_id = ?2",
                 params![caller.user_id, request.user_id],
             )?;
             Ok(())

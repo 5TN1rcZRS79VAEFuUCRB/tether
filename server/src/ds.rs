@@ -262,6 +262,7 @@ pub fn create_group(
         .ratchet_tree()
         .clone();
     let group_id = hex::encode(group_info.group_id().as_slice());
+    parse_group_id(&group_id)?;
 
     let transaction = connection.transaction()?;
     let exists = transaction

@@ -151,9 +151,11 @@ server (`docker stop`) lets it finish what it's doing.
 
 Against spam, sign-ups are limited per address and per hour overall, a new
 account can only start conversations with a few new people a day, and
-strangers' first messages arrive as requests. Admin commands (`ban`,
-`unban`, `delete`, `reports`, `resolve`, `invite`, `signups`, `recent`,
-`stats`):
+strangers' first messages arrive as requests. An account that asks for far
+more than the apps do has to wait, and for each device only so much is kept
+(`inbox_items`, and 512 MB at most; the oldest messages go first). Admin
+commands (`ban`, `unban`, `delete`, `reports`, `resolve`, `invite`,
+`signups`, `recent`, `stats`):
 
 ```sh
 tether-server --config tether.toml admin --help
