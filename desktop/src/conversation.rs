@@ -124,6 +124,7 @@ pub struct ConversationView {
     /// What's drawn, in order. Only what changed is drawn again.
     rows: RefCell<Vec<Row>>,
     typing: gtk::Label,
+    typing_shown: gtk::Revealer,
     reply_bar: gtk::Revealer,
     reply_label: gtk::Label,
     /// The picture being answered, small.
@@ -458,7 +459,8 @@ impl ConversationView {
         let warning = adw::Banner::new("");
         let finding = Finding::new();
 
-        let messages = gtk::Grid::builder().margin_top(4).margin_bottom(12).valign(gtk::Align::End).build();
+        // Under the last message, room to say who's typing.
+        let messages = gtk::Grid::builder().margin_top(4).margin_bottom(26).valign(gtk::Align::End).build();
         let clamp = adw::Clamp::builder().maximum_size(1000).tightening_threshold(600).child(&messages).build();
         let scroller = gtk::ScrolledWindow::builder()
             .child(&clamp)
@@ -540,7 +542,7 @@ impl ConversationView {
         let composer = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
             .spacing(4)
-            .margin_top(6)
+            .margin_top(2)
             .margin_bottom(12)
             .margin_start(12)
             .margin_end(12)
@@ -551,9 +553,7 @@ impl ConversationView {
         composer.append(&mic);
         composer.append(&send);
 
-        let typing = gtk::Label::builder().xalign(0.0).margin_start(20).margin_top(4).visible(false).build();
-        typing.add_css_class("typing");
-        typing.add_css_class("dim-label");
+        let typing = gtk::Label::builder().ellipsize(gtk::pango::EllipsizeMode::End).css_classes(["typing"]).build();
         let reply_label =
             gtk::Label::builder().xalign(0.0).hexpand(true).ellipsize(gtk::pango::EllipsizeMode::End).build();
         let cancel_reply =
@@ -577,7 +577,6 @@ impl ConversationView {
             .visible(false)
             .build();
         let bottom = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        bottom.append(&typing);
         bottom.append(&reply_bar);
         bottom.append(&picked_bar);
         bottom.append(&composer);
@@ -608,6 +607,24 @@ impl ConversationView {
             .can_target(false)
             .build();
         over.add_overlay(&down);
+        // Over the messages rather than under them: they stay where they are
+        // when someone starts typing, and stops.
+        let typing_shown = gtk::Revealer::builder()
+            .child(&typing)
+            .transition_type(gtk::RevealerTransitionType::Crossfade)
+            .halign(gtk::Align::Start)
+            .margin_start(14)
+            .margin_end(80)
+            .margin_bottom(2)
+            .build();
+        let typing_line = adw::Clamp::builder()
+            .maximum_size(1000)
+            .tightening_threshold(600)
+            .valign(gtk::Align::End)
+            .can_target(false)
+            .child(&typing_shown)
+            .build();
+        over.add_overlay(&typing_line);
         // One set of buttons, moved to whichever message the pointer is on.
         let tools = gtk::Box::builder().halign(gtk::Align::End).valign(gtk::Align::Start).visible(false).build();
         tools.add_css_class("message-tools");
@@ -684,6 +701,7 @@ impl ConversationView {
             placing: Cell::new(false),
             rows: RefCell::default(),
             typing,
+            typing_shown,
             reply_bar,
             reply_label,
             reply_picture,
@@ -1302,8 +1320,11 @@ impl ConversationView {
             [one, two] => format!("{one} and {two} are typing…"),
             _ => "Several people are typing…".into(),
         };
-        self.typing.set_label(&text);
-        self.typing.set_visible(!names.is_empty());
+        // Fading out, it still says who it was.
+        if !names.is_empty() {
+            self.typing.set_label(&text);
+        }
+        self.typing_shown.set_reveal_child(!names.is_empty());
     }
 
     /// Answer `message` with the next one, or stop (`None`).

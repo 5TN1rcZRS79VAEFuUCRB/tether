@@ -329,8 +329,17 @@ button.reaction.mine {
     padding: 0 12px;
     border-radius: 999px;
 }
+/* The chat: what conversation.rs and conversation/ add. */
+.offered-emoji {
+    font-size: 1.25em;
+}
+/* The end of the chat's section. */
 .typing {
     font-size: 0.85em;
+    padding: 1px 10px;
+    border-radius: 999px;
+    background-color: var(--window-bg-color);
+    color: alpha(var(--window-fg-color), 0.65);
 }
 .replying {
     font-size: 0.9em;
