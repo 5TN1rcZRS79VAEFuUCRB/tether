@@ -831,7 +831,7 @@ impl Fit {
 fn on_black(picture: &I420Buffer, (width, height): (u32, u32)) -> I420Buffer {
     let mut whole = I420Buffer::new(width, height);
     // Even, so that the colours stay where they belong.
-    let (left, top) = ((width - picture.width()) / 2 & !1, (height - picture.height()) / 2 & !1);
+    let (left, top) = (((width - picture.width()) / 2) & !1, ((height - picture.height()) / 2) & !1);
     let (y, u, v) = picture.data();
     let (stride_y, stride_u, stride_v) = picture.strides();
     let from = [(y, stride_y, 1, 16), (u, stride_u, 2, 128), (v, stride_v, 2, 128)];
