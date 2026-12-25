@@ -464,6 +464,7 @@ struct CallView: View {
 
 /// The bar over the app while a call goes on behind it.
 struct CallBar: View {
+    static let green = Color(red: 0.12, green: 0.48, blue: 0.28)
     let call: Call
     @Environment(AppModel.self) private var model
 
@@ -510,7 +511,7 @@ struct CallBar: View {
         .padding(.leading)
         .padding(.trailing, 8)
         .frame(height: 52)
-        .background(Color(red: 0.12, green: 0.48, blue: 0.28))
+        .background(Self.green)
         .foregroundStyle(.white)
     }
 }

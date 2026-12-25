@@ -156,8 +156,16 @@ struct ChatView: View {
             }
             if let conversation, conversation.state == .active {
                 ToolbarItemGroup(placement: .topBarTrailing) {
-                    Button("Call", systemImage: "phone") { model.calls.start(conversation, video: false) }
-                    Button("Video Call", systemImage: "video") { model.calls.start(conversation, video: true) }
+                    if let going {
+                        Button("Join Call") { model.calls.start(conversation, callId: going.callId, video: going.video) }
+                            .buttonStyle(.borderedProminent)
+                            .buttonBorderShape(.capsule)
+                            .controlSize(.small)
+                            .tint(CallBar.green)
+                    } else {
+                        Button("Call", systemImage: "phone") { model.calls.start(conversation, video: false) }
+                        Button("Video Call", systemImage: "video") { model.calls.start(conversation, video: true) }
+                    }
                 }
             }
         }
@@ -226,6 +234,16 @@ struct ChatView: View {
         }
         .sheet(item: $selecting) { SelectTextView(text: $0.preview(full: true)) }
         .sheet(item: $sharing, onDismiss: { lastShared?.delete() }) { ShareSheet(file: $0) }
+    }
+
+    /// The newest call here, if others are in it and you aren't: wherever
+    /// you've scrolled to, it can be joined.
+    private var going: (callId: String, video: Bool)? {
+        for message in messages.reversed() {
+            guard case .call(let callId, let video, let ended, _, _) = message.body else { continue }
+            return ended || model.calls.active?.callId == callId ? nil : (callId: callId, video: video)
+        }
+        return nil
     }
 
     /// Under the name: who's typing, or how many are in it.
