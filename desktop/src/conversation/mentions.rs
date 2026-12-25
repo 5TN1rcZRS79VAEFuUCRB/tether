@@ -41,9 +41,8 @@ impl Offered {
         let line = gtk::Box::builder().spacing(10).build();
         match &self.face {
             Face::Person(picture) => line.append(&pictures::avatar(24, &self.name, picture.as_ref())),
-            Face::Emoji(emoji) => {
-                line.append(&gtk::Label::builder().label(emoji).width_request(24).css_classes(["offered-emoji"]).build())
-            }
+            Face::Emoji(emoji) => line
+                .append(&gtk::Label::builder().label(emoji).width_request(24).css_classes(["offered-emoji"]).build()),
         }
         line.append(&gtk::Label::new(Some(&self.name)));
         line

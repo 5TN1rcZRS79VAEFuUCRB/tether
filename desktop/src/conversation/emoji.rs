@@ -134,7 +134,8 @@ pub fn named(name: &str) -> Option<String> {
 fn settings() -> Option<gio::Settings> {
     let schema = gio::SettingsSchemaSource::default()?.lookup(RECENT.0, true)?;
     // Older versions of GTK keep them differently.
-    let kept = schema.has_key(RECENT.1) && schema.key(RECENT.1).value_type() == Vec::<(Known, u32)>::static_variant_type();
+    let kept =
+        schema.has_key(RECENT.1) && schema.key(RECENT.1).value_type() == Vec::<(Known, u32)>::static_variant_type();
     kept.then(|| gio::Settings::new(RECENT.0))
 }
 
