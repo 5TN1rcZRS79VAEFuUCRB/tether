@@ -208,21 +208,6 @@ final class GrowingTextView: UITextView {
     var onEscape: (() -> Void)?
     var onPasted: ([@Sendable () throws -> Outgoing]) -> Void = { _ in }
 
-    /// Only a keyboard's own keys come here, not those on the screen. With
-    /// Shift, Return starts a new line as ever.
-    override var keyCommands: [UIKeyCommand]? {
-        // While writing Japanese, say, they choose among the suggestions.
-        guard markedTextRange == nil else { return super.keyCommands }
-        var mine = [UIKeyCommand(title: "Send", action: #selector(returned), input: "\r")]
-        if onEscape != nil { mine.append(UIKeyCommand(title: "Cancel", action: #selector(escaped), input: UIKeyCommand.inputEscape)) }
-        for command in mine { command.wantsPriorityOverSystemBehavior = true }
-        return mine + (super.keyCommands ?? [])
-    }
-
-    @objc private func returned() { onReturn() }
-
-    @objc private func escaped() { onEscape?() }
-
     override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
         if action == #selector(paste(_:)), UIPasteboard.general.hasImages { return isEditable }
         return super.canPerformAction(action, withSender: sender)
@@ -242,12 +227,19 @@ final class GrowingTextView: UITextView {
         }
     }
 
+    /// Only a keyboard's own keys come here, not those on the screen. With
+    /// Shift, Return starts a new line as ever. (As key commands, Return and
+    /// Escape would do nothing at all.)
     override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
-        let plain: UIKeyModifierFlags = [.shift, .control, .alternate, .command]
-        if let key = presses.first?.key, key.keyCode == .keyboardUpArrow,
-           key.modifierFlags.intersection(plain).isEmpty, (text ?? "").isEmpty {
-            onUp()
-            return
+        let held: UIKeyModifierFlags = [.shift, .control, .alternate, .command]
+        // While writing Japanese, say, they choose among the suggestions.
+        if let key = presses.first?.key, markedTextRange == nil, key.modifierFlags.isDisjoint(with: held) {
+            switch key.keyCode {
+            case .keyboardReturnOrEnter, .keypadEnter: return onReturn()
+            case .keyboardUpArrow where (text ?? "").isEmpty: return onUp()
+            case .keyboardEscape: if let onEscape { return onEscape() }
+            default: break
+            }
         }
         super.pressesBegan(presses, with: event)
     }

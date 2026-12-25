@@ -341,8 +341,13 @@ final class ChatTests: XCTestCase {
             sleep(1)
         }
         let start = theirs.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5))
-        start.press(forDuration: 0.01, thenDragTo: start.withOffset(CGVector(dx: -110, dy: 0)), withVelocity: .slow, thenHoldForDuration: 0.1)
-        wait(app.buttons["Cancel Reply"], 10)
+        // Like a press, a drag can get lost on a busy Mac.
+        for _ in 1...3 {
+            start.press(forDuration: 0.01, thenDragTo: start.withOffset(CGVector(dx: -110, dy: 0)), withVelocity: .slow, thenHoldForDuration: 0.1)
+            if app.buttons["Cancel Reply"].waitForExistence(timeout: 5) { break }
+            shot("missed-drag")
+        }
+        wait(app.buttons["Cancel Reply"], 1)
         shot("3-dragged-to-answer")
         app.buttons["Cancel Reply"].tap()
         let loves = app.buttons.matching(NSPredicate(format: "label == '❤️'"))
