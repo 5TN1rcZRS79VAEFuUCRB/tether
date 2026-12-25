@@ -53,25 +53,6 @@ pub fn avatar(size: i32, name: &str, picture: Option<&gdk::Texture>) -> adw::Ava
     avatar
 }
 
-/// The colours avatars have without a picture (libadwaita's): the background
-/// from top to bottom, and the letters.
-const COLOURS: [(u32, u32, u32); 14] = [
-    (0x83b6ec, 0x337fdc, 0xcfe1f5),
-    (0x7ad9f1, 0x0f9ac8, 0xcaeaf2),
-    (0x8de6b1, 0x29ae74, 0xcef8d8),
-    (0xb5e98a, 0x6ab85b, 0xe6f9d7),
-    (0xf8e359, 0xd29d09, 0xf9f4e1),
-    (0xffcb62, 0xd68400, 0xffead1),
-    (0xffa95a, 0xed5b00, 0xffe5c5),
-    (0xf78773, 0xe62d42, 0xf8d2ce),
-    (0xe973ab, 0xe33b6a, 0xfac7de),
-    (0xcb78d4, 0x9945b5, 0xe7c2e8),
-    (0x9e91e8, 0x7a59ca, 0xd5d2f5),
-    (0xe3cf9c, 0xb08952, 0xf2eade),
-    (0xbe916d, 0x785336, 0xe5d6ca),
-    (0xc0bfbc, 0x6e6d71, 0xd8d7d3),
-];
-
 /// The same as `avatar`, for outside the window.
 pub fn face(name: &str, picture: Option<&gdk::Texture>) -> Option<gdk::Texture> {
     const SIDE: f32 = 128.0;
@@ -85,14 +66,14 @@ pub fn face(name: &str, picture: Option<&gdk::Texture>) -> Option<gdk::Texture> 
                 let part = |shift: u32| ((rgb >> shift) & 0xff) as f32 / 255.0;
                 gdk::RGBA::new(part(16), part(8), part(0), 1.0)
             };
-            let (top, bottom, text) = COLOURS[colour_of(name)];
-            let stops = [gsk::ColorStop::new(0.0, colour(top)), gsk::ColorStop::new(1.0, colour(bottom))];
+            let face = tether_core::face(name);
+            let stops = [gsk::ColorStop::new(0.0, colour(face.top)), gsk::ColorStop::new(1.0, colour(face.bottom))];
             let (start, end) = (graphene::Point::new(0.0, 0.0), graphene::Point::new(0.0, SIDE));
             snapshot.append_linear_gradient(&area, &start, &end, &stops);
-            let layout = letters(&initials(name), SIDE * 0.42)?;
+            let layout = letters(&face.initials, SIDE * 0.42)?;
             let (width, height) = layout.pixel_size();
             snapshot.translate(&graphene::Point::new((SIDE - width as f32) / 2.0, (SIDE - height as f32) / 2.0));
-            snapshot.append_layout(&layout, &colour(text));
+            snapshot.append_layout(&layout, &colour(face.letters));
         }
     }
     snapshot.pop();
@@ -170,20 +151,6 @@ fn drawn(snapshot: gtk::Snapshot, area: &graphene::Rect) -> Option<gdk::Texture>
 /// Text as the app's windows have it, without needing one of them.
 fn pangocairo_context() -> Option<pango::Context> {
     Some(gtk::Label::new(None).pango_context())
-}
-
-/// Which of them a name gets, the way libadwaita picks (GLib's string hash).
-fn colour_of(name: &str) -> usize {
-    let hash = name.bytes().fold(5381u32, |hash, byte| hash.wrapping_mul(33).wrapping_add(byte as i8 as u32));
-    hash as usize % COLOURS.len()
-}
-
-/// The first letters of the first and the last word.
-fn initials(name: &str) -> String {
-    let mut words = name.split_whitespace();
-    let first = words.next().and_then(|word| word.chars().next());
-    let last = words.next_back().and_then(|word| word.chars().next());
-    first.into_iter().chain(last).flat_map(char::to_uppercase).collect()
 }
 
 /// Whether it says it has far more pixels than cameras do. A small file can,

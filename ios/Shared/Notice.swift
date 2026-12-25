@@ -62,7 +62,7 @@ enum Notice {
 
         // A communication notification: shown with the sender's picture.
         let conversation = try? client.conversation(conversationId: announcement.conversationId)
-        let picture = Pictures.person(client, announcement.senderUserId, announcement.senderUsername)
+        let picture = Pictures.of(client, announcement.senderUserId, announcement.senderUsername)
         let sender = person(announcement.senderUserId, announcement.senderUsername, picture)
         let others = (conversation?.members ?? []).filter { $0.userId != announcement.senderUserId }
         let me = INPerson(
@@ -79,7 +79,7 @@ enum Notice {
             sender: sender,
             attachments: nil
         )
-        if announcement.group, let conversation, let picture = Pictures.group(client, conversation).pngData() {
+        if announcement.group, let picture = Pictures.of(client, announcement.conversationId, announcement.title).pngData() {
             intent.setImage(INImage(imageData: picture), forParameterNamed: \.speakableGroupName)
         }
         let interaction = INInteraction(intent: intent, response: nil)
@@ -140,67 +140,48 @@ enum Notice {
     }
 }
 
-/// Pictures for notifications, drawn like the app's: someone's own, else
-/// their initial; a group's own, else two members side by side.
+/// Pictures for notifications, the same as in the app: the one of someone or
+/// of a group, or the name's initials on a colour.
 enum Pictures {
-    private static let size: CGFloat = 192
-    private static let palette: [UIColor] = [.systemBlue, .systemRed, .systemGreen, .systemOrange, .systemPurple, .systemPink, .systemTeal]
-
-    static func person(_ client: TetherClient, _ id: String, _ name: String) -> UIImage {
-        draw { rect in tile(client, id, name, in: rect, of: rect) }
-    }
-
-    static func group(_ client: TetherClient, _ conversation: Conversation) -> UIImage {
-        if let own = stored(client, conversation.id) { return own }
-        let members = Array(conversation.members.prefix(2))
-        return draw { rect in
-            guard members.count == 2 else {
-                tile(client, members.first?.userId ?? conversation.id, conversation.title, in: rect, of: rect)
-                return
-            }
-            let half = CGSize(width: rect.width / 2, height: rect.height)
-            for (index, member) in members.enumerated() {
-                let part = CGRect(origin: CGPoint(x: CGFloat(index) * half.width, y: 0), size: half)
-                tile(client, member.userId, member.username, in: part, of: rect)
-            }
-        }
-    }
-
-    private static func draw(_ body: (CGRect) -> Void) -> UIImage {
+    static func of(_ client: TetherClient, _ id: String, _ name: String) -> UIImage {
+        let whole = CGRect(x: 0, y: 0, width: 192, height: 192)
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
-        return UIGraphicsImageRenderer(size: CGSize(width: size, height: size), format: format).image { _ in
-            body(CGRect(x: 0, y: 0, width: size, height: size))
+        format.opaque = true
+        return UIGraphicsImageRenderer(size: whole.size, format: format).image { renderer in
+            UIColor.white.setFill()
+            renderer.fill(whole)
+            if let own = (try? client.picture(id: id)).flatMap({ UIImage(data: $0) }), own.size.width > 0, own.size.height > 0 {
+                // Filled, cropped to the middle.
+                let scale = max(whole.width / own.size.width, whole.height / own.size.height)
+                let size = CGSize(width: own.size.width * scale, height: own.size.height * scale)
+                own.draw(in: CGRect(x: whole.midX - size.width / 2, y: whole.midY - size.height / 2, width: size.width, height: size.height))
+            } else {
+                initials(name, in: whole, renderer.cgContext)
+            }
         }
     }
 
-    private static func stored(_ client: TetherClient, _ id: String) -> UIImage? {
-        (try? client.picture(id: id)).flatMap { UIImage(data: $0) }
-    }
-
-    /// Someone's picture or initial, filling `part` of the whole picture.
-    private static func tile(_ client: TetherClient, _ id: String, _ name: String, in part: CGRect, of whole: CGRect) {
-        guard let context = UIGraphicsGetCurrentContext() else { return }
-        context.saveGState()
-        defer { context.restoreGState() }
-        context.clip(to: part)
-        if let picture = stored(client, id), picture.size.width > 0, picture.size.height > 0 {
-            // Filled, cropped to the middle.
-            let scale = max(part.width / picture.size.width, part.height / picture.size.height)
-            let drawn = CGSize(width: picture.size.width * scale, height: picture.size.height * scale)
-            picture.draw(in: CGRect(x: part.midX - drawn.width / 2, y: part.midY - drawn.height / 2, width: drawn.width, height: drawn.height))
-            return
+    private static func initials(_ name: String, in whole: CGRect, _ context: CGContext) {
+        let face = faceOf(name: name)
+        let colours = [face.top, face.bottom].map { UIColor(rgb: $0).cgColor }
+        if let gradient = CGGradient(colorsSpace: CGColorSpace(name: CGColorSpace.sRGB), colors: colours as CFArray, locations: nil) {
+            context.drawLinearGradient(gradient, start: .zero, end: CGPoint(x: 0, y: whole.maxY), options: [])
         }
-        let hash = name.unicodeScalars.reduce(0) { ($0 * 31 + Int($1.value)) % 9973 }
-        palette[hash % palette.count].setFill()
-        context.fill(part)
-        let letter = (name.first?.uppercased() ?? "?") as NSString
+        let letters = face.initials as NSString
         let attributes: [NSAttributedString.Key: Any] = [
-            .font: UIFont.systemFont(ofSize: whole.height * 0.45 * (part.width < whole.width ? 0.8 : 1), weight: .semibold),
-            .foregroundColor: UIColor.white,
+            .font: UIFont.systemFont(ofSize: whole.height * 0.42, weight: .bold), .foregroundColor: UIColor(rgb: face.letters),
         ]
-        let measured = letter.size(withAttributes: attributes)
-        letter.draw(at: CGPoint(x: part.midX - measured.width / 2, y: part.midY - measured.height / 2), withAttributes: attributes)
+        let size = letters.size(withAttributes: attributes)
+        letters.draw(at: CGPoint(x: whole.midX - size.width / 2, y: whole.midY - size.height / 2), withAttributes: attributes)
+    }
+}
+
+extension UIColor {
+    /// One of a face's colours: 0xRRGGBB.
+    convenience init(rgb: UInt32) {
+        let part = { (shift: UInt32) in CGFloat((rgb >> shift) & 0xff) / 255 }
+        self.init(red: part(16), green: part(8), blue: part(0), alpha: 1)
     }
 }
 

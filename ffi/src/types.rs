@@ -58,6 +58,23 @@ impl From<core::Account> for Account {
     }
 }
 
+/// What stands where there's no profile picture. Colours are 0xRRGGBB.
+#[derive(uniffi::Record)]
+pub struct Face {
+    pub initials: String,
+    /// The background goes from this at the top…
+    pub top: u32,
+    /// …to this at the bottom.
+    pub bottom: u32,
+    pub letters: u32,
+}
+
+impl From<core::Face> for Face {
+    fn from(face: core::Face) -> Self {
+        Self { initials: face.initials, top: face.top, bottom: face.bottom, letters: face.letters }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum ConversationKind {
     Dm,

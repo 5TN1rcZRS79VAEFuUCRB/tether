@@ -77,6 +77,12 @@ pub fn account_exists(config: ClientConfig) -> Result<bool, TetherError> {
     Ok(tether_core::Client::exists(&config.try_into()?))
 }
 
+/// The initials and colours of someone, or a group, without a picture.
+#[uniffi::export]
+pub fn face_of(name: String) -> Face {
+    tether_core::face(&name).into()
+}
+
 /// A new account, with this device as its first.
 #[uniffi::export]
 pub async fn register(
