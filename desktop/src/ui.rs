@@ -365,13 +365,11 @@ impl Ui {
             .margin_bottom(8)
             .build();
 
-        let new_menu = gio::Menu::new();
-        new_menu.append(Some("New Chat…"), Some("app.new-dm"));
-        new_menu.append(Some("New Group…"), Some("app.new-group"));
-        let new_button = gtk::MenuButton::builder()
+        // The dialog has a button for a group, too.
+        let new_button = gtk::Button::builder()
             .icon_name("list-add-symbolic")
             .tooltip_text("New Chat or Group")
-            .menu_model(&new_menu)
+            .action_name("app.new-dm")
             .build();
         let main_menu = gio::Menu::new();
         let quiet_menu = gio::Menu::new();
