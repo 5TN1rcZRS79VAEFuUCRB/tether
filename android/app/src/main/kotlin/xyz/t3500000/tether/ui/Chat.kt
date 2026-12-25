@@ -1303,16 +1303,17 @@ private fun AlbumView(client: TetherClient, members: List<Message>, onSave: (Lis
     val (pictures, others) = all.partition { (_, attachment) -> attachment.viewable }
     val open = LocalViewer.current
     val pager = rememberPagerState { pictures.size }
+    val room = remember(pictures) { albumPage(pictures.map { it.second }) }
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         if (pictures.isNotEmpty()) {
-            Box(Modifier.clip(RoundedCornerShape(12.dp))) {
-                HorizontalPager(pager, Modifier.size(ALBUM_PAGE), pageSpacing = 8.dp) { page ->
+            Box(Modifier.clip(RoundedCornerShape(12.dp)).background(MaterialTheme.colorScheme.surfaceContainerHigh)) {
+                HorizontalPager(pager, Modifier.size(room), pageSpacing = 8.dp) { page ->
                     val (message, shown) = pictures[page]
                     val look = { open(Sight(shown, message)) }
                     if (shown.mime.startsWith("video/")) {
-                        VideoMessage(client, shown, look, onMenu, square = ALBUM_PAGE)
+                        VideoMessage(client, shown, look, onMenu, page = room)
                     } else {
-                        Picture(client, shown, look, onLongPress = onMenu, square = ALBUM_PAGE)
+                        Picture(client, shown, look, onLongPress = onMenu, page = room)
                     }
                 }
                 if (pictures.size > 1) {
@@ -1327,7 +1328,7 @@ private fun AlbumView(client: TetherClient, members: List<Message>, onSave: (Lis
             }
         }
         if (pictures.size > 1) {
-            Row(Modifier.width(ALBUM_PAGE), horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally)) {
+            Row(Modifier.width(room.width), horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally)) {
                 repeat(pictures.size) { page ->
                     val color = if (page == pager.currentPage) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
                     Box(Modifier.size(6.dp).background(color, CircleShape))
@@ -1340,9 +1341,6 @@ private fun AlbumView(client: TetherClient, members: List<Message>, onSave: (Lis
         all.mapNotNull { it.second.caption }.forEach { FormattedText(it) }
     }
 }
-
-/** How big each picture of an album is, swiping through them. */
-private val ALBUM_PAGE = 260.dp
 
 /** A run of messages from one person continues while they're this close together. */
 private const val RUN_GAP_MS = 5 * 60 * 1000L

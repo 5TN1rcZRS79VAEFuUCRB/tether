@@ -77,6 +77,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -167,6 +168,23 @@ private fun Modifier.chatSize(width: Int, height: Int): Modifier {
     return widthIn(max = (width * scale).dp).aspectRatio(width.toFloat() / height)
 }
 
+/**
+ * How big an album's pages are: room for each of its pictures whole, as big as
+ * it would be alone. Sizes not known yet don't count.
+ */
+internal fun albumPage(pictures: List<Attachment>): DpSize {
+    val fitted = pictures.mapNotNull {
+        val width = it.width?.toFloat() ?: return@mapNotNull null
+        val height = it.height?.toFloat() ?: return@mapNotNull null
+        if (width < 1 || height < 1) return@mapNotNull null
+        val scale = minOf(1f, 276f / width, 320f / height)
+        width * scale to height * scale
+    }
+    if (fitted.isEmpty()) return DpSize(260.dp, 260.dp)
+    // Never too small for the number over it.
+    return DpSize(maxOf(160f, fitted.maxOf { it.first }).dp, maxOf(120f, fitted.maxOf { it.second }).dp)
+}
+
 /** What the sender said or this phone measured, or else what was loaded. */
 @Composable
 private fun Modifier.chatSize(attachment: Attachment, loaded: ImageBitmap?): Modifier? {
@@ -202,7 +220,7 @@ fun decode(bytes: ByteArray, longest: Int = 1600): Bitmap? {
 }
 
 /**
- * A picture in the chat (or with [square], cut to a square of that size, as
+ * A picture in the chat (or with [page], in the middle of that much room, as
  * in an album). A tap shows it on the whole screen; a long press does [onLongPress].
  */
 @OptIn(ExperimentalFoundationApi::class)
@@ -212,7 +230,7 @@ fun Picture(
     attachment: Attachment,
     onOpen: () -> Unit,
     onLongPress: (() -> Unit)? = null,
-    square: Dp? = null,
+    page: DpSize? = null,
     otherwise: @Composable () -> Unit = {},
 ) {
     var failed by remember(attachment.fileId) { mutableStateOf(false) }
@@ -223,7 +241,7 @@ fun Picture(
         }?.also { shown.put(attachment.fileId, it) }
         failed = value == null
     }
-    val room = (if (square != null) Modifier.size(square) else Modifier.chatSize(attachment, image))
+    val room = (if (page != null) Modifier.size(page) else Modifier.chatSize(attachment, image))
         ?.clip(RoundedCornerShape(12.dp))
     val loaded = image
     if (loaded != null && room != null) {
@@ -231,7 +249,7 @@ fun Picture(
             rememberMoving(client, attachment) ?: remember(loaded) { BitmapPainter(loaded) },
             attachment.spoken,
             room.combinedClickable(onClickLabel = "show it larger", onLongClickLabel = "open its menu", onLongClick = onLongPress, onClick = onOpen),
-            contentScale = if (square != null) ContentScale.Crop else ContentScale.Fit,
+            contentScale = ContentScale.Fit,
         )
     } else if (room != null && !failed) {
         // Its room until it's here, so nothing moves when it comes.
@@ -287,9 +305,9 @@ internal fun rememberPoster(client: TetherClient, attachment: Attachment): Image
 /** A video in the chat: its first frame, and a tap plays it on the whole screen. */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun VideoMessage(client: TetherClient, attachment: Attachment, onOpen: () -> Unit, onLongPress: (() -> Unit)? = null, square: Dp? = null) {
+fun VideoMessage(client: TetherClient, attachment: Attachment, onOpen: () -> Unit, onLongPress: (() -> Unit)? = null, page: DpSize? = null) {
     val poster = rememberPoster(client, attachment)
-    val room = if (square != null) Modifier.size(square) else Modifier.chatSize(attachment, poster) ?: Modifier.size(240.dp, 135.dp)
+    val room = if (page != null) Modifier.size(page) else Modifier.chatSize(attachment, poster) ?: Modifier.size(240.dp, 135.dp)
     Box(
         Modifier
             .clip(RoundedCornerShape(12.dp))
@@ -298,7 +316,7 @@ fun VideoMessage(client: TetherClient, attachment: Attachment, onOpen: () -> Uni
             .semantics { contentDescription = attachment.spoken },
         contentAlignment = Alignment.Center,
     ) {
-        poster?.let { Image(it, null, room, contentScale = if (square != null) ContentScale.Crop else ContentScale.Fit) } ?: Box(room)
+        poster?.let { Image(it, null, room, contentScale = ContentScale.Fit) } ?: Box(room)
         PlayMark()
         if (poster == null) rememberFetched(client, attachment)?.let { FetchRing(it, Modifier.size(54.dp)) }
         // One that waits for a tap says how much there is to fetch.
