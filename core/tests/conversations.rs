@@ -684,6 +684,41 @@ async fn a_call_you_answered_or_declined_isnt_unread() {
     assert_eq!(unread(&alice), 1);
 }
 
+/// Also when they hear of an answer and of declining it in a different order.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_group_call_you_declined_is_declined_on_all_your_devices() {
+    let livekit = fake_livekit().await;
+    let server = server(&format!(
+        "[livekit]\nws_url = \"wss://calls.example\"\napi_url = \"{livekit}\"\napi_key = \"key\"\napi_secret = \"{}\"\n",
+        "s".repeat(32)
+    ))
+    .await;
+    let alice = server.register("alice", "phone").await;
+    let bob = server.register("bob", "phone").await;
+    let carol = server.register("carol", "phone").await;
+    let laptop = server.link(&alice, "laptop").await;
+    let group = bob.create_group("Group", &["alice".into(), "carol".into()]).await.unwrap();
+    sync_all(&[&alice, &carol]).await;
+    alice.accept_request(&group).unwrap();
+    carol.accept_request(&group).unwrap();
+    sync_all(&[&alice, &laptop, &carol, &bob, &alice, &laptop]).await;
+
+    let call = bob.start_call(&group, false).await.unwrap();
+    sync_all(&[&alice, &carol]).await;
+    carol.join_call(&group, &call.call_id).await.unwrap();
+    // Her phone doesn't know yet that carol joined.
+    alice.end_call(&group, &call.call_id, true).await.unwrap();
+    bob.end_call(&group, &call.call_id, false).await.unwrap();
+    for _ in 0..3 {
+        sync_all(&[&carol, &bob, &alice, &laptop]).await;
+    }
+    for client in [&alice, &laptop] {
+        let messages = client.messages(&group, None, 50).unwrap();
+        let call = messages.iter().find(|message| matches!(message.body, MessageBody::Call { .. })).unwrap();
+        assert_eq!(call.preview(), "📞 Declined call");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn calling_each_other_at_once_makes_one_call() {
     let livekit = fake_livekit().await;

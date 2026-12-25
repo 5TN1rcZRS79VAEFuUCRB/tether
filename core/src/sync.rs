@@ -122,16 +122,19 @@ pub(crate) fn apply_read(
          ON CONFLICT (group_id, user_id) DO UPDATE SET until = excluded.until WHERE excluded.until > read_marks.until",
         params![conversation_id, reader, until],
     )?;
-    if changed > 0 && reader == me {
+    if reader == me {
+        // It can be older than what was read here meanwhile, which stays read.
+        // The mark may be here already, with the other device's history.
         connection.execute(
-            "UPDATE conversations SET read_sent = MAX(read_sent, ?3), marked = 0,
-             unread = (SELECT COUNT(*) FROM messages WHERE group_id = ?1 AND sender_user_id NOT IN (?2, '')
-                       AND received_at > ?3 AND deleted = 0)
+            "UPDATE conversations SET read_sent = MAX(read_sent, ?3),
+             marked = CASE WHEN read_sent < ?3 THEN 0 ELSE marked END,
+             unread = MIN(unread, (SELECT COUNT(*) FROM messages WHERE group_id = ?1 AND sender_user_id NOT IN (?2, '')
+                                   AND received_at > ?3 AND deleted = 0))
              WHERE group_id = ?1",
             params![conversation_id, me, until],
         )?;
     }
-    Ok(changed > 0)
+    Ok(changed > 0 || reader == me)
 }
 
 pub(crate) fn apply_delete(
@@ -846,7 +849,7 @@ impl Client {
                     // in a DM it also tells the caller.
                     if dm || outgoing {
                         update_call(connection, conversation_id, call_id, events, |call| {
-                            call.record.declined |= call.record.answered_at.is_none();
+                            call.record.declined = true;
                             if dm {
                                 call.end(server_time);
                             }

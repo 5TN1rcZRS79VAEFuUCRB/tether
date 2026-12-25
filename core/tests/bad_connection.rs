@@ -431,6 +431,33 @@ async fn what_you_do_to_messages_shows_at_once_and_goes_later() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn whats_read_stays_read_when_another_device_says_so_late() {
+    let server = server("").await;
+    let (line, alice, bob, dm) = alice_and_bob(&server).await;
+    let tablet = server.link(&alice, "tablet").await;
+    bob.send_text(&dm, "one").await.unwrap();
+    sync_all(&[&alice, &tablet]).await;
+
+    // Her laptop reads the first, and can't tell for now.
+    line.set_offline(true);
+    alice.mark_read(&dm).unwrap();
+    alice.send_read_receipt(&dm).await.unwrap();
+    bob.send_text(&dm, "two").await.unwrap();
+    tablet.sync().await.unwrap();
+    tablet.mark_read(&dm).unwrap();
+    tablet.send_read_receipt(&dm).await.unwrap();
+    tablet.mark_unread(&dm).unwrap();
+
+    line.set_offline(false);
+    sync_all(&[&alice, &tablet, &alice]).await;
+    assert!(!alice.anything_to_send().unwrap());
+    let there = tablet.conversation(&dm).unwrap();
+    assert_eq!(there.unread, 0, "nothing's new again");
+    assert!(there.marked_unread, "what she marked later stays so");
+    assert_eq!(alice.conversation(&dm).unwrap().unread, 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn whats_done_to_a_message_goes_by_itself_once_theres_a_connection() {
     let server = server("").await;
     let (line, alice, bob, dm) = alice_and_bob(&server).await;

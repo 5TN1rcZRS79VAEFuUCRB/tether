@@ -1717,7 +1717,7 @@ impl Client {
         // Here it is also when the others can't be told.
         let dm = self.conversation(conversation_id).is_ok_and(|conversation| conversation.kind == ConversationKind::Dm);
         self.update_call(conversation_id, call_id, |call| {
-            call.record.declined |= declined && call.record.answered_at.is_none();
+            call.record.declined |= declined;
             if !declined || dm {
                 call.end(crate::now_ms());
             }
