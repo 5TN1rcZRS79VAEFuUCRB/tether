@@ -96,7 +96,7 @@ See the [privacy policy](PRIVACY.md) for what the server keeps.
   reaction) says who reacted. People you blocked are listed in the settings, to let back
   in, and a group you're no longer in can be deleted from the list.
   On the phones, hold a chat to pin it, mute it or mark it
-  as unread, drag a message
+  as unread, or drag it to the side to mark it as read or to mute it. Drag a message
   sideways to answer it (to the right on Android, to the left on iPhones and
   iPads), hold one to react, and tap one for its time. An answer can be text,
   pictures, files or a voice message. On Android, hold the microphone to record

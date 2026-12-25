@@ -1,5 +1,6 @@
 package xyz.t3500000.tether.ui
 
+import kotlin.math.abs
 import android.Manifest
 import android.content.ClipData
 import android.content.Context
@@ -17,10 +18,14 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -31,6 +36,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -69,12 +75,14 @@ import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -82,11 +90,14 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalUriHandler
@@ -173,6 +184,24 @@ fun Conversations(
             }
         }
     }
+    var muting by remember { mutableStateOf<Conversation?>(null) }
+    var deleting by remember { mutableStateOf<Conversation?>(null) }
+    fun read(chat: Conversation) {
+        scope.launch {
+            withContext(Dispatchers.IO) { runCatching { client.markRead(chat.id) } }
+            tether.notifications.clearMessages(chat.id)
+            reload()
+            runCatching { client.sendReadReceipt(chat.id) }
+        }
+    }
+    fun unread(chat: Conversation) {
+        // Open, it would be read again at once.
+        if (chat.id == selected) onClose()
+        scope.launch(Dispatchers.IO) { runCatching { client.markUnread(chat.id) } }
+    }
+    fun mute(chat: Conversation) {
+        if (chat.muted) runCatching { client.setMuted(chat.id, false, null) } else muting = chat
+    }
     Scaffold(
         topBar = {
             TopAppBar(
@@ -225,18 +254,35 @@ fun Conversations(
                 ) {
                     items(found, key = { it.id }) { conversation ->
                         val picture = rememberPicture(tether, pictureId(conversation))
-                        ConversationRow(
-                            conversation, picture,
-                            typing = typing[conversation.id].orEmpty(),
-                            draft = drafts[conversation.id]?.text?.trim()
-                                ?.takeIf { it.isNotEmpty() && conversation.id != selected },
-                            selected = conversation.id == selected,
-                            modifier = Modifier.animateItem(),
-                            onHold = {
-                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                holding = conversation
+                        val left = conversation.state == ConversationState.LEFT
+                        val unread = conversation.unread > 0u || conversation.markedUnread
+                        SwipedRow(
+                            // Accepting a request comes first.
+                            right = when {
+                                conversation.state != ConversationState.ACTIVE -> null
+                                unread -> Swipe("Read", Icons.Outlined.MarkChatRead) { read(conversation) }
+                                else -> Swipe("Unread", Icons.Outlined.MarkChatUnread) { unread(conversation) }
                             },
-                        ) { onOpen(conversation.id, null) }
+                            left = when {
+                                left -> Swipe("Delete", Icons.Outlined.DeleteOutline) { deleting = conversation }
+                                conversation.muted -> Swipe("Unmute", Icons.Outlined.Notifications) { mute(conversation) }
+                                else -> Swipe("Mute", Icons.Outlined.NotificationsOff) { mute(conversation) }
+                            },
+                            Modifier.animateItem(),
+                        ) {
+                            ConversationRow(
+                                conversation, picture,
+                                typing = typing[conversation.id].orEmpty(),
+                                draft = drafts[conversation.id]?.text?.trim()
+                                    ?.takeIf { it.isNotEmpty() && conversation.id != selected },
+                                selected = conversation.id == selected,
+                                modifier = Modifier,
+                                onHold = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    holding = conversation
+                                },
+                            ) { onOpen(conversation.id, null) }
+                        }
                     }
                     val username = searchedUsername(search)
                     if (username != null && all.none { it.kind == ConversationKind.DM && it.title == username }) {
@@ -255,34 +301,75 @@ fun Conversations(
             }
         }
     }
-    var muting by remember { mutableStateOf<Conversation?>(null) }
     muting?.let { chat ->
         MuteFor({ muting = null }) { until -> runCatching { client.setMuted(chat.id, true, until) } }
     }
-    var deleting by remember { mutableStateOf<Conversation?>(null) }
     holding?.let { held ->
         ChatSheet(
             held, rememberPicture(tether, pictureId(held)),
             onPin = { runCatching { client.setPinned(held.id, !held.pinned) } },
-            onMute = { if (held.muted) runCatching { client.setMuted(held.id, false, null) } else muting = held },
-            onRead = {
-                scope.launch {
-                    withContext(Dispatchers.IO) { runCatching { client.markRead(held.id) } }
-                    tether.notifications.clearMessages(held.id)
-                    reload()
-                    runCatching { client.sendReadReceipt(held.id) }
-                }
-            },
-            onUnread = {
-                // Open, it would be read again at once.
-                if (held.id == selected) onClose()
-                scope.launch(Dispatchers.IO) { runCatching { client.markUnread(held.id) } }
-            },
+            onMute = { mute(held) },
+            onRead = { read(held) },
+            onUnread = { unread(held) },
             onDelete = { deleting = held },
             onDone = { holding = null },
         )
     }
     deleting?.let { chat -> DeleteChat(client, chat, { deleting = null }, {}) }
+}
+
+/** What dragging a chat sideways does. */
+private class Swipe(val name: String, val icon: ImageVector, val onDone: () -> Unit)
+
+/**
+ * A chat that can be dragged to either side: past a point, letting go does
+ * what shows there. The menu, by holding it down, has all of it too.
+ */
+@Composable
+private fun SwipedRow(right: Swipe?, left: Swipe?, modifier: Modifier, content: @Composable () -> Unit) {
+    val scope = rememberCoroutineScope()
+    val haptics = LocalHapticFeedback.current
+    val far = with(LocalDensity.current) { 84.dp.toPx() }
+    val moved = remember { Animatable(0f) }
+    var ready by remember { mutableStateOf(false) }
+    val drag = rememberDraggableState { delta ->
+        // Harder to pull the further it goes.
+        val next = (moved.value + delta * (1f - abs(moved.value) / (far * 2f)))
+            .coerceIn(if (left == null) 0f else -far * 1.4f, if (right == null) 0f else far * 1.4f)
+        val now = abs(next) >= far
+        if (now != ready) haptics.performHapticFeedback(HapticFeedbackType.GestureThresholdActivate)
+        ready = now
+        scope.launch { moved.snapTo(next) }
+    }
+    val colors = MaterialTheme.colorScheme
+    Box(
+        modifier.draggable(
+            drag, Orientation.Horizontal,
+            onDragStopped = {
+                val done = if (!ready) null else if (moved.value > 0) right else left
+                ready = false
+                scope.launch { moved.animateTo(0f) }
+                done?.onDone?.invoke()
+            },
+        ),
+    ) {
+        // Only while it's dragged, and which side it is.
+        val side by remember { derivedStateOf { moved.value.compareTo(0f) } }
+        val shown = if (side > 0) right else if (side < 0) left else null
+        if (shown != null) {
+            Box(
+                Modifier.matchParentSize().background(if (ready) colors.primaryContainer else colors.surfaceContainerHigh),
+                contentAlignment = if (side > 0) AbsoluteAlignment.CenterLeft else AbsoluteAlignment.CenterRight,
+            ) {
+                Column(Modifier.width(84.dp), Arrangement.spacedBy(2.dp), Alignment.CenterHorizontally) {
+                    val color = if (ready) colors.onPrimaryContainer else colors.onSurfaceVariant
+                    Icon(shown.icon, null, tint = color)
+                    Text(shown.name, color = color, style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                }
+            }
+        }
+        Box(Modifier.graphicsLayer { translationX = moved.value }.background(if (side == 0) Color.Transparent else colors.background)) { content() }
+    }
 }
 
 /** What can be done with a chat from the list, by holding it down. */
