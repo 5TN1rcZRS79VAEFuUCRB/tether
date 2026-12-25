@@ -550,6 +550,8 @@ private struct Floating<Content: View>: View {
     let top: CGFloat
     let bottom: CGFloat
     let label: String
+    /// Suits a person, unless it's told another.
+    var size: CGSize?
     @ViewBuilder let content: Content
     let onTap: () -> Void
     @State private var drag = CGSize.zero
@@ -557,7 +559,7 @@ private struct Floating<Content: View>: View {
     var body: some View {
         GeometryReader { area in
             let wide = area.size.width > area.size.height
-            let size = wide ? CGSize(width: 160, height: 108) : CGSize(width: 108, height: 156)
+            let size = size ?? (wide ? CGSize(width: 160, height: 108) : CGSize(width: 108, height: 156))
             let x = corner.right ? area.size.width - size.width : 0
             let y = corner.low ? area.size.height - size.height - bottom : top
             content
@@ -586,6 +588,46 @@ private struct Floating<Content: View>: View {
                 .animation(.spring(duration: 0.35), value: bottom)
         }
         .padding(12)
+    }
+}
+
+/// What someone shows in the call, small, while you're in your chats: drag it
+/// to any corner, tap it to go back to the call.
+struct WatchedView: View {
+    let call: Call
+    @State private var corner = Corner()
+    /// Kept clear for the bars over and under a chat.
+    private static let top: CGFloat = 108, bottom: CGFloat = 64
+
+    /// A shared screen, or else someone's camera.
+    private var tile: Tile? {
+        call.tiles.first { !$0.local && $0.screen } ?? call.tiles.first { !$0.local && $0.video != nil }
+    }
+
+    var body: some View {
+        if let tile {
+            Floating(
+                corner: $corner, top: Self.top, bottom: Self.bottom,
+                label: tile.screen ? "Watching \(tile.name)" : "Watching \(tile.name)'s camera", size: size(tile)
+            ) {
+                TileView(tile: tile, fit: true, small: true, label: false)
+            } onTap: {
+                call.hidden = false
+            }
+            // Watching someone doesn't count as using the iPhone.
+            .onAppear { Awake.stay(true, for: ObjectIdentifier(WatchedView.self)) }
+            .onDisappear { Awake.stay(false, for: ObjectIdentifier(WatchedView.self)) }
+        }
+    }
+
+    /// The picture's own shape, about half as wide as an iPhone.
+    private func size(_ tile: Tile) -> CGSize {
+        let most: CGFloat = UIDevice.current.userInterfaceIdiom == .pad ? 320 : 192
+        guard let pixels = tile.video?.dimensions, pixels.width > 0, pixels.height > 0 else {
+            return CGSize(width: most, height: most * 9 / 16)
+        }
+        let scale = most / CGFloat(max(pixels.width, pixels.height))
+        return CGSize(width: CGFloat(pixels.width) * scale, height: CGFloat(pixels.height) * scale)
     }
 }
 

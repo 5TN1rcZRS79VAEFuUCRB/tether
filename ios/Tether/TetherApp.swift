@@ -65,6 +65,8 @@ struct RootView: View {
                 if let call, call.hidden { CallBar(call: call) }
                 content.frame(maxWidth: .infinity, maxHeight: .infinity)
             }
+            // Still there to watch, in a corner.
+            if let call, call.hidden { WatchedView(call: call).transition(.opacity) }
             if let call, !call.hidden { CallView(call: call).transition(.move(edge: .bottom)) }
         }
         .animation(.default, value: call?.hidden)
