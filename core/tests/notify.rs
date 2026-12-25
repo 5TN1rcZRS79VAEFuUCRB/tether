@@ -233,7 +233,7 @@ async fn muted_groups_only_speak_up_when_its_for_you() {
     assert_eq!(texts(&told), ["what does @Alice say", "the lake!", "📷 2 photos"]);
     assert!(told.announced.iter().all(|one| one.mention));
     assert_eq!(alice.unread_total().unwrap(), 0, "muted ones don't count");
-    assert_eq!(alice.mentioned().unwrap(), [group.clone()], "the list says so all the same");
+    assert_eq!(alice.mentioned().unwrap(), std::slice::from_ref(&group), "the list says so all the same");
     alice.mark_read(&group).unwrap();
     assert!(alice.mentioned().unwrap().is_empty());
 
