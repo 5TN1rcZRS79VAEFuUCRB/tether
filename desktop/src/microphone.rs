@@ -134,6 +134,12 @@ pub fn choose(audio: &PlatformAudio) {
     }
 }
 
+/// Whether the chosen microphone is plugged in; nothing if none is chosen.
+pub fn is_there(audio: &PlatformAudio) -> Option<bool> {
+    let name = settings().device?;
+    Some(audio.recording_devices().any(|device| device.name == name))
+}
+
 /// Before a call: people are as loud from the start as they became in the last
 /// one. It takes a few seconds to find out how loud that is.
 pub fn start() {

@@ -257,6 +257,9 @@ impl Asked {
     }
 }
 
+/// How often to look whether the chosen microphone has been plugged in.
+const LOOK_FOR_MICROPHONE_EVERY: Duration = Duration::from_secs(2);
+
 /// How long a video must be shown small before a smaller one is asked for.
 const SMALLER_AFTER: Duration = Duration::from_secs(3);
 
@@ -395,12 +398,14 @@ impl Engine {
     ) -> anyhow::Result<(Arc<Self>, async_channel::Receiver<Update>)> {
         // The microphone and speakers go through WebRTC's own audio device
         // module, which also cancels echo.
+        let mut missing = false;
         let audio = if test_audio() {
             None
         } else {
             microphone::start();
             match PlatformAudio::new() {
                 Ok(audio) => {
+                    missing = microphone::is_there(&audio) == Some(false);
                     microphone::choose(&audio);
                     microphone::process();
                     // Not worth waiting for: joining goes on meanwhile.
@@ -489,6 +494,10 @@ impl Engine {
         engine.encrypt_with_current_key();
         let handle = tokio::spawn(engine.clone().run(events, sender));
         engine.tasks.lock().unwrap().push(handle);
+        if missing {
+            let handle = tokio::spawn(engine.clone().wait_for_microphone());
+            engine.tasks.lock().unwrap().push(handle);
+        }
         Ok((engine, receiver))
     }
 
@@ -1033,6 +1042,26 @@ impl Engine {
     /// How loud someone plays right now.
     fn level(&self, identity: &str, screen: bool) -> f64 {
         if self.switches.deafened() { 0.0 } else { volume::get(identity, screen) }
+    }
+
+    /// The chosen microphone wasn't there as the call started, so it's the
+    /// default one until this one is plugged in.
+    async fn wait_for_microphone(self: Arc<Self>) {
+        loop {
+            tokio::time::sleep(LOOK_FOR_MICROPHONE_EVERY).await;
+            let engine = self.clone();
+            let found = tokio::task::spawn_blocking(move || {
+                let there = engine.audio.as_ref().and_then(microphone::is_there);
+                if there == Some(true) {
+                    engine.microphone_changed(microphone::Change::Device);
+                }
+                // Or another one was chosen meanwhile, and that's in use.
+                there != Some(false)
+            });
+            if found.await.unwrap_or(true) {
+                return;
+            }
+        }
     }
 
     pub fn has_microphone(&self) -> bool {
