@@ -104,19 +104,21 @@ final class LookTests: XCTestCase {
         for size in screens {
             for count in 1...9 {
                 for with in 0...count {
-                    let seats = Seats.inCall((0..<count).map { $0 < with }, size: size)
-                    check(seats, size, names: 24, "\(count) with \(with) cameras in \(size)")
-                }
-                if size.x >= 375 {
-                    check(Seats.strip(min(count, 4), size: Spot(size.x, 122)), Spot(size.x, 122), names: 24, "strip \(count)")
+                    // Computers' cameras, phones' ones, and both.
+                    for shapes in [[0.5625, 0.5625], [1.78, 1.78], [1.78, 0.5625], [0.5625, 1.78]] {
+                        let cameras = (0..<count).map { $0 < with ? shapes[$0 % 2] : nil }
+                        check(Seats.inCall(cameras, size: size), size, "\(cameras) in \(size)")
+                        let strip = Spot(size.x, 122)
+                        check(Seats.strip(cameras, size: strip), strip, "\(cameras) under a screen in \(strip)")
+                    }
                 }
             }
         }
     }
 
-    private func check(_ seats: [Line.Seat], _ size: Spot, names: Double, _ what: String) {
+    private func check(_ seats: [Line.Seat], _ size: Spot, _ what: String) {
         for (at, seat) in seats.enumerated() {
-            XCTAssertGreaterThan(seat.width, 20, what)
+            XCTAssertGreaterThan(min(seat.width, seat.high), 20, what)
             XCTAssert(seat.at.x - seat.width / 2 >= 0 && seat.at.x + seat.width / 2 <= size.x, "\(what): \(at) \(seat.at) \(seat.width)")
             XCTAssert(seat.at.y - seat.high / 2 >= 0 && seat.at.y + seat.high / 2 <= size.y, "\(what): \(at) \(seat.at) \(seat.high)")
             for other in seats[..<at] {

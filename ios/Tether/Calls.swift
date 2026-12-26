@@ -13,6 +13,8 @@ struct Tile: Identifiable {
     let local: Bool
     let screen: Bool
     var video: VideoTrack?
+    /// In what shape it comes, once that's known.
+    var size: CGSize?
     let muted: Bool
     /// Their media arrives but won't decrypt: a wrong or missing key.
     let undecryptable: Bool
@@ -20,9 +22,31 @@ struct Tile: Identifiable {
     let sound: Bool
     /// What's wrong with their connection to the call, if anything.
     var trouble: String?
-    var speaking = false
+    /// How loud they talk, from 0 to 1. Only since the last word about it: every half a second or so.
+    var loud = 0.0
+    #if DEBUG
+    /// For pictures of a call: what a camera or a screen would show.
+    var still: UIImage?
+    #endif
 
+    var speaking: Bool { loud > 0 }
     var userId: String { String(identity.prefix { $0 != ":" }) }
+}
+
+extension Tile: Equatable {
+    /// What there's to see of it. How loud it is changes all the time.
+    static func == (a: Tile, b: Tile) -> Bool {
+        a.id == b.id && a.identity == b.identity && a.name == b.name && a.local == b.local && a.screen == b.screen
+            && a.video === b.video && a.size == b.size && a.muted == b.muted
+            && a.undecryptable == b.undecryptable && a.sound == b.sound && a.trouble == b.trouble
+    }
+}
+
+/// From 0 to 1, for what the server says somebody's level is: a share of the loudest possible, of which talking is a
+/// small one.
+private func loudness(_ level: Float) -> Double {
+    let decibels = 20 * log10(Double(max(level, 1e-4)))
+    return min(max((decibels + 48) / 36, 0.3), 1)
 }
 
 /// A call this iPhone is in.
@@ -102,7 +126,7 @@ final class Call {
             tiles = tiles.filter { !$0.screen }.map { tile in
                 var tile = tile
                 if !tile.local || rejoining { tile.video = nil }
-                tile.speaking = false
+                tile.loud = 0
                 return tile
             }
             return
@@ -119,6 +143,11 @@ final class Call {
             let voice = publication(.microphone)
             let camera = publication(.camera)
             let broken = undecryptable.contains(identity)
+            func size(_ video: VideoTrack?) -> CGSize? {
+                guard let size = video?.dimensions, size.width > 0, size.height > 0 else { return nil }
+                return CGSize(width: CGFloat(size.width), height: CGFloat(size.height))
+            }
+            let filmed = camera?.isMuted == false ? camera?.track as? VideoTrack : nil
             let trouble: String? = switch participant.connectionQuality {
             case .poor: "Weak connection"
             case .lost: "Connection lost"
@@ -126,14 +155,14 @@ final class Call {
             }
             tiles.append(Tile(
                 id: identity, identity: identity, name: name, local: local, screen: false,
-                video: camera?.isMuted == false ? camera?.track as? VideoTrack : nil,
+                video: filmed, size: size(filmed),
                 muted: voice == nil || voice?.isMuted == true, undecryptable: broken, sound: !local,
-                trouble: trouble, speaking: participant.isSpeaking && voice?.isMuted == false
+                trouble: trouble, loud: participant.isSpeaking && voice?.isMuted == false ? loudness(participant.audioLevel) : 0
             ))
             if let screen = publication(.screenShareVideo)?.track as? VideoTrack {
                 tiles.append(Tile(
                     id: identity + "/screen", identity: identity, name: local ? "Your screen" : "\(name)'s screen",
-                    local: local, screen: true, video: screen, muted: false, undecryptable: broken,
+                    local: local, screen: true, video: screen, size: size(screen), muted: false, undecryptable: broken,
                     sound: !local && publication(.screenShareAudio)?.track != nil
                 ))
             }
@@ -241,20 +270,9 @@ final class Calls: NSObject {
             return
         }
         #if DEBUG
-        // UI tests: the call screen, with a shared screen (or for a video call,
-        // just the other person) but nothing behind it.
-        if ProcessInfo.processInfo.environment["TETHER_TEST_CALL"] != nil {
-            let call = Call(uuid: UUID(), conversation: conversation, callId: nil, video: false)
-            call.status = nil
-            call.since = .now.addingTimeInterval(-83)
-            let people = [("bob", false, false), ("bob", false, true), ("you", true, false)].filter { !video || !$0.2 }
-            call.tiles = people.map { name, local, screen in
-                Tile(
-                    id: "\(name)\(screen)", identity: name, name: name, local: local, screen: screen, video: nil,
-                    muted: false, undecryptable: false, sound: !local, speaking: !local && !screen
-                )
-            }
-            active = call
+        // UI tests and pictures: the call's screen, with nothing behind it.
+        if let scene = ProcessInfo.processInfo.environment["TETHER_TEST_CALL"] {
+            active = .pretended(scene, conversation, video: video)
             return
         }
         #endif
@@ -554,7 +572,8 @@ final class Calls: NSObject {
 
     private func setCamera(_ call: Call, on: Bool) async {
         do {
-            try await call.room?.localParticipant.setCamera(enabled: on)
+            let camera = try await call.room?.localParticipant.setCamera(enabled: on)
+            camera?.track?.add(delegate: self)
             call.camera = on
         } catch {
             call.camera = false
@@ -917,6 +936,13 @@ extension Calls: PKPushRegistryDelegate {
 
 // MARK: - The call's room
 
+extension Calls: TrackDelegate {
+    /// Somebody turned their phone, or shares another window: the room for it changes with it.
+    nonisolated func track(_ track: VideoTrack, didUpdateDimensions dimensions: Dimensions?) {
+        Task { @MainActor in active?.refresh() }
+    }
+}
+
 extension Calls: RoomDelegate {
     private nonisolated func changed(_ room: Room, _ change: @escaping @MainActor (Call) -> Void = { _ in }) {
         Task { @MainActor in
@@ -986,6 +1012,7 @@ extension Calls: RoomDelegate {
     nonisolated func room(_ room: Room, participant: RemoteParticipant, didSubscribeTrack publication: RemoteTrackPublication) {
         changed(room) { call in
             call.incoming?.subscribed(publication, of: participant)
+            publication.track?.add(delegate: self)
             self.applyVolumes()
         }
     }
@@ -1014,3 +1041,50 @@ extension Calls: RoomDelegate {
 extension Data {
     var hex: String { map { String(format: "%02x", $0) }.joined() }
 }
+
+#if DEBUG
+extension Call {
+    /// Looks like a call with whoever is in the chat. They share a screen, but not in a video call; "ring": nobody is
+    /// there yet; "talk", "cameras" and "share": all of them are, for pictures.
+    fileprivate static func pretended(_ scene: String, _ conversation: Conversation, video: Bool) -> Call {
+        let call = Call(uuid: UUID(), conversation: conversation, callId: nil, video: false)
+        call.camera = scene == "cameras"
+        let you = Tile(
+            id: "you", identity: "you", name: "You", local: true, screen: false, muted: false, undecryptable: false, sound: false,
+            still: call.camera ? still("you", 480, 640) : nil
+        )
+        call.tiles = [you]
+        if scene == "ring" {
+            call.status = "Ringing…"
+            return call
+        }
+        call.status = nil
+        call.since = .now.addingTimeInterval(-83)
+        for (at, person) in conversation.members.enumerated().reversed() {
+            func tile(_ screen: Bool, _ still: UIImage?) -> Tile {
+                Tile(
+                    id: person.userId + (screen ? "/screen" : ""), identity: person.userId,
+                    name: person.username + (screen ? "'s screen" : ""), local: false, screen: screen, size: still?.size,
+                    muted: at == 2 && !screen, undecryptable: false, sound: true,
+                    loud: at == 0 && !screen && scene != "1" ? 0.7 : 0, still: still
+                )
+            }
+            let films = scene == "1" || scene == "cameras" && at % 3 != 2
+            let shares = at == 0 && (scene == "1" && !video || scene == "share")
+            if shares { call.tiles.insert(tile(true, still("screen", 1280, 720)), at: 0) }
+            call.tiles.insert(tile(false, films ? still(person.username, 720, at % 2 == 0 ? 960 : 405) : nil), at: 0)
+        }
+        return call
+    }
+
+    /// What a camera would show: a picture that's there for it, or only a ground.
+    private static func still(_ name: String, _ wide: CGFloat, _ high: CGFloat) -> UIImage {
+        let folder = ProcessInfo.processInfo.environment["TETHER_TEST_PICTURES"] ?? ""
+        if let picture = UIImage(contentsOfFile: "\(folder)/\(name).png") { return picture }
+        return UIGraphicsImageRenderer(size: CGSize(width: wide, height: high)).image { context in
+            UIColor(red: 0.35, green: 0.5, blue: 0.48, alpha: 1).setFill()
+            context.fill(CGRect(x: 0, y: 0, width: wide, height: high))
+        }
+    }
+}
+#endif

@@ -42,18 +42,33 @@ extension Line {
         }
     }
 
-    /// The ring round somebody, and a shine while they talk.
+    /// The ring round somebody, or the frame of a moving picture, and a shine while they talk.
     func drawRing(_ context: GraphicsContext, _ id: String, _ hue: Hue, shine: Double) {
         guard let place = place(id) else { return }
-        let across = place.width * place.scale
-        func ring(_ across: Double, _ thick: Double, _ opacity: Double) {
-            let area = CGRect(x: place.at.x - across / 2, y: place.at.y - across / 2, width: across, height: across)
-            context.stroke(Path(ellipseIn: area), with: .color(hue.line.opacity(opacity)), lineWidth: thick)
+        let half = Spot(place.width, place.height) / 2 * place.scale
+        /// That far outside its edge.
+        func edge(_ out: Double) -> Path {
+            let area = CGRect(
+                x: place.at.x - half.x - out, y: place.at.y - half.y - out, width: 2 * (half.x + out), height: 2 * (half.y + out)
+            )
+            return place.round ? Path(ellipseIn: area) : Path(roundedRect: area, cornerRadius: max(Self.corner(place.height) + out, 0))
         }
-        if place.loud > 0.01 { ring(across + place.loud * shine, place.loud * shine, 0.28) }
-        let thick = thick * place.scale
-        if across > thick { ring(across - thick, thick, 1) }
+        let shine = place.loud * shine
+        if place.loud > 0.01 {
+            context.stroke(edge(shine / 2), with: .color(hue.line.opacity(0.28)), lineWidth: shine)
+        }
+        let thick = (place.round ? thick : min(thick, 4)) * place.scale
+        guard min(half.x, half.y) * 2 > thick else { return }
+        if place.away {
+            let dots = StrokeStyle(lineWidth: thick * 0.8, lineCap: .round, dash: [0.1, thick * 2.2])
+            context.stroke(edge(-thick / 2), with: .color(hue.line.opacity(0.6)), style: dots)
+        } else {
+            context.stroke(edge(-thick / 2), with: .color(hue.line), lineWidth: thick)
+        }
     }
+
+    /// How round the corners of a moving picture are, by how high it is.
+    static func corner(_ high: Double) -> Double { min(high * 0.17, 16) }
 
     private func colour(_ at: Int, or other: Int) -> Color {
         (knots[at].who.hue ?? knots[other].who.hue)?.line ?? .ink

@@ -57,6 +57,11 @@ final class Line {
         /// 1 when it's as large as it should be.
         let scale: Double
         let loud: Double
+        let round: Bool
+        /// Not there yet.
+        let away: Bool
+        /// The line leaves it at the bottom.
+        let upright: Bool
     }
 
     /// Somebody, and where they are at the moment.
@@ -171,7 +176,10 @@ final class Line {
 
     func place(_ id: String) -> Place? {
         knots.first { $0.who.id == id }.map {
-            Place(at: $0.at, width: $0.seat.width, height: $0.seat.high, scale: $0.scale, loud: $0.loud)
+            Place(
+                at: $0.at, width: $0.seat.width, height: $0.seat.high, scale: $0.scale, loud: $0.loud,
+                round: $0.seat.height == nil, away: $0.who.away, upright: $0.seat.out.y > 0
+            )
         }
     }
 

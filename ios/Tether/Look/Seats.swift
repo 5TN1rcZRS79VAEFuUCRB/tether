@@ -13,20 +13,17 @@ enum Seats {
         }
     }
 
-    /// Everybody in a call; `cameras` says whose picture moves. The last one is you.
-    static func inCall(_ cameras: [Bool], size: Spot) -> [Line.Seat] {
+    /// Everybody in a call. A number says that somebody's picture moves, and how high it is for its width. The last
+    /// one is you.
+    static func inCall(_ shapes: [Double?], size: Spot) -> [Line.Seat] {
         let (wide, high) = (size.x, size.y)
-        let count = cameras.count
+        let count = shapes.count
         let small = wide < 560
         guard count > 0 else { return [] }
-        if count == 1 {
-            let most = min(small ? 150 : 196, high * 0.4)
-            guard cameras[0] else { return [Line.Seat(at: Spot(wide / 2, high * 0.46), width: most)] }
-            let across = min(wide * 0.93, (high - 20) / 1.2)
-            return [Line.Seat(at: Spot(wide / 2, high / 2), width: across, height: across * 1.2)]
-        }
-        if count == 2, cameras.contains(true) { return two(cameras, wide, high, small: small) }
-        if cameras.contains(true) { return tiles(cameras, wide, high, small: small) }
+        let cameras = shapes.contains { $0 != nil }
+        if count == 2, cameras { return two(shapes, wide, high, small: small) }
+        if cameras { return tiles(shapes, wide, high, small: small) }
+        if count == 1 { return [Line.Seat(at: Spot(wide / 2, high * 0.46), width: min(small ? 150 : 196, high * 0.4))] }
         if count == 2, small {
             let across = min(150, high * 0.27)
             return [
@@ -51,51 +48,69 @@ enum Seats {
     }
 
     /// In one row under a shared screen.
-    static func strip(_ count: Int, size: Spot) -> [Line.Seat] {
-        let across = min(66, size.y * 0.4)
+    static func strip(_ shapes: [Double?], size: Spot) -> [Line.Seat] {
+        let count = shapes.count
         let gap = min(160, (size.x - 16) / Double(max(count, 1)))
-        return (0..<count).map { at in
+        let across = min(66, size.y * 0.4, gap * 0.78)
+        return shapes.enumerated().map { at, shape in
             let off = (Double(at) - Double(count - 1) / 2) * gap
-            return Line.Seat(at: Spot(size.x / 2 + off, size.y * 0.4 + (at % 2 == 0 ? -4 : 5)), width: across)
+            var seat = Line.Seat(at: Spot(size.x / 2 + off, size.y * 0.4 + (at % 2 == 0 ? -4 : 5)), width: across)
+            if let shape {
+                let tall = min(size.y * 0.6, 86)
+                let shape = within(shape, 0.75, 1.34)
+                seat.width = min(tall / shape, gap * 0.8)
+                seat.height = seat.width * shape
+            }
+            return seat
         }
     }
 
+    private static func within(_ number: Double, _ least: Double, _ most: Double) -> Double { min(max(number, least), most) }
+
     /// The other one is large, and you're small under them; or beside them, on a phone that's on its side.
-    private static func two(_ cameras: [Bool], _ wide: Double, _ high: Double, small: Bool) -> [Line.Seat] {
+    private static func two(_ shapes: [Double?], _ wide: Double, _ high: Double, small: Bool) -> [Line.Seat] {
+        // How large yours is, by its shape.
+        let mine: Spot? = shapes[1].map { shape in
+            let long = small ? 120.0 : 200.0
+            return shape > 1 ? Spot(long * 0.75, long) : Spot(long * 1.4, long * 1.4 * within(shape, 0.5625, 1))
+        }
         if high < 420, wide > high * 1.4 {
             let tall = high - 20
-            let mine = min(wide * 0.24, 200)
-            let across = min(tall / 0.5625, wide - mine - 72)
-            let left = (wide - across - mine - 44) / 2
+            let mineWide = min(mine?.x ?? 84, wide * 0.24)
+            let shape = shapes[0].map { within($0, 0.5625, 1.34) }
             let round = min(tall * 0.6, 150)
+            let across = shape.map { min(tall / $0, wide - mineWide - 72) } ?? round
+            let left = max((wide - across - mineWide - 44) / 2, 10)
             return [
-                cameras[0]
-                    ? Line.Seat(at: Spot(left + across / 2, high / 2), width: across, height: min(tall, across * 0.5625))
-                    : Line.Seat(at: Spot(left + across / 2, high / 2 - 10), width: round),
-                cameras[1]
-                    ? Line.Seat(at: Spot(wide - left - mine / 2, high / 2), width: mine, height: mine * 0.5625)
-                    : Line.Seat(at: Spot(wide - left - mine / 2, high / 2 - 10), width: min(round, 84)),
+                shape.map { Line.Seat(at: Spot(left + across / 2, high / 2), width: across, height: across * $0) }
+                    ?? Line.Seat(at: Spot(left + across / 2, high / 2 - 10), width: round),
+                mine.map { Line.Seat(at: Spot(wide - left - mineWide / 2, high / 2), width: mineWide, height: min(mineWide * $0.y / $0.x, tall)) }
+                    ?? Line.Seat(at: Spot(wide - left - mineWide / 2, high / 2 - 10), width: min(round, 84)),
             ]
         }
-        let mine = small ? 168.0 : 228.0
-        let mineHigh = cameras[1] ? mine * 0.5625 : 84
-        let room = max(high - (cameras[1] ? mineHigh : mineHigh + 26) - (small ? 60 : 66), 80)
+        let mineHigh = mine?.y ?? 84
+        let room = max(high - (mine == nil ? mineHigh + 26 : mineHigh) - (small ? 60 : 66), 80)
         let most = wide * (small ? 0.93 : 0.92)
-        let tall = small ? min(1.2, room / most) : 0.5625
-        let across = min(most, room / tall)
-        let first = cameras[0]
-            ? Line.Seat(at: Spot(wide / 2, 10 + room / 2), width: across, height: across * tall)
-            : Line.Seat(at: Spot(wide / 2, 44 + (room - 34) / 2), width: max(min(170, room - 44), 40))
-        let second = cameras[1]
-            ? Line.Seat(at: Spot(wide / 2, high - 10 - mineHigh / 2), width: mine, height: mineHigh)
-            : Line.Seat(at: Spot(wide / 2, high - 36 - mineHigh / 2), width: mineHigh)
+        let first: Line.Seat
+        if let shape = shapes[0] {
+            // As large as there's room, even if a little of it is cut off.
+            let tall = min(small ? within(shape, 0.75, 1.5) : within(shape, 0.5625, 1.34), max(room / most, small ? 0.75 : 0.5625))
+            let across = min(most, room / tall)
+            first = Line.Seat(at: Spot(wide / 2, 10 + room / 2), width: across, height: across * tall)
+        } else {
+            first = Line.Seat(at: Spot(wide / 2, 44 + (room - 34) / 2), width: max(min(170, room - 44), 40))
+        }
+        let second = mine.map { Line.Seat(at: Spot(wide / 2, high - 10 - $0.y / 2), width: $0.x, height: $0.y) }
+            ?? Line.Seat(at: Spot(wide / 2, high - 36 - mineHigh / 2), width: mineHigh)
         return [first.upright, second.upright]
     }
 
     /// Cameras get pictures of the same size, as large as there's room for.
-    private static func tiles(_ cameras: [Bool], _ wide: Double, _ high: Double, small: Bool) -> [Line.Seat] {
-        let count = cameras.count
-        let shape = small ? 0.86 : 0.5625
+    private static func tiles(_ shapes: [Double?], _ wide: Double, _ high: Double, small: Bool) -> [Line.Seat] {
+        let count = shapes.count
+        let known = shapes.compactMap { $0 }
+        let usual = known.reduce(0, +) / Double(max(known.count, 1))
+        let shape = small ? within(usual, 0.75, 1.2) : within(usual, 0.5625, 1)
         let (beside, under) = small ? (26.0, 34.0) : (44.0, 40.0)
         var best = (across: 0.0, per: 1)
         for per in 1...count {
@@ -110,11 +125,11 @@ enum Seats {
         let rows = Double((count + best.per - 1) / best.per)
         let (_, seats) = Rows(per: best.per, cell: across + beside).seats(count, wide, (tall + under) * rows)
         let top = (high - (tall + under) * rows) / 2
-        return zip(seats, cameras).map { seat, camera in
+        return zip(seats, shapes).map { seat, camera in
             var seat = seat
             seat.at.y += top
-            seat.width = camera ? across : min(tall * 0.6, across * 0.6, 170)
-            seat.height = camera ? tall : nil
+            seat.width = camera == nil ? min(tall * 0.6, across * 0.6, 170) : across
+            seat.height = camera == nil ? nil : tall
             return seat
         }
     }
