@@ -403,9 +403,15 @@ impl Line {
             };
             let round = (far * 0.7).min((room - 12.0) * 1.33).clamp(16.0, 190.0);
             let within = |x: f64| x.clamp(6.0 - round * 0.3, (self.size.0 - 6.0 + round * 0.3).max(6.0));
+            // Around the one that's wider, too.
+            let outer = match a.out.0 {
+                out if out > 0.0 => (from.0.max(to.0) + round, from.0.max(to.0) + round),
+                out if out < 0.0 => (from.0.min(to.0) - round, from.0.min(to.0) - round),
+                _ => (from.0, to.0),
+            };
             return (
-                (within(from.0 + a.out.0 * round + link.off.0), from.1 + a.out.1 * round + link.off.1),
-                (within(to.0 + b.into.0 * round + link.off.0), to.1 + b.into.1 * round + link.off.1),
+                (within(outer.0 + link.off.0), from.1 + a.out.1 * round + link.off.1),
+                (within(outer.1 + link.off.0), to.1 + b.into.1 * round + link.off.1),
             );
         }
         let bend = |part: f64| {
@@ -687,6 +693,19 @@ mod tests {
         assert!(!run(&mut line, 8.0));
         let back = line.place("2").expect("on the line").at;
         assert!((back.0 - 750.0).abs() < 0.5 && (back.1 - 250.0).abs() < 0.5, "{back:?}");
+    }
+
+    #[test]
+    fn goes_around_whoever_is_wider() {
+        let mut line = Line::new(5.0, 1.1, gdk::RGBA::BLACK);
+        let tied = |id: &str| Tied { id: id.into(), hue: None, away: false };
+        let above = Seat::round((600.0, 100.0), 100.0);
+        let below = Seat { height: Some(180.0), into: (1.0, 0.0), ..Seat::round((600.0, 380.0), 320.0) };
+        line.set((800.0, 500.0), &[(tied("a"), above), (tied("b"), below)], None, None, true);
+        let edge = 600.0 + 160.0;
+        for (x, y) in line.points(0, 40).into_iter().filter(|(_, y)| *y > 380.0 - 90.0) {
+            assert!(x >= edge - 0.01, "over the tile at {x} {y}");
+        }
     }
 
     #[test]

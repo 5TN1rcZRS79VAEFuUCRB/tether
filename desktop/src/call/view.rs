@@ -36,6 +36,11 @@ pub const ME: &str = "";
 const MY_SCREEN: &str = "#screen";
 /// The tile that stands in for the others until someone's there.
 const NOBODY: &str = "?";
+/// The shape of a video until its first picture is here, and of the small
+/// tiles.
+const WIDE: f64 = 16.0 / 9.0;
+/// Phones that stop sharing send a last picture of a few pixels.
+const TINY: u32 = 16;
 /// In full screen the buttons get out of the way after this long.
 const IDLE_SECONDS: u32 = 3;
 /// How large a picture is made; it's then shown at the size there's room for.
@@ -63,6 +68,8 @@ struct Tile {
     bad: Cell<Option<Instant>>,
     warning: gtk::Label,
     slot: RefCell<Option<FrameSlot>>,
+    /// How much wider than high their video is.
+    shape: Cell<f64>,
     /// Their camera is off for now (muted, not gone): show the avatar.
     paused: Cell<bool>,
     /// How loud they (or their screen's sound) play; not on your own tiles.
@@ -599,8 +606,10 @@ impl CallWindow {
         // You go last; others in the order they joined.
         {
             let mut order = self.order.borrow_mut();
-            let position =
-                if key == ME { order.len() } else { order.iter().position(|k| k == ME).unwrap_or(order.len()) };
+            let place = |key: &str| order.iter().position(|other| other == key);
+            // A screen goes next to whoever shares it.
+            let owner = screen.then(|| place(identity)).flatten().map(|at| at + 1).filter(|_| identity != ME);
+            let position = if key == ME { order.len() } else { owner.or_else(|| place(ME)).unwrap_or(order.len()) };
             order.insert(position, key.to_owned());
         }
         self.tiles.borrow_mut().insert(
@@ -619,6 +628,7 @@ impl CallWindow {
                 bad: Cell::default(),
                 warning,
                 slot: RefCell::default(),
+                shape: Cell::new(WIDE),
                 paused: Cell::new(false),
                 volume,
                 full,
@@ -797,9 +807,11 @@ impl CallWindow {
                 _ => false,
             };
             let screen = key.ends_with("#screen");
-            // A camera fills the small tiles; large, and for screens, all of it shows.
-            let fill = small && !screen;
-            tile.picture.set_content_fit(if fill { gtk::ContentFit::Cover } else { gtk::ContentFit::Contain });
+            // Tiles have their video's shape, except for the small ones with a
+            // camera: that fills them.
+            let shape = if small && !screen { WIDE } else { tile.shape.get() };
+            let full = matches!(layout, Layout::Only(_));
+            tile.picture.set_content_fit(if full { gtk::ContentFit::Contain } else { gtk::ContentFit::Cover });
             tile.sharing.set_visible(!screen && tiles.contains_key(&format!("{key}#screen")));
             tile.less.set_visible(layout == Layout::Spotlight(index) && shown.len() > 2);
             Member {
@@ -810,9 +822,9 @@ impl CallWindow {
                 tools: tile.tools.clone().map(Cast::upcast),
                 hue: tile.hue,
                 kind: match key.as_str() {
-                    MY_SCREEN => Kind::Mine,
+                    MY_SCREEN => Kind::Mine(shape),
                     // A screen has its place from the start.
-                    _ if screen || showing_video(&tile.stack) => Kind::Video,
+                    _ if screen || showing_video(&tile.stack) => Kind::Video(shape),
                     _ => Kind::Picture,
                 },
                 away: false,
@@ -1076,11 +1088,21 @@ impl CallWindow {
         let tiles = self.tiles.borrow();
         let Some(tile) = tiles.get(&tile_key) else { return };
         let Some(frame) = tile.slot.borrow().as_ref().and_then(FrameSlot::take) else { return };
-        if tile.paused.get() {
+        if tile.paused.get() || frame.width.min(frame.height) <= TINY {
             return;
         }
-        tile.picture.set_paintable(Some(&texture(frame)));
-        tile.stack.set_visible_child_name("video");
+        let picture = texture(frame);
+        let shape = f64::from(picture.width()) / f64::from(picture.height().max(1));
+        // Somebody turned their phone, or the window they share has another
+        // size now.
+        let turned = (tile.shape.replace(shape) - shape).abs() > shape * 0.01;
+        tile.picture.set_paintable(Some(&picture));
+        let shown = tile.stack.clone();
+        drop(tiles);
+        if turned && showing_video(&shown) {
+            self.relayout();
+        }
+        shown.set_visible_child_name("video");
     }
 
     /// Their camera went off (or came back) without the video going away:

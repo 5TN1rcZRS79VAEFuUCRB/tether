@@ -23,6 +23,8 @@ const GAP: f64 = 14.0;
 /// Between tiles that are tied to each other: the line has to be seen.
 const BESIDE: f64 = 44.0;
 const BELOW: f64 = 40.0;
+/// And between them and the edge, where it goes around.
+const AROUND: f64 = 16.0;
 /// Room for the name under a picture.
 const NAME: f64 = 32.0;
 /// Between the small tile and the edges.
@@ -80,6 +82,13 @@ impl Place {
         Place::around(self.middle(), width, height)
     }
 
+    /// As large as a video of this shape can be in here, inside the ring.
+    fn shaped(&self, shape: f64, edge: f64) -> Place {
+        let Place { width, height, .. } = self.within(edge);
+        let wide = width.min(height * shape);
+        Place::around(self.middle(), wide + 2.0 * edge, wide / shape + 2.0 * edge)
+    }
+
     fn towards(&self, to: Place, part: f64) -> Place {
         let mix = |from: f64, to: f64| from + (to - from) * part;
         Place::new(mix(self.x, to.x), mix(self.y, to.y), mix(self.width, to.width), mix(self.height, to.height))
@@ -110,16 +119,26 @@ impl Corner {
     }
 }
 
-/// What there is to see of somebody.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// What there is to see of somebody; of videos, how much wider than high they
+/// are.
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Kind {
     /// Their picture.
     Picture,
     /// Their camera, or their screen.
-    Video,
+    Video(f64),
     /// The screen that's shared from here. Whoever does that sees it anyway,
     /// so it's in a corner, over the others.
-    Mine,
+    Mine(f64),
+}
+
+impl Kind {
+    fn shape(self) -> Option<f64> {
+        match self {
+            Self::Picture => None,
+            Self::Video(shape) | Self::Mine(shape) => Some(shape.clamp(0.4, 4.0)),
+        }
+    }
 }
 
 /// How they're laid out; numbers are places in the list of them.
@@ -160,8 +179,24 @@ impl Spot {
         Self { place, round: false, tied: None, small: false, above: false, name: place.width, floating: false }
     }
 
-    fn tied(place: Place, video: bool, seat: &Seat) -> Self {
-        Self { round: !video, tied: Some((seat.into, seat.out)), ..Self::alone(place) }
+    fn round(place: Place, seat: &Seat) -> Self {
+        Self { round: true, tied: Some((seat.into, seat.out)), ..Self::alone(place) }
+    }
+
+    fn tile(place: Place, seat: &Seat) -> Self {
+        Self { tied: Some((seat.into, seat.out)), ..Self::alone(place) }
+    }
+
+    /// How thick the ring round them is, and how far their picture is from
+    /// its outside.
+    fn edges(&self) -> (f64, f64) {
+        match (self.round, self.tied.is_some(), self.small) {
+            (true, _, true) => (THIN, THIN + 2.0),
+            (true, _, false) => (THICK, THICK + 3.0),
+            (false, true, true) => (THIN, THIN),
+            (false, true, false) => (EDGE, EDGE),
+            (false, false, _) => (0.0, 0.0),
+        }
     }
 }
 
@@ -182,9 +217,9 @@ pub fn spots(
         Layout::Spotlight(large) | Layout::Duo { large, .. } => Some(large),
         Layout::Grid => None,
     };
-    let mine = kinds.iter().position(|kind| *kind == Kind::Mine).filter(|mine| large != Some(*mine));
+    let mine = kinds.iter().position(|kind| matches!(kind, Kind::Mine(_))).filter(|mine| large != Some(*mine));
     let others = kinds.iter().enumerate().filter(|(at, _)| mine != Some(*at));
-    let videos: Vec<bool> = others.map(|(_, kind)| *kind != Kind::Picture).collect();
+    let videos: Vec<Option<f64>> = others.map(|(_, kind)| kind.shape()).collect();
     let among = |at: usize| at - usize::from(mine.is_some_and(|mine| mine < at));
     let others = match layout {
         Layout::Spotlight(large) => Layout::Spotlight(among(large)),
@@ -199,7 +234,7 @@ pub fn spots(
         // In a corner of what's large, not over the line.
         let over = large.and_then(|large| spots[among(large)]).filter(|spot| !spot.round);
         let over = over.map_or(inner, |spot| spot.place);
-        let place = in_corner(over.width, over.height, screens, true);
+        let place = in_corner(over.width, over.height, screens, kinds[mine].shape());
         let place = Place { x: place.x + over.x, y: place.y + over.y, ..place };
         spots.insert(mine, Some(Spot { small: true, floating: true, ..Spot::alone(place) }));
     }
@@ -210,16 +245,13 @@ pub fn spots(
     spots
 }
 
-fn within(width: f64, height: f64, videos: &[bool], layout: Layout, corner: Corner) -> Vec<Option<Spot>> {
+fn within(width: f64, height: f64, videos: &[Option<f64>], layout: Layout, corner: Corner) -> Vec<Option<Spot>> {
     match layout {
-        Layout::Spotlight(large) if videos[large] && videos.len() == 1 => {
-            vec![Some(Spot::alone(Place::new(0.0, 0.0, width, height)))]
-        }
-        Layout::Spotlight(large) if videos[large] => spotlight(width, height, videos, large),
-        Layout::Duo { large, small } if videos.iter().any(|video| *video) => {
+        Layout::Spotlight(large) if videos[large].is_some() => spotlight(width, height, videos, large),
+        Layout::Duo { large, small } if videos.iter().any(Option::is_some) => {
             duo(width, height, videos, (large, small), corner)
         }
-        _ if videos.iter().any(|video| *video) => tiles(width, height, videos),
+        _ if videos.iter().any(Option::is_some) => tiles(width, height, videos),
         _ => rings(width, height, videos.len()),
     }
 }
@@ -246,7 +278,7 @@ fn rings(width: f64, height: f64, count: usize) -> Vec<Option<Spot>> {
         .enumerate()
         .map(|(at, seat)| {
             let middle = (seat.at.0, seat.at.1 - NAME / 2.0);
-            let spot = Spot::tied(Place::around(middle, across, across), false, seat);
+            let spot = Spot::round(Place::around(middle, across, across), seat);
             // In one column the line goes on below: all but the last have
             // their name on top.
             let above = per == 1 && at + 1 < count;
@@ -257,10 +289,12 @@ fn rings(width: f64, height: f64, count: usize) -> Vec<Option<Spot>> {
 }
 
 /// Tiles of the same size for those with a camera, in between those without.
-fn tiles(width: f64, height: f64, videos: &[bool]) -> Vec<Option<Spot>> {
+fn tiles(width: f64, height: f64, videos: &[Option<f64>]) -> Vec<Option<Spot>> {
     let count = videos.len();
     let wide = |per: usize| {
         let rows = count.div_ceil(per) as f64;
+        // At the sides the line goes from one row to the next.
+        let width = if rows > 1.0 && per > 1 { width - 2.0 * AROUND } else { width };
         let across = (width - BESIDE * (per - 1) as f64) / per as f64;
         across.min((height - BELOW * (rows - 1.0)) / rows * WIDE).max(1.0)
     };
@@ -274,103 +308,151 @@ fn tiles(width: f64, height: f64, videos: &[bool]) -> Vec<Option<Spot>> {
         .zip(&seats)
         .map(|(video, seat)| {
             let middle = (seat.at.0 - BESIDE / 2.0, seat.at.1 - BELOW / 2.0);
-            if *video {
-                return Some(Spot::tied(Place::around(middle, wide, high), true, seat));
+            if let Some(shape) = video {
+                return Some(Spot::tile(Place::around(middle, wide, high).shaped(*shape, EDGE), seat));
             }
             let across = (high - NAME).min(high * 0.72).min(wide * 0.6).clamp(16.0, 170.0);
             let middle = (middle.0, middle.1 - NAME / 2.0);
-            Some(Spot { name: wide, ..Spot::tied(Place::around(middle, across, across), false, seat) })
+            Some(Spot { name: wide, ..Spot::round(Place::around(middle, across, across), seat) })
         })
         .collect()
 }
 
 /// One large, the others beside each other on the line under it.
-fn spotlight(width: f64, height: f64, videos: &[bool], large: usize) -> Vec<Option<Spot>> {
-    let others = (videos.len() - 1) as f64;
-    let any = videos.iter().enumerate().any(|(at, video)| *video && at != large);
-    let across = (height * 0.13).clamp(30.0, 66.0);
-    let (step, tile, strip) = if any {
-        let most = (height * 0.2).clamp(54.0, 126.0) * WIDE;
-        let step = (most + BESIDE * 0.8).min(width / others);
-        let tile = (step - (BESIDE * 0.8).min(step * 0.2)).max(1.0);
-        (step, tile, tile / WIDE)
-    } else {
-        ((width / others).min(160.0), 0.0, across + NAME)
-    };
-    let across = across.min(step * 0.62).min((strip - NAME).max(16.0));
-    let top = height - strip;
-    let place = Place::new(0.0, 0.0, width, (top - GAP).max(1.0));
-    let mut nth = 0.0;
-    (0..videos.len())
-        .map(|at| {
-            if at == large {
-                return Some(Spot::alone(place));
-            }
-            let x = width / 2.0 + (nth - (others - 1.0) / 2.0) * step;
-            nth += 1.0;
-            let round = Seat::round((0.0, 0.0), 0.0);
-            let place = if videos[at] {
-                Place::around((x, top + strip / 2.0), tile, tile / WIDE)
-            } else {
-                Place::around((x, top + (strip - NAME).max(across) / 2.0), across, across)
-            };
-            let spot = Spot::tied(place, videos[at], &round);
-            let name = if videos[at] {
-                spot.name
-            } else if across + NAME * 0.8 <= strip {
-                step - 6.0
-            } else {
-                0.0
-            };
-            Some(Spot { small: true, name, ..spot })
-        })
-        .collect()
-}
-
-/// The two of you: one large, the other under it.
-fn duo(width: f64, height: f64, videos: &[bool], (large, small): (usize, usize), corner: Corner) -> Vec<Option<Spot>> {
-    let upright = Seat::round((0.0, 0.0), 0.0).upright();
-    // The small one with its name, if that isn't in it.
-    let below = if videos[small] { (width * 0.6).min(228.0) / WIDE } else { 76.0 };
-    let foot = if videos[small] { below } else { below + NAME };
-    let room = height - foot - BELOW;
-    let whole = width.min(height * WIDE);
-    let wide = width.min(room * WIDE);
-    let mut spots = vec![None; 2];
-    if videos[large] && wide < whole * 0.64 {
-        // Too low for that.
-        spots[large] = Some(Spot::alone(Place::new(0.0, 0.0, width, height)));
-        let place = in_corner(width, height, corner, videos[small]);
-        spots[small] = Some(Spot { round: !videos[small], small: true, floating: true, ..Spot::alone(place) });
-        return spots;
+fn spotlight(width: f64, height: f64, videos: &[Option<f64>], large: usize) -> Vec<Option<Spot>> {
+    let whole = Place::new(0.0, 0.0, width, height);
+    let shape = videos[large].unwrap_or(WIDE);
+    let others: Vec<Option<f64>> =
+        videos.iter().enumerate().filter(|(at, _)| *at != large).map(|(_, video)| *video).collect();
+    if others.is_empty() {
+        return vec![Some(Spot::alone(whole.shaped(shape, 0.0)))];
     }
-    let middle = width / 2.0;
-    spots[large] = Some(if videos[large] {
-        Spot::tied(Place::around((middle, room / 2.0), wide, wide / WIDE), true, &upright)
+    let count = others.len() as f64;
+    let most = (height * 0.2).clamp(54.0, 126.0) * WIDE;
+    let any = others.iter().any(Option::is_some);
+    let step = (width / count).min(if any { most + BESIDE * 0.8 } else { 160.0 });
+    let tile = if any { (step - (BESIDE * 0.8).min(step * 0.2)).max(1.0) } else { 0.0 };
+    // Those without a camera have their name under them.
+    let across = if others.iter().any(Option::is_none) {
+        (height * 0.13).clamp(30.0, 66.0).min(step * 0.62).max(16.0)
     } else {
-        let across = (room - NAME).min(width * 0.6).clamp(40.0, 170.0);
-        let place = Place::around((middle, NAME + (room - NAME) / 2.0), across, across);
-        Spot { above: true, name: width, ..Spot::tied(place, false, &upright) }
-    });
-    let across = if videos[small] { below * WIDE } else { below };
-    let place = Place::around((middle, height - foot + below / 2.0), across, below);
-    let spot = Spot::tied(place, videos[small], &upright);
-    spots[small] = Some(Spot { small: true, name: if videos[small] { across } else { width }, ..spot });
+        0.0
+    };
+    let named = across > 0.0 && step >= 40.0;
+    let strip = (tile / WIDE).max(across + if named { NAME } else { 0.0 });
+    let top = height - strip;
+    let round = Seat::round((0.0, 0.0), 0.0);
+    let mut spots: Vec<Option<Spot>> = others
+        .iter()
+        .enumerate()
+        .map(|(nth, video)| {
+            let x = width / 2.0 + (nth as f64 - (count - 1.0) / 2.0) * step;
+            let spot = match video {
+                Some(shape) => {
+                    let place = Place::around((x, top + strip / 2.0), tile, tile / WIDE);
+                    Spot::tile(place.shaped(*shape, THIN), &round)
+                }
+                None => {
+                    let y = top + across / 2.0 + (strip - across - if named { NAME } else { 0.0 }) / 2.0;
+                    let name = if named { step - 6.0 } else { 0.0 };
+                    Spot { name, ..Spot::round(Place::around((x, y), across, across), &round) }
+                }
+            };
+            Some(Spot { small: true, ..spot })
+        })
+        .collect();
+    let place = Place { height: (top - GAP).max(1.0), ..whole };
+    spots.insert(large, Some(Spot::alone(place.shaped(shape, 0.0))));
     spots
 }
 
-fn in_corner(width: f64, height: f64, corner: Corner, video: bool) -> Place {
-    let tile_width = (width * 0.24).clamp(128.0, 280.0).min((width - 2.0 * MARGIN).max(1.0));
-    let (tile_width, tile_height) =
-        if video { (tile_width, tile_width / WIDE) } else { (tile_width.min(72.0), tile_width.min(72.0)) };
-    let (right, bottom) = (width - tile_width - MARGIN, height - tile_height - MARGIN);
+/// The two of you: one large and the other tied to it, below or beside it,
+/// whichever leaves more for the large one.
+fn duo(
+    width: f64,
+    height: f64,
+    videos: &[Option<f64>],
+    (large, small): (usize, usize),
+    corner: Corner,
+) -> Vec<Option<Spot>> {
+    let mut spots = vec![None; 2];
+    let whole = Place::new(0.0, 0.0, width, height);
+    // The small one, with its name if that isn't in it.
+    let (wide, high) = match videos[small] {
+        Some(shape) => {
+            let across = (width * 0.6).min(228.0);
+            let place = Place::new(0.0, 0.0, across, across / WIDE).shaped(shape, THIN);
+            (place.width, place.height)
+        }
+        None => (76.0, 76.0),
+    };
+    let (name_beside, name_below) = if videos[small].is_some() { (0.0, 0.0) } else { (34.0, NAME) };
+    let place = |spot: Spot, name: f64| Some(Spot { small: true, name, ..spot });
+    let made = |middle: (f64, f64), seat: &Seat| {
+        let place = Place::around(middle, wide, high);
+        if videos[small].is_some() { Spot::tile(place, seat) } else { Spot::round(place, seat) }
+    };
+    // They're on the line in the order they're in, so it goes from one to the
+    // other the shorter way.
+    let first = large < small;
+    let upright = Seat::round((0.0, 0.0), 0.0).upright();
+    let upright = if first { upright } else { Seat { into: upright.out, out: upright.into, ..upright } };
+    let level = Seat::round((0.0, 0.0), 0.0);
+
+    let room = height - high - name_below - BELOW;
+    let Some(shape) = videos[large] else {
+        // Their picture, with the name on top.
+        let across = (room - NAME).min(width * 0.6).clamp(40.0, 170.0);
+        let middle = (width / 2.0, NAME + (room - NAME) / 2.0);
+        spots[large] =
+            Some(Spot { above: true, name: width, ..Spot::round(Place::around(middle, across, across), &upright) });
+        spots[small] = place(made((width / 2.0, height - name_below - high / 2.0), &upright), width.min(wide));
+        return spots;
+    };
+    let below = Place { height: room.max(1.0), ..whole }.shaped(shape, EDGE);
+    let side = wide + name_beside + BESIDE;
+    let beside = Place { width: (width - side).max(1.0), ..whole }.shaped(shape, EDGE);
+    let alone = whole.shaped(shape, 0.0);
+    if below.width.max(beside.width) < alone.width * 0.64 {
+        // No room for that.
+        spots[large] = Some(Spot::alone(alone));
+        let place = in_corner(width, height, corner, videos[small]);
+        spots[small] = Some(Spot { round: videos[small].is_none(), small: true, floating: true, ..Spot::alone(place) });
+    } else if beside.width > below.width * 1.15 {
+        let left = (width - beside.width - side) / 2.0;
+        let (at, x) = if first {
+            (left, left + beside.width + BESIDE + (wide + name_beside) / 2.0)
+        } else {
+            (left + side, left + (wide + name_beside) / 2.0)
+        };
+        spots[large] = Some(Spot::tile(Place { x: at, ..beside }, &level));
+        spots[small] = place(made((x, (height - name_below) / 2.0), &level), wide + name_beside);
+    } else {
+        spots[large] = Some(Spot::tile(below, &upright));
+        let name = if videos[small].is_some() { wide } else { width };
+        spots[small] = place(made((width / 2.0, height - name_below - high / 2.0), &upright), name);
+    }
+    spots
+}
+
+/// In a corner, over the rest; without a shape it's a picture in a ring.
+fn in_corner(width: f64, height: f64, corner: Corner, shape: Option<f64>) -> Place {
+    let most = (width - 2.0 * MARGIN).max(1.0);
+    let place = match shape {
+        Some(shape) => {
+            let across = (width * 0.24).clamp(128.0, 280.0).min(most);
+            Place::new(0.0, 0.0, across, across / WIDE).shaped(shape, 0.0)
+        }
+        None => Place::new(0.0, 0.0, most.min(72.0), most.min(72.0)),
+    };
+    let (right, bottom) = (width - place.width - MARGIN, height - place.height - MARGIN);
     let (x, y) = match corner {
         Corner::TopLeft => (MARGIN, MARGIN),
         Corner::TopRight => (right, MARGIN),
         Corner::BottomLeft => (MARGIN, bottom),
         Corner::BottomRight => (right, bottom),
     };
-    Place::new(x, y, tile_width, tile_height)
+    Place { x, y, ..place }
 }
 
 /// One of those on the stage.
@@ -545,21 +627,6 @@ mod imp {
     }
 
     impl Stage {
-        /// How thick the ring round them is, and how far their picture is
-        /// from its outside.
-        pub(super) fn edges(&self, spot: &Spot) -> (f64, f64) {
-            let zoom = zoom();
-            if spot.round {
-                let thick = if spot.small { THIN } else { THICK } * zoom;
-                (thick, thick + if spot.small { 2.0 } else { 3.0 } * zoom)
-            } else if spot.tied.is_some() {
-                let thick = if spot.small { THIN } else { EDGE } * zoom;
-                (thick, thick)
-            } else {
-                (0.0, 0.0)
-            }
-        }
-
         /// Where somebody is right now, and how large.
         fn place_of(&self, member: &Member, spot: &Spot) -> Place {
             let mut place = spot.place;
@@ -590,7 +657,7 @@ mod imp {
                 let Some(spot) = spot else { continue };
                 let place = self.place_of(member, spot);
                 now.insert(member.key.clone(), place);
-                put(&member.tile, place.within(self.edges(spot).1));
+                put(&member.tile, place.within(spot.edges().1 * zoom));
                 let natural = |widget: &gtk::Widget| {
                     let (_, wide, ..) = widget.measure(gtk::Orientation::Horizontal, -1);
                     let (_, high, ..) = widget.measure(gtk::Orientation::Vertical, wide);
@@ -625,11 +692,11 @@ mod imp {
         }
 
         fn draw_ring(&self, snapshot: &gtk::Snapshot, member: &Member, spot: &Spot) {
-            let (thick, _) = self.edges(spot);
+            let zoom = zoom();
+            let thick = spot.edges().0 * zoom;
             if thick <= 0.0 {
                 return;
             }
-            let zoom = zoom();
             let place = self.place_of(member, spot);
             let colour = member.hue.line();
             let border = |place: Place, thick: f64, colour: gtk::gdk::RGBA| {
@@ -777,7 +844,7 @@ impl Stage {
         let members = imp.members.borrow();
         let at = members.iter().position(|member| member.key == key)?;
         let kinds: Vec<Kind> =
-            members.iter().map(|member| if member.key == key { Kind::Video } else { member.kind }).collect();
+            members.iter().map(|member| if member.key == key { Kind::Video(WIDE) } else { member.kind }).collect();
         let (width, height) = imp.size.get();
         let zoom = zoom();
         let (width, height) = (f64::from(width) / zoom, f64::from(height) / zoom);
@@ -818,7 +885,7 @@ impl Stage {
             }
             // A letter and three dots say nothing.
             member.tag.set_child_visible(spot.name >= 34.0 && !(spot.floating && spot.round));
-            let (side, edge) = (spot.place.width.min(spot.place.height), imp.edges(spot).1);
+            let (side, edge) = (spot.place.width.min(spot.place.height), spot.edges().1 * zoom);
             let across = if spot.round { side - 2.0 * edge } else { (side * 0.44).min(196.0 * zoom) };
             member.avatar.set_size(across.max(8.0) as i32);
             if let Some((into, out)) = spot.tied {
@@ -1032,8 +1099,11 @@ impl Stage {
                         (false, true) => Corner::BottomLeft,
                         (false, false) => Corner::BottomRight,
                     };
-                    let screen =
-                        imp.members.borrow().iter().any(|member| member.key == key && member.kind == Kind::Mine);
+                    let screen = imp
+                        .members
+                        .borrow()
+                        .iter()
+                        .any(|member| member.key == key && matches!(member.kind, Kind::Mine(_)));
                     let (small, screens) = imp.corners.get();
                     imp.corners.set(if screen { (small, corner) } else { (corner, screens) });
                 }
@@ -1098,7 +1168,7 @@ mod tests {
     const HERE: (Corner, Corner) = (Corner::BottomRight, Corner::BottomRight);
 
     fn kinds(cameras: &[bool]) -> Vec<Kind> {
-        cameras.iter().map(|camera| if *camera { Kind::Video } else { Kind::Picture }).collect()
+        cameras.iter().map(|camera| if *camera { Kind::Video(WIDE) } else { Kind::Picture }).collect()
     }
 
     #[test]
@@ -1162,10 +1232,30 @@ mod tests {
     }
 
     #[test]
-    fn or_in_its_corner_where_that_is_too_low() {
+    fn or_beside_it_where_that_leaves_more() {
+        // A low window, and a phone held upright.
+        for (height, shape) in [(330.0, WIDE), (560.0, 9.0 / 16.0)] {
+            for (large, small) in [(0, 1), (1, 0)] {
+                let mut kinds = [Kind::Video(WIDE); 2];
+                kinds[large] = Kind::Video(shape);
+                let spots = spots(1000.0, height, &kinds, Layout::Duo { large, small }, HERE);
+                let place = spots[large].unwrap().place;
+                assert!((place.height - (height - 2.0 * SHINE)).abs() < 0.01, "{place:?}");
+                let inner = place.within(EDGE);
+                assert!((inner.width / inner.height - shape).abs() < 0.001, "{place:?}");
+                // In the order they're on the line.
+                let (first, second) = (spots[0].unwrap(), spots[1].unwrap());
+                assert!(first.place.x + first.place.width + BESIDE <= second.place.x + 0.01);
+                assert!(!first.floating && !second.floating && inside(&second.place, 1000.0, height));
+            }
+        }
+    }
+
+    #[test]
+    fn or_in_its_corner_where_there_is_little_room() {
         let duo = Layout::Duo { large: 0, small: 1 };
-        let spots = spots(1000.0, 330.0, &[Kind::Video; 2], duo, (Corner::TopLeft, Corner::TopLeft));
-        assert_eq!(spots[0].unwrap().place, Place::new(SHINE, SHINE, 1000.0 - 2.0 * SHINE, 330.0 - 2.0 * SHINE));
+        let spots = spots(420.0, 300.0, &[Kind::Video(WIDE); 2], duo, (Corner::TopLeft, Corner::TopLeft));
+        assert_eq!(spots[0].unwrap().place.width, 420.0 - 2.0 * SHINE);
         let small = spots[1].unwrap();
         assert!(small.floating);
         assert_eq!((small.place.x, small.place.y), (SHINE + MARGIN, SHINE + MARGIN));
@@ -1173,7 +1263,7 @@ mod tests {
 
     #[test]
     fn what_is_shared_from_here_changes_nothing_for_the_others() {
-        let all = [Kind::Picture, Kind::Mine, Kind::Picture];
+        let all = [Kind::Picture, Kind::Mine(WIDE), Kind::Picture];
         let duo = Layout::Duo { large: 0, small: 2 };
         for (width, height) in SIZES {
             let with = spots(width, height, &all, duo, HERE);
@@ -1184,14 +1274,15 @@ mod tests {
             assert!(mine.floating && !mine.round && inside(&mine.place, width, height));
         }
         // Not over the small one of two, which is in that corner already.
-        let videos = [Kind::Video, Kind::Mine, Kind::Video];
-        let spots = spots(1000.0, 330.0, &videos, duo, HERE);
+        let videos = [Kind::Video(WIDE), Kind::Mine(WIDE), Kind::Video(WIDE)];
+        let spots = spots(420.0, 300.0, &videos, duo, HERE);
+        assert!(spots[2].unwrap().floating);
         assert!(apart(&spots[1].unwrap().place, &spots[2].unwrap().place));
     }
 
     #[test]
     fn unless_it_is_the_large_one() {
-        let all = [Kind::Picture, Kind::Mine, Kind::Picture];
+        let all = [Kind::Picture, Kind::Mine(WIDE), Kind::Picture];
         let spots = spots(1100.0, 700.0, &all, Layout::Spotlight(1), HERE);
         assert!(!spots[1].unwrap().floating && spots[1].unwrap().place.width > 900.0);
         assert!(spots[0].unwrap().small && spots[2].unwrap().small);
