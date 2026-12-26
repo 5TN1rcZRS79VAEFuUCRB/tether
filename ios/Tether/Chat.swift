@@ -58,6 +58,8 @@ struct ChatView: View {
     /// a way to tell when it has.
     @State private var opening = true
     @State private var place = Place()
+    /// Another number is another list, made from nothing.
+    @State private var list = 0
     private static let page: UInt32 = 300
     /// Opening a chat, at most this many are loaded to show where you left off.
     private static let mostUnread: UInt32 = 2000
@@ -66,37 +68,43 @@ struct ChatView: View {
         ScrollViewReader { scroll in
             let _ = prepare(scroll)
             ScrollView {
-                VStack(spacing: 0) {
-                    LazyVStack(alignment: .leading, spacing: 0) {
-                        if messages.count >= Int(limit) {
-                            ProgressView().frame(maxWidth: .infinity).padding(8)
-                                .task(id: loadingOlder) { await loadOlder(scroll) }
-                        }
-                        let newestMine = messages.last { $0.outgoing }?.id
-                        // One view for each, whatever it has over it: SwiftUI
-                        // has to lay out all of them to count them otherwise,
-                        // at every change.
-                        ForEach(rows) { shown in
-                            VStack(alignment: .leading, spacing: 0) {
-                                if shown.day != nil || shown.new { ChatDivider(day: shown.day, new: shown.new) }
-                                MessageRow(
-                                    client: client,
-                                    shown: shown,
-                                    group: conversation?.kind == .group,
-                                    showSeen: shown.latest.id == newestMine,
-                                    canAnswer: conversation?.state == .active,
-                                    highlighted: highlighted == shown.id,
-                                    editing: editing?.id == shown.id,
-                                    actions: actions
-                                )
-                            }
-                        }
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    if messages.count >= Int(limit) {
+                        ProgressView().frame(maxWidth: .infinity).padding(8)
+                            .task(id: loadingOlder) { await loadOlder(scroll) }
                     }
-                    .padding(.top, 12)
+                    let newestMine = messages.last { $0.outgoing }?.id
+                    // One view for each, whatever it has over it: SwiftUI
+                    // has to lay out all of them to count them otherwise,
+                    // at every change.
+                    ForEach(rows) { shown in
+                        VStack(alignment: .leading, spacing: 0) {
+                            if shown.day != nil || shown.new { ChatDivider(day: shown.day, new: shown.new) }
+                            MessageRow(
+                                client: client,
+                                shown: shown,
+                                group: conversation?.kind == .group,
+                                showSeen: shown.latest.id == newestMine,
+                                canAnswer: conversation?.state == .active,
+                                highlighted: highlighted == shown.id,
+                                editing: editing?.id == shown.id,
+                                actions: actions
+                            )
+                        }
+                        .modifier(Counted(row: shown.id, place: place))
+                    }
                     // What the chat scrolls to: the same place as its scroll
-                    // anchor, or the two would pull against each other.
+                    // anchor, or the two would pull against each other. It's
+                    // one of the list's rows, so going there makes the list
+                    // lay out what's there. Below the list it would be where
+                    // the list guesses that it ends, which it does anew
+                    // whenever the keyboard or the reply bar comes or goes,
+                    // and by far too much after a few pictures: the chat
+                    // jumped, and could stay there with nothing in it.
                     Color.clear.frame(height: 12).id(FollowNewest.end)
                 }
+                .padding(.top, 12)
+                .id(list)
             }
             .defaultScrollAnchor(.bottom)
             .scrollDismissesKeyboard(.interactively)
@@ -104,6 +112,7 @@ struct ChatView: View {
                 newest: messages.last, leftOff: leftOff, goneDown: goneDown, scroll: scroll, place: place,
                 following: $following, away: $away, atEnd: $atEnd, opening: $opening
             ))
+            .task { for await _ in place.losses() { await findRows(scroll) } }
             .overlay(alignment: .bottomTrailing) {
                 DownButton(messages: messages, following: $following, away: $away, atEnd: $atEnd) { goneDown += 1 }
             }
@@ -299,6 +308,7 @@ struct ChatView: View {
     /// closures of their own: those would count as new each time, and every
     /// message on screen be drawn again.
     private func prepare(_ scroll: ScrollViewProxy) {
+        place.newest = rows.last?.id
         looker.show = { viewing = $0 }
         actions.quote = { quoted in Task { await show(quoted, scroll) } }
         actions.react = { react($0, $1) }
@@ -506,6 +516,24 @@ struct ChatView: View {
         }
     }
 
+    /// A list busy laying out has no rows for a moment. One that has lost
+    /// them stays empty until a finger moves it: it's sent to where it was,
+    /// then away and back, and then it's made anew.
+    private func findRows(_ scroll: ScrollViewProxy) async {
+        var tries = 0, fine = 0
+        while tries < 5, fine < 5 {
+            try? await Task.sleep(for: .milliseconds(200))
+            guard !Task.isCancelled else { return }
+            guard place.blank, let newest = place.newest else { fine += 1; continue }
+            (tries, fine) = (tries + 1, 0)
+            let row = following ? newest : place.left ?? place.goingTo ?? newest
+            if tries == 2 { scroll.scrollTo(row, anchor: .top) }
+            if tries == 3 { list += 1 }
+            if tries > 1 { try? await Task.sleep(for: .milliseconds(50)) }
+            scroll.scrollTo(row, anchor: following ? .bottom : .center)
+        }
+    }
+
     /// Something changed. While that's being loaded more may: that's one
     /// more time in the end, however much it is.
     private func refresh() {
@@ -612,6 +640,33 @@ private final class Place {
     /// Where the bottom edge was when something nobody asked for here began to glide.
     var glidesFrom: CGFloat?
 
+    /// The rows the list has made: those on the screen and a few around it.
+    private var rows: [UUID: String] = [:]
+    /// The one that went last: where the chat was, when none is left.
+    private(set) var left: String?
+    /// The chat's last row, once its messages have loaded.
+    var newest: String? { didSet { if oldValue == nil, newest != nil { lost?.yield() } } }
+    private var lost: AsyncStream<Void>.Continuation?
+
+    /// There are messages, but the list shows none of them.
+    var blank: Bool { rows.isEmpty && newest != nil }
+
+    /// Each time that could be so.
+    func losses() -> AsyncStream<Void> {
+        AsyncStream(bufferingPolicy: .bufferingNewest(1)) {
+            lost = $0
+            $0.yield()
+        }
+    }
+
+    func came(_ me: UUID, _ row: String) { rows[me] = row }
+
+    func went(_ me: UUID) {
+        guard let row = rows.removeValue(forKey: me) else { return }
+        left = row
+        if rows.isEmpty { lost?.yield() }
+    }
+
     /// Go to a row without gliding. What's on the way there isn't laid out
     /// yet, so where it is only shows as it gets there: until it has stayed
     /// put for a second, or `wanted` no more. False if it was sent elsewhere
@@ -631,6 +686,20 @@ private final class Place {
             before = short
         }
         return turn == mine && !Task.isCancelled
+    }
+}
+
+/// Tells the chat's place while the list has this row.
+private struct Counted: ViewModifier {
+    let row: String
+    let place: Place
+    /// Not the message: a new row can come for it before the old one goes.
+    @State private var me = UUID()
+
+    func body(content: Content) -> some View {
+        content
+            .onAppear { place.came(me, row) }
+            .onDisappear { place.went(me) }
     }
 }
 
