@@ -94,7 +94,7 @@ struct CallView: View {
         .task(id: moment) {
             guard hideable, controls, (try? await Task.sleep(for: .seconds(fullScreen ? 3 : 5))) != nil else { return }
             TouchLog.note("FADE")
-            withAnimation { controls = false }
+            if TouchLog.way == 8 { controls = false } else { withAnimation { controls = false } }
         }
         // Typing when the call came up, or on the way back from the chat.
         .onAppear {
@@ -309,7 +309,7 @@ struct CallView: View {
             if fullScreen { setFullScreen(nil) }
         } content: {
             // The video would keep the touches to itself.
-            TileView(tile: tile, fit: true, label: controls || !fullScreen).allowsHitTesting(false)
+            TileView(tile: tile, fit: true, label: controls || !fullScreen || TouchLog.way >= 11).allowsHitTesting(false)
         }
     }
 
@@ -328,17 +328,20 @@ struct CallView: View {
         .accessibilityLabel(tile.screen ? "Full Screen" : "Full Screen for \(tile.name)")
     }
 
-    private static let keeps = ProcessInfo.processInfo.environment["TETHER_TEST_KEEP"] != nil
-
     /// The way out is always there; it only gets out of the way a little.
     private func fullScreenButtons(_ tile: Tile) -> some View {
-        VStack {
+        let way = TouchLog.way
+        let keeps = way == 7 || way == 11
+        return VStack {
             HStack {
-                if Self.keeps {
+                if keeps {
                     VolumeButton(tile: tile).opacity(controls ? 1 : 0).allowsHitTesting(controls).accessibilityHidden(!controls)
                 } else if controls { VolumeButton(tile: tile) }
                 Spacer()
-                Button { setFullScreen(nil) } label: {
+                Button {
+                    TouchLog.note("BUTTON got it")
+                    setFullScreen(nil)
+                } label: {
                     // The same size either way: a tap as it fades still lands.
                     HStack {
                         Image(systemName: "arrow.down.right.and.arrow.up.left")
@@ -346,16 +349,17 @@ struct CallView: View {
                     }
                     .padding(.horizontal, 14)
                     .frame(minWidth: 48, minHeight: 48)
-                    .background(.black.opacity(0.6), in: .capsule)
-                    .foregroundStyle(.white)
+                    .background(.black.opacity(way == 6 && !controls ? 0.3 : 0.6), in: .capsule)
+                    .foregroundStyle(.white.opacity(way == 6 && !controls ? 0.5 : 1))
+                    .opacity(way == 4 && !controls ? 0.5 : 1)
                     .contentShape(.rect)
                 }
                 .accessibilityLabel("Exit Full Screen")
-                .opacity(controls ? 1 : 0.5)
+                .modifier(Way(way: way, controls: controls))
                 .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { exitFrame = $0 }
             }
             Spacer()
-            if Self.keeps {
+            if keeps {
                 buttons(captions: false).opacity(controls ? 1 : 0).allowsHitTesting(controls).accessibilityHidden(!controls)
             } else if controls { buttons(captions: false) }
         }
@@ -494,7 +498,8 @@ struct CallView: View {
     /// Puts `tile` (or with `nil`, nothing) on the whole display, turning
     /// the iPhone to suit the picture even with rotation locked.
     private func setFullScreen(_ tile: Tile?) {
-        TouchLog.note(tile == nil ? "LEAVES" : "ENTERS")
+        if tile != nil { TouchLog.way = (TouchLog.way + 1) % 13 }
+        TouchLog.note(tile == nil ? "LEAVES" : "ENTERS way \(TouchLog.way)")
         fullID = tile?.id
         controls = true
         // An iPad shows it well either way up.
@@ -832,8 +837,27 @@ struct Zoomable<Content: View>: View {
     }
 }
 
+/// Ways for the way out to fade.
+private struct Way: ViewModifier {
+    let way: Int
+    let controls: Bool
+
+    func body(content: Content) -> some View {
+        switch way {
+        case 1, 4, 6, 11: content
+        case 2: content.opacity(controls ? 1 : 0.9)
+        case 3: content.opacity(controls ? 1 : 0.6)
+        case 5: content.opacity(controls ? 1 : 0.5).contentShape(.rect)
+        case 9: content.buttonStyle(.plain).opacity(controls ? 1 : 0.5)
+        case 10: content.opacity(controls ? 1 : 0.5).compositingGroup()
+        default: content.opacity(controls ? 1 : 0.5)
+        }
+    }
+}
+
 /// What fingers do and what comes of it, for the experiment.
 final class TouchLog: UIGestureRecognizer {
+    nonisolated(unsafe) static var way = -1
     @MainActor private static var there = false
 
     @MainActor static func start() {

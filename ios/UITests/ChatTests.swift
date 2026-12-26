@@ -836,50 +836,31 @@ final class ChatTests: XCTestCase {
         XCTAssertEqual(result, .completed, "the newest message is in view")
     }
 
-    /// Taps on the way out at every moment around the fading of the buttons.
+    /// Taps on the way out once the buttons have faded, in every way there is
+    /// for them to fade; the app's log tells who got them.
     func testLeavingFullScreen() {
         signUpAndChat()
-        var report: [String] = []
-        for round in 0..<4 {
-            let keep = round % 2 == 1
-            app.terminate()
-            app.launchEnvironment["TETHER_TEST_KEEP"] = keep ? "1" : nil
-            app.launch()
-            wait(app.staticTexts["bob"])
-            app.staticTexts["bob"].firstMatch.tap()
-            wait(app.textViews["message"])
-            tapTop(app.buttons["Call"])
-            let camera = app.buttons["Full Screen for bob"]
-            let exit = app.buttons["Exit Full Screen"]
-            wait(camera)
-            func middle(_ element: XCUIElement) -> XCUICoordinate {
-                let frame = element.frame
-                return app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: frame.midX, dy: frame.midY))
-            }
-            let enter = middle(camera)
+        tapTop(app.buttons["Call"])
+        let camera = app.buttons["Full Screen for bob"]
+        let exit = app.buttons["Exit Full Screen"]
+        wait(camera)
+        func middle(_ element: XCUIElement) -> XCUICoordinate {
+            let frame = element.frame
+            return app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: frame.midX, dy: frame.midY))
+        }
+        let enter = middle(camera)
+        for _ in 0..<39 {
             enter.tap()
             wait(exit)
-            let leave = middle(exit)
-            leave.tap()
-            wait(camera)
-            var lost: [String] = []
-            for turn in 0..<36 {
-                let pause = 2.2 + 0.04 * Double(turn)
-                enter.tap()
-                let since = Date()
-                Thread.sleep(until: since.addingTimeInterval(pause))
-                NSLog("TOUCHES turn %d %@ pause %.2f", turn, keep ? "kept" : "removed", pause)
-                leave.tap()
-                if !camera.waitForExistence(timeout: 3) {
-                    lost.append(String(format: "%.2f", pause))
-                    NSLog("TOUCHES LOST")
-                    if exit.exists { leave.tap() }
-                    wait(camera)
-                }
+            Thread.sleep(forTimeInterval: 3.8)
+            middle(exit).tap()
+            if !camera.waitForExistence(timeout: 3) {
+                NSLog("TOUCHES LOST")
+                if exit.exists { middle(exit).tap() }
+                wait(camera)
             }
-            report.append("\(keep ? "kept" : "removed"): \(lost.count) of 36 lost \(lost)")
         }
-        XCTFail(report.joined(separator: " | "))
+        XCTFail("the log tells")
     }
 
     func testSignUpChatAndComeBack() {
