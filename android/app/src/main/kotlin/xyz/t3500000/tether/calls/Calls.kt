@@ -264,8 +264,14 @@ class Calls(private val app: Application, val tether: Tether, private val scope:
      * slow, video that nobody needs any more isn't sent, and less is asked of
      * the encoder, instead of leaving out every second picture for ten
      * seconds. A voice that had to be held back for a while, so as not to
-     * break up, is in time again within seconds, not after a minute. WebRTC
-     * takes these as a whole, so LiveKit's own is in there.
+     * break up, is in time again within seconds, not after a minute.
+     *
+     * To find out how much the connection takes, WebRTC sends a quick burst at
+     * the start. The voice's few small packets set it off and it came to
+     * nothing: the camera took 20 seconds to get to its full size. Now it
+     * waits for the camera's.
+     *
+     * WebRTC takes these as a whole, so LiveKit's own is in there.
      */
     private fun setSwitches() {
         PeerConnectionFactory.initialize(
@@ -274,7 +280,9 @@ class Calls(private val app: Application, val tether: Tether, private val scope:
                 .setFieldTrials(
                     "WebRTC-IceHandshakeDtls/Enabled/WebRTC-Audio-Red-For-Opus/Enabled-2/" +
                         "WebRTC-Pacer-KeyframeFlushing/Enabled/WebRTC-CongestionWindow/QueueSize:350,MinBitrate:30000/" +
-                        "WebRTC-Audio-NetEqDelayManagerConfig/forget_factor:0.8/",
+                        "WebRTC-Audio-NetEqDelayManagerConfig/forget_factor:0.8/" +
+                        "WebRTC-Bwe-ProbingBehavior/min_packet_size:700/" +
+                        "WebRTC-Bwe-ProbingConfiguration/min_probe_delta:10ms/",
                 )
                 .createInitializationOptions(),
         )

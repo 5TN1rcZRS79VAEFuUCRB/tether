@@ -11,9 +11,15 @@ enum WebRTC {
     /// sent, and less is asked of the encoder. And a voice that had to be held
     /// back for a while, so as not to break up, is in time again within
     /// seconds, not after a minute.
+    ///
+    /// To find out how much the connection takes, WebRTC sends a quick burst
+    /// at the start. The voice's few small packets set it off and it came to
+    /// nothing: the camera took 20 seconds to get to its full size. Now it
+    /// waits for the camera's.
     private static let switches = "WebRTC-Audio-Red-For-Opus/Enabled-2/"
         + "WebRTC-Pacer-KeyframeFlushing/Enabled/WebRTC-CongestionWindow/QueueSize:350,MinBitrate:30000/"
         + "WebRTC-Audio-NetEqDelayManagerConfig/forget_factor:0.8/"
+        + "WebRTC-Bwe-ProbingBehavior/min_packet_size:700/WebRTC-Bwe-ProbingConfiguration/min_probe_delta:10ms/"
 
     /// What WebRTC was last told, with LiveKit's own.
     private(set) nonisolated(unsafe) static var told = ""

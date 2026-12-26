@@ -1,6 +1,14 @@
+import com.android.build.api.instrumentation.AsmClassVisitorFactory
+import com.android.build.api.instrumentation.ClassContext
+import com.android.build.api.instrumentation.ClassData
+import com.android.build.api.instrumentation.InstrumentationParameters
+import com.android.build.api.instrumentation.InstrumentationScope
 import groovy.json.JsonSlurper
 import java.util.Properties
 import org.gradle.api.tasks.Exec
+import org.objectweb.asm.ClassVisitor
+import org.objectweb.asm.MethodVisitor
+import org.objectweb.asm.Opcodes
 
 plugins {
     id("com.android.application")
@@ -130,6 +138,50 @@ val coreBindings by tasks.registering(Exec::class) {
 }
 
 tasks.named("preBuild") { dependsOn(coreBindings) }
+
+// LiveKit sends a video in several sizes and lists them from big to small,
+// which WebRTC doesn't expect. In place of turning the list over, it calls
+// orderSizes (calls/VideoSizes.kt).
+abstract class OrderSizes : AsmClassVisitorFactory<InstrumentationParameters.None> {
+    override fun isInstrumentable(classData: ClassData) =
+        classData.className == "io.livekit.android.room.participant.LocalParticipant"
+
+    override fun createClassVisitor(classContext: ClassContext, nextClassVisitor: ClassVisitor): ClassVisitor =
+        object : ClassVisitor(Opcodes.ASM9, nextClassVisitor) {
+            private var replaced = 0
+
+            override fun visitMethod(
+                access: Int, name: String, descriptor: String, signature: String?, exceptions: Array<out String>?,
+            ): MethodVisitor {
+                val method = super.visitMethod(access, name, descriptor, signature, exceptions)
+                // Its first parameter says whether it's a shared screen.
+                if (name != "computeVideoEncodings" || !descriptor.startsWith("(Z")) return method
+                return object : MethodVisitor(Opcodes.ASM9, method) {
+                    override fun visitMethodInsn(
+                        opcode: Int, owner: String, name: String, descriptor: String, isInterface: Boolean,
+                    ) {
+                        if (owner != "kotlin/collections/CollectionsKt" || name != "reverse") {
+                            return super.visitMethodInsn(opcode, owner, name, descriptor, isInterface)
+                        }
+                        replaced++
+                        super.visitVarInsn(Opcodes.ILOAD, 1)
+                        super.visitMethodInsn(
+                            opcode, "xyz/t3500000/tether/calls/VideoSizesKt", "orderSizes", "(Ljava/util/List;Z)V", false,
+                        )
+                    }
+                }
+            }
+
+            override fun visitEnd() {
+                check(replaced == 1) { "LiveKit lists a video's sizes in another way now: look at OrderSizes again" }
+                super.visitEnd()
+            }
+        }
+}
+
+androidComponents.onVariants { variant ->
+    variant.instrumentation.transformClassesWith(OrderSizes::class.java, InstrumentationScope.ALL) {}
+}
 
 dependencies {
     val compose = platform("androidx.compose:compose-bom:2026.11.01")
