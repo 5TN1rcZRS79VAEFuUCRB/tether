@@ -51,7 +51,11 @@ final class Call {
     fileprivate(set) var camera = false
     fileprivate(set) var speaker: Bool
     fileprivate(set) var callId: String?
+    /// This iPhone's connection can't take any video just now.
+    fileprivate(set) var tooSlow = false
     @ObservationIgnored fileprivate var room: Room?
+    /// Looks after what comes in from `room`.
+    @ObservationIgnored fileprivate var incoming: Incoming?
     @ObservationIgnored fileprivate var keys: BaseKeyProvider?
     @ObservationIgnored fileprivate var someoneCame = false
     @ObservationIgnored fileprivate var over = false
@@ -219,6 +223,11 @@ final class Calls: NSObject {
                 watchEar()
             }
         }
+        for (name, returning) in [(UIApplication.willEnterForegroundNotification, true), (UIApplication.didEnterBackgroundNotification, false)] {
+            NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { _ in
+                MainActor.assumeIsolated { Shown.returning = returning }
+            }
+        }
     }
 
     // MARK: Starting and joining
@@ -370,6 +379,7 @@ final class Calls: NSObject {
         ))
         call.keys = keys
         call.room = room
+        call.incoming = Incoming(room)
         try await room.connect(url: join.url, token: join.token)
         if call.over {
             await room.disconnect()
@@ -393,7 +403,7 @@ final class Calls: NSObject {
         if camera { await setCamera(call, on: true) }
         applyVolumes()
         call.refresh()
-        Task { await watchDecryption(call, room) }
+        Task { await lookAfter(call, room) }
     }
 
     private func showStatus(_ call: Call) {
@@ -606,46 +616,20 @@ final class Calls: NSObject {
         }
     }
 
-    /// The encryption state can stay fine while a wrong key turns everything
-    /// into noise, so also watch what arrives: packets coming in with nothing
-    /// decoding from them means the media can't be decrypted. On a slow
-    /// connection that happens as well, when too much of a picture gets lost,
-    /// and is nothing to warn about.
-    private func watchDecryption(_ call: Call, _ room: Room) async {
-        func number<T: BinaryInteger>(_ value: T?) -> Int64 { value.map { Int64(clamping: $0) } ?? 0 }
-        var last: [String: (packets: Int64, lost: Int64, decoded: Int64)] = [:]
-        var stalled: [String: Int] = [:]
-        while !call.over, call.room === room {
-            try? await Task.sleep(for: .seconds(3))
-            for participant in room.remoteParticipants.values {
-                guard let identity = participant.identity?.stringValue else { continue }
-                var (broken, working) = (false, false)
-                for publication in participant.trackPublications.values {
-                    guard let inbound = publication.track?.statistics?.inboundRtpStream.first else { continue }
-                    let packets = number(inbound.packetsReceived)
-                    let decoded = publication.kind == .video
-                        ? number(inbound.framesDecoded)
-                        : number(inbound.totalSamplesReceived) - number(inbound.concealedSamples)
-                    let lost = number(inbound.packetsLost)
-                    let id = publication.sid.stringValue
-                    guard let before = last.updateValue((packets, lost, decoded), forKey: id),
-                          packets > before.packets
-                    else { continue }
-                    if decoded > before.decoded {
-                        stalled[id] = 0
-                        working = true
-                    } else if (lost - before.lost) * 20 > packets - before.packets {
-                        stalled[id] = 0
-                    } else {
-                        stalled[id, default: 0] += 1
-                        if stalled[id]! >= 3 { broken = true }
-                    }
-                }
-                // It all has the same key: if some of it can be decrypted,
-                // that isn't what's wrong with the rest.
-                if working { call.undecryptable.remove(identity) } else if broken { call.undecryptable.insert(identity) }
+    /// Looks after what comes in, about as often as LiveKit counts it.
+    private func lookAfter(_ call: Call, _ room: Room) async {
+        var looks = 0
+        while !call.over, call.room === room, let incoming = call.incoming {
+            try? await Task.sleep(for: .seconds(1))
+            if call.over || call.room !== room { return }
+            looks += 1
+            let care = incoming.look(undecryptable: call.undecryptable)
+            if call.tooSlow != care.tooSlow { call.tooSlow = care.tooSlow }
+            for news in care.decryption {
+                if news.works { call.undecryptable.remove(news.identity) } else { call.undecryptable.insert(news.identity) }
             }
-            call.refresh()
+            // LiveKit doesn't tell when a picture has got another shape.
+            if !care.decryption.isEmpty || looks.isMultiple(of: 3) { call.refresh() }
         }
     }
 
@@ -990,7 +974,10 @@ extension Calls: RoomDelegate {
     }
 
     nonisolated func room(_ room: Room, participant: RemoteParticipant, didSubscribeTrack publication: RemoteTrackPublication) {
-        changed(room) { _ in self.applyVolumes() }
+        changed(room) { call in
+            call.incoming?.subscribed(publication)
+            self.applyVolumes()
+        }
     }
 
     nonisolated func room(_ room: Room, participant: RemoteParticipant, didUnsubscribeTrack publication: RemoteTrackPublication) {

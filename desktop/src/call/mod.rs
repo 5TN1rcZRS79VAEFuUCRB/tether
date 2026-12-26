@@ -7,13 +7,10 @@ mod capture;
 pub mod engine;
 pub mod hearing;
 pub mod keys;
-mod line;
 pub mod priority;
-mod readable;
 pub mod ring;
 mod screen;
 mod stage;
-mod stuck;
 mod view;
 mod volume;
 

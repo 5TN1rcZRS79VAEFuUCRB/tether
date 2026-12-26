@@ -260,7 +260,13 @@ struct CallView: View {
                 }
             }
             // What's worth knowing right now.
-            if let status = call.status, !others.isEmpty { note(status, .yellow) }
+            if let status = call.status {
+                if !others.isEmpty { note(status, .yellow) }
+            } else if call.tooSlow {
+                note("Your connection is too slow for video right now", .yellow)
+            } else if call.tiles.contains(where: { $0.local && $0.trouble != nil }) {
+                note("Your connection is weak", .yellow)
+            }
             if let duo {
                 if duo.undecryptable { note("Can't decrypt \(duo.name)", offRed) }
                 if let trouble = duo.trouble { note("\(duo.name): \(trouble)", .yellow) }
@@ -694,6 +700,7 @@ private struct TileView: View {
             Color(white: bare ? 0 : small ? 0.28 : 0.15)
             if let video = tile.video, !tile.undecryptable {
                 SwiftUIVideoView(video, layoutMode: fit ? .fit : .fill, mirrorMode: tile.local && !tile.screen ? .auto : .off)
+                    .shows(video, fit: fit)
             } else {
                 Avatar(name: tile.name, size: small ? 40 : 72, picture: model.picture(tile.userId))
             }
@@ -783,6 +790,7 @@ struct Zoomable<Content: View>: View {
         GeometryReader { area in
             let zoom = min(max(scale * pinch, 1), 8)
             content
+                .environment(\.enlarged, zoom)
                 .frame(width: area.size.width, height: area.size.height)
                 .scaleEffect(zoom)
                 .offset(within(area.size, zoom, drag))

@@ -1,0 +1,725 @@
+//! Looks after what comes in during a call, for the phone apps. They tell what
+//! WebRTC counts and how big each video is shown, and hear what to ask of
+//! LiveKit's server: videos no bigger than they're shown and than the
+//! connection can take, so that the voices come through, and anew what has
+//! stopped for good.
+
+use std::{
+    collections::{BTreeMap, HashMap},
+    sync::Mutex,
+    time::{Duration, Instant},
+};
+
+use tether_core::call::{
+    Source, from_computer,
+    line::{Known, Line, Look, Most, Stream, Video},
+    readable::{Arrived, Readable},
+    sizes::{Asked, Size},
+    stuck::{Come, Watch},
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum CallSource {
+    Voice,
+    Camera,
+    Screen,
+    ScreenSound,
+}
+
+/// Something that someone else in the call sends.
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct CallTrack {
+    /// LiveKit's number for it (SID).
+    pub id: String,
+    pub identity: String,
+    pub source: CallSource,
+    /// Such as "video/VP9", which only computers send.
+    pub mime_type: String,
+    /// Whether it's sent several times, each in another size ("simulcast"). A
+    /// computer's videos have their sizes within one stream.
+    pub simulcast: bool,
+    /// How big its pictures are, as its sender said; 0 if they didn't.
+    pub width: u32,
+    pub height: u32,
+    /// How big it's shown: its shorter side in the display's pixels, with what
+    /// is cut off; 0 if it isn't. Nothing if that says nothing about whether
+    /// it's wanted, as when it's hidden because it can't be decrypted.
+    pub shown: Option<u32>,
+    /// It's muted, or its sender's connection is gone.
+    pub quiet: bool,
+    /// Once LiveKit has subscribed to it.
+    pub counters: Option<CallCounters>,
+}
+
+/// What WebRTC has counted of a track so far, under its own names: from
+/// `inbound-rtp` and, for the last three, `remote-outbound-rtp`. The times are
+/// in milliseconds, by the server's clock and by this phone's.
+#[derive(Clone, Debug, Default, uniffi::Record)]
+pub struct CallCounters {
+    pub ssrc: u32,
+    pub bytes_received: u64,
+    pub header_bytes_received: u64,
+    pub packets_received: u64,
+    pub packets_lost: i64,
+    pub frames_decoded: u64,
+    pub frame_width: u32,
+    pub frame_height: u32,
+    pub total_samples_received: u64,
+    pub concealed_samples: u64,
+    pub jitter_buffer_emitted_count: u64,
+    pub jitter_buffer_minimum_delay: f64,
+    pub reports_sent: u64,
+    pub report_sent_at: f64,
+    pub report_came_at: f64,
+}
+
+/// The phone's connection to the call server.
+#[derive(Clone, Debug, Default, uniffi::Record)]
+pub struct CallConnection {
+    /// The phone's network, in whatever words: another one may be faster.
+    pub network: String,
+    /// Not while LiveKit is getting it back.
+    pub connected: bool,
+    /// The person wants to save data.
+    pub saving: bool,
+    /// From the `candidate-pair` in use, the time in seconds.
+    pub responses_received: u64,
+    pub current_round_trip_time: f64,
+}
+
+/// What to do about it.
+#[derive(Clone, Debug, Default, PartialEq, uniffi::Record)]
+pub struct CallCare {
+    pub asks: Vec<CallAsk>,
+    /// These have stopped for good: unsubscribe from them, and subscribe again
+    /// half a second later. If the server hears of both at once, it takes that
+    /// for no change at all.
+    pub stopped: Vec<String>,
+    /// The connection is too slow for any video just now.
+    pub too_slow: bool,
+    /// Whose media can't be decrypted, or can again, as far as that's news.
+    pub decryption: Vec<CallDecryption>,
+    /// For the log.
+    pub notes: Vec<String>,
+}
+
+/// Ask the server for a track in this size, or for nothing of it, and for so
+/// many pictures a second at most.
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct CallAsk {
+    pub id: String,
+    pub size: Option<CallSize>,
+    pub pictures: Option<u32>,
+}
+
+/// LiveKit's names for them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum CallSize {
+    Low,
+    Medium,
+    High,
+}
+
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct CallDecryption {
+    pub identity: String,
+    pub works: bool,
+}
+
+/// Phones ask the server only every 2.5 seconds whether it's still there, and
+/// iPhones count once a second. So everything that comes counts as an answer,
+/// and it takes longer to be sure that something has stopped.
+const ANSWER_WITHIN: Duration = Duration::from_millis(5_500);
+const LEAST_PATIENCE: Duration = Duration::from_secs(6);
+
+/// This often to look whether something has stopped or can't be decrypted.
+const CHECK_EVERY: Duration = Duration::from_millis(1_900);
+
+/// How long to wait for a track that was asked for anew before asking once
+/// more; twice as long each time.
+const COMES_WITHIN: Duration = Duration::from_millis(5_500);
+const COMES_WITHIN_AT_MOST: Duration = Duration::from_secs(60);
+
+/// What the last call has learnt about each network.
+static KNOWN: Mutex<BTreeMap<String, Known>> = Mutex::new(BTreeMap::new());
+
+/// Looks after one call.
+#[derive(uniffi::Object)]
+pub struct CallWatch(Mutex<State>);
+
+#[uniffi::export]
+impl CallWatch {
+    #[uniffi::constructor]
+    #[expect(clippy::new_without_default, reason = "Kotlin and Swift have a use for it, Rust doesn't")]
+    pub fn new() -> Self {
+        Self(Mutex::new(State::new(Instant::now())))
+    }
+
+    /// LiveKit has subscribed to this track, for the first time or once more.
+    pub fn subscribed(&self, id: String) {
+        self.0.lock().unwrap().subscribed(&id, Instant::now());
+    }
+
+    /// Look at everything that the others send, twice a second while there are
+    /// videos; every 1.5 seconds is enough without.
+    pub fn look(&self, connection: CallConnection, tracks: Vec<CallTrack>) -> CallCare {
+        self.0.lock().unwrap().look(&connection, &tracks, Instant::now())
+    }
+
+    /// A video is shown so big now (as in `CallTrack`), which can't wait until
+    /// the next look: it may just have come into sight.
+    pub fn shown(&self, id: String, side: u32) -> Option<CallAsk> {
+        self.0.lock().unwrap().shown(&id, side, Instant::now())
+    }
+}
+
+struct State {
+    network: Option<String>,
+    line: Line,
+    /// To save data.
+    at_most: Most,
+    /// By their id.
+    tracks: HashMap<String, Track>,
+    /// By identity.
+    readable: HashMap<String, Readable<String>>,
+}
+
+struct Track {
+    identity: String,
+    source: Source,
+    /// There's nothing smaller to ask for.
+    one_size: bool,
+    /// It's a video that can come: nobody has switched it off.
+    runs: bool,
+    asked: Asked,
+    /// The shorter side of the pictures that came last.
+    comes: i32,
+    watch: Watch,
+    checked: Option<Instant>,
+    /// How often in a row it has been asked for anew, and until when it should
+    /// have come.
+    tries: u32,
+    coming: Option<Coming>,
+}
+
+#[derive(Clone, Copy)]
+struct Coming {
+    until: Instant,
+    within: Duration,
+}
+
+impl State {
+    fn new(now: Instant) -> Self {
+        Self {
+            network: None,
+            line: Line::new(None, now),
+            at_most: Most::Whole,
+            tracks: HashMap::new(),
+            readable: HashMap::new(),
+        }
+    }
+
+    fn subscribed(&mut self, id: &str, now: Instant) {
+        let Some(track) = self.tracks.get_mut(id) else { return };
+        track.coming = None;
+        track.comes = 0;
+        track.asked.forgotten();
+        track.watch = watch(track.source, track.tries, now);
+    }
+
+    fn look(&mut self, connection: &CallConnection, tracks: &[CallTrack], now: Instant) -> CallCare {
+        let mut care = CallCare::default();
+        if self.network.as_ref() != Some(&connection.network) {
+            self.network = Some(connection.network.clone());
+            self.line = Line::new(KNOWN.lock().unwrap().get(&connection.network).copied(), now);
+        }
+        self.forget_all_but(tracks, &mut care);
+
+        // Whatever comes shows that the server can be reached.
+        let counters = || tracks.iter().filter_map(|track| track.counters.as_ref());
+        let answers = connection.responses_received
+            + counters().map(|counters| counters.packets_received + counters.reports_sent).sum::<u64>();
+        for track in tracks {
+            self.look_after(track, answers, connection.connected, now, &mut care);
+        }
+
+        let mut look = Look {
+            answer: (connection.responses_received, connection.current_round_trip_time * 1e3),
+            ..Look::default()
+        };
+        let counted = tracks.iter().filter_map(|track| Some((track, track.counters.as_ref()?)));
+        for (track, counters) in counted.filter(|(_, counters)| counters.ssrc != 0) {
+            let sound = matches!(track.source, CallSource::Voice | CallSource::ScreenSound);
+            look.streams.insert(counters.ssrc, stream(counters, sound));
+        }
+        self.at_most = if connection.saving { Most::Half } else { Most::Whole };
+        for video in tracks {
+            let track = &self.tracks[&video.id];
+            let wanted = track.asked.wanted().min(self.at_most);
+            let (size, whole) = if track.one_size { (0, 0) } else { track.asked.sizes() };
+            if track.runs && wanted > Most::Nothing {
+                look.videos.push(Video { screen: video.source == CallSource::Screen, wanted, size, whole });
+            }
+        }
+        if let Some((most, state)) = self.line.look(&look, now) {
+            care.notes.push(format!("the connection takes {most:?}: {state}"));
+        }
+        remember(&connection.network, self.line.known(now));
+        care.too_slow = self.line.most() == Most::Nothing && !look.videos.is_empty();
+
+        let most = self.line.most().min(self.at_most);
+        for video in tracks {
+            let track = self.tracks.get_mut(&video.id).filter(|track| track.runs);
+            let Some(ask) = track.and_then(|track| track.ask(&video.id, most)) else { continue };
+            let (size, pictures) = (ask.size, ask.pictures);
+            care.notes.push(format!("asking for {size:?} {pictures:?} of {}'s {:?}", video.identity, video.source));
+            care.asks.push(ask);
+        }
+        care
+    }
+
+    fn shown(&mut self, id: &str, side: u32, now: Instant) -> Option<CallAsk> {
+        let most = self.line.most().min(self.at_most);
+        let track = self.tracks.get_mut(id).filter(|track| track.runs)?;
+        track.is_shown(side, now);
+        track.ask(id, most)
+    }
+
+    /// What has ended.
+    fn forget_all_but(&mut self, tracks: &[CallTrack], care: &mut CallCare) {
+        let readable = &mut self.readable;
+        self.tracks.retain(|id, track| {
+            let stays = tracks.iter().any(|now| now.id == *id);
+            if !stays && readable.get_mut(&track.identity).is_some_and(|all| all.ended(id)) {
+                care.decryption.push(CallDecryption { identity: track.identity.clone(), works: true });
+            }
+            stays
+        });
+    }
+
+    fn look_after(&mut self, now_is: &CallTrack, answers: u64, connected: bool, now: Instant, care: &mut CallCare) {
+        let CallTrack { id, identity, .. } = now_is;
+        let track = self.tracks.entry(id.clone()).or_insert_with(|| Track::new(now_is, now));
+        track.runs = now_is.is_video() && !now_is.quiet && now_is.counters.is_some();
+        if let Some(coming) = &mut track.coming {
+            if now >= coming.until {
+                coming.within = (coming.within * 2).min(COMES_WITHIN_AT_MOST);
+                coming.until = now + coming.within;
+                care.notes.push(format!("{identity}'s {:?} still doesn't come", now_is.source));
+                care.stopped.push(id.clone());
+            }
+            return;
+        }
+        let Some(counters) = &now_is.counters else { return };
+        if now_is.is_video() {
+            track.comes(now_is, counters);
+            if let Some(side) = now_is.shown {
+                track.is_shown(side, now);
+            }
+        }
+        if track.checked.is_some_and(|checked| now - checked < CHECK_EVERY) {
+            return;
+        }
+        track.checked = Some(now);
+
+        let made = if now_is.is_video() {
+            counters.frames_decoded
+        } else {
+            counters.total_samples_received.saturating_sub(counters.concealed_samples)
+        };
+        let arrived = Arrived { packets: counters.packets_received, lost: counters.packets_lost, made };
+        let readable = self.readable.entry(identity.clone()).or_default();
+        if let Some(works) = readable.look(id.clone(), arrived, now) {
+            care.notes.push(format!("what {identity} sends can{} be decrypted", if works { "" } else { "'t" }));
+            care.decryption.push(CallDecryption { identity: identity.clone(), works });
+        }
+
+        let nothing_asked = now_is.is_video() && track.asked.wanted().min(self.line.most()) == Most::Nothing;
+        if now_is.quiet || nothing_asked || !connected {
+            track.watch.rest(now);
+        }
+        let pictures = now_is.is_video().then_some(counters.frames_decoded as u32);
+        if let Some(tries) = track.watch.look(Come { bytes: counters.bytes_received, pictures, answers }, now) {
+            track.tries = tries;
+            track.coming = Some(Coming { until: now + COMES_WITHIN, within: COMES_WITHIN });
+            care.notes.push(format!("nothing comes of {identity}'s {:?} any more, try {tries}", now_is.source));
+            care.stopped.push(id.clone());
+        }
+    }
+}
+
+fn remember(network: &str, known: Known) {
+    let mut all = KNOWN.lock().unwrap();
+    // Android has a new name for a network each time it connects.
+    if all.len() >= 20 && !all.contains_key(network) {
+        all.clear();
+    }
+    all.insert(network.to_owned(), known);
+}
+
+fn watch(source: Source, tries: u32, now: Instant) -> Watch {
+    Watch::new(source.patience().max(LEAST_PATIENCE), ANSWER_WITHIN, tries, now)
+}
+
+impl Track {
+    fn new(track: &CallTrack, now: Instant) -> Self {
+        let computer = from_computer(&track.mime_type);
+        let source = match track.source {
+            CallSource::Voice => Source::Voice,
+            CallSource::Camera => Source::Camera { computer },
+            CallSource::Screen => Source::Screen { computer },
+            CallSource::ScreenSound => Source::ScreenSound,
+        };
+        let one_size = match source {
+            // The small one is a slide show.
+            Source::Screen { computer } => !computer,
+            _ => !track.simulcast && !computer,
+        };
+        Self {
+            identity: track.identity.clone(),
+            source,
+            one_size,
+            runs: false,
+            asked: Asked::default(),
+            comes: 0,
+            watch: watch(source, 0, now),
+            checked: None,
+            tries: 0,
+            coming: None,
+        }
+    }
+
+    /// How big a video's pictures are.
+    fn comes(&mut self, video: &CallTrack, counters: &CallCounters) {
+        let comes = counters.frame_width.min(counters.frame_height) as i32;
+        if comes > 0 && std::mem::replace(&mut self.comes, comes) != comes {
+            self.asked.arrives(comes);
+        }
+        let whole = video.width.min(video.height) as i32;
+        if video.source == CallSource::Camera && whole > 0 {
+            self.asked.is(whole);
+        }
+    }
+
+    /// How much of a video there's a use for.
+    fn is_shown(&mut self, side: u32, now: Instant) {
+        let side = side as i32;
+        let screen = matches!(self.source, Source::Screen { .. });
+        if side == 0 {
+            self.asked.want(Most::Nothing, screen, now);
+        } else if self.one_size {
+            self.asked.want(Most::Whole, screen, now);
+        } else {
+            // A phone's pixels are so small that a bit less looks the same.
+            self.asked.shown(if screen { side * 7 / 10 } else { side }, screen, now);
+        }
+    }
+
+    /// For what the server doesn't know yet.
+    fn ask(&mut self, id: &str, most: Most) -> Option<CallAsk> {
+        let (size, pictures) = self.asked.ask(most)?.of(self.source);
+        Some(CallAsk { id: id.to_owned(), size: size.map(Into::into), pictures })
+    }
+}
+
+impl CallTrack {
+    fn is_video(&self) -> bool {
+        matches!(self.source, CallSource::Camera | CallSource::Screen)
+    }
+}
+
+fn stream(counters: &CallCounters, sound: bool) -> Stream {
+    Stream {
+        sound,
+        bytes: counters.bytes_received + counters.header_bytes_received,
+        packets: counters.packets_received,
+        lost: counters.packets_lost,
+        report: (counters.reports_sent > 0)
+            .then_some((counters.reports_sent, counters.report_came_at - counters.report_sent_at)),
+        held: (counters.jitter_buffer_emitted_count, counters.jitter_buffer_minimum_delay * 1e3),
+    }
+}
+
+impl From<Size> for CallSize {
+    fn from(size: Size) -> Self {
+        match size {
+            Size::Low => Self::Low,
+            Size::Medium => Self::Medium,
+            Size::High => Self::High,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A call that's looked at twice a second, with alba's voice and screen.
+    struct Call {
+        state: State,
+        now: Instant,
+        connection: CallConnection,
+        voice: CallTrack,
+        screen: CallTrack,
+        /// Bits a second that the connection takes, if it's slow.
+        room: Option<f64>,
+        /// The part of the screen that the server was asked for.
+        asked: f64,
+        /// The screen's packets come, but not from the encoder.
+        blocked: bool,
+        /// How long what comes has to wait, in seconds.
+        waits: f64,
+        looks: u32,
+    }
+
+    impl Call {
+        fn new(network: &str) -> Self {
+            let track = |id: &str, source, mime_type: &str, ssrc| CallTrack {
+                id: id.into(),
+                identity: "alba".into(),
+                source,
+                mime_type: mime_type.into(),
+                simulcast: false,
+                width: 0,
+                height: 0,
+                shown: Some(1080),
+                quiet: false,
+                counters: Some(CallCounters { ssrc, ..Default::default() }),
+            };
+            let now = Instant::now();
+            Self {
+                state: State::new(now),
+                now,
+                connection: CallConnection { network: network.into(), connected: true, ..Default::default() },
+                voice: track("voice", CallSource::Voice, "audio/red", 1),
+                screen: track("screen", CallSource::Screen, "video/VP9", 2),
+                room: None,
+                asked: 1.0,
+                blocked: false,
+                waits: 0.0,
+                looks: 0,
+            }
+        }
+
+        /// Half a second goes by.
+        fn look(&mut self) -> CallCare {
+            const TIME: f64 = 0.5;
+            self.now += Duration::from_secs_f64(TIME);
+            self.looks += 1;
+            let video = if self.blocked || self.asked == 0.0 { 0.0 } else { 5.7e6 * self.asked };
+            let sent = 0.2e6 + video;
+            let room = self.room.unwrap_or(1e9);
+            // As much as there's room for waits, up to a second.
+            let waits = self.waits + (sent / room - 1.0) * TIME;
+            let lost = if waits > 1.0 { ((waits - 1.0) * room / (sent * TIME)).clamp(0.0, 1.0) } else { 0.0 };
+            self.waits = waits.clamp(0.0, 1.0);
+            let late = self.waits * 1e3;
+            let came_at = f64::from(self.looks) * TIME * 1e3;
+            let reports = self.looks / 6;
+            let come = |counters: &mut CallCounters, bits: f64, packets: f64| {
+                counters.bytes_received += (bits * TIME / 8.0 * (1.0 - lost)) as u64;
+                counters.packets_received += (packets * TIME * (1.0 - lost)) as u64;
+                counters.packets_lost += (packets * TIME * lost) as i64;
+                if u64::from(reports) != counters.reports_sent {
+                    counters.reports_sent = reports.into();
+                    counters.report_sent_at = came_at - late - 20.0;
+                    counters.report_came_at = came_at;
+                }
+            };
+            let voice = self.voice.counters.as_mut().unwrap();
+            come(voice, 0.2e6, 50.0);
+            voice.total_samples_received += 24_000;
+            voice.concealed_samples += (24_000.0 * lost) as u64;
+            voice.jitter_buffer_emitted_count += 24_000;
+            voice.jitter_buffer_minimum_delay += 24_000.0 * (0.06 + self.waits);
+            if let Some(screen) = &mut self.screen.counters {
+                come(screen, video, video / 9_000.0);
+                if video > 0.0 && lost < 0.02 {
+                    screen.frames_decoded += 15;
+                    let size = if self.asked == 1.0 { 1080 } else { 540 };
+                    (screen.frame_width, screen.frame_height) = (size * 16 / 9, size);
+                }
+            }
+            self.connection.responses_received += u64::from(self.looks.is_multiple_of(5));
+            self.connection.current_round_trip_time = 0.03 + self.waits;
+            let care = self.state.look(&self.connection, &[self.voice.clone(), self.screen.clone()], self.now);
+            for ask in &care.asks {
+                self.asked = match ask.size {
+                    Some(CallSize::High) => 1.0,
+                    Some(CallSize::Medium) => 0.4,
+                    Some(CallSize::Low) if ask.pictures.is_none() => 0.16,
+                    Some(CallSize::Low) => 0.1,
+                    None => 0.0,
+                };
+            }
+            care
+        }
+
+        /// What was asked for in this many seconds.
+        fn asks(&mut self, seconds: u32) -> Vec<Option<CallSize>> {
+            (0..2 * seconds).flat_map(|_| self.look().asks).map(|ask| ask.size).collect()
+        }
+
+        /// After how many seconds something was asked for anew.
+        fn stops(&mut self, within: u32) -> Option<f64> {
+            (1..=2 * within).find(|_| !self.look().stopped.is_empty()).map(|looks| f64::from(looks) / 2.0)
+        }
+    }
+
+    #[test]
+    fn a_video_comes_as_big_as_its_shown() {
+        let mut call = Call::new("shown");
+        assert_eq!(call.asks(10), [Some(CallSize::High)]);
+        // Upright.
+        call.screen.shown = Some(726);
+        assert_eq!(call.asks(2), [], "it may be turned back right away");
+        assert_eq!(call.asks(3), [Some(CallSize::Medium)]);
+        // Zoomed in on.
+        call.screen.shown = Some(1452);
+        assert_eq!(call.asks(1), [Some(CallSize::High)]);
+        // Tether is in the background.
+        call.screen.shown = Some(0);
+        assert_eq!(call.asks(5), [None]);
+        assert_eq!(call.stops(600), None, "nothing is meant to come");
+        call.screen.shown = Some(1080);
+        assert_eq!(call.asks(1), [Some(CallSize::High)]);
+    }
+
+    #[test]
+    fn a_video_that_comes_into_sight_is_asked_for_at_once() {
+        let mut call = Call::new("in sight");
+        let at_once = |call: &mut Call, side| call.state.shown("screen", side, call.now).map(|ask| ask.size);
+        assert_eq!(at_once(&mut call, 1080), None, "LiveKit hasn't subscribed yet");
+        call.asks(10);
+        call.screen.shown = Some(0);
+        assert_eq!(at_once(&mut call, 0), None, "it may be back right away");
+        assert_eq!(call.asks(5), [None]);
+        assert_eq!(at_once(&mut call, 400), Some(Some(CallSize::Medium)));
+        call.screen.shown = Some(400);
+        assert_eq!(call.asks(5), []);
+        assert_eq!(at_once(&mut call, 1080), Some(Some(CallSize::High)));
+        assert_eq!(at_once(&mut call, 1080), None);
+    }
+
+    #[test]
+    fn a_phones_camera_has_sizes_if_livekit_says_so() {
+        let mut call = Call::new("phone's camera");
+        call.screen.source = CallSource::Camera;
+        call.screen.mime_type = "video/VP8".into();
+        (call.screen.width, call.screen.height) = (720, 1280);
+        call.screen.shown = Some(200);
+        assert_eq!(call.asks(10), [Some(CallSize::High)]);
+        call = Call { screen: CallTrack { simulcast: true, ..call.screen }, ..Call::new("phone's camera") };
+        assert_eq!(call.asks(10), [Some(CallSize::Low)]);
+    }
+
+    #[test]
+    fn a_phones_screen_has_no_size_in_between() {
+        let mut call = Call::new("phone's");
+        call.screen.mime_type = "video/VP8".into();
+        call.screen.simulcast = true;
+        call.screen.shown = Some(200);
+        assert_eq!(call.asks(10), [Some(CallSize::High)]);
+        call.screen.shown = Some(0);
+        assert_eq!(call.asks(5), [None]);
+    }
+
+    #[test]
+    fn a_slow_connection_gets_smaller_pictures() {
+        let mut call = Call::new("slow");
+        call.asks(10);
+        call.room = Some(3e6);
+        let asks = call.asks(20);
+        assert!(call.asked < 0.5 && call.waits < 0.1, "{asks:?}, then {} s late", call.waits);
+        // The next call over this network knows, one over another doesn't.
+        let mut next = Call::new("slow");
+        next.look();
+        assert!(next.asked < 0.5);
+        let mut other = Call::new("fast");
+        assert_eq!(other.asks(5), [Some(CallSize::High)]);
+        other.connection.network = "slow".into();
+        other.look();
+        assert!(other.asked < 0.5);
+    }
+
+    #[test]
+    fn nothing_big_is_asked_for_to_save_data() {
+        let mut call = Call::new("saving");
+        call.connection.saving = true;
+        assert_eq!(call.asks(60), [Some(CallSize::Medium)]);
+        call.connection.saving = false;
+        assert_eq!(call.asks(1), [Some(CallSize::High)]);
+    }
+
+    #[test]
+    fn what_has_stopped_is_asked_for_anew() {
+        let mut call = Call::new("stops");
+        assert_eq!(call.stops(60), None);
+        call.blocked = true;
+        let after = call.stops(30).unwrap();
+        assert!((6.0..=8.0).contains(&after), "{after} s");
+        // It doesn't come.
+        call.screen.counters = None;
+        assert_eq!(call.stops(30), Some(5.5));
+        assert_eq!(call.stops(30), Some(11.0));
+        // It does, from the beginning.
+        call.state.subscribed("screen", call.now);
+        call.screen.counters = Some(CallCounters { ssrc: 3, ..Default::default() });
+        call.blocked = false;
+        assert_eq!(call.asks(1), [Some(CallSize::High)], "the server has forgotten");
+        assert_eq!(call.stops(60), None);
+    }
+
+    #[test]
+    fn a_lost_connection_is_no_reason_to_ask_anew() {
+        let mut call = Call::new("lost");
+        assert_eq!(call.stops(20), None);
+        let before = call.connection.clone();
+        for _ in 0..60 {
+            call.now += Duration::from_millis(500);
+            call.connection.connected = false;
+            let tracks = [call.voice.clone(), call.screen.clone()];
+            assert_eq!(call.state.look(&call.connection, &tracks, call.now).stopped, [""; 0]);
+        }
+        call.connection = before;
+        assert_eq!(call.stops(20), None);
+    }
+
+    #[test]
+    fn whose_media_cant_be_decrypted_shows() {
+        let mut call = Call::new("decrypts");
+        let mut news = |wrong: bool, seconds: u32| -> Vec<CallDecryption> {
+            let looks = 0..2 * seconds;
+            let news = looks.flat_map(|_| {
+                let before = (call.voice.counters.clone().unwrap(), call.screen.counters.clone().unwrap());
+                if wrong {
+                    // Packets come, and nothing is made of them.
+                    let voice = call.voice.counters.as_mut().unwrap();
+                    voice.concealed_samples += 24_000;
+                }
+                let care = call.look();
+                if wrong {
+                    call.screen.counters.as_mut().unwrap().frames_decoded = before.1.frames_decoded;
+                }
+                care.decryption
+            });
+            news.collect()
+        };
+        let alba = |works| CallDecryption { identity: "alba".into(), works };
+        assert_eq!(news(false, 10), [alba(true)]);
+        assert_eq!(news(true, 30), [alba(false)]);
+        assert_eq!(news(false, 10), [alba(true)]);
+        // They're gone.
+        assert_eq!(news(true, 30), [alba(false)]);
+        let care = call.state.look(&call.connection, &[], call.now);
+        assert_eq!(care.decryption, [alba(true)]);
+    }
+
+    #[test]
+    fn what_is_hidden_as_it_cant_be_decrypted_still_comes() {
+        let mut call = Call::new("hidden");
+        call.asks(5);
+        call.screen.shown = None;
+        assert_eq!(call.asks(10), []);
+    }
+}

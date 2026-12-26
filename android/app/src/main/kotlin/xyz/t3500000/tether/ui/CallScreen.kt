@@ -10,6 +10,7 @@ import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.SystemClock
 import android.util.Rational
+import android.view.View
 import android.view.accessibility.AccessibilityManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -158,6 +159,7 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import com.twilio.audioswitch.AudioDevice
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.livekit.android.renderer.TextureViewRenderer
 import io.livekit.android.room.Room
@@ -171,6 +173,7 @@ import xyz.t3500000.tether.Tether
 import xyz.t3500000.tether.calls.Call
 import xyz.t3500000.tether.calls.Calls
 import xyz.t3500000.tether.calls.Ringing
+import xyz.t3500000.tether.calls.Shown
 import xyz.t3500000.tether.calls.Tile
 import xyz.t3500000.tether.calls.Volumes
 import xyz.t3500000.tether.calls.clock
@@ -506,6 +509,7 @@ private fun Header(call: Call, calls: Calls, status: String?, duo: Tile?, shade:
     val deafened by Volumes.deafened.collectAsStateWithLifecycle()
     val microphone by call.microphone.collectAsStateWithLifecycle()
     val silenced by call.silenced.collectAsStateWithLifecycle()
+    val tooSlow by call.tooSlow.collectAsStateWithLifecycle()
     val tiles by call.tiles.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val twoCameras = remember {
@@ -550,7 +554,11 @@ private fun Header(call: Call, calls: Calls, status: String?, duo: Tile?, shade:
         // What's worth knowing right now.
         status?.let { Note(it, Color(0xFFF5C451)) }
         if (microphone && silenced) Note("Your microphone is switched off, or another app uses it", Off)
-        if (status == null && tiles.any { it.local && it.trouble != null }) Note("Your connection is weak", Color(0xFFF5C451))
+        when {
+            status != null -> {}
+            tooSlow -> Note("Your connection is too slow for video right now", Color(0xFFF5C451))
+            tiles.any { it.local && it.trouble != null } -> Note("Your connection is weak", Color(0xFFF5C451))
+        }
         if (duo?.undecryptable == true) Note("Can't decrypt ${duo.name}", Off)
         duo?.trouble?.let { Note("${duo.name}: $it", Color(0xFFF5C451)) }
         if (duo?.muted == true) Note("${duo.name} is muted", Color.White)
@@ -1013,9 +1021,9 @@ private fun SharedScreen(
     val shape = if (fullScreen) RectangleShape else RoundedCornerShape(12.dp)
     Box(modifier.clip(shape).background(if (fullScreen) Color.Black else TileBackground).semantics { contentDescription = tile.name }) {
         val video = tile.video
-        Zoomable(tile.key, onTap, Modifier.fillMaxSize()) {
+        Zoomable(tile.key, onTap, Modifier.fillMaxSize()) { zoom ->
             if (video != null && !tile.undecryptable) {
-                VideoView(room, video, mirror = false, fit = true, Modifier.fillMaxSize())
+                VideoView(room, video, mirror = false, fit = true, Modifier.fillMaxSize(), zoom)
             } else {
                 Avatar(tile.name, 64.dp)
             }
@@ -1058,7 +1066,7 @@ private fun SharedScreen(
 
 /** Zooming and panning what's inside, kept within its edges; `key` starts it over. */
 @Composable
-private fun Zoomable(key: Any, onTap: () -> Unit, modifier: Modifier, content: @Composable () -> Unit) {
+private fun Zoomable(key: Any, onTap: () -> Unit, modifier: Modifier, content: @Composable (zoom: () -> Float) -> Unit) {
     var scale by remember(key) { mutableFloatStateOf(1f) }
     var offset by remember(key) { mutableStateOf(Offset.Zero) }
     var size by remember { mutableStateOf(IntSize.Zero) }
@@ -1099,7 +1107,7 @@ private fun Zoomable(key: Any, onTap: () -> Unit, modifier: Modifier, content: @
                 translationY = offset.y
             },
         contentAlignment = Alignment.Center,
-    ) { content() }
+    ) { content { scale } }
 }
 
 /** The video's width over its height, once a frame has arrived. */
@@ -1172,29 +1180,46 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
     else -> null
 }
 
+/** `zoom`: how much what's shown in here is enlarged. */
 @Composable
-private fun VideoView(room: Room, track: VideoTrack, mirror: Boolean, fit: Boolean, modifier: Modifier) {
+private fun VideoView(room: Room, track: VideoTrack, mirror: Boolean, fit: Boolean, modifier: Modifier, zoom: () -> Float = { 1f }) {
     var renderer by remember { mutableStateOf<TextureViewRenderer?>(null) }
-    // Shared screens are shown whole, so the view takes the video's shape.
-    val shape = if (fit) videoShape(track) else null
+    val shape = videoShape(track)
     Box(modifier, contentAlignment = Alignment.Center) {
-    AndroidView(
-        factory = { context -> TextureViewRenderer(context).also { room.initVideoRenderer(it); renderer = it } },
-        update = { view ->
-            view.setMirror(mirror)
-            view.setScalingType(
-                if (fit) RendererCommon.ScalingType.SCALE_ASPECT_FIT else RendererCommon.ScalingType.SCALE_ASPECT_FILL,
-            )
-        },
-        onRelease = { it.release() },
-        modifier = if (fit && shape != null) Modifier.aspectRatio(shape) else Modifier.fillMaxSize(),
-    )
+        AndroidView(
+            factory = { context -> TextureViewRenderer(context).also { room.initVideoRenderer(it); renderer = it } },
+            update = { view ->
+                view.setMirror(mirror)
+                view.setScalingType(
+                    if (fit) RendererCommon.ScalingType.SCALE_ASPECT_FIT else RendererCommon.ScalingType.SCALE_ASPECT_FILL,
+                )
+            },
+            onRelease = { it.release() },
+            // Shared screens are shown whole, so the view takes the video's shape.
+            modifier = if (fit && shape != null) Modifier.aspectRatio(shape) else Modifier.fillMaxSize(),
+        )
     }
-    val view = renderer
-    if (view != null) {
-        DisposableEffect(track, view) {
-            track.addRenderer(view)
-            onDispose { track.removeRenderer(view) }
+    val view = renderer ?: return
+    val side by rememberUpdatedState { (shorterSide(view, shape, fit) * zoom()).roundToInt() }
+    DisposableEffect(track, view) {
+        track.addRenderer(view)
+        val gone = Shown.add(track, view) { side() }
+        onDispose {
+            gone()
+            track.removeRenderer(view)
         }
     }
+    // Behind another app it isn't in sight, though still here.
+    LifecycleResumeEffect(view) {
+        Shown.changed()
+        onPauseOrDispose {}
+    }
+}
+
+/** How long the shorter side of a picture of this shape is in there, with what's cut off. */
+private fun shorterSide(view: View, shape: Float?, fit: Boolean): Float {
+    val (width, height) = view.width.toFloat() to view.height.toFloat()
+    if (shape == null || width == 0f || height == 0f) return minOf(width, height)
+    val asWide = (shape >= width / height) == fit
+    return if (asWide) minOf(width, width / shape) else minOf(height * shape, height)
 }

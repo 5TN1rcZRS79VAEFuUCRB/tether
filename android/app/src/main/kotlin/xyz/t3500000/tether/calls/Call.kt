@@ -39,6 +39,8 @@ class Call(
     var callId: String? = null
     var room: Room? = null
     var keys: CallKeys? = null
+    /** Looks after what comes in from [room]. */
+    var incoming: Incoming? = null
     /** Joined someone else's call, rather than started one. */
     var joined = false
     /** This phone is the one that started it, not finding one going on. */
@@ -88,6 +90,8 @@ class Call(
     val sharing = MutableStateFlow(false)
     /** The sound of the phone's apps, while sharing. */
     var screenSound: ScreenAudioCapturer? = null
+    /** This phone's connection can't take any video just now. */
+    val tooSlow = MutableStateFlow(false)
     /** Identities whose media won't decrypt. */
     val undecryptable = mutableSetOf<String>()
 

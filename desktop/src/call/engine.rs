@@ -32,7 +32,16 @@ use livekit::{
         video_stream::native::NativeVideoStream,
     },
 };
-use tether_core::CallJoin;
+use tether_core::{
+    CallJoin,
+    call::{
+        Source, from_computer,
+        line::{Known, LOOK_EVERY, Line, Look, Most, Video},
+        readable::{Arrived, Readable},
+        sizes::{Asked, Size},
+        stuck::{ANSWER_WITHIN, Come, Watch},
+    },
+};
 
 use super::volume;
 use crate::microphone;
@@ -41,11 +50,8 @@ use livekit::options::{AudioEncoding, DegradationPreference, VideoCodec, VideoEn
 
 use super::{
     capture::{self, Capture, Latest, Outputs},
-    line::{Known, LOOK_EVERY, Line, Look, Most, Video},
     priority::{self, FullSpeed},
-    readable::{Arrived, Readable},
     screen::{self, SOUND_CHUNK, SOUND_RATE},
-    stuck::{Come, Watch},
 };
 
 /// The person closed the system's screen picker without choosing.
@@ -281,84 +287,8 @@ pub enum Update {
 /// What the last call has learnt about the connection.
 static KNOWN: Mutex<Option<Known>> = Mutex::new(None);
 
-/// The picture size asked for of one video: all of it, half or a quarter.
-#[derive(Default)]
-struct Asked {
-    /// What's enough for how it's shown.
-    wanted: Option<Most>,
-    /// What the server knows of.
-    told: Option<Most>,
-    /// Since when a smaller one would do.
-    smaller: Option<Instant>,
-    /// The shorter side of the whole picture; 0 until it's known.
-    whole: i32,
-    /// The same for what comes now, and for what may come at best.
-    comes: i32,
-    best: i32,
-}
-
-impl Asked {
-    /// A shared window can be any size and change it, so its size is told by
-    /// what arrives. When that's small because of the connection, `whole` is
-    /// too, and at worst more is asked for than needed.
-    fn arrives(&mut self, size: i32) {
-        self.whole = size
-            * match self.told {
-                Some(Most::Quarter | Most::Few) => 4,
-                Some(Most::Half) => 2,
-                _ => 1,
-            };
-        self.comes = size;
-        // Half or a quarter of it is more likely to be the connection's fault
-        // than a window that has shrunk by just that much.
-        let held_back = [2, 4].iter().any(|part| (self.best / part - size).abs() <= 1);
-        if self.whole > self.best || !held_back {
-            self.best = self.whole;
-        }
-    }
-
-    /// It's shown at `size` now.
-    fn shown(&mut self, size: i32, screen: bool) {
-        if self.whole == 0 {
-            return;
-        }
-        // Cameras may be stretched a little; small text can't.
-        let needed = if screen { size } else { size * 3 / 4 };
-        let wanted = if needed <= self.whole / 4 {
-            Most::Quarter
-        } else if needed <= self.whole / 2 {
-            Most::Half
-        } else {
-            Most::Whole
-        };
-        let smaller = match self.wanted {
-            Some(before) => wanted < before,
-            // The first pictures of a screen may not be the size it'll get to.
-            None => screen && wanted != Most::Whole,
-        };
-        if smaller && self.smaller.get_or_insert_with(Instant::now).elapsed() < SMALLER_AFTER {
-            return;
-        }
-        self.smaller = None;
-        self.wanted = Some(wanted);
-    }
-
-    /// What to ask for now, if it's something else, when the connection takes
-    /// `most`.
-    fn ask(&mut self, most: Most) -> Option<Most> {
-        if self.told.is_none() && self.wanted.is_none() && most == Most::Whole {
-            return None;
-        }
-        let ask = self.wanted.unwrap_or_default().min(most);
-        (self.told.replace(ask) != Some(ask)).then_some(ask)
-    }
-}
-
 /// How often to look whether the chosen microphone has been plugged in.
 const LOOK_FOR_MICROPHONE_EVERY: Duration = Duration::from_secs(2);
-
-/// How long a video must be shown small before a smaller one is asked for.
-const SMALLER_AFTER: Duration = Duration::from_secs(3);
 
 /// Someone's connection to the call.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -693,7 +623,7 @@ impl Engine {
                                 send(Update::VideoStarted { identity: identity.clone(), screen, slot }).await;
                             }
                             // The server has forgotten which size was enough.
-                            self.asked.lock().unwrap().entry(video.sid()).or_default().told = None;
+                            self.asked.lock().unwrap().entry(video.sid()).or_default().forgotten();
                             self.ask_for(&publication);
                             if publication.is_muted() {
                                 send(Update::VideoPaused { identity: identity.clone(), screen, paused: true }).await;
@@ -1364,7 +1294,7 @@ impl Engine {
         let mut told = InboundRtpStats::default();
         let mut told_at = Instant::now();
         let mut tell = Instant::now() + tell_every().min(Duration::from_secs(15));
-        let mut watch = Watch::new(patience(&publication), tries, Instant::now());
+        let mut watch = Watch::new(source(&publication).patience(), ANSWER_WITHIN, tries, Instant::now());
         loop {
             interval.tick().await;
             let Ok(stats) = track.get_stats().await else { continue };
@@ -1470,9 +1400,9 @@ impl Engine {
                 let asked = all.entry(sid).or_default();
                 let TrackDimension(width, height) = publication.dimension();
                 if !screen && width.min(height) > 0 {
-                    asked.whole = width.min(height) as i32;
+                    asked.is(width.min(height) as i32);
                 }
-                asked.shown(size, screen);
+                asked.shown(size, screen, Instant::now());
             }
             self.ask_for(&publication);
         }
@@ -1484,20 +1414,13 @@ impl Engine {
         let ask = self.asked.lock().unwrap().entry(publication.sid()).or_default().ask(most);
         let Some(ask) = ask else { return };
         tracing::info!(source = ?publication.source(), ?ask, "asking for video");
-        let quality = match ask {
-            Most::Whole => Some(VideoQuality::High),
-            // The small size of a phone's screen is a slide show, and there's
-            // none in between.
-            Most::Half if is_phones_screen(publication) => Some(VideoQuality::Low),
-            Most::Half => Some(VideoQuality::Medium),
-            Most::Quarter | Most::Few => Some(VideoQuality::Low),
-            Most::Nothing => None,
-        };
-        // The server goes by how many pictures a second it counted at first. A
-        // computer's screen may have stood still then, but at least every other
-        // picture has to come; a phone's camera could go down to 7.
-        let least = if is_computers(publication) { 1 } else { 10 };
-        publication.request_video(quality, (ask == Most::Few).then_some(least));
+        let (size, pictures) = ask.of(source(publication));
+        let quality = size.map(|size| match size {
+            Size::Low => VideoQuality::Low,
+            Size::Medium => VideoQuality::Medium,
+            Size::High => VideoQuality::High,
+        });
+        publication.request_video(quality, pictures);
     }
 
     /// The cameras and screens that are coming in.
@@ -1532,12 +1455,12 @@ impl Engine {
                     let asked = asked.get(&video.sid());
                     // A phone's screen has no size in between.
                     let (size, whole) = match asked {
-                        Some(asked) if !is_phones_screen(video) => (asked.comes, asked.best),
+                        Some(asked) if !is_phones_screen(video) => asked.sizes(),
                         _ => (0, 0),
                     };
                     Video {
                         screen: video.source() == TrackSource::Screenshare,
-                        wanted: asked.and_then(|asked| asked.wanted).unwrap_or_default(),
+                        wanted: asked.map(Asked::wanted).unwrap_or_default(),
                         size,
                         whole,
                     }
@@ -1696,24 +1619,19 @@ fn note(look: &mut Look, stat: &RtcStats) {
     }
 }
 
+/// What it is that someone sends.
+fn source(publication: &RemoteTrackPublication) -> Source {
+    let computer = from_computer(&publication.mime_type());
+    match publication.source() {
+        TrackSource::Camera => Source::Camera { computer },
+        TrackSource::Screenshare => Source::Screen { computer },
+        TrackSource::ScreenshareAudio => Source::ScreenSound,
+        _ => Source::Voice,
+    }
+}
+
 fn is_phones_screen(publication: &RemoteTrackPublication) -> bool {
-    publication.source() == TrackSource::Screenshare && !is_computers(publication)
-}
-
-/// Whether a video comes from this app, not from one for phones.
-fn is_computers(publication: &RemoteTrackPublication) -> bool {
-    publication.mime_type().eq_ignore_ascii_case("video/vp9")
-}
-
-/// How long nothing may come of a track before it's asked for anew.
-fn patience(publication: &RemoteTrackPublication) -> Duration {
-    Duration::from_millis(match publication.source() {
-        // A phone's screen sends nothing while it's still.
-        TrackSource::Screenshare if is_phones_screen(publication) => 30_000,
-        // A computer's sends its last picture again every second.
-        TrackSource::Screenshare | TrackSource::Camera => 3_500,
-        _ => 6_000,
-    })
+    source(publication) == Source::Screen { computer: false }
 }
 
 /// How often the log says how sound and video are getting there.
@@ -1933,65 +1851,5 @@ mod tests {
         let expected = "30 pictures a second, 1920x1080, 2.0 Mbit/s, roughness 90 of 255, 2.0% lost, 50 ms held back, \
                         stuck 1 times, asked for 2 whole pictures";
         assert_eq!(told.as_deref(), Some(expected));
-    }
-
-    fn change(asked: &mut Asked, size: i32, screen: bool) -> Option<Most> {
-        asked.shown(size, screen);
-        asked.ask(Most::Whole)
-    }
-
-    /// Asks at once, as if a smaller size had been enough for long.
-    fn settle(asked: &mut Asked, size: i32, screen: bool) -> Option<Most> {
-        change(asked, size, screen).or_else(|| {
-            asked.smaller = asked.smaller.map(|since| since - SMALLER_AFTER);
-            change(asked, size, screen)
-        })
-    }
-
-    #[test]
-    fn a_small_window_is_not_mistaken_for_a_full_screen() {
-        let mut asked = Asked::default();
-        assert_eq!(settle(&mut asked, 500, true), None, "nothing is known of it yet");
-        asked.arrives(600);
-        assert_eq!(settle(&mut asked, 500, true), Some(Most::Whole));
-        // Shown in a corner.
-        assert_eq!(change(&mut asked, 140, true), None, "it may be enlarged again right away");
-        assert_eq!(settle(&mut asked, 140, true), Some(Most::Quarter));
-        asked.arrives(150);
-        assert_eq!(settle(&mut asked, 140, true), None);
-        // The window grew.
-        asked.arrives(270);
-        assert_eq!(settle(&mut asked, 140, true), None);
-        assert_eq!(settle(&mut asked, 300, true), Some(Most::Half));
-        asked.arrives(540);
-        assert_eq!(settle(&mut asked, 800, true), Some(Most::Whole));
-    }
-
-    #[test]
-    fn a_slow_connection_gets_smaller_pictures_than_the_window_wants() {
-        let mut asked = Asked { whole: 1080, ..Default::default() };
-        assert_eq!(asked.ask(Most::Whole), None, "that's what comes by itself");
-        assert_eq!(asked.ask(Most::Half), Some(Most::Half), "even if it isn't known yet how it's shown");
-        assert_eq!(change(&mut asked, 1000, true), Some(Most::Whole));
-        assert_eq!(asked.ask(Most::Few), Some(Most::Few));
-        asked.arrives(270);
-        assert_eq!(asked.whole, 1080);
-        assert_eq!(asked.ask(Most::Nothing), Some(Most::Nothing));
-        assert_eq!(asked.ask(Most::Whole), Some(Most::Whole));
-        // The window needs less than there's room for.
-        assert_eq!(settle(&mut asked, 200, true), Some(Most::Quarter));
-        assert_eq!(asked.ask(Most::Half), None);
-        // The server has forgotten all of it.
-        asked.told = None;
-        assert_eq!(asked.ask(Most::Half), Some(Most::Quarter));
-    }
-
-    #[test]
-    fn a_small_tile_asks_for_a_small_camera_picture_at_once() {
-        let mut asked = Asked { whole: 720, ..Default::default() };
-        assert_eq!(change(&mut asked, 240, false), Some(Most::Quarter));
-        assert_eq!(change(&mut asked, 480, false), Some(Most::Half));
-        assert_eq!(change(&mut asked, 470, false), None);
-        assert_eq!(change(&mut asked, 500, false), Some(Most::Whole));
     }
 }

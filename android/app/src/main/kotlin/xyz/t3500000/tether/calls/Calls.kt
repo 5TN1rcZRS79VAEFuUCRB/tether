@@ -285,9 +285,9 @@ class Calls(private val app: Application, val tether: Tether, private val scope:
         val room = LiveKit.create(
             app,
             RoomOptions(
-                // Video comes in no bigger than it's shown, and not at all
-                // while it's out of sight.
-                adaptiveStream = true,
+                // LiveKit would ask for videos as big as they're shown, but
+                // not go by what the connection can take: Incoming does both.
+                adaptiveStream = false,
                 dynacast = true,
                 e2eeOptions = E2EEOptions(keys), // AES-GCM, as on the desktop
                 // Fuller than the default (48 kbit/s), and without DTX, which
@@ -306,6 +306,7 @@ class Calls(private val app: Application, val tether: Tether, private val scope:
         )
         call.keys = keys
         call.room = room
+        call.incoming = Incoming(app, scope, call, room)
         if (call.over) {
             room.release()
             return
@@ -338,7 +339,7 @@ class Calls(private val app: Application, val tether: Tether, private val scope:
             if (!call.joined) startRingback()
         }
         CallService.show(app)
-        scope.launch { watchDecryption(call, room) }
+        scope.launch { call.incoming?.look() }
     }
 
     /** Whose picture stands for the call's conversation. */
@@ -478,6 +479,7 @@ class Calls(private val app: Application, val tether: Tether, private val scope:
             is RoomEvent.TrackPublished -> call.keys?.encryptWithCurrentKey(event.room)
             is RoomEvent.TrackSubscribed -> {
                 Log.i("Tether", "subscribed to ${event.publication.source} from ${event.participant.identity?.value}")
+                call.incoming?.subscribed(event.publication.sid)
                 Volumes.apply(event.room)
             }
             is RoomEvent.TrackE2EEStateEvent -> {
@@ -508,65 +510,6 @@ class Calls(private val app: Application, val tether: Tether, private val scope:
             else -> Unit
         }
         call.refresh()
-    }
-
-    /**
-     * The encryption state can stay OK while a wrong key turns everything
-     * into noise, so also watch what arrives: packets coming in with nothing
-     * decoding from them means the media can't be decrypted. On a slow
-     * connection that happens as well, when too much of a picture gets lost,
-     * and is nothing to warn about.
-     */
-    private suspend fun watchDecryption(call: Call, room: io.livekit.android.room.Room) {
-        val debug = app.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0
-        class Arrived(val packets: Long, val lost: Long, val decoded: Long)
-        val last = mutableMapOf<String, Arrived>()
-        val stalled = mutableMapOf<String, Int>()
-        while (!call.over && call.room === room) {
-            delay(3_000)
-            var changed = false
-            for (participant in room.remoteParticipants.values) {
-                val identity = participant.identity?.value ?: continue
-                var broken = false
-                var working = false
-                for (publication in participant.trackPublications.values) {
-                    val track = publication.track ?: continue
-                    val report = runCatching { track.getRTCStats() }.getOrNull() ?: continue
-                    val inbound = report.statsMap.values.firstOrNull { it.type == "inbound-rtp" } ?: continue
-                    fun number(name: String) = (inbound.members[name] as? Number)?.toLong() ?: 0L
-                    val packets = number("packetsReceived")
-                    val decoded = if (inbound.members["kind"] == "video") {
-                        number("framesDecoded")
-                    } else {
-                        number("totalSamplesReceived") - number("concealedSamples")
-                    }
-                    if (debug) {
-                        Log.i("Tether", "media from $identity ${publication.source}: packets=$packets decoded=$decoded level=${inbound.members["audioLevel"]}")
-                    }
-                    val key = publication.sid
-                    val lost = number("packetsLost")
-                    val before = last.put(key, Arrived(packets, lost, decoded)) ?: continue
-                    val came = packets - before.packets
-                    if (came <= 0) continue
-                    if (decoded > before.decoded) {
-                        stalled[key] = 0
-                        working = true
-                    } else if ((lost - before.lost) * 20 > came) {
-                        stalled[key] = 0
-                    } else if ((stalled[key] ?: 0).inc().also { stalled[key] = it } >= 3) {
-                        broken = true
-                    }
-                }
-                // It all has the same key: if some of it can be decrypted,
-                // that isn't what's wrong with the rest.
-                if (working) {
-                    if (call.undecryptable.remove(identity)) changed = true
-                } else if (broken && call.undecryptable.add(identity)) {
-                    changed = true
-                }
-            }
-            if (changed) call.refresh()
-        }
     }
 
     /** The microphone was on when deafening muted it: undeafening turns it back on. */

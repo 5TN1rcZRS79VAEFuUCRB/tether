@@ -1,0 +1,208 @@
+import LiveKit
+import Network
+import os
+import SwiftUI
+
+/// Where the videos of a call are on screen, and how big.
+@MainActor
+enum Shown {
+    fileprivate struct Place: Equatable {
+        let video: ObjectIdentifier
+        /// In the display's pixels.
+        let size: CGSize
+        let fit: Bool
+    }
+
+    fileprivate static var places: [UUID: Place] = [:] {
+        didSet { changed?() }
+    }
+
+    /// Called when one has come into sight, or is shown in another size.
+    fileprivate static var changed: (() -> Void)?
+
+    /// Tether is about to be back on screen; until it is, iOS says it's in the
+    /// background.
+    static var returning = false {
+        didSet { if returning { changed?() } }
+    }
+
+    /// How big it's shown at most, in pixels on the picture's shorter side,
+    /// with what's cut off; 0 if nobody sees it.
+    static func side(_ video: any VideoTrack) -> CGFloat {
+        guard returning || UIApplication.shared.applicationState != .background else { return 0 }
+        let sides = places.values.filter { $0.video == ObjectIdentifier(video) }.map { place in
+            let view = place.size
+            guard let picture = video.dimensions, picture.width > 0, picture.height > 0 else { return min(view.width, view.height) }
+            let across = view.width / CGFloat(picture.width), down = view.height / CGFloat(picture.height)
+            return CGFloat(min(picture.width, picture.height)) * (place.fit ? min(across, down) : max(across, down))
+        }
+        return sides.max() ?? 0
+    }
+}
+
+private struct Showing: ViewModifier {
+    let video: any VideoTrack
+    let fit: Bool
+    @Environment(\.displayScale) private var scale
+    @Environment(\.enlarged) private var enlarged
+    @State private var id = UUID()
+    @State private var size = CGSize.zero
+
+    private var place: Shown.Place {
+        Shown.Place(video: ObjectIdentifier(video), size: CGSize(width: size.width * scale * enlarged, height: size.height * scale * enlarged), fit: fit)
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .onGeometryChange(for: CGSize.self) { $0.size } action: { size = $0 }
+            .onChange(of: place) { Shown.places[id] = $1 }
+            .onAppear { Shown.places[id] = place }
+            .onDisappear { Shown.places[id] = nil }
+    }
+}
+
+extension View {
+    /// This shows a video of the call, which is asked for no bigger than that.
+    func shows(_ video: any VideoTrack, fit: Bool) -> some View {
+        modifier(Showing(video: video, fit: fit))
+    }
+}
+
+extension EnvironmentValues {
+    /// How much what's in here is zoomed in on.
+    @Entry var enlarged = 1.0
+}
+
+/// Looks after what comes in during a call, as the core says: videos no bigger
+/// than they're shown and than the connection can take, so that the voices come
+/// through; and anew what has stopped for good.
+@MainActor
+final class Incoming {
+    private static let log = Logger(subsystem: "xyz.t3500000.tether", category: "calls")
+    private let room: Room
+    private let watch = CallWatch()
+    private let network = NWPathMonitor()
+    /// LiveKit takes one wish after the other.
+    private var asking: Task<Void, Never>?
+
+    /// Those whose videos are hidden, as they can't be decrypted.
+    private var undecryptable: Set<String> = []
+
+    init(_ room: Room) {
+        self.room = room
+        network.start(queue: .main)
+        Shown.changed = { [weak self] in self?.askForWhatIsShown() }
+    }
+
+    deinit { network.cancel() }
+
+    /// LiveKit has it now, for the first time or once more.
+    func subscribed(_ publication: RemoteTrackPublication) { watch.subscribed(id: publication.sid.stringValue) }
+
+    /// What has come into sight can't wait for the next look.
+    private func askForWhatIsShown() {
+        for person in room.remoteParticipants.values where !undecryptable.contains(person.identity?.stringValue ?? "") {
+            for case let publication as RemoteTrackPublication in person.trackPublications.values {
+                guard let video = publication.track as? VideoTrack,
+                      let asks = watch.shown(id: publication.sid.stringValue, side: UInt32(Shown.side(video)))
+                else { continue }
+                Self.log.info("in sight: asking for \(String(describing: asks.size))")
+                ask([asks], [asks.id: publication])
+            }
+        }
+    }
+
+    /// Does what there is to do, and says what the call has to know. The videos
+    /// of the `undecryptable` are hidden, but still wanted.
+    func look(undecryptable: Set<String>) -> CallCare {
+        self.undecryptable = undecryptable
+        var publications: [String: RemoteTrackPublication] = [:]
+        var tracks: [CallTrack] = []
+        var pair: IceCandidatePairStatistics?
+        for person in room.remoteParticipants.values {
+            guard let identity = person.identity?.stringValue else { continue }
+            for case let publication as RemoteTrackPublication in person.trackPublications.values {
+                let id = publication.sid.stringValue
+                publications[id] = publication
+                let track = publication.track
+                let shown = (track as? VideoTrack).map { UInt32(Shown.side($0)) } ?? 0
+                pair = track?.statistics?.iceCandidatePair.first { $0.nominated == true } ?? pair
+                tracks.append(CallTrack(
+                    id: id, identity: identity, source: Self.source(publication), mimeType: publication.mimeType,
+                    simulcast: publication.isSimulcasted, width: UInt32(clamping: publication.dimensions?.width ?? 0),
+                    height: UInt32(clamping: publication.dimensions?.height ?? 0),
+                    shown: undecryptable.contains(identity) ? nil : shown,
+                    quiet: publication.isMuted || person.connectionQuality == .lost,
+                    counters: track.map { Self.counters($0.statistics) }
+                ))
+            }
+        }
+        let path = network.currentPath
+        let care = watch.look(
+            connection: CallConnection(
+                network: path.availableInterfaces.first?.name ?? "", connected: room.connectionState == .connected, saving: path.isConstrained,
+                responsesReceived: pair?.responsesReceived ?? 0, currentRoundTripTime: pair?.currentRoundTripTime ?? 0
+            ),
+            tracks: tracks
+        )
+
+        for note in care.notes { Self.log.info("\(note)") }
+        ask(care.asks, publications)
+        for publication in care.stopped.compactMap({ publications[$0] }) {
+            Task {
+                try? await publication.set(subscribed: false)
+                try? await Task.sleep(for: .milliseconds(500))
+                try? await publication.set(subscribed: true)
+            }
+        }
+        return care
+    }
+
+    private func ask(_ asks: [CallAsk], _ publications: [String: RemoteTrackPublication]) {
+        if asks.isEmpty { return }
+        asking = Task { [before = asking] in
+            await before?.value
+            for ask in asks {
+                guard let publication = publications[ask.id] else { continue }
+                // Each of these tells the server all of them, if it's new.
+                if let size = ask.size {
+                    try? await publication.set(videoQuality: size == .low ? .low : size == .medium ? .medium : .high)
+                    // A limit can't be taken back, only be so high that it's none.
+                    try? await publication.set(preferredFPS: ask.pictures.map { UInt($0) } ?? UInt(Int32.max))
+                }
+                try? await publication.set(enabled: ask.size != nil)
+            }
+        }
+    }
+
+    private static func source(_ publication: RemoteTrackPublication) -> CallSource {
+        switch publication.source {
+        case .camera: .camera
+        case .screenShareVideo: .screen
+        case .screenShareAudio: .screenSound
+        default: .voice
+        }
+    }
+
+    private static func counters(_ statistics: TrackStatistics?) -> CallCounters {
+        let inbound = statistics?.inboundRtpStream.first
+        let report = statistics?.remoteOutboundRtpStream.first
+        return CallCounters(
+            ssrc: UInt32(clamping: inbound?.ssrc ?? 0),
+            bytesReceived: inbound?.bytesReceived ?? 0,
+            headerBytesReceived: inbound?.headerBytesReceived ?? 0,
+            packetsReceived: inbound?.packetsReceived ?? 0,
+            packetsLost: inbound?.packetsLost ?? 0,
+            framesDecoded: UInt64(inbound?.framesDecoded ?? 0),
+            frameWidth: UInt32(clamping: inbound?.frameWidth ?? 0),
+            frameHeight: UInt32(clamping: inbound?.frameHeight ?? 0),
+            totalSamplesReceived: inbound?.totalSamplesReceived ?? 0,
+            concealedSamples: inbound?.concealedSamples ?? 0,
+            jitterBufferEmittedCount: inbound?.jitterBufferEmittedCount ?? 0,
+            jitterBufferMinimumDelay: inbound?.jitterBufferMinimumDelay ?? 0,
+            reportsSent: report?.reportsSent ?? 0,
+            reportSentAt: report?.remoteTimestamp ?? 0,
+            reportCameAt: (report?.timestamp ?? 0) / 1000
+        )
+    }
+}

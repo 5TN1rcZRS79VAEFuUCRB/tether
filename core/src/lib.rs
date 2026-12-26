@@ -8,6 +8,7 @@ mod api;
 mod attachments;
 mod backup;
 mod behind;
+pub mod call;
 mod client;
 mod devices;
 mod drafts;

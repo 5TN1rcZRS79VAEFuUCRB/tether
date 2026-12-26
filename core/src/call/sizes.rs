@@ -1,0 +1,244 @@
+//! Which size of someone's camera or screen to ask for: no bigger than it's
+//! shown, and no more than the connection takes.
+
+use std::time::{Duration, Instant};
+
+use super::{Source, line::Most};
+
+/// The three sizes that LiveKit's server has of a video.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Size {
+    Low,
+    Medium,
+    High,
+}
+
+impl Most {
+    /// What to ask the server for: which size, if any, and how many pictures a
+    /// second at most.
+    pub fn of(self, source: Source) -> (Option<Size>, Option<u32>) {
+        let size = match self {
+            Self::Whole => Some(Size::High),
+            // The small size of a phone's screen is a slide show, and there's
+            // none in between.
+            Self::Half if source == (Source::Screen { computer: false }) => Some(Size::Low),
+            Self::Half => Some(Size::Medium),
+            Self::Quarter | Self::Few => Some(Size::Low),
+            Self::Nothing => None,
+        };
+        // The server goes by how many pictures a second it counted at first. A
+        // computer's screen may have stood still then, but at least every other
+        // picture has to come; a phone's camera could go down to 7.
+        let least = match source {
+            Source::Camera { computer: false } | Source::Screen { computer: false } => 10,
+            _ => 1,
+        };
+        (size, (self == Self::Few).then_some(least))
+    }
+}
+
+/// How long a video must be shown small before a smaller one is asked for.
+const SMALLER_AFTER: Duration = Duration::from_secs(3);
+
+/// How much is asked for of one video: all of it, half or a quarter.
+#[derive(Default)]
+pub struct Asked {
+    /// What's enough for how it's shown.
+    wanted: Option<Most>,
+    /// What the server knows of.
+    told: Option<Most>,
+    /// Since when a smaller one would do.
+    smaller: Option<Instant>,
+    /// The shorter side of the whole picture; 0 until it's known.
+    whole: i32,
+    /// The same for what comes now, and for what may come at best.
+    comes: i32,
+    best: i32,
+}
+
+impl Asked {
+    /// A shared window can be any size and change it, so its size is told by
+    /// what arrives, on its shorter side. When that's small because of the
+    /// connection, the whole is taken for smaller, too, and at worst more is
+    /// asked for than needed.
+    pub fn arrives(&mut self, size: i32) {
+        self.whole = size
+            * match self.told {
+                Some(Most::Quarter | Most::Few) => 4,
+                Some(Most::Half) => 2,
+                _ => 1,
+            };
+        self.comes = size;
+        // Half or a quarter of it is more likely to be the connection's fault
+        // than a window that has shrunk by just that much.
+        let held_back = [2, 4].iter().any(|part| (self.best / part - size).abs() <= 1);
+        if self.whole > self.best || !held_back {
+            self.best = self.whole;
+        }
+    }
+
+    /// How big the whole picture is, if somebody has said so.
+    pub fn is(&mut self, whole: i32) {
+        self.whole = whole;
+    }
+
+    /// It's shown at `size` now, on its shorter side.
+    pub fn shown(&mut self, size: i32, screen: bool, now: Instant) {
+        if self.whole == 0 {
+            return;
+        }
+        // Cameras may be stretched a little; small text can't.
+        let needed = if screen { size } else { size * 3 / 4 };
+        let enough = if needed <= self.whole / 4 {
+            Most::Quarter
+        } else if needed <= self.whole / 2 {
+            Most::Half
+        } else {
+            Most::Whole
+        };
+        self.want(enough, screen, now);
+    }
+
+    /// There's a use for this much of it now. More is asked for at once, less
+    /// only after a while.
+    pub fn want(&mut self, enough: Most, screen: bool, now: Instant) {
+        let less = match self.wanted {
+            Some(before) => enough < before,
+            // It may not have its place yet, and the first pictures of a screen
+            // not the size it'll get to.
+            None => enough == Most::Nothing || (screen && enough != Most::Whole),
+        };
+        if less && now - *self.smaller.get_or_insert(now) < SMALLER_AFTER {
+            return;
+        }
+        self.smaller = None;
+        self.wanted = Some(enough);
+    }
+
+    /// What there's a use for, as far as that's known.
+    pub fn wanted(&self) -> Most {
+        self.wanted.unwrap_or_default()
+    }
+
+    /// The shorter side of what comes now, and of what may come at best; 0
+    /// until that's known.
+    pub fn sizes(&self) -> (i32, i32) {
+        (self.comes, self.best)
+    }
+
+    /// The server starts afresh: it has forgotten what it was asked for.
+    pub fn forgotten(&mut self) {
+        self.told = None;
+    }
+
+    /// What to ask for now, if it's something else, when the connection takes
+    /// `most`.
+    pub fn ask(&mut self, most: Most) -> Option<Most> {
+        if self.told.is_none() && self.wanted.is_none() && most == Most::Whole {
+            return None;
+        }
+        let ask = self.wanted().min(most);
+        (self.told.replace(ask) != Some(ask)).then_some(ask)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A video that's looked at every half second.
+    struct Shown {
+        asked: Asked,
+        now: Instant,
+    }
+
+    impl Shown {
+        fn new(whole: i32) -> Self {
+            let mut asked = Asked::default();
+            asked.is(whole);
+            Self { asked, now: Instant::now() }
+        }
+
+        fn change(&mut self, size: i32, screen: bool) -> Option<Most> {
+            self.now += Duration::from_millis(500);
+            self.asked.shown(size, screen, self.now);
+            self.asked.ask(Most::Whole)
+        }
+
+        /// What is asked for once it has been shown like that for long.
+        fn settle(&mut self, size: i32, screen: bool) -> Option<Most> {
+            (0..8).find_map(|_| self.change(size, screen))
+        }
+    }
+
+    #[test]
+    fn a_small_window_is_not_mistaken_for_a_full_screen() {
+        let mut shown = Shown::new(0);
+        assert_eq!(shown.settle(500, true), None, "nothing is known of it yet");
+        shown.asked.arrives(600);
+        assert_eq!(shown.settle(500, true), Some(Most::Whole));
+        // Shown in a corner.
+        assert_eq!(shown.change(140, true), None, "it may be enlarged again right away");
+        assert_eq!(shown.settle(140, true), Some(Most::Quarter));
+        shown.asked.arrives(150);
+        assert_eq!(shown.settle(140, true), None);
+        // The window grew.
+        shown.asked.arrives(270);
+        assert_eq!(shown.settle(140, true), None);
+        assert_eq!(shown.change(300, true), Some(Most::Half));
+        shown.asked.arrives(540);
+        assert_eq!(shown.change(800, true), Some(Most::Whole));
+    }
+
+    #[test]
+    fn a_slow_connection_gets_smaller_pictures_than_the_window_wants() {
+        let mut shown = Shown::new(1080);
+        assert_eq!(shown.asked.ask(Most::Whole), None, "that's what comes by itself");
+        assert_eq!(shown.asked.ask(Most::Half), Some(Most::Half), "even if it isn't known yet how it's shown");
+        assert_eq!(shown.change(1000, true), Some(Most::Whole));
+        assert_eq!(shown.asked.ask(Most::Few), Some(Most::Few));
+        shown.asked.arrives(270);
+        assert_eq!(shown.asked.sizes(), (270, 1080));
+        assert_eq!(shown.asked.ask(Most::Nothing), Some(Most::Nothing));
+        assert_eq!(shown.asked.ask(Most::Whole), Some(Most::Whole));
+        // The window needs less than there's room for.
+        assert_eq!(shown.settle(200, true), Some(Most::Quarter));
+        assert_eq!(shown.asked.ask(Most::Half), None);
+        shown.asked.forgotten();
+        assert_eq!(shown.asked.ask(Most::Half), Some(Most::Quarter));
+    }
+
+    #[test]
+    fn a_small_tile_asks_for_a_small_camera_picture_at_once() {
+        let mut shown = Shown::new(720);
+        assert_eq!(shown.change(240, false), Some(Most::Quarter));
+        assert_eq!(shown.change(480, false), Some(Most::Half));
+        assert_eq!(shown.change(470, false), None);
+        assert_eq!(shown.change(500, false), Some(Most::Whole));
+    }
+
+    #[test]
+    fn what_nobody_sees_isnt_asked_for() {
+        let mut shown = Shown::new(720);
+        let mut want = |enough| {
+            shown.now += Duration::from_secs(2);
+            shown.asked.want(enough, false, shown.now);
+            shown.asked.ask(Most::Whole)
+        };
+        assert_eq!(want(Most::Nothing), None, "it may not have its place yet");
+        assert_eq!(want(Most::Nothing), None);
+        assert_eq!(want(Most::Nothing), Some(Most::Nothing));
+        assert_eq!(want(Most::Whole), Some(Most::Whole), "at once");
+    }
+
+    #[test]
+    fn the_server_is_asked_for_what_it_has() {
+        let (camera, screen) = (Source::Camera { computer: true }, Source::Screen { computer: true });
+        assert_eq!(Most::Whole.of(screen), (Some(Size::High), None));
+        assert_eq!(Most::Half.of(camera), (Some(Size::Medium), None));
+        assert_eq!(Most::Few.of(screen), (Some(Size::Low), Some(1)));
+        assert_eq!(Most::Few.of(Source::Camera { computer: false }), (Some(Size::Low), Some(10)));
+        assert_eq!(Most::Half.of(Source::Screen { computer: false }), (Some(Size::Low), None));
+        assert_eq!(Most::Nothing.of(camera), (None, None));
+    }
+}

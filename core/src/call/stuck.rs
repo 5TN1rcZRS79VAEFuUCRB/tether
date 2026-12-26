@@ -28,17 +28,18 @@ const AGAIN_AFTER: [Duration; 3] = [Duration::from_secs(20), Duration::from_secs
 /// first picture takes a while.
 const PICTURE_WITHIN: Duration = Duration::from_secs(15);
 
-/// The server is asked twice a second whether it's still there. After this long
-/// without an answer it's the connection that doesn't work.
-const ANSWER_WITHIN: Duration = Duration::from_secs(3);
+/// Computers ask the server twice a second whether it's still there. After this
+/// long without an answer it's the connection that doesn't work.
+pub const ANSWER_WITHIN: Duration = Duration::from_secs(3);
 
 /// This many looks in a row with something new to show, and all is well again.
 const WELL_AFTER: u32 = 3;
 
 /// Looks after one track, about every two seconds.
 pub struct Watch {
-    /// How long nothing may come at all.
+    /// How long nothing may come at all, and no answer.
     patience: Duration,
+    answer_within: Duration,
     /// How often asking anew hasn't helped.
     tries: u32,
     come: Come,
@@ -56,9 +57,10 @@ pub struct Watch {
 
 impl Watch {
     /// `tries`: what [`Self::look`] said when it was last asked for, if it was.
-    pub fn new(patience: Duration, tries: u32, now: Instant) -> Self {
+    pub fn new(patience: Duration, answer_within: Duration, tries: u32, now: Instant) -> Self {
         Self {
             patience,
+            answer_within,
             tries,
             come: Come::default(),
             came: false,
@@ -96,7 +98,7 @@ impl Watch {
         if come.answers == before.answers {
             return None;
         }
-        if now - self.answered > ANSWER_WITHIN {
+        if now - self.answered > self.answer_within {
             self.reachable = now;
         }
         self.answered = now;
@@ -136,7 +138,7 @@ mod tests {
     impl Track {
         fn new(patience: Duration, tries: u32) -> Self {
             let start = Instant::now();
-            let watch = Watch::new(patience, tries, start);
+            let watch = Watch::new(patience, ANSWER_WITHIN, tries, start);
             Self { watch, start, looks: 0, come: Come::default(), answering: true }
         }
 
@@ -230,7 +232,7 @@ mod tests {
     #[test]
     fn sound_counts_by_what_comes_of_it() {
         let start = Instant::now();
-        let mut watch = Watch::new(Duration::from_secs(6), 0, start);
+        let mut watch = Watch::new(Duration::from_secs(6), ANSWER_WITHIN, 0, start);
         let mut look = |second: u64, bytes| {
             watch.look(Come { bytes, pictures: None, answers: second }, start + Duration::from_secs(second))
         };

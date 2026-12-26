@@ -1,0 +1,226 @@
+package xyz.t3500000.tether.calls
+
+import android.app.Application
+import android.content.pm.ApplicationInfo
+import android.net.ConnectivityManager
+import android.util.Log
+import android.view.View
+import io.livekit.android.room.Room
+import io.livekit.android.room.participant.ConnectionQuality
+import io.livekit.android.room.participant.RemoteParticipant
+import io.livekit.android.room.track.RemoteTrackPublication
+import io.livekit.android.room.track.Track
+import io.livekit.android.room.track.VideoQuality
+import io.livekit.android.room.track.VideoTrack
+import kotlin.coroutines.resume
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import livekit.org.webrtc.RTCStats
+import livekit.org.webrtc.RTCStatsReport
+import xyz.t3500000.tether.core.CallAsk
+import xyz.t3500000.tether.core.CallConnection
+import xyz.t3500000.tether.core.CallCounters
+import xyz.t3500000.tether.core.CallSize
+import xyz.t3500000.tether.core.CallSource
+import xyz.t3500000.tether.core.CallTrack
+import xyz.t3500000.tether.core.CallWatch
+
+/** Where the videos of a call are on screen, and how big. For the main thread. */
+object Shown {
+    /** Tells how long the picture's shorter side is in there. */
+    private class Place(val view: View, val side: () -> Int)
+
+    private val places = mutableMapOf<VideoTrack, List<Place>>()
+
+    /** One has come into sight, or is shown in another size. */
+    val changes = Channel<Unit>(Channel.CONFLATED)
+
+    fun changed() {
+        changes.trySend(Unit)
+    }
+
+    /** Until what it returns is called. */
+    fun add(track: VideoTrack, view: View, side: () -> Int): () -> Unit {
+        val place = Place(view, side)
+        places[track] = places[track].orEmpty() + place
+        val resized = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> changed() }
+        view.addOnLayoutChangeListener(resized)
+        changed()
+        return {
+            view.removeOnLayoutChangeListener(resized)
+            val left = places[track].orEmpty() - place
+            if (left.isEmpty()) places.remove(track) else places[track] = left
+        }
+    }
+
+    /** How big it's shown at most, in pixels on its shorter side; 0 if nobody sees it. */
+    fun side(track: VideoTrack): Int = places[track].orEmpty().filter { it.view.isShown }.maxOfOrNull { it.side() } ?: 0
+}
+
+/**
+ * Looks after what comes in during a call, as the core says: videos no bigger
+ * than they're shown and than the connection can take, so that the voices
+ * come through; anew what has stopped for good; and a word about what can't
+ * be decrypted.
+ */
+class Incoming(
+    private val app: Application,
+    private val scope: CoroutineScope,
+    private val call: Call,
+    private val room: Room,
+) {
+    private val watch = CallWatch()
+    private val network = app.getSystemService(ConnectivityManager::class.java)
+    private val debug = app.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
+
+    /** LiveKit has it now, for the first time or once more. */
+    fun subscribed(track: String) = watch.subscribed(track)
+
+    suspend fun look() {
+        while (!call.over && call.room === room) {
+            val videos = publications().any { (_, publication) -> publication.track is VideoTrack && !publication.muted }
+            // Without videos it's enough to learn how the connection usually is.
+            withTimeoutOrNull(if (videos) 500 else 1_500) {
+                for (change in Shown.changes) askForWhatIsShown()
+            }
+            val report = statistics() ?: continue
+            if (call.over || call.room !== room) return
+            lookAt(report)
+        }
+    }
+
+    /** What has come into sight can't wait for the next look. */
+    private fun askForWhatIsShown() {
+        for ((someone, publication) in publications()) {
+            val track = publication.track as? VideoTrack ?: continue
+            if (someone.identity?.value in call.undecryptable) continue
+            val ask = watch.shown(publication.sid, Shown.side(track).toUInt()) ?: continue
+            Log.i("Tether", "in sight: asking for ${ask.size}")
+            publication.ask(ask)
+        }
+    }
+
+    private fun publications(): List<Pair<RemoteParticipant, RemoteTrackPublication>> = room.remoteParticipants.values.flatMap { someone ->
+        someone.trackPublications.values.mapNotNull { publication -> (publication as? RemoteTrackPublication)?.let { someone to it } }
+    }
+
+    private suspend fun statistics(): RTCStatsReport? = withTimeoutOrNull(2_000) {
+        withContext(Dispatchers.Default) {
+            suspendCancellableCoroutine { waiting -> room.getSubscriberRTCStats { if (waiting.isActive) waiting.resume(it) } }
+        }
+    }
+
+    private fun lookAt(report: RTCStatsReport) {
+        val all = report.statsMap.values
+        val inbound = all.filter { it.type == "inbound-rtp" }.associateBy { it.members["trackIdentifier"] }
+        val reports = all.filter { it.type == "remote-outbound-rtp" }.associateBy { it.members["ssrc"] }
+        val pair = all.firstOrNull { it.type == "candidate-pair" && it.members["nominated"] == true }
+        val publications = publications()
+        val tracks = publications.mapNotNull { (someone, publication) ->
+            val source = when (publication.source) {
+                Track.Source.CAMERA -> CallSource.CAMERA
+                Track.Source.SCREEN_SHARE -> CallSource.SCREEN
+                Track.Source.SCREEN_SHARE_AUDIO -> CallSource.SCREEN_SOUND
+                else -> CallSource.VOICE
+            }
+            val identity = someone.identity?.value ?: return@mapNotNull null
+            val track = publication.track
+            // WebRTC's track may be gone already.
+            val counted = track?.let { inbound[runCatching { it.rtcTrack.id() }.getOrNull()] }
+            val shown = (track as? VideoTrack)?.let { Shown.side(it) } ?: 0
+            CallTrack(
+                id = publication.sid,
+                identity = identity,
+                source = source,
+                mimeType = publication.mimeType.orEmpty(),
+                simulcast = publication.simulcasted == true,
+                width = (publication.dimensions?.width ?: 0).toUInt(),
+                height = (publication.dimensions?.height ?: 0).toUInt(),
+                shown = shown.toUInt().takeIf { identity !in call.undecryptable },
+                quiet = publication.muted || someone.connectionQuality == ConnectionQuality.LOST,
+                counters = track?.let { counters(counted, reports[counted?.members?.get("ssrc")]) },
+            )
+        }
+        val connection = CallConnection(
+            network = network.activeNetwork?.networkHandle?.toString().orEmpty(),
+            connected = room.state == Room.State.CONNECTED,
+            saving = network.isActiveNetworkMetered &&
+                network.restrictBackgroundStatus != ConnectivityManager.RESTRICT_BACKGROUND_STATUS_DISABLED,
+            responsesReceived = pair.whole("responsesReceived").toULong(),
+            currentRoundTripTime = pair.number("currentRoundTripTime"),
+        )
+        val care = watch.look(connection, tracks)
+
+        care.notes.forEach { Log.i("Tether", it) }
+        if (debug) tracks.forEach { it.log() }
+        val byId = publications.associate { (_, publication) -> publication.sid to publication }
+        care.asks.forEach { ask -> byId[ask.id]?.ask(ask) }
+        for (id in care.stopped) {
+            val publication = byId[id] ?: continue
+            scope.launch {
+                publication.setSubscribed(false)
+                delay(500)
+                publication.setSubscribed(true)
+            }
+        }
+        call.tooSlow.value = care.tooSlow
+        val changed = care.decryption.filter { if (it.works) call.undecryptable.remove(it.identity) else call.undecryptable.add(it.identity) }
+        if (changed.isNotEmpty()) call.refresh()
+    }
+}
+
+/** LiveKit says only what has changed since it last did, though the server may have forgotten. */
+private fun RemoteTrackPublication.ask(ask: CallAsk) {
+    setEnabled(ask.size != null)
+    val size = when (ask.size) {
+        CallSize.LOW -> VideoQuality.LOW
+        CallSize.MEDIUM -> VideoQuality.MEDIUM
+        CallSize.HIGH -> VideoQuality.HIGH
+        null -> return
+    }
+    // A limit can't be taken back, only be so high that it's none.
+    setVideoFps(ask.pictures?.toInt() ?: Int.MAX_VALUE)
+    // It all goes out together, a moment later.
+    setVideoQuality(VideoQuality.entries.first { it != size })
+    setVideoQuality(size)
+}
+
+private fun counters(inbound: RTCStats?, report: RTCStats?) = CallCounters(
+    ssrc = inbound.whole("ssrc").toUInt(),
+    bytesReceived = inbound.whole("bytesReceived").toULong(),
+    headerBytesReceived = inbound.whole("headerBytesReceived").toULong(),
+    packetsReceived = inbound.whole("packetsReceived").toULong(),
+    packetsLost = inbound.whole("packetsLost"),
+    framesDecoded = inbound.whole("framesDecoded").toULong(),
+    frameWidth = inbound.whole("frameWidth").toUInt(),
+    frameHeight = inbound.whole("frameHeight").toUInt(),
+    totalSamplesReceived = inbound.whole("totalSamplesReceived").toULong(),
+    concealedSamples = inbound.whole("concealedSamples").toULong(),
+    jitterBufferEmittedCount = inbound.whole("jitterBufferEmittedCount").toULong(),
+    jitterBufferMinimumDelay = inbound.number("jitterBufferMinimumDelay"),
+    reportsSent = report.whole("reportsSent").toULong(),
+    reportSentAt = report.number("remoteTimestamp"),
+    reportCameAt = (report?.timestampUs ?: 0.0) / 1_000,
+)
+
+private fun RTCStats?.number(name: String): Double = (this?.members?.get(name) as? Number)?.toDouble() ?: 0.0
+
+private fun RTCStats?.whole(name: String): Long = (this?.members?.get(name) as? Number)?.toLong() ?: 0
+
+/** For the tests, which look at the log. */
+private fun CallTrack.log() {
+    val counters = counters ?: return
+    Log.i(
+        "Tether",
+        "media from $identity $source: packets=${counters.packetsReceived} lost=${counters.packetsLost} " +
+            "decoded=${counters.framesDecoded} ${counters.frameWidth}x${counters.frameHeight} shown=$shown " +
+            "samples=${counters.totalSamplesReceived} concealed=${counters.concealedSamples} " +
+            "held=${counters.jitterBufferEmittedCount}/${counters.jitterBufferMinimumDelay}",
+    )
+}
