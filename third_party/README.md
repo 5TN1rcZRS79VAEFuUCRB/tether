@@ -96,7 +96,10 @@ Each change is marked with a `Tether:` comment.
   `VoiceDelay` (`include/livekit/voice_delay.h`, `src/voice_delay.cpp`,
   `src/peer_connection_factory.cpp`), not WebRTC's own `DelayManager`: only
   what the network does again and again counts, so after a hiccup the voice
-  soon comes without delay again.
+  soon comes without delay again. A voice that's more than 150 ms later than it
+  has to be hurries (`CatchingUp`); WebRTC waits until it's four times as late.
+  After a gap it goes on once it's half a second later than it has to be;
+  WebRTC waits for half of the delay, a second at worst.
 - `webrtc-sys`: how much video is sent is decided by `VoicesFirst`
   (`include/livekit/voices_first.h`, `src/voices_first.cpp`,
   `src/peer_connection_factory.cpp`) on top of WebRTC's own control, so that
