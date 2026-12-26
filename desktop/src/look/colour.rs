@@ -96,14 +96,6 @@ impl Hue {
         (0..Self::COUNT as u8).map(Self)
     }
 
-    /// The one that goes with a name, the same on all devices.
-    fn of(name: &str) -> Self {
-        // Both halves have a say: the end of this hash alone changes little
-        // from one short name to the next.
-        let hash = name.bytes().fold(5381u32, |hash, byte| hash.wrapping_mul(33) ^ u32::from(byte));
-        Self(((hash ^ (hash >> 15)) % ANGLES.len() as u32) as u8)
-    }
-
     fn angle(self) -> f64 {
         ANGLES[usize::from(self.0)]
     }
@@ -149,36 +141,13 @@ thread_local! {
 
 /// The colour of whoever has this name, be it a person or a group.
 pub fn hue_of(name: &str) -> Hue {
-    KNOWN.with_borrow(|known| known.get(name).copied()).unwrap_or_else(|| Hue::of(name))
+    KNOWN.with_borrow(|known| known.get(name).copied()).unwrap_or_else(|| Hue(tether_core::hue(name)))
 }
 
-/// These people know each other, so no two of them should have the same,
-/// while there are enough. `kept` has what was given out before, by user id;
-/// it changes only where somebody is new. Returns whether it did.
-pub fn give_out(people: &[(String, String)], kept: &mut HashMap<String, u8>) -> bool {
-    let before = kept.len();
-    let mut uses = [0u32; ANGLES.len()];
-    for (id, _) in people {
-        if let Some(hue) = kept.get(id).filter(|hue| usize::from(**hue) < ANGLES.len()) {
-            uses[usize::from(*hue)] += 1;
-        }
-    }
-    for (id, name) in people {
-        if kept.get(id).is_some_and(|hue| usize::from(*hue) < ANGLES.len()) {
-            continue;
-        }
-        // Their name's, or else the next one that fewest have.
-        let first = usize::from(Hue::of(name).0);
-        let fewest = uses.iter().min().copied().unwrap_or(0);
-        let hue = (0..ANGLES.len()).map(|step| (first + step * 4) % ANGLES.len()).find(|hue| uses[*hue] == fewest);
-        let hue = hue.unwrap_or(first);
-        uses[hue] += 1;
-        kept.insert(id.clone(), hue as u8);
-    }
-    KNOWN.with_borrow_mut(|known| {
-        *known = people.iter().filter_map(|(id, name)| Some((name.clone(), Hue(*kept.get(id)?)))).collect();
-    });
-    kept.len() != before
+/// Who has which, by name: from now on `hue_of` goes by that.
+pub fn know(hues: HashMap<String, u8>) {
+    let hues = hues.into_iter().filter(|(_, hue)| usize::from(*hue) < Hue::COUNT);
+    KNOWN.set(hues.map(|(name, hue)| (name, Hue(hue))).collect());
 }
 
 #[cfg(test)]
@@ -201,25 +170,12 @@ mod tests {
     }
 
     #[test]
-    fn friends_have_different_colours() {
-        let person = |name: &str| (format!("id of {name}"), name.to_owned());
-        let names = ["ada", "ben", "cleo", "dan", "eve", "finn", "gus", "hana", "ivo"];
-        let people: Vec<_> = names.iter().map(|name| person(name)).collect();
-        let mut kept = HashMap::new();
-        assert!(give_out(&people, &mut kept));
-        let mut hues: Vec<_> = kept.values().copied().collect();
-        hues.sort_unstable();
-        assert_eq!(hues, [0, 1, 2, 3, 4, 5, 6, 7, 8]);
-        // Somebody else comes, and all the others stay as they are.
-        let old = kept.clone();
-        let more: Vec<_> = [person("jo")].into_iter().chain(people).collect();
-        assert!(give_out(&more, &mut kept));
-        assert!(old.iter().all(|(id, hue)| kept[id] == *hue));
-        assert_eq!(hue_of("jo"), Hue(kept["id of jo"]));
-        assert!(!give_out(&more, &mut kept));
-        // And nobody is lost with one that no longer exists.
-        kept.insert("id of ada".into(), 200);
-        give_out(&more, &mut kept);
-        assert!(kept["id of ada"] < 9);
+    fn people_keep_the_colours_they_were_given() {
+        assert_eq!(hue_of("noa"), Hue(tether_core::hue("noa")));
+        know([("noa".to_owned(), 3), ("teo".to_owned(), 200)].into());
+        assert_eq!(hue_of("noa"), Hue(3));
+        // One that doesn't exist (yet).
+        assert_eq!(hue_of("teo"), Hue(tether_core::hue("teo")));
+        assert_eq!(Hue::all().count(), usize::from(tether_core::HUES));
     }
 }

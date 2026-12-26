@@ -8,6 +8,7 @@
 //! Kotlin coroutine or Swift task.
 
 use std::{
+    collections::HashMap,
     path::PathBuf,
     sync::{Arc, Mutex, OnceLock},
 };
@@ -83,6 +84,13 @@ pub fn account_exists(config: ClientConfig) -> Result<bool, TetherError> {
 #[uniffi::export]
 pub fn face_of(name: String) -> Face {
     tether_core::face(&name).into()
+}
+
+/// The number of the colour that goes with a name (below 9), the same on all
+/// devices. It's for groups and strangers: whom one knows, `hues` has.
+#[uniffi::export]
+pub fn hue_of(name: String) -> u8 {
+    tether_core::hue(&name)
 }
 
 /// A new account, with this device as its first.
@@ -442,6 +450,12 @@ impl TetherClient {
 
     pub fn person(&self, user_id: String) -> Result<Person, TetherError> {
         Ok(self.client.person(&user_id)?.into())
+    }
+
+    /// The colours of you and these people (names by user id), by name: each
+    /// has another one, while there are enough, and keeps it.
+    pub fn hues(&self, people: HashMap<String, String>) -> Result<HashMap<String, u8>, TetherError> {
+        Ok(self.client.hues(people)?)
     }
 
     pub async fn find_user(&self, username: String) -> Result<Person, TetherError> {

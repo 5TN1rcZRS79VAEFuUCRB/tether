@@ -15,7 +15,7 @@ use std::cell::{Cell, RefCell};
 
 use gtk::{gdk, glib, pango, prelude::*};
 
-pub use colour::{Hue, Shade, give_out, hue_of};
+pub use colour::{Hue, Shade, hue_of, know};
 pub use head::Head;
 pub use line::{Line, Rows, Seat, Tied};
 pub use name::name;

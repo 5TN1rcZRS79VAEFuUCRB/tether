@@ -258,8 +258,6 @@ pub struct Ui {
 const PRESENT: Duration = Duration::from_secs(120);
 /// What the core keeps the open conversation under.
 const OPEN: &str = "open";
-/// And under what it keeps everybody's colours.
-const COLOURS: &str = "colours";
 /// Older than this when it arrives, a message piled up while Tether was away.
 const PILED_UP_MS: i64 = 60_000;
 
@@ -1474,27 +1472,13 @@ impl Ui {
 
     /// Everybody has a colour, and those who know each other different ones.
     fn give_out_colours(&self, conversations: &[Conversation]) {
-        let kept = self.client.kept(COLOURS).ok().flatten().unwrap_or_default();
-        let mut kept: HashMap<String, u8> = kept
-            .split_whitespace()
-            .filter_map(|pair| pair.rsplit_once('='))
-            .filter_map(|(id, hue)| Some((id.to_owned(), hue.parse().ok()?)))
-            .collect();
-        let mut people = vec![(self.client.account().user_id, self.client.username())];
-        for person in conversations.iter().flat_map(|conversation| &conversation.members) {
-            if !people.iter().any(|(id, _)| *id == person.user_id) {
-                people.push((person.user_id.clone(), person.username.clone()));
-            }
+        let people = conversations.iter().flat_map(|conversation| &conversation.members);
+        let people = people.map(|person| (person.user_id.clone(), person.username.clone())).collect();
+        match self.client.hues(people) {
+            Ok(hues) => look::know(hues),
+            Err(error) => tracing::info!("couldn't give out colours: {error}"),
         }
-        // The same order each time, whoever wrote last.
-        people[1..].sort();
-        if look::give_out(&people, &mut kept) {
-            let kept: Vec<String> = kept.iter().map(|(id, hue)| format!("{id}={hue}")).collect();
-            if let Err(error) = self.client.keep(COLOURS, &kept.join(" ")) {
-                tracing::info!("couldn't keep the colours: {error}");
-            }
-        }
-        look::belongs_to(look::hue_of(&people[0].1));
+        look::belongs_to(look::hue_of(&self.client.username()));
     }
 
     /// Your own picture and name, under the chats.
