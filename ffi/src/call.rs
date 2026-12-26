@@ -373,17 +373,12 @@ impl Track {
             CallSource::Screen => Source::Screen { computer },
             CallSource::ScreenSound => Source::ScreenSound,
         };
-        let one_size = match source {
-            // The small one is a slide show.
-            Source::Screen { computer } => !computer,
-            _ => !track.simulcast && !computer,
-        };
         Self {
             identity: track.identity.clone(),
             source,
-            one_size,
+            one_size: !track.simulcast && !computer,
             runs: false,
-            asked: Asked::default(),
+            asked: Asked::new(source),
             comes: 0,
             watch: watch(source, 0, now),
             checked: None,
@@ -403,7 +398,7 @@ impl Track {
 
     /// As big as its sender said.
     fn is_said_to_be(&mut self, video: &CallTrack) {
-        self.asked.is(video.width.min(video.height) as i32, video.source == CallSource::Screen);
+        self.asked.is(video.width.min(video.height) as i32);
     }
 
     /// How much of a video there's a use for.
@@ -411,12 +406,12 @@ impl Track {
         let side = side as i32;
         let screen = matches!(self.source, Source::Screen { .. });
         if side == 0 {
-            self.asked.want(Most::Nothing, screen, now);
+            self.asked.want(Most::Nothing, now);
         } else if self.one_size {
-            self.asked.want(Most::Whole, screen, now);
+            self.asked.want(Most::Whole, now);
         } else {
             // A phone's pixels are so small that a bit less looks the same.
-            self.asked.shown(if screen { side * 7 / 10 } else { side }, screen, now);
+            self.asked.shown(if screen { side * 7 / 10 } else { side }, now);
         }
     }
 
@@ -632,12 +627,15 @@ mod tests {
     }
 
     #[test]
-    fn a_phones_screen_has_no_size_in_between() {
+    fn a_phones_screen_comes_in_two_sizes() {
         let mut call = Call::new("phone's");
         call.screen.mime_type = "video/VP8".into();
-        call.screen.simulcast = true;
         call.screen.shown = Some(200);
-        assert_eq!(call.asks(10), [Some(CallSize::High)]);
+        assert_eq!(call.asks(10), [Some(CallSize::High)], "in one, up to 0.2.57");
+        let mut call = Call { screen: CallTrack { simulcast: true, ..call.screen }, ..Call::new("phone's") };
+        assert_eq!(call.asks(10), [Some(CallSize::Low)]);
+        call.screen.shown = Some(1080);
+        assert_eq!(call.asks(1), [Some(CallSize::High)]);
         call.screen.shown = Some(0);
         assert_eq!(call.asks(12), [None]);
     }

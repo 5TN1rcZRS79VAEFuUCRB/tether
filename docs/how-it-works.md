@@ -37,8 +37,8 @@
 - **Calls** run through [LiveKit](https://livekit.io) with end-to-end
   encryption. The media key comes from the conversation's MLS state, and
   changes whenever members do. The server only hands call tokens to members.
-  Video from a computer goes out in up to three sizes at once, so everyone gets
-  the one that suits their connection. When that gets slower, the picture makes
+  Video goes out in two or three sizes at once, so everyone gets the one that
+  suits their window and connection. When that gets slower, the picture makes
   way for the voices, and gets smaller instead of freezing; shared text stays
   sharp and moves less, a game the other way round. During a call, Tether goes
   before games on Windows.

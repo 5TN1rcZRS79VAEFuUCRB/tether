@@ -465,7 +465,7 @@ class Calls(private val app: Application, val tether: Tether, private val scope:
 
     private fun leaveRoom(call: Call) {
         val room = call.room ?: return
-        stopScreenSound(call, room)
+        letGoOfScreen(call, room)
         call.room = null
         call.refresh()
         room.disconnect()
@@ -619,14 +619,17 @@ class Calls(private val app: Application, val tether: Tether, private val scope:
                 SCREEN_NOTIFICATION,
                 CallService.sharingNotification(app, call.title),
             ) { scope.launch { stopScreenShare() } }
+            val screen = SharedScreen(app, room)
             val started = runCatching { room.localParticipant.setScreenShareEnabled(true, params) }
                 .onFailure { Log.w("Tether", "couldn't share the screen", it) }
                 .getOrDefault(false)
-            if (!started) {
-                toast("Couldn't share your screen.")
+            if (!started || call.over) {
+                screen.close()
+                if (!call.over) toast("Couldn't share your screen.")
                 return@launch
             }
             call.sharing.value = true
+            call.screen = screen
             startScreenSound(call, room)
             call.keys?.encryptWithCurrentKey(room)
             call.refresh()
@@ -663,14 +666,17 @@ class Calls(private val app: Application, val tether: Tether, private val scope:
         call.sharing.value = false
         val room = call.room ?: return
         scope.launch {
-            stopScreenSound(call, room)
+            letGoOfScreen(call, room)
             runCatching { room.localParticipant.setScreenShareEnabled(false) }
             if (!call.microphone.value) room.localParticipant.setMicrophoneEnabled(false)
             call.refresh()
         }
     }
 
-    private fun stopScreenSound(call: Call, room: Room?) {
+    /** What there is besides its video while a screen is shared. */
+    private fun letGoOfScreen(call: Call, room: Room?) {
+        call.screen?.close()
+        call.screen = null
         val capturer = call.screenSound ?: return
         call.screenSound = null
         (room?.localParticipant?.getTrackPublication(Track.Source.MICROPHONE)?.track as? LocalAudioTrack)
@@ -786,7 +792,7 @@ class Calls(private val app: Application, val tether: Tether, private val scope:
         micBeforeDeafen = false
         CallService.stop(app)
         val room = call.room
-        stopScreenSound(call, room)
+        letGoOfScreen(call, room)
         room?.disconnect()
         room?.release()
         val callId = call.callId

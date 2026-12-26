@@ -181,13 +181,15 @@ class Incoming(
 }
 
 /**
- * The width of a shared screen over its height, as its sender says, which is
- * known before its first picture is here. A camera may be held upright,
- * whatever is said of it.
+ * The width of a computer's shared screen over its height, as it says itself,
+ * which is known before its first picture is here. A phone may be held
+ * upright, whatever is said of its camera and its screen (which come in
+ * separate sizes).
  */
 fun Room.shapeOf(track: VideoTrack): Float? {
     val publications = remoteParticipants.values.flatMap { it.trackPublications.values }
-    val size = publications.find { it.track === track && it.source == Track.Source.SCREEN_SHARE }?.dimensions ?: return null
+    val publication = publications.find { it.track === track && it.source == Track.Source.SCREEN_SHARE && it.simulcasted != true }
+    val size = publication?.dimensions ?: return null
     return if (size.width > 0 && size.height > 0) size.width.toFloat() / size.height else null
 }
 
