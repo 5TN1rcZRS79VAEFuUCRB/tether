@@ -7,6 +7,7 @@ mod capture;
 pub mod engine;
 pub mod hearing;
 pub mod keys;
+mod line;
 pub mod priority;
 pub mod ring;
 mod screen;
@@ -861,6 +862,7 @@ impl Calls {
                     window.camera.set_active(false);
                 }
             }
+            Update::TooSlow(too_slow) => window.set_too_slow(too_slow),
             Update::Microphone { trouble } => {
                 active.say_unheard(trouble.and_then(|trouble| Some((self.ui()?, trouble))));
             }

@@ -87,6 +87,8 @@ pub struct CallWindow {
     status: RefCell<Option<String>>,
     /// The microphone is on, but there's nothing to hear.
     silent: Cell<bool>,
+    /// Since when the connection has been too slow for any video.
+    too_slow: Cell<Option<Instant>>,
     /// They know, and closed the line that says so.
     silence_known: Cell<bool>,
     /// The line over the tiles that says the most important of it.
@@ -264,6 +266,7 @@ impl CallWindow {
             last_click: RefCell::default(),
             status: RefCell::default(),
             silent: Cell::default(),
+            too_slow: Cell::default(),
             silence_known: Cell::default(),
             note,
             note_text,
@@ -372,6 +375,11 @@ impl CallWindow {
         }
     }
 
+    pub fn set_too_slow(&self, too_slow: bool) {
+        self.too_slow.set(too_slow.then(Instant::now));
+        self.show_note();
+    }
+
     /// The line over the tiles, which takes the name's place in the bar over
     /// the chat.
     fn show_note(&self) {
@@ -383,6 +391,9 @@ impl CallWindow {
             _ if alone => None,
             Some(status) => Some(status),
             None if silent => Some("Your microphone is silent".to_owned()),
+            None if self.too_slow.get().is_some_and(|since| since.elapsed() >= BAD_FOR) => {
+                Some("Your connection is too slow for video right now".to_owned())
+            }
             None => self.weak_connection(),
         };
         self.note.set_visible(text.is_some());
@@ -932,6 +943,7 @@ impl CallWindow {
 
     /// Every video ended at once: the call is joined afresh.
     pub fn videos_stopped(&self) {
+        self.too_slow.set(None);
         let keys: Vec<String> = self.tiles.borrow().keys().cloned().collect();
         for key in keys {
             match key.strip_suffix("#screen") {

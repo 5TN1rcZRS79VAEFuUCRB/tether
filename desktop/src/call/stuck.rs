@@ -28,9 +28,9 @@ const AGAIN_AFTER: [Duration; 3] = [Duration::from_secs(20), Duration::from_secs
 /// first picture takes a while.
 const PICTURE_WITHIN: Duration = Duration::from_secs(15);
 
-/// The server is asked every 2.5 seconds whether it's still there. After this
-/// long without an answer it's the connection that doesn't work.
-const ANSWER_WITHIN: Duration = Duration::from_millis(4_500);
+/// The server is asked twice a second whether it's still there. After this long
+/// without an answer it's the connection that doesn't work.
+const ANSWER_WITHIN: Duration = Duration::from_secs(3);
 
 /// This many looks in a row with something new to show, and all is well again.
 const WELL_AFTER: u32 = 3;
@@ -121,7 +121,7 @@ impl Watch {
 mod tests {
     use super::*;
 
-    /// A track, looked at every two seconds. The server answers every 2.5.
+    /// A track, looked at every two seconds. The server answers twice a second.
     struct Track {
         watch: Watch,
         start: Instant,
@@ -146,7 +146,7 @@ mod tests {
             self.come.bytes += bytes;
             self.come.pictures = Some(self.come.pictures.unwrap_or_default() + pictures);
             if self.answering {
-                self.come.answers = (now.as_millis() / 2_500) as u64;
+                self.come.answers = (now.as_millis() / 480) as u64;
             }
             self.watch.look(self.come, self.start + now)
         }

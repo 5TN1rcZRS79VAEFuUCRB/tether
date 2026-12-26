@@ -29,7 +29,8 @@ type PermissionStatusChangedHandler =
 type SubscriptionUpdateNeededHandler = Box<dyn Fn(RemoteTrackPublication, bool) + Send>;
 type EnabledStatusChangedHandler = Box<dyn Fn(RemoteTrackPublication, bool) + Send>;
 type VideoDimensionsChangedHandler = Box<dyn Fn(RemoteTrackPublication, TrackDimension) + Send>;
-type VideoQualityChangedHandler = Box<dyn Fn(RemoteTrackPublication, VideoQuality) + Send>;
+type VideoQualityChangedHandler =
+    Box<dyn Fn(RemoteTrackPublication, Option<VideoQuality>, u32) + Send>;
 
 #[derive(Default)]
 struct RemoteEvents {
@@ -236,7 +237,7 @@ impl RemoteTrackPublication {
 
     pub(crate) fn on_video_quality_changed(
         &self,
-        f: impl Fn(RemoteTrackPublication, VideoQuality) + Send + 'static,
+        f: impl Fn(RemoteTrackPublication, Option<VideoQuality>, u32) + Send + 'static,
     ) {
         *self.remote.events.video_quality_changed.lock() = Some(Box::new(f));
     }
@@ -284,7 +285,21 @@ impl RemoteTrackPublication {
         if let Some(video_quality_changed) =
             self.remote.events.video_quality_changed.lock().as_ref()
         {
-            video_quality_changed(self.clone(), quality)
+            video_quality_changed(self.clone(), Some(quality), 0)
+        }
+    }
+
+    /// Tether: like [`Self::set_video_quality`], but for videos of a single
+    /// size, too. The server leaves out pictures until no more than about `fps`
+    /// a second are left, if the video is made for that. With `None` for
+    /// `quality`, nothing of it is sent until it's asked for again; its last
+    /// picture stays, where [`Self::set_enabled`] makes it black.
+    pub fn request_video(&self, quality: Option<VideoQuality>, fps: Option<u32>) {
+        if let Some(video_quality_changed) =
+            self.remote.events.video_quality_changed.lock().as_ref()
+        {
+            // 0 would leave it at what was asked for before.
+            video_quality_changed(self.clone(), quality, fps.unwrap_or(u32::MAX))
         }
     }
 

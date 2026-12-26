@@ -100,6 +100,10 @@ Each change is marked with a `Tether:` comment.
   has to be hurries (`CatchingUp`); WebRTC waits until it's four times as late.
   After a gap it goes on once it's half a second later than it has to be;
   WebRTC waits for half of the delay, a second at worst.
+- `webrtc-sys`: a connection asks the server every half second, not every 2.5,
+  whether it's still there (`to_native_rtc_configuration` in
+  `src/peer_connection.cpp`): how long the answers take tells the app when the
+  connection gets full.
 - `webrtc-sys`: how much video is sent is decided by `VoicesFirst`
   (`include/livekit/voices_first.h`, `src/voices_first.cpp`,
   `src/peer_connection_factory.cpp`) on top of WebRTC's own control, so that
@@ -169,6 +173,12 @@ Each change is marked with a `Tether:` comment.
   much more the connection carries: every few seconds after it got slower, and
   once a minute if it has always been like that. LiveKit starts it at its whole
   bitrate, which makes the voice late over a slow upload.
+- `livekit`: `RemoteTrackPublication::request_video`
+  (`src/room/publication/remote.rs`, `src/room/participant/remote_participant.rs`)
+  asks the server for a smaller size of a video, for fewer of its pictures or
+  for none, also if the video has only one size. LiveKit's `set_enabled` makes
+  the picture black and forgets the size. Requests go out one at a time, so that
+  the server stays with the newest.
 - `deep_filter`: only what's needed to run DeepFilterNet3 is here. The model
   is read once and shared by every stream (`DfPlans` in `src/tract.rs`), and
   a stream can forget the sound that's still inside (`forget`).

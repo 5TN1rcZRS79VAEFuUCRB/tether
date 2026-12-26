@@ -57,6 +57,11 @@ webrtc::PeerConnectionInterface::RTCConfiguration to_native_rtc_configuration(
 
   rtc_config.enable_sctp_snap = config.enable_sctp_snap;
 
+  // Tether: how long the server's answers take shows within a second that a
+  // connection gets full. Every 2.5 seconds, as in WebRTC, is too late. More
+  // often than this isn't possible.
+  rtc_config.stable_writable_connection_ping_interval_ms = 480;
+
   return rtc_config;
 }
 

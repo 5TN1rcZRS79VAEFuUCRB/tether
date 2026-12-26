@@ -519,14 +519,27 @@ impl RemoteParticipant {
 
         publication.on_video_quality_changed({
             let rtc_engine = self.inner.rtc_engine.clone();
-            move |publication, quality| {
-                let rtc_engine = rtc_engine.clone();
+            // Tether: one request at a time, and only the newest: as tasks of their own, two could
+            // get to the server in the wrong order, and it would stay with the older one.
+            let asking = Arc::new(tokio::sync::Mutex::new(()));
+            let newest = Arc::new(Mutex::new(None));
+            move |publication, quality, fps| {
+                *newest.lock() = Some((quality, fps));
+                let (rtc_engine, asking, newest) =
+                    (rtc_engine.clone(), asking.clone(), newest.clone());
                 tokio::spawn(async move {
+                    let _one_at_a_time = asking.lock().await;
+                    let Some((quality, fps)) = newest.lock().take() else { return };
                     let tsid: String = publication.sid().into();
-                    let quality: i32 = proto::VideoQuality::from(quality).into();
+                    // Tether: or nothing, see `request_video`.
+                    let disabled = quality.is_none();
+                    let quality: i32 =
+                        quality.map(proto::VideoQuality::from).unwrap_or_default().into();
                     let update_track_settings = proto::UpdateTrackSettings {
                         track_sids: vec![tsid.clone()],
+                        disabled,
                         quality,
+                        fps,
                         ..Default::default()
                     };
 
