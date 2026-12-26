@@ -71,7 +71,7 @@ jobs:
             ios/build/TetherCore.xcframework
             ios/build/bindings
           key: ${{ steps.core.outputs.cache-primary-key }}
-      - run: brew install xcodegen
+      - run: brew install xcodegen ${{ matrix.part != 'release' && 'livekit' || '' }}
       - run: xcodegen --spec ios/project.yml
       - name: Build for iPhones, unsigned
         if: matrix.part == 'release'

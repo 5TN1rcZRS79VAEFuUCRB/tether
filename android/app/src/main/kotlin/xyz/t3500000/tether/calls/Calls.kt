@@ -260,7 +260,9 @@ class Calls(private val app: Application, val tether: Tether, private val scope:
      * three lost in a row to hear a gap. And when the connection suddenly gets
      * slow, video that nobody needs any more isn't sent, and less is asked of
      * the encoder, instead of leaving out every second picture for ten
-     * seconds. WebRTC takes these as a whole, so LiveKit's own is in there.
+     * seconds. A voice that had to be held back for a while, so as not to
+     * break up, is in time again within seconds, not after a minute. WebRTC
+     * takes these as a whole, so LiveKit's own is in there.
      */
     private fun setSwitches() {
         PeerConnectionFactory.initialize(
@@ -268,7 +270,8 @@ class Calls(private val app: Application, val tether: Tether, private val scope:
                 .setNativeLibraryName("lkjingle_peerconnection_so")
                 .setFieldTrials(
                     "WebRTC-IceHandshakeDtls/Enabled/WebRTC-Audio-Red-For-Opus/Enabled-2/" +
-                        "WebRTC-Pacer-KeyframeFlushing/Enabled/WebRTC-CongestionWindow/QueueSize:350,MinBitrate:30000/",
+                        "WebRTC-Pacer-KeyframeFlushing/Enabled/WebRTC-CongestionWindow/QueueSize:350,MinBitrate:30000/" +
+                        "WebRTC-Audio-NetEqDelayManagerConfig/forget_factor:0.8/",
                 )
                 .createInitializationOptions(),
         )

@@ -1,6 +1,7 @@
 #!/bin/bash
 # Run the app's tests in a simulator against a throwaway local server, with
-# tether-cli as Bob, the other person. Needs ios/core.sh first.
+# tether-cli as Bob, the other person. Needs ios/core.sh first, and tests calls
+# if there's a livekit-server.
 #   ios/test.sh [iPhone|iPad]
 #   ONLY=TetherUITests/ChatTests/testQuickly ios/test.sh
 set -euo pipefail
@@ -8,7 +9,7 @@ kind=${1:-iPhone}
 cd "$(dirname "$0")/.."
 work=$(mktemp -d)
 pids=()
-trap 'kill "${pids[@]}" 2>/dev/null || true; echo "--- bob"; cat "$work/bob.log" || true; mkdir -p ios/build/screenshots; cp "$work/server.log" "ios/build/screenshots/$kind-server.log" || true; rm -rf "$work"' EXIT
+trap 'kill "${pids[@]}" 2>/dev/null || true; echo "--- bob"; cat "$work/bob.log" || true; mkdir -p ios/build/screenshots; for log in server livekit; do cp "$work/$log.log" "ios/build/screenshots/$kind-$log.log" || true; done; rm -rf "$work"' EXIT
 
 device=$(xcrun simctl list devices available -j | KIND=$kind python3 -c '
 import json, os, sys
@@ -28,6 +29,13 @@ per_ip_per_day = 100
 TOML
 target/debug/tether-server --config "$work/tether.toml" serve > "$work/server.log" 2>&1 &
 pids+=($!)
+
+# For the calls between two pretend people (ios/Tests/CallTests.swift).
+if command -v livekit-server > /dev/null; then
+    livekit-server --dev > "$work/livekit.log" 2>&1 &
+    pids+=($!)
+    export TEST_RUNNER_TETHER_TEST_LIVEKIT=ws://127.0.0.1:7880
+fi
 
 export TETHER_SERVER=http://127.0.0.1:18095 TETHER_DATA="$work/bob"
 cli=target/debug/tether-cli

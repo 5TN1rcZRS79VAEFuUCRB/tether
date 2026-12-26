@@ -352,18 +352,20 @@ final class Calls: NSObject {
         }
     }
 
-    /// Get into the call's room, with the microphone and camera as they should be.
-    private func enter(_ call: Call, _ join: CallJoin) async throws {
-        if call.over { return }
-        // Exactly like the other apps: 32 raw bytes in slot epoch mod 16,
-        // never ratcheted, and nothing unencrypted let through. Never give
-        // up on someone (-1): a few bad frames would end their media for good.
+    /// Exactly like the other apps: 32 raw bytes in slot epoch mod 16, never
+    /// ratcheted, and nothing unencrypted let through. Never give up on someone
+    /// (-1): a few bad frames would end their media for good.
+    static func keys(_ key: Data, slot: UInt8) -> BaseKeyProvider {
         let keys = BaseKeyProvider(options: KeyProviderOptions(
             sharedKey: true, ratchetWindowSize: 0, uncryptedMagicBytes: Data(), failureTolerance: -1,
             keyRingSize: 16, discardFrameWhenCryptorNotReady: true
         ))
-        keys.setKey(keyData: join.key, index: Int32(join.keyIndex))
-        let room = Room(delegate: self, roomOptions: RoomOptions(
+        keys.setKey(keyData: key, index: Int32(slot))
+        return keys
+    }
+
+    static func options(_ keys: BaseKeyProvider) -> RoomOptions {
+        RoomOptions(
             // The smaller pictures, for small windows and weak connections, as
             // smooth as the big one (default: 15 and 20 frames a second).
             defaultVideoPublishOptions: VideoPublishOptions(simulcastLayers: [
@@ -376,7 +378,14 @@ final class Calls: NSObject {
             adaptiveStream: false, dynacast: true,
             encryptionOptions: EncryptionOptions(keyProvider: keys, encryptionType: .gcm),
             reportRemoteTrackStatistics: true
-        ))
+        )
+    }
+
+    /// Get into the call's room, with the microphone and camera as they should be.
+    private func enter(_ call: Call, _ join: CallJoin) async throws {
+        if call.over { return }
+        let keys = Self.keys(join.key, slot: join.keyIndex)
+        let room = Room(delegate: self, roomOptions: Self.options(keys))
         call.keys = keys
         call.room = room
         call.incoming = Incoming(room)

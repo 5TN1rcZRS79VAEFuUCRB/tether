@@ -1,0 +1,172 @@
+import CryptoKit
+import LiveKit
+import SwiftUI
+import XCTest
+
+@testable import Tether
+
+/// What comes in during a call: a pretend friend films, through a LiveKit
+/// server on this Mac that ios/test.sh starts.
+@MainActor
+final class CallTests: XCTestCase {
+    private static let key = Data(repeating: 7, count: 32)
+    private let name = "call-\(UUID().uuidString)"
+    private var friend: Room!
+    private var room: Room!
+    private var incoming: Incoming!
+    private var filming: Task<Void, Never>?
+    private var looking: Task<Void, Never>?
+    private var window: UIWindow!
+    /// What `Incoming` has said so far.
+    private var said: [CallCare] = []
+
+    func testAVideoIsNoBiggerThanItsShown() async throws {
+        let video = try await callFrom(friendsKey: Self.key)
+        show(video, width: 100)
+        try await waitFor("the smallest pictures", video) { $0.frameHeight == 180 }
+        show(video, width: 380)
+        try await waitFor("the biggest pictures", video) { $0.frameHeight == 720 }
+
+        // Out of sight, after a few seconds nothing of it comes any more.
+        show(nil)
+        try await Task.sleep(for: .seconds(6))
+        let before = pictures(video)
+        try await Task.sleep(for: .seconds(3))
+        XCTAssertEqual(pictures(video), before)
+        // It's back faster than anybody looks.
+        show(video, width: 100)
+        let start = Date.now
+        try await waitFor("pictures again", video) { UInt64($0.framesDecoded ?? 0) > before }
+        XCTAssertLessThan(Date.now.timeIntervalSince(start), 3)
+
+        XCTAssertEqual(said.flatMap(\.stopped), [], "nothing stopped by itself")
+        XCTAssertEqual(said.flatMap(\.decryption), [CallDecryption(identity: "friend", works: true)])
+        XCTAssertFalse(said.contains(where: \.tooSlow))
+    }
+
+    func testMediaWithAnotherKeyShows() async throws {
+        let video = try await callFrom(friendsKey: Data(repeating: 8, count: 32))
+        show(video, width: 100)
+        try await waitFor("the warning", within: 40) { self.said.last { !$0.decryption.isEmpty }?.decryption.first?.works == false }
+    }
+
+    // MARK: The call
+
+    override func setUp() async throws {
+        guard ProcessInfo.processInfo.environment["TETHER_TEST_LIVEKIT"] != nil else { throw XCTSkip("no LiveKit server") }
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+        window = UIWindow(windowScene: scene)
+        window.makeKeyAndVisible()
+    }
+
+    override func tearDown() async throws {
+        filming?.cancel()
+        looking?.cancel()
+        await friend?.disconnect()
+        await room?.disconnect()
+        window?.isHidden = true
+    }
+
+    /// The friend's camera, as it comes to us.
+    private func callFrom(friendsKey: Data) async throws -> RemoteVideoTrack {
+        friend = Room(roomOptions: Calls.options(Calls.keys(friendsKey, slot: 3)))
+        try await friend.connect(url: server, token: token("friend"))
+        let camera = await LocalVideoTrack.createBufferTrack(
+            source: .camera, options: BufferCaptureOptions(dimensions: .h720_169, fps: 15)
+        )
+        filming = film(try XCTUnwrap(camera.capturer as? BufferCapturer))
+        try await friend.localParticipant.publish(videoTrack: camera)
+
+        room = Room(delegate: self, roomOptions: Calls.options(Calls.keys(Self.key, slot: 3)))
+        incoming = Incoming(room)
+        try await room.connect(url: server, token: token("me"))
+        looking = Task {
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(1))
+                said.append(incoming.look(undecryptable: []))
+            }
+        }
+        var video: RemoteVideoTrack?
+        try await waitFor("the friend's camera") {
+            video = self.room.remoteParticipants.values.first?.trackPublications.values.first?.track as? RemoteVideoTrack
+            return video != nil
+        }
+        return try XCTUnwrap(video)
+    }
+
+    private var server: String { ProcessInfo.processInfo.environment["TETHER_TEST_LIVEKIT"] ?? "" }
+
+    /// As the Tether server makes them, with the key that every LiveKit server
+    /// started with --dev knows.
+    private func token(_ identity: String) throws -> String {
+        let now = Int(Date.now.timeIntervalSince1970)
+        let grants: [String: Any] = ["room": name, "roomJoin": true, "canPublish": true, "canSubscribe": true]
+        let claims: [String: Any] = ["iss": "devkey", "sub": identity, "nbf": now - 60, "exp": now + 600, "video": grants]
+        func part(_ data: Data) -> String {
+            data.base64EncodedString().replacing("+", with: "-").replacing("/", with: "_").replacing("=", with: "")
+        }
+        let head = try part(JSONSerialization.data(withJSONObject: ["alg": "HS256", "typ": "JWT"]))
+        let signed = try head + "." + part(JSONSerialization.data(withJSONObject: claims))
+        let signature = HMAC<SHA256>.authenticationCode(for: Data(signed.utf8), using: SymmetricKey(data: Data("secret".utf8)))
+        return signed + "." + part(Data(signature))
+    }
+
+    /// Stripes that wander, 15 times a second.
+    private func film(_ capturer: BufferCapturer) -> Task<Void, Never> {
+        Task.detached {
+            var buffer: CVPixelBuffer?
+            CVPixelBufferCreate(nil, 1280, 720, kCVPixelFormatType_32BGRA, [kCVPixelBufferIOSurfacePropertiesKey: [:] as CFDictionary] as CFDictionary, &buffer)
+            guard let buffer else { return }
+            var step = 0
+            while !Task.isCancelled {
+                CVPixelBufferLockBaseAddress(buffer, [])
+                let width = CVPixelBufferGetBytesPerRow(buffer)
+                if let pixels = CVPixelBufferGetBaseAddress(buffer) {
+                    for row in 0..<720 { memset(pixels + row * width, Int32((row / 8 * 40 + step * 6) % 256), width) }
+                }
+                CVPixelBufferUnlockBaseAddress(buffer, [])
+                capturer.capture(buffer)
+                step += 1
+                try? await Task.sleep(for: .milliseconds(66))
+            }
+        }
+    }
+
+    // MARK: What's seen
+
+    /// The video in a window, `width` points wide, or nothing.
+    private func show(_ video: RemoteVideoTrack?, width: CGFloat = 0) {
+        window.rootViewController = if let video {
+            UIHostingController(rootView: SwiftUIVideoView(video, layoutMode: .fit).shows(video, fit: true).frame(width: width, height: width * 9 / 16))
+        } else {
+            UIViewController()
+        }
+    }
+
+    private func pictures(_ video: RemoteVideoTrack) -> UInt64 {
+        UInt64(video.statistics?.inboundRtpStream.first?.framesDecoded ?? 0)
+    }
+
+    private func waitFor(_ what: String, _ video: RemoteVideoTrack, _ here: @escaping (InboundRtpStreamStatistics) -> Bool) async throws {
+        try await waitFor(what) { video.statistics?.inboundRtpStream.first.map(here) ?? false }
+    }
+
+    private func waitFor(_ what: String, within: Int = 30, _ here: () -> Bool) async throws {
+        let until = Date.now + TimeInterval(within)
+        while !here() {
+            if Date.now > until {
+                let notes = said.flatMap(\.notes).joined(separator: "\n")
+                let video = room.remoteParticipants.values.first?.trackPublications.values.first?.track?.statistics?.inboundRtpStream.first
+                XCTFail("\(what) didn't come; \(video?.frameWidth ?? 0)x\(video?.frameHeight ?? 0), \(video?.framesDecoded ?? 0) pictures; \(notes)")
+                throw CancellationError()
+            }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+    }
+}
+
+extension CallTests: RoomDelegate {
+    nonisolated func room(_ room: Room, participant: RemoteParticipant, didSubscribeTrack publication: RemoteTrackPublication) {
+        Task { @MainActor in incoming.subscribed(publication) }
+    }
+}
