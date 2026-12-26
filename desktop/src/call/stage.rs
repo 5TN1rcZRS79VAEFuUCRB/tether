@@ -1,22 +1,50 @@
-//! Where the call's tiles go: everyone in a grid, one of them large with the
-//! rest beside it, or just the two of you with one in the corner. Tiles glide
-//! from one place to the next.
+//! Where everybody is in a call: on one line, with their picture in a ring or,
+//! with a camera, as a tile; or one of them large and the others on the line
+//! below. It sways when somebody talks, and they glide from one place to the
+//! next.
 
-use std::cell::{Cell, RefCell};
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashMap,
+    time::Duration,
+};
 
 use adw::{prelude::*, subclass::prelude::*};
 use gtk::{glib, graphene, gsk};
 
-use crate::zoom::{px, zoom};
+use crate::{
+    look::{self, Hue, Line, Rows, Seat, Shade, Tied},
+    zoom::{px, zoom},
+};
 
-/// Between tiles.
-const GAP: f64 = 8.0;
+const WIDE: f64 = 16.0 / 9.0;
+/// Between what's large and the others below it, where they aren't tied.
+const GAP: f64 = 14.0;
+/// Between tiles that are tied to each other: the line has to be seen.
+const BESIDE: f64 = 44.0;
+const BELOW: f64 = 40.0;
+/// Room for the name under a picture.
+const NAME: f64 = 32.0;
 /// Between the small tile and the edges.
 const MARGIN: f64 = 12.0;
-const WIDE: f64 = 16.0 / 9.0;
-const GLIDE_MS: u32 = 220;
+/// And between all of them and the edges: whoever talks has a shine around
+/// them.
+const SHINE: f64 = 10.0;
+/// How thick the line is, and around those who are small.
+const THICK: f64 = 5.0;
+const THIN: f64 = 3.2;
+/// Around a tile.
+const EDGE: f64 = 4.0;
+const GLIDE_MS: u32 = 260;
 /// Moved less than this, it was a click.
 const DRAG_FROM: f64 = 8.0;
+/// How many seconds they sway by themselves after something happened.
+const LIVELY: f64 = 7.0;
+/// The line moves this often at most, in microseconds: screens can be a lot
+/// faster, and a call shouldn't take the computer from a game.
+const STEP: i64 = 12_000;
+/// While it rings the line twitches this often.
+const TWITCH: Duration = Duration::from_millis(1500);
 
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Place {
@@ -31,6 +59,14 @@ impl Place {
         Self { x, y, width, height }
     }
 
+    fn around((x, y): (f64, f64), width: f64, height: f64) -> Self {
+        Self { x: x - width / 2.0, y: y - height / 2.0, width, height }
+    }
+
+    fn middle(&self) -> (f64, f64) {
+        (self.x + self.width / 2.0, self.y + self.height / 2.0)
+    }
+
     fn contains(&self, x: f64, y: f64) -> bool {
         x >= self.x && x < self.x + self.width && y >= self.y && y < self.y + self.height
     }
@@ -39,9 +75,18 @@ impl Place {
         Place::new(self.x * zoom, self.y * zoom, self.width * zoom, self.height * zoom)
     }
 
+    fn within(&self, edge: f64) -> Place {
+        let (width, height) = ((self.width - 2.0 * edge).max(1.0), (self.height - 2.0 * edge).max(1.0));
+        Place::around(self.middle(), width, height)
+    }
+
     fn towards(&self, to: Place, part: f64) -> Place {
         let mix = |from: f64, to: f64| from + (to - from) * part;
         Place::new(mix(self.x, to.x), mix(self.y, to.y), mix(self.width, to.width), mix(self.height, to.height))
+    }
+
+    fn rect(&self) -> graphene::Rect {
+        graphene::Rect::new(self.x as f32, self.y as f32, self.width as f32, self.height as f32)
     }
 }
 
@@ -54,106 +99,270 @@ pub enum Corner {
     BottomRight,
 }
 
-/// How the tiles are laid out; numbers are places in the list of tiles.
+impl Corner {
+    fn beside(self) -> Self {
+        match self {
+            Self::TopLeft => Self::TopRight,
+            Self::TopRight => Self::TopLeft,
+            Self::BottomLeft => Self::BottomRight,
+            Self::BottomRight => Self::BottomLeft,
+        }
+    }
+}
+
+/// What there is to see of somebody.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    /// Their picture.
+    Picture,
+    /// Their camera, or their screen.
+    Video,
+    /// The screen that's shared from here. Whoever does that sees it anyway,
+    /// so it's in a corner, over the others.
+    Mine,
+}
+
+/// How they're laid out; numbers are places in the list of them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Layout {
     /// Everyone the same size.
     #[default]
     Grid,
-    /// One large, the others in a strip beside or under it.
+    /// One large, the others on the line under it.
     Spotlight(usize),
-    /// One on the whole stage, the other small in a corner of it.
+    /// Two, one of them larger, the other under it or, where there's too
+    /// little room for that, in a corner of it.
     Duo { large: usize, small: usize },
     /// Only this one.
     Only(usize),
 }
 
-/// Where each of `count` tiles goes; `None` for those out of sight.
-pub fn places(width: f64, height: f64, count: usize, layout: Layout, corner: Corner) -> Vec<Option<Place>> {
-    let whole = Place::new(0.0, 0.0, width, height);
-    let mut places = vec![None; count];
-    match layout {
-        Layout::Grid => places = grid(width, height, count).into_iter().map(Some).collect(),
-        Layout::Only(only) => places[only] = Some(whole),
-        Layout::Duo { large, small } => {
-            places[large] = Some(whole);
-            places[small] = Some(in_corner(width, height, corner));
-        }
-        Layout::Spotlight(large) => {
-            let others = count - 1;
-            if others == 0 {
-                places[large] = Some(whole);
-                return places;
-            }
-            let gaps = GAP * (others - 1) as f64;
-            let beside = width > height * 1.2;
-            let (tile_width, tile_height) = if beside {
-                let tile_width = (width * 0.2).clamp(120.0, 240.0);
-                let tile_height = (tile_width / WIDE).min((height - gaps) / others as f64).max(1.0);
-                (tile_height * WIDE, tile_height)
-            } else {
-                let tile_height = (height * 0.18).clamp(72.0, 150.0);
-                let tile_width = (tile_height * WIDE).min((width - gaps) / others as f64).max(1.0);
-                (tile_width, tile_width / WIDE)
-            };
-            places[large] = Some(if beside {
-                Place::new(0.0, 0.0, (width - tile_width - GAP).max(1.0), height)
-            } else {
-                Place::new(0.0, 0.0, width, (height - tile_height - GAP).max(1.0))
-            });
-            let strip = if beside { tile_height } else { tile_width } * others as f64 + gaps;
-            let start = (if beside { height } else { width } - strip) / 2.0;
-            for (nth, index) in (0..count).filter(|index| *index != large).enumerate() {
-                let nth = nth as f64;
-                places[index] = Some(if beside {
-                    Place::new(width - tile_width, start + nth * (tile_height + GAP), tile_width, tile_height)
-                } else {
-                    Place::new(start + nth * (tile_width + GAP), height - tile_height, tile_width, tile_height)
-                });
-            }
-        }
-    }
-    places
+/// Where somebody goes.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Spot {
+    pub place: Place,
+    /// Their picture in a ring; otherwise a tile.
+    pub round: bool,
+    /// On the line, and the sides where that comes in and goes on.
+    tied: Option<((f64, f64), (f64, f64))>,
+    /// Smaller than somebody else.
+    pub small: bool,
+    /// The name is over the picture: under it goes the line.
+    above: bool,
+    /// How wide it can be. None at all where there's no room for it.
+    name: f64,
+    /// Over the large one, in a corner.
+    floating: bool,
 }
 
-/// The columns that show wide pictures largest; a short last row is centred.
-fn grid(width: f64, height: f64, count: usize) -> Vec<Place> {
-    let cell = |columns: usize| {
-        let rows = count.div_ceil(columns);
-        (
-            ((width - GAP * (columns - 1) as f64) / columns as f64).max(1.0),
-            ((height - GAP * (rows - 1) as f64) / rows as f64).max(1.0),
-        )
+impl Spot {
+    fn alone(place: Place) -> Self {
+        Self { place, round: false, tied: None, small: false, above: false, name: place.width, floating: false }
+    }
+
+    fn tied(place: Place, video: bool, seat: &Seat) -> Self {
+        Self { round: !video, tied: Some((seat.into, seat.out)), ..Self::alone(place) }
+    }
+}
+
+/// Where each of them goes; `None` for those out of sight. The corners are
+/// for the small one of two, and for the screen that's shared from here.
+pub fn spots(
+    width: f64,
+    height: f64,
+    kinds: &[Kind],
+    layout: Layout,
+    (corner, screens): (Corner, Corner),
+) -> Vec<Option<Spot>> {
+    let large = match layout {
+        Layout::Only(only) => {
+            let whole = Place::new(0.0, 0.0, width, height);
+            return (0..kinds.len()).map(|at| (at == only).then(|| Spot::alone(whole))).collect();
+        }
+        Layout::Spotlight(large) | Layout::Duo { large, .. } => Some(large),
+        Layout::Grid => None,
     };
-    let shown = |columns: usize| {
-        let (cell_width, cell_height) = cell(columns);
-        cell_width.min(cell_height * WIDE)
+    let mine = kinds.iter().position(|kind| *kind == Kind::Mine).filter(|mine| large != Some(*mine));
+    let others = kinds.iter().enumerate().filter(|(at, _)| mine != Some(*at));
+    let videos: Vec<bool> = others.map(|(_, kind)| *kind != Kind::Picture).collect();
+    let among = |at: usize| at - usize::from(mine.is_some_and(|mine| mine < at));
+    let others = match layout {
+        Layout::Spotlight(large) => Layout::Spotlight(among(large)),
+        Layout::Duo { large, small } => Layout::Duo { large: among(large), small: among(small) },
+        other => other,
     };
-    let columns = (1..=count).max_by(|a, b| shown(*a).total_cmp(&shown(*b))).unwrap_or(1);
-    let (cell_width, cell_height) = cell(columns);
-    // Fill the cell, within reason: neither strips nor towers.
-    let tile_width = cell_width.min(cell_height * 1.9);
-    let tile_height = cell_height.min(tile_width * 1.2);
-    let rows = count.div_ceil(columns);
-    let top = (height - tile_height * rows as f64 - GAP * (rows - 1) as f64) / 2.0;
-    (0..count)
-        .map(|index| {
-            let (row, column) = (index / columns, index % columns);
-            let in_row = if row == rows - 1 { count - row * columns } else { columns };
-            let left = (width - tile_width * in_row as f64 - GAP * (in_row - 1) as f64) / 2.0;
-            Place::new(
-                left + column as f64 * (tile_width + GAP),
-                top + row as f64 * (tile_height + GAP),
-                tile_width,
-                tile_height,
-            )
+    let inner = Place::new(0.0, 0.0, (width - 2.0 * SHINE).max(1.0), (height - 2.0 * SHINE).max(1.0));
+    let mut spots = within(inner.width, inner.height, &videos, others, corner);
+    if let Some(mine) = mine {
+        let taken = spots.iter().flatten().any(|spot| spot.floating) && screens == corner;
+        let screens = if taken { screens.beside() } else { screens };
+        // In a corner of what's large, not over the line.
+        let over = large.and_then(|large| spots[among(large)]).filter(|spot| !spot.round);
+        let over = over.map_or(inner, |spot| spot.place);
+        let place = in_corner(over.width, over.height, screens, true);
+        let place = Place { x: place.x + over.x, y: place.y + over.y, ..place };
+        spots.insert(mine, Some(Spot { small: true, floating: true, ..Spot::alone(place) }));
+    }
+    for spot in spots.iter_mut().flatten() {
+        spot.place.x += SHINE;
+        spot.place.y += SHINE;
+    }
+    spots
+}
+
+fn within(width: f64, height: f64, videos: &[bool], layout: Layout, corner: Corner) -> Vec<Option<Spot>> {
+    match layout {
+        Layout::Spotlight(large) if videos[large] && videos.len() == 1 => {
+            vec![Some(Spot::alone(Place::new(0.0, 0.0, width, height)))]
+        }
+        Layout::Spotlight(large) if videos[large] => spotlight(width, height, videos, large),
+        Layout::Duo { large, small } if videos.iter().any(|video| *video) => {
+            duo(width, height, videos, (large, small), corner)
+        }
+        _ if videos.iter().any(|video| *video) => tiles(width, height, videos),
+        _ => rings(width, height, videos.len()),
+    }
+}
+
+/// Nobody has a camera on: pictures in rings, as large as goes.
+fn rings(width: f64, height: f64, count: usize) -> Vec<Option<Spot>> {
+    if count == 0 {
+        return Vec::new();
+    }
+    let (most, cell, row) = if count <= 2 { (196.0, 430.0f64, 320.0f64) } else { (156.0, 300.0, 270.0) };
+    let across = |per: usize| {
+        let rows = count.div_ceil(per) as f64;
+        let part = if per <= 3 && width < 560.0 { 0.62 } else { 0.58 };
+        let (wide, high) = ((width / per as f64).min(cell), (height / rows).min(row));
+        (wide * part).min((high - NAME - 14.0) * 0.76).min(most).max(20.0)
+    };
+    // As few rows as that's possible with.
+    let per = (1..=count.min(6)).max_by(|a, b| across(*a).total_cmp(&across(*b))).unwrap_or(1);
+    let across = across(per).round();
+    let uneven = if count <= 2 || width < 560.0 { 0.0 } else { 14.0f64.min(height * 0.02) };
+    let ((cell, _), seats) = Rows { per, cell, row, uneven, ..Rows::default() }.seats(count, (width, height));
+    seats
+        .iter()
+        .enumerate()
+        .map(|(at, seat)| {
+            let middle = (seat.at.0, seat.at.1 - NAME / 2.0);
+            let spot = Spot::tied(Place::around(middle, across, across), false, seat);
+            // In one column the line goes on below: all but the last have
+            // their name on top.
+            let above = per == 1 && at + 1 < count;
+            let place = if above { Place { y: spot.place.y + NAME, ..spot.place } } else { spot.place };
+            Some(Spot { above, place, name: cell - 8.0, ..spot })
         })
         .collect()
 }
 
-fn in_corner(width: f64, height: f64, corner: Corner) -> Place {
+/// Tiles of the same size for those with a camera, in between those without.
+fn tiles(width: f64, height: f64, videos: &[bool]) -> Vec<Option<Spot>> {
+    let count = videos.len();
+    let wide = |per: usize| {
+        let rows = count.div_ceil(per) as f64;
+        let across = (width - BESIDE * (per - 1) as f64) / per as f64;
+        across.min((height - BELOW * (rows - 1.0)) / rows * WIDE).max(1.0)
+    };
+    let per = (1..=count).max_by(|a, b| wide(*a).total_cmp(&wide(*b))).unwrap_or(1);
+    let (wide, high) = (wide(per), wide(per) / WIDE);
+    let rows = Rows { per, cell: wide + BESIDE, row: high + BELOW, ..Rows::default() };
+    // The gaps at the edges are there twice.
+    let (_, seats) = rows.seats(count, (width + BESIDE, height + BELOW));
+    videos
+        .iter()
+        .zip(&seats)
+        .map(|(video, seat)| {
+            let middle = (seat.at.0 - BESIDE / 2.0, seat.at.1 - BELOW / 2.0);
+            if *video {
+                return Some(Spot::tied(Place::around(middle, wide, high), true, seat));
+            }
+            let across = (high - NAME).min(high * 0.72).min(wide * 0.6).clamp(16.0, 170.0);
+            let middle = (middle.0, middle.1 - NAME / 2.0);
+            Some(Spot { name: wide, ..Spot::tied(Place::around(middle, across, across), false, seat) })
+        })
+        .collect()
+}
+
+/// One large, the others beside each other on the line under it.
+fn spotlight(width: f64, height: f64, videos: &[bool], large: usize) -> Vec<Option<Spot>> {
+    let others = (videos.len() - 1) as f64;
+    let any = videos.iter().enumerate().any(|(at, video)| *video && at != large);
+    let across = (height * 0.13).clamp(30.0, 66.0);
+    let (step, tile, strip) = if any {
+        let most = (height * 0.2).clamp(54.0, 126.0) * WIDE;
+        let step = (most + BESIDE * 0.8).min(width / others);
+        let tile = (step - (BESIDE * 0.8).min(step * 0.2)).max(1.0);
+        (step, tile, tile / WIDE)
+    } else {
+        ((width / others).min(160.0), 0.0, across + NAME)
+    };
+    let across = across.min(step * 0.62).min((strip - NAME).max(16.0));
+    let top = height - strip;
+    let place = Place::new(0.0, 0.0, width, (top - GAP).max(1.0));
+    let mut nth = 0.0;
+    (0..videos.len())
+        .map(|at| {
+            if at == large {
+                return Some(Spot::alone(place));
+            }
+            let x = width / 2.0 + (nth - (others - 1.0) / 2.0) * step;
+            nth += 1.0;
+            let round = Seat::round((0.0, 0.0), 0.0);
+            let place = if videos[at] {
+                Place::around((x, top + strip / 2.0), tile, tile / WIDE)
+            } else {
+                Place::around((x, top + (strip - NAME).max(across) / 2.0), across, across)
+            };
+            let spot = Spot::tied(place, videos[at], &round);
+            let name = if videos[at] {
+                spot.name
+            } else if across + NAME * 0.8 <= strip {
+                step - 6.0
+            } else {
+                0.0
+            };
+            Some(Spot { small: true, name, ..spot })
+        })
+        .collect()
+}
+
+/// The two of you: one large, the other under it.
+fn duo(width: f64, height: f64, videos: &[bool], (large, small): (usize, usize), corner: Corner) -> Vec<Option<Spot>> {
+    let upright = Seat::round((0.0, 0.0), 0.0).upright();
+    // The small one with its name, if that isn't in it.
+    let below = if videos[small] { (width * 0.6).min(228.0) / WIDE } else { 76.0 };
+    let foot = if videos[small] { below } else { below + NAME };
+    let room = height - foot - BELOW;
+    let whole = width.min(height * WIDE);
+    let wide = width.min(room * WIDE);
+    let mut spots = vec![None; 2];
+    if videos[large] && wide < whole * 0.64 {
+        // Too low for that.
+        spots[large] = Some(Spot::alone(Place::new(0.0, 0.0, width, height)));
+        let place = in_corner(width, height, corner, videos[small]);
+        spots[small] = Some(Spot { round: !videos[small], small: true, floating: true, ..Spot::alone(place) });
+        return spots;
+    }
+    let middle = width / 2.0;
+    spots[large] = Some(if videos[large] {
+        Spot::tied(Place::around((middle, room / 2.0), wide, wide / WIDE), true, &upright)
+    } else {
+        let across = (room - NAME).min(width * 0.6).clamp(40.0, 170.0);
+        let place = Place::around((middle, NAME + (room - NAME) / 2.0), across, across);
+        Spot { above: true, name: width, ..Spot::tied(place, false, &upright) }
+    });
+    let across = if videos[small] { below * WIDE } else { below };
+    let place = Place::around((middle, height - foot + below / 2.0), across, below);
+    let spot = Spot::tied(place, videos[small], &upright);
+    spots[small] = Some(Spot { small: true, name: if videos[small] { across } else { width }, ..spot });
+    spots
+}
+
+fn in_corner(width: f64, height: f64, corner: Corner, video: bool) -> Place {
     let tile_width = (width * 0.24).clamp(128.0, 280.0).min((width - 2.0 * MARGIN).max(1.0));
-    let tile_height = tile_width / WIDE;
+    let (tile_width, tile_height) =
+        if video { (tile_width, tile_width / WIDE) } else { (tile_width.min(72.0), tile_width.min(72.0)) };
     let (right, bottom) = (width - tile_width - MARGIN, height - tile_height - MARGIN);
     let (x, y) = match corner {
         Corner::TopLeft => (MARGIN, MARGIN),
@@ -164,22 +373,95 @@ fn in_corner(width: f64, height: f64, corner: Corner) -> Place {
     Place::new(x, y, tile_width, tile_height)
 }
 
+/// One of those on the stage.
+#[derive(Clone)]
+pub struct Member {
+    /// The same for as long as it's the same person or screen.
+    pub key: String,
+    /// Their picture, or their video.
+    pub tile: gtk::Widget,
+    /// The picture in it: made as large as goes into the ring.
+    pub avatar: adw::Avatar,
+    /// Their name: under a ring, or in a corner of a tile.
+    pub tag: gtk::Widget,
+    /// What can be done with them, for while the pointer is there.
+    pub tools: Option<gtk::Widget>,
+    pub hue: Hue,
+    pub kind: Kind,
+    /// Not there yet: dots, no line.
+    pub away: bool,
+}
+
+impl Member {
+    fn widgets(&self) -> impl Iterator<Item = &gtk::Widget> {
+        [Some(&self.tile), Some(&self.tag), self.tools.as_ref()].into_iter().flatten()
+    }
+
+    fn same(&self, other: &Self) -> bool {
+        self.key == other.key && self.hue == other.hue && self.kind == other.kind && self.away == other.away
+    }
+}
+
+/// What the pointer holds.
+#[derive(Clone)]
+enum Held {
+    /// What's in a corner, over the others.
+    Floating(String),
+    /// Somebody on the line, and how far beside their middle.
+    Somebody(String, (f64, f64)),
+}
+
 mod imp {
     use super::*;
 
-    #[derive(Default)]
     pub struct Stage {
-        pub tiles: RefCell<Vec<gtk::Widget>>,
+        pub line: RefCell<Line>,
+        pub members: RefCell<Vec<Member>>,
+        /// Where each belongs, in pixels.
+        pub spots: RefCell<Vec<Option<Spot>>>,
         pub layout: Cell<Layout>,
-        pub corner: Cell<Corner>,
-        /// How far the small tile has been dragged from its corner.
-        pub dragged: Cell<(f64, f64)>,
-        /// Where each tile is, and where it was when the layout changed.
-        pub now: RefCell<Vec<(gtk::Widget, Place)>>,
-        pub from: RefCell<Vec<(gtk::Widget, Place)>>,
+        /// For the small one of two, and for the screen shared from here.
+        pub corners: Cell<(Corner, Corner)>,
+        /// How far something has been dragged from its corner.
+        pub dragged: RefCell<Option<(String, (f64, f64))>>,
+        /// Where each is, and where it was when the layout changed.
+        pub now: RefCell<HashMap<String, Place>>,
+        pub from: RefCell<HashMap<String, Place>>,
         /// How much of the way there they are.
         pub part: Cell<f64>,
         pub glide: RefCell<Option<adw::TimedAnimation>>,
+        pub size: Cell<(i32, i32)>,
+        pub ticking: RefCell<Option<gtk::TickCallbackId>>,
+        pub last: Cell<i64>,
+        /// Seconds since something happened.
+        pub alone: Cell<f64>,
+        pub pointer: Cell<Option<(f64, f64)>>,
+        pub(super) held: RefCell<Option<Held>>,
+        pub twitching: RefCell<Option<glib::SourceId>>,
+    }
+
+    impl Default for Stage {
+        fn default() -> Self {
+            Self {
+                line: RefCell::new(Line::new(THICK, 1.09, Shade::Ground.rgba())),
+                members: RefCell::default(),
+                spots: RefCell::default(),
+                layout: Cell::default(),
+                corners: Cell::default(),
+                dragged: RefCell::default(),
+                now: RefCell::default(),
+                from: RefCell::default(),
+                part: Cell::new(1.0),
+                glide: RefCell::default(),
+                size: Cell::default(),
+                ticking: RefCell::default(),
+                last: Cell::default(),
+                alone: Cell::default(),
+                pointer: Cell::default(),
+                held: RefCell::default(),
+                twitching: RefCell::default(),
+            }
+        }
     }
 
     #[glib::object_subclass]
@@ -192,16 +474,21 @@ mod imp {
     impl ObjectImpl for Stage {
         fn constructed(&self) {
             self.parent_constructed();
-            self.part.set(1.0);
             let stage = self.obj();
             stage.set_overflow(gtk::Overflow::Hidden);
             stage.set_hexpand(true);
             stage.set_vexpand(true);
-            stage.add_drag();
+            stage.listen();
         }
 
         fn dispose(&self) {
             self.glide.take();
+            if let Some(ticking) = self.ticking.take() {
+                ticking.remove();
+            }
+            if let Some(twitching) = self.twitching.take() {
+                twitching.remove();
+            }
             while let Some(child) = self.obj().first_child() {
                 child.unparent();
             }
@@ -214,39 +501,201 @@ mod imp {
         }
 
         fn size_allocate(&self, width: i32, height: i32, _: i32) {
-            let tiles = self.tiles.borrow();
-            let layout = self.layout.get();
+            if self.size.replace((width, height)) != (width, height) {
+                self.obj().seat();
+                // It doesn't swing behind while the window is made larger.
+                self.line.borrow_mut().settle();
+            }
+            self.place_all();
+        }
+
+        fn map(&self) {
+            self.parent_map();
+            self.obj().start();
+        }
+
+        fn unmap(&self) {
+            self.parent_unmap();
+            if let Some(ticking) = self.ticking.take() {
+                ticking.remove();
+            }
+        }
+
+        fn snapshot(&self, snapshot: &gtk::Snapshot) {
+            let stage = self.obj();
+            let members = self.members.borrow();
+            let spots = self.spots.borrow();
+            let there = || members.iter().zip(spots.iter()).filter_map(|(member, spot)| Some((member, (*spot)?)));
+            let on_line = there().any(|(_, spot)| spot.tied.is_some());
+            for (member, spot) in there().filter(|(_, spot)| !spot.floating) {
+                self.draw_ring(snapshot, member, &spot);
+                stage.snapshot_child(&member.tile, snapshot);
+            }
+            if on_line {
+                self.line.borrow_mut().draw(snapshot);
+            }
+            for (member, _) in there().filter(|(_, spot)| !spot.floating) {
+                member.widgets().skip(1).for_each(|widget| stage.snapshot_child(widget, snapshot));
+            }
+            for (member, spot) in there().filter(|(_, spot)| spot.floating) {
+                self.draw_ring(snapshot, member, &spot);
+                member.widgets().for_each(|widget| stage.snapshot_child(widget, snapshot));
+            }
+        }
+    }
+
+    impl Stage {
+        /// How thick the ring round them is, and how far their picture is
+        /// from its outside.
+        pub(super) fn edges(&self, spot: &Spot) -> (f64, f64) {
             let zoom = zoom();
-            let (width, height) = (f64::from(width) / zoom, f64::from(height) / zoom);
-            let places = places(width, height, tiles.len(), layout, self.corner.get());
-            let from = self.from.borrow();
-            let mut now = Vec::with_capacity(tiles.len());
-            for (index, (tile, place)) in tiles.iter().zip(places).enumerate() {
-                tile.set_child_visible(place.is_some());
-                let Some(mut place) = place.map(|place| place.times(zoom)) else { continue };
-                if matches!(layout, Layout::Duo { small, .. } if small == index) {
-                    let (x, y) = self.dragged.get();
-                    place.x += x;
-                    place.y += y;
+            if spot.round {
+                let thick = if spot.small { THIN } else { THICK } * zoom;
+                (thick, thick + if spot.small { 2.0 } else { 3.0 } * zoom)
+            } else if spot.tied.is_some() {
+                let thick = if spot.small { THIN } else { EDGE } * zoom;
+                (thick, thick)
+            } else {
+                (0.0, 0.0)
+            }
+        }
+
+        /// Where somebody is right now, and how large.
+        fn place_of(&self, member: &Member, spot: &Spot) -> Place {
+            let mut place = spot.place;
+            if self.part.get() < 1.0
+                && let Some(from) = self.from.borrow().get(&member.key)
+            {
+                place = from.towards(place, self.part.get());
+            }
+            if let Some((_, (x, y))) = self.dragged.borrow().as_ref().filter(|(key, _)| *key == member.key) {
+                place.x += x;
+                place.y += y;
+            }
+            if spot.tied.is_some()
+                && let Some(on) = self.line.borrow().place(&member.key)
+            {
+                let scale = on.scale.max(0.001);
+                return Place::around(on.at, place.width * scale, place.height * scale);
+            }
+            place
+        }
+
+        pub(super) fn place_all(&self) {
+            let zoom = zoom();
+            let members = self.members.borrow();
+            let spots = self.spots.borrow();
+            let mut now = HashMap::with_capacity(members.len());
+            for (member, spot) in members.iter().zip(spots.iter()) {
+                let Some(spot) = spot else { continue };
+                let place = self.place_of(member, spot);
+                now.insert(member.key.clone(), place);
+                put(&member.tile, place.within(self.edges(spot).1));
+                let natural = |widget: &gtk::Widget| {
+                    let (_, wide, ..) = widget.measure(gtk::Orientation::Horizontal, -1);
+                    let (_, high, ..) = widget.measure(gtk::Orientation::Vertical, wide);
+                    (f64::from(wide), f64::from(high))
+                };
+                let (wide, high) = natural(&member.tag);
+                let (middle, _) = place.middle();
+                let wide = wide.min(spot.name * zoom);
+                let at = if spot.round {
+                    let gap = if spot.small { 5.0 } else { 9.0 } * zoom;
+                    let y = if spot.above { place.y - gap - high } else { place.y + place.height + gap };
+                    Place::new(middle - wide / 2.0, y, wide, high)
+                } else {
+                    let wide = wide.min(place.width - 2.0);
+                    Place::new(place.x, place.y + place.height - high, wide, high)
+                };
+                put(&member.tag, at);
+                if let Some(tools) = &member.tools {
+                    let (wide, high) = natural(tools);
+                    let at = if spot.round {
+                        // On the ring, on the upper right.
+                        let off = place.width / 2.0 * std::f64::consts::FRAC_1_SQRT_2;
+                        Place::around((middle + off, place.middle().1 - off), wide, high)
+                    } else {
+                        let edge = if spot.small { 6.0 } else { 10.0 } * zoom;
+                        Place::new(place.x + place.width - wide - edge, place.y + edge, wide, high)
+                    };
+                    put(tools, at);
                 }
-                if self.part.get() < 1.0
-                    && let Some((_, from)) = from.iter().find(|(widget, _)| widget == tile)
-                {
-                    place = from.towards(place, self.part.get());
-                }
-                now.push((tile.clone(), place));
-                let least = |orientation| tile.measure(orientation, -1).0;
-                let to = gsk::Transform::new()
-                    .translate(&graphene::Point::new(place.x.round() as f32, place.y.round() as f32));
-                tile.allocate(
-                    (place.width.round() as i32).max(least(gtk::Orientation::Horizontal)),
-                    (place.height.round() as i32).max(least(gtk::Orientation::Vertical)),
-                    -1,
-                    Some(to),
-                );
             }
             self.now.replace(now);
         }
+
+        fn draw_ring(&self, snapshot: &gtk::Snapshot, member: &Member, spot: &Spot) {
+            let (thick, _) = self.edges(spot);
+            if thick <= 0.0 {
+                return;
+            }
+            let zoom = zoom();
+            let place = self.place_of(member, spot);
+            let colour = member.hue.line();
+            let border = |place: Place, thick: f64, colour: gtk::gdk::RGBA| {
+                let round = if spot.round { place.height / 2.0 } else { 16.0 * zoom + (thick - EDGE * zoom).max(0.0) };
+                let outline = gsk::RoundedRect::from_rect(place.rect(), round as f32);
+                snapshot.append_border(&outline, &[thick as f32; 4], &[colour; 4]);
+            };
+            // Whoever talks has a shine around them.
+            let loud = self.line.borrow().place(&member.key).map_or(0.0, |on| on.loud);
+            if loud > 0.01 {
+                let wide = loud * if spot.small { 6.0 } else { 9.0 } * zoom;
+                border(place.within(-wide), wide + 1.0, colour.with_alpha(0.28));
+            }
+            if member.away {
+                let builder = gsk::PathBuilder::new();
+                builder.add_rounded_rect(&gsk::RoundedRect::from_rect(
+                    place.within(thick / 2.0).rect(),
+                    (place.height / 2.0) as f32,
+                ));
+                let stroke = gsk::Stroke::new(thick as f32 * 0.8);
+                stroke.set_line_cap(gsk::LineCap::Round);
+                stroke.set_dash(&[0.1, thick as f32 * 2.2]);
+                snapshot.append_stroke(&builder.to_path(), &stroke, &colour.with_alpha(0.6));
+                return;
+            }
+            border(place, thick, colour);
+        }
+
+        /// Whose place that is, the one on top first.
+        pub(super) fn under(&self, x: f64, y: f64) -> Option<(String, Spot)> {
+            let members = self.members.borrow();
+            let spots = self.spots.borrow();
+            let now = self.now.borrow();
+            let hits = |member: &Member, spot: &Spot| {
+                let Some(place) = now.get(&member.key) else { return false };
+                let (middle_x, middle_y) = place.middle();
+                let inside = if spot.round {
+                    (middle_x - x).hypot(middle_y - y) < place.width / 2.0
+                } else {
+                    place.contains(x, y)
+                };
+                inside
+                    || member.tools.as_ref().is_some_and(|tools| {
+                        tools.has_css_class("over")
+                            && tools
+                                .compute_bounds(&*self.obj())
+                                .is_some_and(|bounds| bounds.contains_point(&graphene::Point::new(x as f32, y as f32)))
+                    })
+            };
+            members
+                .iter()
+                .zip(spots.iter())
+                .filter_map(|(member, spot)| Some((member, (*spot)?)))
+                .filter(|(member, spot)| hits(member, spot))
+                .max_by_key(|(_, spot)| spot.floating)
+                .map(|(member, spot)| (member.key.clone(), spot))
+        }
+    }
+
+    fn put(widget: &gtk::Widget, place: Place) {
+        let (least_wide, ..) = widget.measure(gtk::Orientation::Horizontal, -1);
+        let wide = (place.width.round() as i32).max(least_wide);
+        let (least_high, ..) = widget.measure(gtk::Orientation::Vertical, wide);
+        let high = (place.height.round() as i32).max(least_high);
+        let to = gsk::Transform::new().translate(&graphene::Point::new(place.x as f32, place.y as f32));
+        widget.allocate(wide, high, -1, Some(to));
     }
 }
 
@@ -261,35 +710,138 @@ impl Stage {
         glib::Object::new()
     }
 
-    /// Show these tiles, laid out like this. Those already here glide to
-    /// their new place.
-    pub fn arrange(&self, tiles: Vec<gtk::Widget>, layout: Layout) {
+    /// Show these, laid out like this. Those already here glide to their new
+    /// place.
+    pub fn arrange(&self, members: Vec<Member>, layout: Layout) {
         let imp = self.imp();
-        if *imp.tiles.borrow() == tiles && imp.layout.get() == layout {
-            return;
-        }
-        for gone in imp.tiles.borrow().iter().filter(|tile| !tiles.contains(tile)) {
-            gone.unparent();
-        }
-        for tile in &tiles {
-            if tile.parent().is_none() {
-                tile.set_parent(self);
+        {
+            let before = imp.members.borrow();
+            let same = before.len() == members.len() && before.iter().zip(&members).all(|(a, b)| a.same(b));
+            if same && imp.layout.get() == layout {
+                return;
+            }
+            for gone in before.iter().filter(|gone| !members.iter().any(|member| member.tile == gone.tile)) {
+                gone.widgets().for_each(|widget| widget.unparent());
             }
         }
-        if let Layout::Duo { small, .. } = layout {
-            // Drawn last: over the large one.
-            tiles[small].insert_before(self, None::<&gtk::Widget>);
+        // Pictures, then names, then buttons: from the bottom to the top.
+        for part in 0..3 {
+            for widget in members.iter().filter_map(|member| match part {
+                0 => Some(&member.tile),
+                1 => Some(&member.tag),
+                _ => member.tools.as_ref(),
+            }) {
+                if widget.parent().is_none() {
+                    widget.set_parent(self);
+                }
+                widget.insert_before(self, None::<&gtk::Widget>);
+            }
         }
-        imp.tiles.replace(tiles);
+        for member in &members {
+            member.tag.set_can_target(false);
+            member.widgets().for_each(|widget| look::wear(widget, member.hue));
+        }
+        imp.members.replace(members);
         imp.layout.set(layout);
+        self.seat();
+        self.twitch();
         self.glide();
+        self.start();
     }
 
-    /// From where the tiles are now to where they belong.
+    /// How loud somebody talks, from 0 to 1.
+    pub fn set_loud(&self, key: &str, loud: f64) {
+        self.imp().line.borrow_mut().set_loud(key, loud);
+        if loud > 0.0 {
+            self.start();
+        }
+    }
+
+    /// Set the line swinging where they are.
+    pub fn pluck(&self, key: &str, power: f64) {
+        self.imp().line.borrow_mut().pluck(key, power);
+        self.start();
+    }
+
+    /// Whether they're in a ring, not in a tile.
+    pub fn is_round(&self, key: &str) -> bool {
+        let imp = self.imp();
+        let at = imp.members.borrow().iter().position(|member| member.key == key);
+        at.and_then(|at| imp.spots.borrow().get(at).copied().flatten()).is_some_and(|spot| spot.round)
+    }
+
+    /// How large somebody's video would be, whose picture is there for now, in
+    /// pixels.
+    pub fn room_for(&self, key: &str) -> Option<(i32, i32)> {
+        let imp = self.imp();
+        let members = imp.members.borrow();
+        let at = members.iter().position(|member| member.key == key)?;
+        let kinds: Vec<Kind> =
+            members.iter().map(|member| if member.key == key { Kind::Video } else { member.kind }).collect();
+        let (width, height) = imp.size.get();
+        let zoom = zoom();
+        let (width, height) = (f64::from(width) / zoom, f64::from(height) / zoom);
+        let spot = spots(width, height, &kinds, imp.layout.get(), imp.corners.get()).get(at).copied()??;
+        Some(((spot.place.width * zoom).round() as i32, (spot.place.height * zoom).round() as i32))
+    }
+
+    /// Where everybody belongs in the room there is.
+    fn seat(&self) {
+        let imp = self.imp();
+        let (width, height) = imp.size.get();
+        if width == 0 || height == 0 {
+            return;
+        }
+        let zoom = zoom();
+        let members = imp.members.borrow();
+        let kinds: Vec<Kind> = members.iter().map(|member| member.kind).collect();
+        let size = (f64::from(width), f64::from(height));
+        let mut spots = spots(size.0 / zoom, size.1 / zoom, &kinds, imp.layout.get(), imp.corners.get());
+        for spot in spots.iter_mut().flatten() {
+            spot.place = spot.place.times(zoom);
+        }
+        let mut line = imp.line.borrow_mut();
+        let small = spots.iter().flatten().any(|spot| spot.small && spot.tied.is_some());
+        let upright = matches!(imp.layout.get(), Layout::Duo { .. });
+        line.thick = if small && !upright { THIN } else { THICK } * zoom;
+        let mut people = Vec::new();
+        for (member, spot) in members.iter().zip(&spots) {
+            member.widgets().for_each(|widget| widget.set_child_visible(spot.is_some()));
+            let Some(spot) = spot else { continue };
+            set_class(&member.tile, "round", spot.round);
+            set_class(&member.tile, "small", spot.small);
+            set_class(&member.tile, "strung", spot.tied.is_some());
+            set_class(&member.tag, "under", spot.round);
+            set_class(&member.tag, "small", spot.small);
+            if let Some(tools) = &member.tools {
+                set_class(tools, "small", spot.small || spot.round);
+            }
+            // A letter and three dots say nothing.
+            member.tag.set_child_visible(spot.name >= 34.0 && !(spot.floating && spot.round));
+            let (side, edge) = (spot.place.width.min(spot.place.height), imp.edges(spot).1);
+            let across = if spot.round { side - 2.0 * edge } else { (side * 0.44).min(196.0 * zoom) };
+            member.avatar.set_size(across.max(8.0) as i32);
+            if let Some((into, out)) = spot.tied {
+                let tied = Tied { id: member.key.clone(), hue: Some(member.hue), away: member.away };
+                let tall = (!spot.round).then_some(spot.place.height);
+                people.push((tied, Seat { at: spot.place.middle(), width: spot.place.width, height: tall, into, out }));
+            }
+        }
+        line.set(size, &people, None, None, !look::moves(self));
+        drop(line);
+        imp.spots.replace(spots);
+    }
+
+    /// From where they are now to where they belong.
     fn glide(&self) {
         let imp = self.imp();
         if let Some(before) = imp.glide.take() {
             before.pause();
+        }
+        self.queue_allocate();
+        if !look::moves(self) {
+            imp.part.set(1.0);
+            return;
         }
         imp.from.replace(imp.now.borrow().clone());
         imp.part.set(0.0);
@@ -305,20 +857,119 @@ impl Stage {
         glide.set_easing(adw::Easing::EaseOutCubic);
         glide.play();
         imp.glide.replace(Some(glide));
-        self.queue_allocate();
     }
 
-    /// The small tile can be dragged to another corner.
-    fn add_drag(&self) {
-        // On the stage, not the tile: that moves along with the pointer.
+    /// While somebody isn't there yet, the line twitches now and then: it's
+    /// ringing at their end.
+    fn twitch(&self) {
+        let imp = self.imp();
+        let ringing = imp.members.borrow().iter().any(|member| member.away);
+        if !ringing {
+            if let Some(twitching) = imp.twitching.take() {
+                twitching.remove();
+            }
+            return;
+        }
+        if imp.twitching.borrow().is_some() {
+            return;
+        }
+        let twitching = glib::timeout_add_local(
+            TWITCH,
+            glib::clone!(
+                #[weak(rename_to = stage)]
+                self,
+                #[upgrade_or]
+                glib::ControlFlow::Break,
+                move || {
+                    let away: Vec<String> = {
+                        let members = stage.imp().members.borrow();
+                        members.iter().filter(|member| member.away).map(|member| member.key.clone()).collect()
+                    };
+                    away.iter().for_each(|key| stage.pluck(key, 210.0));
+                    glib::ControlFlow::Continue
+                }
+            ),
+        );
+        imp.twitching.replace(Some(twitching));
+    }
+
+    /// Move, as long as there's something that does.
+    fn start(&self) {
+        let imp = self.imp();
+        imp.alone.set(0.0);
+        if !self.is_mapped() || imp.ticking.borrow().is_some() {
+            return;
+        }
+        if !look::moves(self) {
+            imp.line.borrow_mut().settle();
+            self.queue_allocate();
+            return;
+        }
+        imp.last.set(0);
+        let ticking = self.add_tick_callback(|stage, clock| stage.tick(clock.frame_time()));
+        imp.ticking.replace(Some(ticking));
+    }
+
+    fn tick(&self, now: i64) -> glib::ControlFlow {
+        let imp = self.imp();
+        let last = imp.last.get();
+        if last != 0 && now - last < STEP {
+            return glib::ControlFlow::Continue;
+        }
+        imp.last.set(now);
+        let passed = if last == 0 { 1.0 / 60.0 } else { (now - last) as f64 / 1e6 };
+        let alone = imp.alone.get() + passed;
+        imp.alone.set(alone);
+        // The last seconds of it, less and less.
+        let sway = ((LIVELY - alone) / 4.0).clamp(0.0, 1.0);
+        let busy = imp.line.borrow_mut().step(passed, 0.7 * sway * sway * (3.0 - 2.0 * sway));
+        self.queue_allocate();
+        if busy {
+            return glib::ControlFlow::Continue;
+        }
+        imp.ticking.take();
+        glib::ControlFlow::Break
+    }
+
+    fn listen(&self) {
+        let motion = gtk::EventControllerMotion::new();
+        motion.connect_motion(glib::clone!(
+            #[weak(rename_to = stage)]
+            self,
+            move |_, x, y| stage.pointed(Some((x, y)))
+        ));
+        motion.connect_enter(glib::clone!(
+            #[weak(rename_to = stage)]
+            self,
+            move |_, x, y| stage.pointed(Some((x, y)))
+        ));
+        motion.connect_leave(glib::clone!(
+            #[weak(rename_to = stage)]
+            self,
+            move |_| stage.pointed(None)
+        ));
+        self.add_controller(motion);
+
+        // The small one can be dragged to another corner, and somebody on the
+        // line pulled at. On the stage, not the tile: that moves along with
+        // the pointer.
         let drag = gtk::GestureDrag::new();
         drag.connect_drag_begin(glib::clone!(
             #[weak(rename_to = stage)]
             self,
             move |drag, x, y| {
-                if !stage.small().is_some_and(|small| small.contains(x, y)) {
+                let imp = stage.imp();
+                let held = imp.under(x, y).and_then(|(key, spot)| {
+                    if spot.floating {
+                        return Some(Held::Floating(key));
+                    }
+                    let at = imp.line.borrow().place(&key).filter(|_| spot.round)?.at;
+                    Some(Held::Somebody(key, (at.0 - x, at.1 - y)))
+                });
+                if held.is_none() {
                     drag.set_state(gtk::EventSequenceState::Denied);
                 }
+                imp.held.replace(held);
             }
         ));
         drag.connect_drag_update(glib::clone!(
@@ -326,52 +977,112 @@ impl Stage {
             self,
             move |drag, x, y| {
                 let imp = stage.imp();
-                if imp.dragged.get() == (0.0, 0.0) && x.hypot(y) < DRAG_FROM {
+                let claimed = drag
+                    .current_sequence()
+                    .is_some_and(|sequence| drag.sequence_state(&sequence) == gtk::EventSequenceState::Claimed);
+                if !claimed && x.hypot(y) < DRAG_FROM {
                     return;
+                }
+                let held = imp.held.borrow().clone();
+                match held {
+                    None => return,
+                    Some(Held::Floating(key)) => {
+                        imp.dragged.replace(Some((key, (x, y))));
+                        stage.queue_allocate();
+                    }
+                    Some(Held::Somebody(key, off)) => {
+                        let Some(from) = drag.start_point() else { return };
+                        imp.line.borrow_mut().hold(&key, Some((from.0 + x + off.0, from.1 + y + off.1)));
+                        stage.set_cursor_from_name(Some("grabbing"));
+                        stage.start();
+                    }
                 }
                 // Now it's no click on the tile any more.
                 drag.set_state(gtk::EventSequenceState::Claimed);
-                imp.dragged.set((x, y));
-                stage.queue_allocate();
             }
         ));
         drag.connect_drag_end(glib::clone!(
             #[weak(rename_to = stage)]
             self,
-            move |_, _, _| {
-                let imp = stage.imp();
-                if imp.dragged.get() == (0.0, 0.0) {
-                    return;
-                }
-                if let Some(small) = stage.small() {
-                    let left = small.x + small.width / 2.0 < f64::from(stage.width()) / 2.0;
-                    let top = small.y + small.height / 2.0 < f64::from(stage.height()) / 2.0;
-                    imp.corner.set(match (top, left) {
-                        (true, true) => Corner::TopLeft,
-                        (true, false) => Corner::TopRight,
-                        (false, true) => Corner::BottomLeft,
-                        (false, false) => Corner::BottomRight,
-                    });
-                }
-                imp.dragged.set((0.0, 0.0));
-                stage.glide();
-            }
+            move |_, _, _| stage.let_go()
+        ));
+        drag.connect_cancel(glib::clone!(
+            #[weak(rename_to = stage)]
+            self,
+            move |_, _| stage.let_go()
         ));
         self.add_controller(drag);
     }
 
-    /// Where the small tile is, if there's one.
-    fn small(&self) -> Option<Place> {
+    fn let_go(&self) {
         let imp = self.imp();
-        let Layout::Duo { small, .. } = imp.layout.get() else { return None };
-        let tile = imp.tiles.borrow().get(small)?.clone();
-        imp.now.borrow().iter().find(|(widget, _)| *widget == tile).map(|(_, place)| *place)
+        match imp.held.take() {
+            Some(Held::Somebody(key, _)) => {
+                imp.line.borrow_mut().hold(&key, None);
+                self.set_cursor(None);
+                self.start();
+            }
+            Some(Held::Floating(key)) if imp.dragged.borrow().is_some() => {
+                if let Some((x, y)) = imp.now.borrow().get(&key).map(Place::middle) {
+                    let left = x < f64::from(self.width()) / 2.0;
+                    let top = y < f64::from(self.height()) / 2.0;
+                    let corner = match (top, left) {
+                        (true, true) => Corner::TopLeft,
+                        (true, false) => Corner::TopRight,
+                        (false, true) => Corner::BottomLeft,
+                        (false, false) => Corner::BottomRight,
+                    };
+                    let screen =
+                        imp.members.borrow().iter().any(|member| member.key == key && member.kind == Kind::Mine);
+                    let (small, screens) = imp.corners.get();
+                    imp.corners.set(if screen { (small, corner) } else { (corner, screens) });
+                }
+                imp.dragged.take();
+                self.seat();
+                self.glide();
+            }
+            _ => {}
+        }
+    }
+
+    /// The pointer is there: whoever it's over shows what can be done with
+    /// them, and what it crosses trembles.
+    fn pointed(&self, at: Option<(f64, f64)>) {
+        let imp = self.imp();
+        let before = imp.pointer.replace(at);
+        let under = at.and_then(|(x, y)| imp.under(x, y));
+        for member in imp.members.borrow().iter() {
+            if let Some(tools) = &member.tools {
+                set_class(tools, "over", under.as_ref().is_some_and(|(key, _)| *key == member.key));
+            }
+        }
+        let round = under.as_ref().filter(|(_, spot)| spot.round && spot.tied.is_some());
+        let mut line = imp.line.borrow_mut();
+        line.set_over(round.map(|(key, _)| key.as_str()));
+        if let (Some(before), Some(now), None) = (before, at, &under) {
+            line.crossed(before, now);
+        }
+        drop(line);
+        if imp.spots.borrow().iter().flatten().any(|spot| spot.tied.is_some()) {
+            self.start();
+        }
+    }
+}
+
+fn set_class(widget: &impl IsA<gtk::Widget>, class: &str, on: bool) {
+    if on {
+        widget.add_css_class(class);
+    } else {
+        widget.remove_css_class(class);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const SIZES: [(f64, f64); 6] =
+        [(1100.0, 700.0), (360.0, 600.0), (1920.0, 1080.0), (700.0, 300.0), (796.0, 560.0), (420.0, 260.0)];
 
     fn inside(place: &Place, width: f64, height: f64) -> bool {
         place.x >= -0.01
@@ -384,17 +1095,28 @@ mod tests {
         a.x + a.width <= b.x || b.x + b.width <= a.x || a.y + a.height <= b.y || b.y + b.height <= a.y
     }
 
+    const HERE: (Corner, Corner) = (Corner::BottomRight, Corner::BottomRight);
+
+    fn kinds(cameras: &[bool]) -> Vec<Kind> {
+        cameras.iter().map(|camera| if *camera { Kind::Video } else { Kind::Picture }).collect()
+    }
+
     #[test]
-    fn tiles_fit_and_keep_off_each_other() {
-        for (width, height) in [(1100.0, 700.0), (360.0, 600.0), (1920.0, 1080.0), (700.0, 300.0)] {
-            for count in 1..=12 {
-                for layout in [Layout::Grid, Layout::Spotlight(0), Layout::Spotlight(count - 1)] {
-                    let places: Vec<Place> =
-                        places(width, height, count, layout, Corner::default()).into_iter().flatten().collect();
-                    assert_eq!(places.len(), count);
-                    for (index, place) in places.iter().enumerate() {
-                        assert!(inside(place, width, height), "{layout:?} {count} in {width}x{height}: {place:?}");
-                        assert!(places[index + 1..].iter().all(|other| apart(place, other)), "{layout:?} {count}");
+    fn they_fit_and_keep_off_each_other() {
+        for (width, height) in SIZES {
+            for count in 1..=12usize {
+                // Nobody has a camera, all have, or some.
+                for cameras in [0usize, 0b1111_1111_1111, 0b0101_1010_0110, 0b0000_0000_0001] {
+                    let cameras: Vec<bool> = (0..count).map(|at| cameras >> at & 1 == 1).collect();
+                    for layout in [Layout::Grid, Layout::Spotlight(0), Layout::Spotlight(count - 1)] {
+                        let spots = spots(width, height, &kinds(&cameras), layout, HERE);
+                        let places: Vec<Place> = spots.iter().flatten().map(|spot| spot.place).collect();
+                        assert_eq!(places.len(), count);
+                        for (index, place) in places.iter().enumerate() {
+                            let what = format!("{layout:?} {cameras:?} in {width}x{height}: {place:?}");
+                            assert!(inside(place, width, height), "{what}");
+                            assert!(places[index + 1..].iter().all(|other| apart(place, other)), "{what}");
+                        }
                     }
                 }
             }
@@ -402,26 +1124,83 @@ mod tests {
     }
 
     #[test]
-    fn a_short_last_row_is_centred() {
-        let places = grid(1200.0, 700.0, 3);
-        assert_eq!(places[0].y, places[1].y);
-        assert!(places[2].y > places[0].y);
-        assert!((places[2].x + places[2].width / 2.0 - 600.0).abs() < 0.01);
+    fn names_have_room() {
+        for (width, height) in SIZES.into_iter().filter(|(_, height)| *height >= 300.0) {
+            for count in 1..=6 {
+                let spots = spots(width, height, &vec![Kind::Picture; count], Layout::Grid, HERE);
+                for spot in spots.iter().flatten().filter(|spot| !spot.above) {
+                    let below = spot.place.y + spot.place.height + 26.0;
+                    assert!(below <= height, "{count} in {width}x{height}: {below}");
+                    let under = Place { y: spot.place.y + spot.place.height, height: 24.0, ..spot.place };
+                    let free = spots.iter().flatten().all(|other| apart(&under, &other.place));
+                    assert!(free, "{count} in {width}x{height}");
+                }
+            }
+        }
     }
 
     #[test]
-    fn the_small_one_sits_in_its_corner() {
+    fn two_without_a_camera_sit_beside_each_other() {
         let duo = Layout::Duo { large: 0, small: 1 };
-        let places = places(1000.0, 600.0, 2, duo, Corner::TopLeft);
-        assert_eq!(places[0], Some(Place::new(0.0, 0.0, 1000.0, 600.0)));
-        let small = places[1].unwrap();
-        assert_eq!((small.x, small.y), (MARGIN, MARGIN));
+        let spots: Vec<Spot> = spots(796.0, 560.0, &kinds(&[false, false]), duo, HERE).into_iter().flatten().collect();
+        assert!(spots.iter().all(|spot| spot.round && spot.tied.is_some()));
+        assert_eq!((spots[0].place.width, spots[0].place.y), (196.0, spots[1].place.y));
+        assert!(spots[0].place.x < spots[1].place.x);
+    }
+
+    #[test]
+    fn the_small_one_is_tied_under_the_large_one() {
+        for small in [true, false] {
+            let duo = Layout::Duo { large: 0, small: 1 };
+            let spots: Vec<Spot> =
+                spots(796.0, 560.0, &kinds(&[true, small]), duo, HERE).into_iter().flatten().collect();
+            assert!(spots[0].place.width > 600.0, "{:?}", spots[0].place);
+            assert!(spots[1].place.y >= spots[0].place.y + spots[0].place.height + BELOW - 0.01);
+            assert_eq!((spots[1].round, spots[1].floating), (!small, false));
+            assert!(spots[1].place.y + spots[1].place.height <= 560.01);
+        }
+    }
+
+    #[test]
+    fn or_in_its_corner_where_that_is_too_low() {
+        let duo = Layout::Duo { large: 0, small: 1 };
+        let spots = spots(1000.0, 330.0, &[Kind::Video; 2], duo, (Corner::TopLeft, Corner::TopLeft));
+        assert_eq!(spots[0].unwrap().place, Place::new(SHINE, SHINE, 1000.0 - 2.0 * SHINE, 330.0 - 2.0 * SHINE));
+        let small = spots[1].unwrap();
+        assert!(small.floating);
+        assert_eq!((small.place.x, small.place.y), (SHINE + MARGIN, SHINE + MARGIN));
+    }
+
+    #[test]
+    fn what_is_shared_from_here_changes_nothing_for_the_others() {
+        let all = [Kind::Picture, Kind::Mine, Kind::Picture];
+        let duo = Layout::Duo { large: 0, small: 2 };
+        for (width, height) in SIZES {
+            let with = spots(width, height, &all, duo, HERE);
+            let two = Layout::Duo { large: 0, small: 1 };
+            let without = spots(width, height, &[Kind::Picture; 2], two, HERE);
+            assert_eq!([with[0], with[2]], [without[0], without[1]]);
+            let mine = with[1].unwrap();
+            assert!(mine.floating && !mine.round && inside(&mine.place, width, height));
+        }
+        // Not over the small one of two, which is in that corner already.
+        let videos = [Kind::Video, Kind::Mine, Kind::Video];
+        let spots = spots(1000.0, 330.0, &videos, duo, HERE);
+        assert!(apart(&spots[1].unwrap().place, &spots[2].unwrap().place));
+    }
+
+    #[test]
+    fn unless_it_is_the_large_one() {
+        let all = [Kind::Picture, Kind::Mine, Kind::Picture];
+        let spots = spots(1100.0, 700.0, &all, Layout::Spotlight(1), HERE);
+        assert!(!spots[1].unwrap().floating && spots[1].unwrap().place.width > 900.0);
+        assert!(spots[0].unwrap().small && spots[2].unwrap().small);
     }
 
     #[test]
     fn only_one_is_shown_in_full_screen() {
-        let places = places(800.0, 600.0, 3, Layout::Only(1), Corner::default());
-        assert_eq!(places.iter().flatten().count(), 1);
-        assert!(places[1].is_some());
+        let spots = spots(800.0, 600.0, &kinds(&[false, true, true]), Layout::Only(1), HERE);
+        assert_eq!(spots.iter().flatten().count(), 1);
+        assert!(spots[1].is_some_and(|spot| spot.tied.is_none() && !spot.round));
     }
 }

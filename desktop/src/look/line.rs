@@ -682,11 +682,11 @@ mod tests {
         let pulled = line.place("2").expect("on the line").at;
         assert!(pulled.1 > 380.0, "{pulled:?}");
         let next = line.place("1").expect("on the line").at;
-        assert!(next.0 > 455.0 && next.1 > 130.0, "{next:?}");
+        assert!(next.0 > 455.0 && next.1 > 255.0, "{next:?}");
         line.hold("2", None);
         assert!(!run(&mut line, 8.0));
         let back = line.place("2").expect("on the line").at;
-        assert!((back.0 - 750.0).abs() < 0.5 && (back.1 - 125.0).abs() < 0.5, "{back:?}");
+        assert!((back.0 - 750.0).abs() < 0.5 && (back.1 - 250.0).abs() < 0.5, "{back:?}");
     }
 
     #[test]

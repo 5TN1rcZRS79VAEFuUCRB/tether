@@ -4,6 +4,7 @@
 //! this side owns the window and decides when a call ends.
 
 mod capture;
+mod card;
 pub mod engine;
 pub mod hearing;
 pub mod keys;
@@ -30,11 +31,12 @@ use gtk::glib::{self, clone};
 use tether_core::{CallJoin, ConversationKind};
 
 use self::{
+    card::Card,
     engine::{Connection, Engine, Switches, Update},
     ring::{Ringer, Sound},
     view::{CallWindow, ME},
 };
-use crate::{dialogs, rt, ui::Ui, zoom::px};
+use crate::{dialogs, rt, ui::Ui};
 
 /// How long an incoming call rings, and how long an outgoing one waits for an answer.
 const RING_SECONDS: u32 = 45;
@@ -148,7 +150,8 @@ struct Ringing {
     conversation_id: String,
     call_id: String,
     video: bool,
-    dialog: adw::Dialog,
+    /// There as long as this is.
+    _card: Card,
     _ringer: Option<Ringer>,
     timeout: Option<glib::SourceId>,
 }
@@ -832,9 +835,9 @@ impl Calls {
                 window.set_connection(&Self::key_for(active, &identity), connection)
             }
             Update::Muted { identity, muted } => window.set_muted(&Self::key_for(active, &identity), muted),
-            Update::Speaking { identities } => {
-                let keys: Vec<String> = identities.iter().map(|identity| Self::key_for(active, identity)).collect();
-                window.set_speaking(&keys);
+            Update::Speaking { voices } => {
+                let keyed = |(identity, level): &(String, f32)| (Self::key_for(active, identity), *level);
+                window.set_speaking(&voices.iter().map(keyed).collect::<Vec<_>>());
             }
             Update::Encryption { identity, ok } => window.set_encryption(&Self::key_for(active, &identity), ok),
             Update::VideoStarted { identity, screen, slot } => {
@@ -959,11 +962,8 @@ impl Calls {
         let Some(ui) = self.ui() else { return };
         let caller = ui.client.person(from_user_id).map(|person| person.username).unwrap_or_else(|_| "Someone".into());
         let Ok(conversation) = ui.client.conversation(conversation_id) else { return };
-        let heading = if conversation.kind == ConversationKind::Group {
-            format!("{caller} in {}", conversation.title)
-        } else {
-            caller.clone()
-        };
+        let group = (conversation.kind == ConversationKind::Group).then_some(conversation.title.as_str());
+        let heading = group.map_or_else(|| caller.clone(), |group| format!("{caller} in {group}"));
         if let Some(active) = self.active.borrow().as_ref() {
             // Calling each other at once makes one call of it (`start_call`).
             let same = match active.call_id.borrow().as_deref() {
@@ -977,8 +977,9 @@ impl Calls {
         }
         self.stop_ringing(false);
         let picture = ui.picture(from_user_id);
-        let (dialog, buttons) = ringing_dialog(&heading, &caller, picture.as_ref(), video);
-        for (button, with_camera) in buttons.answer {
+        let card = Card::new(&ui, &caller, group, picture.as_ref(), video);
+        for (button, with_camera) in &card.answer {
+            let with_camera = *with_camera;
             button.connect_clicked(clone!(
                 #[weak(rename_to = calls)]
                 self,
@@ -989,29 +990,15 @@ impl Calls {
                 move |_| calls.join_with(&conversation_id, &call_id, with_camera)
             ));
         }
-        buttons.decline.connect_clicked(clone!(
-            #[weak]
-            dialog,
-            move |_| {
-                dialog.close();
-            }
-        ));
-        dialog.connect_closed(clone!(
+        card.decline.connect_clicked(clone!(
             #[weak(rename_to = calls)]
             self,
             #[to_owned]
             conversation_id,
             #[to_owned]
             call_id,
-            move |_| {
-                // Not when it closed because the ringing stopped.
-                let ringing = calls.ringing.borrow().as_ref().is_some_and(|ringing| ringing.call_id == call_id);
-                if ringing {
-                    calls.decline(&conversation_id, &call_id);
-                }
-            }
+            move |_| calls.decline(&conversation_id, &call_id)
         ));
-        dialog.present(Some(&ui.window));
         // The window doesn't come up by itself: whoever is typing elsewhere
         // would answer with their next Enter.
         let quiet = crate::notify::quiet().is_some();
@@ -1036,7 +1023,7 @@ impl Calls {
             conversation_id: conversation_id.to_owned(),
             call_id: call_id.to_owned(),
             video,
-            dialog,
+            _card: card,
             _ringer: (!quiet).then(|| Ringer::start(Sound::Ring)).flatten(),
             timeout: Some(timeout),
         });
@@ -1048,7 +1035,6 @@ impl Calls {
         if let Some(timeout) = ringing.timeout {
             timeout.remove();
         }
-        ringing.dialog.force_close();
         if let Some(ui) = self.ui() {
             ui.notifications.stop_ringing();
             if missed {
@@ -1187,74 +1173,4 @@ fn ended_text(active: &Active) -> String {
         Some(clock) => format!("Call ended · {clock}"),
         None => "Call ended.".to_owned(),
     }
-}
-
-struct RingingButtons {
-    decline: gtk::Button,
-    /// And whether each turns the camera on.
-    answer: Vec<(gtk::Button, bool)>,
-}
-
-/// Who's calling, with the buttons to answer or decline.
-fn ringing_dialog(
-    heading: &str,
-    caller: &str,
-    picture: Option<&gtk::gdk::Texture>,
-    video: bool,
-) -> (adw::Dialog, RingingButtons) {
-    let avatar = crate::pictures::avatar(112, caller, picture);
-    avatar.add_css_class("call-ringing");
-    avatar.set_halign(gtk::Align::Center);
-    avatar.set_margin_bottom(px(20));
-    let name = gtk::Label::builder()
-        .label(heading)
-        .wrap(true)
-        .wrap_mode(gtk::pango::WrapMode::WordChar)
-        .justify(gtk::Justification::Center)
-        .build();
-    name.add_css_class("title-1");
-    let kind = gtk::Label::new(Some(if video { "Incoming video call" } else { "Incoming call" }));
-    kind.add_css_class("dim-label");
-    let round = |icon: &str, label: &str, class: &str| {
-        let button = gtk::Button::builder().icon_name(icon).halign(gtk::Align::Center).build();
-        for class in ["circular", "call-answer", class] {
-            button.add_css_class(class);
-        }
-        button.update_property(&[gtk::accessible::Property::Label(label)]);
-        let both = gtk::Box::new(gtk::Orientation::Vertical, px(8));
-        both.append(&button);
-        both.append(&gtk::Label::new(Some(label)));
-        (button, both)
-    };
-    let (decline, decline_box) = round("call-stop-symbolic", "Decline", "hang-up");
-    let answer_icon = if video { "camera-web-symbolic" } else { "call-start-symbolic" };
-    let (accept, accept_box) = round(answer_icon, "Answer", "answer");
-    let row = gtk::Box::builder().spacing(px(72)).halign(gtk::Align::Center).margin_top(px(32)).build();
-    row.append(&decline_box);
-    row.append(&accept_box);
-    let content = gtk::Box::builder()
-        .orientation(gtk::Orientation::Vertical)
-        .spacing(px(4))
-        .margin_top(px(40))
-        .margin_bottom(px(28))
-        .margin_start(px(24))
-        .margin_end(px(24))
-        .build();
-    content.append(&avatar);
-    content.append(&name);
-    content.append(&kind);
-    content.append(&row);
-    let mut answer = vec![(accept.clone(), video)];
-    if video {
-        let without = gtk::Button::builder().label("Answer Without Camera").halign(gtk::Align::Center).build();
-        without.add_css_class("flat");
-        without.set_margin_top(px(16));
-        content.append(&without);
-        answer.push((without, false));
-    }
-    let title = format!("{heading} is calling");
-    let dialog = adw::Dialog::builder().title(title).content_width(px(360)).child(&content).build();
-    dialog.set_default_widget(Some(&accept));
-    dialog.set_focus(Some(&accept));
-    (dialog, RingingButtons { decline, answer })
 }

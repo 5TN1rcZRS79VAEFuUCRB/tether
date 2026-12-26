@@ -4,6 +4,8 @@
 use gtk::glib;
 use tether_core::markup::{Block, Span};
 
+use crate::look;
+
 /// What code is written in. Windows' own answer to "monospace" is the thin
 /// Courier New.
 const MONOSPACE: &str = if cfg!(windows) { "Consolas" } else { "monospace" };
@@ -21,20 +23,22 @@ pub fn formatted(text: &str, people: &[String]) -> Option<String> {
     {
         return None;
     }
-    let shaded = "bgcolor=\"#808080\" bgalpha=\"18%\"";
+    let shaded = format!("bgcolor=\"{}\"", look::hex(look::Shade::Higher.rgba()));
     let spans = |spans: &[Span]| {
         let mut markup = String::new();
         for span in spans {
             let mut piece = glib::markup_escape_text(&span.text).to_string();
             if let Some(link) = &span.link {
-                piece = format!("<a href=\"{}\" title=\"\">{piece}</a>", glib::markup_escape_text(link));
+                piece = format!("<a href=\"{}\">{piece}</a>", glib::markup_escape_text(link));
             }
             if span.code {
                 piece = format!("<span font_family=\"{MONOSPACE}\" {shaded}>{piece}</span>");
             }
             if span.mention {
-                // Pango knows no theme colours; this blue reads on light and dark.
-                piece = format!("<span weight=\"600\" bgcolor=\"#3584e4\" bgalpha=\"24%\">{piece}</span>");
+                // In their colour, as their name stands over what they write.
+                let hue = look::hue_of(span.text.trim_start_matches('@'));
+                let (words, ground) = (look::hex(hue.line()), look::hex(hue.ground()));
+                piece = format!("<span weight=\"600\" color=\"{words}\" bgcolor=\"{ground}\">{piece}</span>");
             }
             for (on, tag) in [(span.strike, "s"), (span.italic, "i"), (span.bold, "b")] {
                 if on {

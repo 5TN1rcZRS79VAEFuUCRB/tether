@@ -1187,7 +1187,6 @@ impl ConversationView {
         let total = attachment.duration_ms.map(tether_core::format_duration).unwrap_or_default();
         let button = gtk::Button::new();
         show_playing(&button, false);
-        button.add_css_class("circular");
         button.add_css_class("voice-play");
         button.set_valign(gtk::Align::Center);
         let label = gtk::Label::builder().label(&total).xalign(0.0).build();
@@ -1202,25 +1201,16 @@ impl ConversationView {
         let speed = gtk::Button::builder().tooltip_text("Speed").visible(false).valign(gtk::Align::Center).build();
         speed.add_css_class("speed");
         speed.add_css_class("numeric");
-        label.set_margin_start(px(10));
-        label.set_hexpand(true);
-        // As high as the speed, so nothing moves when that comes and goes.
-        let under = gtk::Box::builder().margin_end(px(6)).height_request(px(21)).build();
-        under.append(&label);
-        under.append(&speed);
-        let column = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        column.append(&slider);
-        column.append(&under);
         let controls = Controls { button: button.clone(), label, slider: slider.clone(), speed: speed.clone() };
         let mut voices = self.voices.borrow_mut();
         voices.retain(|_, button| button.upgrade().is_some());
         voices.insert(attachment.file_id(), button.downgrade());
         drop(voices);
-        let line = gtk::Box::new(gtk::Orientation::Horizontal, px(4));
-        line.add_css_class("card-line");
-        line.set_halign(gtk::Align::Start);
+        let line = gtk::Box::builder().css_classes(["voice"]).halign(gtk::Align::Start).build();
         line.append(&button);
-        line.append(&column);
+        line.append(&look::Wave::new(&slider));
+        line.append(&controls.label);
+        line.append(&controls.speed);
         // Redrawn while playing: take over the new controls.
         if let Some(playing) = self.playing.borrow().as_ref().filter(|playing| playing.file_id == attachment.file_id())
         {

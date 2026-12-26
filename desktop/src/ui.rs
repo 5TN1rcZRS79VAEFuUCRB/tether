@@ -220,6 +220,8 @@ pub struct Ui {
     call: RefCell<Option<CallPage>>,
     showing_call: Cell<bool>,
     toasts: adw::ToastOverlay,
+    /// What's over everything else in the window.
+    pub over: gtk::Overlay,
     /// How many conversations were opened so far.
     pub views_made: Cell<usize>,
     clock_banner: adw::Banner,
@@ -476,7 +478,8 @@ impl Ui {
         let toasts = adw::ToastOverlay::new();
         toasts.add_css_class("over-composer");
         toasts.set_child(Some(&split));
-        window.set_content(Some(&toasts));
+        let over = gtk::Overlay::builder().child(&toasts).build();
+        window.set_content(Some(&over));
         let narrow =
             adw::Breakpoint::new(adw::BreakpointCondition::parse("max-width: 660sp").expect("valid condition"));
         narrow.add_setter(&split, "collapsed", Some(&true.to_value()));
@@ -509,6 +512,7 @@ impl Ui {
             call: RefCell::default(),
             showing_call: Cell::new(false),
             toasts,
+            over,
             views_made: Cell::default(),
             clock_banner,
             updates,

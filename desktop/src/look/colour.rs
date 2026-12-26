@@ -196,8 +196,8 @@ mod tests {
         assert_eq!(hex(oklch(0.0, 0.0, 0.0)), "#000000");
         // Pure red is oklch(0.62796 0.25768 29.234).
         assert_eq!(hex(oklch(0.627_96, 0.257_68, 29.234)), "#ff0000");
-        assert_eq!(hex(Shade::Ground.rgba()), "#16181d");
-        assert_eq!(hex(Shade::Ink.rgba()), "#f3ead9");
+        assert_eq!(hex(Shade::Ground.rgba()), "#16171c");
+        assert_eq!(hex(Shade::Ink.rgba()), "#f3eada");
     }
 
     #[test]

@@ -109,7 +109,7 @@ pub fn highlight(label: &gtk::Label, part: Option<(usize, usize)>) {
     let Some((start, end)) = part.filter(|(start, end)| start < end) else {
         return label.set_attributes(None);
     };
-    let color = adw::StyleManager::default().accent_color_rgba();
+    let color = crate::look::mine().line();
     let channel = |value: f32| (value * 65535.0) as u16;
     let attributes = pango::AttrList::new();
     let add = |mut attribute: pango::Attribute| {
@@ -118,7 +118,7 @@ pub fn highlight(label: &gtk::Label, part: Option<(usize, usize)>) {
         attributes.insert(attribute);
     };
     add(pango::AttrColor::new_background(channel(color.red()), channel(color.green()), channel(color.blue())).into());
-    add(pango::AttrInt::new_background_alpha(channel(0.4)).into());
+    add(pango::AttrInt::new_background_alpha(channel(0.35)).into());
     label.set_attributes(Some(&attributes));
 }
 

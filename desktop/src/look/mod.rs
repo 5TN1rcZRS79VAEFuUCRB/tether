@@ -8,6 +8,7 @@ mod line;
 mod name;
 mod rope;
 mod thread;
+mod wave;
 
 use std::cell::{Cell, RefCell};
 
@@ -15,9 +16,11 @@ use gtk::{gdk, glib, pango, prelude::*};
 
 pub use colour::{Hue, Shade, give_out, hue_of};
 pub use head::Head;
+pub use line::{Line, Rows, Seat, Tied};
 pub use name::name;
 pub use rope::{Mate, Rope};
 pub use thread::{Bead, LINE, Piece, Reader, Thread};
+pub use wave::Wave;
 
 /// Bricolage Grotesque, by Mathieu Triay and others (SIL Open Font License,
 /// `data/fonts/OFL.txt`), as Google Fonts has it: all weights in one file.
@@ -55,6 +58,11 @@ pub fn belongs_to(hue: Hue) {
     }
 }
 
+/// The colour of whoever's Tether this is.
+pub fn mine() -> Hue {
+    MINE.get().unwrap_or_else(|| hue_of(""))
+}
+
 /// Whether things may move here: not where the computer is set to that, nor
 /// where Tether is.
 pub fn moves(widget: &impl IsA<gtk::Widget>) -> bool {
@@ -75,7 +83,7 @@ pub fn wear(widget: &impl IsA<gtk::Widget>, hue: Hue) {
 
 fn show() {
     let contrast = adw::StyleManager::default().is_high_contrast();
-    let mine = MINE.get().unwrap_or_else(|| hue_of(""));
+    let mine = mine();
     COLOURS.with_borrow(|colours| {
         if let Some(colours) = colours {
             colours.load_from_string(&palette(mine, contrast));
@@ -110,7 +118,8 @@ fn font(display: &gdk::Display) -> Result<(), glib::Error> {
 fn whole_letters(settings: &gtk::Settings) {
     // Since GTK 4.16.
     let rendering = settings.find_property("gtk-font-rendering");
-    let manual = rendering.and_then(|rendering| glib::EnumClass::with_type(rendering.value_type())?.to_value_by_nick("manual"));
+    let manual =
+        rendering.and_then(|rendering| glib::EnumClass::with_type(rendering.value_type())?.to_value_by_nick("manual"));
     let Some(manual) = manual else { return };
     settings.set_gtk_xft_antialias(1);
     settings.set_gtk_xft_hinting(0);
@@ -119,12 +128,18 @@ fn whole_letters(settings: &gtk::Settings) {
     settings.set_property_from_value("gtk-font-rendering", &manual);
 }
 
+/// A colour the way stylesheets and Pango's markup write it, if it's a full one.
+pub fn hex(colour: gdk::RGBA) -> String {
+    let part = |part: f32| (part * 255.0).round() as u8;
+    format!("#{:02x}{:02x}{:02x}", part(colour.red()), part(colour.green()), part(colour.blue()))
+}
+
 fn css(colour: gdk::RGBA) -> String {
     let part = |part: f32| (part * 255.0).round() as u8;
-    let (red, green, blue) = (part(colour.red()), part(colour.green()), part(colour.blue()));
     if colour.alpha() >= 1.0 {
-        format!("#{red:02x}{green:02x}{blue:02x}")
+        hex(colour)
     } else {
+        let (red, green, blue) = (part(colour.red()), part(colour.green()), part(colour.blue()));
         format!("rgba({red}, {green}, {blue}, {:.3})", colour.alpha())
     }
 }

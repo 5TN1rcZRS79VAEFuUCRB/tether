@@ -226,8 +226,9 @@ pub enum Update {
         identity: String,
         muted: bool,
     },
+    /// Who talks right now, and how loud: from 0 to 1.
     Speaking {
-        identities: Vec<String>,
+        voices: Vec<(String, f32)>,
     },
     /// Whether this person's media can be decrypted.
     Encryption {
@@ -697,8 +698,9 @@ impl Engine {
                     send(Update::VideoPaused { identity, screen, paused: false }).await;
                 }
                 RoomEvent::ActiveSpeakersChanged { speakers } => {
-                    let identities = speakers.iter().map(|speaker| speaker.identity().to_string()).collect();
-                    send(Update::Speaking { identities }).await;
+                    let voice =
+                        |one: &livekit::participant::Participant| (one.identity().to_string(), one.audio_level());
+                    send(Update::Speaking { voices: speakers.iter().map(voice).collect() }).await;
                 }
                 RoomEvent::E2eeStateChanged { participant, state } => {
                     let identity = participant.identity().to_string();

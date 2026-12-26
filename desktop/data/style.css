@@ -243,6 +243,11 @@ banner > revealer > widget > button {
 .pane headerbar {
     background-color: transparent;
 }
+/* The line goes on right under what's on top. */
+.pane toolbarview > .top-bar .collapse-spacing {
+    padding-top: 0;
+    padding-bottom: 0;
+}
 /* The list of chats. */
 .chats headerbar {
     min-height: 60px;
@@ -707,13 +712,48 @@ row.button label {
     background-color: var(--t2);
     color: var(--c);
 }
-.voice-play {
+/* A voice message: the line, swinging. */
+.voice {
+    border-spacing: 12px;
+    margin: 4px 0 3px 0;
+    min-height: 36px;
+}
+button.voice-play {
+    min-width: 34px;
+    min-height: 34px;
+    padding: 0;
     border-radius: 999px;
     background-color: var(--t2);
     color: var(--c);
 }
-.voice-play:hover {
+button.voice-play:hover {
     background-color: var(--t3);
+}
+wave {
+    color: var(--c);
+}
+wave > scale {
+    padding: 0;
+    min-height: 34px;
+}
+wave > scale > trough,
+wave > scale > trough > highlight {
+    min-height: 4px;
+    margin: 0;
+    background: none;
+    box-shadow: none;
+    outline-color: transparent;
+}
+wave > scale > trough > slider {
+    min-width: 12px;
+    min-height: 12px;
+    margin: -4px;
+    border-radius: 999px;
+    background-color: var(--ink);
+    box-shadow: 0 0 0 3px var(--ground);
+}
+wave > scale:focus-visible > trough > slider {
+    box-shadow: 0 0 0 3px var(--ground), 0 0 0 5px var(--me);
 }
 button.speed {
     min-height: 0;
@@ -944,10 +984,17 @@ button.reaction.mine,
     background-color: var(--ground);
     color: var(--ink);
 }
-.call-window headerbar {
+.call-top {
     min-height: 64px;
-    background: none;
-    box-shadow: none;
+    padding: 0 8px 0 22px;
+}
+.call-top.narrow {
+    padding-left: 0;
+}
+.call-top > box > button {
+    min-height: 36px;
+    padding: 0 13px;
+    margin-right: 4px;
 }
 .call-window > .bottom-bar,
 .call-window > .top-bar {
@@ -955,22 +1002,24 @@ button.reaction.mine,
     box-shadow: none;
 }
 .call-stage {
-    margin: 0 8px;
+    margin: 4px 14px 0 14px;
 }
+/* Somebody: their picture in a ring, or a tile once there's a video. The ring
+   and the line are drawn by the stage. */
 .call-tile {
     border-radius: 16px;
     background-color: var(--up);
     color: var(--ink);
 }
-.call-tile.floating {
-    box-shadow: 0 4px 18px rgba(5, 6, 9, 0.5);
+.call-tile.strung {
+    border-radius: 12px;
 }
-.call-tile.speaking {
-    box-shadow: 0 0 0 3px var(--c);
+.call-tile.round {
+    border-radius: 9999px;
+    background: none;
 }
-.call-tile.large.speaking .call-name {
-    background-color: var(--c);
-    color: var(--on);
+.call-tile.muted avatar {
+    filter: saturate(0.3) brightness(0.72);
 }
 .call-picture.video {
     background-color: #0a0b0d;
@@ -990,15 +1039,6 @@ button.reaction.mine,
     background-color: black;
     box-shadow: none;
 }
-.call-ringing {
-    border-radius: 9999px;
-    animation: call-ringing 1.6s ease-out infinite;
-}
-@keyframes call-ringing {
-    from { box-shadow: 0 0 0 2px var(--ground), 0 0 0 5px var(--c), 0 0 0 5px alpha(var(--c), 0.45); }
-    70% { box-shadow: 0 0 0 2px var(--ground), 0 0 0 5px var(--c), 0 0 0 24px alpha(var(--c), 0); }
-    to { box-shadow: 0 0 0 2px var(--ground), 0 0 0 5px var(--c), 0 0 0 24px alpha(var(--c), 0); }
-}
 .call-status {
     margin: 12px;
     padding: 6px 14px;
@@ -1014,19 +1054,40 @@ button.reaction.mine,
 .call-status > button:hover {
     background-color: var(--up3);
 }
+.call-tag {
+    padding: 10px;
+}
 .call-name {
-    margin: 9px;
     padding: 4px 10px 5px 10px;
     border-radius: 9px;
     background-color: alpha(var(--side), 0.82);
     color: var(--c);
-    font-size: 0.93em;
     font-weight: 620;
 }
-.call-tile.small .call-name {
-    margin: 6px;
+.call-name > image {
+    -gtk-icon-size: 15px;
+}
+.call-tag.small {
+    padding: 6px;
+}
+.call-tag.small .call-name {
     padding: 2px 8px 3px 8px;
-    font-size: 0.85em;
+    font-size: 0.88em;
+}
+/* Below a ring, not in a tile: no ground. */
+.call-tag.under {
+    padding: 0;
+}
+.call-tag.under .call-name {
+    padding: 0;
+    background: none;
+}
+.call-tag.under:not(.small) .call-name {
+    font-size: 1.06em;
+}
+.call-said {
+    font-size: 0.93em;
+    color: var(--dim);
 }
 .call-connection {
     color: var(--warning-color);
@@ -1042,11 +1103,11 @@ button.reaction.mine,
     opacity: 0;
     transition: opacity 150ms;
 }
-.call-tile:hover .call-tools,
+.call-tools.over,
 .call-tools:focus-within {
     opacity: 1;
 }
-.idle .call-tile .call-tools {
+.idle .call-tools {
     opacity: 0;
 }
 .call-tool,
@@ -1064,10 +1125,12 @@ button.reaction.mine,
 .call-volume > button:checked {
     background-color: var(--up3);
 }
-.call-tile.small .call-tool,
-.call-tile.small .call-volume > button {
-    min-width: 28px;
-    min-height: 28px;
+.call-tools.small > .call-tool,
+.call-tools.small > .call-volume > button {
+    min-width: 30px;
+    min-height: 30px;
+    border-radius: 9999px;
+    background-color: var(--up3);
 }
 .call-controls.osd {
     padding: 10px 18px;
@@ -1122,11 +1185,55 @@ button.answer {
 button.answer:hover {
     background-color: color-mix(in srgb, var(--c) 88%, white);
 }
-.call-answer {
-    min-width: 64px;
-    min-height: 54px;
-    border-radius: 16px;
-    -gtk-icon-size: 24px;
+/* Somebody's calling: in the window's upper corner, over everything. */
+.ringing {
+    --under: var(--t2);
+    padding: 12px 14px;
+    border-radius: 17px;
+    background-color: var(--t2);
+}
+.ringing.corner {
+    margin: 18px;
+    box-shadow: 0 10px 34px 4px rgb(0 0 0 / 0.5);
+    animation: dropping 400ms cubic-bezier(0.2, 0.9, 0.3, 1);
+}
+.ringing-window > floating-sheet > sheet {
+    background-color: var(--t2);
+    border-radius: 17px;
+}
+.ringing .name {
+    font-size: 1.07em;
+    font-weight: 700;
+}
+.ringing .said {
+    font-size: 0.87em;
+    color: var(--soft);
+}
+.ringing .tied > avatar {
+    animation: ringing 1100ms ease-in-out infinite;
+}
+.ringing button {
+    min-height: 40px;
+    padding: 0 15px;
+    border-radius: 11px;
+    font-weight: 640;
+}
+.ringing button.hang-up {
+    min-width: 42px;
+    padding: 0;
+}
+.ringing button.voice-only {
+    background-color: color-mix(in srgb, var(--c) 18%, var(--t2));
+}
+.ringing button.voice-only:hover {
+    background-color: color-mix(in srgb, var(--c) 28%, var(--t2));
+}
+@keyframes dropping {
+    from { opacity: 0; transform: translateY(-24px); }
+}
+@keyframes ringing {
+    from, to { box-shadow: 0 0 0 2px var(--under), 0 0 0 4.5px var(--c), 0 0 0 5px color-mix(in srgb, var(--c) 40%, transparent); }
+    50% { box-shadow: 0 0 0 2px var(--under), 0 0 0 4.5px var(--c), 0 0 0 11px color-mix(in srgb, var(--c) 16%, transparent); }
 }
 button.small {
     padding: 2px 12px;
