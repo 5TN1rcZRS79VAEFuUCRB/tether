@@ -437,33 +437,6 @@ extension Conversation {
     var pictureId: String? { kind == .group ? id : members.first?.userId }
 }
 
-/// Their picture, or their initials on a colour that goes with the name.
-struct Avatar: View {
-    let name: String
-    let size: CGFloat
-    let picture: UIImage?
-
-    var body: some View {
-        Group {
-            if let picture {
-                Image(uiImage: picture).resizable().scaledToFill()
-            } else {
-                let face = faceOf(name: name)
-                let colours = [face.top, face.bottom].map { Color(uiColor: UIColor(rgb: $0)) }
-                LinearGradient(colors: colours, startPoint: .top, endPoint: .bottom).overlay {
-                    Text(face.initials)
-                        .font(.system(size: size * 0.42, weight: .bold))
-                        .foregroundStyle(Color(uiColor: UIColor(rgb: face.letters)))
-                        .fixedSize()
-                }
-            }
-        }
-        .frame(width: size, height: size)
-        .clipShape(.circle)
-        .accessibilityHidden(true)
-    }
-}
-
 /// Someone you know, anyone by username, or a group.
 private struct NewChatView: View {
     let client: TetherClient
