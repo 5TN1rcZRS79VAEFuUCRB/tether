@@ -91,18 +91,29 @@ bob() {
     until "$cli" read alice | grep -q "send lots"; do sleep 1; done
     icon=ios/Tether/Assets.xcassets/AppIcon.appiconset/icon.png
     shapes=("300 900" "900 300" "600 600" "80 700" "1000 420")
-    for n in $(seq 1 230); do
-        if [ $((n % 23)) = 0 ]; then
-            read -r height width <<< "${shapes[$((n / 23 % 5))]}"
-            sips -z "$height" "$width" "$icon" --out "$work/$n.png" > /dev/null
-            "$cli" send-file alice "$work/$n.png"
-        fi
-        if [ $((n % 17)) = 0 ]; then "$cli" send alice "$(printf 'long message that takes up several lines %.0s' $(seq 12))"; fi
-        "$cli" send alice "filler $n"
+    for n in $(seq 1 30); do
+        read -r height width <<< "${shapes[$((n % 5))]}"
+        sips -z "$height" "$width" "$icon" --out "$work/$n.png" > /dev/null
+        "$cli" send-file alice "$work/$n.png"
+        "$cli" send alice "line $n"
+        if [ $((n % 4)) = 0 ]; then "$cli" send alice "$(printf 'a long message that takes up several lines %.0s' $(seq 9))"; fi
     done
-    until "$cli" read alice | grep -q "send a gif"; do sleep 1; done
-    "$cli" send-file alice ios/Tests/moving.gif
-    sleep 7200
+    "$cli" send alice end of the pictures
+    "$cli" send alice "A very long message. $(printf 'It goes on and on, line after line, more than a screen of it. %.0s' $(seq 40))the very end"
+    "$cli" voice alice ios/Tests/tone.ogg --ms 3000
+    "$cli" voice alice ios/Tests/long.ogg --ms 60000
+    for n in $(seq 1 25); do "$cli" send alice "after the voice $n"; done
+    for n in $(seq 1 260); do "$cli" send alice "filler $n"; done
+    "$cli" send alice "end of the filler"
+    sent=0
+    while true; do
+        if [ "$("$cli" read alice --limit 2000 | grep -c "send a gif")" -gt "$sent" ]; then
+            sent=$((sent + 1))
+            cp ios/Tests/moving.gif "$work/moving$sent.gif"
+            "$cli" send-file alice "$work/moving$sent.gif"
+        fi
+        sleep 1
+    done
 }
 bob > "$work/bob.log" 2>&1 &
 pids+=($!)

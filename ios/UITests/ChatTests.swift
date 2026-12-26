@@ -852,7 +852,7 @@ final class ChatTests: XCTestCase {
         let bottom = app.textViews["message"].frame.minY
         func look(_ element: XCUIElementSnapshot) {
             let words = element.label
-            if words.hasPrefix("filler") || words == "send a gif" || words == "moving.gif" || words.hasPrefix("long"),
+            if words.hasPrefix("filler") || words == "send a gif" || words.hasPrefix("moving") || words.hasPrefix("end of") || words == "Seen" || words.hasPrefix("long"),
                element.frame.maxY > 130, element.frame.minY < bottom { found += 1 }
             element.children.forEach(look)
         }
@@ -861,7 +861,8 @@ final class ChatTests: XCTestCase {
     }
 
     /// EXPERIMENT (branch blank-try): how often answering a message leaves the
-    /// chat blank, with four ways of building it, and what brings it back.
+    /// chat blank after a way up to its first message and back, with three
+    /// ways of building it, and what brings it back.
     func testBlank() {
         let began = Date()
         signUpAndChat()
@@ -869,19 +870,14 @@ final class ChatTests: XCTestCase {
         message.tap()
         message.typeText("send lots")
         app.buttons["Send"].tap()
-        wait(app.scrollViews.staticTexts["filler 230"], 900)
-        message.tap()
-        message.typeText("send a gif")
-        app.buttons["Send"].tap()
-        let gif = app.scrollViews.buttons["moving.gif"].firstMatch
-        wait(gif, 60)
+        wait(app.scrollViews.staticTexts["end of the filler"], 1500)
         var tally: [String: (Int, Int)] = [:]
         var told: [String] = []
-        let ways = ["A", "B", "C", "D"]
-        let first = Int.random(in: 0..<4)
-        var round = 0
-        while Date().timeIntervalSince(began) < 58 * 60 {
-            let way = ways[(first + round) % 4]
+        let ways = ["A", "B", "D"]
+        let start = Int.random(in: 0..<3)
+        var round = 0, gifs = 0
+        while Date().timeIntervalSince(began) < 130 * 60 {
+            let way = ways[(start + round) % 3]
             round += 1
             app.terminate()
             app.launchEnvironment["TETHER_TEST_LIST"] = way
@@ -889,65 +885,54 @@ final class ChatTests: XCTestCase {
             wait(app.staticTexts["bob"])
             app.staticTexts["bob"].firstMatch.tap()
             wait(message)
-            wait(gif, 60)
             sleep(2)
             message.tap()
             sleep(1)
-            // Up a good way and back down, so that rows it hasn't measured are guessed.
-            if round / 4 % 2 == 1 {
-                let from = app.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.2))
-                for _ in 1...6 {
-                    from.press(forDuration: 0.01, thenDragTo: from.withOffset(CGVector(dx: 0, dy: 230)), withVelocity: .fast, thenHoldForDuration: 0)
+            // Once with rows it has yet to measure on the way, once with all of them known.
+            for lap in 1...2 {
+                // As olderMessagesLoad does.
+                let first = app.scrollViews.staticTexts["hello from the iPhone"]
+                let from = app.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.15))
+                var flicks = 0
+                for _ in 1...150 where !first.exists {
+                    from.press(forDuration: 0.01, thenDragTo: from.withOffset(CGVector(dx: 0, dy: 250)), withVelocity: .fast, thenHoldForDuration: 0)
+                    flicks += 1
                 }
-                let down = app.buttons["Go to the Newest Message"]
-                if down.waitForExistence(timeout: 5) { down.tap() }
-                sleep(2)
-            }
-            for n in 1...6 {
-                guard gif.exists, gif.isHittable else {
-                    Self.log.notice("test \(way, privacy: .public) round \(round) \(n): the gif isn't there")
-                    shot("lost \(way) \(round) \(n)")
-                    break
+                Self.log.notice("test \(way, privacy: .public) round \(round): lap \(lap): at the first after \(flicks)")
+                // As gifMoves does.
+                message.tap()
+                message.typeText("send a gif")
+                gifs += 1
+                app.buttons["Send"].tap()
+                let gif = app.buttons["moving\(gifs).gif"]
+                guard gif.waitForExistence(timeout: 60) else {
+                    Self.log.notice("test \(way, privacy: .public) round \(round): the gif isn't there")
+                    shot("lost \(way) \(round)")
+                    continue
                 }
-                gif.press(forDuration: 1)
-                let reply = app.buttons["Reply"]
-                guard reply.waitForExistence(timeout: 8) else { continue }
-                Self.log.notice("test \(way, privacy: .public) round \(round) \(n): reply")
-                reply.tap()
-                usleep(1_200_000)
-                let rows = rowsOnScreen()
-                tally[way, default: (0, 0)].0 += 1
-                if rows == 0 {
-                    tally[way, default: (0, 0)].1 += 1
-                    shot("blank \(way) \(round) \(n)")
-                    var story = "\(way) round \(round) \(n) blank"
-                    Self.log.notice("test \(story, privacy: .public)")
-                    let back = { (what: String) -> Bool in
-                        guard self.rowsOnScreen() > 0 else { return false }
-                        story += ", back after \(what)"
-                        return true
+                sleep(3)
+                for _ in 1...3 { _ = gif.screenshot().pngRepresentation; usleep(300_000) }
+                for n in 1...3 {
+                    guard gif.exists, gif.isHittable else { break }
+                    gif.press(forDuration: 1)
+                    let reply = app.buttons["Reply"]
+                    guard reply.waitForExistence(timeout: 8) else { continue }
+                    Self.log.notice("test \(way, privacy: .public) round \(round) \(n): reply")
+                    reply.tap()
+                    _ = app.buttons["Cancel Reply"].waitForExistence(timeout: 10)
+                    sleep(1)
+                    let rows = rowsOnScreen()
+                    tally[way, default: (0, 0)].0 += 1
+                    if rows == 0 {
+                        tally[way, default: (0, 0)].1 += 1
+                        shot("blank \(way) \(round) \(n)")
+                        told.append("\(way) round \(round) \(n) blank")
+                        Self.log.notice("test \(way, privacy: .public) round \(round) \(n): BLANK")
                     }
-                    sleep(3)
-                    if !back("3 s") {
-                        message.typeText("x")
-                        usleep(500_000)
-                        if !back("a letter") {
-                            app.buttons["Cancel Reply"].tap()
-                            sleep(1)
-                            if !back("no more reply") {
-                                let from = app.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.25))
-                                from.press(forDuration: 0.05, thenDragTo: from.withOffset(CGVector(dx: 0, dy: 60)), withVelocity: .slow, thenHoldForDuration: 0.2)
-                                sleep(1)
-                                if !back("a small drag") { story += ", not back" }
-                            }
-                        }
-                    }
-                    Self.log.notice("test \(story, privacy: .public)")
-                    told.append(story)
+                    let cancel = app.buttons["Cancel Reply"]
+                    if cancel.exists { cancel.tap() }
+                    usleep(600_000)
                 }
-                let cancel = app.buttons["Cancel Reply"]
-                if cancel.exists { cancel.tap() }
-                usleep(600_000)
             }
         }
         let report = tally.sorted { $0.key < $1.key }.map { "\($0.key): \($0.value.1) of \($0.value.0) blank" }.joined(separator: ", ") + "\n" + told.joined(separator: "\n")

@@ -5,7 +5,7 @@ import PhotosUI
 import SwiftUI
 
 /// EXPERIMENT (branch blank-try): why a chat can go blank.
-/// A as it is, B with its end inside the lazy stack, C as A but looked after, D without gliding.
+/// A as it is, B with its end inside the lazy stack, D without gliding. When it's blank, each is brought back.
 @MainActor
 final class Try {
     static let way = ProcessInfo.processInfo.environment["TETHER_TEST_LIST"] ?? "A"
@@ -14,13 +14,18 @@ final class Try {
     static var there: Set<String> = []
     static var seen: Set<String> = []
     static var before = ""
+    /// Where the last row ends in the chat, and how high the lazy stack is.
+    static var lastEnds: CGFloat = 0
+    static var stack: CGFloat = 0
     static func say(_ text: String) { log.notice("\(way, privacy: .public) \(text, privacy: .public)") }
 }
 
 private struct Sees: ViewModifier {
     let id: String
+    let last: Bool
     func body(content: Content) -> some View {
         let told = content
+            .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named("chat")).maxY } action: { if last { Try.lastEnds = $0 } }
             .onAppear { Try.there.insert(id) }
             .onDisappear { Try.there.remove(id) }
         if #available(iOS 18, *) {
@@ -88,6 +93,8 @@ struct ChatView: View {
     /// a way to tell when it has.
     @State private var opening = true
     @State private var place = Place()
+    /// EXPERIMENT: the list is built anew when this changes.
+    @State private var anew = 0
     private static let page: UInt32 = 300
     /// Opening a chat, at most this many are loaded to show where you left off.
     private static let mostUnread: UInt32 = 2000
@@ -106,6 +113,7 @@ struct ChatView: View {
                         // One view for each, whatever it has over it: SwiftUI
                         // has to lay out all of them to count them otherwise,
                         // at every change.
+                        let lastRow = rows.last?.id
                         ForEach(rows) { shown in
                             VStack(alignment: .leading, spacing: 0) {
                                 if shown.day != nil || shown.new { ChatDivider(day: shown.day, new: shown.new) }
@@ -120,21 +128,24 @@ struct ChatView: View {
                                     actions: actions
                                 )
                             }
-                            .modifier(Sees(id: shown.id))
+                            .modifier(Sees(id: shown.id, last: shown.id == lastRow))
                         }
                         if Try.way == "B" { Color.clear.frame(height: 12).id(FollowNewest.end) }
                     }
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { Try.stack = $0 }
                     .padding(.top, 12)
                     // What the chat scrolls to: the same place as its scroll
                     // anchor, or the two would pull against each other.
                     if Try.way != "B" { Color.clear.frame(height: 12).id(FollowNewest.end) }
                 }
+                .coordinateSpace(.named("chat"))
+                .id(anew)
             }
             .defaultScrollAnchor(.bottom)
             .scrollDismissesKeyboard(.interactively)
             .modifier(FollowNewest(
                 newest: messages.last, leftOff: leftOff, goneDown: goneDown, scroll: scroll, place: place,
-                following: $following, away: $away, atEnd: $atEnd, opening: $opening, lastRow: rows.last?.id
+                following: $following, away: $away, atEnd: $atEnd, opening: $opening, lastRow: rows.last?.id, anew: $anew
             ))
             .onChange(of: replyingTo?.id) { Try.say("replying \(replyingTo != nil)") }
             .overlay(alignment: .bottomTrailing) {
@@ -687,6 +698,7 @@ private struct FollowNewest: ViewModifier {
     @Binding var atEnd: Bool
     @Binding var opening: Bool
     let lastRow: String?
+    @Binding var anew: Int
     /// The first messages came.
     @State private var begun = false
     /// On its way to the newest message, for as long as it takes: on a busy phone that can be seconds.
@@ -794,7 +806,7 @@ private struct FollowNewest: ViewModifier {
                 .onScrollGeometryChange(for: [CGFloat].self) {
                     [$0.contentOffset.y, $0.contentSize.height, $0.containerSize.height, $0.contentInsets.top, $0.contentInsets.bottom, $0.visibleRect.minY, $0.visibleRect.maxY].map { ($0 * 10).rounded() / 10 }
                 } action: { _, now in
-                    Try.say("geometry offset \(now[0]) content \(now[1]) box \(now[2]) insets \(now[3]) \(now[4]) shows \(now[5]) to \(now[6]) rows \(Try.there.count) \(Try.seen.count)")
+                    Try.say("geometry offset \(now[0]) content \(now[1]) box \(now[2]) insets \(now[3]) \(now[4]) shows \(now[5]) to \(now[6]) rows \(Try.there.count) \(Try.seen.count) stack \(Int(Try.stack)) last ends \(Int(Try.lastEnds))")
                 }
                 .task { await watch() }
                 .onScrollGeometryChange(for: Bool.self) { $0.short > $0.containerSize.height / 2 } action: { _, now in
@@ -837,11 +849,11 @@ private struct FollowNewest: ViewModifier {
         var blankFor = 0
         while !Task.isCancelled {
             try? await Task.sleep(for: .milliseconds(50))
-            let now = "rows \(Try.there.count) \(Try.seen.count) following \(following) opening \(opening) short \(Int(place.short))"
+            let now = "rows \(Try.there.count) \(Try.seen.count) following \(following) opening \(opening) short \(Int(place.short)) stack \(Int(Try.stack)) last ends \(Int(Try.lastEnds))"
             if now != Try.before { Try.before = now; Try.say(now) }
             guard newest != nil, !opening else { continue }
             blankFor = Try.there.isEmpty || Try.seen.isEmpty ? blankFor + 1 : 0
-            guard Try.way == "C", let lastRow else { continue }
+            guard let lastRow else { continue }
             switch blankFor {
             case 3:
                 Try.say("heal 1: to the last row")
@@ -852,7 +864,10 @@ private struct FollowNewest: ViewModifier {
                 try? await Task.sleep(for: .milliseconds(30))
                 toNewest(animated: false)
             case 15:
-                Try.say("heal 3: gave up")
+                Try.say("heal 3: the list anew")
+                anew += 1
+            case 25:
+                Try.say("heal 4: gave up")
             default: break
             }
         }
