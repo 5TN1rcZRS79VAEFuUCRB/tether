@@ -43,10 +43,10 @@ impl Most {
 const SMALLER_AFTER: Duration = Duration::from_secs(3);
 const NONE_AFTER: Duration = Duration::from_secs(10);
 
-/// How long a screen must come in half or a quarter of what's asked for before
-/// it's taken for a window that has shrunk by just that much. It's more likely
-/// that the connection holds it back, or that the server begins with it.
-const SHRUNK_AFTER: Duration = Duration::from_secs(10);
+/// How long a screen must come in another of its three sizes than is asked for
+/// before it's taken for a window that is just that big. It's more likely that
+/// the server begins with it, or that the connection holds it back.
+const BELIEVED_AFTER: Duration = Duration::from_secs(5);
 
 /// How much is asked for of one video: all of it, half or a quarter.
 #[derive(Default)]
@@ -59,6 +59,8 @@ pub struct Asked {
     smaller: Option<Instant>,
     /// The shorter side of the whole picture; 0 until it's known.
     whole: i32,
+    /// As its sender has said.
+    said: i32,
     /// What it would be if just what's asked for came, and since when.
     doubted: Option<(i32, Instant)>,
     /// The same for what comes now, and for what may come at best.
@@ -78,19 +80,29 @@ impl Asked {
     /// is asked for than needed.
     pub fn arrives(&mut self, size: i32, now: Instant) {
         self.comes = size;
-        let parts = match self.told {
+        if self.told == Some(Most::Nothing) {
             // It was asked for before that.
-            Some(Most::Nothing) => return,
-            Some(Most::Quarter | Most::Few) => 4,
-            Some(Most::Half) => 2,
-            Some(Most::Whole) | None => 1,
-        };
-        let whole = size * parts;
-        // What its sender said may be wrong, but not what has come before.
-        self.doubted = (self.best > 0 && is_part(size, self.whole)).then_some((whole, now));
+            return;
+        }
+        let whole = size * self.parts();
+        self.doubted = (!self.is_as_asked() && is_part(size, self.whole)).then_some((whole, now));
         if self.doubted.is_none() {
             self.takes_for_whole(whole);
         }
+    }
+
+    /// The whole is that many times as big as what's asked for.
+    fn parts(&self) -> i32 {
+        match self.told {
+            Some(Most::Quarter | Most::Few) => 4,
+            Some(Most::Half) => 2,
+            _ => 1,
+        }
+    }
+
+    /// Whether what comes is that, as far as the whole is known.
+    fn is_as_asked(&self) -> bool {
+        (self.comes * self.parts() - self.whole).abs() <= self.parts()
     }
 
     fn takes_for_whole(&mut self, whole: i32) {
@@ -101,9 +113,14 @@ impl Asked {
         }
     }
 
-    /// How big the whole picture is, if somebody has said so.
-    pub fn is(&mut self, whole: i32) {
-        self.whole = whole;
+    /// How big the whole picture is, as its sender has said, if it has. A
+    /// shared window may have another size by now, so there it's only for the
+    /// beginning.
+    pub fn is(&mut self, whole: i32, screen: bool) {
+        if whole > 0 && (!screen || !self.known()) {
+            self.whole = whole;
+        }
+        self.said = whole;
     }
 
     /// Whether it's known how big it is.
@@ -113,11 +130,14 @@ impl Asked {
 
     /// It's shown at `size` now, on its shorter side.
     pub fn shown(&mut self, size: i32, screen: bool, now: Instant) {
-        if let Some((whole, since)) = self.doubted
-            && now - since >= SHRUNK_AFTER
-        {
-            self.doubted = None;
-            self.takes_for_whole(whole);
+        if let Some((whole, since)) = self.doubted {
+            if self.is_as_asked() {
+                // By now it is.
+                self.arrives(self.comes, now);
+            } else if now - since >= BELIEVED_AFTER {
+                self.doubted = None;
+                self.takes_for_whole(whole);
+            }
         }
         if !self.known() {
             if self.wanted == Some(Most::Nothing) {
@@ -144,9 +164,8 @@ impl Asked {
         let less = match self.wanted {
             Some(before) => enough < before,
             // It may not have its place yet, and the first pictures of a screen
-            // not the size it'll get to; before they come, that's as its sender
-            // said.
-            None => enough == Most::Nothing || (screen && enough != Most::Whole && self.comes > 0),
+            // not the size it'll get to, unless that's as its sender said.
+            None => enough == Most::Nothing || (screen && enough != Most::Whole && self.whole != self.said),
         };
         let patience = if enough == Most::Nothing { NONE_AFTER } else { SMALLER_AFTER };
         if less && now - *self.smaller.get_or_insert(now) < patience {
@@ -179,6 +198,9 @@ impl Asked {
             return None;
         }
         let ask = self.wanted().min(most);
+        if ask == Most::Nothing {
+            self.doubted = None;
+        }
         (self.told.replace(ask) != Some(ask)).then_some(ask)
     }
 }
@@ -196,7 +218,7 @@ mod tests {
     impl Shown {
         fn new(whole: i32) -> Self {
             let mut asked = Asked::default();
-            asked.is(whole);
+            asked.is(whole, true);
             Self { asked, now: Instant::now() }
         }
 
@@ -279,8 +301,11 @@ mod tests {
     #[test]
     fn the_server_may_begin_with_another_size() {
         let mut shown = Shown::new(1080);
-        assert_eq!(shown.change(500, true), Some(Most::Half));
+        shown.arrives(270);
+        assert_eq!(shown.asked.sizes(), (270, 0), "nobody knows yet");
+        assert_eq!(shown.change(500, true), Some(Most::Half), "at once");
         shown.arrives(540);
+        assert_eq!(shown.asked.sizes(), (540, 1080));
         // It's subscribed to anew.
         shown.asked.forgotten();
         for begins_with in [270, 1080] {
@@ -293,7 +318,6 @@ mod tests {
         // The window has shrunk by half.
         shown.arrives(270);
         assert_eq!(shown.settle(500, true), None);
-        assert_eq!(shown.settle(500, true), None);
         assert_eq!(shown.settle(500, true), Some(Most::Whole));
         shown.arrives(540);
         assert_eq!(shown.settle(500, true), None);
@@ -305,6 +329,23 @@ mod tests {
         assert_eq!(shown.settle(300, true), Some(Most::Half));
         shown.arrives(200);
         assert_eq!(shown.change(300, true), Some(Most::Whole), "at once");
+    }
+
+    #[test]
+    fn what_comes_by_itself_may_be_the_right_size() {
+        let mut shown = Shown::new(1080);
+        shown.arrives(540);
+        assert_eq!(shown.change(500, true), Some(Most::Half));
+        for _ in 0..4 {
+            assert_eq!(shown.settle(500, true), None);
+        }
+        assert_eq!(shown.asked.sizes(), (540, 1080));
+        // It was hidden before the right one came.
+        assert_eq!(shown.change(200, true), None);
+        assert_eq!(shown.settle(200, true), Some(Most::Quarter));
+        assert_eq!(shown.asked.ask(Most::Nothing), Some(Most::Nothing));
+        shown.now += BELIEVED_AFTER;
+        assert_eq!(shown.change(500, true), Some(Most::Half));
     }
 
     #[test]

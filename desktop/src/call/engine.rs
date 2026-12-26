@@ -622,8 +622,13 @@ impl Engine {
                                 let slot = slot.clone();
                                 send(Update::VideoStarted { identity: identity.clone(), screen, slot }).await;
                             }
-                            // The server has forgotten which size was enough.
-                            self.asked.lock().unwrap().entry(video.sid()).or_default().forgotten();
+                            {
+                                let mut all = self.asked.lock().unwrap();
+                                let asked = all.entry(video.sid()).or_default();
+                                asked.is(whole(&publication).unwrap_or_default(), screen);
+                                // The server has forgotten which size was enough.
+                                asked.forgotten();
+                            }
                             self.ask_for(&publication);
                             if publication.is_muted() {
                                 send(Update::VideoPaused { identity: identity.clone(), screen, paused: true }).await;
@@ -1398,13 +1403,11 @@ impl Engine {
             let now = Instant::now();
             let mut all = self.asked.lock().unwrap();
             let asked = all.entry(sid).or_default();
+            let whole = whole(&publication);
+            asked.is(whole.unwrap_or_default(), screen);
             if size == 0 {
                 asked.want(Most::Nothing, screen, now);
-            } else if publication.simulcasted() && !is_phones_screen(&publication) {
-                let TrackDimension(width, height) = publication.dimension();
-                if !screen && width.min(height) > 0 {
-                    asked.is(width.min(height) as i32);
-                }
+            } else if whole.is_some() {
                 asked.shown(size, screen, now);
             } else {
                 // There's nothing smaller.
@@ -1647,6 +1650,13 @@ fn source(publication: &RemoteTrackPublication) -> Source {
 
 fn is_phones_screen(publication: &RemoteTrackPublication) -> bool {
     source(publication) == Source::Screen { computer: false }
+}
+
+/// How big a video is on its shorter side, as its sender says; none if there's
+/// nothing smaller to ask for.
+fn whole(publication: &RemoteTrackPublication) -> Option<i32> {
+    let TrackDimension(width, height) = publication.dimension();
+    (publication.simulcasted() && !is_phones_screen(publication)).then_some(width.min(height) as i32)
 }
 
 /// How often the log says how sound and video are getting there.

@@ -401,13 +401,9 @@ impl Track {
         self.is_said_to_be(video);
     }
 
-    /// As big as its sender said. A shared window may have another size by now,
-    /// so there it's only for the beginning.
+    /// As big as its sender said.
     fn is_said_to_be(&mut self, video: &CallTrack) {
-        let whole = video.width.min(video.height) as i32;
-        if whole > 0 && (video.source == CallSource::Camera || !self.asked.known()) {
-            self.asked.is(whole);
-        }
+        self.asked.is(video.width.min(video.height) as i32, video.source == CallSource::Screen);
     }
 
     /// How much of a video there's a use for.

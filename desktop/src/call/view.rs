@@ -962,8 +962,9 @@ impl CallWindow {
         let Some(tile) = tile.filter(|tile| tile.child.is_mapped() && !out_of_sight(&tile.child)) else { return 0 };
         let (width, height) = (tile.child.width(), tile.child.height());
         let aspect = tile.picture.paintable().map(|picture| picture.intrinsic_aspect_ratio());
-        // Until the first one is here it could be any shape: rather too big.
-        let size = match aspect.filter(|aspect| *aspect > 0.0) {
+        // Until the first one is here a camera could be any shape: rather too
+        // big. Most screens are wide.
+        let size = match aspect.filter(|aspect| *aspect > 0.0).or(screen.then_some(16.0 / 9.0)) {
             Some(aspect) if tile.picture.content_fit() == gtk::ContentFit::Cover => {
                 filled_short_side(width, height, aspect)
             }
