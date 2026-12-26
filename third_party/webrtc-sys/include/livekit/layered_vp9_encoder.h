@@ -140,6 +140,8 @@ class SizeChooser {
   void Forget();
 
   std::vector<int> pixels_;
+  // It hasn't run for long enough with these to know what they get.
+  bool started_ = false;
   size_t sizes_ = 1;
   size_t given_ = 1;
   int64_t bits_ = 0;

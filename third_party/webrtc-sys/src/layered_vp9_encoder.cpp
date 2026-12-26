@@ -199,6 +199,9 @@ void SizeChooser::Start(std::vector<int> pixels) {
   pixels_ = std::move(pixels);
   given_ = pixels_.size();
   Send(drawn_ || still_ ? given_ : Best());
+  // If it's fewer than before, that's not because they were too big.
+  too_few_ = 0;
+  started_ = true;
 }
 
 void SizeChooser::Give(int64_t bits, size_t sizes) {
@@ -207,8 +210,12 @@ void SizeChooser::Give(int64_t bits, size_t sizes) {
     return;
   }
   given_ = std::min(sizes, pixels_.size());
-  if (!drawn_ && !still_ && !Knows() && given_ != sizes_) {
-    Send(given_);
+  if (drawn_ || still_) {
+    return;
+  }
+  // Right after the start it's still what there was for the sizes of before.
+  if (Knows() ? started_ && Best() > sizes_ : given_ != sizes_) {
+    Send(Best());
   }
 }
 
@@ -252,6 +259,7 @@ void SizeChooser::Look(int64_t took, int roughness) {
   }
   const int64_t age = *last_ - *since_;
   if (age >= kSettles) {
+    started_ = false;
     looks_ = std::min(looks_ + 1, kLooks);
     if (took > 0) {
       if (!roughness_) {
