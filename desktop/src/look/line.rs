@@ -1,0 +1,712 @@
+//! One line, and everybody is on it, one after the other. It sags between the
+//! pictures and trembles when somebody talks, and when somebody is pulled at,
+//! it takes the neighbours along. This is how it moves, and how it's drawn;
+//! the widgets with the pictures (`rope.rs`, and the stage of a call) say
+//! where everybody belongs.
+
+use gtk::{gdk, graphene, gsk, prelude::*};
+
+use super::{
+    Hue,
+    knot::{Hitch, hitch},
+};
+
+pub type Point = (f64, f64);
+
+/// Where somebody belongs.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Seat {
+    /// The middle.
+    pub at: Point,
+    pub width: f64,
+    /// None: it's round.
+    pub height: Option<f64>,
+    /// The sides where the line comes in and where it goes on, as directions.
+    pub into: Point,
+    pub out: Point,
+}
+
+impl Seat {
+    pub fn round(at: Point, width: f64) -> Self {
+        Self { at, width, height: None, into: (-1.0, 0.0), out: (1.0, 0.0) }
+    }
+
+    /// The line comes from above and goes on below.
+    pub fn upright(self) -> Self {
+        Self { into: (0.0, -1.0), out: (0.0, 1.0), ..self }
+    }
+
+    fn high(&self) -> f64 {
+        self.height.unwrap_or(self.width)
+    }
+}
+
+/// Who's on the line.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Tied {
+    pub id: String,
+    pub hue: Option<Hue>,
+    /// Not there yet, or somebody still to come: with dots.
+    pub away: bool,
+}
+
+/// Somebody, and where they are at the moment.
+struct Knot {
+    who: Tied,
+    seat: Seat,
+    at: Point,
+    speed: Point,
+    /// How loud they are, from 0 to 1, and what that's going towards.
+    loud: f64,
+    louder: f64,
+    /// From 0, when they've just come, to 1.
+    grown: f64,
+    /// The pointer is over it, from 0 to 1.
+    raised: f64,
+    over: bool,
+    held: Option<Point>,
+    /// So not all sway alike.
+    seed: f64,
+    /// Not a person but where the line comes from or goes on to.
+    end: bool,
+    new: bool,
+}
+
+/// A piece of the line between two of them.
+#[derive(Default, Clone)]
+struct Link {
+    /// How far its middle is from the straight way.
+    off: Point,
+    speed: Point,
+    /// How long it is without being pulled.
+    rest: f64,
+    middle: Option<Point>,
+    /// It goes around, from one row to the next.
+    turn: bool,
+    between: (String, String),
+}
+
+/// How everybody is at a moment, for the widget that shows them.
+pub struct Place {
+    pub at: Point,
+    pub width: f64,
+    pub height: f64,
+    /// 1 when it's as large as it should be.
+    pub scale: f64,
+    pub loud: f64,
+}
+
+pub struct Line {
+    knots: Vec<Knot>,
+    links: Vec<Link>,
+    /// How thick it is, and how much longer than the straight way.
+    pub thick: f64,
+    pub slack: f64,
+    /// Behind it, for the gaps in the knots.
+    pub ground: gdk::RGBA,
+    hitch: Option<(f64, Hitch)>,
+    time: f64,
+    size: Point,
+}
+
+const START: &str = "\u{1}";
+const END: &str = "\u{2}";
+
+fn length((x, y): Point) -> f64 {
+    x.hypot(y)
+}
+
+fn mix(a: f64, b: f64, part: f64) -> f64 {
+    a + (b - a) * part
+}
+
+fn point((x, y): Point) -> graphene::Point {
+    graphene::Point::new(x as f32, y as f32)
+}
+
+impl Line {
+    pub fn new(thick: f64, slack: f64, ground: gdk::RGBA) -> Self {
+        Self { knots: Vec::new(), links: Vec::new(), thick, slack, ground, hitch: None, time: 0.0, size: (0.0, 0.0) }
+    }
+
+    fn find(&self, id: &str) -> Option<&Knot> {
+        self.knots.iter().find(|knot| knot.who.id == id)
+    }
+
+    fn find_mut(&mut self, id: &str) -> Option<&mut Knot> {
+        self.knots.iter_mut().find(|knot| knot.who.id == id)
+    }
+
+    /// Everybody who should be on it, in their order, where they belong, and
+    /// where the line comes from and goes on to. With `calm` they're there at
+    /// once.
+    pub fn set(
+        &mut self,
+        size: Point,
+        people: &[(Tied, Seat)],
+        start: Option<(Point, Option<Hue>)>,
+        end: Option<(Point, Option<Hue>)>,
+        calm: bool,
+    ) {
+        self.size = size;
+        let first = !self.knots.iter().any(|knot| !knot.end);
+        let mut before = std::mem::take(&mut self.knots);
+        let mut take = |who: &Tied, seat: &Seat, at: usize| {
+            let known = before.iter().position(|knot| knot.who.id == who.id).map(|at| before.swap_remove(at));
+            match known {
+                Some(mut knot) => {
+                    knot.who = who.clone();
+                    knot.seat = *seat;
+                    knot
+                }
+                None => Knot {
+                    who: who.clone(),
+                    seat: *seat,
+                    at: seat.at,
+                    speed: (0.0, 0.0),
+                    loud: 0.0,
+                    louder: 0.0,
+                    // One after the other, the first time.
+                    grown: if first { -0.16 * at as f64 } else { 0.0 },
+                    raised: 0.0,
+                    over: false,
+                    held: None,
+                    seed: at as f64 * 3.7 + 1.0,
+                    end: false,
+                    new: true,
+                },
+            }
+        };
+        let end_of_line = |id: &str, (at, hue): (Point, Option<Hue>)| Knot {
+            who: Tied { id: id.into(), hue, away: false },
+            seat: Seat::round(at, 0.0),
+            at,
+            speed: (0.0, 0.0),
+            loud: 0.0,
+            louder: 0.0,
+            grown: 1.0,
+            raised: 0.0,
+            over: false,
+            held: None,
+            seed: 0.0,
+            end: true,
+            new: false,
+        };
+        let mut knots: Vec<Knot> = start.map(|start| end_of_line(START, start)).into_iter().collect();
+        knots.extend(people.iter().enumerate().map(|(at, (who, seat))| take(who, seat, at)));
+        knots.extend(end.map(|end| end_of_line(END, end)));
+        self.knots = knots;
+        let mut old = std::mem::take(&mut self.links);
+        self.links = (1..self.knots.len())
+            .map(|at| {
+                let (a, b) = (&self.knots[at - 1], &self.knots[at]);
+                let between = (a.who.id.clone(), b.who.id.clone());
+                let known = old.iter().position(|link| link.between == between).map(|at| old.swap_remove(at));
+                let mut link = known.unwrap_or_else(|| Link { between, ..Link::default() });
+                link.turn = !a.end && !b.end && a.seat.out.0 * b.seat.into.0 + a.seat.out.1 * b.seat.into.1 > 0.0;
+                link
+            })
+            .collect();
+        for at in 0..self.links.len() {
+            let (from, to) = self.tips(at, true);
+            let straight = length((to.0 - from.0, to.1 - from.1));
+            self.links[at].rest = straight * if self.links[at].turn { 1.25 } else { self.slack };
+        }
+        if calm {
+            self.settle();
+        }
+        for knot in &mut self.knots {
+            knot.new = false;
+        }
+    }
+
+    /// Everything is where it belongs, at once.
+    pub fn settle(&mut self) {
+        for knot in &mut self.knots {
+            knot.at = knot.seat.at;
+            knot.speed = (0.0, 0.0);
+            knot.grown = 1.0;
+            knot.raised = 0.0;
+            knot.held = None;
+        }
+        for at in 0..self.links.len() {
+            let (from, to) = self.tips(at, false);
+            let link = &mut self.links[at];
+            link.off = hang(link, from, to);
+            link.speed = (0.0, 0.0);
+            link.middle = None;
+        }
+    }
+
+    pub fn place(&self, id: &str) -> Option<Place> {
+        self.find(id).map(|knot| Place {
+            at: knot.at,
+            width: knot.seat.width,
+            height: knot.seat.high(),
+            scale: knot.scale(),
+            loud: knot.loud,
+        })
+    }
+
+    pub fn set_loud(&mut self, id: &str, loud: f64) {
+        if let Some(knot) = self.find_mut(id) {
+            knot.louder = loud.clamp(0.0, 1.0);
+        }
+    }
+
+    pub fn set_over(&mut self, id: Option<&str>) {
+        for knot in &mut self.knots {
+            knot.over = Some(knot.who.id.as_str()) == id;
+        }
+    }
+
+    /// Hold somebody there, or let go.
+    pub fn hold(&mut self, id: &str, at: Option<Point>) {
+        if let Some(knot) = self.find_mut(id) {
+            knot.held = at;
+        }
+    }
+
+    /// Give the line a push where somebody is.
+    pub fn pluck(&mut self, id: &str, power: f64) {
+        if let Some(knot) = self.find_mut(id) {
+            knot.speed.1 += power * 0.6;
+        }
+        for link in self.links.iter_mut().filter(|link| link.between.0 == id || link.between.1 == id) {
+            link.speed.1 += power;
+        }
+    }
+
+    /// The pointer went from there to there: what it crossed trembles.
+    pub fn crossed(&mut self, from: Point, to: Point) -> bool {
+        let side = |a: Point, b: Point, c: Point| (b.0 - a.0) * (c.1 - a.1) - (b.1 - a.1) * (c.0 - a.0);
+        let mut any = false;
+        for at in 0..self.links.len() {
+            let points = self.points(at, 12);
+            let hit = points.windows(2).any(|pair| {
+                side(from, to, pair[0]) * side(from, to, pair[1]) < 0.0
+                    && side(pair[0], pair[1], from) * side(pair[0], pair[1], to) < 0.0
+            });
+            if hit {
+                let link = &mut self.links[at];
+                link.speed.0 += ((to.0 - from.0) * 14.0).clamp(-420.0, 420.0);
+                link.speed.1 += ((to.1 - from.1) * 14.0).clamp(-420.0, 420.0);
+                any = true;
+            }
+        }
+        any
+    }
+
+    /// `passed` seconds later; `sway` from 0 to 1 is how much they move by
+    /// themselves. Returns whether anything still moves.
+    pub fn step(&mut self, passed: f64, sway: f64) -> bool {
+        let passed = passed.clamp(0.0, 0.03);
+        self.time += passed;
+        let time = self.time;
+        let mut busy = sway > 0.0;
+        // How far each piece is pulled, and where to.
+        let pulls: Vec<(f64, Point)> = (0..self.links.len())
+            .map(|at| {
+                let (from, to) = self.tips(at, false);
+                let way = (to.0 - from.0, to.1 - from.1);
+                let far = length(way).max(1.0);
+                ((far - self.links[at].rest).max(0.0), (way.0 / far, way.1 / far))
+            })
+            .collect();
+        for at in 0..self.knots.len() {
+            let mut force = (0.0, 0.0);
+            // The link before this one ends here, the one after begins here.
+            for (link, sign) in [(at.checked_sub(1), -1.0), (Some(at), 1.0)] {
+                if let Some((pull, way)) = link.and_then(|link| pulls.get(link)) {
+                    force = (force.0 + sign * way.0 * pull * 170.0, force.1 + sign * way.1 * pull * 170.0);
+                }
+            }
+            let knot = &mut self.knots[at];
+            if knot.end {
+                continue;
+            }
+            let (mut to, mut stiff, mut damp) = (knot.seat.at, 70.0, 10.0);
+            if let Some(held) = knot.held {
+                (to, stiff, damp) = (held, 420.0, 34.0);
+            } else {
+                to.0 += sway * (time * 0.55 + knot.seed).sin() * 3.0;
+                to.1 += sway * (time * 0.8 + knot.seed * 1.7).sin() * 4.0 - knot.loud * 3.0;
+            }
+            force.0 += (to.0 - knot.at.0) * stiff - knot.speed.0 * damp;
+            force.1 += (to.1 - knot.at.1) * stiff - knot.speed.1 * damp;
+            knot.speed = (knot.speed.0 + force.0 * passed, knot.speed.1 + force.1 * passed);
+            knot.at = (knot.at.0 + knot.speed.0 * passed, knot.at.1 + knot.speed.1 * passed);
+            let quick = if knot.louder > knot.loud { 16.0 } else { 7.0 };
+            knot.loud += (knot.louder - knot.loud) * (passed * quick).min(1.0);
+            knot.grown = (knot.grown + passed * 3.4).min(1.0);
+            let raised = if knot.over { 1.0 } else { 0.0 };
+            knot.raised += (raised - knot.raised) * (passed * 18.0).min(1.0);
+            let far = (knot.at.0 - to.0).abs() + (knot.at.1 - to.1).abs();
+            busy |= knot.held.is_some()
+                || knot.grown < 1.0
+                || knot.loud > 0.02
+                || (raised - knot.raised).abs() > 0.02
+                || far > 0.15
+                || knot.speed.0.abs() + knot.speed.1.abs() > 0.6;
+        }
+        for (at, (pull, _)) in pulls.iter().enumerate() {
+            let (from, to) = self.tips(at, false);
+            let link = &mut self.links[at];
+            let wanted = hang(link, from, to);
+            let middle = ((from.0 + to.0) / 2.0, (from.1 + to.1) / 2.0);
+            // It's slow to follow when its ends move.
+            if let Some(before) = link.middle {
+                link.off.0 -= (middle.0 - before.0).clamp(-30.0, 30.0) * 0.5;
+                link.off.1 -= (middle.1 - before.1).clamp(-30.0, 30.0) * 0.5;
+            }
+            link.middle = Some(middle);
+            let stiff = 90.0 + pull * 9.0;
+            link.speed.0 += ((wanted.0 - link.off.0) * stiff - link.speed.0 * 4.6) * passed;
+            link.speed.1 += ((wanted.1 - link.off.1) * stiff - link.speed.1 * 4.6) * passed;
+            link.off = (link.off.0 + link.speed.0 * passed, link.off.1 + link.speed.1 * passed);
+            busy |= link.speed.0.abs() + link.speed.1.abs() > 1.0;
+        }
+        busy
+    }
+
+    /// Where a piece begins and ends, at the edges of what it's tied to; at
+    /// `home`, where those belong.
+    fn tips(&self, at: usize, home: bool) -> (Point, Point) {
+        let (a, b) = (&self.knots[at], &self.knots[at + 1]);
+        let turn = self.links[at].turn;
+        let middle = |knot: &Knot| if home { knot.seat.at } else { knot.at };
+        let (from, to) = (middle(a), middle(b));
+        let far = length((to.0 - from.0, to.1 - from.1)).max(1.0);
+        let way = ((to.0 - from.0) / far, (to.1 - from.1) / far);
+        let tip = |knot: &Knot, at: Point, side: Point, way: Point| {
+            let grown = if home || knot.end { 1.0 } else { knot.scale() };
+            // Of something round, the point that's nearest.
+            let (side, high) = match knot.seat.height {
+                None if !turn => (way, knot.seat.width),
+                _ => (side, knot.seat.high()),
+            };
+            (at.0 + side.0 * knot.seat.width / 2.0 * grown, at.1 + side.1 * high / 2.0 * grown)
+        };
+        (tip(a, from, a.seat.out, way), tip(b, to, b.seat.into, (-way.0, -way.1)))
+    }
+
+    /// The two points a piece bends towards.
+    fn bends(&self, at: usize, from: Point, to: Point) -> (Point, Point) {
+        let link = &self.links[at];
+        let (a, b) = (&self.knots[at].seat, &self.knots[at + 1].seat);
+        if link.turn {
+            let far = length((to.0 - from.0, to.1 - from.1));
+            let room = match a.out.0 {
+                out if out > 0.0 => self.size.0 - from.0.max(to.0),
+                out if out < 0.0 => from.0.min(to.0),
+                _ => f64::MAX,
+            };
+            let round = (far * 0.7).min((room - 12.0) * 1.33).clamp(16.0, 190.0);
+            let within = |x: f64| x.clamp(6.0 - round * 0.3, (self.size.0 - 6.0 + round * 0.3).max(6.0));
+            return (
+                (within(from.0 + a.out.0 * round + link.off.0), from.1 + a.out.1 * round + link.off.1),
+                (within(to.0 + b.into.0 * round + link.off.0), to.1 + b.into.1 * round + link.off.1),
+            );
+        }
+        let bend = |part: f64| {
+            (mix(from.0, to.0, part) + link.off.0 * 4.0 / 3.0, mix(from.1, to.1, part) + link.off.1 * 4.0 / 3.0)
+        };
+        (bend(1.0 / 3.0), bend(2.0 / 3.0))
+    }
+
+    /// Points along a piece, with the waves of whoever talks at its ends.
+    fn points(&self, at: usize, count: usize) -> Vec<Point> {
+        let (from, to) = self.tips(at, false);
+        let (one, two) = self.bends(at, from, to);
+        let far = length((to.0 - from.0, to.1 - from.1));
+        let (a, b) = (&self.knots[at], &self.knots[at + 1]);
+        let high = (far / 150.0).clamp(0.25, 1.0);
+        let time = self.time;
+        let wave = |knot: &Knot, part: f64| {
+            let along = part * far;
+            let fade = (part * 7.0).min(1.0) * (1.0 - part).max(0.0).powf(0.8);
+            let slow = (along * 0.085 - time * 23.0 + knot.seed).sin() * 6.0;
+            let fast = (along * 0.16 - time * 37.0 + knot.seed * 2.0).sin() * 3.0;
+            knot.loud * fade * (slow + fast) * high
+        };
+        (0..=count)
+            .map(|step| {
+                let u = step as f64 / count as f64;
+                let v = 1.0 - u;
+                let on = |p: f64, q: f64, r: f64, s: f64| {
+                    v * v * v * p + 3.0 * v * v * u * q + 3.0 * v * u * u * r + u * u * u * s
+                };
+                let towards = |p: f64, q: f64, r: f64, s: f64| {
+                    3.0 * v * v * (q - p) + 6.0 * v * u * (r - q) + 3.0 * u * u * (s - r)
+                };
+                let (x, y) = (on(from.0, one.0, two.0, to.0), on(from.1, one.1, two.1, to.1));
+                if a.loud < 0.02 && b.loud < 0.02 {
+                    return (x, y);
+                }
+                let way = (towards(from.0, one.0, two.0, to.0), towards(from.1, one.1, two.1, to.1));
+                let far = length(way).max(0.001);
+                let beside = wave(a, u) + wave(b, v);
+                (x - way.1 / far * beside, y + way.0 / far * beside)
+            })
+            .collect()
+    }
+
+    /// The middle of the piece between those two, how fast it swings, and how
+    /// far it's there yet.
+    pub fn between(&self, one: &str, other: &str) -> Option<(Point, f64, f64)> {
+        let at = self.links.iter().position(|link| {
+            let (a, b) = (link.between.0.as_str(), link.between.1.as_str());
+            (a, b) == (one, other) || (b, a) == (one, other)
+        })?;
+        let grown = self.knots[at].grown.min(self.knots[at + 1].grown).clamp(0.0, 1.0);
+        Some((self.points(at, 2)[1], self.links[at].speed.0, grown))
+    }
+
+    /// Who's next to whom, in order.
+    pub fn pairs(&self) -> Vec<(String, String)> {
+        self.links.iter().map(|link| link.between.clone()).filter(|(a, b)| a != START && b != END).collect()
+    }
+
+    fn colour(&self, at: usize, other: usize) -> gdk::RGBA {
+        let hue = self.knots[at].who.hue.or(self.knots[other].who.hue);
+        hue.map_or(gdk::RGBA::WHITE, Hue::line)
+    }
+
+    /// The pieces of the line, and round what they're tied to, the knots.
+    pub fn draw(&mut self, snapshot: &gtk::Snapshot) {
+        if self.hitch.as_ref().is_none_or(|(thick, _)| *thick != self.thick) {
+            self.hitch = Some((self.thick, hitch(self.thick, self.thick)));
+        }
+        for at in 0..self.links.len() {
+            self.draw_piece(snapshot, at);
+        }
+        for at in 0..self.links.len() {
+            self.draw_knot(snapshot, at, at);
+            self.draw_knot(snapshot, at, at + 1);
+        }
+    }
+
+    fn draw_piece(&self, snapshot: &gtk::Snapshot, at: usize) {
+        let (a, b) = (&self.knots[at], &self.knots[at + 1]);
+        let there = if b.end { a.grown } else { b.grown + 0.1 }.clamp(0.0, 1.0);
+        let (from, to) = self.tips(at, false);
+        let builder = gsk::PathBuilder::new();
+        builder.move_to(from.0 as f32, from.1 as f32);
+        let loud = a.loud.max(b.loud) > 0.02;
+        if loud || there < 1.0 {
+            let far = length((to.0 - from.0, to.1 - from.1));
+            let count = if loud { (far / 3.0).clamp(48.0, 170.0) } else { 36.0 };
+            let points = self.points(at, count as usize);
+            let until = (count * there).round() as usize;
+            if until < 1 {
+                return;
+            }
+            for point in &points[1..=until.min(points.len() - 1)] {
+                builder.line_to(point.0 as f32, point.1 as f32);
+            }
+        } else {
+            let (one, two) = self.bends(at, from, to);
+            builder.cubic_to(one.0 as f32, one.1 as f32, two.0 as f32, two.1 as f32, to.0 as f32, to.1 as f32);
+        }
+        let path = builder.to_path();
+        let stroke = gsk::Stroke::new(self.thick as f32);
+        stroke.set_line_cap(gsk::LineCap::Round);
+        stroke.set_line_join(gsk::LineJoin::Round);
+        let away = a.who.away || b.who.away;
+        if away {
+            stroke.set_dash(&[0.1, self.thick as f32 * 2.6]);
+            snapshot.push_opacity(0.5);
+        }
+        if let Some(area) = path.stroke_bounds(&stroke) {
+            let (one, other) = (self.colour(at, at + 1), self.colour(at + 1, at));
+            snapshot.push_stroke(&path, &stroke);
+            if one == other {
+                snapshot.append_color(&one, &area);
+            } else {
+                let stops = [gsk::ColorStop::new(0.12, one), gsk::ColorStop::new(0.88, other)];
+                snapshot.append_linear_gradient(&area, &point(from), &point(to), &stops);
+            }
+            snapshot.pop();
+        }
+        if away {
+            snapshot.pop();
+        }
+    }
+
+    /// Where a piece meets somebody, it's tied to the ring round them.
+    fn draw_knot(&self, snapshot: &gtk::Snapshot, link: usize, who: usize) {
+        let knot = &self.knots[who];
+        let Some((_, hitch)) = &self.hitch else { return };
+        if knot.end || knot.who.away || knot.grown < 0.75 || knot.who.hue.is_none() {
+            return;
+        }
+        let (from, to) = self.tips(link, false);
+        let (at, side) = if link == who { (from, knot.seat.out) } else { (to, knot.seat.into) };
+        let angle =
+            if knot.seat.height.is_none() { (at.1 - knot.at.1).atan2(at.0 - knot.at.0) } else { side.1.atan2(side.0) };
+        let scale = ((knot.grown - 0.75) * 4.0).min(1.0) as f32;
+        let half = self.thick / 2.0;
+        snapshot.save();
+        snapshot.translate(&point((at.0 - angle.cos() * half, at.1 - angle.sin() * half)));
+        snapshot.rotate(angle.to_degrees() as f32);
+        snapshot.scale(scale, scale);
+        let wide = self.thick as f32 + 1.2;
+        let area = graphene::Rect::new(-wide / 2.0, -hitch.half, wide, hitch.half * 2.0);
+        snapshot.append_color(&self.ground, &area);
+        let gap = gsk::Stroke::new(hitch.gap * 2.0);
+        let colour = self.colour(who, who);
+        for piece in &hitch.pieces {
+            snapshot.append_stroke(piece, &gap, &self.ground);
+            snapshot.append_fill(piece, gsk::FillRule::Winding, &colour);
+        }
+        snapshot.restore();
+    }
+}
+
+impl Knot {
+    fn scale(&self) -> f64 {
+        let grown = self.grown.clamp(0.0, 1.0);
+        let round = self.seat.height.is_none();
+        let (loud, raised) = if round { (0.03, 0.04) } else { (0.006, 0.008) };
+        (1.0 - (1.0 - grown).powi(3)) * (1.0 + self.loud * loud + self.raised * raised)
+    }
+}
+
+/// How far the middle of a piece hangs beside the straight way.
+fn hang(link: &Link, from: Point, to: Point) -> Point {
+    let way = (to.0 - from.0, to.1 - from.1);
+    let far = length(way).max(1.0);
+    let sag = (0.375 * far * (link.rest - far)).max(0.0).sqrt();
+    if link.turn { (0.0, (sag * 0.2).min(10.0)) } else { (sag * 0.3 * way.1.abs() / far, sag * way.0.abs() / far) }
+}
+
+/// Seats on a line that goes to and fro: the first row to the right, the
+/// next one back.
+#[derive(Debug, Clone, Copy)]
+pub struct Rows {
+    /// How many in a row.
+    pub per: usize,
+    /// Room that stays free at the sides, on top and at the bottom.
+    pub side: f64,
+    pub top: f64,
+    pub bottom: f64,
+    /// How far they're off the row, so it doesn't look like a table.
+    pub uneven: f64,
+    /// The most room for each.
+    pub cell: f64,
+    pub row: f64,
+}
+
+impl Default for Rows {
+    fn default() -> Self {
+        Self { per: 4, side: 0.0, top: 0.0, bottom: 0.0, uneven: 0.0, cell: f64::MAX, row: f64::MAX }
+    }
+}
+
+impl Rows {
+    /// The room for each, and all the seats, `width` still to be said.
+    pub fn seats(&self, count: usize, (width, height): Point) -> (Point, Vec<Seat>) {
+        let per = self.per.max(1);
+        let rows = count.div_ceil(per).max(1);
+        let wide = ((width - 2.0 * self.side) / per as f64).min(self.cell);
+        let left = (width - wide * per as f64) / 2.0;
+        let room = (height - self.top - self.bottom) / rows as f64;
+        let high = room.min(self.row);
+        let top = self.top + (room - high) * rows as f64 / 2.0;
+        let seats = (0..count)
+            .map(|at| {
+                let (row, column) = (at / per, at % per);
+                let back = row % 2 == 1;
+                let column = if back { per - 1 - column } else { column };
+                let off = [-1.0, 0.8, -0.35, 1.0][at % 4] * self.uneven;
+                let place = (left + wide * (column as f64 + 0.5), top + high * (row as f64 + 0.5) + off);
+                let seat = Seat::round(place, 0.0);
+                if per == 1 {
+                    seat.upright()
+                } else if back {
+                    Seat { into: (1.0, 0.0), out: (-1.0, 0.0), ..seat }
+                } else {
+                    seat
+                }
+            })
+            .collect();
+        ((wide, high), seats)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn on_a_line(count: usize) -> Line {
+        let mut line = Line::new(5.0, 1.1, gdk::RGBA::BLACK);
+        let (_, seats) = Rows { per: 3, ..Rows::default() }.seats(count, (900.0, 500.0));
+        let people: Vec<_> = seats
+            .into_iter()
+            .enumerate()
+            .map(|(at, seat)| (Tied { id: at.to_string(), hue: None, away: false }, Seat { width: 100.0, ..seat }))
+            .collect();
+        line.set((900.0, 500.0), &people, None, None, false);
+        line
+    }
+
+    fn run(line: &mut Line, seconds: f64) -> bool {
+        let mut busy = true;
+        for _ in 0..(seconds * 60.0) as usize {
+            busy = line.step(1.0 / 60.0, 0.0);
+        }
+        busy
+    }
+
+    #[test]
+    fn comes_to_rest_where_everybody_belongs() {
+        let mut line = on_a_line(5);
+        assert!(!run(&mut line, 8.0), "it never stops");
+        for (at, home) in [("0", (150.0, 125.0)), ("2", (750.0, 125.0)), ("3", (750.0, 375.0)), ("4", (450.0, 375.0))] {
+            let place = line.place(at).expect("on the line");
+            assert!((place.at.0 - home.0).abs() < 0.5 && (place.at.1 - home.1).abs() < 0.5, "{at}: {:?}", place.at);
+            assert_eq!(place.scale, 1.0);
+        }
+        // It hangs down between two next to each other.
+        let ((_, y), ..) = line.between("0", "1").expect("tied");
+        assert!(y > 135.0, "{y}");
+        assert!(line.between("0", "2").is_none());
+    }
+
+    #[test]
+    fn whoever_is_pulled_at_takes_the_next_along_and_comes_back() {
+        let mut line = on_a_line(3);
+        run(&mut line, 8.0);
+        line.hold("2", Some((880.0, 480.0)));
+        run(&mut line, 3.0);
+        let pulled = line.place("2").expect("on the line").at;
+        assert!(pulled.1 > 380.0, "{pulled:?}");
+        let next = line.place("1").expect("on the line").at;
+        assert!(next.0 > 455.0 && next.1 > 130.0, "{next:?}");
+        line.hold("2", None);
+        assert!(!run(&mut line, 8.0));
+        let back = line.place("2").expect("on the line").at;
+        assert!((back.0 - 750.0).abs() < 0.5 && (back.1 - 125.0).abs() < 0.5, "{back:?}");
+    }
+
+    #[test]
+    fn stays_calm_when_frames_are_late() {
+        let mut line = on_a_line(6);
+        for _ in 0..600 {
+            line.step(2.0, 1.0);
+        }
+        for at in 0..6 {
+            let place = line.place(&at.to_string()).expect("on the line");
+            assert!((0.0..900.0).contains(&place.at.0) && (0.0..500.0).contains(&place.at.1), "{:?}", place.at);
+        }
+    }
+
+    #[test]
+    fn goes_to_and_fro() {
+        let ((wide, _), seats) = Rows { per: 3, ..Rows::default() }.seats(5, (900.0, 500.0));
+        assert_eq!(wide, 300.0);
+        let columns: Vec<_> = seats.iter().map(|seat| seat.at.0).collect();
+        assert_eq!(columns, [150.0, 450.0, 750.0, 750.0, 450.0]);
+        assert_eq!(seats[3].into, (1.0, 0.0));
+    }
+}

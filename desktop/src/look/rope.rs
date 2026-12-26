@@ -1,0 +1,602 @@
+//! Everybody on one line: pictures to click, or to pull at.
+
+use std::{cell::RefCell, rc::Rc};
+
+use gtk::{gdk, glib, graphene, gsk, prelude::*, subclass::prelude::*};
+
+use super::{
+    Hue, Shade,
+    line::{Line, Point, Rows, Seat, Tied},
+    moves,
+};
+use crate::{pictures, zoom::px};
+
+/// How long they sway by themselves after somebody looked at them. All the
+/// time would be nice to look at, but would keep the computer busy.
+const SWAY: f64 = 14.0;
+
+/// One on the line.
+#[derive(Clone, PartialEq)]
+pub struct Mate {
+    pub id: String,
+    pub name: String,
+    /// Under the name; empty for nothing.
+    pub said: String,
+    pub picture: Option<gdk::Texture>,
+    pub hue: Hue,
+    /// Not a person but room for one more: a circle of dots with a plus.
+    pub room: bool,
+}
+
+struct Shown {
+    mate: Mate,
+    button: gtk::Button,
+    /// None for the free place.
+    avatar: Option<adw::Avatar>,
+    tag: gtk::Box,
+    name: gtk::Label,
+    said: gtk::Label,
+}
+
+mod imp {
+    use super::*;
+
+    pub struct Rope {
+        pub(super) line: RefCell<Line>,
+        pub(super) shown: RefCell<Vec<Shown>>,
+        /// A label that hangs from the piece between two of them.
+        pub(super) hanging: RefCell<Option<(gtk::Button, Vec<String>, Hue)>>,
+        pub ticking: RefCell<Option<gtk::TickCallbackId>>,
+        pub last: std::cell::Cell<i64>,
+        /// How long they've been swaying without anybody looking.
+        pub alone: std::cell::Cell<f64>,
+        pub pointer: std::cell::Cell<Option<Point>>,
+        pub clicked: RefCell<Option<Rc<dyn Fn(&str)>>>,
+        pub size: std::cell::Cell<(i32, i32)>,
+        pub always: std::cell::Cell<usize>,
+    }
+
+    impl Default for Rope {
+        fn default() -> Self {
+            Self {
+                line: RefCell::new(Line::new(f64::from(px(5)), 1.1, Shade::Ground.rgba())),
+                shown: RefCell::default(),
+                hanging: RefCell::default(),
+                ticking: RefCell::default(),
+                last: Default::default(),
+                alone: Default::default(),
+                pointer: Default::default(),
+                clicked: RefCell::default(),
+                size: Default::default(),
+                always: Default::default(),
+            }
+        }
+    }
+
+    #[glib::object_subclass]
+    impl ObjectSubclass for Rope {
+        const NAME: &'static str = "TetherRope";
+        type Type = super::Rope;
+        type ParentType = gtk::Widget;
+
+        fn class_init(class: &mut Self::Class) {
+            class.set_css_name("rope");
+            class.set_accessible_role(gtk::AccessibleRole::Group);
+        }
+    }
+
+    impl ObjectImpl for Rope {
+        fn constructed(&self) {
+            self.parent_constructed();
+            self.obj().listen();
+        }
+
+        fn dispose(&self) {
+            if let Some(ticking) = self.ticking.take() {
+                ticking.remove();
+            }
+            while let Some(child) = self.obj().first_child() {
+                child.unparent();
+            }
+        }
+    }
+
+    impl WidgetImpl for Rope {
+        fn measure(&self, orientation: gtk::Orientation, _: i32) -> (i32, i32, i32, i32) {
+            for shown in self.shown.borrow().iter() {
+                shown.button.measure(orientation, -1);
+                shown.tag.measure(orientation, -1);
+            }
+            if let Some((hanging, ..)) = self.hanging.borrow().as_ref() {
+                hanging.measure(orientation, -1);
+            }
+            let least = px(if orientation == gtk::Orientation::Horizontal { 280 } else { 200 });
+            (least, least, -1, -1)
+        }
+
+        fn size_allocate(&self, width: i32, height: i32, _: i32) {
+            if self.size.replace((width, height)) != (width, height) {
+                self.obj().seat();
+            }
+            self.place_children();
+        }
+
+        fn map(&self) {
+            self.parent_map();
+            self.obj().start();
+        }
+
+        fn unmap(&self) {
+            self.parent_unmap();
+            if let Some(ticking) = self.ticking.take() {
+                ticking.remove();
+            }
+        }
+
+        fn snapshot(&self, snapshot: &gtk::Snapshot) {
+            let obj = self.obj();
+            let shown = self.shown.borrow();
+            let there = || shown.iter().filter(|shown| shown.button.is_child_visible());
+            for shown in there() {
+                self.draw_ring(snapshot, &shown.mate);
+                obj.snapshot_child(&shown.button, snapshot);
+            }
+            self.line.borrow_mut().draw(snapshot);
+            for shown in there() {
+                obj.snapshot_child(&shown.tag, snapshot);
+            }
+            if let Some((hanging, _, hue)) = self.hanging.borrow().as_ref()
+                && hanging.is_child_visible()
+                && let Some((from, ..)) = self.hangs_from()
+            {
+                let line = self.line.borrow();
+                let (thick, colour) = (line.thick, hue.line());
+                let (_, area) = (0, hanging.compute_bounds(&*obj).unwrap_or(graphene::Rect::zero()));
+                let builder = gsk::PathBuilder::new();
+                builder.move_to(from.0 as f32, from.1 as f32);
+                builder.line_to(area.x() + area.width() / 2.0, area.y() + 4.0);
+                snapshot.append_stroke(&builder.to_path(), &gsk::Stroke::new((thick * 0.7) as f32), &colour);
+                let round = (thick * 0.95) as f32;
+                let dot = graphene::Rect::new(from.0 as f32 - round, from.1 as f32 - round, round * 2.0, round * 2.0);
+                snapshot.push_rounded_clip(&gsk::RoundedRect::from_rect(dot, round));
+                snapshot.append_color(&colour, &dot);
+                snapshot.pop();
+                obj.snapshot_child(hanging, snapshot);
+            }
+        }
+    }
+
+    impl Rope {
+        /// The piece the label hangs from: between two it's about, or else
+        /// beside one of them.
+        fn hangs_from(&self) -> Option<(Point, f64, f64)> {
+            let line = self.line.borrow();
+            let hanging = self.hanging.borrow();
+            let (_, about, _) = hanging.as_ref()?;
+            let is = |id: &String| u8::from(about.contains(id));
+            let pair =
+                line.pairs().into_iter().rev().max_by_key(|(a, b)| is(a) + is(b)).filter(|(a, b)| is(a) + is(b) > 0)?;
+            line.between(&pair.0, &pair.1)
+        }
+
+        pub(super) fn place_children(&self) {
+            let line = self.line.borrow();
+            let gap = f64::from(px(9));
+            for shown in self.shown.borrow().iter() {
+                let Some(place) = line.place(&shown.mate.id) else { continue };
+                let scale = place.scale.max(0.001);
+                let (x, y) = place.at;
+                let side = place.width - line.thick * 2.0 - f64::from(px(6));
+                let side = side.max(1.0);
+                let transform = gsk::Transform::new()
+                    .translate(&graphene::Point::new(x as f32, y as f32))
+                    .scale(scale as f32, scale as f32)
+                    .translate(&graphene::Point::new(-side as f32 / 2.0, -side as f32 / 2.0));
+                shown.button.measure(gtk::Orientation::Horizontal, -1);
+                shown.button.allocate(side as i32, side as i32, -1, Some(transform));
+                let (_, wide, ..) = shown.tag.measure(gtk::Orientation::Horizontal, -1);
+                let (_, high, ..) = shown.tag.measure(gtk::Orientation::Vertical, wide);
+                let at =
+                    graphene::Point::new((x - f64::from(wide) / 2.0) as f32, (y + place.height / 2.0 + gap) as f32);
+                shown.tag.set_opacity(place.scale.clamp(0.0, 1.0));
+                shown.tag.allocate(wide, high, -1, Some(gsk::Transform::new().translate(&at)));
+            }
+            drop(line);
+            let from = self.hangs_from();
+            if let Some((hanging, ..)) = self.hanging.borrow().as_ref() {
+                hanging.set_child_visible(from.is_some());
+                let Some(((x, y), speed, grown)) = from else { return };
+                let (_, wide, ..) = hanging.measure(gtk::Orientation::Horizontal, -1);
+                let (_, high, ..) = hanging.measure(gtk::Orientation::Vertical, wide);
+                let room = f64::from(wide) / 2.0 + 8.0;
+                let x = x.clamp(room, (f64::from(self.size.get().0) - room).max(room));
+                let y = y + f64::from(px(14)) * grown;
+                let turn = (-speed * 0.0011).clamp(-0.3, 0.3).to_degrees();
+                let transform = gsk::Transform::new()
+                    .translate(&graphene::Point::new(x as f32, y as f32))
+                    .rotate(turn as f32)
+                    .scale(grown.max(0.001) as f32, grown.max(0.001) as f32)
+                    .translate(&graphene::Point::new(-wide as f32 / 2.0, 0.0));
+                hanging.allocate(wide, high, -1, Some(transform));
+            }
+        }
+
+        fn draw_ring(&self, snapshot: &gtk::Snapshot, mate: &Mate) {
+            let line = self.line.borrow();
+            let Some(place) = line.place(&mate.id) else { return };
+            let ring = |across: f64| {
+                let builder = gsk::PathBuilder::new();
+                let middle = graphene::Point::new(place.at.0 as f32, place.at.1 as f32);
+                builder.add_circle(&middle, (across / 2.0) as f32);
+                builder.to_path()
+            };
+            let across = place.width * place.scale;
+            if mate.room {
+                let stroke = gsk::Stroke::new(px(2) as f32);
+                stroke.set_dash(&[px(6) as f32, px(5) as f32]);
+                snapshot.append_stroke(&ring(across - 2.0), &stroke, &Shade::Faint.rgba());
+                return;
+            }
+            // Whoever talks has a shine around them.
+            if place.loud > 0.01 {
+                let wide = place.loud * f64::from(px(9));
+                let shine = mate.hue.line().with_alpha(0.28);
+                snapshot.append_stroke(&ring(across + wide), &gsk::Stroke::new(wide as f32), &shine);
+            }
+            let thick = line.thick * place.scale;
+            snapshot.append_stroke(&ring(across - thick), &gsk::Stroke::new(thick as f32), &mate.hue.line());
+        }
+    }
+}
+
+glib::wrapper! {
+    pub struct Rope(ObjectSubclass<imp::Rope>)
+        @extends gtk::Widget,
+        @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget;
+}
+
+impl Default for Rope {
+    fn default() -> Self {
+        glib::Object::builder()
+            .property("hexpand", true)
+            .property("vexpand", true)
+            .property("overflow", gtk::Overflow::Hidden)
+            .build()
+    }
+}
+
+impl Rope {
+    /// What a click on somebody does.
+    pub fn connect_clicked(&self, clicked: impl Fn(&str) + 'static) {
+        self.imp().clicked.replace(Some(Rc::new(clicked)));
+    }
+
+    /// Who's on it now, in their order. Where there isn't room for all, some
+    /// are left out before the last `always`.
+    pub fn set(&self, mates: Vec<Mate>, always: usize) {
+        let imp = self.imp();
+        imp.always.set(always);
+        let mut before = imp.shown.take();
+        let mut now = Vec::with_capacity(mates.len());
+        let mut last: Option<gtk::Widget> = None;
+        for mate in mates {
+            let known = before.iter().position(|shown| shown.mate.id == mate.id).map(|at| before.swap_remove(at));
+            let shown = match known {
+                Some(mut shown) => {
+                    if shown.mate != mate {
+                        shown.fill(&mate);
+                        shown.mate = mate;
+                    }
+                    shown
+                }
+                None => {
+                    let shown = Shown::new(self, mate);
+                    shown.button.set_parent(self);
+                    shown.tag.set_parent(self);
+                    shown
+                }
+            };
+            // Tab goes from one to the next.
+            shown.button.insert_after(self, last.as_ref());
+            last = Some(shown.button.clone().upcast());
+            now.push(shown);
+        }
+        for gone in before {
+            gone.button.unparent();
+            gone.tag.unparent();
+        }
+        *imp.shown.borrow_mut() = now;
+        self.seat();
+        self.queue_allocate();
+        self.start();
+    }
+
+    /// A label that hangs from the line where these people are, and what a
+    /// click on it does; or none.
+    pub fn hang(&self, hanging: Option<(gtk::Button, Vec<String>, Hue)>) {
+        let imp = self.imp();
+        if let Some((before, ..)) = imp.hanging.take() {
+            before.unparent();
+        }
+        if let Some((button, ..)) = &hanging {
+            button.add_css_class("knot");
+            button.set_parent(self);
+        }
+        *imp.hanging.borrow_mut() = hanging;
+        self.queue_allocate();
+        self.start();
+    }
+
+    /// Where everybody belongs in the room there is.
+    fn seat(&self) {
+        let imp = self.imp();
+        let (width, height) = imp.size.get();
+        if width == 0 || height == 0 {
+            return;
+        }
+        let size = (f64::from(width), f64::from(height));
+        let (per, rows) = room(width, height);
+        let all = imp.shown.borrow();
+        let always = imp.always.get().min(all.len());
+        let others = (per * rows).saturating_sub(always).min(all.len() - always);
+        let mut shown = Vec::with_capacity(others + always);
+        for (at, one) in all.iter().enumerate() {
+            let there = at < others || at >= all.len() - always;
+            one.button.set_child_visible(there);
+            one.tag.set_child_visible(there);
+            if there {
+                shown.push(one);
+            }
+        }
+        let narrow = width < px(560);
+        let rows = Rows {
+            per,
+            side: f64::from(px(if narrow { 4 } else { 30 })),
+            top: f64::from(px(4)),
+            bottom: f64::from(px(6)),
+            uneven: f64::from(px(if narrow { 5 } else { 12 })),
+            row: f64::from(px(262)),
+            ..Rows::default()
+        };
+        let ((wide, high), seats) = rows.seats(shown.len(), size);
+        let part = if narrow { 0.62 } else { 0.56 };
+        let across = f64::from(px(116)).min(wide * part).min((high - f64::from(px(50))) * 0.66).max(f64::from(px(40)));
+        let across = across.round();
+        let people: Vec<(Tied, Seat)> = shown
+            .iter()
+            .zip(seats)
+            .map(|(shown, seat)| {
+                let tied = Tied { id: shown.mate.id.clone(), hue: Some(shown.mate.hue), away: shown.mate.room };
+                let at = (seat.at.0, seat.at.1 - f64::from(px(20)));
+                (tied, Seat { at, width: across, ..seat })
+            })
+            .collect();
+        for shown in &shown {
+            shown.resize(across - f64::from(px(5)) * 2.0 - f64::from(px(6)));
+        }
+        let from = people.first().map(|(_, seat)| ((f64::from(-px(12)), seat.at.1 - f64::from(px(26))), None));
+        imp.line.borrow_mut().set(size, &people, from, None, !moves(self));
+    }
+
+    /// Move, as long as there's something that does.
+    fn start(&self) {
+        let imp = self.imp();
+        imp.alone.set(0.0);
+        if !self.is_mapped() || imp.ticking.borrow().is_some() {
+            return;
+        }
+        if !moves(self) {
+            imp.line.borrow_mut().settle();
+            self.queue_allocate();
+            return;
+        }
+        imp.last.set(0);
+        let ticking = self.add_tick_callback(|rope, clock| rope.tick(clock.frame_time()));
+        imp.ticking.replace(Some(ticking));
+    }
+
+    fn tick(&self, now: i64) -> glib::ControlFlow {
+        let imp = self.imp();
+        let last = imp.last.replace(now);
+        let passed = if last == 0 { 1.0 / 60.0 } else { (now - last) as f64 / 1e6 };
+        let alone = imp.alone.get() + passed;
+        imp.alone.set(alone);
+        // The last seconds of it, less and less.
+        let sway = ((SWAY - alone) / 5.0).clamp(0.0, 1.0);
+        let busy = imp.line.borrow_mut().step(passed, sway * sway * (3.0 - 2.0 * sway));
+        imp.place_children();
+        self.queue_draw();
+        if busy {
+            return glib::ControlFlow::Continue;
+        }
+        imp.ticking.take();
+        glib::ControlFlow::Break
+    }
+
+    fn listen(&self) {
+        // The pointer sets the line trembling, and who's under it stands out.
+        let motion = gtk::EventControllerMotion::new();
+        motion.connect_motion(glib::clone!(
+            #[weak(rename_to = rope)]
+            self,
+            move |_, x, y| {
+                let imp = rope.imp();
+                let before = imp.pointer.replace(Some((x, y)));
+                imp.alone.set(0.0);
+                let under = rope.under(x, y);
+                let mut line = imp.line.borrow_mut();
+                line.set_over(under.as_deref());
+                if let Some(before) = before
+                    && under.is_none()
+                {
+                    line.crossed(before, (x, y));
+                }
+                drop(line);
+                rope.start();
+            }
+        ));
+        motion.connect_leave(glib::clone!(
+            #[weak(rename_to = rope)]
+            self,
+            move |_| {
+                rope.imp().pointer.set(None);
+                rope.imp().line.borrow_mut().set_over(None);
+                rope.start();
+            }
+        ));
+        self.add_controller(motion);
+        // Before the buttons: once somebody is pulled at, it's no click.
+        let pull = gtk::GestureDrag::builder().propagation_phase(gtk::PropagationPhase::Capture).build();
+        let held: Rc<RefCell<Option<(String, Point)>>> = Rc::default();
+        pull.connect_drag_begin(glib::clone!(
+            #[weak(rename_to = rope)]
+            self,
+            #[strong]
+            held,
+            move |_, x, y| {
+                let under = rope.under(x, y).and_then(|id| {
+                    let at = rope.imp().line.borrow().place(&id)?.at;
+                    Some((id, (at.0 - x, at.1 - y)))
+                });
+                *held.borrow_mut() = under;
+            }
+        ));
+        pull.connect_drag_update(glib::clone!(
+            #[weak(rename_to = rope)]
+            self,
+            #[strong]
+            held,
+            move |pull, x, y| {
+                let held = held.borrow();
+                let (Some((id, off)), Some((from_x, from_y))) = (held.as_ref(), pull.start_point()) else { return };
+                let claimed = pull
+                    .current_sequence()
+                    .is_some_and(|sequence| pull.sequence_state(&sequence) == gtk::EventSequenceState::Claimed);
+                if !claimed && x.hypot(y) < 6.0 {
+                    return;
+                }
+                pull.set_state(gtk::EventSequenceState::Claimed);
+                rope.set_cursor_from_name(Some("grabbing"));
+                rope.imp().line.borrow_mut().hold(id, Some((from_x + x + off.0, from_y + y + off.1)));
+                rope.start();
+            }
+        ));
+        let let_go = glib::clone!(
+            #[weak(rename_to = rope)]
+            self,
+            #[strong]
+            held,
+            move || {
+                if let Some((id, _)) = held.take() {
+                    rope.imp().line.borrow_mut().hold(&id, None);
+                    rope.set_cursor(None);
+                    rope.start();
+                }
+            }
+        );
+        pull.connect_drag_end(glib::clone!(
+            #[strong]
+            let_go,
+            move |_, _, _| let_go()
+        ));
+        pull.connect_cancel(move |_, _| let_go());
+        self.add_controller(pull);
+    }
+
+    /// Who's there.
+    fn under(&self, x: f64, y: f64) -> Option<String> {
+        let line = self.imp().line.borrow();
+        self.imp().shown.borrow().iter().map(|shown| &shown.mate.id).find_map(|id| {
+            let place = line.place(id)?;
+            ((place.at.0 - x).hypot(place.at.1 - y) < place.width / 2.0).then(|| id.clone())
+        })
+    }
+}
+
+/// How many beside each other, and how many rows, there's room for.
+fn room(width: i32, height: i32) -> (usize, usize) {
+    let per = match width {
+        width if width < px(360) => 2,
+        width if width < px(560) => 3,
+        width if width < px(1240) => 4,
+        width => usize::try_from(width / px(270)).unwrap_or(4),
+    };
+    let rows = usize::try_from(height / px(196)).unwrap_or(1).max(1);
+    (per, rows)
+}
+
+impl Shown {
+    fn new(rope: &Rope, mate: Mate) -> Self {
+        let button = gtk::Button::builder().css_classes(["mate", "flat"]).overflow(gtk::Overflow::Hidden).build();
+        let avatar = (!mate.room).then(|| pictures::avatar(80, &mate.name, mate.picture.as_ref()));
+        match &avatar {
+            Some(avatar) => button.set_child(Some(avatar)),
+            None => button.set_child(Some(&gtk::Image::from_icon_name("list-add-symbolic"))),
+        }
+        let name = gtk::Label::builder()
+            .css_classes(["name"])
+            .ellipsize(gtk::pango::EllipsizeMode::End)
+            .max_width_chars(16)
+            .build();
+        let said = gtk::Label::builder()
+            .css_classes(["said"])
+            .ellipsize(gtk::pango::EllipsizeMode::End)
+            .max_width_chars(20)
+            .build();
+        let tag = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(px(1))
+            .css_classes(["tag"])
+            .can_target(false)
+            .accessible_role(gtk::AccessibleRole::Presentation)
+            .build();
+        if mate.room {
+            tag.add_css_class("plain");
+        }
+        tag.append(&name);
+        tag.append(&said);
+        let id = mate.id.clone();
+        button.connect_clicked(glib::clone!(
+            #[weak]
+            rope,
+            move |_| {
+                rope.imp().line.borrow_mut().pluck(&id, 260.0);
+                rope.start();
+                let clicked = rope.imp().clicked.borrow().clone();
+                if let Some(clicked) = clicked {
+                    clicked(&id);
+                }
+            }
+        ));
+        let shown = Self { mate: mate.clone(), button, avatar, tag, name, said };
+        shown.fill(&mate);
+        shown
+    }
+
+    fn fill(&self, mate: &Mate) {
+        super::wear(&self.button, mate.hue);
+        super::wear(&self.tag, mate.hue);
+        if let Some(avatar) = &self.avatar {
+            avatar.set_text(Some(&mate.name));
+            avatar.set_custom_image(mate.picture.as_ref());
+            super::wear(avatar, mate.hue);
+        }
+        self.name.set_label(&mate.name);
+        self.said.set_label(&mate.said);
+        self.said.set_visible(!mate.said.is_empty());
+        let whole = if mate.said.is_empty() { mate.name.clone() } else { format!("{}, {}", mate.name, mate.said) };
+        self.button.update_property(&[gtk::accessible::Property::Label(&whole)]);
+    }
+
+    fn resize(&self, side: f64) {
+        match &self.avatar {
+            Some(avatar) => avatar.set_size(side as i32),
+            None => {
+                self.button.set_size_request(side as i32, side as i32);
+                if let Some(icon) = self.button.child().and_downcast::<gtk::Image>() {
+                    icon.set_pixel_size((side * 0.3) as i32);
+                }
+            }
+        }
+    }
+}

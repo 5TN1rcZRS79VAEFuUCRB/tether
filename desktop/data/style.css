@@ -1,0 +1,1196 @@
+/* The colours have names (look/mod.rs): --side, --ground, --up, --up2 and
+   --up3 are what things lie on, from the darkest up; --ink, --dim and --faint
+   what's written on them. Inside of what's somebody's (.hue-N), --c is their
+   colour, --on is for words on it, --t1 to --t3 are grounds with a touch of
+   it and --soft is for smaller words on those. */
+:root {
+    font-variation-settings: "opsz" 14;
+    outline-color: color-mix(in srgb, var(--c) 80%, white);
+}
+.title-1,
+.title-2,
+.title-3,
+.title-4,
+.large-title {
+    font-weight: 640;
+    letter-spacing: -0.01em;
+    font-variation-settings: "opsz" 24;
+}
+.heading,
+.title-button .name {
+    font-weight: 640;
+}
+.dimmed,
+.dim-label,
+row label.subtitle,
+row.property > box.header > box.title > .title,
+entry > text > placeholder,
+spinbutton > text > placeholder,
+scale > value {
+    color: var(--dim);
+    opacity: 1;
+}
+.caption,
+.caption-heading {
+    font-size: 0.85em;
+}
+tooltip.background {
+    padding: 5px 10px 6px 10px;
+    border-radius: 9px;
+    background-color: var(--paper);
+    color: var(--print);
+    font-size: 0.9em;
+    font-weight: 560;
+    box-shadow: none;
+}
+tooltip > contents,
+tooltip > box {
+    padding: 0;
+}
+undershoot,
+overshoot {
+    background: none;
+    box-shadow: none;
+}
+scrollbar > range > trough > slider {
+    background-color: var(--up3);
+}
+/* Buttons. */
+button,
+menubutton > button,
+splitbutton > button {
+    border-radius: 10px;
+    font-weight: 560;
+}
+button.pill {
+    padding: 9px 22px;
+    border-radius: 12px;
+}
+button.circular,
+menubutton.circular > button {
+    border-radius: 10px;
+}
+button.osd,
+button.circular.osd {
+    border-radius: 999px;
+}
+button.suggested-action,
+button.destructive-action {
+    font-weight: 640;
+}
+button.flat.image-button,
+menubutton.flat > button.image-button,
+headerbar button.image-button:not(.suggested-action) {
+    color: var(--dim);
+}
+button.flat.image-button:hover,
+menubutton.flat > button.image-button:hover,
+menubutton.flat > button.image-button:checked,
+headerbar button.image-button:not(.suggested-action):hover {
+    color: var(--ink);
+    background-color: var(--up2);
+}
+switch {
+    background-color: var(--up3);
+}
+switch:checked {
+    background-color: var(--lit);
+}
+switch > slider,
+switch:checked > slider {
+    background-color: var(--ink);
+}
+check,
+radio {
+    -gtk-icon-size: 14px;
+}
+entry,
+spinbutton {
+    border-radius: 11px;
+}
+/* The window's own buttons: shapes alone, on nothing. */
+windowcontrols > button {
+    min-width: 34px;
+    min-height: 34px;
+    margin: 0;
+    padding: 0;
+    border-radius: 10px;
+    background: none;
+    box-shadow: none;
+    color: var(--dim);
+}
+windowcontrols > button > image,
+windowcontrols > button:hover > image,
+windowcontrols > button:active > image {
+    min-width: 0;
+    min-height: 0;
+    padding: 0;
+    background: none;
+    box-shadow: none;
+}
+windowcontrols > button:hover {
+    background-color: var(--up2);
+    color: var(--ink);
+}
+windowcontrols > button.close:hover {
+    background-color: var(--leave);
+    color: var(--paper);
+}
+/* What opens over the rest. */
+popover > contents {
+    border-radius: 14px;
+    box-shadow: 0 12px 34px rgba(5, 6, 9, 0.5);
+}
+popover.menu > contents {
+    padding: 6px;
+}
+popover.menu modelbutton {
+    min-height: 34px;
+    border-radius: 9px;
+}
+popover.menu modelbutton:hover,
+popover.menu modelbutton:selected {
+    background-color: var(--up3);
+}
+popover.menu separator {
+    background-color: var(--up3);
+}
+dialog {
+    --card-bg-color: var(--up2);
+    --view-bg-color: var(--up2);
+}
+dialog sheet,
+dialog.alert sheet {
+    border-radius: 20px;
+}
+dialog headerbar,
+dialog toolbarview,
+dialog .top-bar {
+    background-color: transparent;
+}
+list.boxed-list,
+list.boxed-list-separate > row,
+.card {
+    border-radius: 14px;
+    box-shadow: none;
+}
+list.boxed-list > row {
+    border-bottom-color: color-mix(in srgb, var(--up3) 60%, transparent);
+}
+toast {
+    border-radius: 13px;
+    background-color: var(--paper);
+    color: var(--print);
+    font-weight: 560;
+    box-shadow: 0 8px 26px rgba(5, 6, 9, 0.45);
+}
+toast button {
+    background-color: rgba(20, 22, 28, 0.1);
+    color: var(--print);
+}
+toast button.circular.flat,
+toast button.circular.flat:hover {
+    background: none;
+    color: var(--print);
+}
+banner > revealer > widget {
+    margin: 2px 12px 10px 12px;
+    padding: 7px 8px;
+    border-radius: 13px;
+    background-color: var(--t2);
+    color: var(--ink);
+    box-shadow: none;
+}
+banner > revealer > widget > label,
+banner > revealer > widget > button {
+    filter: none;
+    font-size: 0.93em;
+    font-weight: 560;
+}
+banner > revealer > widget > button {
+    min-height: 22px;
+    background-color: var(--c);
+    color: var(--on);
+}
+/* Letters instead of a picture. */
+avatar.lettered:not(.image) {
+    background-image: none;
+    background-color: var(--t3);
+    color: var(--c);
+    font-weight: 640;
+}
+/* With the line around it, as somebody who's on it. */
+avatar.tied {
+    margin: 5px;
+    box-shadow: 0 0 0 2px var(--under, var(--ground)), 0 0 0 4.5px var(--c);
+}
+
+/* The two sides of the window. */
+.content-pane,
+.sidebar-pane {
+    background-color: var(--side);
+    box-shadow: none;
+}
+.pane {
+    background-color: var(--ground);
+    border-radius: 18px 0 0 0;
+}
+.collapsed .pane {
+    border-radius: 0;
+}
+.pane headerbar {
+    background-color: transparent;
+}
+/* The list of chats. */
+.chats headerbar {
+    min-height: 60px;
+    padding: 0 8px 0 12px;
+    background: none;
+    box-shadow: none;
+}
+.chats headerbar button.brand {
+    padding: 0 8px;
+    min-height: 44px;
+    background: none;
+}
+.chats headerbar button.image-button {
+    min-width: 36px;
+    min-height: 36px;
+    padding: 0;
+    -gtk-icon-size: 20px;
+}
+.chats entry.search {
+    min-height: 38px;
+    margin: 0 12px 10px 12px;
+    padding: 0 12px;
+    background-color: var(--up);
+}
+.chats entry.search > image {
+    color: var(--dim);
+}
+.chats .navigation-sidebar {
+    padding: 0 8px;
+    background: none;
+}
+.chats .navigation-sidebar > row.chat-row {
+    min-height: 58px;
+    margin: 0;
+    padding: 0 10px;
+    border-radius: 12px;
+}
+.chats .chat-row:hover {
+    background-color: var(--up);
+}
+.chats .chat-row:selected,
+.chats .chat-row:selected:hover {
+    background-color: var(--t2);
+}
+/* Legible over the others. */
+.chats .chat-row.dragged {
+    background: var(--up2);
+}
+/* Where a chat goes that's being dragged. */
+.chat-row.drop-above {
+    box-shadow: inset 0 2px var(--me);
+}
+.chat-row.drop-below {
+    box-shadow: inset 0 -2px var(--me);
+}
+.chat-title {
+    font-weight: 620;
+}
+.chat-time {
+    font-size: 0.82em;
+    color: var(--faint);
+}
+.chat-preview {
+    font-size: 0.9em;
+    color: var(--dim);
+}
+.chat-row:selected .chat-time,
+.chat-row:selected .chat-preview {
+    color: var(--soft);
+}
+.chat-preview.accent {
+    color: var(--c);
+}
+.chat-preview.draft {
+    color: var(--ink);
+}
+.chat-before {
+    font-size: 0.9em;
+    color: var(--bad);
+}
+.unread .chat-title {
+    font-weight: 700;
+}
+.unread .chat-preview {
+    color: var(--ink);
+}
+.in-call {
+    color: var(--c);
+}
+.unread-dot {
+    min-width: 11px;
+    min-height: 11px;
+    margin-right: 3px;
+    border-radius: 999px;
+    background-color: var(--c);
+}
+.unread-badge {
+    min-width: 8px;
+    padding: 1px 6px;
+    border-radius: 999px;
+    background-color: var(--c);
+    color: var(--on);
+    font-size: 0.82em;
+    font-weight: 680;
+}
+.unread-badge.quiet,
+.unread-dot.quiet {
+    background-color: var(--up3);
+    color: var(--dim);
+}
+/* Headings in the list of chats, while searching. */
+.list-heading {
+    margin: 10px 18px 4px 18px;
+    font-size: 0.9em;
+    font-weight: 560;
+    color: var(--dim);
+}
+/* A call that goes on somewhere. */
+.chats .chat-row.live {
+    --under: var(--t2);
+    background-color: var(--t2);
+}
+.chats .chat-row.live:hover {
+    --under: var(--t3);
+    background-color: var(--t3);
+}
+.live button.join {
+    min-height: 20px;
+    padding: 5px 13px;
+    border-radius: 9px;
+    background-color: var(--c);
+    color: var(--on);
+    font-weight: 640;
+    font-size: 0.93em;
+}
+.live button.join:hover {
+    filter: brightness(1.07);
+}
+/* Whose Tether this is, at the end of the list. */
+.self {
+    padding: 8px 12px 10px 10px;
+}
+.self button {
+    min-width: 36px;
+    min-height: 36px;
+    padding: 0;
+    -gtk-icon-size: 20px;
+}
+.self button.who {
+    min-width: 0;
+    padding: 5px 7px;
+    border-radius: 11px;
+}
+.self button.who:hover {
+    background-color: var(--up);
+}
+.self .name {
+    font-weight: 620;
+}
+/* Nobody is picked: everybody on the line. */
+.people-top {
+    padding: 26px 32px 0 32px;
+}
+.people-top .title {
+    font-size: 1.68em;
+    font-weight: 640;
+    letter-spacing: -0.025em;
+    font-variation-settings: "opsz" 25;
+}
+.people-top .said {
+    margin-top: 2px;
+    color: var(--dim);
+}
+.people-foot {
+    padding: 0 24px 24px 24px;
+}
+.people-foot button {
+    min-height: 26px;
+    padding: 5px 14px 5px 12px;
+    background-color: var(--up);
+}
+.people-foot button:hover {
+    background-color: var(--up2);
+}
+rope > button.mate {
+    padding: 0;
+    border-radius: 999px;
+    background: none;
+    transition: none;
+}
+rope > button.mate avatar {
+    font-weight: 620;
+}
+rope > .tag .name {
+    font-weight: 620;
+    font-size: 1.02em;
+    color: var(--c);
+}
+rope > .tag .said {
+    font-size: 0.9em;
+    color: var(--dim);
+}
+rope > .tag.plain .name {
+    color: var(--dim);
+}
+rope > button.knot {
+    min-height: 0;
+    padding: 5px 12px 6px 10px;
+    border-radius: 10px;
+    background-color: var(--c);
+    color: var(--on);
+    font-weight: 640;
+    font-size: 0.93em;
+}
+rope > button.knot:hover {
+    filter: brightness(1.07);
+}
+.empty-page > scrolledwindow > viewport > box > clamp > box > .icon {
+    -gtk-icon-size: 104px;
+}
+.empty-page .title,
+.compact .title {
+    font-weight: 640;
+}
+.keycap {
+    min-width: 14px;
+    padding: 2px 7px;
+    border-radius: 6px;
+    font-size: 0.85em;
+    background-color: var(--up2);
+}
+
+/* Who the open chat is with, and what can be done with it. */
+.chat-top {
+    min-height: 64px;
+    padding: 0 8px 0 0;
+    background-color: var(--t1);
+}
+.pane .chat-top {
+    background-color: var(--t1);
+}
+.chat-top button.image-button,
+.chat-top menubutton > button {
+    min-width: 36px;
+    min-height: 36px;
+    padding: 0;
+    -gtk-icon-size: 20px;
+}
+.chat-top button.image-button:hover,
+.chat-top menubutton > button:hover,
+.chat-top menubutton > button:checked {
+    background-color: var(--t2);
+}
+.chat-top button.call-them {
+    min-height: 36px;
+    padding: 0 13px;
+    background-color: var(--t2);
+    color: var(--c);
+}
+.chat-top button.call-them:hover {
+    background-color: var(--t3);
+}
+/* GTK's own drawing (4.24) can leave a row of the last chat's name behind
+   when another takes its place. Every other chat has this shade, which can't
+   be seen, but gets the whole button drawn anew. */
+button.title-button.odd:not(:hover):not(:active) {
+    background-color: alpha(currentColor, 0.005);
+}
+button.title-button {
+    padding: 0 12px 0 0;
+    border-radius: 12px;
+    font-weight: normal;
+    background: none;
+}
+button.title-button:hover {
+    background: none;
+}
+button.title-button:hover .name {
+    color: var(--c);
+}
+.title-button .name {
+    font-size: 1.12em;
+    letter-spacing: -0.01em;
+}
+.title-button .detail {
+    font-size: 0.9em;
+    color: var(--soft);
+}
+/* Messages. They stand beside the line. */
+.message {
+    padding: 0 12px 0 20px;
+}
+.message > .content {
+    padding: 2px 12px;
+    border-radius: 10px;
+}
+.message:hover > .content {
+    background-color: alpha(var(--up), 0.6);
+}
+.message-text {
+    line-height: 1.38;
+}
+.gutter-time {
+    margin-top: 5px;
+    font-size: 0.75em;
+    color: transparent;
+}
+.message:hover .gutter-time {
+    color: var(--faint);
+}
+.message-heading .sender {
+    font-size: 0.95em;
+    font-weight: 620;
+    color: var(--c);
+}
+.meta {
+    font-size: 0.82em;
+    color: var(--faint);
+}
+.meta.error {
+    color: var(--bad);
+}
+button.again {
+    min-height: 0;
+    padding: 1px 6px;
+    font-size: 0.82em;
+    color: var(--c);
+}
+.notice {
+    font-size: 0.9em;
+    color: var(--dim);
+}
+/* Floats over the message under the pointer. */
+.message-tools {
+    padding: 2px;
+    border-radius: 11px;
+    background-color: var(--up2);
+    color: var(--ink);
+    box-shadow: 0 5px 16px rgba(5, 6, 9, 0.42);
+}
+.message-tools button {
+    min-width: 32px;
+    min-height: 30px;
+    padding: 0;
+    border-radius: 9px;
+    -gtk-icon-size: 18px;
+}
+.message-tools button:hover {
+    background-color: var(--up3);
+}
+.to-newest {
+    min-height: 38px;
+    min-width: 14px;
+    padding: 0 12px;
+    border-radius: 999px;
+    background-color: var(--up2);
+    color: var(--ink);
+    box-shadow: 0 5px 16px rgba(5, 6, 9, 0.42);
+}
+.to-newest:hover {
+    background-color: var(--up3);
+}
+.divider {
+    margin: 18px 24px 10px 0;
+    font-size: 0.9em;
+    font-weight: 560;
+    color: var(--dim);
+}
+.divider.new {
+    color: var(--me);
+}
+.divider.new separator {
+    background-color: alpha(var(--me), 0.45);
+}
+.dropping {
+    background-color: alpha(var(--ground), 0.94);
+}
+.composer undershoot,
+.composer overshoot {
+    background: none;
+    box-shadow: none;
+}
+row.button label {
+    font-weight: 560;
+}
+.details-name {
+    font-size: 1.36em;
+    font-weight: 640;
+    letter-spacing: -0.01em;
+}
+.people-picker {
+    border-radius: 14px;
+}
+/* Voice messages, files and calls: a quiet box around what belongs together. */
+.card-line {
+    padding: 8px 12px 8px 10px;
+    margin: 4px 0;
+    border-radius: 12px;
+    background-color: var(--up);
+}
+.message:hover .card-line,
+.message:hover .link-card {
+    background-color: var(--up2);
+}
+.file-icon {
+    min-width: 36px;
+    min-height: 36px;
+    border-radius: 9px;
+    background-color: var(--t2);
+    color: var(--c);
+}
+.voice-play {
+    border-radius: 999px;
+    background-color: var(--t2);
+    color: var(--c);
+}
+.voice-play:hover {
+    background-color: var(--t3);
+}
+button.speed {
+    min-height: 0;
+    min-width: 26px;
+    padding: 2px 9px;
+    border-radius: 8px;
+    font-size: 0.82em;
+}
+.photo {
+    border-radius: 13px;
+}
+.video-start:disabled {
+    filter: none;
+}
+.photo.coming {
+    background-color: var(--up);
+}
+.album {
+    border-radius: 13px;
+    background-color: var(--up);
+}
+.message:focus-visible {
+    outline: none;
+}
+.message:focus:focus-visible > .content {
+    outline: 2px solid var(--c);
+    outline-offset: -2px;
+}
+.message.found > .content,
+.message.selected > .content {
+    background-color: var(--t2);
+}
+@keyframes arriving {
+    from { opacity: 0; transform: translateY(10px); }
+}
+@keyframes appearing {
+    from { opacity: 0; }
+}
+.arriving {
+    animation: arriving 220ms ease-out;
+}
+.meta.appearing {
+    animation: appearing 300ms ease-out;
+}
+.link-card {
+    margin: 4px 0;
+    border-radius: 12px;
+    background-color: var(--up);
+    padding: 10px 12px;
+}
+.link-card .title {
+    font-weight: 620;
+}
+.video {
+    border-radius: 13px;
+    background-color: black;
+}
+button.video-start {
+    min-width: 48px;
+    min-height: 48px;
+}
+.video-window {
+    background-color: black;
+}
+.message-heading {
+    padding-bottom: 1px;
+}
+button.quote-button {
+    min-height: 0;
+    padding: 0;
+    font-weight: normal;
+    background: none;
+}
+.message .quote {
+    padding: 2px 0;
+    font-size: 0.9em;
+    color: var(--dim);
+}
+.message button.quote-button:hover .quote {
+    color: var(--ink);
+}
+.message .quote .sender {
+    font-weight: 600;
+    color: var(--c);
+}
+.square {
+    border-radius: 6px;
+    background-color: var(--up2);
+}
+button.reaction {
+    min-height: 23px;
+    padding: 2px 9px 2px 8px;
+    border-radius: 9px;
+    font-weight: 560;
+    background-color: var(--up);
+}
+.message:hover button.reaction {
+    background-color: var(--up2);
+}
+button.reaction:hover {
+    background-color: var(--up3);
+}
+button.reaction.mine,
+.message:hover button.reaction.mine {
+    background-color: var(--mine-ground);
+    color: var(--me);
+}
+.common-reactions button {
+    min-width: 36px;
+    min-height: 36px;
+    padding: 0;
+    border-radius: 9px;
+}
+.common-reactions button:hover {
+    background-color: var(--up3);
+}
+.common-reactions button label {
+    font-size: 1.4em;
+    font-weight: normal;
+}
+.common-reactions button.mine {
+    background-color: var(--up3);
+}
+.recording-dot {
+    color: var(--bad);
+}
+/* Over the chat while a call goes on. */
+.call-bar {
+    margin: 0 14px 10px 14px;
+    padding: 5px 6px 5px 5px;
+    border-radius: 13px;
+    background-color: var(--t2);
+}
+.call-bar button {
+    min-height: 34px;
+    min-width: 34px;
+    padding: 0;
+    background: none;
+    color: var(--ink);
+}
+.call-bar button:hover {
+    background-color: var(--t3);
+}
+.call-bar > button:first-child {
+    padding: 0 12px;
+    font-weight: 620;
+}
+.call-bar button.leave {
+    color: var(--bad);
+}
+/* The chat: what conversation.rs and conversation/ add. */
+.offered-emoji {
+    font-size: 1.25em;
+}
+/* The end of the chat's section. */
+.typing {
+    padding: 2px 10px;
+    border-radius: 9px;
+    font-size: 0.9em;
+    background-color: var(--ground);
+    color: var(--dim);
+}
+.replying {
+    padding: 2px 4px 6px 6px;
+    font-size: 0.9em;
+    color: var(--dim);
+}
+.replying image {
+    color: var(--c);
+}
+/* Everything you write with, in one box. */
+.composer {
+    padding: 5px;
+    border-radius: 14px;
+    background-color: var(--up);
+}
+.composer:focus-within {
+    box-shadow: inset 0 0 0 1.5px var(--up3);
+}
+.composer button {
+    min-width: 36px;
+    min-height: 36px;
+    padding: 0;
+    -gtk-icon-size: 20px;
+}
+.composer textview,
+.composer-frame textview {
+    background: none;
+}
+.composer-hint {
+    color: var(--dim);
+}
+/* Around the box a message is edited in. */
+.composer-frame {
+    padding: 8px 12px;
+    border-radius: 13px;
+    background-color: var(--up2);
+}
+.editing {
+    margin: 2px 0 4px 0;
+}
+.picked {
+    border-radius: 11px;
+    background-color: var(--up2);
+}
+.share-preview {
+    border-radius: 11px;
+    background-color: var(--up);
+}
+.mirrored {
+    transform: scaleX(-1);
+}
+
+/* A call. */
+.call-window {
+    background-color: var(--ground);
+    color: var(--ink);
+}
+.call-window headerbar {
+    min-height: 64px;
+    background: none;
+    box-shadow: none;
+}
+.call-window > .bottom-bar,
+.call-window > .top-bar {
+    background: none;
+    box-shadow: none;
+}
+.call-stage {
+    margin: 0 8px;
+}
+.call-tile {
+    border-radius: 16px;
+    background-color: var(--up);
+    color: var(--ink);
+}
+.call-tile.floating {
+    box-shadow: 0 4px 18px rgba(5, 6, 9, 0.5);
+}
+.call-tile.speaking {
+    box-shadow: 0 0 0 3px var(--c);
+}
+.call-tile.large.speaking .call-name {
+    background-color: var(--c);
+    color: var(--on);
+}
+.call-picture.video {
+    background-color: #0a0b0d;
+}
+.call-window:focus {
+    outline: none;
+}
+/* One person's camera or screen on the whole window. */
+.call-full {
+    background-color: black;
+}
+.call-full .call-stage {
+    margin: 0;
+}
+.call-full .call-tile {
+    border-radius: 0;
+    background-color: black;
+    box-shadow: none;
+}
+.call-ringing {
+    border-radius: 9999px;
+    animation: call-ringing 1.6s ease-out infinite;
+}
+@keyframes call-ringing {
+    from { box-shadow: 0 0 0 2px var(--ground), 0 0 0 5px var(--c), 0 0 0 5px alpha(var(--c), 0.45); }
+    70% { box-shadow: 0 0 0 2px var(--ground), 0 0 0 5px var(--c), 0 0 0 24px alpha(var(--c), 0); }
+    to { box-shadow: 0 0 0 2px var(--ground), 0 0 0 5px var(--c), 0 0 0 24px alpha(var(--c), 0); }
+}
+.call-status {
+    margin: 12px;
+    padding: 6px 14px;
+    border-radius: 11px;
+    background-color: alpha(var(--side), 0.9);
+    color: var(--warning-color);
+}
+.call-status > button {
+    margin-right: -6px;
+    background-color: var(--up2);
+    color: var(--ink);
+}
+.call-status > button:hover {
+    background-color: var(--up3);
+}
+.call-name {
+    margin: 9px;
+    padding: 4px 10px 5px 10px;
+    border-radius: 9px;
+    background-color: alpha(var(--side), 0.82);
+    color: var(--c);
+    font-size: 0.93em;
+    font-weight: 620;
+}
+.call-tile.small .call-name {
+    margin: 6px;
+    padding: 2px 8px 3px 8px;
+    font-size: 0.85em;
+}
+.call-connection {
+    color: var(--warning-color);
+}
+.call-warning {
+    margin: 9px;
+    padding: 3px 9px;
+    border-radius: 9px;
+    background-color: var(--leave);
+    color: var(--paper);
+}
+.call-tools {
+    opacity: 0;
+    transition: opacity 150ms;
+}
+.call-tile:hover .call-tools,
+.call-tools:focus-within {
+    opacity: 1;
+}
+.idle .call-tile .call-tools {
+    opacity: 0;
+}
+.call-tool,
+.call-volume > button {
+    min-width: 36px;
+    min-height: 34px;
+    padding: 0;
+    border-radius: 10px;
+    background: none;
+    background-color: alpha(var(--side), 0.82);
+    color: var(--ink);
+}
+.call-tool:hover,
+.call-volume > button:hover,
+.call-volume > button:checked {
+    background-color: var(--up3);
+}
+.call-tile.small .call-tool,
+.call-tile.small .call-volume > button {
+    min-width: 28px;
+    min-height: 28px;
+}
+.call-controls.osd {
+    padding: 10px 18px;
+    border-radius: 18px;
+    background-color: alpha(var(--side), 0.9);
+}
+.call-control {
+    min-width: 54px;
+    min-height: 42px;
+    padding: 0;
+    border-radius: 13px;
+    background-color: var(--up2);
+    color: var(--ink);
+    -gtk-icon-size: 20px;
+}
+.call-control:hover {
+    background-color: var(--up3);
+}
+/* What others can see of you: lit while they can. */
+.call-control.shows:checked {
+    background-color: var(--ink);
+    color: var(--ground);
+}
+/* Nobody hears you, or you hear nobody: not to be missed. */
+.call-control.hears:not(:checked),
+.call-control.deafen:checked {
+    background-color: var(--ink);
+    color: var(--ground);
+}
+.call-more {
+    min-width: 20px;
+    min-height: 28px;
+    padding: 0;
+    margin-bottom: 20px;
+    color: var(--dim);
+}
+.call-caption {
+    font-size: 0.86em;
+    color: var(--dim);
+}
+button.hang-up {
+    background-color: var(--leave);
+    color: var(--paper);
+}
+button.hang-up:hover {
+    background-color: color-mix(in srgb, var(--leave) 88%, white);
+}
+button.answer {
+    background-color: var(--c);
+    color: var(--on);
+}
+button.answer:hover {
+    background-color: color-mix(in srgb, var(--c) 88%, white);
+}
+.call-answer {
+    min-width: 64px;
+    min-height: 54px;
+    border-radius: 16px;
+    -gtk-icon-size: 24px;
+}
+button.small {
+    padding: 2px 12px;
+    min-height: 24px;
+}
+.link-code {
+    font-family: monospace;
+}
+entry.link-entry {
+    font-family: monospace;
+    font-size: 1.4em;
+    padding: 8px 12px;
+}
+/* Over the message box, rather than on what's being typed. */
+toastoverlay.over-composer > toast {
+    margin-bottom: 82px;
+}
+toastoverlay.over-call > toast {
+    margin-bottom: 104px;
+}
+/* Finding a message in the open chat. */
+.finding {
+    padding: 4px 12px 8px 12px;
+}
+.mentions > contents {
+    padding: 4px;
+}
+.picker > row {
+    border-radius: 10px;
+}
+.picker row.activatable {
+    padding: 2px 4px;
+}
+/* In the composer's place: a request to accept, or that it's over. */
+.request {
+    margin: 14px;
+    padding: 20px;
+    border-radius: 18px;
+    background-color: var(--up);
+}
+.left-note {
+    margin: 14px;
+}
+.call-card {
+    padding: 9px 14px 9px 10px;
+}
+button.file-open {
+    padding: 0;
+    font-weight: normal;
+    background: none;
+}
+.file-card button.circular {
+    margin-left: 8px;
+}
+.album-count {
+    padding: 2px 9px;
+    border-radius: 9px;
+    font-size: 0.82em;
+}
+/* Photos and files in a conversation's details. */
+button.tile {
+    padding: 0;
+    border-radius: 10px;
+    background-color: var(--up2);
+}
+button.tile:hover {
+    filter: brightness(1.08);
+}
+.tile-mark {
+    padding: 2px 6px;
+    border-radius: 8px;
+    font-size: 0.78em;
+}
+button.quick,
+.quick > button {
+    padding: 11px 6px 10px 6px;
+    border-radius: 14px;
+    font-weight: 560;
+    background-color: var(--up2);
+}
+button.quick:hover,
+.quick > button:hover {
+    background-color: var(--up3);
+}
+button.picture-button {
+    padding: 4px;
+    border-radius: 999px;
+}
+.picture-badge {
+    padding: 7px;
+    border-radius: 999px;
+    background-color: var(--c);
+    color: var(--on);
+    box-shadow: 0 0 0 3px var(--up);
+}
+.round-icon {
+    min-width: 36px;
+    min-height: 36px;
+    border-radius: 10px;
+    background-color: var(--t2);
+    color: var(--c);
+}
+row.danger {
+    color: var(--bad);
+}
+.safety-number {
+    font-size: 1.3em;
+    line-height: 1.5;
+}
+/* Photos and videos on the whole screen. */
+.viewer {
+    color: white;
+}
+.viewer-top {
+    padding: 12px 12px 36px 16px;
+    background-image: linear-gradient(to bottom, rgba(0, 0, 0, 0.7), rgba(0, 0, 0, 0));
+}
+.viewer-caption {
+    margin: 24px;
+    padding: 8px 16px;
+    border-radius: 14px;
+    background-color: rgba(0, 0, 0, 0.6);
+}
+button.viewer-step {
+    margin: 16px;
+    min-width: 44px;
+    min-height: 44px;
+}
+.video-controls {
+    margin: 24px;
+    padding: 4px 10px;
+    min-width: 420px;
+    border-radius: 14px;
+}

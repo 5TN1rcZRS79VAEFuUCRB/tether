@@ -6,7 +6,7 @@ use std::{cell::RefCell, collections::HashMap};
 use gtk::{gdk, gio, glib, graphene, gsk, pango, prelude::*};
 use tether_core::Client;
 
-use crate::{choosing, zoom::px};
+use crate::{choosing, look, zoom::px};
 
 /// The side of the square that's shared, in pixels.
 pub const SIZE: usize = 256;
@@ -46,10 +46,20 @@ fn shared(bytes: &glib::Bytes) -> Option<gdk::Texture> {
 }
 
 /// A round avatar, `size` pixels across at 100 %: the picture, or the name's
-/// initials on a colour.
+/// initials in their colour.
 pub fn avatar(size: i32, name: &str, picture: Option<&gdk::Texture>) -> adw::Avatar {
     let avatar = adw::Avatar::new(px(size), Some(name), true);
     avatar.set_custom_image(picture);
+    avatar.add_css_class("lettered");
+    look::wear(&avatar, look::hue_of(name));
+    avatar
+}
+
+/// The same with the line around it, for whoever a chat or a call is with.
+/// It takes 10 pixels more.
+pub fn tied(size: i32, name: &str, picture: Option<&gdk::Texture>) -> adw::Avatar {
+    let avatar = avatar(size, name, picture);
+    avatar.add_css_class("tied");
     avatar
 }
 
@@ -62,18 +72,12 @@ pub fn face(name: &str, picture: Option<&gdk::Texture>) -> Option<gdk::Texture> 
     match picture {
         Some(picture) => snapshot.append_scaled_texture(picture, gsk::ScalingFilter::Trilinear, &area),
         None => {
-            let colour = |rgb: u32| {
-                let part = |shift: u32| ((rgb >> shift) & 0xff) as f32 / 255.0;
-                gdk::RGBA::new(part(16), part(8), part(0), 1.0)
-            };
-            let face = tether_core::face(name);
-            let stops = [gsk::ColorStop::new(0.0, colour(face.top)), gsk::ColorStop::new(1.0, colour(face.bottom))];
-            let (start, end) = (graphene::Point::new(0.0, 0.0), graphene::Point::new(0.0, SIDE));
-            snapshot.append_linear_gradient(&area, &start, &end, &stops);
-            let layout = letters(&face.initials, SIDE * 0.42)?;
+            let hue = look::hue_of(name);
+            snapshot.append_color(&hue.ground(), &area);
+            let layout = letters(&tether_core::face(name).initials, SIDE * 0.42)?;
             let (width, height) = layout.pixel_size();
             snapshot.translate(&graphene::Point::new((SIDE - width as f32) / 2.0, (SIDE - height as f32) / 2.0));
-            snapshot.append_layout(&layout, &colour(face.letters));
+            snapshot.append_layout(&layout, &hue.line());
         }
     }
     snapshot.pop();
@@ -87,7 +91,8 @@ const RED: gdk::RGBA = gdk::RGBA::new(0.88, 0.11, 0.14, 1.0);
 pub fn app_icon(side: i32, dot: bool) -> Option<gdk::Texture> {
     let display = gdk::Display::default()?;
     let theme = gtk::IconTheme::for_display(&display);
-    let name = if theme.has_icon(crate::APP_ID) { crate::APP_ID } else { "tether-logo" };
+    // Its lines are thicker where there's little room.
+    let name = if side < 40 { "tether-small" } else { "tether-logo" };
     let icon = theme.lookup_icon(name, &[], side, 1, gtk::TextDirection::None, gtk::IconLookupFlags::empty());
     let size = side as f32;
     let snapshot = gtk::Snapshot::new();

@@ -20,7 +20,9 @@ mod fonts;
 mod forward;
 #[cfg(windows)]
 mod frame;
+mod home;
 mod keystore;
+mod look;
 mod media;
 #[cfg(windows)]
 mod messages;

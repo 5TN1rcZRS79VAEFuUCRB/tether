@@ -1,0 +1,207 @@
+//! How Tether looks: dark, with a medium colour for everybody, and one line
+//! that ties them all together.
+
+mod colour;
+mod head;
+mod knot;
+mod line;
+mod name;
+mod rope;
+
+use std::cell::{Cell, RefCell};
+
+use gtk::{gdk, glib, pango, prelude::*};
+
+pub use colour::{Hue, Shade, give_out, hue_of};
+pub use head::Head;
+pub use name::name;
+pub use rope::{Mate, Rope};
+
+/// Bricolage Grotesque, by Mathieu Triay and others (SIL Open Font License,
+/// `data/fonts/OFL.txt`), as Google Fonts has it: all weights in one file.
+const FONT: &[u8] = include_bytes!("../../data/fonts/bricolage-grotesque.ttf");
+const FAMILY: &str = "Bricolage Grotesque";
+
+/// In points. Whoever has larger text everywhere has it here, too.
+const TEXT: i32 = 11;
+
+thread_local! {
+    static COLOURS: RefCell<Option<gtk::CssProvider>> = const { RefCell::new(None) };
+    static MINE: Cell<Option<Hue>> = const { Cell::new(None) };
+    static MOVES: Cell<bool> = const { Cell::new(true) };
+}
+
+/// Before the first window.
+pub fn start(display: &gdk::Display) {
+    let style = adw::StyleManager::for_display(display);
+    style.set_color_scheme(adw::ColorScheme::ForceDark);
+    if let Err(error) = font(display) {
+        tracing::warn!("couldn't get the font ready: {error}");
+    }
+    let colours = gtk::CssProvider::new();
+    // Over the rest: a few of the rules here are for what the other sheet styles.
+    gtk::style_context_add_provider_for_display(display, &colours, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
+    COLOURS.set(Some(colours));
+    show();
+    style.connect_high_contrast_notify(|_| show());
+}
+
+/// Whose Tether this is: buttons and switches wear their colour.
+pub fn belongs_to(hue: Hue) {
+    if MINE.replace(Some(hue)) != Some(hue) {
+        show();
+    }
+}
+
+/// Whether things may move here: not where the computer is set to that, nor
+/// where Tether is.
+pub fn moves(widget: &impl IsA<gtk::Widget>) -> bool {
+    MOVES.get() && widget.settings().is_gtk_enable_animations()
+}
+
+pub fn set_moves(moves: bool) {
+    MOVES.set(moves);
+}
+
+/// This widget is somebody's (or a group's), and all in it.
+pub fn wear(widget: &impl IsA<gtk::Widget>, hue: Hue) {
+    for other in Hue::all().filter(|other| *other != hue) {
+        widget.remove_css_class(other.class());
+    }
+    widget.add_css_class(hue.class());
+}
+
+fn show() {
+    let contrast = adw::StyleManager::default().is_high_contrast();
+    let mine = MINE.get().unwrap_or_else(|| hue_of(""));
+    COLOURS.with_borrow(|colours| {
+        if let Some(colours) = colours {
+            colours.load_from_string(&palette(mine, contrast));
+        }
+    });
+}
+
+/// GTK only finds fonts in files.
+fn font(display: &gdk::Display) -> Result<(), glib::Error> {
+    let folder = glib::user_cache_dir().join("tether").join("fonts");
+    let failed = |error: std::io::Error| glib::Error::new(glib::FileError::Failed, &error.to_string());
+    std::fs::create_dir_all(&folder).map_err(failed)?;
+    // Named by its size, so a newer one doesn't replace what another copy of
+    // Tether has open.
+    let path = folder.join(format!("bricolage-{}.ttf", FONT.len()));
+    if std::fs::read(&path).ok().as_deref() != Some(FONT) {
+        std::fs::write(&path, FONT).map_err(failed)?;
+    }
+    let Some(map) = gtk::Label::new(None).pango_context().font_map() else { return Ok(()) };
+    map.add_font_file(&path)?;
+    let settings = gtk::Settings::for_display(display);
+    let before = settings.gtk_font_name().map(|name| pango::FontDescription::from_string(&name).size());
+    let size = before.unwrap_or_default().max(TEXT * pango::SCALE);
+    settings.set_gtk_font_name(Some(&format!("{FAMILY} {}", f64::from(size) / f64::from(pango::SCALE))));
+    Ok(())
+}
+
+fn css(colour: gdk::RGBA) -> String {
+    let part = |part: f32| (part * 255.0).round() as u8;
+    let (red, green, blue) = (part(colour.red()), part(colour.green()), part(colour.blue()));
+    if colour.alpha() >= 1.0 {
+        format!("#{red:02x}{green:02x}{blue:02x}")
+    } else {
+        format!("rgba({red}, {green}, {blue}, {:.3})", colour.alpha())
+    }
+}
+
+/// Our names for the colours, and GTK's with them.
+fn palette(mine: Hue, contrast: bool) -> String {
+    use Shade::{Bad, Dim, Faint, Ground, Higher, Highest, Ink, Leave, On, Paper, Print, Rule, Side, Up, Warned};
+    use std::fmt::Write;
+
+    let nothing = gdk::RGBA::new(0.0, 0.0, 0.0, 0.0);
+    let ink = Ink.rgba();
+    let (dim, faint) = if contrast { (ink, ink) } else { (Dim.rgba(), Faint.rgba()) };
+    let rule = if contrast { ink.with_alpha(0.5) } else { Rule.rgba() };
+    let own = |name: &str| mine.shades().into_iter().find(|shade| shade.0 == name).map_or(ink, |shade| shade.1);
+    let mut sheet = String::from(":root {\n");
+    for (name, colour) in [
+        ("side", Side.rgba()),
+        ("ground", Ground.rgba()),
+        ("up", Up.rgba()),
+        ("up2", Higher.rgba()),
+        ("up3", Highest.rgba()),
+        ("ink", ink),
+        ("dim", dim),
+        ("faint", faint),
+        ("rule", rule),
+        ("bad", Bad.rgba()),
+        ("leave", Leave.rgba()),
+        ("lit", On.rgba()),
+        ("paper", Paper.rgba()),
+        ("print", Print.rgba()),
+        // Whoever's Tether this is, also inside of what's somebody else's.
+        ("me", own("c")),
+        ("mine-ground", own("t2")),
+        // What GTK and libadwaita have.
+        ("window-bg-color", Ground.rgba()),
+        ("window-fg-color", ink),
+        ("view-bg-color", Up.rgba()),
+        ("view-fg-color", ink),
+        ("headerbar-bg-color", Ground.rgba()),
+        ("headerbar-fg-color", ink),
+        ("headerbar-backdrop-color", Ground.rgba()),
+        ("headerbar-border-color", ink),
+        ("headerbar-shade-color", nothing),
+        ("headerbar-darker-shade-color", nothing),
+        ("sidebar-bg-color", Side.rgba()),
+        ("sidebar-fg-color", ink),
+        ("sidebar-backdrop-color", Side.rgba()),
+        ("sidebar-border-color", nothing),
+        ("sidebar-shade-color", nothing),
+        ("secondary-sidebar-bg-color", Side.rgba()),
+        ("secondary-sidebar-fg-color", ink),
+        ("secondary-sidebar-backdrop-color", Side.rgba()),
+        ("secondary-sidebar-border-color", nothing),
+        ("secondary-sidebar-shade-color", nothing),
+        ("card-bg-color", Up.rgba()),
+        ("card-fg-color", ink),
+        ("card-shade-color", rule),
+        ("dialog-bg-color", Up.rgba()),
+        ("dialog-fg-color", ink),
+        ("popover-bg-color", Higher.rgba()),
+        ("popover-fg-color", ink),
+        ("popover-shade-color", nothing),
+        ("shade-color", nothing),
+        ("scrollbar-outline-color", nothing),
+        ("active-toggle-bg-color", Highest.rgba()),
+        ("active-toggle-fg-color", ink),
+        ("accent-bg-color", own("c")),
+        ("accent-fg-color", own("on")),
+        ("accent-color", own("c")),
+        ("destructive-bg-color", Leave.rgba()),
+        ("destructive-fg-color", Paper.rgba()),
+        ("destructive-color", Bad.rgba()),
+        ("error-bg-color", Leave.rgba()),
+        ("error-fg-color", Paper.rgba()),
+        ("error-color", Bad.rgba()),
+        ("success-bg-color", On.rgba()),
+        ("success-fg-color", Print.rgba()),
+        ("success-color", On.rgba()),
+        ("warning-bg-color", Warned.rgba()),
+        ("warning-fg-color", Print.rgba()),
+        ("warning-color", Warned.rgba()),
+    ] {
+        let _ = writeln!(sheet, "    --{name}: {};", css(colour));
+    }
+    let _ = writeln!(sheet, "    --dim-opacity: {}%;", if contrast { 100 } else { 70 });
+    for (name, colour) in mine.shades() {
+        let _ = writeln!(sheet, "    --{name}: {};", css(colour));
+    }
+    sheet.push_str("}\n");
+    for hue in Hue::all() {
+        let _ = write!(sheet, ".{} {{", hue.class());
+        for (name, colour) in hue.shades() {
+            let _ = write!(sheet, " --{name}: {};", css(colour));
+        }
+        sheet.push_str(" }\n");
+    }
+    sheet
+}

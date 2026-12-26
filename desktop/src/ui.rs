@@ -19,7 +19,10 @@ use crate::{
     call::{self, CallPage, Calls},
     clock,
     conversation::{ConversationView, Draft},
-    default_server, dialogs, files, keystore,
+    default_server, dialogs, files,
+    home::Home,
+    keystore,
+    look::{self, Hue},
     notify::{self, Notifications, Press},
     onboarding, people, pictures, rt, settings, tray,
     update::Updates,
@@ -208,8 +211,10 @@ pub struct Ui {
     content: adw::NavigationPage,
     /// What the content side shows: a conversation, the call, or nothing.
     content_slot: adw::Bin,
-    /// The empty page is there, and whether it's for having no chats at all.
-    empty: Cell<Option<bool>>,
+    /// The page with everybody on the line, once it was needed, and whether
+    /// it's there now.
+    home: RefCell<Option<Home>>,
+    at_home: Cell<bool>,
     /// "Back to Call", while a call runs out of sight.
     call_bar: gtk::Revealer,
     call: RefCell<Option<CallPage>>,
@@ -223,6 +228,8 @@ pub struct Ui {
     quiet_menu: gio::Menu,
     /// There while it's on.
     quiet_button: gtk::Button,
+    /// Whose Tether this is, under the chats.
+    me: gtk::Button,
     current: RefCell<Option<Rc<ConversationView>>>,
     refresh_queued: Cell<bool>,
     /// Decrypted attachments.
@@ -249,6 +256,8 @@ pub struct Ui {
 const PRESENT: Duration = Duration::from_secs(120);
 /// What the core keeps the open conversation under.
 const OPEN: &str = "open";
+/// And under what it keeps everybody's colours.
+const COLOURS: &str = "colours";
 /// Older than this when it arrives, a message piled up while Tether was away.
 const PILED_UP_MS: i64 = 60_000;
 
@@ -307,6 +316,7 @@ fn somebody_there() -> bool {
 #[derive(Clone, PartialEq)]
 struct Listed {
     conversation: Conversation,
+    hue: Hue,
     picture: Option<gdk::Texture>,
     time: String,
     draft: Option<String>,
@@ -323,53 +333,6 @@ enum Call {
     /// This computer is in it.
     Joined,
     ToJoin(String),
-}
-
-/// What the content side shows with no conversation open; `username` when
-/// there are none at all yet.
-fn empty_page(username: Option<&str>) -> adw::ToolbarView {
-    let start = gtk::Button::builder()
-        .label("New Chat")
-        .action_name("app.new-dm")
-        .halign(gtk::Align::Center)
-        .css_classes(["pill", "suggested-action"])
-        .build();
-    let below = gtk::Box::new(gtk::Orientation::Vertical, px(24));
-    below.append(&start);
-    let page = adw::StatusPage::builder().icon_name("tether-logo").child(&below).build();
-    if let Some(username) = username {
-        page.set_title("Say Hello to Someone");
-        page.set_description(Some("Start a chat with their username, or give them yours."));
-        let yours = gtk::Button::builder().halign(gtk::Align::Center).tooltip_text("Copy Your Username").build();
-        yours.set_child(Some(&adw::ButtonContent::builder().icon_name("edit-copy-symbolic").label(username).build()));
-        yours.add_css_class("flat");
-        let username = username.to_owned();
-        yours.connect_clicked(move |button| {
-            button.clipboard().set_text(&username);
-            if let Some(content) = button.child().and_downcast::<adw::ButtonContent>() {
-                content.set_icon_name("object-select-symbolic");
-            }
-        });
-        below.append(&yours);
-    } else {
-        page.set_title("Pick Up Where You Left Off");
-        page.set_description(Some("Choose a chat from the list, or start a new one."));
-        let hints = gtk::Box::builder().spacing(px(24)).halign(gtk::Align::Center).build();
-        for (keys, what) in [("Ctrl+N", "New chat"), ("Ctrl+K", "Search")] {
-            let hint = gtk::Box::new(gtk::Orientation::Horizontal, px(8));
-            hint.append(&dialogs::keys(keys));
-            let what = gtk::Label::new(Some(what));
-            what.add_css_class("dim-label");
-            hint.append(&what);
-            hints.append(&hint);
-        }
-        below.append(&hints);
-    }
-    page.add_css_class("empty-page");
-    let toolbar = adw::ToolbarView::new();
-    toolbar.add_top_bar(&adw::HeaderBar::builder().show_title(false).build());
-    toolbar.set_content(Some(&page));
-    toolbar
 }
 
 impl Ui {
@@ -418,18 +381,11 @@ impl Ui {
         list_stack.add_named(&no_conversations, Some("empty"));
         list_stack.add_named(&not_found, Some("not-found"));
         list_stack.set_vexpand(true);
-        let search = gtk::SearchEntry::builder()
-            .placeholder_text("Search")
-            .search_delay(0)
-            .margin_start(px(12))
-            .margin_end(px(12))
-            .margin_top(px(2))
-            .margin_bottom(px(8))
-            .build();
+        let search = gtk::SearchEntry::builder().placeholder_text("Search").search_delay(0).build();
 
         // The dialog has a button for a group, too.
         let new_button = gtk::Button::builder()
-            .icon_name("list-add-symbolic")
+            .icon_name("chat-message-new-symbolic")
             .tooltip_text("New Chat or Group")
             .action_name("app.new-dm")
             .build();
@@ -454,17 +410,35 @@ impl Ui {
             .primary(true)
             .build();
         dialogs::hush_while_open(&menu_button);
-        let sidebar_header = adw::HeaderBar::new();
-        sidebar_header.pack_start(&new_button);
-        sidebar_header.pack_end(&menu_button);
+        // Back to where everybody is.
+        let brand = gtk::Button::builder()
+            .child(&look::name(28))
+            .tooltip_text("Your People")
+            .action_name("app.home")
+            .css_classes(["flat", "brand"])
+            .build();
+        let sidebar_header = adw::HeaderBar::builder().show_title(false).build();
+        sidebar_header.pack_start(&brand);
+        sidebar_header.pack_end(&new_button);
         let quiet_button = gtk::Button::builder()
             .icon_name("notifications-disabled-symbolic")
             .action_name("app.quiet")
             .action_target(&0i64.to_variant())
             .visible(false)
             .build();
-        sidebar_header.pack_end(&quiet_button);
+        let me = gtk::Button::builder()
+            .tooltip_text("Your Account")
+            .action_name("app.account")
+            .hexpand(true)
+            .css_classes(["flat", "who"])
+            .build();
+        let myself = gtk::Box::builder().spacing(px(2)).css_classes(["self"]).build();
+        for part in [me.upcast_ref::<gtk::Widget>(), quiet_button.upcast_ref(), menu_button.upcast_ref()] {
+            part.set_valign(gtk::Align::Center);
+            myself.append(part);
+        }
         let sidebar_toolbar = adw::ToolbarView::new();
+        sidebar_toolbar.add_css_class("chats");
         sidebar_toolbar.add_top_bar(&sidebar_header);
         // Shown while this computer's clock is too far off for encryption.
         let clock_banner = adw::Banner::new("");
@@ -473,22 +447,30 @@ impl Ui {
         // Under the chats: coming in over them, it would move them away from
         // under the pointer.
         sidebar_toolbar.add_bottom_bar(&updates.banner);
+        sidebar_toolbar.add_bottom_bar(&myself);
         let sidebar_content = gtk::Box::new(gtk::Orientation::Vertical, 0);
         sidebar_content.append(&search);
         sidebar_content.append(&list_stack);
         sidebar_toolbar.set_content(Some(&sidebar_content));
         let sidebar = adw::NavigationPage::builder().title("Tether").child(&sidebar_toolbar).build();
 
-        let content_slot = adw::Bin::builder().vexpand(true).build();
+        let content_slot =
+            adw::Bin::builder().vexpand(true).overflow(gtk::Overflow::Hidden).css_classes(["pane"]).build();
         let content = adw::NavigationPage::builder().title("Tether").child(&content_slot).build();
 
         let split = adw::NavigationSplitView::builder()
             .sidebar(&sidebar)
             .content(&content)
-            .min_sidebar_width(280.0)
-            .max_sidebar_width(380.0)
-            .sidebar_width_fraction(0.3)
+            .min_sidebar_width(304.0)
+            .max_sidebar_width(304.0)
             .build();
+        split.connect_collapsed_notify(|split| {
+            if split.is_collapsed() {
+                split.add_css_class("collapsed");
+            } else {
+                split.remove_css_class("collapsed");
+            }
+        });
         let toasts = adw::ToastOverlay::new();
         toasts.add_css_class("over-composer");
         toasts.set_child(Some(&split));
@@ -519,7 +501,8 @@ impl Ui {
             drafts: RefCell::new(Draft::kept(&client)),
             content,
             content_slot,
-            empty: Cell::new(None),
+            home: RefCell::default(),
+            at_home: Cell::new(false),
             call_bar: gtk::Revealer::new(),
             call: RefCell::default(),
             showing_call: Cell::new(false),
@@ -529,6 +512,7 @@ impl Ui {
             updates,
             quiet_menu,
             quiet_button,
+            me,
             current: RefCell::default(),
             refresh_queued: Cell::new(false),
             files: files::Recent::default(),
@@ -898,6 +882,9 @@ impl Ui {
     /// Someone's or a group's picture is another one now.
     pub fn picture_changed(self: &Rc<Self>, id: &str) {
         self.pictures.forget(id);
+        if id == self.client.account().user_id {
+            self.show_myself();
+        }
         if let Some(view) = self.current.borrow().as_ref() {
             view.reload();
             view.refresh_header();
@@ -1479,12 +1466,53 @@ impl Ui {
         self.taskbar.set_unread(unread);
     }
 
+    /// Everybody has a colour, and those who know each other different ones.
+    fn give_out_colours(&self, conversations: &[Conversation]) {
+        let kept = self.client.kept(COLOURS).ok().flatten().unwrap_or_default();
+        let mut kept: HashMap<String, u8> = kept
+            .split_whitespace()
+            .filter_map(|pair| pair.rsplit_once('='))
+            .filter_map(|(id, hue)| Some((id.to_owned(), hue.parse().ok()?)))
+            .collect();
+        let mut people = vec![(self.client.account().user_id, self.client.username())];
+        for person in conversations.iter().flat_map(|conversation| &conversation.members) {
+            if !people.iter().any(|(id, _)| *id == person.user_id) {
+                people.push((person.user_id.clone(), person.username.clone()));
+            }
+        }
+        // The same order each time, whoever wrote last.
+        people[1..].sort();
+        if look::give_out(&people, &mut kept) {
+            let kept: Vec<String> = kept.iter().map(|(id, hue)| format!("{id}={hue}")).collect();
+            if let Err(error) = self.client.keep(COLOURS, &kept.join(" ")) {
+                tracing::info!("couldn't keep the colours: {error}");
+            }
+        }
+        look::belongs_to(look::hue_of(&people[0].1));
+    }
+
+    /// Your own picture and name, under the chats.
+    fn show_myself(&self) {
+        let username = self.client.username();
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, px(10));
+        row.append(&pictures::avatar(34, &username, self.picture(&self.client.account().user_id).as_ref()));
+        let name = one_line();
+        name.set_label(&username);
+        name.add_css_class("name");
+        row.append(&name);
+        self.me.set_child(Some(&row));
+    }
+
     fn refresh_list(self: &Rc<Self>) {
         self.count_unread();
         let conversations = match self.client.conversations() {
             Ok(conversations) => conversations,
             Err(error) => return self.toast(&error.to_string()),
         };
+        self.give_out_colours(&conversations);
+        if self.me.child().is_none() {
+            self.show_myself();
+        }
         let current = self.current_id();
         let mentioned = self.client.mentioned().unwrap_or_default();
         let mut calls = self.client.ongoing_calls().unwrap_or_default();
@@ -1493,6 +1521,7 @@ impl Ui {
         let wanted: Vec<Listed> = conversations
             .into_iter()
             .map(|conversation| Listed {
+                hue: look::hue_of(&conversation.title),
                 picture: self.picture_of(&conversation),
                 time: clock::brief(conversation.last_activity),
                 draft: drafts.get(&conversation.id).and_then(Draft::summary),
@@ -1563,9 +1592,8 @@ impl Ui {
             .map(|(_, row)| row.clone());
         self.list.select_row(row.as_ref());
         self.filter_list();
-        // The first chat came, or the last one went.
-        if self.empty.get().is_some_and(|none| none != self.rows.borrow().is_empty()) {
-            self.show_empty();
+        if self.at_home.get() {
+            self.fill_home();
         }
     }
 
@@ -1595,7 +1623,7 @@ impl Ui {
             Ok(view) => view,
             Err(error) => return self.toast(&error.to_string()),
         };
-        self.empty.set(None);
+        self.at_home.set(false);
         self.show_page(view.root(), &view.title());
         *self.current.borrow_mut() = Some(view.clone());
         self.keep_open(id);
@@ -1639,11 +1667,71 @@ impl Ui {
         self.queue_refresh();
     }
 
-    fn show_empty(&self) {
-        let none = self.rows.borrow().is_empty();
-        let username = self.client.username();
-        self.show_page(&empty_page(none.then_some(username.as_str())), "Tether");
-        self.empty.set(Some(none));
+    /// Where everybody is on the line.
+    fn go_home(self: &Rc<Self>) {
+        self.close_conversation();
+        self.split.set_show_content(true);
+    }
+
+    fn show_empty(self: &Rc<Self>) {
+        let page = self.home.borrow_mut().get_or_insert_with(|| Home::new(self)).root.clone();
+        self.show_page(&page, "Tether");
+        self.at_home.set(true);
+        self.fill_home();
+    }
+
+    fn fill_home(self: &Rc<Self>) {
+        let rows = self.rows.borrow();
+        let conversations: Vec<Conversation> = rows.iter().map(|(shown, _)| shown.conversation.clone()).collect();
+        let calls = rows
+            .iter()
+            .filter_map(|(shown, _)| Some((shown.conversation.id.clone(), *shown.call.as_ref()? == Call::Joined)))
+            .collect();
+        drop(rows);
+        if let Some(home) = self.home.borrow().as_ref() {
+            home.fill(self, &conversations, &calls);
+        }
+    }
+
+    /// Do what one of the menu's items does.
+    pub fn act(&self, name: &str) {
+        self.application.activate_action(name, None);
+    }
+
+    /// The chat with only this person, a new one if there's none.
+    pub fn talk_to(self: &Rc<Self>, user_id: &str) {
+        let alone = |conversation: &Conversation| {
+            conversation.kind != ConversationKind::Group
+                && conversation.members.first().is_some_and(|person| person.user_id == user_id)
+        };
+        let chat = self
+            .rows
+            .borrow()
+            .iter()
+            .find(|(shown, _)| alone(&shown.conversation))
+            .map(|(shown, _)| shown.conversation.id.clone());
+        if let Some(chat) = chat {
+            self.view(&chat);
+            return;
+        }
+        if let Some(person) = self.people().into_iter().find(|person| person.user_id == user_id) {
+            drop(glib::spawn_future_local(self.clone().start_dm(person.username)));
+        }
+    }
+
+    /// Join the call that goes on there, or go back to it.
+    pub fn join_or_show(self: &Rc<Self>, id: &str) {
+        let call = self
+            .rows
+            .borrow()
+            .iter()
+            .find(|(shown, _)| shown.conversation.id == id)
+            .and_then(|(shown, _)| shown.call.clone());
+        match call {
+            Some(Call::Joined) => self.show_call(),
+            Some(Call::ToJoin(call)) => self.calls.join(id, &call),
+            None => {}
+        }
     }
 
     /// Put a conversation (or the empty page) on the content side.
@@ -1688,13 +1776,13 @@ impl Ui {
         self.content_slot.set_child(Some(&page));
         self.content.set_title(&format!("Call · {title}"));
         self.showing_call.set(true);
-        self.empty.set(None);
+        self.at_home.set(false);
         self.split.set_show_content(true);
         self.update_call_bar();
     }
 
     /// Back to the conversation (or the empty page), the call going on.
-    pub fn show_chat(&self) {
+    pub fn show_chat(self: &Rc<Self>) {
         let current = self.current.borrow().clone();
         match current {
             Some(view) => {
@@ -1726,6 +1814,7 @@ impl Ui {
             ));
             app.add_action(&action);
         };
+        action("home", Box::new(|ui| ui.go_home()));
         action("new-dm", Box::new(|ui| people::new_chat(&ui)));
         action("new-group", Box::new(|ui| people::new_group(&ui)));
         action("link-device", Box::new(|ui| drop(glib::spawn_future_local(ui.link_device()))));
@@ -2127,15 +2216,17 @@ fn open_for_drops(ui: &Rc<Ui>, row: &gtk::ListBoxRow) {
 
 /// What a chat's row says.
 fn fill_row(ui: &Rc<Ui>, row: &gtk::ListBoxRow, shown: &Listed) {
-    let Listed { conversation, picture, time, draft, typing, mentioned, call } = shown;
+    let Listed { conversation, hue, picture, time, draft, typing, mentioned, call } = shown;
+    look::wear(row, *hue);
+    let to_join = matches!(call, Some(Call::ToJoin(_)));
     let title = one_line();
     title.set_label(&conversation.title);
     title.add_css_class("chat-title");
-    let when = gtk::Label::builder().label(time).build();
-    when.add_css_class("chat-time");
     let top = gtk::Box::new(gtk::Orientation::Horizontal, px(8));
     top.append(&title);
-    top.append(&when);
+    if !to_join {
+        top.append(&gtk::Label::builder().label(time).css_classes(["chat-time"]).build());
+    }
 
     let subtitle = one_line();
     subtitle.add_css_class("chat-preview");
@@ -2157,10 +2248,18 @@ fn fill_row(ui: &Rc<Ui>, row: &gtk::ListBoxRow, shown: &Listed) {
         (ConversationState::Left, _) => subtitle.set_label("You're no longer in it"),
         _ if !typing.is_empty() => {
             subtitle.set_label(&match typing.as_slice() {
-                _ if conversation.kind != ConversationKind::Group => "Typing…".to_owned(),
+                _ if conversation.kind != ConversationKind::Group => "typing…".to_owned(),
                 [one] => format!("{one} is typing…"),
                 several => format!("{} are typing…", several.join(", ")),
             });
+            subtitle.add_css_class("accent");
+        }
+        _ if to_join => {
+            subtitle.set_label("There's a call");
+            subtitle.add_css_class("accent");
+        }
+        _ if call.is_some() => {
+            subtitle.set_label("You're in this call");
             subtitle.add_css_class("accent");
         }
         (_, Some(draft)) => say("Draft:", if draft.is_empty() { "Attachment" } else { draft }),
@@ -2176,49 +2275,16 @@ fn fill_row(ui: &Rc<Ui>, row: &gtk::ListBoxRow, shown: &Listed) {
     preview.append(&before);
     preview.append(&subtitle);
     bottom.append(&preview);
+    let mark = |icon: &str, says: &str| {
+        let mark = gtk::Image::builder().icon_name(icon).tooltip_text(says).pixel_size(px(15)).build();
+        mark.add_css_class("chat-time");
+        bottom.append(&mark);
+    };
     if conversation.pinned {
-        let pinned = gtk::Image::from_icon_name("view-pin-symbolic");
-        pinned.set_tooltip_text(Some("Pinned"));
-        pinned.set_pixel_size(px(14));
-        pinned.add_css_class("dim-label");
-        bottom.append(&pinned);
+        mark("view-pin-symbolic", "Pinned");
     }
     if conversation.muted {
-        let muted = gtk::Image::from_icon_name("notifications-disabled-symbolic");
-        muted.set_tooltip_text(Some("Muted"));
-        muted.set_pixel_size(px(14));
-        muted.add_css_class("dim-label");
-        bottom.append(&muted);
-    }
-    match call {
-        Some(Call::ToJoin(call)) => {
-            let content = gtk::Box::new(gtk::Orientation::Horizontal, px(4));
-            content.append(&gtk::Image::builder().icon_name("call-start-symbolic").pixel_size(px(12)).build());
-            content.append(&gtk::Label::new(Some("Join")));
-            let join = gtk::Button::builder()
-                .child(&content)
-                .tooltip_text("Join the Call")
-                .valign(gtk::Align::Center)
-                .css_classes(["join-call"])
-                .build();
-            let (id, call) = (conversation.id.clone(), call.clone());
-            join.connect_clicked(clone!(
-                #[weak]
-                ui,
-                move |_| ui.calls.join(&id, &call)
-            ));
-            bottom.append(&join);
-        }
-        Some(Call::Joined) => {
-            let joined = gtk::Image::builder()
-                .icon_name("call-start-symbolic")
-                .pixel_size(px(14))
-                .tooltip_text("You're in This Call")
-                .css_classes(["in-call"])
-                .build();
-            bottom.append(&joined);
-        }
-        None => {}
+        mark("notifications-disabled-symbolic", "Muted");
     }
     if *mentioned {
         let badge = gtk::Label::builder()
@@ -2246,19 +2312,43 @@ fn fill_row(ui: &Rc<Ui>, row: &gtk::ListBoxRow, shown: &Listed) {
         }
         bottom.append(&dot);
     }
-    let text = gtk::Box::new(gtk::Orientation::Vertical, px(3));
+    let text = gtk::Box::new(gtk::Orientation::Vertical, px(2));
     text.set_hexpand(true);
     text.set_valign(gtk::Align::Center);
     text.append(&top);
     text.append(&bottom);
-    let row_box = gtk::Box::new(gtk::Orientation::Horizontal, px(12));
-    row_box.append(&pictures::avatar(44, &conversation.title, picture.as_ref()));
-    row_box.append(&text);
-    row.set_child(Some(&row_box));
-    if conversation.unread > 0 || conversation.marked_unread {
-        row.add_css_class("unread");
+    let row_box = gtk::Box::new(gtk::Orientation::Horizontal, px(11));
+    // Whoever is in a call is on the line.
+    let face = if call.is_some() {
+        pictures::tied(28, &conversation.title, picture.as_ref())
     } else {
-        row.remove_css_class("unread");
+        pictures::avatar(38, &conversation.title, picture.as_ref())
+    };
+    face.set_valign(gtk::Align::Center);
+    row_box.append(&face);
+    row_box.append(&text);
+    if let Some(Call::ToJoin(call)) = call {
+        let join = gtk::Button::builder()
+            .label("Join")
+            .tooltip_text("Join the Call")
+            .valign(gtk::Align::Center)
+            .css_classes(["join"])
+            .build();
+        let (id, call) = (conversation.id.clone(), call.clone());
+        join.connect_clicked(clone!(
+            #[weak]
+            ui,
+            move |_| ui.calls.join(&id, &call)
+        ));
+        row_box.append(&join);
+    }
+    row.set_child(Some(&row_box));
+    for (class, is) in [("unread", conversation.unread > 0 || conversation.marked_unread), ("live", to_join)] {
+        if is {
+            row.add_css_class(class);
+        } else {
+            row.remove_css_class(class);
+        }
     }
 }
 
