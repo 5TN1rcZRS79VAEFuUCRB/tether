@@ -6,6 +6,7 @@
 mod actions;
 mod autostart;
 mod call;
+mod choosing;
 mod clock;
 mod conversation;
 #[cfg(windows)]

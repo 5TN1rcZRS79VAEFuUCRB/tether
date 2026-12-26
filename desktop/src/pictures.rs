@@ -6,7 +6,7 @@ use std::{cell::RefCell, collections::HashMap};
 use gtk::{gdk, gio, glib, graphene, gsk, pango, prelude::*};
 use tether_core::Client;
 
-use crate::zoom::px;
+use crate::{choosing, zoom::px};
 
 /// The side of the square that's shared, in pixels.
 pub const SIZE: usize = 256;
@@ -227,10 +227,7 @@ pub async fn choose(window: &impl IsA<gtk::Window>) -> Option<Result<glib::Bytes
     for mime in ["image/png", "image/jpeg", "image/webp", "image/gif"] {
         images.add_mime_type(mime);
     }
-    let filters = gio::ListStore::new::<gtk::FileFilter>();
-    filters.append(&images);
-    let dialog = gtk::FileDialog::builder().title("Choose a Picture").filters(&filters).default_filter(&images).build();
-    let file = dialog.open_future(Some(window)).await.ok()?;
+    let file = choosing::file(window, "Choose a Picture", &images).await?;
     let bytes = match file.load_bytes_future().await {
         Ok((bytes, _)) => bytes,
         Err(error) => return Some(Err(format!("Couldn't open that: {error}"))),

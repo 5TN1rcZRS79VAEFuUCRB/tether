@@ -16,7 +16,7 @@ use gtk::{
 };
 use tether_core::Attachment;
 
-use crate::{media, pictures, rt, ui::Ui, zoom::px};
+use crate::{choosing, media, pictures, rt, ui::Ui, zoom::px};
 
 /// Pictures and videos up to this size are fetched without asking.
 pub const INLINE_LIMIT: u64 = 20 * 1024 * 1024;
@@ -292,9 +292,11 @@ pub async fn save(ui: Rc<Ui>, parent: gtk::Window, attachment: Attachment) {
 
 async fn save_telling(ui: Rc<Ui>, parent: gtk::Window, attachment: Attachment, say: Rc<dyn Fn(Option<u8>)>) {
     let name = plain_name(&attachment.name);
-    let dialog = gtk::FileDialog::builder().title("Save File").initial_name(name).build();
-    let Ok(file) = dialog.save_future(Some(&parent)).await else { return };
-    let Some(path) = file.path() else { return };
+    let Some(file) = choosing::place(&parent, "Save File", name).await else { return };
+    let path = match choosing::path(&file) {
+        Ok(path) => path,
+        Err(why) => return ui.toast(&format!("Couldn't save it: {why}.")),
+    };
     let Some(bytes) = fetch_telling(&ui, &attachment, say).await else { return };
     let to = path.clone();
     match rt::run(async move { tokio::fs::write(&to, &bytes[..]).await }).await {
@@ -305,9 +307,11 @@ async fn save_telling(ui: Rc<Ui>, parent: gtk::Window, attachment: Attachment, s
 
 /// Save everything sent together into a folder, each under its own name.
 pub async fn save_all(ui: Rc<Ui>, parent: gtk::Window, attachments: Vec<Attachment>) {
-    let dialog = gtk::FileDialog::builder().title("Save All To").accept_label("Save Here").build();
-    let Ok(folder) = dialog.select_folder_future(Some(&parent)).await else { return };
-    let Some(folder) = folder.path() else { return };
+    let Some(folder) = choosing::folder(&parent, "Save All To", "Save Here").await else { return };
+    let folder = match choosing::path(&folder) {
+        Ok(folder) => folder,
+        Err(why) => return ui.toast(&format!("Couldn't save them: {why}.")),
+    };
     let mut saved = Vec::new();
     for attachment in &attachments {
         let Some(bytes) = fetch(&ui, attachment).await else { continue };

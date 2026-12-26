@@ -18,7 +18,7 @@ use tether_core::{
 };
 
 use crate::{
-    actions, clock,
+    actions, choosing, clock,
     details::{Details, Page},
     dialogs, files, forward,
     media::{self, Video},
@@ -4023,10 +4023,12 @@ impl ConversationView {
     /// Put the files someone picks above the box, to go with the next message.
     async fn send_file(self: Rc<Self>) {
         let Some(ui) = self.ui.upgrade() else { return };
-        let dialog = gtk::FileDialog::builder().title("Send Files").build();
-        let Ok(files) = dialog.open_multiple_future(Some(&ui.window)).await else { return };
-        let paths: Vec<_> = files.iter::<gio::File>().filter_map(|file| file.ok()?.path()).collect();
-        self.add_files(&ui, paths).await;
+        let files = choosing::files(&ui.window, "Send Files").await;
+        let (here, elsewhere): (Vec<_>, Vec<_>) = files.iter().map(choosing::path).partition(Result::is_ok);
+        if let Some(Err(why)) = elsewhere.first() {
+            ui.toast(&format!("Couldn't attach it: {why}."));
+        }
+        self.add_files(&ui, here.into_iter().flatten().collect()).await;
     }
 
     /// Files or a picture from the clipboard; anything else is pasted as text.
