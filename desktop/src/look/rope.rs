@@ -38,6 +38,28 @@ struct Shown {
     said: gtk::Label,
 }
 
+/// What a click on somebody does, with who it was.
+type Clicked = Rc<dyn Fn(&str)>;
+
+/// Where something that hangs at `x`, that high and that wide to each side,
+/// covers none of the rings beside it. In the middle, where there's no room.
+fn between_rings(x: f64, (top, bottom): (f64, f64), half: f64, rings: &[(Point, f64)]) -> f64 {
+    let (mut least, mut most) = (f64::NEG_INFINITY, f64::INFINITY);
+    for ((middle, height), radius) in rings {
+        let off = (top - height).max(height - bottom).max(0.0);
+        if off >= *radius {
+            continue;
+        }
+        let reach = (radius * radius - off * off).sqrt() + half;
+        if *middle < x {
+            least = least.max(middle + reach);
+        } else {
+            most = most.min(middle - reach);
+        }
+    }
+    if least > most { (least + most) / 2.0 } else { x.clamp(least, most) }
+}
+
 mod imp {
     use super::*;
 
@@ -51,7 +73,7 @@ mod imp {
         /// How long they've been swaying without anybody looking.
         pub alone: std::cell::Cell<f64>,
         pub pointer: std::cell::Cell<Option<Point>>,
-        pub clicked: RefCell<Option<Rc<dyn Fn(&str)>>>,
+        pub(super) clicked: RefCell<Option<Clicked>>,
         pub size: std::cell::Cell<(i32, i32)>,
         pub always: std::cell::Cell<usize>,
     }
@@ -209,8 +231,13 @@ mod imp {
                 let (_, wide, ..) = hanging.measure(gtk::Orientation::Horizontal, -1);
                 let (_, high, ..) = hanging.measure(gtk::Orientation::Vertical, wide);
                 let room = f64::from(wide) / 2.0 + 8.0;
-                let x = x.clamp(room, (f64::from(self.size.get().0) - room).max(room));
                 let y = y + f64::from(px(14)) * grown;
+                let line = self.line.borrow();
+                let shown = self.shown.borrow();
+                let rings = shown.iter().filter_map(|shown| line.place(&shown.mate.id));
+                let rings: Vec<_> = rings.map(|place| (place.at, place.width / 2.0 + line.thick)).collect();
+                let x = between_rings(x, (y, y + f64::from(high)), f64::from(wide) / 2.0, &rings);
+                let x = x.clamp(room, (f64::from(self.size.get().0) - room).max(room));
                 let turn = (-speed * 0.0011).clamp(-0.3, 0.3).to_degrees();
                 let transform = gsk::Transform::new()
                     .translate(&graphene::Point::new(x as f32, y as f32))
@@ -598,5 +625,27 @@ impl Shown {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::between_rings;
+
+    #[test]
+    fn a_label_hangs_beside_the_rings_not_over_them() {
+        let rings = [((100.0, 100.0), 50.0), ((300.0, 130.0), 50.0)];
+        // Room enough to both sides: right under the line.
+        assert_eq!(between_rings(200.0, (150.0, 180.0), 30.0, &rings), 200.0);
+        // As wide as the gap, and the right one hangs lower: more to the left.
+        let x = between_rings(200.0, (140.0, 170.0), 60.0, &rings);
+        assert!((190.0..200.0).contains(&x), "{x}");
+        let right = 300.0 - (50.0_f64.powi(2) - 10.0_f64.powi(2)).sqrt();
+        assert!(x + 60.0 <= right + 1e-9, "{x}");
+        // Too wide for it: over both the same.
+        let x = between_rings(200.0, (100.0, 130.0), 90.0, &rings);
+        assert!((x - 200.0).abs() < 1.0, "{x}");
+        // Under all of them, they don't matter.
+        assert_eq!(between_rings(120.0, (190.0, 220.0), 60.0, &rings), 120.0);
     }
 }

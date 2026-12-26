@@ -175,6 +175,14 @@ dialog {
 dialog sheet,
 dialog.alert sheet {
     border-radius: 20px;
+    background-color: var(--up);
+    box-shadow: 0 24px 70px rgba(3, 3, 6, 0.6);
+    outline: none;
+}
+/* What's behind it. */
+floating-sheet > dimming,
+bottom-sheet > dimming {
+    background-color: rgba(3, 3, 6, 0.6);
 }
 dialog headerbar,
 dialog toolbarview,
