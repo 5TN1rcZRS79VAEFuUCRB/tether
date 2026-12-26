@@ -70,6 +70,15 @@ fn failed(version: &str) -> bool {
     std::fs::read_to_string(tried()).is_ok_and(|tried| tried == version) && lately().unwrap_or(false)
 }
 
+/// "Couldn't install", and why, if the installer knew (desktop/windows/tether.iss).
+fn not_installed(version: &str) -> String {
+    let why = std::fs::read_to_string(folder().join("why")).unwrap_or_default();
+    match why.trim_start_matches('\u{feff}').trim() {
+        "" => format!("Couldn't install Tether {version}."),
+        why => format!("Couldn't install Tether {version}: {why}."),
+    }
+}
+
 /// Where install.sh put this Tether, if it's this user who may change it.
 #[cfg(not(windows))]
 fn prefix() -> Option<PathBuf> {
@@ -119,7 +128,7 @@ impl Updates {
 
     fn say_ready(&self, release: &Release) {
         if failed(&release.version) {
-            self.say(&format!("Couldn't install Tether {}.", release.version), "Try Again");
+            self.say(&not_installed(&release.version), "Try Again");
         } else {
             self.say(&format!("Tether {} is ready.", release.version), "Restart to Update");
         }
@@ -298,6 +307,7 @@ async fn install(ui: Rc<Ui>, asked: bool) {
     let version = release.version.clone();
     tracing::info!(version, asked, "installing it");
     let _ = std::fs::write(tried(), &version);
+    let _ = std::fs::remove_file(folder().join("why"));
     updates.banner.set_title(&format!("Installing Tether {version}…"));
     let (client, wanted, path) = (ui.client.clone(), release.clone(), installer.clone());
     // It may have been lying there for days.
@@ -322,7 +332,7 @@ async fn install(ui: Rc<Ui>, asked: bool) {
             tracing::warn!("couldn't install the new version: {error:#}");
             // From the start: it may be what's here that's broken.
             updates.installer.take();
-            updates.say(&format!("Couldn't install Tether {version}."), "Try Again");
+            updates.say(&not_installed(&version), "Try Again");
         }
     }
     updates.installing.set(false);

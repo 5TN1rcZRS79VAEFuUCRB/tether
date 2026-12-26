@@ -139,6 +139,11 @@ fn quit_when_told() {
 
 fn main() -> glib::ExitCode {
     let _ = program();
+    // What's opened from here (a video, a document) starts in the same folder,
+    // and as long as it runs nobody can rename that one: not Tether's own, or
+    // no newer Tether could take its place.
+    #[cfg(windows)]
+    let _ = std::env::set_current_dir(glib::home_dir());
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     // Also how install.sh finds out whether it runs on this system at all.
     if arguments.iter().any(|argument| argument == "--version") {

@@ -51,6 +51,8 @@ CloseApplications=force
 RestartApplications=no
 ; One at a time.
 SetupMutex=Local\xyz._3500000.Tether.setup
+; What it did, in the user's temporary folder ("Setup Log ...").
+SetupLogging=yes
 
 [Tasks]
 Name: desktopicon; Description: "Put Tether on the desktop"; Flags: unchecked
@@ -58,7 +60,7 @@ Name: desktopicon; Description: "Put Tether on the desktop"; Flags: unchecked
 [InstallDelete]
 ; From one that was cut off.
 Type: filesandordirs; Name: "{app}\new"
-Type: filesandordirs; Name: "{app}\old"
+Type: filesandordirs; Name: "{app}\old*"
 Type: files; Name: "{app}\is-*.tmp"
 
 [Files]
@@ -70,7 +72,7 @@ Source: "{#Bundle}\*"; DestDir: "{app}\new"; Flags: recursesubdirs createallsubd
 [UninstallDelete]
 ; Program files only.
 Type: filesandordirs; Name: "{app}\new"
-Type: filesandordirs; Name: "{app}\old"
+Type: filesandordirs; Name: "{app}\old*"
 Type: files; Name: "{app}\is-*.tmp"
 Type: filesandordirs; Name: "{app}\bin"
 Type: filesandordirs; Name: "{app}\lib"
@@ -82,8 +84,10 @@ Type: filesandordirs; Name: "{app}\etc"
 ; The same app id the program gives itself, so Windows groups its windows
 ; and notifications under this shortcut's name and icon. The other one is
 ; what Windows tells when a notification is clicked (notify/windows.rs).
-Name: "{autoprograms}\Tether"; Filename: "{app}\bin\tether.exe"; AppUserModelID: "xyz._3500000.Tether"; AppUserModelToastActivatorCLSID: "BBA6F876-ABE2-44F9-802E-3E53BD94C3B7"
-Name: "{autodesktop}\Tether"; Filename: "{app}\bin\tether.exe"; AppUserModelID: "xyz._3500000.Tether"; AppUserModelToastActivatorCLSID: "BBA6F876-ABE2-44F9-802E-3E53BD94C3B7"; Tasks: desktopicon
+; What's opened from Tether starts in the same folder as Tether itself, and
+; nobody can rename that one as long as it runs: not one of Tether's, then.
+Name: "{autoprograms}\Tether"; Filename: "{app}\bin\tether.exe"; WorkingDir: "{%USERPROFILE|{app}}"; AppUserModelID: "xyz._3500000.Tether"; AppUserModelToastActivatorCLSID: "BBA6F876-ABE2-44F9-802E-3E53BD94C3B7"
+Name: "{autodesktop}\Tether"; Filename: "{app}\bin\tether.exe"; WorkingDir: "{%USERPROFILE|{app}}"; AppUserModelID: "xyz._3500000.Tether"; AppUserModelToastActivatorCLSID: "BBA6F876-ABE2-44F9-802E-3E53BD94C3B7"; Tasks: desktopicon
 
 [Registry]
 ; Tether writes these itself: the first two when it starts, the last when it's
@@ -237,19 +241,60 @@ begin
   RegisterExtraCloseApplicationsResource(False, ExpandConstant('{app}\bin\tether.exe'));
 end;
 
-// Virus scanners hold new files for a moment, and so does a Tether that's quitting.
-function Moved(From, Into: String): Boolean;
+function NamesIn(Dir: String): TStringList;
 var
-  Tries: Integer;
+  Found: TFindRec;
 begin
-  Result := RenameFile(From, Into);
-  for Tries := 1 to 80 do
+  Result := TStringList.Create;
+  if FindFirst(Dir + '\*', Found) then
   begin
-    if Result then
+    try
+      repeat
+        if (Found.Name <> '.') and (Found.Name <> '..') then
+          Result.Add(Found.Name);
+      until not FindNext(Found);
+    finally
+      FindClose(Found);
+    end;
+  end;
+end;
+
+// A folder, or a file, goes there. Virus scanners hold new files for a moment,
+// and so does a Tether that's quitting. And a folder some other program was
+// started in (a player, for a video from a chat) can't be renamed as long as
+// that runs, only what's in it: then that goes one by one, into the folder
+// that's there already, if one is. `Back`: whatever can, even if not all of it.
+function Moved(From, Into: String; Back: Boolean): Boolean;
+var
+  Names: TStringList;
+  Tries, Number: Integer;
+begin
+  Tries := 0;
+  Result := RenameFile(From, Into);
+  while not Result and (Tries < 80) do
+  begin
+    if DirExists(From) and (DirExists(Into) or (Tries = 8)) then
+    begin
+      Names := NamesIn(From);
+      try
+        Result := ForceDirectories(Into);
+        for Number := 0 to Names.Count - 1 do
+          if Result or Back then
+            Result := Moved(From + '\' + Names[Number], Into + '\' + Names[Number], Back) and Result;
+      finally
+        Names.Free;
+      end;
+      // Empty now, and it may have to stay that way.
+      if Result then
+        RemoveDir(From);
       exit;
+    end;
+    Tries := Tries + 1;
     Sleep(250);
     Result := RenameFile(From, Into);
   end;
+  if not Result then
+    Log('In use: ' + From);
 end;
 
 function Part(Number: Integer): String;
@@ -267,41 +312,58 @@ end;
 // The new Tether is all here: it changes places with the one that was.
 function PutInPlace: Boolean;
 var
-  App: String;
+  App, Old: String;
   Number: Integer;
+  Undone: Boolean;
 begin
   App := ExpandConstant('{app}');
-  Result := ForceDirectories(App + '\old');
+  Undone := True;
+  // What's still in use of the one before the last can't go yet.
+  Old := App + '\old';
+  Number := 0;
+  while DirExists(Old) and not DelTree(Old, True, True, True) do
+  begin
+    Number := Number + 1;
+    Old := App + '\old' + IntToStr(Number);
+  end;
+  Result := ForceDirectories(Old);
   Number := 0;
   while Result and (Number < 5) do
   begin
     if DirExists(App + Part(Number)) then
-      Result := Moved(App + Part(Number), App + '\old' + Part(Number));
+      Result := Moved(App + Part(Number), Old + Part(Number), False);
     if Result and DirExists(App + '\new' + Part(Number)) then
     begin
-      Result := Moved(App + '\new' + Part(Number), App + Part(Number));
+      Result := Moved(App + '\new' + Part(Number), App + Part(Number), False);
       if not Result then
-        Moved(App + '\old' + Part(Number), App + Part(Number));
+        Moved(App + Part(Number), App + '\new' + Part(Number), True);
     end;
     if Result then
-      Number := Number + 1;
+      Number := Number + 1
+    else if DirExists(Old + Part(Number)) then
+      Undone := Moved(Old + Part(Number), App + Part(Number), True);
   end;
   // As it was, then.
   if not Result then
     while Number > 0 do
     begin
       Number := Number - 1;
-      Moved(App + Part(Number), App + '\new' + Part(Number));
-      Moved(App + '\old' + Part(Number), App + Part(Number));
+      if DirExists(App + Part(Number)) then
+        Moved(App + Part(Number), App + '\new' + Part(Number), True);
+      if DirExists(Old + Part(Number)) then
+        Undone := Moved(Old + Part(Number), App + Part(Number), True) and Undone;
     end;
-  DelTree(App + '\old', True, True, True);
+  if Undone then
+    DelTree(Old, True, True, True);
   DelTree(App + '\new', True, True, True);
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
 var
-  New, Ready: String;
+  New, Ready, Why: String;
+  Lines: TArrayOfString;
   Tries, Code: Integer;
+  Runs: Boolean;
 begin
   if CurStep = ssInstall then
   begin
@@ -313,14 +375,32 @@ begin
   else if CurStep = ssPostInstall then
   begin
     New := ExpandConstant('{app}\new');
+    Ready := ExpandConstant('{param:ready}');
     WriteDown(New + '\bin');
     WriteDown(New + '\lib');
     WriteDown(New + '\share\glib-2.0');
-    // Does it run on this computer at all?
-    if Exec(New + '\bin\tether.exe', '--version', '', SW_HIDE, ewWaitUntilTerminated, Code) and (Code = 0) then
+    // Does it run on this computer at all? A virus scanner may want to look at
+    // it first.
+    Tries := 0;
+    repeat
+      Runs := Exec(New + '\bin\tether.exe', '--version', '', SW_HIDE, ewWaitUntilTerminated, Code);
+      Tries := Tries + 1;
+      if not Runs then
+      begin
+        Log('It doesn''t start: ' + SysErrorMessage(Code));
+        if Tries < 20 then
+          Sleep(1000);
+      end;
+    until Runs or (Tries = 20);
+    if not FileExists(New + '\bin\tether.exe') then
+      Why := 'a virus scanner took it away'
+    else if not Runs then
+      Why := 'Windows didn''t let it start (' + SysErrorMessage(Code) + ')'
+    else if Code <> 0 then
+      Why := Format('it doesn''t run on this computer (%x)', [Code])
+    else
     begin
       // The Tether that's updating itself waits for this, to quit now.
-      Ready := ExpandConstant('{param:ready}');
       if Ready <> '' then
         SaveStringToFile(Ready, '', False);
       Tries := 0;
@@ -329,13 +409,26 @@ begin
         Sleep(250);
         Tries := Tries + 1;
       end;
-      Replaced := (not CheckForMutexes(Running)) and PutInPlace;
+      if CheckForMutexes(Running) then
+        Why := 'Tether is still running. Quit it (also from the icon near the clock), then try again'
+      else
+      begin
+        Replaced := PutInPlace;
+        if not Replaced then
+          Why := 'another program is using its files. Restart the computer, then try again';
+      end;
     end;
     if not Replaced then
     begin
+      Log('Not updated: ' + Why);
       DelTree(New, True, True, True);
+      // Tether says so once it runs again (desktop/src/update.rs).
+      SetArrayLength(Lines, 1);
+      Lines[0] := Why;
+      if Ready <> '' then
+        SaveStringsToUTF8File(ExtractFilePath(Ready) + 'why', Lines, False);
       if not WizardSilent then
-        MsgBox('Tether couldn''t be updated. Quit it (also from the icon near the clock), then run this again.', mbError, MB_OK);
+        MsgBox('Tether couldn''t be updated: ' + Why + '.', mbError, MB_OK);
     end;
   end;
 end;
