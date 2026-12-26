@@ -608,10 +608,12 @@ final class Calls: NSObject {
 
     /// The encryption state can stay fine while a wrong key turns everything
     /// into noise, so also watch what arrives: packets coming in with nothing
-    /// decoding from them means the media can't be decrypted.
+    /// decoding from them means the media can't be decrypted. On a slow
+    /// connection that happens as well, when too much of a picture gets lost,
+    /// and is nothing to warn about.
     private func watchDecryption(_ call: Call, _ room: Room) async {
         func number<T: BinaryInteger>(_ value: T?) -> Int64 { value.map { Int64(clamping: $0) } ?? 0 }
-        var last: [String: (packets: Int64, decoded: Int64)] = [:]
+        var last: [String: (packets: Int64, lost: Int64, decoded: Int64)] = [:]
         var stalled: [String: Int] = [:]
         while !call.over, call.room === room {
             try? await Task.sleep(for: .seconds(3))
@@ -624,18 +626,24 @@ final class Calls: NSObject {
                     let decoded = publication.kind == .video
                         ? number(inbound.framesDecoded)
                         : number(inbound.totalSamplesReceived) - number(inbound.concealedSamples)
+                    let lost = number(inbound.packetsLost)
                     let id = publication.sid.stringValue
-                    let before = last.updateValue((packets, decoded), forKey: id) ?? (packets, decoded)
-                    guard packets > before.packets else { continue }
+                    guard let before = last.updateValue((packets, lost, decoded), forKey: id),
+                          packets > before.packets
+                    else { continue }
                     if decoded > before.decoded {
                         stalled[id] = 0
                         working = true
+                    } else if (lost - before.lost) * 20 > packets - before.packets {
+                        stalled[id] = 0
                     } else {
                         stalled[id, default: 0] += 1
-                        if stalled[id]! >= 2 { broken = true }
+                        if stalled[id]! >= 3 { broken = true }
                     }
                 }
-                if broken { call.undecryptable.insert(identity) } else if working { call.undecryptable.remove(identity) }
+                // It all has the same key: if some of it can be decrypted,
+                // that isn't what's wrong with the rest.
+                if working { call.undecryptable.remove(identity) } else if broken { call.undecryptable.insert(identity) }
             }
             call.refresh()
         }

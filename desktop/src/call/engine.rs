@@ -43,6 +43,7 @@ use super::{
     capture::{self, Capture, Latest, Outputs},
     line::{Known, LOOK_EVERY, Line, Look, Most, Video},
     priority::{self, FullSpeed},
+    readable::{Arrived, Readable},
     screen::{self, SOUND_CHUNK, SOUND_RATE},
     stuck::{Come, Watch},
 };
@@ -480,6 +481,8 @@ pub struct Engine {
     watching: Mutex<HashMap<TrackSid, tokio::task::JoinHandle<()>>>,
     /// The tracks that had stopped coming and were asked for anew.
     renewals: Mutex<HashMap<TrackSid, Renewal>>,
+    /// Whether what everyone sends can be decrypted.
+    readable: Mutex<HashMap<String, Readable<TrackSid>>>,
     /// Everyone's sound coming in: their identity, whether it's a shared
     /// screen's, and the track (for its volume).
     sounds: Mutex<Vec<(String, bool, RemoteAudioTrack)>>,
@@ -546,7 +549,7 @@ impl Engine {
         // Keys change per MLS epoch, never by ratcheting. And never give up on
         // someone: with a tolerance, that many undecryptable frames (a camera
         // coming on in the wrong slot) end all their media for good, even once
-        // the right key is in use. `watch_decryption` reports what won't decrypt.
+        // the right key is in use. `readable` notices what won't decrypt.
         let key_options =
             KeyProviderOptions { ratchet_window_size: 0, failure_tolerance: -1, ..KeyProviderOptions::default() };
         let key_provider = KeyProvider::with_shared_key(key_options, key.clone());
@@ -604,6 +607,7 @@ impl Engine {
             tasks: Mutex::default(),
             watching: Mutex::default(),
             renewals: Mutex::default(),
+            readable: Mutex::default(),
             receiving: Mutex::default(),
             sounds: Mutex::default(),
             asked: Arc::default(),
@@ -1294,6 +1298,13 @@ impl Engine {
         sender: &async_channel::Sender<Update>,
     ) {
         let (identity, source) = (participant.identity().to_string(), publication.source());
+        let ok = {
+            let mut readable = self.readable.lock().unwrap();
+            readable.get_mut(&identity).is_some_and(|all| all.ended(&publication.sid()))
+        };
+        if ok {
+            let _ = sender.send(Update::Encryption { identity: identity.clone(), ok }).await;
+        }
         let update = if publication.kind() == TrackKind::Video {
             let screen = source == TrackSource::Screenshare;
             self.stop_receiving(&identity, screen);
@@ -1340,9 +1351,6 @@ impl Engine {
     /// Looks after how a track gets here: the log is told how well, the window
     /// whether it can be decrypted, and once nothing comes of it any more it's
     /// asked for anew.
-    ///
-    /// This WebRTC build doesn't report media it can't decrypt, but the counters
-    /// show it: packets keep arriving and nothing decodes.
     async fn look_after(
         self: Arc<Self>,
         track: RemoteTrack,
@@ -1353,11 +1361,9 @@ impl Engine {
         let identity = participant.identity().to_string();
         let audio = matches!(track, RemoteTrack::Audio(_));
         let mut interval = tokio::time::interval(Duration::from_secs(2));
-        let mut last: Option<(u64, u64)> = None;
         let mut told = InboundRtpStats::default();
         let mut told_at = Instant::now();
         let mut tell = Instant::now() + tell_every().min(Duration::from_secs(15));
-        let mut reported = None;
         let mut watch = Watch::new(patience(&publication), tries, Instant::now());
         loop {
             interval.tick().await;
@@ -1385,28 +1391,24 @@ impl Engine {
                 told_at = now;
                 tell = told_at + tell_every();
             }
-            let packets = inbound.received.packets_received;
-            let decoded = if audio {
-                inbound.inbound.total_samples_received.saturating_sub(inbound.inbound.concealed_samples)
-            } else {
-                inbound.inbound.frames_decoded.into()
+            let so_far = Arrived {
+                packets: inbound.received.packets_received,
+                lost: inbound.received.packets_lost,
+                made: if audio {
+                    inbound.inbound.total_samples_received.saturating_sub(inbound.inbound.concealed_samples)
+                } else {
+                    inbound.inbound.frames_decoded.into()
+                },
             };
-            // Quiet senders send almost nothing; only judge a steady stream.
-            if let Some((last_packets, last_decoded)) = last
-                && packets.saturating_sub(last_packets) >= 20
-            {
-                let ok = decoded > last_decoded;
-                if reported != Some(ok) {
-                    reported = Some(ok);
-                    if !ok {
-                        tracing::warn!(%identity, "media arriving but none of it decrypts");
-                    }
-                    if self.updates.send(Update::Encryption { identity: identity.clone(), ok }).await.is_err() {
-                        break;
-                    }
+            let ok = self.readable.lock().unwrap().entry(identity.clone()).or_default().look(track.sid(), so_far, now);
+            if let Some(ok) = ok {
+                if !ok {
+                    tracing::warn!(%identity, "media arriving but none of it decrypts");
+                }
+                if self.updates.send(Update::Encryption { identity: identity.clone(), ok }).await.is_err() {
+                    break;
                 }
             }
-            last = Some((packets, decoded));
 
             if publication.is_muted()
                 || (!audio && *self.most.lock().unwrap() == Most::Nothing)

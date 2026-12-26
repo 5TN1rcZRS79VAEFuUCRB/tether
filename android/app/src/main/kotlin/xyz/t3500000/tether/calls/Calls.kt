@@ -513,11 +513,14 @@ class Calls(private val app: Application, val tether: Tether, private val scope:
     /**
      * The encryption state can stay OK while a wrong key turns everything
      * into noise, so also watch what arrives: packets coming in with nothing
-     * decoding from them means the media can't be decrypted.
+     * decoding from them means the media can't be decrypted. On a slow
+     * connection that happens as well, when too much of a picture gets lost,
+     * and is nothing to warn about.
      */
     private suspend fun watchDecryption(call: Call, room: io.livekit.android.room.Room) {
         val debug = app.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0
-        val last = mutableMapOf<String, Pair<Long, Long>>()
+        class Arrived(val packets: Long, val lost: Long, val decoded: Long)
+        val last = mutableMapOf<String, Arrived>()
         val stalled = mutableMapOf<String, Int>()
         while (!call.over && call.room === room) {
             delay(3_000)
@@ -541,19 +544,26 @@ class Calls(private val app: Application, val tether: Tether, private val scope:
                         Log.i("Tether", "media from $identity ${publication.source}: packets=$packets decoded=$decoded level=${inbound.members["audioLevel"]}")
                     }
                     val key = publication.sid
-                    val (oldPackets, oldDecoded) = last[key] ?: (packets to decoded)
-                    last[key] = packets to decoded
-                    if (packets > oldPackets) {
-                        if (decoded > oldDecoded) {
-                            stalled[key] = 0
-                            working = true
-                        } else if ((stalled[key] ?: 0).inc().also { stalled[key] = it } >= 2) {
-                            broken = true
-                        }
+                    val lost = number("packetsLost")
+                    val before = last.put(key, Arrived(packets, lost, decoded)) ?: continue
+                    val came = packets - before.packets
+                    if (came <= 0) continue
+                    if (decoded > before.decoded) {
+                        stalled[key] = 0
+                        working = true
+                    } else if ((lost - before.lost) * 20 > came) {
+                        stalled[key] = 0
+                    } else if ((stalled[key] ?: 0).inc().also { stalled[key] = it } >= 3) {
+                        broken = true
                     }
                 }
-                if (broken && call.undecryptable.add(identity)) changed = true
-                if (working && !broken && call.undecryptable.remove(identity)) changed = true
+                // It all has the same key: if some of it can be decrypted,
+                // that isn't what's wrong with the rest.
+                if (working) {
+                    if (call.undecryptable.remove(identity)) changed = true
+                } else if (broken && call.undecryptable.add(identity)) {
+                    changed = true
+                }
             }
             if (changed) call.refresh()
         }
