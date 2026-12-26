@@ -82,9 +82,14 @@ impl Asked {
         self.whole = whole;
     }
 
+    /// Whether it's known how big it is.
+    pub fn known(&self) -> bool {
+        self.whole > 0
+    }
+
     /// It's shown at `size` now, on its shorter side.
     pub fn shown(&mut self, size: i32, screen: bool, now: Instant) {
-        if self.whole == 0 {
+        if !self.known() {
             return;
         }
         // Cameras may be stretched a little; small text can't.
@@ -105,8 +110,9 @@ impl Asked {
         let less = match self.wanted {
             Some(before) => enough < before,
             // It may not have its place yet, and the first pictures of a screen
-            // not the size it'll get to.
-            None => enough == Most::Nothing || (screen && enough != Most::Whole),
+            // not the size it'll get to; before they come, that's as its sender
+            // said.
+            None => enough == Most::Nothing || (screen && enough != Most::Whole && self.comes > 0),
         };
         if less && now - *self.smaller.get_or_insert(now) < SMALLER_AFTER {
             return;
@@ -215,6 +221,20 @@ mod tests {
         assert_eq!(shown.change(480, false), Some(Most::Half));
         assert_eq!(shown.change(470, false), None);
         assert_eq!(shown.change(500, false), Some(Most::Whole));
+    }
+
+    #[test]
+    fn a_small_screen_is_asked_for_before_it_comes() {
+        let mut shown = Shown::new(1080);
+        assert_eq!(shown.change(400, true), Some(Most::Half), "its sender has said how big it is");
+        shown.asked.arrives(540);
+        assert_eq!(shown.change(400, true), None);
+        assert_eq!(shown.change(600, true), Some(Most::Whole));
+        // It's a window, smaller than it was said to be.
+        let mut shown = Shown::new(1080);
+        assert_eq!(shown.change(400, true), Some(Most::Half));
+        shown.asked.arrives(350);
+        assert_eq!(shown.change(400, true), Some(Most::Whole));
     }
 
     #[test]

@@ -23,6 +23,7 @@ import android.widget.Toast
 import androidx.annotation.RequiresApi
 import androidx.core.content.ContextCompat
 import com.twilio.audioswitch.AudioDevice
+import io.livekit.android.ConnectOptions
 import io.livekit.android.LiveKit
 import io.livekit.android.RoomOptions
 import io.livekit.android.audio.AudioBufferCallback
@@ -40,6 +41,7 @@ import io.livekit.android.room.track.CameraPosition
 import io.livekit.android.room.track.CustomVideoPreset
 import io.livekit.android.room.track.LocalAudioTrack
 import io.livekit.android.room.track.LocalVideoTrack
+import io.livekit.android.room.track.RemoteTrackPublication
 import io.livekit.android.room.track.Track
 import io.livekit.android.room.track.VideoCaptureParameter
 import io.livekit.android.room.track.VideoEncoding
@@ -52,6 +54,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
+import livekit.org.webrtc.PeerConnection
 import livekit.org.webrtc.PeerConnectionFactory
 import xyz.t3500000.tether.Tether
 import xyz.t3500000.tether.core.CallJoin
@@ -277,6 +280,17 @@ class Calls(private val app: Application, val tether: Tether, private val scope:
         )
     }
 
+    /**
+     * How WebRTC keeps up the connection; LiveKit fills in the rest. How long
+     * the server takes to answer tells soonest that the connection is full, so
+     * it's asked twice a second, not every two and a half. And a voice that's
+     * late may catch up faster than usual.
+     */
+    private fun connection() = PeerConnection.RTCConfiguration(emptyList()).apply {
+        stableWritableConnectionPingIntervalMs = 480
+        audioJitterBufferFastAccelerate = true
+    }
+
     /** Get into the call's room, with the microphone and camera as they should be. */
     private suspend fun enter(call: Call, join: CallJoin) {
         if (call.over) return
@@ -316,7 +330,7 @@ class Calls(private val app: Application, val tether: Tether, private val scope:
         }
         prepareSound(call, room)
         scope.launch { room.events.collect { event -> onRoomEvent(call, event) } }
-        room.connect(join.url, join.token)
+        room.connect(join.url, join.token, ConnectOptions(rtcConfig = connection()))
         call.connected = true
         if (call.over) return
         val microphone = call.microphone.value && granted(Manifest.permission.RECORD_AUDIO)
@@ -482,7 +496,7 @@ class Calls(private val app: Application, val tether: Tether, private val scope:
             is RoomEvent.TrackPublished -> call.keys?.encryptWithCurrentKey(event.room)
             is RoomEvent.TrackSubscribed -> {
                 Log.i("Tether", "subscribed to ${event.publication.source} from ${event.participant.identity?.value}")
-                call.incoming?.subscribed(event.publication.sid)
+                (event.publication as? RemoteTrackPublication)?.let { call.incoming?.subscribed(event.participant, it) }
                 Volumes.apply(event.room)
             }
             is RoomEvent.TrackE2EEStateEvent -> {

@@ -97,7 +97,11 @@ final class Incoming {
     deinit { network.cancel() }
 
     /// LiveKit has it now, for the first time or once more.
-    func subscribed(_ publication: RemoteTrackPublication) { watch.subscribed(id: publication.sid.stringValue) }
+    func subscribed(_ publication: RemoteTrackPublication, of person: RemoteParticipant) {
+        guard let track = callTrack(publication, of: person, counters: nil) else { return }
+        watch.subscribed(track: track)
+        askForWhatIsShown()
+    }
 
     /// What has come into sight can't wait for the next look.
     private func askForWhatIsShown() {
@@ -120,21 +124,13 @@ final class Incoming {
         var tracks: [CallTrack] = []
         var pair: IceCandidatePairStatistics?
         for person in room.remoteParticipants.values {
-            guard let identity = person.identity?.stringValue else { continue }
             for case let publication as RemoteTrackPublication in person.trackPublications.values {
-                let id = publication.sid.stringValue
-                publications[id] = publication
-                let track = publication.track
-                let shown = (track as? VideoTrack).map { UInt32(Shown.side($0)) } ?? 0
-                pair = track?.statistics?.iceCandidatePair.first { $0.nominated == true } ?? pair
-                tracks.append(CallTrack(
-                    id: id, identity: identity, source: Self.source(publication), mimeType: publication.mimeType,
-                    simulcast: publication.isSimulcasted, width: UInt32(clamping: publication.dimensions?.width ?? 0),
-                    height: UInt32(clamping: publication.dimensions?.height ?? 0),
-                    shown: undecryptable.contains(identity) ? nil : shown,
-                    quiet: publication.isMuted || person.connectionQuality == .lost,
-                    counters: track.map { Self.counters($0.statistics) }
-                ))
+                let statistics = publication.track?.statistics
+                let counters = publication.track == nil ? nil : Self.counters(statistics)
+                guard let track = callTrack(publication, of: person, counters: counters) else { continue }
+                publications[track.id] = publication
+                tracks.append(track)
+                pair = statistics?.iceCandidatePair.first { $0.nominated == true } ?? pair
             }
         }
         let path = network.currentPath
@@ -173,6 +169,18 @@ final class Incoming {
                 try? await publication.set(enabled: ask.size != nil)
             }
         }
+    }
+
+    private func callTrack(_ publication: RemoteTrackPublication, of person: RemoteParticipant, counters: CallCounters?) -> CallTrack? {
+        guard let identity = person.identity?.stringValue else { return nil }
+        let shown = (publication.track as? VideoTrack).map { UInt32(Shown.side($0)) } ?? 0
+        return CallTrack(
+            id: publication.sid.stringValue, identity: identity, source: Self.source(publication), mimeType: publication.mimeType,
+            simulcast: publication.isSimulcasted, width: UInt32(clamping: publication.dimensions?.width ?? 0),
+            height: UInt32(clamping: publication.dimensions?.height ?? 0),
+            shown: undecryptable.contains(identity) ? nil : shown,
+            quiet: publication.isMuted || person.connectionQuality == .lost, counters: counters
+        )
     }
 
     private static func source(_ publication: RemoteTrackPublication) -> CallSource {

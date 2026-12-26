@@ -156,8 +156,8 @@ impl CallWatch {
     }
 
     /// LiveKit has subscribed to this track, for the first time or once more.
-    pub fn subscribed(&self, id: String) {
-        self.0.lock().unwrap().subscribed(&id, Instant::now());
+    pub fn subscribed(&self, track: CallTrack) {
+        self.0.lock().unwrap().subscribed(&track, Instant::now());
     }
 
     /// Look at everything that the others send, twice a second while there are
@@ -219,8 +219,11 @@ impl State {
         }
     }
 
-    fn subscribed(&mut self, id: &str, now: Instant) {
-        let Some(track) = self.tracks.get_mut(id) else { return };
+    fn subscribed(&mut self, now_is: &CallTrack, now: Instant) {
+        let track = self.tracks.entry(now_is.id.clone()).or_insert_with(|| Track::new(now_is, now));
+        // It can be asked for in the right size before the first picture is here.
+        track.runs = now_is.is_video() && !now_is.quiet;
+        track.is_said_to_be(now_is);
         track.coming = None;
         track.comes = 0;
         track.asked.forgotten();
@@ -395,8 +398,14 @@ impl Track {
         if comes > 0 && std::mem::replace(&mut self.comes, comes) != comes {
             self.asked.arrives(comes);
         }
+        self.is_said_to_be(video);
+    }
+
+    /// As big as its sender said. A shared window may have another size by now,
+    /// so there it's only for the beginning.
+    fn is_said_to_be(&mut self, video: &CallTrack) {
         let whole = video.width.min(video.height) as i32;
-        if video.source == CallSource::Camera && whole > 0 {
+        if whole > 0 && (video.source == CallSource::Camera || !self.asked.known()) {
             self.asked.is(whole);
         }
     }
@@ -602,6 +611,18 @@ mod tests {
     }
 
     #[test]
+    fn a_screen_is_asked_for_in_the_right_size_before_it_comes() {
+        let mut call = Call::new("before it comes");
+        (call.screen.width, call.screen.height, call.screen.shown) = (1920, 1080, Some(584));
+        call.state.subscribed(&call.screen, call.now);
+        assert_eq!(call.state.shown("screen", 0, call.now), None, "it has no place yet");
+        let ask = call.state.shown("screen", 584, call.now).unwrap();
+        assert_eq!((ask.size, ask.pictures), (Some(CallSize::Medium), None));
+        call.asked = 0.4;
+        assert_eq!(call.asks(10), []);
+    }
+
+    #[test]
     fn a_phones_camera_has_sizes_if_livekit_says_so() {
         let mut call = Call::new("phone's camera");
         call.screen.source = CallSource::Camera;
@@ -663,7 +684,7 @@ mod tests {
         assert_eq!(call.stops(30), Some(5.5));
         assert_eq!(call.stops(30), Some(11.0));
         // It does, from the beginning.
-        call.state.subscribed("screen", call.now);
+        call.state.subscribed(&call.screen, call.now);
         call.screen.counters = Some(CallCounters { ssrc: 3, ..Default::default() });
         call.blocked = false;
         assert_eq!(call.asks(1), [Some(CallSize::High)], "the server has forgotten");

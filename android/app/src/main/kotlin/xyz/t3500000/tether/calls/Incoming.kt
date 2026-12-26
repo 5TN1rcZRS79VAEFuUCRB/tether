@@ -80,7 +80,10 @@ class Incoming(
     private val debug = app.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
 
     /** LiveKit has it now, for the first time or once more. */
-    fun subscribed(track: String) = watch.subscribed(track)
+    fun subscribed(someone: RemoteParticipant, publication: RemoteTrackPublication) {
+        watch.subscribed(callTrack(someone, publication, counters = null) ?: return)
+        Shown.changed()
+    }
 
     suspend fun look() {
         while (!call.over && call.room === room) {
@@ -110,6 +113,28 @@ class Incoming(
         someone.trackPublications.values.mapNotNull { publication -> (publication as? RemoteTrackPublication)?.let { someone to it } }
     }
 
+    private fun callTrack(someone: RemoteParticipant, publication: RemoteTrackPublication, counters: CallCounters?): CallTrack? {
+        val identity = someone.identity?.value ?: return null
+        val shown = (publication.track as? VideoTrack)?.let { Shown.side(it) } ?: 0
+        return CallTrack(
+            id = publication.sid,
+            identity = identity,
+            source = when (publication.source) {
+                Track.Source.CAMERA -> CallSource.CAMERA
+                Track.Source.SCREEN_SHARE -> CallSource.SCREEN
+                Track.Source.SCREEN_SHARE_AUDIO -> CallSource.SCREEN_SOUND
+                else -> CallSource.VOICE
+            },
+            mimeType = publication.mimeType.orEmpty(),
+            simulcast = publication.simulcasted == true,
+            width = (publication.dimensions?.width ?: 0).toUInt(),
+            height = (publication.dimensions?.height ?: 0).toUInt(),
+            shown = shown.toUInt().takeIf { identity !in call.undecryptable },
+            quiet = publication.muted || someone.connectionQuality == ConnectionQuality.LOST,
+            counters = counters,
+        )
+    }
+
     private suspend fun statistics(): RTCStatsReport? = withTimeoutOrNull(2_000) {
         withContext(Dispatchers.Default) {
             suspendCancellableCoroutine { waiting -> room.getSubscriberRTCStats { if (waiting.isActive) waiting.resume(it) } }
@@ -123,29 +148,9 @@ class Incoming(
         val pair = all.firstOrNull { it.type == "candidate-pair" && it.members["nominated"] == true }
         val publications = publications()
         val tracks = publications.mapNotNull { (someone, publication) ->
-            val source = when (publication.source) {
-                Track.Source.CAMERA -> CallSource.CAMERA
-                Track.Source.SCREEN_SHARE -> CallSource.SCREEN
-                Track.Source.SCREEN_SHARE_AUDIO -> CallSource.SCREEN_SOUND
-                else -> CallSource.VOICE
-            }
-            val identity = someone.identity?.value ?: return@mapNotNull null
-            val track = publication.track
             // WebRTC's track may be gone already.
-            val counted = track?.let { inbound[runCatching { it.rtcTrack.id() }.getOrNull()] }
-            val shown = (track as? VideoTrack)?.let { Shown.side(it) } ?: 0
-            CallTrack(
-                id = publication.sid,
-                identity = identity,
-                source = source,
-                mimeType = publication.mimeType.orEmpty(),
-                simulcast = publication.simulcasted == true,
-                width = (publication.dimensions?.width ?: 0).toUInt(),
-                height = (publication.dimensions?.height ?: 0).toUInt(),
-                shown = shown.toUInt().takeIf { identity !in call.undecryptable },
-                quiet = publication.muted || someone.connectionQuality == ConnectionQuality.LOST,
-                counters = track?.let { counters(counted, reports[counted?.members?.get("ssrc")]) },
-            )
+            val counted = publication.track?.let { inbound[runCatching { it.rtcTrack.id() }.getOrNull()] }
+            callTrack(someone, publication, counters = publication.track?.let { counters(counted, reports[counted?.members?.get("ssrc")]) })
         }
         val connection = CallConnection(
             network = network.activeNetwork?.networkHandle?.toString().orEmpty(),
@@ -173,6 +178,17 @@ class Incoming(
         val changed = care.decryption.filter { if (it.works) call.undecryptable.remove(it.identity) else call.undecryptable.add(it.identity) }
         if (changed.isNotEmpty()) call.refresh()
     }
+}
+
+/**
+ * The width of a shared screen over its height, as its sender says, which is
+ * known before its first picture is here. A camera may be held upright,
+ * whatever is said of it.
+ */
+fun Room.shapeOf(track: VideoTrack): Float? {
+    val publications = remoteParticipants.values.flatMap { it.trackPublications.values }
+    val size = publications.find { it.track === track && it.source == Track.Source.SCREEN_SHARE }?.dimensions ?: return null
+    return if (size.width > 0 && size.height > 0) size.width.toFloat() / size.height else null
 }
 
 /** LiveKit says only what has changed since it last did, though the server may have forgotten. */

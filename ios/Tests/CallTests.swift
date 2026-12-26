@@ -167,6 +167,6 @@ final class CallTests: XCTestCase {
 
 extension CallTests: RoomDelegate {
     nonisolated func room(_ room: Room, participant: RemoteParticipant, didSubscribeTrack publication: RemoteTrackPublication) {
-        Task { @MainActor in incoming.subscribed(publication) }
+        Task { @MainActor in incoming.subscribed(publication, of: participant) }
     }
 }

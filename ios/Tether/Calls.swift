@@ -984,7 +984,7 @@ extension Calls: RoomDelegate {
 
     nonisolated func room(_ room: Room, participant: RemoteParticipant, didSubscribeTrack publication: RemoteTrackPublication) {
         changed(room) { call in
-            call.incoming?.subscribed(publication)
+            call.incoming?.subscribed(publication, of: participant)
             self.applyVolumes()
         }
     }

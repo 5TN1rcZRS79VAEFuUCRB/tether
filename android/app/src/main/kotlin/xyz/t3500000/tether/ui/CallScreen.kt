@@ -178,6 +178,7 @@ import xyz.t3500000.tether.calls.Tile
 import xyz.t3500000.tether.calls.Volumes
 import xyz.t3500000.tether.calls.clock
 import xyz.t3500000.tether.calls.isHeadset
+import xyz.t3500000.tether.calls.shapeOf
 
 private val CallBackground = Color(0xFF101114)
 private val CallGradient = Brush.verticalGradient(listOf(Color(0xFF1D2B45), CallBackground, CallBackground))
@@ -355,10 +356,10 @@ private fun CallContent(call: Call, calls: Calls, onHide: () -> Unit) {
     var fullKey by rememberSaveable { mutableStateOf<String?>(null) }
     val full = tiles.firstOrNull { it.key == fullKey }
     val fullScreen = full != null
-    val fullShape = videoShape(full?.video)
+    val fullShape = videoShape(room, full?.video)
     // Leaving for another app shrinks what's being watched into a corner of the display.
     val watched = full ?: screen ?: others.firstOrNull { it.video != null && it.speaking } ?: others.firstOrNull { it.video != null }
-    val shrunk = pictureInPicture(watched?.takeIf { !sharing }?.video)
+    val shrunk = pictureInPicture(room, watched?.takeIf { !sharing }?.video)
     // Whoever was on the whole display left, or stopped sharing.
     LaunchedEffect(fullKey != null && full == null) { if (fullKey != null && full == null) fullKey = null }
     FullScreenMode(fullScreen && !shrunk, landscape = (fullShape ?: if (full?.screen != false) 1.6f else 0.75f) >= 1f)
@@ -825,7 +826,7 @@ private fun readAloud(): Boolean {
  * another app while `video` is there to watch. True while it's shrunk.
  */
 @Composable
-private fun pictureInPicture(video: VideoTrack?): Boolean {
+private fun pictureInPicture(room: Room?, video: VideoTrack?): Boolean {
     val activity = LocalContext.current.findActivity() as? ComponentActivity ?: return false
     var shrunk by remember { mutableStateOf(activity.isInPictureInPictureMode) }
     DisposableEffect(activity) {
@@ -834,7 +835,7 @@ private fun pictureInPicture(video: VideoTrack?): Boolean {
         onDispose { activity.removeOnPictureInPictureModeChangedListener(listener) }
     }
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-        val shape = videoShape(video)
+        val shape = videoShape(room, video)
         DisposableEffect(activity, video != null, shape) {
             // Android takes no shapes narrower or wider than these.
             val ratio = Rational(((shape ?: 0.75f).coerceIn(0.45f, 2.3f) * 1000).roundToInt(), 1000)
@@ -1110,10 +1111,10 @@ private fun Zoomable(key: Any, onTap: () -> Unit, modifier: Modifier, content: @
     ) { content { scale } }
 }
 
-/** The video's width over its height, once a frame has arrived. */
+/** The video's width over its height, once that's known. */
 @Composable
-private fun videoShape(track: VideoTrack?): Float? {
-    var aspect by remember(track) { mutableStateOf<Float?>(null) }
+private fun videoShape(room: Room?, track: VideoTrack?): Float? {
+    var aspect by remember(track) { mutableStateOf(track?.let { room?.shapeOf(it) }) }
     if (track != null) {
         DisposableEffect(track) {
             val sink = VideoSink { frame ->
@@ -1184,7 +1185,7 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
 @Composable
 private fun VideoView(room: Room, track: VideoTrack, mirror: Boolean, fit: Boolean, modifier: Modifier, zoom: () -> Float = { 1f }) {
     var renderer by remember { mutableStateOf<TextureViewRenderer?>(null) }
-    val shape = videoShape(track)
+    val shape = videoShape(room, track)
     Box(modifier, contentAlignment = Alignment.Center) {
         AndroidView(
             factory = { context -> TextureViewRenderer(context).also { room.initVideoRenderer(it); renderer = it } },
