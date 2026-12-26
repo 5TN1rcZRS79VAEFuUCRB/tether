@@ -213,15 +213,17 @@ banner > revealer > widget > button {
     color: var(--on);
 }
 /* Letters instead of a picture. */
-avatar.lettered:not(.image) {
+.lettered > avatar:not(.image) {
     background-image: none;
     background-color: var(--t3);
     color: var(--c);
     font-weight: 640;
 }
 /* With the line around it, as somebody who's on it. */
-avatar.tied {
+.tied {
     margin: 5px;
+}
+.tied > avatar {
     box-shadow: 0 0 0 2px var(--under, var(--ground)), 0 0 0 4.5px var(--c);
 }
 
@@ -479,8 +481,14 @@ rope > button.knot:hover {
     padding: 0 8px 0 0;
     background-color: var(--t1);
 }
-.pane .chat-top {
-    background-color: var(--t1);
+.chat-top button.title-button {
+    margin-left: 18px;
+}
+.chat-top.narrow button.title-button {
+    margin-left: 0;
+}
+.chat-top .tied {
+    --under: var(--t1);
 }
 .chat-top button.image-button,
 .chat-top menubutton > button {
@@ -543,13 +551,53 @@ button.title-button:hover .name {
 .message-text {
     line-height: 1.38;
 }
-.gutter-time {
-    margin-top: 5px;
-    font-size: 0.75em;
-    color: transparent;
+/* Something that happened, as a stop on the line. */
+.event-icon {
+    min-width: 30px;
+    min-height: 30px;
+    border-radius: 999px;
+    background-color: var(--up2);
+    -gtk-icon-size: 15px;
 }
-.message:hover .gutter-time {
-    color: var(--faint);
+.event-icon.missed {
+    color: var(--bad);
+}
+.event-icon.on {
+    background-color: var(--c);
+    color: var(--on);
+}
+.event {
+    min-height: 30px;
+    font-size: 0.95em;
+    color: var(--dim);
+}
+.event .sender {
+    font-weight: 620;
+    color: var(--c);
+}
+.event button.small {
+    color: var(--c);
+}
+.event button.join {
+    background-color: var(--c);
+    color: var(--on);
+    font-weight: 640;
+}
+/* Where the chat began. */
+.beginning {
+    padding: 26px 18px 14px 10px;
+}
+.beginning .title {
+    font-size: 1.42em;
+    font-weight: 640;
+    letter-spacing: -0.015em;
+}
+.beginning .said {
+    color: var(--dim);
+}
+/* Who has read this far. */
+.reader > avatar {
+    box-shadow: 0 0 0 2px var(--ground);
 }
 .message-heading .sender {
     font-size: 0.95em;
@@ -581,6 +629,11 @@ button.again {
     color: var(--ink);
     box-shadow: 0 5px 16px rgba(5, 6, 9, 0.42);
 }
+.message-tools .time {
+    margin: 0 6px 0 9px;
+    font-size: 0.85em;
+    color: var(--dim);
+}
 .message-tools button {
     min-width: 32px;
     min-height: 30px;
@@ -604,7 +657,9 @@ button.again {
     background-color: var(--up3);
 }
 .divider {
-    margin: 18px 24px 10px 0;
+    margin-top: 18px;
+    margin-right: 24px;
+    margin-bottom: 14px;
     font-size: 0.9em;
     font-weight: 560;
     color: var(--dim);
@@ -733,7 +788,8 @@ button.quote-button {
     background: none;
 }
 .message .quote {
-    padding: 2px 0;
+    min-height: 20px;
+    padding: 1px 0;
     font-size: 0.9em;
     color: var(--dim);
 }
@@ -815,19 +871,23 @@ button.reaction.mine,
 }
 /* The end of the chat's section. */
 .typing {
-    padding: 2px 10px;
+    padding: 3px 10px;
     border-radius: 9px;
     font-size: 0.9em;
     background-color: var(--ground);
     color: var(--dim);
 }
 .replying {
-    padding: 2px 4px 6px 6px;
+    padding: 2px 4px 0 4px;
     font-size: 0.9em;
     color: var(--dim);
 }
-.replying image {
+.replying > image,
+.replying .who {
     color: var(--c);
+}
+.replying .who {
+    font-weight: 600;
 }
 /* Everything you write with, in one box. */
 .composer {
@@ -843,6 +903,13 @@ button.reaction.mine,
     min-height: 36px;
     padding: 0;
     -gtk-icon-size: 20px;
+}
+.composer button.send {
+    background-color: var(--c);
+    color: var(--on);
+}
+.composer button.send:hover {
+    background-color: color-mix(in srgb, var(--c) 88%, white);
 }
 .composer textview,
 .composer-frame textview {

@@ -76,18 +76,15 @@ glib::wrapper! {
 }
 
 /// The name, this many pixels high at 100 %.
-pub fn name(height: i32) -> gtk::Picture {
+pub fn name(height: i32) -> gtk::Widget {
     let drawn: Name = glib::Object::new();
-    let width = (f64::from(px(height)) * drawn.intrinsic_aspect_ratio()).round() as i32;
-    let picture = gtk::Picture::builder()
-        .paintable(&drawn)
-        .alternative_text("Tether")
-        .width_request(width)
-        .height_request(px(height))
-        .halign(gtk::Align::Center)
-        .valign(gtk::Align::Center)
-        .can_shrink(true)
-        .build();
-    picture.set_content_fit(gtk::ContentFit::Contain);
-    picture
+    let height = px(height);
+    let width = (f64::from(height) * drawn.intrinsic_aspect_ratio()).round() as i32;
+    let picture = gtk::Picture::builder().paintable(&drawn).alternative_text("Tether").can_shrink(true).build();
+    // The box alone says how big it is: a picture wants to be as wide as goes
+    // with the height that's there.
+    let room = gtk::Box::builder().width_request(width).height_request(height).build();
+    let name = gtk::Overlay::builder().child(&room).halign(gtk::Align::Center).valign(gtk::Align::Center).build();
+    name.add_overlay(&picture);
+    name.upcast()
 }

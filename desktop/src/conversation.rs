@@ -21,6 +21,7 @@ use crate::{
     actions, choosing, clock,
     details::{Details, Page},
     dialogs, files, forward,
+    look::{self, Bead, Head, Hue, Thread},
     media::{self, Video},
     moving, people, pictures, rt,
     selection::{self, Piece, Selection, Spot},
@@ -73,7 +74,10 @@ pub struct ConversationView {
     menu: gtk::MenuButton,
     call: gtk::Button,
     video_call: gtk::Button,
-    header: HeaderBar,
+    /// "Call" beside its icon, where there's room.
+    call_word: gtk::Label,
+    /// From their picture on top down to where the messages begin.
+    above: look::Piece,
     find_button: gtk::Button,
     warning: adw::Banner,
     finding: Finding,
@@ -85,6 +89,8 @@ pub struct ConversationView {
     active: Cell<bool>,
     /// Everyone else in a group, to mention.
     others: RefCell<Vec<Person>>,
+    /// Everyone else, also in a chat with one person.
+    members: RefCell<Vec<Person>>,
     mentions: Mentions,
     /// Its details, while they're open.
     details: RefCell<Weak<Details>>,
@@ -92,12 +98,17 @@ pub struct ConversationView {
     /// top would move every block after it in the style tree, and GTK would
     /// work out the style of every message again.
     messages: gtk::Grid,
+    /// They stand beside this line.
+    thread: Thread,
+    /// How far everybody has read: who, their name, and the message.
+    read_by: RefCell<Vec<(String, String, String)>>,
     /// The blocks, top to bottom, and the grid row of the first.
     blocks: RefCell<std::collections::VecDeque<gtk::Box>>,
     first_row: Cell<i32>,
     scroller: gtk::ScrolledWindow,
-    /// The composer and what's over it.
-    bottom: adw::Clamp,
+    /// The composer and what's over it, with your picture at the line's end.
+    bottom: gtk::Box,
+    mine: adw::Bin,
     input: gtk::TextView,
     /// "Message Alice", while the box is empty.
     hint: gtk::Label,
@@ -108,6 +119,7 @@ pub struct ConversationView {
     missed: Cell<u32>,
     /// The buttons that float over the message under the pointer.
     tools: gtk::Box,
+    tool_time: gtk::Label,
     tool_buttons: [(gtk::Button, &'static str); 4],
     hovered: RefCell<Option<String>>,
     /// Where the pointer is over the messages, how often they've moved under
@@ -133,8 +145,10 @@ pub struct ConversationView {
     /// What's drawn, in order. Only what changed is drawn again.
     rows: RefCell<Vec<Row>>,
     typing: gtk::Label,
+    typing_face: adw::Bin,
     typing_shown: gtk::Revealer,
     reply_bar: gtk::Revealer,
+    reply_who: gtk::Label,
     reply_label: gtk::Label,
     /// The picture being answered, small.
     reply_picture: adw::Bin,
@@ -273,6 +287,8 @@ struct Row {
     label: Option<gtk::Label>,
     /// The line under it (`Shown::notes`), if there's one.
     notes: Option<gtk::Label>,
+    /// What of it is on the line.
+    beads: Vec<(gtk::Widget, Hue)>,
     /// When it came: older ones are fetched from before the first.
     received_at: i64,
     /// Drawn anew next time, though it's the same.
@@ -291,11 +307,9 @@ struct Shown {
     /// The first of what's new.
     new: bool,
     heading: bool,
-    /// What's under it: edited, not sent yet, seen.
+    /// What's under it: edited, or not sent yet.
     notes: String,
     picture: Option<gdk::Texture>,
-    /// In a group, who has read your newest message: their names and pictures.
-    seen: Vec<(String, Option<gdk::Texture>)>,
     /// It's a call that's on, and this computer is in it.
     in_call: bool,
 }
@@ -303,11 +317,19 @@ struct Shown {
 impl Shown {
     /// Whether two look the same, whatever is written under them.
     fn same_but_for_notes(&self, other: &Self) -> bool {
-        let Self { message, part, time, day, new, heading, notes: _, picture, seen, in_call } = self;
+        let Self { message, part, time, day, new, heading, notes: _, picture, in_call } = self;
         (message, part, time, day, new, heading, in_call)
             == (&other.message, &other.part, &other.time, &other.day, &other.new, &other.heading, &other.in_call)
-            && (picture, seen) == (&other.picture, &other.seen)
+            && *picture == other.picture
     }
+}
+
+/// A message that was just drawn.
+struct Drawn {
+    widget: gtk::Widget,
+    label: Option<gtk::Label>,
+    notes: Option<gtk::Label>,
+    beads: Vec<(gtk::Widget, Hue)>,
 }
 
 /// Pictures, videos and files sent together show as one: the first of them
@@ -442,12 +464,17 @@ impl ConversationView {
             label
         };
         let (title, subtitle) = (line("name"), line("detail"));
-        let menu = gtk::MenuButton::builder().icon_name("view-more-symbolic").tooltip_text("More").build();
+        let menu = gtk::MenuButton::builder()
+            .icon_name("view-more-symbolic")
+            .tooltip_text("More")
+            .valign(gtk::Align::Center)
+            .css_classes(["flat"])
+            .build();
         dialogs::hush_while_open(&menu);
-        let header = HeaderBar::new();
+        let header = Head::new("chat-top");
         // Their picture and name: a click shows who's in it.
-        let face = pictures::avatar(32, &conversation.title, None);
-        let heading = gtk::Box::new(gtk::Orientation::Horizontal, px(10));
+        let face = pictures::tied(30, &conversation.title, None);
+        let heading = gtk::Box::new(gtk::Orientation::Horizontal, px(15));
         heading.append(&face);
         let words = gtk::Box::builder().orientation(gtk::Orientation::Vertical).valign(gtk::Align::Center).build();
         words.append(&title);
@@ -465,29 +492,53 @@ impl ConversationView {
             details.add_css_class("odd");
         }
         header.start.append(&details);
-        header.end.prepend(&menu);
-        let find = gtk::Button::builder()
-            .icon_name("edit-find-symbolic")
-            .tooltip_text("Search in This Chat")
-            .action_name("conv.find")
+        let call = gtk::Button::builder()
+            .tooltip_text("Call")
+            .valign(gtk::Align::Center)
+            .css_classes(["flat", "call-them"])
             .build();
-        header.end.prepend(&find);
-        let call = gtk::Button::builder().icon_name("call-start-symbolic").tooltip_text("Call").build();
-        header.end.prepend(&call);
-        let video_call = gtk::Button::builder().icon_name("camera-web-symbolic").tooltip_text("Video Call").build();
-        header.end.prepend(&video_call);
+        let call_word = gtk::Label::new(Some("Call"));
+        let call_content = gtk::Box::new(gtk::Orientation::Horizontal, px(9));
+        call_content.append(&gtk::Image::from_icon_name("call-start-symbolic"));
+        call_content.append(&call_word);
+        call.set_child(Some(&call_content));
+        header.end.append(&call);
+        let quiet = |icon: &str, label: &str| {
+            let button = gtk::Button::builder()
+                .icon_name(icon)
+                .tooltip_text(label)
+                .valign(gtk::Align::Center)
+                .css_classes(["flat"])
+                .build();
+            header.end.append(&button);
+            button
+        };
+        let video_call = quiet("camera-web-symbolic", "Video Call");
+        let find = quiet("edit-find-symbolic", "Search in This Chat");
+        find.set_action_name(Some("conv.find"));
+        header.end.append(&menu);
+        // The line comes from their picture.
+        let hue = look::hue_of(&conversation.title);
+        let above = look::Piece::straight(hue);
+        above.set_halign(gtk::Align::Start);
+        above.set_valign(gtk::Align::End);
+        above.set_margin_start(px(look::LINE - 2));
+        above.set_height_request(px(13));
+        let top = gtk::Overlay::builder().child(&header.root).build();
+        top.add_overlay(&above);
 
         let warning = adw::Banner::new("");
         let finding = Finding::new();
 
         // Under the last message, room to say who's typing.
-        let messages = gtk::Grid::builder().margin_top(px(4)).margin_bottom(px(26)).valign(gtk::Align::End).build();
-        let clamp = adw::Clamp::builder().maximum_size(1000).tightening_threshold(600).child(&messages).build();
+        let messages = gtk::Grid::builder().margin_top(px(4)).margin_bottom(px(30)).build();
+        let thread = Thread::new(&messages);
         let scroller = gtk::ScrolledWindow::builder()
-            .child(&clamp)
+            .child(&thread)
             .hscrollbar_policy(gtk::PolicyType::Never)
             .vexpand(true)
             .build();
+        thread.follow(&scroller.vadjustment());
         // Messages at their natural height: pictures could shrink to nothing.
         if let Some(viewport) = scroller.child().and_downcast::<gtk::Viewport>() {
             viewport.set_vscroll_policy(gtk::ScrollablePolicy::Natural);
@@ -572,7 +623,7 @@ impl ConversationView {
         recording.append(&record_label);
         // In the microphone's place once there's something to send.
         let send = round("send-message-symbolic", "Send");
-        send.add_css_class("suggested-action");
+        send.add_css_class("send");
         send.set_visible(false);
         let frame = gtk::Box::new(gtk::Orientation::Horizontal, px(4));
         frame.set_hexpand(true);
@@ -582,10 +633,9 @@ impl ConversationView {
         let composer = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
             .spacing(px(4))
-            .margin_top(px(2))
-            .margin_bottom(px(12))
-            .margin_start(px(12))
-            .margin_end(px(12))
+            .margin_top(px(6))
+            .margin_bottom(px(18))
+            .margin_end(px(18))
             .build();
         composer.add_css_class("composer");
         composer.append(&frame);
@@ -600,10 +650,13 @@ impl ConversationView {
             gtk::Button::builder().icon_name("window-close-symbolic").tooltip_text("Cancel Reply").build();
         cancel_reply.add_css_class("flat");
         cancel_reply.add_css_class("circular");
-        let reply_line =
-            gtk::Box::builder().spacing(px(6)).margin_start(px(12)).margin_end(px(12)).margin_top(px(6)).build();
+        let reply_line = gtk::Box::builder().spacing(px(8)).margin_end(px(18)).margin_top(px(6)).build();
         reply_line.add_css_class("replying");
         let reply_picture = adw::Bin::new();
+        let reply_who = gtk::Label::builder().css_classes(["who"]).build();
+        reply_line.append(&gtk::Image::from_icon_name("mail-reply-sender-symbolic"));
+        reply_line.append(&gtk::Label::new(Some("Replying to")));
+        reply_line.append(&reply_who);
         reply_line.append(&reply_picture);
         reply_line.append(&reply_label);
         reply_line.append(&cancel_reply);
@@ -612,22 +665,36 @@ impl ConversationView {
         let picked_bar = gtk::ScrolledWindow::builder()
             .child(&picked_row)
             .vscrollbar_policy(gtk::PolicyType::Never)
-            .margin_start(px(16))
-            .margin_end(px(8))
+            .margin_end(px(18))
             .margin_top(px(6))
             .visible(false)
             .build();
-        let bottom = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        bottom.append(&reply_bar);
-        bottom.append(&picked_bar);
-        bottom.append(&composer);
-        // As wide as the messages.
-        let composer_clamp = adw::Clamp::builder().maximum_size(1000).tightening_threshold(600).child(&bottom).build();
+        let writing = gtk::Box::builder().orientation(gtk::Orientation::Vertical).hexpand(true).build();
+        writing.append(&reply_bar);
+        writing.append(&picked_bar);
+        writing.append(&composer);
+        // The line ends at your own picture, beside what you write in.
+        let mine = adw::Bin::new();
+        let below = look::Piece::straight(look::hue_of(&ui.client.username()));
+        below.set_halign(gtk::Align::Center);
+        below.set_vexpand(true);
+        let end = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .margin_start(px(look::LINE - MINE / 2))
+            .margin_end(px(13))
+            .margin_bottom(px(22))
+            .build();
+        end.append(&below);
+        end.append(&mine);
+        let bottom = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        bottom.append(&end);
+        bottom.append(&writing);
         let instead = adw::Bin::builder().visible(false).build();
         let mentions = Mentions::new(&frame);
 
         let root = adw::ToolbarView::new();
-        root.add_top_bar(&header.root);
+        root.add_css_class("chat");
+        root.add_top_bar(&top);
         root.add_top_bar(&finding.bar);
         root.add_top_bar(&warning);
         let over = gtk::Overlay::builder().child(&scroller).build();
@@ -650,25 +717,27 @@ impl ConversationView {
         over.add_overlay(&down);
         // Over the messages rather than under them: they stay where they are
         // when someone starts typing, and stops.
-        let typing_shown = gtk::Revealer::builder()
-            .child(&typing)
+        let typing_face = adw::Bin::new();
+        let typing_box = gtk::Box::new(gtk::Orientation::Horizontal, px(14));
+        typing_box.append(&typing_face);
+        typing_box.append(&typing);
+        let typing_line = gtk::Revealer::builder()
+            .child(&typing_box)
             .transition_type(gtk::RevealerTransitionType::Crossfade)
             .halign(gtk::Align::Start)
-            .margin_start(px(14))
-            .margin_end(px(80))
-            .margin_bottom(px(2))
-            .build();
-        let typing_line = adw::Clamp::builder()
-            .maximum_size(1000)
-            .tightening_threshold(600)
             .valign(gtk::Align::End)
             .can_target(false)
-            .child(&typing_shown)
+            .margin_start(px(look::LINE - TYPING / 2))
+            .margin_end(px(80))
+            .margin_bottom(px(2))
             .build();
         over.add_overlay(&typing_line);
         // One set of buttons, moved to whichever message the pointer is on.
         let tools = gtk::Box::builder().halign(gtk::Align::End).valign(gtk::Align::Start).visible(false).build();
         tools.add_css_class("message-tools");
+        // When it was sent, where that isn't over it.
+        let tool_time = gtk::Label::builder().css_classes(["time"]).build();
+        tools.append(&tool_time);
         let tool = |icon: &str, label: &str| {
             let button = gtk::Button::builder().icon_name(icon).tooltip_text(label).focus_on_click(false).build();
             button.add_css_class("flat");
@@ -692,7 +761,7 @@ impl ConversationView {
         dropping.add_css_class("dropping");
         over.add_overlay(&dropping);
         root.set_content(Some(&over));
-        root.add_bottom_bar(&composer_clamp);
+        root.add_bottom_bar(&bottom);
         root.add_bottom_bar(&instead);
 
         let view = Rc::new(Self {
@@ -705,7 +774,8 @@ impl ConversationView {
             menu,
             call,
             video_call,
-            header,
+            call_word,
+            above,
             find_button: find,
             warning,
             finding,
@@ -713,13 +783,17 @@ impl ConversationView {
             instead_of: RefCell::default(),
             active: Cell::new(true),
             others: RefCell::default(),
+            members: RefCell::default(),
             mentions,
             details: RefCell::default(),
             messages,
+            thread,
+            read_by: RefCell::default(),
             blocks: RefCell::default(),
             first_row: Cell::new(0),
             scroller,
-            bottom: composer_clamp,
+            bottom,
+            mine,
             input,
             hint,
             send: send.clone(),
@@ -727,6 +801,7 @@ impl ConversationView {
             down_count,
             missed: Cell::new(0),
             tools,
+            tool_time,
             tool_buttons,
             hovered: RefCell::default(),
             pointer: Cell::default(),
@@ -743,8 +818,10 @@ impl ConversationView {
             placing: Cell::new(false),
             rows: RefCell::default(),
             typing,
-            typing_shown,
+            typing_face,
+            typing_shown: typing_line,
             reply_bar,
+            reply_who,
             reply_label,
             reply_picture,
             replying_to: RefCell::default(),
@@ -1362,30 +1439,128 @@ impl ConversationView {
         let names = ui.client.typing(&self.id);
         let text = match names.as_slice() {
             [] => String::new(),
-            [one] => format!("{one} is typing…"),
-            [one, two] => format!("{one} and {two} are typing…"),
-            _ => "Several people are typing…".into(),
+            [one] => format!("{one} is typing"),
+            [one, two] => format!("{one} and {two} are typing"),
+            _ => "Several people are typing".into(),
         };
         // Fading out, it still says who it was.
-        if !names.is_empty() {
+        if let Some(first) = names.first() {
             self.typing.set_label(&text);
+            let face = pictures::avatar(TYPING, first, self.picture_by_name(&ui, first).as_ref());
+            self.typing_face.set_child(Some(&face));
         }
         self.typing_shown.set_reveal_child(!names.is_empty());
+        self.thread.tremble(!names.is_empty());
+        self.show_readers();
+    }
+
+    /// Whoever in this chat has that name.
+    fn picture_by_name(&self, ui: &Ui, name: &str) -> Option<gdk::Texture> {
+        if name == "You" || name == ui.client.username() {
+            return ui.picture(&ui.client.account().user_id);
+        }
+        let id = self.members.borrow().iter().find(|person| person.username == name)?.user_id.clone();
+        ui.picture(&id)
+    }
+
+    /// Put everybody's picture as far down the line as they've read.
+    fn show_readers(&self) {
+        let Some(ui) = self.ui.upgrade() else { return };
+        // They're where they write.
+        let typing = ui.client.typing(&self.id);
+        let rows = self.rows.borrow();
+        let widget = |id: &str| rows.iter().find(|row| row.shown.message.id == id).map(|row| row.widget.clone());
+        let read_by = self.read_by.borrow();
+        let readers = read_by.iter().filter(|(_, name, _)| !typing.contains(name)).filter_map(|(id, name, message)| {
+            Some(look::Reader { id: id.clone(), name: name.clone(), picture: ui.picture(id), row: widget(message)? })
+        });
+        self.thread.set_readers(readers.collect());
+    }
+
+    /// The line through what's drawn now. `messages` are those there are to
+    /// look at for who has read them.
+    fn show_line(self: &Rc<Self>, messages: &[Message]) {
+        let Some(ui) = self.ui.upgrade() else { return };
+        self.note_readers(messages);
+        let mut beads = Vec::new();
+        for row in self.rows.borrow().iter() {
+            for (at, (widget, hue)) in row.beads.iter().enumerate() {
+                let key = format!("{at} {}", row.shown.message.id);
+                beads.push(Bead { key, widget: widget.clone(), hue: *hue });
+            }
+        }
+        self.thread.set_beads(beads);
+        self.show_readers();
+        // Where the chat began, once there's nothing older.
+        if self.more.get() {
+            self.thread.set_beginning(None);
+        } else if !self.thread.has_beginning() {
+            self.thread.set_beginning(self.beginning(&ui));
+        }
+    }
+
+    /// Everybody has read what they wrote themselves, and of yours what they
+    /// said so of.
+    fn note_readers(&self, messages: &[Message]) {
+        let mut read_by: Vec<(String, String, String)> = Vec::new();
+        for person in self.members.borrow().iter().take(MOST_READERS) {
+            let read = |message: &&Message| {
+                message.sender_user_id == person.user_id
+                    || message.readers.iter().any(|reader| reader.user_id == person.user_id)
+            };
+            // An album is all in the row of its first.
+            if let Some(message) = messages.iter().rev().filter(|message| !is_event(message)).find(read) {
+                read_by.push((person.user_id.clone(), person.username.clone(), message.id.clone()));
+            }
+        }
+        *self.read_by.borrow_mut() = read_by;
+    }
+
+    /// On top of a chat: who it's with.
+    fn beginning(&self, ui: &Ui) -> Option<(gtk::Widget, gtk::Widget)> {
+        let conversation = self.conversation()?;
+        let picture = pictures::tied(46, &conversation.title, ui.picture_of(&conversation).as_ref());
+        picture.set_valign(gtk::Align::Center);
+        let title = gtk::Label::builder().label(&conversation.title).xalign(0.0).css_classes(["title"]).build();
+        title.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        let names: Vec<&str> = conversation.members.iter().map(|member| member.username.as_str()).collect();
+        let since = self.rows.borrow().first().map(|row| day_name(row.shown.message.sent_at));
+        let who = match (conversation.kind, since) {
+            (ConversationKind::Group, _) => match names.split_last() {
+                None => "Only you are in here.".to_owned(),
+                Some((last, [])) => format!("You and {last}."),
+                Some((last, others)) => format!("You, {} and {last}.", others.join(", ")),
+            },
+            (_, None) => format!("Say hello to {}.", conversation.title),
+            (_, Some(day)) => format!("This is where the two of you began: {}.", in_a_sentence(&day)),
+        };
+        let words = gtk::Label::builder().label(who).xalign(0.0).wrap(true).css_classes(["said"]).build();
+        let safe = gtk::Box::new(gtk::Orientation::Horizontal, px(6));
+        safe.add_css_class("said");
+        safe.append(&gtk::Image::from_icon_name("channel-secure-symbolic"));
+        safe.append(
+            &gtk::Label::builder().label("Nobody else can read what's written here.").xalign(0.0).wrap(true).build(),
+        );
+        let column = gtk::Box::builder().orientation(gtk::Orientation::Vertical).valign(gtk::Align::Center).build();
+        column.append(&title);
+        column.append(&words);
+        column.append(&safe);
+        let all = gtk::Box::builder().spacing(px(6)).css_classes(["beginning"]).build();
+        all.append(&picture);
+        all.append(&column);
+        Some((all.upcast(), picture.upcast()))
     }
 
     /// Answer `message` with the next one, or stop (`None`).
     fn set_reply(&self, message: Option<&Message>) {
         match message {
             Some(message) => {
-                let who = if message.outgoing { "yourself".to_owned() } else { message.sender_username.clone() };
-                self.reply_label.set_markup(&format!(
-                    "<span fgalpha=\"65%\">Replying to</span> {}\n<span fgalpha=\"65%\">{}</span>",
-                    glib::markup_escape_text(&who),
-                    glib::markup_escape_text(&message.body.preview())
-                ));
+                self.reply_who.set_label(if message.outgoing { "yourself" } else { &message.sender_username });
+                look::wear(&self.reply_who, look::hue_of(&message.sender_username));
+                self.reply_label.set_label(&message.body.preview());
                 let picture = match (&message.body, self.ui.upgrade()) {
                     (MessageBody::Attachment(file), Some(ui)) if file.mime.starts_with("image/") => {
-                        Some(files::square(&ui, file, 36))
+                        Some(files::square(&ui, file, 24))
                     }
                     _ => None,
                 };
@@ -1456,6 +1631,14 @@ impl ConversationView {
     pub fn refresh_header(&self) {
         let (Some(conversation), Some(ui)) = (self.conversation(), self.ui.upgrade()) else { return };
         let picture = ui.picture_of(&conversation);
+        let hue = look::hue_of(&conversation.title);
+        look::wear(&self.root, hue);
+        look::wear(&self.face, hue);
+        self.above.set_hue(hue);
+        let username = ui.client.username();
+        self.thread.set_ends(hue, look::hue_of(&username));
+        let mine = pictures::avatar(MINE, &username, ui.picture(&ui.client.account().user_id).as_ref());
+        self.mine.set_child(Some(&mine));
         self.title.set_label(&conversation.title);
         self.face.set_text(Some(&conversation.title));
         self.face.set_custom_image(picture.as_ref());
@@ -1501,10 +1684,13 @@ impl ConversationView {
         }
         self.call.set_visible(active);
         let narrow = ui.narrow();
-        self.header.fit(narrow);
+        self.call_word.set_visible(!narrow);
+        // Their picture isn't over the line then: the way back is.
+        self.above.set_visible(!narrow);
         self.video_call.set_visible(active && !narrow);
         self.find_button.set_visible(!narrow);
         self.menu.set_menu_model(Some(&actions::menu(&conversation, actions::From::Header { narrow })));
+        *self.members.borrow_mut() = conversation.members.clone();
         *self.others.borrow_mut() = if group { conversation.members } else { Vec::new() };
         if let Some(details) = self.details.borrow().upgrade() {
             details.refresh();
@@ -1845,7 +2031,6 @@ impl ConversationView {
             Err(error) => return ui.toast(&error.to_string()),
         };
         self.more.set(messages.len() as u32 >= self.limit.get());
-        let group = self.conversation().is_some_and(|conversation| conversation.kind == ConversationKind::Group);
         let first = self.rows.borrow().is_empty();
         let last = self.rows.borrow().last().map(|row| row.shown.message.id.clone());
         let mut old: HashMap<String, Row> =
@@ -1864,29 +2049,26 @@ impl ConversationView {
         let mut rows = Vec::with_capacity(messages.len());
         let mut above: Option<gtk::Widget> = None;
         let mut slow = false;
-        // "Seen" goes under your newest message only.
-        let newest_mine =
-            if self.until.get().is_some() { None } else { messages.iter().rfind(|message| message.outgoing) };
         let mut previous: Option<&Message> = None;
         let parts = parts(&messages, self.new_from.borrow().as_deref());
         for (index, message) in messages.iter().enumerate() {
             slow |= message.status == MessageStatus::Sending && !sending_slowly(message);
-            let mut shown = shown(&ui, message, previous, newest_mine, group, parts[index].clone());
+            let mut shown = shown(&ui, message, previous, parts[index].clone());
             shown.new = self.new_from.borrow().as_ref() == Some(&message.id);
             let row = match old.remove(&message.id) {
                 Some(row) if row.shown == shown && !row.stale => row,
                 // Its menu would close: once that's done.
                 Some(row) if self.has_menu(&message.id) => Row { stale: true, ..row },
                 // How far it is, as it's sent: not a reason to draw it all.
-                Some(Row { notes: Some(notes), stale: false, shown: before, widget, label, received_at })
+                Some(Row { notes: Some(notes), stale: false, shown: before, widget, label, beads, received_at })
                     if before.same_but_for_notes(&shown) && !shown.notes.is_empty() =>
                 {
                     notes.set_label(&shown.notes);
-                    Row { notes: Some(notes), stale: false, shown, widget, label, received_at }
+                    Row { notes: Some(notes), stale: false, shown, widget, label, beads, received_at }
                 }
                 before => {
                     let noted = before.as_ref().is_some_and(|row| row.shown.notes.is_empty());
-                    let (widget, label, notes) = self.message_widget(&ui, &shown, noted);
+                    let Drawn { widget, label, notes, beads } = self.message_widget(&ui, &shown, noted);
                     if before.is_none() && !first && !self.older.get() {
                         widget.add_css_class("arriving");
                     }
@@ -1894,7 +2076,7 @@ impl ConversationView {
                     if let Some(before) = before {
                         self.remove_row(&before.widget, Some(&widget));
                     }
-                    Row { shown, widget, label, notes, received_at: message.received_at, stale: false }
+                    Row { shown, widget, label, notes, beads, received_at: message.received_at, stale: false }
                 }
             };
             if !self.follows(&row.widget, above.as_ref()) {
@@ -1924,8 +2106,11 @@ impl ConversationView {
             && rows.last().map(|row| &row.shown.message.id) != last.as_ref()
         {
             self.gliding.set(Glide::Wanted);
+            let mine = rows.last().is_some_and(|row| row.shown.message.outgoing);
+            self.thread.shake(if mine { 8.0 } else { 6.0 });
         }
         *self.rows.borrow_mut() = rows;
+        self.show_line(&messages);
         let gone = self.editing.borrow().as_ref().is_some_and(|editing| {
             !self.rows.borrow().iter().any(|row| row.shown.message.id == editing.id && editable(&row.shown.message))
         });
@@ -1952,7 +2137,7 @@ impl ConversationView {
         let fling = self.fling_speed();
         // From the first one shown back: ones that came at the same moment
         // as it may be shown already.
-        let (oldest, shown_already, mine_shown) = {
+        let (oldest, shown_already) = {
             let rows = self.rows.borrow();
             let Some(oldest) = rows.first().map(|row| row.received_at) else { return };
             let shown_already: HashSet<String> = rows
@@ -1960,7 +2145,7 @@ impl ConversationView {
                 .take_while(|row| row.received_at == oldest)
                 .map(|row| row.shown.message.id.clone())
                 .collect();
-            (oldest, shown_already, rows.iter().any(|row| row.shown.message.outgoing))
+            (oldest, shown_already)
         };
         let asked = OLDER + shown_already.len() as u32;
         let mut older = match ui.client.messages(&self.id, Some(oldest.saturating_add(1)), asked) {
@@ -1972,20 +2157,17 @@ impl ConversationView {
         if older.is_empty() {
             return;
         }
-        let group = self.conversation().is_some_and(|conversation| conversation.kind == ConversationKind::Group);
-        // "Seen" goes under your newest message only.
-        let newest_mine = if mine_shown { None } else { older.iter().rfind(|message| message.outgoing) };
         let mut rows = Vec::with_capacity(older.len() + self.rows.borrow().len());
         // In a block of their own, on top.
         let block = self.new_block(0);
         let mut previous: Option<&Message> = None;
         let parts = parts(&older, self.new_from.borrow().as_deref());
         for (index, message) in older.iter().enumerate() {
-            let mut shown = shown(&ui, message, previous, newest_mine, group, parts[index].clone());
+            let mut shown = shown(&ui, message, previous, parts[index].clone());
             shown.new = self.new_from.borrow().as_ref() == Some(&message.id);
-            let (widget, label, notes) = self.message_widget(&ui, &shown, false);
+            let Drawn { widget, label, notes, beads } = self.message_widget(&ui, &shown, false);
             block.append(&widget);
-            rows.push(Row { shown, widget, label, notes, received_at: message.received_at, stale: false });
+            rows.push(Row { shown, widget, label, notes, beads, received_at: message.received_at, stale: false });
             previous = Some(message);
         }
         // What was first may now carry on from the one before it.
@@ -2002,12 +2184,11 @@ impl ConversationView {
                 heading: first.shown.heading && !joins,
                 notes: first.shown.notes.clone(),
                 picture: first.shown.picture.clone().filter(|_| !joins),
-                seen: first.shown.seen.clone(),
                 in_call: first.shown.in_call,
             })
         });
         if let Some(shown) = joined {
-            let (widget, label, notes) = self.message_widget(&ui, &shown, false);
+            let Drawn { widget, label, notes, beads } = self.message_widget(&ui, &shown, false);
             let old = {
                 let mut current = self.rows.borrow_mut();
                 let first = &mut current[0];
@@ -2016,6 +2197,7 @@ impl ConversationView {
                 first.shown = shown;
                 first.label = label;
                 first.notes = notes;
+                first.beads = beads;
                 old
             };
             self.remove_row(&old, Some(&widget));
@@ -2023,6 +2205,12 @@ impl ConversationView {
         rows.append(&mut self.rows.borrow_mut());
         self.limit.set(rows.len() as u32);
         *self.rows.borrow_mut() = rows;
+        // Whoever hasn't read any of the newer ones is up here.
+        let known = self.read_by.take();
+        self.show_line(&older);
+        self.read_by.borrow_mut().retain(|(id, ..)| !known.iter().any(|(other, ..)| other == id));
+        self.read_by.borrow_mut().extend(known);
+        self.show_readers();
         // Not more until these have their places.
         self.loading.set(true);
         // Going up: on it goes, from where it was, over the new ones.
@@ -2451,64 +2639,85 @@ impl ConversationView {
         shown: &Shown,
         // The line under it is new, so it fades in.
         noted: bool,
-        // Itself, its text and the line under it.
-    ) -> (gtk::Widget, Option<gtk::Label>, Option<gtk::Label>) {
-        let Shown { message, part, time, day, new, heading, notes, picture, seen, in_call } = shown;
+    ) -> Drawn {
+        let Shown { message, part, time, day, new, heading, notes, picture, in_call } = shown;
+        let nothing = |widget: gtk::Box| Drawn { widget: widget.upcast(), label: None, notes: None, beads: Vec::new() };
         if *part == Part::Follows {
             // Shown with the first of its album.
-            return (gtk::Box::new(gtk::Orientation::Vertical, 0).upcast(), None, None);
+            return nothing(gtk::Box::new(gtk::Orientation::Vertical, 0));
         }
+        let name = if message.sender_username.is_empty() { "You" } else { &message.sender_username };
+        let hue = look::hue_of(name);
+        let row = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        let mut beads: Vec<(gtk::Widget, Hue)> = add_dividers(&row, day.as_deref(), *new, hue).into_iter().collect();
         if let MessageBody::Notice { text } = &message.body {
+            let dot = look::Piece::dot(hue);
             let label = gtk::Label::builder()
                 .label(text)
                 .wrap(true)
                 .wrap_mode(gtk::pango::WrapMode::WordChar)
-                .justify(gtk::Justification::Center)
-                .margin_top(px(10))
-                .margin_bottom(px(4))
+                .xalign(0.0)
+                .css_classes(["notice"])
                 .build();
-            label.add_css_class("dim-label");
-            label.add_css_class("notice");
-            let row = gtk::Box::new(gtk::Orientation::Vertical, 0);
-            add_dividers(&row, day.as_deref(), *new);
-            row.append(&label);
-            return (row.upcast(), None, None);
+            let line = beside(&dot, 18, &label);
+            line.set_margin_top(px(10));
+            line.set_margin_bottom(px(4));
+            row.append(&line);
+            beads.push((dot.upcast(), hue));
+            return Drawn { beads, ..nothing(row) };
         }
-        let row = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        add_dividers(&row, day.as_deref(), *new);
 
         // The message itself: the part that's highlighted, focused and right-clicked.
-        // The first of a run from one person starts with their picture, name and time.
-        let bubble = gtk::Box::new(gtk::Orientation::Horizontal, px(12));
+        // The first of a run from one person starts with their picture, which
+        // is on the line, their name and the time.
+        let bubble = gtk::Box::new(gtk::Orientation::Horizontal, px(4));
         bubble.add_css_class("message");
-        if *heading {
-            bubble.set_margin_top(px(if day.is_some() || *new { 2 } else { 14 }));
+        look::wear(&bubble, hue);
+        let event = is_event(message);
+        if *heading || event {
+            bubble.set_margin_top(px(match (day.is_some() || *new, event) {
+                (true, _) => 2,
+                (false, true) => 10,
+                (false, false) => 14,
+            }));
         }
-        let name = if message.sender_username.is_empty() { "You" } else { &message.sender_username };
-        if *heading {
+        let beside: gtk::Widget = if *heading {
             let avatar = pictures::avatar(AVATAR, name, picture.as_ref());
             avatar.set_valign(gtk::Align::Start);
             avatar.set_margin_top(px(2));
-            bubble.append(&avatar);
+            beads.push((avatar.clone().upcast(), hue));
+            avatar.upcast()
+        } else if let MessageBody::Call { video, ended, record, .. } = &message.body {
+            let missed = record.summary(*video, *ended, message.outgoing).missed;
+            let icon = match (missed, video) {
+                (true, _) => "call-missed-symbolic",
+                (_, true) => "camera-web-symbolic",
+                _ => "call-start-symbolic",
+            };
+            let icon = gtk::Image::builder().icon_name(icon).valign(gtk::Align::Center).margin_start(px(3)).build();
+            icon.set_margin_end(px(3));
+            icon.add_css_class("event-icon");
+            if missed {
+                icon.add_css_class("missed");
+            }
+            if !*ended {
+                icon.add_css_class("on");
+            }
+            beads.push((icon.clone().upcast(), hue));
+            icon.upcast()
         } else {
-            // When it was sent, where the pointer is.
-            let time = gtk::Label::builder().label(short_time(message.sent_at)).width_request(px(AVATAR)).build();
-            time.set_valign(gtk::Align::Start);
-            time.add_css_class("gutter-time");
-            time.set_tooltip_text(Some(&clock::full(message.sent_at)));
-            bubble.append(&time);
-        }
+            gtk::Box::builder().width_request(px(AVATAR)).build().upcast()
+        };
+        bubble.append(&beside);
         let content = gtk::Box::new(gtk::Orientation::Vertical, px(2));
         content.set_hexpand(true);
+        content.add_css_class("content");
         bubble.append(&content);
         if *heading {
             let line = gtk::Box::new(gtk::Orientation::Horizontal, px(8));
             line.add_css_class("message-heading");
             let sender = gtk::Label::builder().label(name).xalign(0.0).build();
             sender.add_css_class("sender");
-            if message.outgoing {
-                sender.add_css_class("mine");
-            }
             line.append(&sender);
             let time = gtk::Label::builder().label(time).valign(gtk::Align::Baseline).build();
             time.add_css_class("meta");
@@ -2517,20 +2726,21 @@ impl ConversationView {
             content.append(&line);
         }
         if let Some(quote) = &message.reply {
-            let words = gtk::Box::new(gtk::Orientation::Vertical, 0);
-            words.set_valign(gtk::Align::Center);
-            let quoted = gtk::Box::new(gtk::Orientation::Horizontal, px(8));
+            let quoted = gtk::Box::new(gtk::Orientation::Horizontal, px(6));
             quoted.add_css_class("quote");
-            if let Some(picture) = &quote.picture {
-                quoted.append(&files::square(ui, picture, 36));
-            }
-            quoted.append(&words);
             if !quote.sender_username.is_empty() {
-                let who = gtk::Label::builder().label(&quote.sender_username).xalign(0.0).build();
+                let whose = &quote.sender_username;
+                let own = ui.client.username();
+                look::wear(&quoted, look::hue_of(if whose == "You" { &own } else { whose }));
+                quoted.append(&pictures::avatar(17, whose, self.picture_by_name(ui, whose).as_ref()));
+                let who = gtk::Label::builder().label(whose).xalign(0.0).build();
                 who.add_css_class("sender");
-                words.append(&who);
+                quoted.append(&who);
             }
-            words.append(
+            if let Some(picture) = &quote.picture {
+                quoted.append(&files::square(ui, picture, 20));
+            }
+            quoted.append(
                 &gtk::Label::builder()
                     .label(&quote.preview)
                     .xalign(0.0)
@@ -2599,27 +2809,20 @@ impl ConversationView {
             }
             MessageBody::Call { call_id, video, ended, record } => {
                 let summary = record.summary(*video, *ended, message.outgoing);
-                let line = gtk::Box::new(gtk::Orientation::Horizontal, px(10));
-                line.add_css_class("card-line");
-                line.add_css_class("call-card");
+                let line = gtk::Box::new(gtk::Orientation::Horizontal, px(8));
+                line.add_css_class("event");
                 line.set_halign(gtk::Align::Start);
-                let icon = match (summary.missed, video) {
-                    (true, _) => "call-missed-symbolic",
-                    (_, true) => "camera-web-symbolic",
-                    _ => "call-start-symbolic",
-                };
-                let icon = gtk::Image::from_icon_name(icon);
-                icon.add_css_class(if summary.missed {
-                    "error"
-                } else if *ended {
-                    "dim-label"
-                } else {
-                    "accent"
-                });
-                line.append(&icon);
+                // Who called, where that isn't clear.
+                if !message.outgoing && !self.others.borrow().is_empty() {
+                    let who = gtk::Label::builder().label(name).css_classes(["sender"]).build();
+                    line.append(&who);
+                }
                 let label = text_label(&summary.text);
                 label.set_hexpand(false);
                 line.append(&label);
+                let when = gtk::Label::builder().label(time).css_classes(["meta"]).build();
+                when.set_tooltip_text(Some(&clock::full(message.sent_at)));
+                line.append(&when);
                 let button = |text: &str, class: &str| {
                     let button = gtk::Button::builder().label(text).valign(gtk::Align::Center).build();
                     button.add_css_class(class);
@@ -2629,7 +2832,7 @@ impl ConversationView {
                 };
                 if !*ended {
                     let (conversation_id, call_id) = (self.id.clone(), call_id.clone());
-                    button(if *in_call { "Return" } else { "Join" }, "suggested-action").connect_clicked(clone!(
+                    button(if *in_call { "Return" } else { "Join" }, "join").connect_clicked(clone!(
                         #[weak]
                         ui,
                         move |_| ui.calls.join(&conversation_id, &call_id)
@@ -2655,9 +2858,9 @@ impl ConversationView {
             MessageBody::Notice { .. } => unreachable!(),
         }
         let mut under = None;
-        if !notes.is_empty() || !seen.is_empty() {
+        if !notes.is_empty() {
             let line = gtk::Box::new(gtk::Orientation::Horizontal, px(6));
-            if !notes.is_empty() {
+            {
                 let meta = gtk::Label::builder().label(notes).xalign(0.0).build();
                 meta.add_css_class("meta");
                 if noted {
@@ -2679,27 +2882,12 @@ impl ConversationView {
                     line.append(&again);
                 }
             }
-            // Who's seen it, as little pictures; their names on hover.
-            if !seen.is_empty() {
-                let faces = gtk::Box::new(gtk::Orientation::Horizontal, px(2));
-                faces.add_css_class("seen");
-                faces.set_margin_top(px(2));
-                for (name, picture) in seen.iter().take(SEEN_SHOWN) {
-                    faces.append(&pictures::avatar(SEEN_SIZE, name, picture.as_ref()));
-                }
-                if seen.len() > SEEN_SHOWN {
-                    let more = gtk::Label::new(Some(&format!("+{}", seen.len() - SEEN_SHOWN)));
-                    more.add_css_class("meta");
-                    faces.append(&more);
-                }
-                let names: Vec<&str> = seen.iter().map(|(name, _)| name.as_str()).collect();
-                faces.set_tooltip_text(Some(&format!("Seen by {}", names.join(", "))));
-                line.append(&faces);
-            }
             content.append(&line);
         }
         if !message.reactions.is_empty() {
-            let pills = adw::WrapBox::builder().child_spacing(px(4)).line_spacing(px(4)).margin_top(px(2)).build();
+            let pills = adw::WrapBox::builder().child_spacing(px(5)).line_spacing(px(5)).build();
+            pills.set_margin_top(px(3));
+            pills.set_margin_bottom(px(3));
             for reaction in &message.reactions {
                 let label = if reaction.count > 1 {
                     format!("{} {}", reaction.emoji, reaction.count)
@@ -2727,7 +2915,7 @@ impl ConversationView {
         self.add_message_menu(&bubble, message, part);
         row.append(&bubble);
         self.bubbles.borrow_mut().insert(message.id.clone(), bubble);
-        (row.upcast(), words, under)
+        Drawn { widget: row.upcast(), label: words, notes: under, beads }
     }
 
     /// Who can be mentioned here: nobody in a chat with one person.
@@ -3339,6 +3527,14 @@ impl ConversationView {
         for (button, action) in &self.tool_buttons {
             button.set_visible(offered.iter().any(|name| name == action));
         }
+        // Over the first of a run it's there already.
+        let time = {
+            let rows = self.rows.borrow();
+            let row = rows.iter().rfind(|row| row.shown.message.id == id);
+            row.filter(|row| !row.shown.heading && !is_event(&row.shown.message)).map(|row| row.shown.time.clone())
+        };
+        self.tool_time.set_label(time.as_deref().unwrap_or_default());
+        self.tool_time.set_visible(time.is_some());
         let right = f64::from(self.scroller.width()) - f64::from(bounds.x() + bounds.width());
         self.tools.set_margin_end(right.max(0.0) as i32 + px(16));
         self.tools.set_margin_top((top as i32 - px(16)).max(px(4)));
@@ -4216,11 +4412,6 @@ fn members<'a>(message: &'a Message, part: &'a Part) -> &'a [Message] {
     }
 }
 
-/// Whoever has seen this one has seen all that's shown with it.
-fn latest<'a>(message: &'a Message, part: &'a Part) -> &'a Message {
-    members(message, part).iter().max_by_key(|member| member.received_at).unwrap_or(message)
-}
-
 /// The ones that weren't sent, of a message and what's shown with it.
 fn unsent(message: &Message, part: &Part) -> Vec<String> {
     let members = members(message, part);
@@ -4263,9 +4454,9 @@ fn sending(message: &Message, part: &Part) -> Option<String> {
     })
 }
 
-/// What goes under a message. Only what's worth saying: edited, not sent
-/// yet, or (with `newest`, your newest message) seen.
-fn notes(message: &Message, part: &Part, newest: bool, group: bool) -> String {
+/// What goes under a message. Only what's worth saying: edited, or not sent
+/// yet.
+fn notes(message: &Message, part: &Part) -> String {
     let mut notes = Vec::new();
     if message.edited {
         notes.push("Edited".to_owned());
@@ -4275,8 +4466,6 @@ fn notes(message: &Message, part: &Part, newest: bool, group: bool) -> String {
         MessageStatus::Sending | MessageStatus::Sent if sending(message, part).is_some() => {
             notes.extend(sending(message, part));
         }
-        // A group shows who instead, with their pictures.
-        MessageStatus::Sent if newest && latest(message, part).seen_by > 0 && !group => notes.push("Seen".to_owned()),
         _ => {}
     }
     notes.join(" · ")
@@ -4294,37 +4483,26 @@ const RUN_GAP_MS: i64 = 5 * 60 * 1000;
 
 /// The size of the pictures beside messages.
 const AVATAR: i32 = 36;
+/// Of your own, where the line ends.
+const MINE: i32 = 38;
+/// And of whoever is typing.
+const TYPING: i32 = 20;
 
-/// The pictures of who's seen a message in a group: how big, and how many
-/// before the rest are just counted.
-const SEEN_SIZE: i32 = 16;
-const SEEN_SHOWN: usize = 8;
+/// In a large group, only so many are on the line where they've read to.
+const MOST_READERS: usize = 30;
 
 /// Messages from the same person close together share one heading.
 fn continues(previous: &Message, message: &Message) -> bool {
     previous.sender_user_id == message.sender_user_id
-        && !matches!(previous.body, MessageBody::Notice { .. })
+        && !is_event(previous)
         && message.sent_at - previous.sent_at < RUN_GAP_MS
         && same_day(previous.sent_at, message.sent_at)
 }
 
 /// How a message looks, coming after the one before it.
-fn shown(
-    ui: &Ui,
-    message: &Message,
-    previous: Option<&Message>,
-    newest_mine: Option<&Message>,
-    group: bool,
-    part: Part,
-) -> Shown {
-    let latest = latest(message, &part);
-    let newest = newest_mine.is_some_and(|mine| mine.id == latest.id);
-    let seen = if newest && group && latest.status == MessageStatus::Sent {
-        latest.readers.iter().map(|reader| (reader.username.clone(), ui.picture(&reader.user_id))).collect()
-    } else {
-        Vec::new()
-    };
-    let continues = previous.is_some_and(|previous| continues(previous, message));
+fn shown(ui: &Ui, message: &Message, previous: Option<&Message>, part: Part) -> Shown {
+    // A call says itself who called.
+    let continues = is_event(message) || previous.is_some_and(|previous| continues(previous, message));
     // Leaving out what changes without looking any different, other than in
     // the notes.
     let looks = |message: &Message| Message {
@@ -4350,14 +4528,13 @@ fn shown(
             Part::Leads(_) if message.status != MessageStatus::Failed && !unsent(message, &part).is_empty() => {
                 "Some not sent".to_owned()
             }
-            _ => notes(message, &part, newest, group),
+            _ => notes(message, &part),
         },
         part: match &part {
             Part::Leads(members) => Part::Leads(members.iter().map(looks).collect()),
             _ => part,
         },
         picture: if continues { None } else { ui.picture(&message.sender_user_id) },
-        seen,
         in_call: matches!(message.body, MessageBody::Call { ended: false, .. })
             && ui.calls.joined().as_ref() == Some(&message.conversation_id),
     }
@@ -4373,11 +4550,6 @@ fn same_day(a: i64, b: i64) -> bool {
 /// "3:45 PM", or "15:45".
 fn clock_time(milliseconds: i64) -> String {
     glib::DateTime::from_unix_local(milliseconds / 1000).map(|time| crate::clock::time(&time)).unwrap_or_default()
-}
-
-/// The same without AM or PM, for the narrow space beside a message.
-fn short_time(milliseconds: i64) -> String {
-    clock_time(milliseconds).split(' ').next().unwrap_or_default().to_owned()
 }
 
 /// "Today", "Yesterday", "Monday, December 21", with the year when it's another.
@@ -4396,82 +4568,47 @@ fn day_name(milliseconds: i64) -> String {
     }
 }
 
-/// The day over its first message, and the line over what's new.
-fn add_dividers(row: &gtk::Box, day: Option<&str>, new: bool) {
-    let divider = |text: &str, class: &str| {
-        let line = gtk::Box::new(gtk::Orientation::Horizontal, px(12));
-        line.add_css_class("divider");
-        line.add_css_class(class);
-        let rule = || gtk::Separator::builder().hexpand(true).valign(gtk::Align::Center).build();
-        line.append(&rule());
-        line.append(&gtk::Label::new(Some(text)));
-        line.append(&rule());
-        line
+/// "since Monday, December 21", but "since yesterday".
+fn in_a_sentence(day: &str) -> String {
+    match day {
+        "Today" => "today".into(),
+        "Yesterday" => "yesterday".into(),
+        day => day.to_owned(),
+    }
+}
+
+/// Words beside something on the line that's `wide`.
+fn beside(on_line: &impl IsA<gtk::Widget>, wide: i32, words: &impl IsA<gtk::Widget>) -> gtk::Box {
+    let line = gtk::Box::new(gtk::Orientation::Horizontal, px(34 - wide / 2));
+    line.set_margin_start(px(look::LINE - wide / 2));
+    on_line.set_valign(gtk::Align::Center);
+    line.append(on_line);
+    line.append(words);
+    line
+}
+
+/// For a new day the line is wound round itself, and also where what's new
+/// begins.
+fn add_dividers(row: &gtk::Box, day: Option<&str>, new: bool, hue: Hue) -> Option<(gtk::Widget, Hue)> {
+    let text = match (day, new) {
+        (Some(day), true) => format!("{day} · New"),
+        (Some(day), false) => day.to_owned(),
+        (None, true) => "New".to_owned(),
+        (None, false) => return None,
     };
-    match (day, new) {
-        (Some(day), true) => row.append(&divider(&format!("{day} · New"), "new")),
-        (Some(day), false) => row.append(&divider(day, "day")),
-        (None, true) => row.append(&divider("New", "new")),
-        (None, false) => {}
+    let words = gtk::Box::builder().spacing(px(12)).hexpand(true).build();
+    words.append(&gtk::Label::new(Some(&text)));
+    if new {
+        words.append(&gtk::Separator::builder().hexpand(true).valign(gtk::Align::Center).build());
     }
-}
-
-/// Like an [`adw::HeaderBar`], but that one keeps half its width for either
-/// end, though the name needs more in a narrow window.
-struct HeaderBar {
-    root: gtk::Box,
-    /// What's on the left, after the way back.
-    start: gtk::Box,
-    /// What's on the right, before the window's buttons.
-    end: gtk::Box,
-    /// The window's own buttons on the left, and the way back to the list:
-    /// both are over the list as long as that's beside the chat.
-    controls: gtk::WindowControls,
-    back: gtk::Button,
-}
-
-impl HeaderBar {
-    fn new() -> Self {
-        let side = |class: &str| gtk::Box::builder().css_classes([class]).build();
-        let (start, end) = (side("start"), side("end"));
-        start.set_hexpand(true);
-        let back = gtk::Button::builder()
-            .icon_name("go-previous-symbolic")
-            .tooltip_text("Back")
-            .action_name("navigation.pop")
-            .build();
-        back.update_property(&[gtk::accessible::Property::Label("Back")]);
-        let controls = gtk::WindowControls::new(gtk::PackType::Start);
-        start.append(&controls);
-        start.append(&back);
-        let right = gtk::WindowControls::new(gtk::PackType::End);
-        right.bind_property("empty", &right, "visible").invert_boolean().sync_create().build();
-        end.append(&right);
-        let line = gtk::Box::builder().build();
-        line.append(&start);
-        line.append(&end);
-        let root = gtk::Box::builder().css_name("headerbar").build();
-        root.append(&gtk::WindowHandle::builder().child(&line).hexpand(true).build());
-        Self { root, start, end, controls, back }
+    let wound = look::Piece::wound(hue);
+    let line = beside(&wound, 18, &words);
+    line.add_css_class("divider");
+    if new {
+        line.add_css_class("new");
     }
-
-    fn fit(&self, narrow: bool) {
-        self.back.set_visible(narrow);
-        self.controls.set_visible(narrow && has_buttons(&self.controls));
-        if narrow {
-            self.root.add_css_class("narrow");
-        } else {
-            self.root.remove_css_class("narrow");
-        }
-    }
-}
-
-/// Whether there's more on the left of the window than its icon, which would
-/// only take the room of the name.
-fn has_buttons(controls: &gtk::WindowControls) -> bool {
-    let layout = controls.settings().gtk_decoration_layout().unwrap_or_default();
-    let left = layout.split(':').next().unwrap_or_default();
-    left.split(',').any(|button| matches!(button.trim(), "close" | "minimize" | "maximize"))
+    row.append(&line);
+    Some((wound.upcast(), hue))
 }
 
 /// GIFs move.

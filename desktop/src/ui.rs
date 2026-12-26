@@ -408,6 +408,7 @@ impl Ui {
             .tooltip_text("Main Menu")
             .menu_model(&main_menu)
             .primary(true)
+            .css_classes(["flat"])
             .build();
         dialogs::hush_while_open(&menu_button);
         // Back to where everybody is.
@@ -416,6 +417,7 @@ impl Ui {
             .tooltip_text("Your People")
             .action_name("app.home")
             .css_classes(["flat", "brand"])
+            .halign(gtk::Align::Start)
             .build();
         let sidebar_header = adw::HeaderBar::builder().show_title(false).build();
         sidebar_header.pack_start(&brand);

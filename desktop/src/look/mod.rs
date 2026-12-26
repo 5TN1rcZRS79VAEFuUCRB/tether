@@ -7,6 +7,7 @@ mod knot;
 mod line;
 mod name;
 mod rope;
+mod thread;
 
 use std::cell::{Cell, RefCell};
 
@@ -16,6 +17,7 @@ pub use colour::{Hue, Shade, give_out, hue_of};
 pub use head::Head;
 pub use name::name;
 pub use rope::{Mate, Rope};
+pub use thread::{Bead, LINE, Piece, Reader, Thread};
 
 /// Bricolage Grotesque, by Mathieu Triay and others (SIL Open Font License,
 /// `data/fonts/OFL.txt`), as Google Fonts has it: all weights in one file.
@@ -95,10 +97,26 @@ fn font(display: &gdk::Display) -> Result<(), glib::Error> {
     let Some(map) = gtk::Label::new(None).pango_context().font_map() else { return Ok(()) };
     map.add_font_file(&path)?;
     let settings = gtk::Settings::for_display(display);
+    whole_letters(&settings);
     let before = settings.gtk_font_name().map(|name| pango::FontDescription::from_string(&name).size());
     let size = before.unwrap_or_default().max(TEXT * pango::SCALE);
     settings.set_gtk_font_name(Some(&format!("{FAMILY} {}", f64::from(size) / f64::from(pango::SCALE))));
     Ok(())
+}
+
+/// Left to itself, GTK cuts the top row off of capitals and digits at about
+/// every third size (4.24, measured; it takes the letters to be a little
+/// lower than it draws them). Not like this, whatever the screen's scale.
+fn whole_letters(settings: &gtk::Settings) {
+    // Since GTK 4.16.
+    let rendering = settings.find_property("gtk-font-rendering");
+    let manual = rendering.and_then(|rendering| glib::EnumClass::with_type(rendering.value_type())?.to_value_by_nick("manual"));
+    let Some(manual) = manual else { return };
+    settings.set_gtk_xft_antialias(1);
+    settings.set_gtk_xft_hinting(0);
+    settings.set_gtk_xft_rgba(Some("none"));
+    settings.set_gtk_hint_font_metrics(true);
+    settings.set_property_from_value("gtk-font-rendering", &manual);
 }
 
 fn css(colour: gdk::RGBA) -> String {

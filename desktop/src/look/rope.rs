@@ -227,7 +227,7 @@ mod imp {
             let ring = |across: f64| {
                 let builder = gsk::PathBuilder::new();
                 let middle = graphene::Point::new(place.at.0 as f32, place.at.1 as f32);
-                builder.add_circle(&middle, (across / 2.0) as f32);
+                builder.add_circle(&middle, (across / 2.0).max(0.0) as f32);
                 builder.to_path()
             };
             let across = place.width * place.scale;
