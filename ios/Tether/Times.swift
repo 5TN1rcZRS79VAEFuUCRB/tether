@@ -1,5 +1,4 @@
 import Foundation
-import SwiftUI
 
 extension Date {
     /// For the list of chats, as short as it can be: the time, Yesterday, Mon, Dec 3 or the date.
@@ -43,30 +42,5 @@ extension Date {
     var monthName: String {
         let thisYear = Calendar.current.isDate(self, equalTo: .now, toGranularity: .year)
         return thisYear ? formatted(.dateTime.month(.wide)) : formatted(.dateTime.month(.wide).year())
-    }
-}
-
-/// The day over its first message, and the line over what's new.
-struct ChatDivider: View {
-    let day: String?
-    let new: Bool
-
-    var body: some View {
-        HStack(spacing: 12) {
-            line
-            Text([day, new ? "New" : nil].compactMap { $0 }.joined(separator: " · "))
-                .font(.caption.weight(.medium))
-                .fixedSize()
-            line
-        }
-        .foregroundStyle(new ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
-        .padding(.horizontal, 16)
-        .padding(.top, 16)
-        .padding(.bottom, 4)
-        .accessibilityElement(children: .combine)
-    }
-
-    private var line: some View {
-        Rectangle().frame(height: 1).opacity(new ? 0.6 : 0.25)
     }
 }

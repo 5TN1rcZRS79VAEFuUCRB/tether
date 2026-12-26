@@ -34,6 +34,8 @@ final class AppModel {
     /// Goes up when someone's picture changes, so what shows pictures redraws.
     private var pictureVersion = 0
     @ObservationIgnored private var pictures: [String: UIImage?] = [:]
+    /// Everybody in your chats, by name.
+    @ObservationIgnored var ids: [String: String] = [:]
     /// What's picked to send, by chat.
     @ObservationIgnored private var picked: [String: Picks] = [:]
     /// How often Tether was left: iOS stops some work then.
@@ -333,6 +335,9 @@ final class AppModel {
         pictures.updateValue(image, forKey: id)
         return image
     }
+
+    /// The same by their name, of somebody you have a chat with.
+    func picture(named name: String) -> UIImage? { picture(ids[name]) }
 }
 
 private final class Listener: EventListener {

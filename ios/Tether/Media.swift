@@ -23,15 +23,11 @@ struct VideoMessageView: View {
                 if let poster, let pixels = attachment.pixels(poster) {
                     Image(uiImage: poster).resizable().chatSize(pixels)
                 } else if let pixels = attachment.pixels(nil) {
-                    Color(white: 0.15).chatSize(pixels)
+                    Color.up.chatSize(pixels)
                 } else {
-                    Color(white: 0.15).frame(width: 240, height: 135)
+                    Color.up.frame(width: 240, height: 135)
                 }
-                Image(systemName: "play.fill")
-                    .font(.title2)
-                    .frame(width: 54, height: 54)
-                    .background(.black.opacity(0.6), in: .circle)
-                    .foregroundStyle(.white)
+                PlaySign()
             }
             .overlay(alignment: .bottom) {
                 if poster == nil {
@@ -40,20 +36,28 @@ struct VideoMessageView: View {
             }
             .overlay(alignment: .bottomTrailing) {
                 if let note {
-                    Text(note)
-                        .font(.caption2.monospacedDigit())
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(.black.opacity(0.6), in: .capsule)
-                        .padding(6)
+                    Text(note).modifier(OnPicture())
                 }
             }
-            .clipShape(.rect(cornerRadius: 12))
+            .clipShape(.rect(cornerRadius: 13))
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Play Video")
         .task(id: attachment.fileId) { loaded = await Thumbnails.load(client, attachment) }
+    }
+}
+
+/// A few words in the corner of a picture.
+struct OnPicture: ViewModifier {
+    func body(content: Content) -> some View {
+        content
+            .font(.look(12, .semibold, like: .caption2))
+            .monospacedDigit()
+            .foregroundStyle(.white)
+            .padding(.horizontal, 7)
+            .frame(minHeight: 21)
+            .background(.black.opacity(0.55), in: .rect(cornerRadius: 7))
+            .padding(8)
     }
 }
 
@@ -82,11 +86,12 @@ extension EnvironmentValues {
 struct FormattedText: View {
     let text: String
     @Environment(\.people) private var people
+    @Environment(\.mine) private var mine
 
     init(_ text: String) { self.text = text }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 5) {
             ForEach(Array(formatText(text: text, people: people).enumerated()), id: \.offset) { _, block in
                 switch block {
                 case .paragraph(let spans):
@@ -94,24 +99,27 @@ struct FormattedText: View {
                 case .code(let text):
                     Text(text)
                         .font(.system(.callout, design: .monospaced))
-                        .padding(8)
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 9)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(.secondary.opacity(0.12), in: .rect(cornerRadius: 6))
+                        .background(.up, in: .rect(cornerRadius: 10))
                 case .quote(let spans):
-                    HStack(spacing: 8) {
-                        RoundedRectangle(cornerRadius: 1.5).fill(.secondary.opacity(0.5)).frame(width: 3)
-                        Text(styled(spans)).foregroundStyle(.secondary)
+                    HStack(spacing: 10) {
+                        RoundedRectangle(cornerRadius: 1.5).fill(.highest).frame(width: 3)
+                        Text(styled(spans)).foregroundStyle(.dim)
                     }
                     .fixedSize(horizontal: false, vertical: true)
                 case .item(let marker, let indent, let spans):
-                    HStack(alignment: .firstTextBaseline, spacing: 6) {
-                        Text(marker).foregroundStyle(.secondary).monospacedDigit()
+                    HStack(alignment: .firstTextBaseline, spacing: 7) {
+                        Text(marker).foregroundStyle(.dim).monospacedDigit()
                         Text(styled(spans))
                     }
                     .padding(.leading, CGFloat(indent) * 16)
                 }
             }
         }
+        .font(.look(16))
+        .lineSpacing(3)
         // Always its whole height: measured short while the chat is still
         // opening, a long message ran on past the end the chat scrolls to.
         .fixedSize(horizontal: false, vertical: true)
@@ -120,18 +128,17 @@ struct FormattedText: View {
     private func styled(_ spans: [TextSpan]) -> AttributedString {
         spans.reduce(into: AttributedString()) { whole, span in
             var piece = AttributedString(span.text)
-            var intent: InlinePresentationIntent = []
-            if span.bold { intent.insert(.stronglyEmphasized) }
-            if span.italic { intent.insert(.emphasized) }
-            if span.strike { intent.insert(.strikethrough) }
-            if span.code { intent.insert(.code) }
-            if !intent.isEmpty { piece.inlinePresentationIntent = intent }
-            if span.mention {
-                piece.foregroundColor = Color.accentColor
-                piece.inlinePresentationIntent = .stronglyEmphasized
+            // Tether's own letters don't get heavier or lean by themselves: each kind is a font.
+            if span.code {
+                piece.font = .system(.callout, design: .monospaced, weight: span.bold ? .bold : .regular)
+            } else if span.bold || span.italic || span.mention {
+                piece.font = .look(16, span.mention ? .semibold : !span.italic ? .bold : span.bold ? .boldLeaning : .leaning)
             }
+            if span.strike { piece.strikethroughStyle = .single }
+            if span.mention { piece.foregroundColor = mine.line }
             if let link = span.link, let url = URL(string: link) {
                 piece.link = url
+                piece.foregroundColor = mine.line
                 piece.underlineStyle = .single
             }
             whole += piece
@@ -157,22 +164,23 @@ struct LinkCard: View {
         VStack(alignment: .leading, spacing: 6) {
             if let title = link.title {
                 Button { if let url = URL(string: link.url) { openURL(url) } } label: {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(site).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                        Text(title).font(.subheadline.bold()).lineLimit(2)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(site).font(.look(12.5, like: .caption)).foregroundStyle(.dim).lineLimit(1)
+                        Text(title).font(.look(15, .semibold, like: .subheadline)).foregroundStyle(.ink).lineLimit(2)
                         if let description = link.description {
-                            Text(description).font(.caption).foregroundStyle(.secondary).lineLimit(3)
+                            Text(description).font(.look(13.5, like: .footnote)).foregroundStyle(.dim).lineLimit(3)
                         }
                     }
                     .multilineTextAlignment(.leading)
+                    .contentShape(.rect)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.dims)
             }
             if let media = link.media, media.size < inlineLimit { AttachmentView(client: client, sight: Sight(attachment: media)) }
         }
-        .padding(link.title == nil ? 0 : 10)
-        .background(link.title == nil ? AnyShapeStyle(.clear) : AnyShapeStyle(.quaternary), in: .rect(cornerRadius: 12))
-        .frame(maxWidth: 320, alignment: .leading)
+        .padding(link.title == nil ? 0 : 12)
+        .background(link.title == nil ? .clear : .up, in: .rect(cornerRadius: 13))
+        .frame(maxWidth: 330, alignment: .leading)
         .padding(.vertical, 4)
     }
 }

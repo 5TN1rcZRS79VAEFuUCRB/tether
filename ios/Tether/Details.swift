@@ -387,9 +387,9 @@ struct PersonLabel: View {
     var body: some View {
         HStack(spacing: 12) {
             Avatar(name: initial, size: 36, picture: picture)
-            VStack(alignment: .leading) {
-                Text(name)
-                if let detail { Text(detail).font(.caption).foregroundStyle(.secondary) }
+            VStack(alignment: .leading, spacing: 1) {
+                Text(name).font(.look(16, .semibold)).foregroundStyle(.ink)
+                if let detail { Text(detail).font(.look(13, like: .footnote)).foregroundStyle(.dim) }
             }
             Spacer(minLength: 0)
         }

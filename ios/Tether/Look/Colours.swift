@@ -17,6 +17,7 @@ extension Tone {
     static let ink = Tone(0.94, 0.024, 84)
     static let ground = Tone(0.207, 0.01, 273)
     static let side = Tone(0.176, 0.007, 275)
+    static let dim = Tone(0.765, 0.014, 84).ui
 }
 
 /// What everything is painted with. Tether is dark, whatever the phone is set to.
@@ -118,10 +119,20 @@ private struct MyHue: EnvironmentKey {
     static let defaultValue = Hue(1)
 }
 
+private struct TheirHue: EnvironmentKey {
+    static let defaultValue: Hue? = nil
+}
+
 extension EnvironmentValues {
     /// Your own colour: what's chosen, switched on or to be tapped wears it.
     var mine: Hue {
         get { self[MyHue.self] }
         set { self[MyHue.self] = newValue }
+    }
+
+    /// Of whoever says what's shown there; else yours.
+    var speaker: Hue {
+        get { self[TheirHue.self] ?? mine }
+        set { self[TheirHue.self] = newValue }
     }
 }

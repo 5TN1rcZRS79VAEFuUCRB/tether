@@ -195,6 +195,6 @@ struct ErrorText: View {
     }
 
     var body: some View {
-        if let text { Text(text).foregroundStyle(.red) }
+        if let text { Text(text).foregroundStyle(.bad) }
     }
 }

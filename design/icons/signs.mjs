@@ -1,6 +1,7 @@
 // The signs in the iPhone app: Lucide's (ISC, https://lucide.dev), as Apple's own kind of symbol, so they go with the
 // words beside them in size and weight. `node signs.mjs LUCIDE/icons` writes ios/Tether/Look/Signs.xcassets and Signs.swift.
 // Such a symbol is drawn three times, thin, regular and heavy, with the same points: iOS finds what's between.
+// The name as it's drawn (desktop/data/name.txt, by draw.mjs) goes with them.
 import fs from "node:fs";
 import { flat, read } from "./lucide.mjs";
 
@@ -144,4 +145,18 @@ enum Sign: String, CaseIterable {
 ${cases.join("\n")}
 }
 `);
-console.log(`${signs.length} signs`);
+
+// In its own colours, and sharp however large it's shown.
+const [size, ...shapes] = fs.readFileSync(new URL("../../desktop/data/name.txt", import.meta.url), "utf8").trim().split("\n").map((row) => row.split("\t"));
+const PAINTS = { ink: "#f3ead9", line: "#d9824f" };
+const name = new URL("drawn-name.imageset/", assets);
+fs.mkdirSync(name);
+fs.writeFileSync(new URL("name.svg", name), `<svg xmlns="http://www.w3.org/2000/svg" width="${size[1]}" height="${size[2]}" viewBox="0 0 ${size[1]} ${size[2]}">
+${shapes.map(([paint, x, y, d]) => `  <path transform="translate(${x} ${y})" fill="${PAINTS[paint]}" fill-rule="evenodd" d="${d}"/>`).join("\n")}
+</svg>
+`);
+fs.writeFileSync(new URL("Contents.json", name), json({
+  images: [{ filename: "name.svg", idiom: "universal" }],
+  properties: { "preserves-vector-representation": true, "template-rendering-intent": "original" },
+}));
+console.log(`${signs.length} signs and the name`);

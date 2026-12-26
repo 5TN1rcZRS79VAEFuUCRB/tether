@@ -4,15 +4,17 @@ struct ConversationsView: View {
     let client: TetherClient
     @Environment(AppModel.self) private var model
     @Environment(\.horizontalSizeClass) private var width
+    @Environment(\.verticalSizeClass) private var height
     @State private var conversations: [Conversation] = []
+    /// Who's on the line over the chats. It's by who wrote last, but only at first: nobody should jump to and fro.
+    @State private var people: [String] = []
     /// The conversation that's open: beside the list on an iPad, over it on an iPhone.
     @State private var open: String?
     /// A message to show in it, once it's open.
     @State private var goTo: String?
-    @State private var columns = NavigationSplitViewVisibility.all
     @State private var sheet: Sheet?
     @State private var search = ""
-    @State private var searching = false
+    @FocusState private var searching: Bool
     /// Messages with what's searched for in them.
     @State private var hits: [Hit] = []
     @State private var typing: [String: [String]] = [:]
@@ -20,6 +22,8 @@ struct ConversationsView: View {
     @State private var loaded = false
     @State private var starting = false
     @State private var startError: String?
+    /// Somebody on the line couldn't be written to.
+    @State private var problem: String?
     /// Being asked for how long, after swiping.
     @State private var muting: Conversation?
     /// A group you're out of, on its way off the list.
@@ -30,177 +34,275 @@ struct ConversationsView: View {
         var id: String { rawValue }
     }
 
+    /// There's room for the list and a chat beside each other. Not on a large iPhone held sideways: it's too low.
+    private var beside: Bool { width == .regular && height == .regular }
+
     var body: some View {
-        NavigationSplitView(columnVisibility: $columns) {
-            List(selection: $open) {
-                ForEach(found, id: \.id) { conversation in
-                    NavigationLink(value: conversation.id) {
-                        ConversationRow(
-                            conversation: conversation, isOpen: open == conversation.id, typing: typing[conversation.id] ?? []
-                        ) { model.calls.start(conversation, callId: $0, video: false) }
-                    }
-                    .swipeActions(edge: .leading) {
-                        pinButton(conversation).tint(.orange)
-                        if conversation.state == .active { readButton(conversation).tint(.blue) }
-                    }
-                    .swipeActions(edge: .trailing) {
-                        if conversation.state == .left {
-                            // Not marked destructive: the row would go before you've said so.
-                            deleteButton(conversation).tint(.red)
-                        } else if conversation.muted {
-                            unmuteButton(conversation).tint(.indigo)
-                        } else {
-                            Button("Mute", systemImage: "bell.slash") { muting = conversation }.tint(.indigo)
-                        }
-                    }
-                    .contextMenu {
-                        // Accepting a request comes first.
-                        if conversation.state == .active { readButton(conversation) }
-                        pinButton(conversation)
-                        if conversation.state == .left {
-                            deleteButton(conversation, role: .destructive)
-                        } else if conversation.muted {
-                            unmuteButton(conversation)
-                        } else {
-                            Menu("Mute", systemImage: "bell.slash") { MuteChoices { mute(conversation, until: $0) } }
-                        }
-                    } preview: {
-                        ChatPeek(client: client, chat: conversation).environment(model)
-                    }
+        pages
+            .confirmationDialog(
+                "Mute \(muting?.title ?? "")", isPresented: Binding { muting != nil } set: { if !$0 { muting = nil } },
+                titleVisibility: .visible, presenting: muting
+            ) { chat in
+                MuteChoices { mute(chat, until: $0) }
+            }
+            .confirmationDialog(
+                "Delete \(deleting?.title ?? "")?", isPresented: Binding { deleting != nil } set: { if !$0 { deleting = nil } },
+                titleVisibility: .visible, presenting: deleting
+            ) { chat in
+                Button("Delete Chat", role: .destructive) {
+                    if open == chat.id { open = nil }
+                    try? client.forget(conversationId: chat.id)
                 }
-                if let username = searchedUsername { startRow(username) }
-                if !hits.isEmpty {
-                    Section("Messages") {
-                        ForEach(hits, id: \.message.id) { hit in
-                            if let chat = conversations.first(where: { $0.id == hit.message.conversationId }) {
-                                Button {
-                                    goTo = hit.message.id
-                                    open = chat.id
-                                } label: { HitRow(hit: hit, chat: chat) }
-                                    .buttonStyle(.plain)
-                            }
-                        }
-                    }
+            } message: { _ in
+                Text("It goes from your list, with all its messages on this \(UIDevice.current.model). The others keep theirs.")
+            }
+            .alert(problem ?? "", isPresented: Binding { problem != nil } set: { if !$0 { problem = nil } }) { Button("OK") {} }
+            .task { await reload() }
+            .onReceive(model.events) { event in
+                if case .typing(let conversation) = event {
+                    typing[conversation] = client.typing(conversationId: conversation)
+                } else {
+                    Task { await reload() }
                 }
             }
-            .chatListStyle(besideChat: width == .regular)
-            .safeAreaInset(edge: .top, spacing: 0) { OfflineBar() }
-            .searchable(text: $search, isPresented: $searching, prompt: "Search or type a username")
-            .background {
-                // For a keyboard only.
-                Button("Search") { searching = true }.keyboardShortcut("f").opacity(0).accessibilityHidden(true)
+            // Back from a chat: what was read there isn't unread here. (The list
+            // may have counted a message that came in before the chat marked it read.)
+            .onChange(of: open) { Task { await reload() } }
+            .onChange(of: model.openRequest, initial: true) {
+                guard let wanted = model.openRequest else { return }
+                model.openRequest = nil
+                if !model.showingKey { sheet = nil }
+                open = wanted
             }
-            .textInputAutocapitalization(.never)
-            .autocorrectionDisabled()
-            .onChange(of: search) { startError = nil }
-            .task(id: search) {
-                // Not for every letter.
-                guard (try? await Task.sleep(for: .milliseconds(150))) != nil else { return }
-                let found = await messages(client, with: search)
-                if !Task.isCancelled { hits = found }
-            }
-            .overlay {
-                if loaded, conversations.isEmpty, search.isEmpty {
-                    ContentUnavailableView {
-                        Label("No Chats Yet", systemImage: "bubble.left.and.bubble.right")
-                    } description: {
-                        Text("All you need is someone's username.")
-                    } actions: {
-                        Button("Start a Chat") { sheet = .new }.buttonStyle(.borderedProminent)
+            // A sheet would cover the call.
+            .onChange(of: model.calls.active?.uuid) { if !model.showingKey { sheet = nil } }
+            .sheet(item: $sheet) { sheet in
+                switch sheet {
+                case .new: NewChatView(client: client) { self.sheet = .group } onStarted: { open = $0 }
+                case .group:
+                    PeopleSheet(client: client, title: "New Group", action: "Create", named: true) { name, people in
+                        open = try await client.createGroup(name: name, usernames: people)
                     }
-                } else if found.isEmpty, hits.isEmpty, !search.isEmpty, searchedUsername == nil {
-                    ContentUnavailableView.search(text: search)
+                case .account: AccountView(client: client)
                 }
             }
-            .navigationTitle("Tether")
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    let me = client.account()
-                    Button { sheet = .account } label: {
-                        Avatar(name: me.username, size: 32, picture: model.picture(me.userId))
-                    }
-                    .keyboardShortcut(",")
-                    .accessibilityLabel("Account")
+    }
+
+    @ViewBuilder
+    private var pages: some View {
+        if beside {
+            HStack(spacing: 0) {
+                list.frame(width: 340)
+                Group {
+                    if let open { chat(open) } else { nothingOpen }
                 }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("New Chat", systemImage: "square.and.pencil") { sheet = .new }.keyboardShortcut("n")
-                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(.ground)
             }
-        } detail: {
-            if let open {
-                // Not in a NavigationStack of its own: on an iPhone that's a
-                // stack in the split view's, and it sometimes came up black.
-                ChatView(client: client, id: open, goTo: $goTo) { self.open = nil }.id(open)
-            } else if conversations.isEmpty {
-                // The list beside it says how to start.
-                Text(loaded ? "Your chats open here." : "").foregroundStyle(.secondary)
-            } else {
-                ContentUnavailableView {
-                    Label("Pick Up Where You Left Off", systemImage: "bubble.left.and.bubble.right")
-                } description: {
-                    Text("Choose a chat from the list, or start a new one.")
-                } actions: {
-                    Button("New Chat") { sheet = .new }.buttonStyle(.bordered)
-                }
-            }
-        }
-        .navigationSplitViewStyle(.balanced)
-        .confirmationDialog(
-            "Mute \(muting?.title ?? "")", isPresented: Binding { muting != nil } set: { if !$0 { muting = nil } },
-            titleVisibility: .visible, presenting: muting
-        ) { chat in
-            MuteChoices { mute(chat, until: $0) }
-        }
-        .confirmationDialog(
-            "Delete \(deleting?.title ?? "")?", isPresented: Binding { deleting != nil } set: { if !$0 { deleting = nil } },
-            titleVisibility: .visible, presenting: deleting
-        ) { chat in
-            Button("Delete Chat", role: .destructive) {
-                if open == chat.id { open = nil }
-                try? client.forget(conversationId: chat.id)
-            }
-        } message: { _ in
-            Text("It goes from your list, with all its messages on this \(UIDevice.current.model). The others keep theirs.")
-        }
-        .task { await reload() }
-        .onReceive(model.events) { event in
-            if case .typing(let conversation) = event {
-                typing[conversation] = client.typing(conversationId: conversation)
-            } else {
-                Task { await reload() }
-            }
-        }
-        // Back from a chat: what was read there isn't unread here. (The list
-        // may have counted a message that came in before the chat marked it read.)
-        .onChange(of: open) { Task { await reload() } }
-        .onChange(of: model.openRequest, initial: true) {
-            guard let wanted = model.openRequest else { return }
-            model.openRequest = nil
-            if !model.showingKey { sheet = nil }
-            open = wanted
-        }
-        // A sheet would cover the call.
-        .onChange(of: model.calls.active?.uuid) { if !model.showingKey { sheet = nil } }
-        .sheet(item: $sheet) { sheet in
-            switch sheet {
-            case .new: NewChatView(client: client) { self.sheet = .group } onStarted: { open = $0 }
-            case .group:
-                PeopleSheet(client: client, title: "New Group", action: "Create", named: true) { name, people in
-                    open = try await client.createGroup(name: name, usernames: people)
-                }
-            case .account: AccountView(client: client)
+        } else {
+            NavigationStack(path: Binding { open.map { [$0] } ?? [] } set: { open = $0.last }) {
+                list.ownHead().navigationDestination(for: String.self) { chat($0).ownHead() }
             }
         }
     }
 
+    private func chat(_ id: String) -> some View {
+        ChatView(client: client, id: id, goTo: $goTo, beside: beside) { open = nil }.id(id)
+    }
+
+    @ViewBuilder
+    private var nothingOpen: some View {
+        if conversations.isEmpty {
+            // The list beside it says how to start.
+            Text(loaded ? "Your chats open here." : "").foregroundStyle(.dim)
+        } else {
+            Nothing("Pick Up Where You Left Off", .messagesSquare, "Choose a chat from the list, or start a new one.") {
+                Button("New Chat") { sheet = .new }.buttonStyle(.quiet())
+            }
+        }
+    }
+
+    // MARK: The list
+
+    private var list: some View {
+        List(selection: $open) {
+            if search.isEmpty, !people.isEmpty {
+                PeopleLine(mates: mates, onTap: talk)
+                    .plainRow(.init(top: 0, leading: 0, bottom: 6, trailing: 0))
+                    .selectionDisabled()
+            }
+            ForEach(found, id: \.id) { conversation in
+                row(conversation).plainRow()
+            }
+            if let username = searchedUsername { startRow(username).plainRow().selectionDisabled() }
+            if !hits.isEmpty {
+                Text("Messages")
+                    .font(.look(13, .semibold, like: .footnote))
+                    .foregroundStyle(.dim)
+                    .accessibilityAddTraits(.isHeader)
+                    .plainRow(.init(top: 14, leading: 18, bottom: 6, trailing: 18))
+                    .selectionDisabled()
+                ForEach(hits, id: \.message.id) { hit in
+                    if let chat = conversations.first(where: { $0.id == hit.message.conversationId }) {
+                        Button {
+                            goTo = hit.message.id
+                            open = chat.id
+                        } label: { HitRow(hit: hit, chat: chat) }
+                            .buttonStyle(.dims)
+                            .plainRow()
+                            .selectionDisabled()
+                    }
+                }
+            }
+        }
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
+        .environment(\.defaultMinListRowHeight, 0)
+        .contentMargins(.bottom, 10, for: .scrollContent)
+        .scrollDismissesKeyboard(.immediately)
+        .overlay { emptyList }
+        .safeAreaInset(edge: .top, spacing: 0) { head }
+        // While searching the keyboard is there.
+        .safeAreaInset(edge: .bottom, spacing: 0) { if !searching { me } }
+        .background(.side)
+        // The keyboard of the chat beside it, or of the one that's just been left, isn't the list's.
+        .ignoresSafeArea(.keyboard, edges: searching ? [] : .bottom)
+        .onChange(of: search) { startError = nil }
+        .task(id: search) {
+            // Not for every letter.
+            guard (try? await Task.sleep(for: .milliseconds(150))) != nil else { return }
+            let found = await messages(client, with: search)
+            if !Task.isCancelled { hits = found }
+        }
+    }
+
+    private var head: some View {
+        VStack(spacing: 0) {
+            if height == .compact {
+                // Held sideways there's little room above each other.
+                HStack(spacing: 12) {
+                    name(28)
+                    field
+                    newChat
+                }
+                .padding(.leading, 16)
+                .padding(.trailing, 10)
+                .padding(.vertical, 6)
+            } else {
+                HStack(spacing: 0) {
+                    name(36)
+                    Spacer(minLength: 0)
+                    newChat
+                }
+                .padding(.leading, 16)
+                .padding(.trailing, 10)
+                .frame(height: 62)
+                field.padding(.horizontal, 14).padding(.bottom, 12)
+            }
+            OfflineBar()
+        }
+        .background(.side)
+        .background {
+            // For a keyboard only.
+            Button("Search") { searching = true }.keyboardShortcut("f").opacity(0).accessibilityHidden(true)
+        }
+    }
+
+    private func name(_ high: CGFloat) -> some View {
+        Image("drawn-name")
+            .resizable()
+            .scaledToFit()
+            .frame(height: high)
+            .accessibilityLabel("Tether")
+            .accessibilityAddTraits(.isHeader)
+    }
+
+    private var field: some View {
+        SearchField(prompt: "Search or type a username", text: $search, focused: $searching)
+            .textInputAutocapitalization(.never)
+            .autocorrectionDisabled()
+    }
+
+    private var newChat: some View {
+        SignButton("New Chat", .squarePen, across: 22) { sheet = .new }.foregroundStyle(.dim).keyboardShortcut("n")
+    }
+
+    /// You, and the way to everything about you.
+    private var me: some View {
+        let account = client.account()
+        return Button { sheet = .account } label: {
+            HStack(spacing: 10) {
+                Avatar(name: account.username, size: 34, picture: model.picture(account.userId))
+                Text(account.username).font(.look(14.5, .semibold, like: .subheadline)).foregroundStyle(.ink).lineLimit(1)
+                Spacer(minLength: 0)
+                Image(sign: .settings2).across(21).foregroundStyle(.dim)
+            }
+            .padding(.leading, 18)
+            .padding(.trailing, 20)
+            .frame(minHeight: height == .compact ? 48 : 58)
+            .contentShape(.rect)
+        }
+        .buttonStyle(.dims)
+        .keyboardShortcut(",")
+        .accessibilityElement(children: .ignore)
+        .accessibilityAddTraits(.isButton)
+        .accessibilityLabel("Account")
+        .background(.side)
+    }
+
+    @ViewBuilder
+    private var emptyList: some View {
+        if loaded, conversations.isEmpty, search.isEmpty {
+            Nothing("No Chats Yet", .messagesSquare, "All you need is someone's username.") {
+                Button("Start a Chat") { sheet = .new }.buttonStyle(.tinted())
+            }
+        } else if found.isEmpty, hits.isEmpty, !search.isEmpty, searchedUsername == nil {
+            Nothing("No Results for “\(search)”", .search, "Check the spelling or try something else.")
+        }
+    }
+
+    private func row(_ conversation: Conversation) -> some View {
+        ConversationRow(
+            conversation: conversation, isOpen: open == conversation.id, typing: typing[conversation.id] ?? []
+        ) { model.calls.start(conversation, callId: $0, video: false) }
+            .swipeActions(edge: .leading) {
+                pinButton(conversation).tint(.highest)
+                if conversation.state == .active { readButton(conversation).tint(Hues.of(conversation.title).high) }
+            }
+            .swipeActions(edge: .trailing) {
+                if conversation.state == .left {
+                    // Not marked destructive: the row would go before you've said so.
+                    deleteButton(conversation).tint(.leave)
+                } else if conversation.muted {
+                    unmuteButton(conversation).tint(.highest)
+                } else {
+                    Button("Mute", sign: .bellOff) { muting = conversation }.tint(.highest)
+                }
+            }
+            .contextMenu {
+                // Accepting a request comes first.
+                if conversation.state == .active { readButton(conversation) }
+                pinButton(conversation)
+                if conversation.state == .left {
+                    deleteButton(conversation, role: .destructive)
+                } else if conversation.muted {
+                    unmuteButton(conversation)
+                } else {
+                    Menu("Mute", sign: .bellOff) { MuteChoices { mute(conversation, until: $0) } }
+                }
+            } preview: {
+                ChatPeek(client: client, chat: conversation).environment(model)
+            }
+    }
+
     private func pinButton(_ chat: Conversation) -> some View {
-        Button(chat.pinned ? "Unpin" : "Pin", systemImage: chat.pinned ? "pin.slash" : "pin") {
+        Button(chat.pinned ? "Unpin" : "Pin", sign: chat.pinned ? .pinOff : .pin) {
             try? client.setPinned(conversationId: chat.id, pinned: !chat.pinned)
         }
     }
 
     private func unmuteButton(_ chat: Conversation) -> some View {
-        Button("Unmute", systemImage: "bell") { try? client.setMuted(conversationId: chat.id, muted: false, until: nil) }
+        Button("Unmute", sign: .bell) { try? client.setMuted(conversationId: chat.id, muted: false, until: nil) }
     }
 
     private func mute(_ chat: Conversation, until: Int64?) {
@@ -210,9 +312,9 @@ struct ConversationsView: View {
     @ViewBuilder
     private func readButton(_ chat: Conversation) -> some View {
         if chat.unread > 0 || chat.markedUnread {
-            Button("Mark as Read", systemImage: "checkmark.message") { Task { await model.read(chat.id) } }
+            Button("Mark as Read", sign: .messageSquareCheck) { Task { await model.read(chat.id) } }
         } else {
-            Button("Mark as Unread", systemImage: "message.badge") {
+            Button("Mark as Unread", sign: .messageSquareDot) {
                 // Open beside the list, it would be read again at once.
                 if open == chat.id { open = nil }
                 Task { try? await offMain { try client.markUnread(conversationId: chat.id) } }
@@ -221,16 +323,56 @@ struct ConversationsView: View {
     }
 
     private func deleteButton(_ chat: Conversation, role: ButtonRole? = nil) -> some View {
-        Button("Delete Chat", systemImage: "trash", role: role) { deleting = chat }
+        Button("Delete Chat", sign: .trash2, role: role) { deleting = chat }
     }
+
+    // MARK: Who and what there is
 
     private func reload() async {
         let client = client
         if let read = try? await offMain({ try client.conversations() }) {
+            learn(read)
             // A chat that moved, as when it's pinned, is seen to move.
             withAnimation(loaded ? .snappy(duration: 0.25) : nil) { conversations = read }
         }
         loaded = true
+    }
+
+    /// Everybody's colour, and who's on the line.
+    private func learn(_ chats: [Conversation]) {
+        let account = client.account()
+        var names = [account.userId: account.username]
+        for person in chats.flatMap(\.members) { names[person.userId] = person.username }
+        Hues.shared.learn(names, client)
+        model.ids = Dictionary(names.map { ($0.value, $0.key) }) { one, _ in one }
+        var there = Set<String>()
+        let now = chats.filter { $0.state == .active }.flatMap(\.members)
+            .filter { !$0.blocked && there.insert($0.userId).inserted }.map(\.userId)
+        let known = Set(people)
+        people = people.filter(there.contains) + now.filter { !known.contains($0) }
+    }
+
+    private var mates: [PeopleLine.Mate] {
+        let chats = conversations.filter { $0.state == .active }
+        let known = Dictionary(chats.flatMap(\.members).map { ($0.userId, $0.username) }) { one, _ in one }
+        let writing = Set(chats.flatMap { typing[$0.id] ?? [] })
+        return people.prefix(40).compactMap { id in
+            known[id].map { .init(id: id, name: $0, hue: Hues.of($0), picture: model.picture(id), typing: writing.contains($0)) }
+        }
+    }
+
+    /// Open the chat with only them, or start it.
+    private func talk(to mate: PeopleLine.Mate) {
+        if let chat = conversations.first(where: { $0.kind == .dm && $0.members.first?.userId == mate.id }) {
+            open = chat.id
+            return
+        }
+        guard !starting else { return }
+        starting = true
+        Task {
+            do { open = try await client.startDm(username: mate.name) } catch { problem = error.text }
+            starting = false
+        }
     }
 
     private var found: [Conversation] { matching(conversations, search) }
@@ -249,6 +391,7 @@ struct ConversationsView: View {
                 do {
                     let id = try await client.startDm(username: username)
                     search = ""
+                    searching = false
                     open = id
                 } catch {
                     startError = error.text
@@ -256,31 +399,27 @@ struct ConversationsView: View {
                 starting = false
             }
         } label: {
-            HStack(spacing: 12) {
-                Avatar(name: username, size: 52, picture: nil)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Message @\(username)").font(.body.weight(.medium))
+            HStack(spacing: 13) {
+                Avatar(name: username, size: 46, picture: nil)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Message @\(username)").font(.look(16, .semibold)).foregroundStyle(.ink)
                     Text(startError ?? (starting ? "Looking…" : "Start a new chat"))
-                        .font(.subheadline)
-                        .foregroundStyle(startError == nil ? AnyShapeStyle(.secondary) : AnyShapeStyle(.red))
+                        .font(.look(14, like: .subheadline))
+                        .foregroundStyle(startError == nil ? .dim : .bad)
                 }
+                Spacer(minLength: 0)
             }
+            .padding(.horizontal, 10)
+            .frame(minHeight: 66)
+            .contentShape(.rect)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.dims)
         .disabled(starting)
-    }
-}
-
-private extension View {
-    /// Beside a chat, on an iPad, the one that's open lies on a rounded ground.
-    @ViewBuilder func chatListStyle(besideChat: Bool) -> some View {
-        if besideChat { listStyle(.sidebar) } else { listStyle(.plain) }
     }
 }
 
 private struct ConversationRow: View {
     let conversation: Conversation
-    /// Beside the list, on an iPad.
     let isOpen: Bool
     let typing: [String]
     /// Get into the call that's going on, or back to it.
@@ -288,98 +427,99 @@ private struct ConversationRow: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dynamicTypeSize) private var textSize
 
+    private var hue: Hue { Hues.of(conversation.title) }
+
     private var unread: UInt32 { isOpen && model.active ? 0 : conversation.unread }
 
     /// Something to read, or marked as such.
     private var standsOut: Bool { unread > 0 || conversation.markedUnread }
+
+    private var call: String? { conversation.state == .active ? conversation.ongoingCall : nil }
 
     /// What's written here but not sent.
     private var draft: String { isOpen ? "" : Drafts[conversation.id].trimmingCharacters(in: .whitespacesAndNewlines) }
 
     private var subtitle: Text {
         switch conversation.state {
-        case .request: return Text(conversation.kind == .group ? "You were added" : "Wants to message you").foregroundStyle(.tint)
+        case .request: return Text(conversation.kind == .group ? "You were added" : "Wants to message you").foregroundStyle(hue.line)
         case .left: return Text("You're no longer in it")
         case .active: break
         }
         if let someone = typing.first {
-            return Text(conversation.kind == .group ? "\(someone) is typing…" : "typing…").foregroundStyle(.tint)
+            return Text(conversation.kind == .group ? "\(someone) is typing…" : "typing…").foregroundStyle(Hues.of(someone).line)
         }
-        if !draft.isEmpty { return Text("Draft: ").foregroundStyle(.red) + Text(verbatim: draft) }
+        if !draft.isEmpty { return Text("Draft: ").foregroundStyle(.warned) + Text(verbatim: draft) }
         guard let last = conversation.lastMessage else { return Text("No messages yet") }
-        if conversation.lastUnsent { return Text("Not sent: ").foregroundStyle(.red) + Text(verbatim: last) }
+        if conversation.lastUnsent { return Text("Not sent: ").foregroundStyle(.bad) + Text(verbatim: last) }
         return Text(verbatim: conversation.lastSender.map { "\($0): \(last)" } ?? last)
     }
 
     private var time: some View {
         Text(Date(timeIntervalSince1970: Double(conversation.lastActivity) / 1000).brief)
-            .font(.footnote)
-            .foregroundStyle(standsOut ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
+            .font(.look(12, like: .caption))
+            .foregroundStyle(call == nil && !isOpen ? .faint : hue.soft)
     }
 
     var body: some View {
         // Beside very large text nothing else fits.
         let large = textSize.isAccessibilitySize
-        HStack(spacing: 12) {
-            Avatar(name: conversation.title, size: 52, picture: model.picture(conversation.pictureId))
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(alignment: .firstTextBaseline) {
-                    Text(conversation.title).font(.body.weight(standsOut ? .semibold : .medium))
+        let lit = call != nil || isOpen
+        HStack(spacing: 13) {
+            Avatar(name: conversation.title, size: 46, picture: model.picture(conversation.pictureId))
+            VStack(alignment: .leading, spacing: 1) {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text(conversation.title).font(.look(16, .semibold)).foregroundStyle(.ink)
                     if conversation.muted {
-                        Image(systemName: "bell.slash.fill").font(.caption).foregroundStyle(.secondary).accessibilityLabel(conversation.mutedNote ?? "Muted")
+                        Image(sign: .bellOff).across(14).foregroundStyle(lit ? hue.soft : .faint)
+                            .accessibilityLabel(conversation.mutedNote ?? "Muted")
                     }
                     Spacer(minLength: 8)
                     if !large { time }
                 }
-                HStack {
-                    subtitle.font(.subheadline).foregroundStyle(standsOut ? .primary : .secondary).lineLimit(large ? 2 : 1)
+                HStack(spacing: 6) {
+                    subtitle
+                        .font(.look(14, like: .subheadline))
+                        .foregroundStyle(standsOut ? .ink : lit ? hue.soft : .dim)
+                        .lineLimit(large ? 2 : 1)
                     Spacer(minLength: 8)
                     if conversation.pinned {
-                        Image(systemName: "pin.fill").font(.caption).foregroundStyle(.secondary).accessibilityLabel("Pinned")
+                        Image(sign: .pin).across(14).foregroundStyle(lit ? hue.soft : .faint).accessibilityLabel("Pinned")
                     }
                     if unread > 0 {
-                        if conversation.mentioned { badge("@", behind: .tint).accessibilityLabel("Someone mentioned you") }
+                        if conversation.mentioned { Count(text: "@", hue: hue).accessibilityLabel("Someone mentioned you") }
                         // Muted: it's there, but doesn't call out.
-                        badge(unread > 99 ? "99+" : "\(unread)", behind: conversation.muted ? AnyShapeStyle(.gray) : AnyShapeStyle(.tint))
+                        Count(text: unread > 99 ? "99+" : "\(unread)", hue: conversation.muted ? nil : hue)
                             .accessibilityLabel("\(unread) unread")
                     } else if conversation.markedUnread {
                         Circle()
-                            .fill(conversation.muted ? AnyShapeStyle(.gray) : AnyShapeStyle(.tint))
-                            .frame(width: 12, height: 12)
+                            .fill(conversation.muted ? .highest : hue.line)
+                            .frame(width: 11, height: 11)
                             .accessibilityElement()
                             .accessibilityLabel("Marked as unread")
                     }
                 }
+                .frame(minHeight: 19)
                 if large { time }
             }
             .lineLimit(1)
-            if let call = conversation.ongoingCall, conversation.state == .active {
+            if let call {
                 let word = model.calls.active?.callId == call ? "Return" : "Join"
                 // With a look of its own, or a tap would open the chat.
                 Button { onJoin(call) } label: {
                     Group {
-                        if large { Image(systemName: "phone.fill") } else { Label(word, systemImage: "phone.fill") }
+                        if large { Image(sign: .phone).across(20) } else { Text(word) }
                     }
-                    .font(.subheadline.weight(.semibold))
                     .accessibilityLabel(word)
                 }
-                .buttonStyle(.borderedProminent)
-                .buttonBorderShape(.capsule)
-                .controlSize(.small)
-                .tint(.green)
+                .buttonStyle(.tinted(hue, small: true))
                 .fixedSize()
             }
         }
-        .padding(.vertical, 2)
-    }
-
-    private func badge(_ text: String, behind: some ShapeStyle) -> some View {
-        Text(text)
-            .font(.caption.weight(.semibold))
-            .foregroundStyle(.white)
-            .padding(.horizontal, 7)
-            .padding(.vertical, 2)
-            .background(behind, in: .capsule)
+        .padding(.horizontal, 10)
+        .frame(minHeight: 66)
+        .background(lit ? hue.middle : .clear, in: .rect(cornerRadius: 14))
+        .contentShape(.rect(cornerRadius: 14))
+        .animation(.easeOut(duration: 0.25), value: isOpen)
     }
 }
 
@@ -389,6 +529,7 @@ private struct ChatPeek: View {
     let client: TetherClient
     let chat: Conversation
     @Environment(AppModel.self) private var model
+    @Environment(\.mine) private var mine
     /// Nil until they've been read.
     @State private var rows: [ShownMessage]?
     private let actions = RowActions()
@@ -396,19 +537,19 @@ private struct ChatPeek: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 10) {
-                Avatar(name: chat.title, size: 30, picture: model.picture(chat.pictureId))
-                Text(chat.title).font(.headline).lineLimit(1)
+                Ringed(name: chat.title, size: 34, picture: model.picture(chat.pictureId))
+                Text(chat.title).font(.look(16, .bold)).foregroundStyle(.ink).lineLimit(1)
                 Spacer(minLength: 0)
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 10)
-            Divider()
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9)
+            .background(Hues.of(chat.title).low)
             // As high as there's room for, with the newest at the bottom.
-            Color(.systemBackground)
+            Color.ground
                 .overlay(alignment: .bottom) {
                     VStack(alignment: .leading, spacing: 0) {
                         ForEach(rows ?? []) { shown in
-                            if shown.day != nil { ChatDivider(day: shown.day, new: false) }
+                            if shown.day != nil { ChatDivider(day: shown.day, new: false, hue: shown.hue(mine), below: shown.beadUnderMark) }
                             MessageRow(
                                 client: client, shown: shown, group: chat.kind == .group, showSeen: false, canAnswer: false,
                                 highlighted: false, editing: false, actions: actions
@@ -418,11 +559,11 @@ private struct ChatPeek: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.bottom, 12)
                 }
-                .overlay { if rows?.isEmpty == true { Text("No messages yet").foregroundStyle(.secondary) } }
+                .overlay { if rows?.isEmpty == true { Text("No messages yet").foregroundStyle(.dim) } }
                 .clipped()
         }
         .frame(width: 340, height: 420)
-        .background(Color(.systemBackground))
+        .background(.ground)
         .environment(\.people, chat.members.map(\.username) + [client.account().username])
         .task {
             let (client, id) = (client, chat.id)

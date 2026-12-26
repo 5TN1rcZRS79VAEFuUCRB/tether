@@ -60,7 +60,7 @@ struct Fetching: View {
     var body: some View {
         VStack(spacing: 2) {
             if !quiet || percent != nil { ProgressView() }
-            if let percent, percent > 0 { Text("\(percent)%").font(.caption2.monospacedDigit()).fixedSize() }
+            if let percent, percent > 0 { Text("\(percent)%").font(.fixed(11, .medium)).monospacedDigit().fixedSize() }
         }
         .frame(minWidth: 1, minHeight: 1)
         .task(id: attachment.fileId) {
@@ -101,6 +101,7 @@ struct AttachmentView: View {
     /// Without it, only the picture is shown, not the file's name.
     var named = false
     @Environment(\.look) private var look
+    @Environment(\.speaker) private var hue
     @Environment(OpenedFile.self) private var opened: OpenedFile?
     @State private var loaded: UIImage?
     @State private var moving: Data?
@@ -116,7 +117,8 @@ struct AttachmentView: View {
                     .resizable()
                     .chatSize(pixels)
                     .overlay { if let moving { MovingPicture(data: moving).id(attachment.fileId).allowsHitTesting(false).accessibilityHidden(true) } }
-                    .clipShape(.rect(cornerRadius: 12))
+                    .clipShape(.rect(cornerRadius: 13))
+                    .modifier(Among(words: named))
                     // Else the moving picture over it is there once more.
                     .accessibilityElement()
                     .accessibilityLabel(attachment.spoken)
@@ -126,33 +128,42 @@ struct AttachmentView: View {
                     .onTapGesture { look?.show(sight) }
             } else if picture, !failed, let pixels = attachment.pixels(nil) {
                 Rectangle()
-                    .fill(.quaternary)
+                    .fill(.up)
                     .chatSize(pixels)
                     .overlay { Fetching(client: client, attachment: attachment, quiet: true) }
-                    .clipShape(.rect(cornerRadius: 12))
+                    .clipShape(.rect(cornerRadius: 13))
+                    .modifier(Among(words: named))
                     .accessibilityHidden(true)
             } else if attachment.isVideo {
-                VideoMessageView(client: client, sight: sight)
+                VideoMessageView(client: client, sight: sight).modifier(Among(words: named))
             } else if attachment.mime.hasPrefix("audio/"), named {
-                Text(attachment.name).font(.subheadline)
+                Text(attachment.name).font(.look(15, .semibold))
                 VoiceMessageView(client: client, attachment: attachment)
             } else if named {
                 Button { opened?.open(client, attachment) } label: {
-                    HStack(spacing: 12) {
+                    HStack(spacing: 11) {
                         Group {
                             if opened?.loading == attachment.fileId { Fetching(client: client, attachment: attachment) } else {
-                                Image(systemName: attachment.mime.hasPrefix("image/") ? "photo" : "doc.fill").font(.title2).foregroundStyle(.tint)
+                                Image(sign: attachment.mime.hasPrefix("image/") ? .image : .fileText).across(20).foregroundStyle(hue.line)
                             }
                         }
-                        .frame(width: 28)
+                        .frame(width: 38, height: 38)
+                        .background(hue.middle, in: .rect(cornerRadius: 9))
                         VStack(alignment: .leading, spacing: 1) {
-                            Text(attachment.name).lineLimit(1).truncationMode(.middle)
-                            Text(Int64(attachment.size).formatted(.byteCount(style: .file))).font(.caption).foregroundStyle(.secondary)
+                            Text(attachment.name).font(.look(15, .semibold)).lineLimit(1).truncationMode(.middle)
+                            Text(Int64(attachment.size).formatted(.byteCount(style: .file)))
+                                .font(.look(12.5, like: .caption))
+                                .foregroundStyle(.dim)
                         }
+                        Spacer(minLength: 0)
                     }
-                    .messageCard()
+                    .padding(10)
+                    .frame(maxWidth: 330)
+                    .background(.up, in: .rect(cornerRadius: 12))
+                    .contentShape(.rect)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.dims)
+                .modifier(Among(words: true))
                 .accessibilityHint("Opens it")
             }
             if let caption = attachment.caption { FormattedText(caption) }
@@ -175,20 +186,20 @@ struct SmallPicture: View {
 
     var body: some View {
         Rectangle()
-            .fill(.quaternary)
+            .fill(.higher)
             .aspectRatio(1, contentMode: .fit)
             .overlay {
                 if let image = loaded ?? Thumbnails.known(attachment) { Image(uiImage: image).resizable().scaledToFill() }
             }
             .overlay {
                 if attachment.isVideo {
-                    Image(systemName: "play.fill")
-                        .foregroundStyle(.white)
-                        .frame(width: 32, height: 32)
-                        .background(.black.opacity(0.6), in: .circle)
+                    // On very small ones, too.
+                    GeometryReader { geometry in
+                        PlaySign(across: min(34, geometry.size.width * 0.6)).frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }
                 }
             }
-            .clipShape(.rect(cornerRadius: 6))
+            .clipShape(.rect(cornerRadius: 5))
             .contentShape(.rect)
             .accessibilityElement()
             .accessibilityLabel(attachment.spoken)
@@ -196,13 +207,26 @@ struct SmallPicture: View {
     }
 }
 
-extension View {
-    /// What's in a message that isn't text: a call, a file, a recording.
-    func messageCard() -> some View {
-        padding(.horizontal, 14)
-            .padding(.vertical, 10)
-            .background(.quaternary.opacity(0.6), in: .rect(cornerRadius: 14))
-            .padding(.vertical, 2)
+/// A picture or a file with words over and under it, in a chat.
+private struct Among: ViewModifier {
+    let words: Bool
+
+    func body(content: Content) -> some View { content.padding(.top, words ? 4 : 0).padding(.bottom, words ? 3 : 0) }
+}
+
+/// On a video: a tap plays it.
+struct PlaySign: View {
+    var across: CGFloat = 54
+
+    var body: some View {
+        Image(sign: .play)
+            .across(across * 0.44)
+            // It's drawn a little left of its middle.
+            .offset(x: across * 0.03)
+            .foregroundStyle(.white)
+            .frame(width: across, height: across)
+            .background(.black.opacity(0.55), in: .circle)
+            .accessibilityHidden(true)
     }
 }
 
@@ -313,16 +337,13 @@ struct AlbumView: View {
                 .tabViewStyle(.page(indexDisplayMode: pictures.count > 1 ? .always : .never))
                 .indexViewStyle(.page(backgroundDisplayMode: .always))
                 .frame(width: side, height: side)
-                .clipShape(.rect(cornerRadius: 12))
+                .clipShape(.rect(cornerRadius: 13))
+                .modifier(Among(words: true))
                 .overlay(alignment: .topTrailing) {
                     if pictures.count > 1 {
                         Text("\(page + 1)/\(pictures.count)")
-                            .font(.caption2.weight(.medium).monospacedDigit())
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 3)
-                            .background(.black.opacity(0.6), in: .capsule)
-                            .padding(8)
+                            .modifier(OnPicture())
+                            .padding(.top, 4)
                             .allowsHitTesting(false)
                             .accessibilityLabel("\(page + 1) of \(pictures.count)")
                     }
@@ -351,11 +372,11 @@ private struct AlbumSquare: View {
                 Image(uiImage: image).resizable().scaledToFill()
                     .overlay { if let moving { MovingPicture(data: moving).id(attachment.fileId).allowsHitTesting(false).accessibilityHidden(true) } }
             } else {
-                Rectangle().fill(.quaternary).overlay { Fetching(client: client, attachment: attachment, quiet: true) }
+                Rectangle().fill(.up).overlay { Fetching(client: client, attachment: attachment, quiet: true) }
             }
         }
         .frame(width: side, height: side)
-        .clipShape(.rect(cornerRadius: 12))
+        .clipShape(.rect(cornerRadius: 13))
         .contentShape(.rect)
         .accessibilityElement()
         .accessibilityLabel(attachment.spoken)

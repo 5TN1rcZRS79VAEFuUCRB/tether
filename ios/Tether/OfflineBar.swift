@@ -9,12 +9,15 @@ struct OfflineBar: View {
         // Always something, so the task has a view to run on.
         VStack(spacing: 0) {
             if shown {
-                Label("No connection. Messages go once it's back.", systemImage: "wifi.slash")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .padding(8)
+                HStack(spacing: 8) {
+                    Image(sign: .wifiOff).across(17).accessibilityHidden(true)
+                    Text("No connection. Messages go once it's back.").font(.look(13.5, like: .footnote))
+                }
+                    .foregroundStyle(.warned)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
                     .frame(maxWidth: .infinity)
-                    .background(.bar)
+                    .background(.up)
                     .transition(.move(edge: .top).combined(with: .opacity))
             }
         }

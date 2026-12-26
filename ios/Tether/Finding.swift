@@ -18,36 +18,36 @@ struct HitRow: View {
     @Environment(AppModel.self) private var model
 
     private var sender: String { hit.message.outgoing ? "You" : hit.message.senderUsername }
+    private var name: String { chat?.title ?? hit.message.senderUsername }
+    private var hue: Hue { Hues.of(name) }
 
     /// The words, with those that were searched for standing out.
     private var words: Text {
         hit.snippet.reduce(Text(verbatim: "")) { whole, piece in
-            whole + (piece.hit ? Text(verbatim: piece.text).foregroundStyle(.tint).bold() : Text(verbatim: piece.text))
+            whole + (piece.hit ? Text(verbatim: piece.text).font(.look(14, .bold, like: .subheadline)).foregroundStyle(hue.line) : Text(verbatim: piece.text))
         }
     }
 
     var body: some View {
-        HStack(alignment: .top, spacing: 12) {
-            // Its words line up with the chats' above it.
-            Avatar(
-                name: chat?.title ?? hit.message.senderUsername, size: 40,
-                picture: model.picture(chat.map(\.pictureId) ?? hit.message.senderUserId)
-            )
-            .frame(width: chat == nil ? 40 : 52)
-            VStack(alignment: .leading, spacing: 2) {
+        HStack(alignment: .top, spacing: 13) {
+            Avatar(name: name, size: 38, picture: model.picture(chat.map(\.pictureId) ?? hit.message.senderUserId))
+                // Its words line up with the chats' above it.
+                .frame(width: 46)
+            VStack(alignment: .leading, spacing: 1) {
                 HStack(alignment: .firstTextBaseline) {
-                    Text(chat?.title ?? sender).font(.body.weight(.medium)).lineLimit(1)
+                    Text(chat?.title ?? sender).font(.look(15.5, .semibold)).foregroundStyle(.ink).lineLimit(1)
                     Spacer(minLength: 8)
-                    Text(hit.message.date.brief).font(.footnote).foregroundStyle(.secondary)
+                    Text(hit.message.date.brief).font(.look(12, like: .caption)).foregroundStyle(.faint)
                 }
                 // In a list of chats, whose words they are too, unless that's plain.
                 (chat != nil && sender != chat?.title ? Text(verbatim: "\(sender): ") + words : words)
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
+                    .font(.look(14, like: .subheadline))
+                    .foregroundStyle(.dim)
                     .lineLimit(2)
             }
         }
-        .padding(.vertical, 2)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
         .contentShape(.rect)
         .accessibilityElement(children: .combine)
         .accessibilityHint("Shows it in the chat")
@@ -543,11 +543,12 @@ private struct Saying: ViewModifier {
             .overlay(alignment: .top) {
                 if let text {
                     Text(text)
-                        .font(.subheadline.weight(.medium))
+                        .font(.look(14.5, .semibold, like: .subheadline))
+                        .foregroundStyle(.print)
                         .padding(.horizontal, 16)
                         .padding(.vertical, 10)
-                        .background(.regularMaterial, in: .capsule)
-                        .shadow(color: .black.opacity(0.15), radius: 6, y: 2)
+                        .background(.paper, in: .rect(cornerRadius: 12))
+                        .shadow(color: .black.opacity(0.3), radius: 10, y: 4)
                         .padding(12)
                         .transition(.move(edge: .top).combined(with: .opacity))
                 }

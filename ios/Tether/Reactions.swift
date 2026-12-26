@@ -15,25 +15,31 @@ struct ReactionPicker: View {
     let mine: String?
     let onPick: (String) -> Void
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.mine) private var hue
 
     var body: some View {
-        VStack(spacing: 16) {
-            HStack {
+        VStack(spacing: 14) {
+            HStack(spacing: 0) {
                 ForEach(commonReactions, id: \.self) { emoji in
                     Button(emoji) { pick(emoji) }
-                        .font(.largeTitle)
-                        .padding(4)
-                        .background(emoji == mine ? AnyShapeStyle(.tint.opacity(0.3)) : AnyShapeStyle(.clear), in: .circle)
+                        .font(.system(size: 30))
+                        .buttonStyle(.dims)
+                        .frame(width: 48, height: 48)
+                        .background(emoji == mine ? hue.mine : .clear, in: .rect(cornerRadius: 12))
                         .frame(maxWidth: .infinity)
                 }
             }
             EmojiField(onPick: pick)
-                .frame(height: 44)
-                .padding(.horizontal, 12)
-                .background(.quaternary, in: .rect(cornerRadius: 10))
+                .frame(height: 46)
+                .padding(.horizontal, 14)
+                .background(.higher, in: .rect(cornerRadius: 11))
         }
-        .padding()
+        .padding(.horizontal, 16)
+        .padding(.top, 22)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .background(.up)
         .presentationDetents([.height(170)])
+        .presentationCornerRadius(20)
     }
 
     private func pick(_ emoji: String) {
@@ -67,7 +73,8 @@ private struct EmojiField: UIViewRepresentable {
 
     func makeUIView(context: Context) -> Field {
         let field = Field()
-        field.placeholder = "Any emoji"
+        field.attributedPlaceholder = NSAttributedString(string: "Any emoji", attributes: [.foregroundColor: Tone.dim])
+        field.font = .look(16)
         field.delegate = context.coordinator
         return field
     }

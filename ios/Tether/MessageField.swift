@@ -9,6 +9,8 @@ final class Writing {
     /// Nothing but spaces so far.
     fileprivate(set) var blank = true
     fileprivate(set) var empty = true
+    /// The box was tapped, and the keyboard is up for it.
+    fileprivate(set) var writing = false
     /// The start of an @name being typed, without its @.
     fileprivate(set) var mention: String?
     @ObservationIgnored fileprivate lazy var view = GrowingTextView()
@@ -191,7 +193,12 @@ struct MessageField: UIViewRepresentable {
         var draft: Writing?
         var onEdit: () -> Void = {}
 
-        func textViewDidBeginEditing(_ view: UITextView) { draft?.began() }
+        func textViewDidBeginEditing(_ view: UITextView) {
+            draft?.writing = true
+            draft?.began()
+        }
+
+        func textViewDidEndEditing(_ view: UITextView) { draft?.writing = false }
 
         func textViewDidChange(_ view: UITextView) {
             draft?.changed()
@@ -254,10 +261,12 @@ final class GrowingTextView: UITextView {
 
     init() {
         super.init(frame: .zero, textContainer: nil)
-        font = .preferredFont(forTextStyle: .body)
+        font = .look(16)
+        textColor = Tone.ink.ui
         adjustsFontForContentSizeCategory = true
         backgroundColor = .clear
-        textContainerInset = UIEdgeInsets(top: 8, left: 7, bottom: 8, right: 7)
+        textContainerInset = UIEdgeInsets(top: 9, left: 0, bottom: 9, right: 0)
+        textContainer.lineFragmentPadding = 4
         accessibilityLabel = "Message"
         accessibilityIdentifier = "message"
         setContentCompressionResistancePriority(.defaultLow, for: .horizontal)

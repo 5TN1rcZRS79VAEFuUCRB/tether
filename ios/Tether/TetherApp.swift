@@ -70,6 +70,12 @@ struct RootView: View {
             if let call, !call.hidden { CallView(call: call).transition(.move(edge: .bottom)) }
         }
         .animation(.default, value: call?.hidden)
+        .foregroundStyle(.ink)
+        .font(.look(16))
+        .environment(\.mine, mine)
+        .tint(mine.line)
+        .background(.side)
+        .preferredColorScheme(.dark)
         .alert(
             calls.notice ?? "",
             isPresented: Binding { calls.notice != nil } set: { if !$0 { calls.notice = nil } }
@@ -78,6 +84,9 @@ struct RootView: View {
         }
     }
 
+    /// Your own colour, once it's known who you are.
+    private var mine: Hue { model.client.map { Hues.of($0.account().username) } ?? Hue(1) }
+
     @ViewBuilder
     private var content: some View {
         if let client = model.client, model.signedOut {
@@ -85,11 +94,7 @@ struct RootView: View {
         } else if let client = model.client {
             ConversationsView(client: client)
         } else if let problem = model.problem {
-            ContentUnavailableView(
-                "Tether couldn't open your account on this \(UIDevice.current.model).",
-                systemImage: "exclamationmark.triangle",
-                description: Text(problem)
-            )
+            Nothing("Tether couldn't open your account on this \(UIDevice.current.model).", .triangleAlert, "\(problem)")
         } else if model.starting {
             ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {

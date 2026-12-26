@@ -85,6 +85,7 @@ struct RecordButton: View {
     let onSend: () -> Void
     let onThrowAway: () -> Void
     @Environment(\.isEnabled) private var enabled
+    @Environment(\.mine) private var mine
     @State private var press = Press.none
     @State private var up: CGFloat = 0
     private static let away: CGFloat = 120
@@ -97,12 +98,13 @@ struct RecordButton: View {
     }
 
     var body: some View {
-        Image(systemName: "mic.circle.fill")
-            .font(.title)
-            .foregroundStyle(.tint)
+        Image(sign: .mic)
+            .across(21)
+            .foregroundStyle(holding ? mine.on : .dim)
             .opacity(enabled ? 1 : 0.4)
-            .scaleEffect(holding ? 1.5 : 1)
-            .overlay { Finger(on: touched).padding(-6) }
+            .frame(width: 38, height: 38)
+            .background { Circle().fill(mine.line).scaleEffect(holding ? 1.7 : 0.6).opacity(holding ? 1 : 0) }
+            .overlay { Finger(on: touched).padding(-5) }
             .overlay(alignment: .bottom) { if holding { lockHint } }
             .animation(.snappy(duration: 0.2), value: holding)
             .accessibilityElement()
@@ -113,14 +115,14 @@ struct RecordButton: View {
 
     private var lockHint: some View {
         VStack(spacing: 6) {
-            Image(systemName: "lock.fill")
-            Image(systemName: "chevron.up").font(.caption2.bold())
+            Image(sign: .lockKeyhole).across(18)
+            Image(sign: .chevronUp).across(14)
         }
-        .foregroundStyle(.secondary)
-        .padding(.vertical, 10)
-        .frame(width: 34)
-        .background(.regularMaterial, in: .capsule)
-        .shadow(color: .black.opacity(0.15), radius: 4, y: 1)
+        .foregroundStyle(.dim)
+        .padding(.vertical, 11)
+        .frame(width: 38)
+        .background(.higher, in: .capsule)
+        .shadow(color: .black.opacity(0.35), radius: 6, y: 2)
         .offset(y: -Self.lock + min(up, Self.lock) * 0.3)
         .allowsHitTesting(false)
         .transition(.opacity)
@@ -227,23 +229,6 @@ private struct Finger: UIViewRepresentable {
             default: break
             }
         }
-    }
-}
-
-/// How loud the last few seconds were.
-struct Levels: View {
-    let recorder: VoiceRecorder
-
-    var body: some View {
-        HStack(spacing: 2) {
-            ForEach(Array(recorder.levels.enumerated()), id: \.offset) { _, level in
-                Capsule().frame(width: 2.5, height: CGFloat(3 + 19 * level))
-            }
-        }
-        .foregroundStyle(.tint)
-        .frame(minWidth: 0, maxWidth: .infinity, minHeight: 22, alignment: .trailing)
-        .clipped()
-        .accessibilityHidden(true)
     }
 }
 
@@ -479,65 +464,67 @@ struct VoiceMessageView: View {
     let attachment: Attachment
     /// Where the slider is while you drag it.
     @State private var dragging: TimeInterval?
+    @Environment(\.speaker) private var hue
     private var voice: VoicePlayer { .shared }
 
     var body: some View {
         let mine = voice.fileId == attachment.fileId
         let playing = mine && voice.playing
-        HStack {
-            Button(playing ? "Pause" : "Play", systemImage: playing ? "pause.fill" : "play.fill") {
-                voice.toggle(client, attachment)
+        let failed = voice.failed == attachment.fileId
+        HStack(spacing: 12) {
+            Button { voice.toggle(client, attachment) } label: {
+                Image(sign: playing ? .pause : .play)
+                    .across(17)
+                    .foregroundStyle(hue.line)
+                    .frame(width: 36, height: 36)
+                    .background(hue.middle, in: .circle)
+                    .contentShape(Rectangle().inset(by: -5))
             }
-            .labelStyle(.iconOnly)
-            .buttonStyle(.borderedProminent)
-            .buttonBorderShape(.circle)
+            .buttonStyle(.dims)
             .disabled(voice.loading == attachment.fileId)
-            TimelineView(.periodic(from: .now, by: playing ? 0.25 : 60)) { _ in
+            .accessibilityLabel(playing ? "Pause" : "Play")
+            TimelineView(.periodic(from: .now, by: playing ? 0.1 : 60)) { _ in
                 let _ = voice.moved
-                let length = (mine ? voice.length : nil) ?? attachment.durationMs.map { Double($0) / 1000 } ?? 1
+                let length = max((mine ? voice.length : nil) ?? attachment.durationMs.map { Double($0) / 1000 } ?? 1, 0.1)
                 let at = min(dragging ?? (mine ? voice.position ?? 0 : 0), length)
-                VStack(alignment: .leading, spacing: 0) {
-                    Slider(value: Binding(get: { at }, set: { dragging = $0 }), in: 0...max(length, 0.1)) { editing in
-                        guard !editing, let to = dragging else { return }
-                        voice.seek(client, attachment, to: to)
+                HStack(spacing: 12) {
+                    Wave(at: at / length, hue: hue) { dragging = $0 * length } onEnd: {
+                        voice.seek(client, attachment, to: $0 * length)
                         dragging = nil
                     }
-                    .accessibilityLabel("Where it's at")
-                    .frame(maxWidth: 240)
-                    HStack(spacing: 0) {
-                        Text(voice.failed == attachment.fileId
-                            ? "Couldn't play it"
-                            : mine || dragging != nil ? "\(clock(at)) / \(clock(length))" : clock(length))
-                            .foregroundStyle(.secondary)
-                        Spacer(minLength: 8)
-                        if mine { SpeedButton() }
-                    }
-                    .monospacedDigit()
-                    .font(.caption)
-                    // As high with the speed as without it.
-                    .frame(maxWidth: 240, minHeight: 24)
+                    .frame(maxWidth: 190)
+                    Text(failed ? "Couldn't play it" : mine || dragging != nil ? "\(clock(at)) / \(clock(length))" : clock(length))
+                        .font(.look(13, like: .footnote))
+                        .monospacedDigit()
+                        .foregroundStyle(failed ? .bad : .dim)
+                        .fixedSize()
+                    if mine { SpeedButton(hue: hue) }
                 }
             }
         }
-        .messageCard()
+        .frame(minHeight: 40)
+        .padding(.vertical, 2)
     }
 }
 
 /// How fast the voice message plays; every tap is a step faster, then back.
 private struct SpeedButton: View {
+    let hue: Hue
+
     var body: some View {
         let speed = "\(VoicePlayer.shared.speed.formatted())×"
         Button { VoicePlayer.shared.nextSpeed() } label: {
             Text(speed)
-                .fontWeight(.semibold)
-                .frame(minWidth: 28)
+                .font(.look(13, .semibold, like: .footnote))
+                .foregroundStyle(hue.line)
                 .padding(.horizontal, 8)
-                .padding(.vertical, 3)
-                .background(.quaternary, in: .capsule)
+                .frame(minWidth: 40, minHeight: 27)
+                .background(hue.middle, in: .rect(cornerRadius: 9))
+                .fixedSize()
                 // Easier to hit than it looks.
-                .contentShape(Rectangle().inset(by: -10))
+                .contentShape(Rectangle().inset(by: -8))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.dims)
         .accessibilityLabel("Speed \(speed)")
     }
 }

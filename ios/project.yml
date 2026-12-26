@@ -45,7 +45,19 @@ targets:
         LSRequiresIPhoneOS: true
         # Standard encryption only, so App Store Connect needn't ask about each build.
         ITSAppUsesNonExemptEncryption: false
-        UILaunchScreen: {}
+        # Tether is dark, whatever the phone is set to, from the first moment on.
+        UIUserInterfaceStyle: Dark
+        UILaunchScreen:
+          UIColorName: Side
+        # design/fonts/cut.py makes them.
+        UIAppFonts:
+          - BricolageGrotesque-Regular.ttf
+          - BricolageGrotesque-Italic.ttf
+          - BricolageGrotesque-Medium.ttf
+          - BricolageGrotesque-SemiBold.ttf
+          - BricolageGrotesque-Bold.ttf
+          - BricolageGrotesque-BoldItalic.ttf
+          - BricolageGrotesque-Title.ttf
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
           - UIInterfaceOrientationLandscapeLeft
