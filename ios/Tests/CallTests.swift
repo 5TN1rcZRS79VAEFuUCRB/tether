@@ -10,7 +10,7 @@ import XCTest
 @MainActor
 final class CallTests: XCTestCase {
     private static let key = Data(repeating: 7, count: 32)
-    private let name = "call-\(UUID().uuidString)"
+    private let call = "call-\(UUID().uuidString)"
     private var friend: Room!
     private var room: Room!
     private var incoming: Incoming!
@@ -48,6 +48,11 @@ final class CallTests: XCTestCase {
         let video = try await callFrom(friendsKey: Data(repeating: 8, count: 32))
         show(video, width: 100)
         try await waitFor("the warning", within: 40) { self.said.last { !$0.decryption.isEmpty }?.decryption.first?.works == false }
+    }
+
+    func testWebRTCHasOurSwitchesToo() async throws {
+        _ = try await callFrom(friendsKey: Self.key)
+        XCTAssertTrue(WebRTC.told.hasPrefix("WebRTC-IceHandshakeDtls/Enabled/WebRTC-Audio-Red-For-Opus/Enabled-2/"), WebRTC.told)
     }
 
     // MARK: The call
@@ -100,7 +105,7 @@ final class CallTests: XCTestCase {
     /// started with --dev knows.
     private func token(_ identity: String) throws -> String {
         let now = Int(Date.now.timeIntervalSince1970)
-        let grants: [String: Any] = ["room": name, "roomJoin": true, "canPublish": true, "canSubscribe": true]
+        let grants: [String: Any] = ["room": call, "roomJoin": true, "canPublish": true, "canSubscribe": true]
         let claims: [String: Any] = ["iss": "devkey", "sub": identity, "nbf": now - 60, "exp": now + 600, "video": grants]
         func part(_ data: Data) -> String {
             data.base64EncodedString().replacing("+", with: "-").replacing("/", with: "_").replacing("=", with: "")

@@ -206,6 +206,7 @@ final class Calls: NSObject {
         configuration.includesCallsInRecents = false
         provider = CXProvider(configuration: configuration)
         super.init()
+        WebRTC.addSwitches()
         // CallKit says when the call has the microphone and speaker.
         AudioManager.shared.audioSession.isAutomaticConfigurationEnabled = false
         try? AudioManager.shared.setEngineAvailability(.none)
