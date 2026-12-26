@@ -2298,6 +2298,16 @@ impl SessionInner {
                 matched = producible_codecs;
             }
 
+            // Tether: what's sent again and what only fills up get a stream of their own.
+            // LiveKit's server passes on nothing more of a video with several sizes in one
+            // stream once an empty packet of it comes out of order.
+            matched.extend(
+                pc_factory
+                    .get_rtp_sender_capabilities(MediaType::Video)
+                    .codecs
+                    .into_iter()
+                    .filter(|codec| codec.mime_type.eq_ignore_ascii_case("video/rtx")),
+            );
             transceiver.set_codec_preferences(matched)?;
         }
 

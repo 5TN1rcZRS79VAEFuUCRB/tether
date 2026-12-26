@@ -154,6 +154,12 @@ Each change is marked with a `Tether:` comment.
   several sizes in it drops the bigger ones (`layered_encoding` in
   `src/room/track/local_video_track.rs`); LiveKit does that only for sizes
   sent apart.
+- `livekit`: a video's packets that are sent again, and those that only fill
+  up the connection, get a stream of their own (`create_sender_for_pc` in
+  `src/rtc_engine/rtc_session.rs`), as in LiveKit's SDKs for phones and
+  browsers. Without it, LiveKit's server passes on nothing more of a video
+  with several sizes in one stream once an empty packet of it comes out of
+  order, which happens within seconds on a connection that swaps packets.
 - `livekit`: a shared screen starts as carefully as a camera, at 1 Mbit/s at
   most (`compute_start_bitrate_kbps` in `src/rtc_engine/peer_transport.rs`),
   and from then on `keep_trying_more` has WebRTC find out again and again how
