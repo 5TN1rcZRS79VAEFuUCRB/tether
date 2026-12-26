@@ -1,0 +1,175 @@
+import XCTest
+
+@testable import Tether
+
+/// The line everybody is on: how it moves, where people are on it, its knot and its colours.
+final class LookTests: XCTestCase {
+    private func onALine(_ count: Int) -> Line {
+        let line = Line(thick: 5, slack: 1.1)
+        let seats = Rows(per: 3).seats(count, 900, 500).seats
+        let people = seats.enumerated().map { at, seat in
+            var seat = seat
+            seat.width = 100
+            return (Line.Tied(id: "\(at)"), seat)
+        }
+        line.set(size: Spot(900, 500), people: people)
+        return line
+    }
+
+    @discardableResult
+    private func run(_ line: Line, _ seconds: Double) -> Bool {
+        var busy = true
+        for _ in 0..<Int(seconds * 60) { busy = line.step(1 / 60, sway: 0) }
+        return busy
+    }
+
+    private func assertNear(_ a: Spot?, _ b: Spot, _ most: Double = 0.5, line: UInt = #line) {
+        guard let a else { return XCTFail("nobody's there", line: line) }
+        XCTAssertLessThan((a - b).long, most, "\(a) and \(b)", line: line)
+    }
+
+    func testComesToRestWhereEverybodyBelongs() {
+        let line = onALine(5)
+        XCTAssertFalse(run(line, 8), "it never stops")
+        for (id, home) in [("0", Spot(150, 125)), ("2", Spot(750, 125)), ("3", Spot(750, 375)), ("4", Spot(450, 375))] {
+            assertNear(line.place(id)?.at, home)
+            XCTAssertEqual(line.place(id)?.scale, 1)
+        }
+        // It hangs down between two next to each other.
+        XCTAssertGreaterThan(line.points(0, count: 2)[1].y, 135)
+        XCTAssertEqual(line.under(Spot(160, 140)), "0")
+        XCTAssertNil(line.under(Spot(300, 125)))
+    }
+
+    func testWhoeverIsPulledAtTakesTheNextAlongAndComesBack() {
+        let line = onALine(3)
+        run(line, 8)
+        line.hold("2", at: Spot(880, 480))
+        run(line, 3)
+        XCTAssertGreaterThan(line.place("2")!.at.y, 380)
+        let next = line.place("1")!.at
+        XCTAssert(next.x > 455 && next.y > 255, "\(next)")
+        line.hold("2", at: nil)
+        XCTAssertFalse(run(line, 8))
+        assertNear(line.place("2")?.at, Spot(750, 250))
+    }
+
+    func testGoesAroundWhoeverIsWider() {
+        let line = Line(thick: 5, slack: 1.1)
+        let above = Line.Seat(at: Spot(600, 100), width: 100)
+        let below = Line.Seat(at: Spot(600, 380), width: 320, height: 180, into: Spot(1, 0))
+        line.set(size: Spot(800, 500), people: [(Line.Tied(id: "a"), above), (Line.Tied(id: "b"), below)], calm: true)
+        for spot in line.points(0, count: 40) where spot.y > 380 - 90 {
+            XCTAssertGreaterThanOrEqual(spot.x, 600 + 160 - 0.01, "over the tile at \(spot)")
+        }
+    }
+
+    func testStaysCalmWhenPicturesAreLate() {
+        let line = onALine(6)
+        for _ in 0..<600 { line.step(2, sway: 1) }
+        for id in 0..<6 {
+            let at = line.place("\(id)")!.at
+            XCTAssert((0..<900).contains(at.x) && (0..<500).contains(at.y), "\(at)")
+        }
+    }
+
+    /// Whoever stays keeps their place on the way to the new one; whoever's new begins small.
+    func testPeopleComeAndGo() {
+        let line = onALine(3)
+        line.settle()
+        let seats = Rows(per: 3).seats(3, 900, 700).seats
+        line.set(size: Spot(900, 700), people: [("0", 0), ("new", 1), ("2", 2)].map { id, at in
+            var seat = seats[at]
+            seat.width = 100
+            return (Line.Tied(id: id), seat)
+        })
+        assertNear(line.place("0")?.at, Spot(150, 250), 0.01)
+        XCTAssertEqual(line.place("new")?.scale, 0)
+        XCTAssertNil(line.place("1"))
+        run(line, 8)
+        assertNear(line.place("0")?.at, Spot(150, 350))
+        XCTAssertEqual(line.place("new")?.scale, 1)
+    }
+
+    func testRowsGoToAndFro() {
+        let ((across, _), seats) = Rows(per: 3).seats(5, 900, 500)
+        XCTAssertEqual(across, 300)
+        XCTAssertEqual(seats.map(\.at.x), [150, 450, 750, 750, 450])
+        XCTAssertEqual(seats[3].into, Spot(1, 0))
+    }
+
+    /// In a call everybody has room, whatever the screen is like and whoever has a camera on.
+    func testEverybodyHasRoomInACall() {
+        let screens = [Spot(320, 380), Spot(375, 520), Spot(402, 640), Spot(700, 240), Spot(820, 1000), Spot(1180, 640)]
+        for size in screens {
+            for count in 1...9 {
+                for with in 0...count {
+                    let seats = Seats.inCall((0..<count).map { $0 < with }, size: size)
+                    check(seats, size, names: 24, "\(count) with \(with) cameras in \(size)")
+                }
+                if size.x >= 375 {
+                    check(Seats.strip(min(count, 4), size: Spot(size.x, 122)), Spot(size.x, 122), names: 24, "strip \(count)")
+                }
+            }
+        }
+    }
+
+    private func check(_ seats: [Line.Seat], _ size: Spot, names: Double, _ what: String) {
+        for (at, seat) in seats.enumerated() {
+            XCTAssertGreaterThan(seat.width, 20, what)
+            XCTAssert(seat.at.x - seat.width / 2 >= 0 && seat.at.x + seat.width / 2 <= size.x, "\(what): \(at) \(seat.at) \(seat.width)")
+            XCTAssert(seat.at.y - seat.high / 2 >= 0 && seat.at.y + seat.high / 2 <= size.y, "\(what): \(at) \(seat.at) \(seat.high)")
+            for other in seats[..<at] {
+                let off = seat.at - other.at
+                let apart = abs(off.x) >= (seat.width + other.width) / 2 || abs(off.y) >= (seat.high + other.high) / 2
+                XCTAssert(apart, "\(what): \(at) is over another")
+            }
+        }
+    }
+
+    func testTheKnotIsTheSameUpsideDown() {
+        for (post, thick) in [(5.0, 5.0), (3.2, 3.2), (20.0, 10.0)] {
+            let knot = Hitch(post: post, line: thick)
+            let (lower, upper, over) = (bounds(knot.pieces[0]), bounds(knot.pieces[1]), bounds(knot.pieces[2]))
+            assertNear(lower.high, -upper.low, 0.05)
+            assertNear(over.high, -over.low, 0.05)
+            // The turns lie above and below the line, as far as it hides.
+            XCTAssertEqual(-over.low.y, knot.half - knot.gap, accuracy: 0.05)
+        }
+    }
+
+    /// Of the points it goes through.
+    private func bounds(_ piece: [Hitch.Stroke]) -> (low: Spot, high: Spot) {
+        var spots: [Spot] = []
+        for stroke in piece {
+            switch stroke {
+            case .move(let to), .line(let to): spots.append(to)
+            case .curve(let one, let two, let to):
+                let from = spots.last!
+                for part in 1...20 {
+                    let (u, v) = (Double(part) / 20, 1 - Double(part) / 20)
+                    spots.append(from * (v * v * v) + one * (3 * v * v * u) + two * (3 * v * u * u) + to * (u * u * u))
+                }
+            case .close: break
+            }
+        }
+        return (
+            Spot(spots.map(\.x).min()!, spots.map(\.y).min()!), Spot(spots.map(\.x).max()!, spots.map(\.y).max()!)
+        )
+    }
+
+    func testColoursAreWhatBrowsersMakeOfThem() {
+        func hex(_ tone: Tone) -> String {
+            let (red, green, blue) = tone.parts
+            return [red, green, blue].map { String(format: "%02x", Int(($0 * 255).rounded())) }.joined()
+        }
+        XCTAssertEqual(hex(Tone(1, 0, 0)), "ffffff")
+        XCTAssertEqual(hex(Tone(0, 0, 0)), "000000")
+        // Pure red is oklch(0.62796 0.25768 29.234).
+        XCTAssertEqual(hex(Tone(0.62796, 0.25768, 29.234)), "ff0000")
+        XCTAssertEqual(hex(Tone(0.207, 0.01, 273)), "16171c")
+        XCTAssertEqual(hex(Tone(0.94, 0.024, 84)), "f3eada")
+        XCTAssertEqual(Hue(200), Hue(0))
+        XCTAssertEqual(Hue.all.count, 9)
+    }
+}

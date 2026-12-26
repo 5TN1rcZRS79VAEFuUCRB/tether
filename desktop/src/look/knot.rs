@@ -27,6 +27,8 @@ pub fn hitch(post: f64, line: f64) -> Hitch {
     let out = post / 2.0 + line * 0.55;
     let straight = bend / ((-sin).acos() / 2.0).tan();
     let (bend_x, bend_y) = (slant + straight, -turn + bend);
+    // Round something thin there's less room for the corners next to the bends.
+    let inner = corner.min(out - bend_x).max(0.0);
     // Where the gap beside the upper bend becomes straight.
     let (from_x, from_y) = (bend_x - round * cos, bend_y - round * sin);
     let cut = |y: f64| {
@@ -69,12 +71,12 @@ pub fn hitch(post: f64, line: f64) -> Hitch {
         [
             format!("M {}L {}", at(out - corner, -turn + a), at(bend_x, -turn + a)),
             format!("{}{}L {}", arc(bend - a, 0), beside(upper, a), beside(lower, a)),
-            format!("{}{}L {}", arc(bend + a, 1), at(-bend_x, turn + a), at(-out + corner, turn + a)),
-            format!("{}{}L {}", arc(corner, 0), at(-out, turn + a + corner), at(-out, turn + z - corner)),
+            format!("{}{}L {}", arc(bend + a, 1), at(-bend_x, turn + a), at(-out + inner, turn + a)),
+            format!("{}{}L {}", arc(inner, 0), at(-out, turn + a + inner), at(-out, turn + z - corner)),
             format!("{}{}L {}", arc(corner, 0), at(-out + corner, turn + z), at(-bend_x, turn + z)),
             format!("{}{}L {}", arc(bend + z, 0), beside(lower, z), beside(upper, z)),
-            format!("{}{}L {}", arc(bend - z, 1), at(bend_x, -turn + z), at(out - corner, -turn + z)),
-            format!("{}{}L {}", arc(corner, 0), at(out, -turn + z - corner), at(out, -turn + a + corner)),
+            format!("{}{}L {}", arc(bend - z, 1), at(bend_x, -turn + z), at(out - inner, -turn + z)),
+            format!("{}{}L {}", arc(inner, 0), at(out, -turn + z - inner), at(out, -turn + a + corner)),
             format!("{}{}Z", arc(corner, 0), at(out - corner, -turn + a)),
         ]
         .concat()
