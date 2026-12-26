@@ -5,7 +5,7 @@ use std::{cell::RefCell, rc::Rc};
 use gtk::{gdk, glib, graphene, gsk, prelude::*, subclass::prelude::*};
 
 use super::{
-    Hue, Shade,
+    Hue, STEP, Shade,
     line::{Line, Point, Rows, Seat, Tied},
     moves,
 };
@@ -424,7 +424,11 @@ impl Rope {
 
     fn tick(&self, now: i64) -> glib::ControlFlow {
         let imp = self.imp();
-        let last = imp.last.replace(now);
+        let last = imp.last.get();
+        if last != 0 && now - last < STEP {
+            return glib::ControlFlow::Continue;
+        }
+        imp.last.set(now);
         let passed = if last == 0 { 1.0 / 60.0 } else { (now - last) as f64 / 1e6 };
         let alone = imp.alone.get() + passed;
         imp.alone.set(alone);

@@ -13,7 +13,7 @@ use adw::{prelude::*, subclass::prelude::*};
 use gtk::{glib, graphene, gsk};
 
 use crate::{
-    look::{self, Hue, Line, Rows, Seat, Shade, Tied},
+    look::{self, Hue, Line, Rows, STEP, Seat, Shade, Tied},
     zoom::{px, zoom},
 };
 
@@ -42,9 +42,6 @@ const GLIDE_MS: u32 = 260;
 const DRAG_FROM: f64 = 8.0;
 /// How many seconds they sway by themselves after something happened.
 const LIVELY: f64 = 7.0;
-/// The line moves this often at most, in microseconds: screens can be a lot
-/// faster, and a call shouldn't take the computer from a game.
-const STEP: i64 = 12_000;
 /// While it rings the line twitches this often.
 const TWITCH: Duration = Duration::from_millis(1500);
 

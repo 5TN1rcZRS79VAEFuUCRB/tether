@@ -4,7 +4,7 @@
 use adw::subclass::prelude::*;
 use gtk::{gdk, glib, graphene, gsk, prelude::*};
 
-use super::{Hue, Shade};
+use super::{Hue, STEP, Shade};
 use crate::{pictures, zoom::px};
 
 /// How far from the left the line is: the middle of the pictures on it.
@@ -203,9 +203,14 @@ impl Thread {
         if imp.ticking.borrow().is_some() {
             return;
         }
-        let ticking = self.add_tick_callback(|thread, clock| {
+        let last = std::cell::Cell::new(0);
+        let ticking = self.add_tick_callback(move |thread, clock| {
             let imp = thread.imp();
             let now = clock.frame_time();
+            if now - last.get() < STEP {
+                return glib::ControlFlow::Continue;
+            }
+            last.set(now);
             // As long as it takes to get from one end of a tall screen to
             // the other, and to fade.
             imp.waves.borrow_mut().retain(|(since, _)| now - since < 2_600_000);

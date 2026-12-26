@@ -32,6 +32,10 @@ const FAMILY: &str = "Bricolage Grotesque";
 /// In points. Whoever has larger text everywhere has it here, too.
 const TEXT: i32 = 11;
 
+/// The line moves this often at most, in microseconds: screens can be a lot
+/// faster than anybody sees, and Tether shouldn't take the computer from a game.
+pub const STEP: i64 = 12_000;
+
 thread_local! {
     static COLOURS: RefCell<Option<gtk::CssProvider>> = const { RefCell::new(None) };
     static MINE: Cell<Option<Hue>> = const { Cell::new(None) };
