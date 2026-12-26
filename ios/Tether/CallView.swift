@@ -300,8 +300,7 @@ struct CallView: View {
     private func zoomable(_ tile: Tile) -> some View {
         Zoomable { place, _ in
             guard fullScreen else { return }
-            // The picture can get a tap meant for the exit; it sits lower under
-            // the notch on an upright picture than on a sideways one.
+            // It gets what lands beside the exit.
             if exitFrame.insetBy(dx: -24, dy: -24).contains(place) {
                 setFullScreen(nil)
             } else {
@@ -350,6 +349,8 @@ struct CallView: View {
                 }
                 .accessibilityLabel("Exit Full Screen")
                 .opacity(controls ? 1 : 0.5)
+                // Half transparent, it leaves its taps to the picture without this.
+                .contentShape(.rect)
                 .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { exitFrame = $0 }
             }
             Spacer()
