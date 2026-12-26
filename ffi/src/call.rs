@@ -315,7 +315,7 @@ impl State {
         }
         let Some(counters) = &now_is.counters else { return };
         if now_is.is_video() {
-            track.comes(now_is, counters);
+            track.comes(now_is, counters, now);
             if let Some(side) = now_is.shown {
                 track.is_shown(side, now);
             }
@@ -393,10 +393,10 @@ impl Track {
     }
 
     /// How big a video's pictures are.
-    fn comes(&mut self, video: &CallTrack, counters: &CallCounters) {
+    fn comes(&mut self, video: &CallTrack, counters: &CallCounters, now: Instant) {
         let comes = counters.frame_width.min(counters.frame_height) as i32;
         if comes > 0 && std::mem::replace(&mut self.comes, comes) != comes {
-            self.asked.arrives(comes);
+            self.asked.arrives(comes, now);
         }
         self.is_said_to_be(video);
     }

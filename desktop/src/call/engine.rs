@@ -1586,7 +1586,7 @@ async fn receive_video(
         // Again whenever it changes: with how it's shown, or how well it gets here.
         if std::mem::replace(&mut size, (width, height)) != (width, height) {
             tracing::info!(%identity, screen, width, height, "receiving video");
-            asked.lock().unwrap().entry(track.sid()).or_default().arrives(width.min(height) as i32);
+            asked.lock().unwrap().entry(track.sid()).or_default().arrives(width.min(height) as i32, Instant::now());
         }
         let mut rgba = vec![0u8; (width * height * 4) as usize];
         // libyuv names formats by word order: its "ABGR" is R, G, B, A in memory.
