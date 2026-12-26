@@ -11,6 +11,7 @@ pub mod priority;
 pub mod ring;
 mod screen;
 mod stage;
+mod stuck;
 mod view;
 mod volume;
 

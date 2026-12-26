@@ -43,6 +43,7 @@ use super::{
     capture::{self, Capture, Latest, Outputs},
     priority::{self, FullSpeed},
     screen::{self, SOUND_CHUNK, SOUND_RATE},
+    stuck::{Come, Watch},
 };
 
 /// The person closed the system's screen picker without choosing.
@@ -437,12 +438,15 @@ pub struct Engine {
     captures: AtomicU64,
     updates: async_channel::Sender<Update>,
     tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
-    /// Who takes in whose camera or screen (true). WebRTC gives someone who
-    /// comes back the same track again, so the one before has to go: it
-    /// would do everything twice, and blank the new video when it ends.
-    receiving: Mutex<HashMap<(String, bool), tokio::task::JoinHandle<()>>>,
+    /// Who takes in whose camera or screen (true), and where its pictures go.
+    /// WebRTC gives someone who comes back the same track again, so the one
+    /// before has to go: it would do everything twice, and blank the new video
+    /// when it ends.
+    receiving: Mutex<HashMap<(String, bool), (tokio::task::JoinHandle<()>, FrameSlot)>>,
     /// Who looks after how each track gets here, while it does.
     watching: Mutex<HashMap<TrackSid, tokio::task::JoinHandle<()>>>,
+    /// The tracks that had stopped coming and were asked for anew.
+    renewals: Mutex<HashMap<TrackSid, Renewal>>,
     /// Everyone's sound coming in: their identity, whether it's a shared
     /// screen's, and the track (for its volume).
     sounds: Mutex<Vec<(String, bool, RemoteAudioTrack)>>,
@@ -450,6 +454,19 @@ pub struct Engine {
     asked: Arc<Mutex<HashMap<TrackSid, Asked>>>,
     _full_speed: FullSpeed,
 }
+
+/// Asking anew for a track that has stopped coming.
+struct Renewal {
+    /// How often in a row it has been.
+    tries: u32,
+    /// Since when, until the new one is there. The window isn't told that the
+    /// old one is gone, and goes on showing the last picture.
+    since: Option<Instant>,
+}
+
+/// How long the server gets to let go of a track before it's asked for anew.
+/// If it hears of both at once, it takes that for no change at all.
+const LET_GO: Duration = Duration::from_millis(500);
 
 /// Test rigs without sound hardware send a tone and log what they hear.
 fn test_audio() -> bool {
@@ -550,6 +567,7 @@ impl Engine {
             updates: sender.clone(),
             tasks: Mutex::default(),
             watching: Mutex::default(),
+            renewals: Mutex::default(),
             receiving: Mutex::default(),
             sounds: Mutex::default(),
             asked: Arc::default(),
@@ -614,14 +632,28 @@ impl Engine {
                 }
                 RoomEvent::TrackSubscribed { track, publication, participant } => {
                     let identity = participant.identity().to_string();
-                    let watch = tokio::spawn(watch_decryption(track.clone(), identity.clone(), sender.clone()));
-                    self.watch(track.sid(), Some(watch));
+                    let (renewed, tries) = self.renewed(&track.sid());
+                    if let Some(since) = renewed {
+                        let source = publication.source();
+                        tracing::info!(%identity, ?source, "coming again after {} ms", since.elapsed().as_millis());
+                    }
+                    let watch = self.clone().look_after(track.clone(), publication.clone(), participant, tries);
+                    self.watch(track.sid(), Some(tokio::spawn(watch)));
                     match track {
                         RemoteTrack::Video(video) => {
                             let screen = publication.source() == TrackSource::Screenshare;
-                            let slot = FrameSlot::default();
-                            self.stop_receiving(&identity, screen);
-                            send(Update::VideoStarted { identity: identity.clone(), screen, slot: slot.clone() }).await;
+                            // The window still has the one of before a renewal.
+                            let before = self.stop_receiving(&identity, screen).filter(|_| renewed.is_some());
+                            let slot = before.clone().unwrap_or_default();
+                            if before.is_none() {
+                                let slot = slot.clone();
+                                send(Update::VideoStarted { identity: identity.clone(), screen, slot }).await;
+                            }
+                            // The server has forgotten which size was enough.
+                            let quality = self.asked.lock().unwrap().get(&video.sid()).and_then(|asked| asked.quality);
+                            if let Some(quality) = quality {
+                                publication.set_video_quality(quality);
+                            }
                             if publication.is_muted() {
                                 send(Update::VideoPaused { identity: identity.clone(), screen, paused: true }).await;
                             }
@@ -630,11 +662,11 @@ impl Engine {
                                 video,
                                 identity.clone(),
                                 screen,
-                                slot,
+                                slot.clone(),
                                 asked,
                                 sender.clone(),
                             ));
-                            self.receiving.lock().unwrap().insert((identity, screen), handle);
+                            self.receiving.lock().unwrap().insert((identity, screen), (handle, slot));
                         }
                         RemoteTrack::Audio(audio) => {
                             let screen = publication.source() == TrackSource::ScreenshareAudio;
@@ -644,7 +676,7 @@ impl Engine {
                                 audio.rtc_track().set_volume(self.level(&identity, screen));
                                 sounds.push((identity.clone(), screen, audio.clone()));
                             }
-                            if screen {
+                            if screen && renewed.is_none() {
                                 send(Update::ScreenSound { identity: identity.clone(), present: true }).await;
                             }
                             if test_audio() {
@@ -655,20 +687,21 @@ impl Engine {
                         }
                     }
                 }
-                RoomEvent::TrackUnsubscribed { track: RemoteTrack::Audio(audio), publication, participant } => {
-                    self.watch(audio.sid(), None);
-                    self.sounds.lock().unwrap().retain(|(_, _, track)| track.sid() != audio.sid());
-                    if publication.source() == TrackSource::ScreenshareAudio {
-                        send(Update::ScreenSound { identity: participant.identity().to_string(), present: false })
-                            .await;
+                RoomEvent::TrackUnsubscribed { track, publication, participant } => {
+                    let sid = track.sid();
+                    self.watch(sid.clone(), None);
+                    self.sounds.lock().unwrap().retain(|(_, _, track)| track.sid() != sid);
+                    if !self.is_renewing(&sid) {
+                        self.gone(&publication, &participant, &sender).await;
                     }
                 }
-                RoomEvent::TrackUnsubscribed { track: RemoteTrack::Video(video), publication, participant } => {
-                    self.watch(video.sid(), None);
-                    let screen = publication.source() == TrackSource::Screenshare;
-                    let identity = participant.identity().to_string();
-                    self.stop_receiving(&identity, screen);
-                    send(Update::VideoStopped { identity, screen }).await;
+                RoomEvent::TrackUnpublished { publication, participant } => {
+                    // It ended while it was being asked for anew.
+                    if self.is_renewing(&publication.sid()) {
+                        self.gone(&publication, &participant, &sender).await;
+                    }
+                    self.renewals.lock().unwrap().remove(&publication.sid());
+                    self.asked.lock().unwrap().remove(&publication.sid());
                 }
                 RoomEvent::TrackMuted { participant, publication } if publication.kind() == TrackKind::Audio => {
                     send(Update::Muted { identity: participant.identity().to_string(), muted: true }).await;
@@ -1209,9 +1242,154 @@ impl Engine {
         self.has_microphone
     }
 
-    fn stop_receiving(&self, identity: &str, screen: bool) {
-        if let Some(before) = self.receiving.lock().unwrap().remove(&(identity.to_owned(), screen)) {
-            before.abort();
+    /// Where the pictures went, if there were any.
+    fn stop_receiving(&self, identity: &str, screen: bool) -> Option<FrameSlot> {
+        let (before, slot) = self.receiving.lock().unwrap().remove(&(identity.to_owned(), screen))?;
+        before.abort();
+        Some(slot)
+    }
+
+    /// Tell the window that someone's camera, screen or its sound has ended.
+    async fn gone(
+        &self,
+        publication: &RemoteTrackPublication,
+        participant: &RemoteParticipant,
+        sender: &async_channel::Sender<Update>,
+    ) {
+        let (identity, source) = (participant.identity().to_string(), publication.source());
+        let update = if publication.kind() == TrackKind::Video {
+            let screen = source == TrackSource::Screenshare;
+            self.stop_receiving(&identity, screen);
+            Update::VideoStopped { identity, screen }
+        } else if source == TrackSource::ScreenshareAudio {
+            Update::ScreenSound { identity, present: false }
+        } else {
+            return;
+        };
+        let _ = sender.send(update).await;
+    }
+
+    /// Whether this track is being asked for anew.
+    fn is_renewing(&self, track: &TrackSid) -> bool {
+        self.renewals.lock().unwrap().get(track).is_some_and(|renewal| renewal.since.is_some())
+    }
+
+    /// This track is here: since when it was being asked for anew, if it was,
+    /// and how often in a row that has been.
+    fn renewed(&self, track: &TrackSid) -> (Option<Instant>, u32) {
+        match self.renewals.lock().unwrap().get_mut(track) {
+            Some(renewal) => (renewal.since.take(), renewal.tries),
+            None => (None, 0),
+        }
+    }
+
+    /// Ask anew for a track that has stopped coming, until it's here or gone
+    /// for good.
+    async fn renew(self: Arc<Self>, publication: RemoteTrackPublication) {
+        let sid = publication.sid();
+        let mut patience = Duration::from_secs(5);
+        while self.is_renewing(&sid) {
+            publication.set_subscribed(false);
+            tokio::time::sleep(LET_GO).await;
+            if !self.is_renewing(&sid) {
+                break;
+            }
+            publication.set_subscribed(true);
+            tokio::time::sleep(patience).await;
+            patience = (patience * 2).min(Duration::from_secs(60));
+        }
+    }
+
+    /// Looks after how a track gets here: the log is told how well, the window
+    /// whether it can be decrypted, and once nothing comes of it any more it's
+    /// asked for anew.
+    ///
+    /// This WebRTC build doesn't report media it can't decrypt, but the counters
+    /// show it: packets keep arriving and nothing decodes.
+    async fn look_after(
+        self: Arc<Self>,
+        track: RemoteTrack,
+        publication: RemoteTrackPublication,
+        participant: RemoteParticipant,
+        tries: u32,
+    ) {
+        let identity = participant.identity().to_string();
+        let audio = matches!(track, RemoteTrack::Audio(_));
+        let mut interval = tokio::time::interval(Duration::from_secs(2));
+        let mut last: Option<(u64, u64)> = None;
+        let mut told = InboundRtpStats::default();
+        let mut told_at = Instant::now();
+        let mut tell = Instant::now() + tell_every().min(Duration::from_secs(15));
+        let mut reported = None;
+        let mut watch = Watch::new(patience(&publication), tries, Instant::now());
+        loop {
+            interval.tick().await;
+            let Ok(stats) = track.get_stats().await else { continue };
+            let mut answers = answers(&stats);
+            let inbound = stats.into_iter().find_map(|stat| match stat {
+                RtcStats::InboundRtp(inbound) => Some(inbound),
+                _ => None,
+            });
+            if inbound.is_none() {
+                // Nothing has come of it yet, so it doesn't know its connection.
+                let Ok(all) = self.room.get_stats().await else { continue };
+                answers = self::answers(&all.publisher_stats) + self::answers(&all.subscriber_stats);
+            }
+            let inbound = inbound.unwrap_or_default();
+            let now = Instant::now();
+            if now >= tell {
+                if audio && let Some(arrived) = arrived(&told, &inbound) {
+                    tracing::info!(%identity, "sound arriving: {arrived}");
+                }
+                if !audio && let Some(seen) = seen(&told, &inbound, told_at.elapsed()) {
+                    tracing::info!(%identity, "video arriving: {seen}");
+                }
+                told = inbound.clone();
+                told_at = now;
+                tell = told_at + tell_every();
+            }
+            let packets = inbound.received.packets_received;
+            let decoded = if audio {
+                inbound.inbound.total_samples_received.saturating_sub(inbound.inbound.concealed_samples)
+            } else {
+                inbound.inbound.frames_decoded.into()
+            };
+            // Quiet senders send almost nothing; only judge a steady stream.
+            if let Some((last_packets, last_decoded)) = last
+                && packets.saturating_sub(last_packets) >= 20
+            {
+                let ok = decoded > last_decoded;
+                if reported != Some(ok) {
+                    reported = Some(ok);
+                    if !ok {
+                        tracing::warn!(%identity, "media arriving but none of it decrypts");
+                    }
+                    if self.updates.send(Update::Encryption { identity: identity.clone(), ok }).await.is_err() {
+                        break;
+                    }
+                }
+            }
+            last = Some((packets, decoded));
+
+            if publication.is_muted()
+                || self.room.connection_state() != ConnectionState::Connected
+                || participant.connection_quality() == ConnectionQuality::Lost
+            {
+                watch.rest(now);
+            }
+            let come = Come {
+                bytes: inbound.inbound.bytes_received,
+                pictures: (!audio).then_some(inbound.inbound.frames_decoded),
+                answers,
+            };
+            if let Some(tries) = watch.look(come, now) {
+                let source = publication.source();
+                tracing::warn!(%identity, ?source, tries, "nothing comes of it any more, asking for it anew");
+                self.renewals.lock().unwrap().insert(track.sid(), Renewal { tries, since: Some(now) });
+                let renewal = tokio::spawn(self.clone().renew(publication));
+                self.tasks.lock().unwrap().push(renewal);
+                break;
+            }
         }
     }
 
@@ -1278,7 +1456,7 @@ impl Engine {
         for handle in self.tasks.lock().unwrap().drain(..) {
             handle.abort();
         }
-        for (_, handle) in self.receiving.lock().unwrap().drain() {
+        for (_, (handle, _)) in self.receiving.lock().unwrap().drain() {
             handle.abort();
         }
         for (_, handle) in self.watching.lock().unwrap().drain() {
@@ -1370,59 +1548,24 @@ async fn receive_video(
     let _ = sender.send(Update::VideoStopped { identity, screen }).await;
 }
 
-/// This WebRTC build doesn't report media it can't decrypt, so watch for it
-/// directly: packets keep arriving but nothing decodes.
-async fn watch_decryption(track: RemoteTrack, identity: String, sender: async_channel::Sender<Update>) {
-    let audio = matches!(track, RemoteTrack::Audio(_));
-    let mut interval = tokio::time::interval(std::time::Duration::from_secs(2));
-    let mut last: Option<(u64, u64)> = None;
-    let mut told = InboundRtpStats::default();
-    let mut told_at = Instant::now();
-    let mut tell = Instant::now() + tell_every().min(Duration::from_secs(15));
-    let mut reported = None;
-    loop {
-        interval.tick().await;
-        let Ok(stats) = track.get_stats().await else { continue };
-        let Some(inbound) = stats.into_iter().find_map(|stat| match stat {
-            RtcStats::InboundRtp(inbound) => Some(inbound),
-            _ => None,
-        }) else {
-            continue;
-        };
-        if Instant::now() >= tell {
-            if audio && let Some(arrived) = arrived(&told, &inbound) {
-                tracing::info!(%identity, "sound arriving: {arrived}");
-            }
-            if !audio && let Some(seen) = seen(&told, &inbound, told_at.elapsed()) {
-                tracing::info!(%identity, "video arriving: {seen}");
-            }
-            told = inbound.clone();
-            told_at = Instant::now();
-            tell = told_at + tell_every();
-        }
-        let packets = inbound.received.packets_received;
-        let decoded = if audio {
-            inbound.inbound.total_samples_received.saturating_sub(inbound.inbound.concealed_samples)
-        } else {
-            inbound.inbound.frames_decoded.into()
-        };
-        // Quiet senders send almost nothing; only judge a steady stream.
-        if let Some((last_packets, last_decoded)) = last
-            && packets.saturating_sub(last_packets) >= 20
-        {
-            let ok = decoded > last_decoded;
-            if reported != Some(ok) {
-                reported = Some(ok);
-                if !ok {
-                    tracing::warn!(%identity, "media arriving but none of it decrypts");
-                }
-                if sender.send(Update::Encryption { identity: identity.clone(), ok }).await.is_err() {
-                    break;
-                }
-            }
-        }
-        last = Some((packets, decoded));
-    }
+/// How often the call server has answered whether it's still there.
+fn answers(stats: &[RtcStats]) -> u64 {
+    let pairs = stats.iter().filter_map(|stat| match stat {
+        RtcStats::CandidatePair(pair) => Some(pair.candidate_pair.responses_received),
+        _ => None,
+    });
+    pairs.sum()
+}
+
+/// How long nothing may come of a track before it's asked for anew.
+fn patience(publication: &RemoteTrackPublication) -> Duration {
+    Duration::from_millis(match publication.source() {
+        // A phone's screen sends nothing while it's still.
+        TrackSource::Screenshare if !publication.mime_type().eq_ignore_ascii_case("video/vp9") => 30_000,
+        // A computer's sends its last picture again every second.
+        TrackSource::Screenshare | TrackSource::Camera => 3_500,
+        _ => 6_000,
+    })
 }
 
 /// How often the log says how sound and video are getting there.
