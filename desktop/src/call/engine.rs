@@ -1341,7 +1341,7 @@ impl Engine {
             }
 
             if publication.is_muted()
-                || (!audio && *self.most.lock().unwrap() == Most::Nothing)
+                || (!audio && self.wants(&track.sid()).min(*self.most.lock().unwrap()) == Most::Nothing)
                 || self.room.connection_state() != ConnectionState::Connected
                 || participant.connection_quality() == ConnectionQuality::Lost
             {
@@ -1381,9 +1381,9 @@ impl Engine {
     }
 
     /// Ask for someone's camera or screen no bigger than it's shown, at `size`
-    /// pixels on its shorter side: small tiles then cost little to receive and
-    /// decode, and once nobody needs the big picture its sender stops making
-    /// it. Bigger at once, smaller only after a while.
+    /// pixels on its shorter side (0: nobody sees it): small tiles then cost
+    /// little to receive and decode, and once nobody needs the big picture its
+    /// sender stops making it. Bigger at once, smaller only after a while.
     pub fn set_shown_size(&self, identity: &str, screen: bool, size: i32) {
         let _runtime = crate::rt::runtime().enter();
         let Some(participant) = self.room.remote_participants().remove(&ParticipantIdentity::from(identity.to_owned()))
@@ -1395,15 +1395,22 @@ impl Engine {
             if publication.source() != source || !publication.is_subscribed() {
                 continue;
             }
-            if publication.simulcasted() && !is_phones_screen(&publication) {
-                let mut all = self.asked.lock().unwrap();
-                let asked = all.entry(sid).or_default();
+            let now = Instant::now();
+            let mut all = self.asked.lock().unwrap();
+            let asked = all.entry(sid).or_default();
+            if size == 0 {
+                asked.want(Most::Nothing, screen, now);
+            } else if publication.simulcasted() && !is_phones_screen(&publication) {
                 let TrackDimension(width, height) = publication.dimension();
                 if !screen && width.min(height) > 0 {
                     asked.is(width.min(height) as i32);
                 }
-                asked.shown(size, screen, Instant::now());
+                asked.shown(size, screen, now);
+            } else {
+                // There's nothing smaller.
+                asked.want(Most::Whole, screen, now);
             }
+            drop(all);
             self.ask_for(&publication);
         }
     }
@@ -1423,12 +1430,20 @@ impl Engine {
         publication.request_video(quality, pictures);
     }
 
+    /// How much of a video there's a use for.
+    fn wants(&self, video: &TrackSid) -> Most {
+        self.asked.lock().unwrap().get(video).map(Asked::wanted).unwrap_or_default()
+    }
+
     /// The cameras and screens that are coming in.
     fn videos(&self) -> Vec<RemoteTrackPublication> {
         let participants = self.room.remote_participants();
         let all = participants.values().flat_map(|participant| participant.track_publications().into_values());
         all.filter(|publication| {
-            publication.kind() == TrackKind::Video && publication.is_subscribed() && !publication.is_muted()
+            publication.kind() == TrackKind::Video
+                && publication.is_subscribed()
+                && !publication.is_muted()
+                && self.wants(&publication.sid()) > Most::Nothing
         })
         .collect()
     }

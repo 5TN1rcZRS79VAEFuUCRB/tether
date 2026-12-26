@@ -954,12 +954,12 @@ impl CallWindow {
     }
 
     /// The shorter side of someone's picture (or shared screen) as shown on the display, in the
-    /// display's own pixels; 0 when it isn't visible. Phones held upright
+    /// display's own pixels; 0 when nobody can see it. Phones held upright
     /// send tall pictures, so go by the picture's real shape.
     pub fn shown_size(&self, identity: &str, screen: bool) -> i32 {
         let tiles = self.tiles.borrow();
         let tile = if screen { tiles.get(&format!("{identity}#screen")) } else { tiles.get(identity) };
-        let Some(tile) = tile.filter(|tile| tile.child.is_mapped()) else { return 0 };
+        let Some(tile) = tile.filter(|tile| tile.child.is_mapped() && !out_of_sight(&tile.child)) else { return 0 };
         let (width, height) = (tile.child.width(), tile.child.height());
         let aspect = tile.picture.paintable().map(|picture| picture.intrinsic_aspect_ratio());
         // Until the first one is here it could be any shape: rather too big.
@@ -1197,6 +1197,14 @@ pub fn texture(frame: Frame) -> gdk::MemoryTexture {
         &bytes,
         frame.width as usize * 4,
     )
+}
+
+/// Whether nobody can see this one's window: it's minimised, on another
+/// workspace, or behind the lock screen.
+fn out_of_sight(widget: &impl IsA<gtk::Widget>) -> bool {
+    let Some(window) = widget.root().and_downcast::<gtk::Window>() else { return true };
+    let state = window.surface().and_downcast::<gdk::Toplevel>().map(|surface| surface.state());
+    window.is_suspended() || state.is_some_and(|state| state.contains(gdk::ToplevelState::MINIMIZED))
 }
 
 /// The shorter side of a picture that fits whole into a tile.

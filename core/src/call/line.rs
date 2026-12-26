@@ -619,9 +619,16 @@ impl Line {
                 self.gauge.forget(now);
             }
         } else {
-            if are_there(&look.videos, self.most) {
+            let missing = if wanted(&look.videos) == Most::Nothing {
+                // Nobody looks.
+                true
+            } else if are_there(&look.videos, self.most) {
                 self.missing = None;
-            } else if now - *self.missing.get_or_insert(now) < HELD_BACK_FOR {
+                false
+            } else {
+                now - *self.missing.get_or_insert(now) < HELD_BACK_FOR
+            };
+            if missing {
                 // What comes says nothing about what's to come.
                 self.raised.iter_mut().for_each(|raised| raised.at = now);
                 self.well = now;
@@ -867,6 +874,8 @@ mod tests {
         waiting: f64,
         /// The share that gets lost anyway.
         noise: f64,
+        /// Whether anybody looks.
+        shown: bool,
         /// The share of what a game takes that this takes.
         moves: f64,
         /// How long the server's answers wait before an upload, and everything
@@ -898,6 +907,7 @@ mod tests {
                 queue,
                 waiting: 0.0,
                 noise: 0.0,
+                shown: true,
                 moves: 1.0,
                 upload: 0.0,
                 others: 0.0,
@@ -921,7 +931,7 @@ mod tests {
             if self.most < self.comes || self.held_back.is_none_or(|until| self.now >= until) {
                 self.comes = self.most;
             }
-            let videos = vec![screen(self.comes)];
+            let videos = if self.shown { vec![screen(self.comes)] } else { vec![] };
             let (voice, video) = (0.2e6 * seconds, takes(&videos, self.comes) * self.moves * seconds);
             let sent = voice + video;
             let too_much = (self.waiting + sent - (self.room * seconds + self.queue)).max(0.0);
@@ -1052,6 +1062,22 @@ mod tests {
         let asked = net.run(45);
         assert!(share(&asked, Most::Half) > 0.5 && share(&asked, Most::Whole) == 0.0, "{asked:?}");
         assert!(net.run(3).last() < Some(&Most::Half));
+    }
+
+    #[test]
+    fn nothing_works_out_while_nobody_looks() {
+        let mut net = Net::new(1.6e6, 2e6);
+        net.run(12);
+        assert_eq!(net.most, Most::Quarter);
+        assert!((0..200).any(|_| net.step() == Most::Half));
+        // For a few seconds there's room for it.
+        net.room = 50e6;
+        net.run(5);
+        net.shown = false;
+        assert_eq!(share(&net.run(600), Most::Half), 1.0);
+        assert_eq!(net.line.known(net.now).works, Most::Quarter);
+        (net.shown, net.room) = (true, 1.6e6);
+        assert!(net.run(5).last() < Some(&Most::Half));
     }
 
     #[test]

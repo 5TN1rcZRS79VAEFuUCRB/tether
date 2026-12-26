@@ -588,7 +588,8 @@ mod tests {
         assert_eq!(call.asks(1), [Some(CallSize::High)]);
         // Tether is in the background.
         call.screen.shown = Some(0);
-        assert_eq!(call.asks(5), [None]);
+        assert_eq!(call.asks(8), [], "for a moment perhaps");
+        assert_eq!(call.asks(4), [None]);
         assert_eq!(call.stops(600), None, "nothing is meant to come");
         call.screen.shown = Some(1080);
         assert_eq!(call.asks(1), [Some(CallSize::High)]);
@@ -602,7 +603,7 @@ mod tests {
         call.asks(10);
         call.screen.shown = Some(0);
         assert_eq!(at_once(&mut call, 0), None, "it may be back right away");
-        assert_eq!(call.asks(5), [None]);
+        assert_eq!(call.asks(12), [None]);
         assert_eq!(at_once(&mut call, 400), Some(Some(CallSize::Medium)));
         call.screen.shown = Some(400);
         assert_eq!(call.asks(5), []);
@@ -642,7 +643,7 @@ mod tests {
         call.screen.shown = Some(200);
         assert_eq!(call.asks(10), [Some(CallSize::High)]);
         call.screen.shown = Some(0);
-        assert_eq!(call.asks(5), [None]);
+        assert_eq!(call.asks(12), [None]);
     }
 
     #[test]

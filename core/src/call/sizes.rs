@@ -37,8 +37,11 @@ impl Most {
     }
 }
 
-/// How long a video must be shown small before a smaller one is asked for.
+/// How long a video must be shown small before a smaller one is asked for, and
+/// out of sight before none is. To see it again its sender has to make a whole
+/// picture, for everyone, which isn't worth it for a glance elsewhere.
 const SMALLER_AFTER: Duration = Duration::from_secs(3);
+const NONE_AFTER: Duration = Duration::from_secs(10);
 
 /// How much is asked for of one video: all of it, half or a quarter.
 #[derive(Default)]
@@ -62,13 +65,15 @@ impl Asked {
     /// connection, the whole is taken for smaller, too, and at worst more is
     /// asked for than needed.
     pub fn arrives(&mut self, size: i32) {
-        self.whole = size
-            * match self.told {
-                Some(Most::Quarter | Most::Few) => 4,
-                Some(Most::Half) => 2,
-                _ => 1,
-            };
         self.comes = size;
+        let parts = match self.told {
+            // It was asked for before that.
+            Some(Most::Nothing) => return,
+            Some(Most::Quarter | Most::Few) => 4,
+            Some(Most::Half) => 2,
+            Some(Most::Whole) | None => 1,
+        };
+        self.whole = size * parts;
         // Half or a quarter of it is more likely to be the connection's fault
         // than a window that has shrunk by just that much.
         let held_back = [2, 4].iter().any(|part| (self.best / part - size).abs() <= 1);
@@ -90,6 +95,10 @@ impl Asked {
     /// It's shown at `size` now, on its shorter side.
     pub fn shown(&mut self, size: i32, screen: bool, now: Instant) {
         if !self.known() {
+            if self.wanted == Some(Most::Nothing) {
+                // Whatever size it is, somebody looks now.
+                self.want(Most::Whole, screen, now);
+            }
             return;
         }
         // Cameras may be stretched a little; small text can't.
@@ -114,7 +123,8 @@ impl Asked {
             // said.
             None => enough == Most::Nothing || (screen && enough != Most::Whole && self.comes > 0),
         };
-        if less && now - *self.smaller.get_or_insert(now) < SMALLER_AFTER {
+        let patience = if enough == Most::Nothing { NONE_AFTER } else { SMALLER_AFTER };
+        if less && now - *self.smaller.get_or_insert(now) < patience {
             return;
         }
         self.smaller = None;
@@ -241,7 +251,7 @@ mod tests {
     fn what_nobody_sees_isnt_asked_for() {
         let mut shown = Shown::new(720);
         let mut want = |enough| {
-            shown.now += Duration::from_secs(2);
+            shown.now += NONE_AFTER / 2;
             shown.asked.want(enough, false, shown.now);
             shown.asked.ask(Most::Whole)
         };
@@ -249,6 +259,23 @@ mod tests {
         assert_eq!(want(Most::Nothing), None);
         assert_eq!(want(Most::Nothing), Some(Most::Nothing));
         assert_eq!(want(Most::Whole), Some(Most::Whole), "at once");
+        assert_eq!(want(Most::Nothing), None);
+        assert_eq!(want(Most::Whole), None, "it was just a glance elsewhere");
+        assert_eq!(want(Most::Nothing), None);
+    }
+
+    #[test]
+    fn what_never_came_is_asked_for_once_somebody_looks() {
+        let mut asked = Asked::default();
+        let start = Instant::now();
+        asked.want(Most::Nothing, true, start);
+        asked.want(Most::Nothing, true, start + NONE_AFTER);
+        assert_eq!(asked.ask(Most::Whole), Some(Most::Nothing));
+        // The last of what came by itself.
+        asked.arrives(540);
+        assert!(!asked.known());
+        asked.shown(500, true, start + NONE_AFTER * 2);
+        assert_eq!(asked.ask(Most::Whole), Some(Most::Whole));
     }
 
     #[test]

@@ -27,9 +27,9 @@ final class CallTests: XCTestCase {
         show(video, width: 380)
         try await waitFor("the biggest pictures", video) { $0.frameHeight == 720 }
 
-        // Out of sight, after a few seconds nothing of it comes any more.
+        // Out of sight, after ten seconds nothing of it comes any more.
         show(nil)
-        try await Task.sleep(for: .seconds(6))
+        try await Task.sleep(for: .seconds(13))
         let before = pictures(video)
         try await Task.sleep(for: .seconds(3))
         XCTAssertEqual(pictures(video), before)
