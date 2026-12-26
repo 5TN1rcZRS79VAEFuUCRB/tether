@@ -1,5 +1,5 @@
-//! Settings: your account, what notifies you, and how calls hear you and you
-//! hear them.
+//! Settings: your account, how Tether looks, what notifies you, and how calls
+//! hear you and you hear them.
 
 use std::{
     cell::{Cell, RefCell},
@@ -15,21 +15,23 @@ use gtk::{
 use tether_core::{Device, Event};
 use tokio::sync::broadcast::error::RecvError;
 
-use crate::{autostart, call, clock, dialogs, microphone, notify, people, pictures, rt, ui::Ui, zoom::px};
+use crate::{autostart, call, clock, dialogs, look, microphone, notify, people, pictures, rt, ui::Ui, zoom::px};
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Page {
     Account,
+    Look,
     Notifications,
-    Sound,
+    Calls,
 }
 
 impl Page {
     fn name(self) -> &'static str {
         match self {
             Self::Account => "account",
+            Self::Look => "look",
             Self::Notifications => "notifications",
-            Self::Sound => "sound",
+            Self::Calls => "calls",
         }
     }
 }
@@ -37,34 +39,139 @@ impl Page {
 const PRIVACY: &str = "https://github.com/5TN1rcZRS79VAEFuUCRB/tether/blob/main/PRIVACY.md";
 const TERMS: &str = "https://github.com/5TN1rcZRS79VAEFuUCRB/tether/blob/main/TERMS.md";
 
+/// The window: what there is on the left (above, in a narrow one), and beside
+/// it what can be set.
 pub fn show(ui: &Rc<Ui>, open: Page) {
-    let dialog = adw::PreferencesDialog::builder()
+    let dialog = adw::Dialog::builder()
         .title("Settings")
-        .content_width(px(560))
-        .content_height(px(680))
-        .search_enabled(true)
+        .content_width(px(700))
+        .content_height(px(600))
+        // Without a least size it couldn't tell when it's narrow.
+        .width_request(px(320))
+        .height_request(px(280))
         .build();
+    dialog.add_css_class("settings");
+    let title = gtk::Label::builder().xalign(0.0).hexpand(true).css_classes(["settings-title"]).build();
+    let close = gtk::Button::builder()
+        .icon_name("window-close-symbolic")
+        .tooltip_text("Close")
+        .valign(gtk::Align::Center)
+        .css_classes(["flat"])
+        .build();
+    close.connect_clicked(clone!(
+        #[weak]
+        dialog,
+        move |_| {
+            dialog.close();
+        }
+    ));
+    let top = gtk::Box::new(gtk::Orientation::Horizontal, px(8));
+    top.add_css_class("settings-top");
+    top.append(&title);
+    top.append(&close);
+    let pages = gtk::Stack::builder().vexpand(true).hexpand(true).build();
+    let right = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    right.append(&top);
+    right.append(&pages);
+
+    let list = gtk::Box::new(gtk::Orientation::Vertical, px(2));
+    list.add_css_class("settings-list");
     let calls = ui.calls.clone();
-    for (page, title, icon, content) in [
-        (Page::Account, "Account", "avatar-default-symbolic", account(ui, &dialog)),
-        (Page::Notifications, "Notifications", "preferences-system-notifications-symbolic", notify::settings_page(ui)),
+    let mut tabs: Vec<gtk::ToggleButton> = Vec::new();
+    for (page, name, icon, content) in [
+        (Page::Account, "You", "avatar-default-symbolic", account(ui, &dialog)),
+        (Page::Look, "Look", "applications-graphics-symbolic", look::settings_page()),
         (
-            Page::Sound,
-            "Sound",
-            "audio-volume-high-symbolic",
+            Page::Calls,
+            "Calls",
+            "audio-headphones-symbolic",
             microphone::page(move |change| calls.sound_changed(change)),
         ),
+        (Page::Notifications, "Notifications", "preferences-system-notifications-symbolic", notify::settings_page(ui)),
     ] {
-        if page == Page::Sound {
+        if page == Page::Calls {
             content.add(&call::keys::group(ui));
         }
-        content.set_title(title);
-        content.set_icon_name(Some(icon));
-        content.set_name(Some(page.name()));
-        dialog.add(&content);
+        pages.add_named(&content, Some(page.name()));
+        let inside = gtk::Box::new(gtk::Orientation::Horizontal, px(10));
+        inside.append(&gtk::Image::from_icon_name(icon));
+        inside.append(&gtk::Label::new(Some(name)));
+        let tab = gtk::ToggleButton::builder().child(&inside).css_classes(["flat"]).build();
+        tab.set_group(tabs.first());
+        tab.connect_active_notify(clone!(
+            #[weak]
+            pages,
+            #[weak]
+            title,
+            move |tab| {
+                if tab.is_active() {
+                    pages.set_visible_child_name(page.name());
+                    title.set_label(name);
+                }
+            }
+        ));
+        tab.set_active(page == open);
+        list.append(&tab);
+        tabs.push(tab);
     }
-    dialog.set_visible_page_name(open.name());
+    let both = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    both.append(&list);
+    both.append(&right);
+
+    let narrow = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
+        adw::BreakpointConditionLengthType::MaxWidth,
+        580.0,
+        adw::LengthUnit::Sp,
+    ));
+    let arrange = Rc::new(clone!(
+        #[weak]
+        both,
+        #[weak]
+        list,
+        move |narrow: bool| {
+            let (outside, inside) = if narrow {
+                (gtk::Orientation::Vertical, gtk::Orientation::Horizontal)
+            } else {
+                (gtk::Orientation::Horizontal, gtk::Orientation::Vertical)
+            };
+            both.set_orientation(outside);
+            list.set_orientation(inside);
+            list.set_homogeneous(narrow);
+            if narrow {
+                list.add_css_class("narrow");
+            } else {
+                list.remove_css_class("narrow");
+            }
+            for tab in &tabs {
+                if let Some(inside) = tab.child().and_downcast::<gtk::Box>() {
+                    inside.set_orientation(outside);
+                    inside.set_spacing(if narrow { px(3) } else { px(10) });
+                }
+            }
+        }
+    ));
+    narrow.connect_apply(clone!(
+        #[strong]
+        arrange,
+        move |_| arrange(true)
+    ));
+    narrow.connect_unapply(move |_| arrange(false));
+    dialog.add_breakpoint(narrow);
+
+    let all = adw::NavigationView::new();
+    all.add(&adw::NavigationPage::builder().title("Settings").child(&both).build());
+    let toasts = adw::ToastOverlay::new();
+    toasts.set_child(Some(&all));
+    dialog.set_child(Some(&toasts));
     dialog.present(Some(&ui.window));
+}
+
+/// Another page over the ones of the settings, with a way back.
+fn push(dialog: &adw::Dialog, page: &adw::NavigationPage) {
+    let toasts = dialog.child().and_downcast::<adw::ToastOverlay>();
+    if let Some(all) = toasts.and_then(|toasts| toasts.child()).and_downcast::<adw::NavigationView>() {
+        all.push(page);
+    }
 }
 
 /// A row to press, with an icon.
@@ -78,12 +185,14 @@ fn onward(row: &adw::ActionRow) {
     row.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
 }
 
-fn say(dialog: &adw::PreferencesDialog, text: &str) {
+fn say(dialog: &adw::Dialog, text: &str) {
     tracing::info!(text, "toast");
-    dialog.add_toast(dialogs::toast(text));
+    if let Some(toasts) = dialog.child().and_downcast::<adw::ToastOverlay>() {
+        toasts.add_toast(dialogs::toast(text));
+    }
 }
 
-fn account(ui: &Rc<Ui>, dialog: &adw::PreferencesDialog) -> adw::PreferencesPage {
+fn account(ui: &Rc<Ui>, dialog: &adw::Dialog) -> adw::PreferencesPage {
     let account = ui.client.account();
     let page = adw::PreferencesPage::new();
 
@@ -147,7 +256,7 @@ fn account(ui: &Rc<Ui>, dialog: &adw::PreferencesDialog) -> adw::PreferencesPage
         ui,
         #[weak]
         dialog,
-        move |_| dialog.push_subpage(&blocked_page(&ui, &dialog))
+        move |_| push(&dialog, &blocked_page(&ui, &dialog))
     ));
     privacy.add(&blocked);
     for (title, icon, address) in
@@ -210,7 +319,7 @@ fn account(ui: &Rc<Ui>, dialog: &adw::PreferencesDialog) -> adw::PreferencesPage
 /// Your devices, each of the others with a button to sign it out.
 struct Devices {
     ui: Weak<Ui>,
-    dialog: glib::WeakRef<adw::PreferencesDialog>,
+    dialog: glib::WeakRef<adw::Dialog>,
     group: adw::PreferencesGroup,
     link: adw::ActionRow,
     sign_out: adw::ActionRow,
@@ -220,7 +329,7 @@ struct Devices {
 }
 
 impl Devices {
-    fn new(ui: &Rc<Ui>, dialog: &adw::PreferencesDialog, sign_out: &adw::ActionRow) -> Rc<Self> {
+    fn new(ui: &Rc<Ui>, dialog: &adw::Dialog, sign_out: &adw::ActionRow) -> Rc<Self> {
         let group = adw::PreferencesGroup::builder().title("Devices").build();
         let link = row("Link a Device", "list-add-symbolic");
         link.set_subtitle("Use Tether on your phone or another computer too");
@@ -378,7 +487,7 @@ impl Devices {
 }
 
 /// Your picture, which a click changes.
-fn portrait(ui: &Rc<Ui>, dialog: &adw::PreferencesDialog, me: &str, username: &str) -> gtk::Widget {
+fn portrait(ui: &Rc<Ui>, dialog: &adw::Dialog, me: &str, username: &str) -> gtk::Widget {
     let avatar = pictures::avatar(112, username, ui.picture(me).as_ref());
     let badge = gtk::Image::builder()
         .icon_name("camera-photo-symbolic")
@@ -464,7 +573,7 @@ fn portrait(ui: &Rc<Ui>, dialog: &adw::PreferencesDialog, me: &str, username: &s
     column.upcast()
 }
 
-async fn change_username(ui: Rc<Ui>, dialog: adw::PreferencesDialog, row: adw::ActionRow) {
+async fn change_username(ui: Rc<Ui>, dialog: adw::Dialog, row: adw::ActionRow) {
     let current = ui.client.username();
     let wanted = dialogs::ask_username(
         &dialog,
@@ -487,7 +596,7 @@ async fn change_username(ui: Rc<Ui>, dialog: adw::PreferencesDialog, row: adw::A
 }
 
 /// Set a recovery key up, replace it, or turn it off.
-fn recovery(ui: &Rc<Ui>, dialog: &adw::PreferencesDialog) -> adw::PreferencesGroup {
+fn recovery(ui: &Rc<Ui>, dialog: &adw::Dialog) -> adw::PreferencesGroup {
     let group = adw::PreferencesGroup::builder().title("Recovery Key").build();
     let status = adw::ActionRow::builder().title("Checking…").build();
     let icon = gtk::Image::from_icon_name("dialog-password-symbolic");
@@ -617,7 +726,7 @@ fn recovery(ui: &Rc<Ui>, dialog: &adw::PreferencesDialog) -> adw::PreferencesGro
 }
 
 /// Who's blocked, and letting them back in.
-fn blocked_page(ui: &Rc<Ui>, dialog: &adw::PreferencesDialog) -> adw::NavigationPage {
+fn blocked_page(ui: &Rc<Ui>, dialog: &adw::Dialog) -> adw::NavigationPage {
     let group = adw::PreferencesGroup::new();
     let page = adw::PreferencesPage::new();
     page.add(&group);

@@ -158,7 +158,7 @@ impl Thread {
 
     /// Something came or went at the lower end, and the line feels it.
     pub fn shake(&self, power: f64) {
-        if !self.is_mapped() || !super::moves(self) {
+        if !self.is_mapped() || !super::moves(self) || !super::has_lines() {
             return;
         }
         let Some(clock) = self.frame_clock() else { return };
@@ -176,7 +176,7 @@ impl Thread {
             }
             return;
         }
-        if imp.trembling.borrow().is_some() || !super::moves(self) {
+        if imp.trembling.borrow().is_some() || !super::moves(self) || !super::has_lines() {
             return;
         }
         // It's slow, so this is often enough.
@@ -514,6 +514,9 @@ mod imp {
         }
 
         fn draw_line(&self, snapshot: &gtk::Snapshot) {
+            if !super::super::has_lines() {
+                return;
+            }
             let obj = self.obj();
             let places = self.places.borrow();
             let mut drawn = self.drawn.borrow_mut();
@@ -637,6 +640,7 @@ mod imp {
             let zoom = px(100) as f32 / 100.0;
             let thick = THICK * zoom;
             match self.shape.get() {
+                Shape::Straight if !super::super::has_lines() => {}
                 Shape::Straight => {
                     let area = graphene::Rect::new((width - thick) / 2.0, 0.0, thick, height);
                     snapshot.append_color(&colour, &area);

@@ -7,6 +7,7 @@ mod knot;
 mod line;
 mod name;
 mod rope;
+mod settings;
 mod thread;
 mod wave;
 
@@ -19,6 +20,7 @@ pub use head::Head;
 pub use line::{Line, Rows, Seat, Tied};
 pub use name::name;
 pub use rope::{Mate, Rope};
+pub use settings::page as settings_page;
 pub use thread::{Bead, LINE, Piece, Reader, Thread};
 pub use wave::Wave;
 
@@ -34,10 +36,14 @@ thread_local! {
     static COLOURS: RefCell<Option<gtk::CssProvider>> = const { RefCell::new(None) };
     static MINE: Cell<Option<Hue>> = const { Cell::new(None) };
     static MOVES: Cell<bool> = const { Cell::new(true) };
+    static LINES: Cell<bool> = const { Cell::new(true) };
+    /// How big the words are where nobody changed that here (in Pango's units).
+    static USUAL_TEXT: Cell<i32> = const { Cell::new(TEXT * pango::SCALE) };
 }
 
 /// Before the first window.
 pub fn start(display: &gdk::Display) {
+    settings::load();
     let style = adw::StyleManager::for_display(display);
     style.set_color_scheme(adw::ColorScheme::ForceDark);
     if let Err(error) = font(display) {
@@ -69,8 +75,9 @@ pub fn moves(widget: &impl IsA<gtk::Widget>) -> bool {
     MOVES.get() && widget.settings().is_gtk_enable_animations()
 }
 
-pub fn set_moves(moves: bool) {
-    MOVES.set(moves);
+/// Whether a line joins the pictures in chats.
+pub fn has_lines() -> bool {
+    LINES.get()
 }
 
 /// This widget is somebody's (or a group's), and all in it.
@@ -107,9 +114,16 @@ fn font(display: &gdk::Display) -> Result<(), glib::Error> {
     let settings = gtk::Settings::for_display(display);
     whole_letters(&settings);
     let before = settings.gtk_font_name().map(|name| pango::FontDescription::from_string(&name).size());
-    let size = before.unwrap_or_default().max(TEXT * pango::SCALE);
-    settings.set_gtk_font_name(Some(&format!("{FAMILY} {}", f64::from(size) / f64::from(pango::SCALE))));
+    USUAL_TEXT.set(before.unwrap_or_default().max(TEXT * pango::SCALE));
+    resize_text();
     Ok(())
+}
+
+/// The words in the size that was chosen.
+fn resize_text() {
+    let Some(settings) = gtk::Settings::default() else { return };
+    let size = f64::from(USUAL_TEXT.get()) / f64::from(pango::SCALE) * settings::text();
+    settings.set_gtk_font_name(Some(&format!("{FAMILY} {size:.1}")));
 }
 
 /// Left to itself, GTK cuts the top row off of capitals and digits at about

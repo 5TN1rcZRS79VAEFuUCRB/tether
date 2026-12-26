@@ -104,6 +104,19 @@ check,
 radio {
     -gtk-icon-size: 14px;
 }
+toggle-group {
+    background-color: var(--ground);
+}
+toggle-group > toggle:checked {
+    background-color: var(--up3);
+    box-shadow: none;
+}
+/* Round, also where there's a mark beside it. */
+scale.marks-before:not(.marks-after) > trough > slider,
+scale.marks-after:not(.marks-before) > trough > slider {
+    border-radius: 999px;
+    transform: none;
+}
 entry,
 spinbutton {
     border-radius: 11px;
@@ -685,6 +698,54 @@ button.again {
 }
 row.button label {
     font-weight: 560;
+}
+row.button.suggested-action,
+row.button.suggested-action:hover {
+    background-color: var(--mine-ground);
+    color: var(--me);
+}
+row.button.destructive-action,
+row.button.destructive-action:hover {
+    background-color: transparent;
+    color: var(--bad);
+}
+/* Settings. */
+.settings-list {
+    min-width: 152px;
+    padding: 16px 10px;
+    background-color: var(--side);
+}
+.settings-list button {
+    min-height: 26px;
+    padding: 6px 12px;
+    border-radius: 10px;
+    color: var(--dim);
+    font-weight: 540;
+}
+.settings-list button image {
+    -gtk-icon-size: 18px;
+}
+.settings-list button:hover {
+    background-color: var(--up);
+}
+.settings-list button:checked {
+    background-color: var(--up2);
+    color: var(--ink);
+}
+.settings-list.narrow {
+    min-width: 0;
+    padding: 10px;
+}
+.settings-list.narrow button {
+    padding: 7px 0;
+    font-size: 0.85em;
+}
+.settings-top {
+    padding: 14px 12px 0 24px;
+}
+.settings-title {
+    font-size: 1.25em;
+    font-weight: 640;
 }
 .details-name {
     font-size: 1.36em;

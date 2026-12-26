@@ -445,6 +445,18 @@ pub fn about(parent: &impl IsA<gtk::Widget>) {
         .website("https://github.com/5TN1rcZRS79VAEFuUCRB/tether")
         .license_type(gtk::License::Agpl30Only)
         .build();
+    dialog.add_legal_section(
+        "Bricolage Grotesque, the typeface",
+        Some("© The Bricolage Grotesque Project Authors"),
+        gtk::License::Custom,
+        Some("<a href=\"https://openfontlicense.org\">SIL Open Font License 1.1</a>"),
+    );
+    dialog.add_legal_section(
+        "Lucide, the small signs",
+        Some("© Lucide Contributors, and for some of them © Cole Bemis"),
+        gtk::License::Custom,
+        Some("<a href=\"https://lucide.dev/license\">ISC License, and MIT for those from Feather</a>"),
+    );
     dialog.present(Some(parent));
 }
 
