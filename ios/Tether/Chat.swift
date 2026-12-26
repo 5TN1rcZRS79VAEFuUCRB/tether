@@ -1768,17 +1768,9 @@ private struct CopyLinks: View {
 
 private struct SelectTextView: View {
     let text: String
-    @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        NavigationStack {
-            SelectableText(text: text)
-                .ignoresSafeArea(edges: .bottom)
-                .navigationTitle("Select Text")
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
-        }
-        .presentationDetents([.medium, .large])
+        Page("Select Text") { SelectableText(text: text).ignoresSafeArea(edges: .bottom) }.window(.window, [.medium, .large])
     }
 }
 
@@ -1790,9 +1782,11 @@ private struct SelectableText: UIViewRepresentable {
     func makeUIView(context: Context) -> UITextView {
         let view = UITextView()
         view.isEditable = false
-        view.font = .preferredFont(forTextStyle: .body)
+        view.backgroundColor = .clear
+        view.textColor = Tone.ink.ui
+        view.font = .look(16)
         view.adjustsFontForContentSizeCategory = true
-        view.textContainerInset = UIEdgeInsets(top: 12, left: 12, bottom: 24, right: 12)
+        view.textContainerInset = UIEdgeInsets(top: 8, left: 13, bottom: 24, right: 13)
         view.text = text
         view.accessibilityIdentifier = "select text"
         Task {

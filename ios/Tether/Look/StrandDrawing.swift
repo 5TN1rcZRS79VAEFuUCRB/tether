@@ -17,6 +17,7 @@ struct StrandPiece: View {
     /// The middle of what the row has on the line, and where that ends.
     var from = 0.0
     var start = 0.0
+    @Environment(\.strung) private var strung
 
     var body: some View {
         GeometryReader { geometry in
@@ -34,6 +35,7 @@ struct StrandPiece: View {
                 )
             }
         }
+        .opacity(strung ? 1 : 0)
         .allowsHitTesting(false)
         .accessibilityHidden(true)
     }
@@ -44,11 +46,13 @@ struct StrandBeyond: View {
     /// Higher than any screen.
     static let long = 3000.0
     let hue: Hue
+    @Environment(\.strung) private var strung
 
     var body: some View {
         Rectangle().fill(hue.line)
             .frame(width: Strand.thick, height: Self.long)
             .padding(.leading, Strand.x - Strand.thick / 2)
+            .opacity(strung ? 1 : 0)
             .allowsHitTesting(false)
             .accessibilityHidden(true)
     }
@@ -57,6 +61,7 @@ struct StrandBeyond: View {
 /// The line wound round itself: a new day.
 struct Wound: View {
     let hue: Hue
+    @Environment(\.strung) private var strung
 
     var body: some View {
         ZStack {
@@ -71,6 +76,7 @@ struct Wound: View {
             .stroke(hue.line, style: StrokeStyle(lineWidth: 4.3, lineCap: .round))
         }
         .frame(width: 18, height: 20)
+        .opacity(strung ? 1 : 0)
         .accessibilityHidden(true)
     }
 }

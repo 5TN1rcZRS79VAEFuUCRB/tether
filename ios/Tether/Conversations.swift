@@ -470,8 +470,7 @@ private struct ConversationRow: View {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     Text(conversation.title).font(.look(16, .semibold)).foregroundStyle(.ink)
                     if conversation.muted {
-                        Image(sign: .bellOff).across(14).foregroundStyle(lit ? hue.soft : .faint)
-                            .accessibilityLabel(conversation.mutedNote ?? "Muted")
+                        Image(sign: .bellOff, says: conversation.mutedNote ?? "Muted").across(14).foregroundStyle(lit ? hue.soft : .faint)
                     }
                     Spacer(minLength: 8)
                     if !large { time }
@@ -483,7 +482,7 @@ private struct ConversationRow: View {
                         .lineLimit(large ? 2 : 1)
                     Spacer(minLength: 8)
                     if conversation.pinned {
-                        Image(sign: .pin).across(14).foregroundStyle(lit ? hue.soft : .faint).accessibilityLabel("Pinned")
+                        Image(sign: .pin, says: "Pinned").across(14).foregroundStyle(lit ? hue.soft : .faint)
                     }
                     if unread > 0 {
                         if conversation.mentioned { Count(text: "@", hue: hue).accessibilityLabel("Someone mentioned you") }
@@ -589,34 +588,45 @@ private struct NewChatView: View {
     @State private var username = ""
     @State private var busy = false
     @State private var error: String?
+    @FocusState private var focused: Bool
 
     var body: some View {
-        EntrySheet(title: "New Chat", action: "Start", ready: isUsername(typed), busy: busy, submit: submit) {
-            Section {
-                TextField("Their Username", text: $username)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .submitLabel(.go)
-                    .onSubmit(submit)
-            } footer: {
-                ErrorText(error)
-            }
-            Section {
-                Button("New Group", systemImage: "person.2", action: onGroup)
-                ShareLink(item: client.invitation()) { Label("Invite a Friend", systemImage: "square.and.arrow.up") }
-            }
-            let found = known.filter { typed.isEmpty || $0.username.contains(typed) }
-            if !found.isEmpty {
-                Section("People You Know") {
-                    ForEach(found, id: \.userId) { person in
-                        Button { start(person.username) } label: {
-                            PersonLabel(name: person.username, initial: person.username, picture: model.picture(person.userId))
+        let found = known.filter { typed.isEmpty || $0.username.contains(typed) }
+        Page("New Chat", .cancel, busy: busy) {
+            Rows {
+                VStack(alignment: .leading, spacing: 10) {
+                    TextField("Their Username", text: $username)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .submitLabel(.go)
+                        .onSubmit(submit)
+                        .focused($focused)
+                        .modifier(Field(focused: focused))
+                    ErrorText(error).font(.look(14, like: .footnote))
+                }
+                Bunch {
+                    Button("New Group", sign: .usersRound, action: onGroup)
+                    ShareLink(item: client.invitation()) { Label("Invite a Friend", sign: .userRoundPlus) }
+                }
+                .buttonStyle(.row)
+                if !found.isEmpty {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Heading("People You Know")
+                        Folk {
+                            ForEach(found, id: \.userId) { person in
+                                Button { start(person.username) } label: {
+                                    PersonLabel(name: person.username, initial: person.username, picture: model.picture(person.userId))
+                                }
+                                .buttonStyle(.person)
+                            }
                         }
-                        .buttonStyle(.plain)
                     }
                 }
             }
+        } foot: {
+            MainButton(title: "Start", ready: isUsername(typed), busy: busy, action: submit)
         }
+        .window()
         .onChange(of: username) { error = nil }
         .task { known = await peopleYouKnow(client) }
     }
@@ -648,25 +658,33 @@ struct LinkDeviceView: View {
     @State private var code = ""
     @State private var busy = false
     @State private var error: String?
+    @FocusState private var focused: Bool
 
     var body: some View {
-        EntrySheet(title: "Link a Device", action: "Link", ready: !code.isEmpty, busy: busy, submit: submit) {
-            Section {
-                TextField("1234-5678-9012", text: $code)
-                    .keyboardType(.numbersAndPunctuation)
-                    .font(.title3.monospaced())
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .submitLabel(.go)
-                    .onSubmit(submit)
-            } footer: {
-                VStack(alignment: .leading, spacing: 8) {
+        Page("Link a Device", .cancel, busy: busy) {
+            Rows {
+                VStack(alignment: .leading, spacing: 12) {
                     Text("On the new device, choose “I Already Have One”, then type the 12-digit code it shows.")
+                    TextField("1234-5678-9012", text: $code)
+                        .keyboardType(.numbersAndPunctuation)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .submitLabel(.go)
+                        .onSubmit(submit)
+                        .focused($focused)
+                        .modifier(Field(focused: focused))
+                        .font(.title3.monospaced())
+                    ErrorText(error).font(.look(14, like: .footnote))
                     Text("Only do this for your own devices: they can read your messages.")
-                    ErrorText(error)
+                        .font(.look(14, like: .footnote))
+                        .foregroundStyle(.dim)
                 }
             }
+        } foot: {
+            MainButton(title: "Link", ready: !code.isEmpty, busy: busy, action: submit)
         }
+        .window(.window, [.medium, .large])
+        .onAppear { focused = true }
         .onChange(of: code) { error = nil }
     }
 
@@ -684,35 +702,5 @@ struct LinkDeviceView: View {
             }
             busy = false
         }
-    }
-}
-
-/// A small form with Cancel and one action.
-private struct EntrySheet<Content: View>: View {
-    let title: String
-    let action: String
-    let ready: Bool
-    let busy: Bool
-    let submit: () -> Void
-    @ViewBuilder let content: Content
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        NavigationStack {
-            Form { content }
-                .disabled(busy)
-                .navigationTitle(title)
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .cancellationAction) {
-                        Button("Cancel") { dismiss() }.disabled(busy)
-                    }
-                    ToolbarItem(placement: .confirmationAction) {
-                        if busy { ProgressView() } else { Button(action, action: submit).disabled(!ready) }
-                    }
-                }
-        }
-        .presentationDetents([.medium, .large])
-        .interactiveDismissDisabled(busy)
     }
 }

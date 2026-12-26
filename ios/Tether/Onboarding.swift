@@ -1,30 +1,43 @@
 import SwiftUI
 
 struct OnboardingView: View {
+    @Environment(\.mine) private var mine
+
     var body: some View {
         NavigationStack {
-            VStack(spacing: 12) {
+            VStack(spacing: 10) {
                 Spacer()
-                Image(systemName: "shield.fill")
-                    .font(.system(size: 72))
-                    .foregroundStyle(.tint)
-                    .accessibilityHidden(true)
-                Text("Tether").font(.largeTitle.bold())
+                Image("drawn-name")
+                    .resizable()
+                    .scaledToFit()
+                    .frame(maxWidth: 250)
+                    .accessibilityLabel("Tether")
+                    .accessibilityAddTraits(.isHeader)
+                    .padding(.bottom, 14)
                 Text("Messages and calls only the people in them can read.")
+                    .font(.look(17))
                     .multilineTextAlignment(.center)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.dim)
                 Spacer()
-                NavigationLink { SignUpView() } label: { Text("Create an Account").frame(maxWidth: .infinity) }
-                    .buttonStyle(.borderedProminent)
-                NavigationLink { LinkView() } label: { Text("I Already Have One").frame(maxWidth: .infinity) }
-                    .buttonStyle(.bordered)
-                NavigationLink("Restore with Recovery Key") { RestoreView() }
-                    .padding(.top, 8)
+                NavigationLink { SignUpView() } label: { Text("Create an Account") }.buttonStyle(.tinted(wide: true))
+                NavigationLink { LinkView() } label: { Text("I Already Have One") }.buttonStyle(.quiet(wide: true))
+                NavigationLink { RestoreView() } label: {
+                    Text("Restore with Recovery Key")
+                        .font(.look(15, .medium, like: .subheadline))
+                        .foregroundStyle(.dim)
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .contentShape(.rect)
+                }
+                .buttonStyle(.dims)
             }
-            .controlSize(.large)
-            .padding(24)
+            .padding(.horizontal, 24)
+            .padding(.bottom, 12)
             .frame(maxWidth: 480)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(.side)
+            .ownHead()
         }
+        .environment(\.ground, .page)
     }
 }
 
@@ -56,24 +69,29 @@ private struct SignUpView: View {
     private var wrong: Bool { username.count >= 3 && !isUsername(username) }
 
     var body: some View {
-        Form {
-            Section {
-                UsernameField(username: $username).submitLabel(.go).onSubmit(submit).focused($focused)
-            } footer: {
-                Text("People find you by it. \(usernameRule)").foregroundStyle(wrong ? AnyShapeStyle(.red) : AnyShapeStyle(.secondary))
-            }
-            Section {
-                Button(busy ? "Creating…" : "Agree and Create Account", action: submit).disabled(!isUsername(username))
-            } footer: {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("By creating an account, you agree to the [Terms of Use](https://github.com/5TN1rcZRS79VAEFuUCRB/tether/blob/main/TERMS.md). There's no tolerance for abuse or objectionable content, and you can block and report anyone.")
+        Page("Create an Account", .back, busy: busy) {
+            Rows {
+                VStack(alignment: .leading, spacing: 10) {
+                    UsernameField(username: $username)
+                        .submitLabel(.go)
+                        .onSubmit(submit)
+                        .focused($focused)
+                        .modifier(Field(ground: .up, focused: focused))
+                    Text("People find you by it. \(usernameRule)")
+                        .font(.look(14, like: .footnote))
+                        .foregroundStyle(wrong ? .warned : .dim)
                     ErrorText(error)
                 }
             }
+        } foot: {
+            VStack(spacing: 14) {
+                Text("By creating an account, you agree to the [Terms of Use](https://github.com/5TN1rcZRS79VAEFuUCRB/tether/blob/main/TERMS.md). There's no tolerance for abuse or objectionable content, and you can block and report anyone.")
+                    .font(.look(13, like: .footnote))
+                    .foregroundStyle(.dim)
+                    .fixedSize(horizontal: false, vertical: true)
+                MainButton(title: "Agree and Create Account", ready: isUsername(username), busy: busy, action: submit)
+            }
         }
-        .disabled(busy)
-        .navigationTitle("Create an Account")
-        .navigationBarTitleDisplayMode(.inline)
         // Ready to type.
         .onAppear { focused = true }
         .onChange(of: username) { error = nil }
@@ -98,39 +116,43 @@ private struct RestoreView: View {
     @State private var shown = false
     @State private var busy = false
     @State private var error: String?
+    @FocusState private var field: Written?
+
+    private enum Written { case name, key }
 
     var body: some View {
-        Form {
-            Section {
-                UsernameField(username: $username)
-                HStack {
-                    Group {
-                        if shown { TextField("Recovery Key", text: $key) } else { SecureField("Recovery Key", text: $key) }
+        Page("Restore Account", .back, busy: busy) {
+            Rows {
+                VStack(alignment: .leading, spacing: 10) {
+                    UsernameField(username: $username)
+                        .focused($field, equals: .name)
+                        .modifier(Field(ground: .up, focused: field == .name))
+                    HStack(spacing: 0) {
+                        Group {
+                            if shown { TextField("Recovery Key", text: $key) } else { SecureField("Recovery Key", text: $key) }
+                        }
+                        .textInputAutocapitalization(.characters)
+                        .autocorrectionDisabled()
+                        .submitLabel(.go)
+                        .onSubmit(submit)
+                        .focused($field, equals: .key)
+                        SignButton(shown ? "Hide Key" : "Show Key", shown ? .eyeOff : .eye, across: 20) { shown.toggle() }
+                            .foregroundStyle(.dim)
+                            .padding(.trailing, -12)
                     }
-                    .textInputAutocapitalization(.characters)
-                    .autocorrectionDisabled()
-                    .submitLabel(.go)
-                    .onSubmit(submit)
-                    Button(shown ? "Hide Key" : "Show Key", systemImage: shown ? "eye.slash" : "eye") { shown.toggle() }
-                        .labelStyle(.roomyIcon(10))
-                        .buttonStyle(.borderless)
+                    .modifier(Field(ground: .up, focused: field == .key))
+                    Text("""
+                    For when you've lost every device with Tether on it. Your chats come back, and the people in them add \
+                    this \(UIDevice.current.model) as they come online. Any other device of yours is signed out.
+                    """)
+                    .font(.look(14, like: .footnote))
+                    .foregroundStyle(.dim)
+                    ErrorText(error)
                 }
-            } footer: {
-                Text("""
-                For when you've lost every device with Tether on it. Your chats come back, and the people in them add \
-                this \(UIDevice.current.model) as they come online. Any other device of yours is signed out.
-                """)
             }
-            Section {
-                Button(busy ? "Restoring…" : "Restore Account", action: submit)
-                    .disabled(username.isEmpty || key.isEmpty)
-            } footer: {
-                ErrorText(error)
-            }
+        } foot: {
+            MainButton(title: "Restore Account", ready: !username.isEmpty && !key.isEmpty, busy: busy, action: submit)
         }
-        .disabled(busy)
-        .navigationTitle("Restore Account")
-        .navigationBarTitleDisplayMode(.inline)
     }
 
     private func submit() {
@@ -152,25 +174,42 @@ private struct LinkView: View {
     @State private var tries = 0
 
     var body: some View {
-        Form {
-            Section {
-                if let code {
-                    Text(code).font(.title.monospaced()).frame(maxWidth: .infinity).textSelection(.enabled).accessibilityIdentifier("link-code")
-                    Button("Copy") { UIPasteboard.general.string = code }
-                    ShareLink("Send to My Computer", item: code)
-                } else if error == nil {
-                    ProgressView().frame(maxWidth: .infinity)
-                } else {
-                    Button("Get a New Code") { tries += 1 }
+        Page("Link This \(UIDevice.current.model)", .back) {
+            Rows {
+                Text("On a device that's already signed in, choose Link a Device in Tether's settings and enter this code.")
+                VStack(spacing: 16) {
+                    if let code {
+                        Text(code)
+                            .font(.title.monospaced())
+                            .minimumScaleFactor(0.6)
+                            .lineLimit(1)
+                            .textSelection(.enabled)
+                            .accessibilityIdentifier("link-code")
+                        HStack(spacing: 10) {
+                            Button("Copy", sign: .copy) { UIPasteboard.general.string = code }
+                            ShareLink(item: code) { Label("Send to My Computer", sign: .share) }
+                        }
+                        .buttonStyle(.quiet(small: true))
+                    } else if error == nil {
+                        ProgressView()
+                    } else {
+                        ErrorText(error).multilineTextAlignment(.center)
+                        Button("Get a New Code", sign: .rotateCw) { tries += 1 }.buttonStyle(.quiet())
+                    }
                 }
-            } header: {
-                Text("On a device that's already signed in, choose Link a Device in Tether's settings and enter this code.").textCase(nil)
-            } footer: {
-                if let error { ErrorText(error) } else if code != nil { Text("Waiting for the other device…") }
+                .padding(20)
+                .frame(maxWidth: .infinity, minHeight: 130)
+                .background(.up, in: .rect(cornerRadius: 14))
+                if code != nil {
+                    HStack(spacing: 10) {
+                        ProgressView().controlSize(.small)
+                        Text("Waiting for the other device…")
+                    }
+                    .font(.look(14.5, like: .subheadline))
+                    .foregroundStyle(.dim)
+                }
             }
         }
-        .navigationTitle("Link This \(UIDevice.current.model)")
-        .navigationBarTitleDisplayMode(.inline)
         .task(id: tries) {
             code = nil
             error = nil

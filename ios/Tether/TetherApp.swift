@@ -73,6 +73,7 @@ struct RootView: View {
         .foregroundStyle(.ink)
         .font(.look(16))
         .environment(\.mine, mine)
+        .modifier(AsChosen())
         .tint(mine.line)
         .background(.side)
         .preferredColorScheme(.dark)

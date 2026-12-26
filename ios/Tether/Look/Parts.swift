@@ -3,7 +3,11 @@ import SwiftUI
 // MARK: Signs
 
 extension Image {
-    init(sign: Sign) { self.init("sign/\(sign.rawValue)") }
+    /// Says nothing by itself: the words beside it do.
+    init(sign: Sign) { self.init(decorative: "sign/\(sign.rawValue)") }
+
+    /// Alone, with what a screen reader calls it.
+    init(sign: Sign, says: String) { self.init("sign/\(sign.rawValue)", label: Text(says)) }
 
     /// That large, whatever the words around it are.
     func across(_ size: CGFloat, _ weight: Font.Weight = .regular) -> some View {
@@ -201,7 +205,6 @@ struct Field: ViewModifier {
     func body(content: Content) -> some View {
         content
             .textFieldStyle(.plain)
-            .font(.look(16))
             .padding(.horizontal, 14)
             .frame(minHeight: 44)
             .background(ground, in: .rect(cornerRadius: 11))

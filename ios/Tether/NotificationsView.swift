@@ -18,43 +18,36 @@ struct NotificationsView: View {
     }
 
     var body: some View {
-        Form {
+        Rows {
             if off {
-                Section {
-                    Button("Turn On in Settings", action: openSettings)
-                } header: {
-                    Label("Notifications are off", systemImage: "bell.slash").textCase(nil)
-                } footer: {
-                    Text("Messages and missed calls don't show until you open Tether.")
+                Bunch {
+                    RowWords("Notifications are off", .bellOff, detail: "Messages and missed calls don't show until you open Tether.")
+                        .modifier(RowGround())
+                    Button("Turn On in Settings", action: openSettings).buttonStyle(.row(.main))
                 }
             }
-            Section("Show") {
-                Picker("Show", selection: $settings.content) {
-                    choice("Name and Message", nil).tag(NotificationContent.everything)
-                    choice("Name Only", "Who it's from, but not what it says").tag(NotificationContent.sender)
-                    choice("Neither", "Only that there's a new message").tag(NotificationContent.nothing)
-                }
-                .pickerStyle(.inline)
-                .labelsHidden()
+            Bunch("Show") {
+                Choice(title: "Name and Message", value: .everything, chosen: $settings.content)
+                Choice(title: "Name Only", detail: "Who it's from, but not what it says", value: .sender, chosen: $settings.content)
+                Choice(title: "Neither", detail: "Only that there's a new message", value: .nothing, chosen: $settings.content)
             }
-            Section {
-                Toggle(isOn: $settings.reactions) { choice("Reactions", "When someone reacts to a message of yours") }
+            Bunch("Also Tell Me About") {
+                Toggle(isOn: $settings.reactions) { RowWords("Reactions", detail: "When someone reacts to a message of yours") }
                 Toggle(isOn: $settings.mentions) {
-                    choice("Mentions in Muted Groups", "When someone replies to you or writes your @name")
+                    RowWords("Mentions in Muted Groups", detail: "When someone replies to you or writes your @name")
                 }
-            } header: {
-                Text("Also Tell Me About")
-            } footer: {
+            } note: {
                 ErrorText(error)
             }
+            .toggleStyle(.row)
             if !off {
-                Section { Button("Sounds, Banners and Badges", action: openSettings) } footer: {
+                Bunch {
+                    Button("Sounds, Banners and Badges", action: openSettings).buttonStyle(.row(goes: true))
+                } note: {
                     Text("In the settings of your \(UIDevice.current.model).")
                 }
             }
         }
-        .navigationTitle("Notifications")
-        .navigationBarTitleDisplayMode(.inline)
         .onChange(of: settings) { before, now in
             do {
                 try client.setNotificationSettings(settings: now)
@@ -68,13 +61,6 @@ struct NotificationsView: View {
         // Also back from the settings.
         .task(id: phase) {
             off = await UNUserNotificationCenter.current().notificationSettings().authorizationStatus == .denied
-        }
-    }
-
-    private func choice(_ title: String, _ detail: String?) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(title)
-            if let detail { Text(detail).font(.footnote).foregroundStyle(.secondary) }
         }
     }
 

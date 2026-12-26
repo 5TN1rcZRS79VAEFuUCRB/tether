@@ -58,7 +58,7 @@ struct CallLine: View {
     let onFull: (Tile) -> Void
     @Environment(AppModel.self) private var model
     @Environment(\.mine) private var mine
-    @Environment(\.accessibilityReduceMotion) private var still
+    @Environment(\.still) private var still
     @State private var motion = Motion(Line(thick: 5, slack: 1.09), sways: 0.7, lasts: 12)
     @State private var awake = true
     /// Goes up to draw it once more although it rests.

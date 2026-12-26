@@ -9,41 +9,37 @@ struct DeviceRow: View {
     @State private var busy = false
     @State private var error: String?
 
-    private var icon: String {
+    private var sign: Sign {
         switch device.platform {
-        case "ios": device.name.hasPrefix("iPad") ? "ipad" : "iphone"
-        case "android": "candybarphone"
-        default: "laptopcomputer"
+        case "ios": device.name.hasPrefix("iPad") ? .tablet : .smartphone
+        case "android": .smartphone
+        default: .laptop
         }
     }
 
     var body: some View {
-        HStack {
-            Label {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(device.name)
-                    Text(device.current ? "This \(UIDevice.current.model)" : Date(timeIntervalSince1970: Double(device.lastUsed) / 1000).lastUsed)
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                    ErrorText(error)
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 10) {
+                RowWords(
+                    device.name, sign,
+                    detail: device.current ? "This \(UIDevice.current.model)" : Date(timeIntervalSince1970: Double(device.lastUsed) / 1000).lastUsed
+                )
+                Spacer(minLength: 0)
+                if !device.current {
+                    Button("Remove", role: .destructive) { asking = true }
+                        .buttonStyle(.quiet(small: true))
+                        .disabled(busy)
+                        .accessibilityLabel("Remove \(device.name)")
+                        .confirmationDialog("Remove \(device.name)?", isPresented: $asking, titleVisibility: .visible) {
+                            Button("Remove Device", role: .destructive, action: remove)
+                        } message: {
+                            Text("It's signed out at once, and no messages or calls reach it any more. If you still have it, you can link it again.")
+                        }
                 }
-            } icon: {
-                Image(systemName: icon)
             }
-            Spacer()
-            if !device.current {
-                Button("Remove", role: .destructive) { asking = true }
-                    // Or the whole row would be the button.
-                    .buttonStyle(.borderless)
-                    .disabled(busy)
-                    .accessibilityLabel("Remove \(device.name)")
-                    .confirmationDialog("Remove \(device.name)?", isPresented: $asking, titleVisibility: .visible) {
-                        Button("Remove Device", role: .destructive, action: remove)
-                    } message: {
-                        Text("It's signed out at once, and no messages or calls reach it any more. If you still have it, you can link it again.")
-                    }
-            }
+            ErrorText(error).font(.look(14, like: .footnote))
         }
+        .modifier(RowGround())
     }
 
     private func remove() {
@@ -73,9 +69,9 @@ struct SignOutButton: View {
     @State private var error: String?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Button(busy ? "Signing Out…" : "Sign Out", role: .destructive, action: ask).disabled(busy)
-            ErrorText(error)
+        VStack(spacing: 0) {
+            Button(busy ? "Signing Out…" : "Sign Out", sign: .logOut, role: .destructive, action: ask).buttonStyle(.row).disabled(busy)
+            if let error { ErrorText(error).font(.look(14, like: .footnote)).modifier(RowGround()) }
         }
         .confirmationDialog("Sign out of this \(UIDevice.current.model)?", isPresented: $asking, titleVisibility: .visible) {
             Button("Sign Out", role: .destructive, action: signOut)
@@ -119,16 +115,12 @@ struct SignedOutView: View {
     @State private var asking = false
 
     var body: some View {
-        ContentUnavailableView {
-            Label("Signed Out", systemImage: "rectangle.portrait.and.arrow.right")
-        } description: {
-            Text("""
-            This \(UIDevice.current.model) isn't part of \(username)'s account any more: it was removed on another device, \
-            or the account was restored somewhere else or deleted. Messages and calls don't come in here.
-            """)
-        } actions: {
+        Nothing("Signed Out", .logOut, """
+        This \(UIDevice.current.model) isn't part of \(username)'s account any more: it was removed on another device, \
+        or the account was restored somewhere else or deleted. Messages and calls don't come in here.
+        """) {
             Button("Erase and Start Over") { asking = true }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.tinted())
                 .confirmationDialog("Erase Tether on this \(UIDevice.current.model)?", isPresented: $asking, titleVisibility: .visible) {
                     Button("Erase", role: .destructive) { model.erase() }
                 } message: {

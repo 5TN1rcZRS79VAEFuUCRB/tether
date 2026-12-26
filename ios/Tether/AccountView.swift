@@ -2,11 +2,25 @@ import PhotosUI
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// Your name, picture, devices and recovery key.
+/// You, your devices, and how Tether looks and tells you about things.
 struct AccountView: View {
+    private enum Tab: String, CaseIterable {
+        case you = "You", devices = "Devices", look = "Look", notifications = "Notifications"
+
+        @MainActor var sign: Sign {
+            switch self {
+            case .you: .userRound
+            case .devices: UIDevice.current.userInterfaceIdiom == .pad ? .tablet : .smartphone
+            case .look: .palette
+            case .notifications: .bell
+            }
+        }
+    }
+
     let client: TetherClient
     @Environment(AppModel.self) private var model
-    @Environment(\.dismiss) private var dismiss
+    @Environment(\.mine) private var mine
+    @State private var tab = Tab.you
     @State private var picked: PhotosPickerItem?
     @State private var busy = false
     @State private var error: String?
@@ -19,65 +33,23 @@ struct AccountView: View {
 
     var body: some View {
         let _ = renamed
-        let account = client.account()
-        let picture = model.picture(account.userId)
         NavigationStack {
-            Form {
-                Section {
-                    VStack(spacing: 8) {
-                        Avatar(name: account.username, size: 112, picture: picture)
-                        Text("@\(account.username)").font(.title2.bold())
-                    }
-                    .frame(maxWidth: .infinity)
-                    .listRowBackground(Color.clear)
-                }
-                Section {
-                    NavigationLink("Change Username") {
-                        ChangeUsernameView(client: client, current: account.username) { renamed += 1 }
-                    }
-                    PhotosPicker("Choose Picture", selection: $picked, matching: .images)
-                    if picture != nil { Button("Remove Picture", role: .destructive) { apply(nil) } }
-                    ShareLink("Invite a Friend", item: client.invitation())
-                } footer: {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("Only the people you talk to can see your picture: it's end-to-end encrypted.")
-                        ErrorText(error)
-                    }
-                }
-                .disabled(busy)
-                Section {
-                    NavigationLink { NotificationsView(client: client) } label: { Label("Notifications", systemImage: "bell.badge") }
-                    NavigationLink { BlockedView(client: client) } label: { Label("Blocked People", systemImage: "hand.raised") }
-                }
-                Section("Devices") {
-                    ForEach(devices, id: \.id) { device in
-                        DeviceRow(client: client, device: device) { Task { await loadDevices() } }
-                    }
-                    Button("Link a Device", systemImage: "plus") { linking = true }
-                }
-                RecoverySection(client: client, key: $newKey)
-                Section {
-                    if !devices.isEmpty { SignOutButton(client: client, alone: devices.count == 1) }
-                    NavigationLink("Delete Account") { DeleteAccountView(client: client) }.foregroundStyle(.red)
-                }
-                Section {
-                    Link("Privacy Policy", destination: URL(string: "https://github.com/5TN1rcZRS79VAEFuUCRB/tether/blob/main/PRIVACY.md")!)
-                    Link("Terms of Use", destination: URL(string: "https://github.com/5TN1rcZRS79VAEFuUCRB/tether/blob/main/TERMS.md")!)
-                    Link("Contact", destination: URL(string: "mailto:tetrahydramine@proton.me")!)
-                    LabeledContent("Server", value: account.serverUrl.replacing("https://", with: ""))
-                    if let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String {
-                        LabeledContent("Version", value: version)
+            VStack(spacing: 0) {
+                tabs
+                Page(tab.rawValue) {
+                    switch tab {
+                    case .you: Rows { you }
+                    case .devices: Rows { yours }
+                    case .look: LookSettings()
+                    case .notifications: NotificationsView(client: client)
                     }
                 }
             }
-            .navigationTitle("Account")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
-            }
+            .background(.up)
         }
-        // Out here because the recovery section's buttons come and go, and
-        // would take the key along before it's been saved.
+        .window()
+        // Out here because the recovery key's buttons come and go, and would
+        // take the key along before it's been saved.
         .sheet(isPresented: $linking) { LinkDeviceView(client: client) }
         .task { await loadDevices() }
         // One linked or removed meanwhile changes who's in the chats.
@@ -97,6 +69,105 @@ struct AccountView: View {
                 }
             }
         }
+    }
+
+    private var tabs: some View {
+        HStack(spacing: 4) {
+            ForEach(Tab.allCases, id: \.self) { each in
+                Button { tab = each } label: {
+                    VStack(spacing: 3) {
+                        Image(sign: each.sign).across(21)
+                        Text(each.rawValue).font(.look(12, .medium, like: .caption)).lineLimit(1).minimumScaleFactor(0.7)
+                    }
+                    .foregroundStyle(tab == each ? .ink : .dim)
+                    .frame(maxWidth: .infinity, minHeight: 54)
+                    .background(tab == each ? .higher : .clear, in: .rect(cornerRadius: 10))
+                    .contentShape(.rect)
+                }
+                .buttonStyle(.dims)
+                .accessibilityAddTraits(tab == each ? .isSelected : [])
+            }
+        }
+        .frame(maxWidth: 620)
+        .padding(10)
+        .frame(maxWidth: .infinity)
+        .background(.side)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("settings")
+    }
+
+    @ViewBuilder
+    private var you: some View {
+        let account = client.account()
+        let picture = model.picture(account.userId)
+        VStack(spacing: 12) {
+            Ringed(name: account.username, size: 118, picture: picture, thick: 4, gap: 3)
+                .overlay(alignment: .bottomTrailing) {
+                    PhotosPicker(selection: $picked, matching: .images) {
+                        Image(sign: .camera)
+                            .across(19)
+                            .foregroundStyle(mine.on)
+                            .frame(width: 38, height: 38)
+                            .background(mine.line, in: .circle)
+                            .padding(3)
+                            .background(.up, in: .circle)
+                            .contentShape(.circle)
+                    }
+                    .buttonStyle(.dims)
+                    .accessibilityLabel("Choose Picture")
+                    .offset(x: 6, y: 4)
+                }
+            Text("@\(account.username)").font(.look(22, .title, like: .title2)).lineLimit(1).minimumScaleFactor(0.6)
+            Text("Only the people you talk to can see your picture: it's end-to-end encrypted.")
+                .font(.look(13.5, like: .footnote))
+                .foregroundStyle(.dim)
+                .multilineTextAlignment(.center)
+            if picture != nil {
+                Button("Remove Picture", role: .destructive) { apply(nil) }.buttonStyle(.quiet(small: true))
+            }
+            ErrorText(error).font(.look(14, like: .footnote))
+        }
+        .frame(maxWidth: .infinity)
+        .disabled(busy)
+        Bunch {
+            NavigationLink {
+                ChangeUsernameView(client: client, current: account.username) { renamed += 1 }
+            } label: {
+                Label("Change Username", sign: .pencil)
+            }
+            .buttonStyle(.row(goes: true))
+            ShareLink(item: client.invitation()) { Label("Invite a Friend", sign: .userRoundPlus) }.buttonStyle(.row)
+            NavigationLink { BlockedView(client: client) } label: { Label("Blocked People", sign: .ban) }.buttonStyle(.row(goes: true))
+        }
+        RecoverySection(client: client, key: $newKey)
+        Bunch("About") {
+            Paper("Privacy Policy", "https://github.com/5TN1rcZRS79VAEFuUCRB/tether/blob/main/PRIVACY.md")
+            Paper("Terms of Use", "https://github.com/5TN1rcZRS79VAEFuUCRB/tether/blob/main/TERMS.md")
+            Paper("Contact", "mailto:tetrahydramine@proton.me")
+            RowWords("Server", value: account.serverUrl.replacing("https://", with: ""))
+                .modifier(RowGround())
+                .accessibilityElement(children: .combine)
+            if let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String {
+                RowWords("Version", value: version).modifier(RowGround()).accessibilityElement(children: .combine)
+            }
+        }
+        Bunch {
+            NavigationLink { DeleteAccountView(client: client) } label: { Label("Delete Account", sign: .trash2) }
+                .buttonStyle(.row(.red, goes: true))
+        }
+    }
+
+    @ViewBuilder
+    private var yours: some View {
+        Bunch {
+            ForEach(devices, id: \.id) { device in
+                DeviceRow(client: client, device: device) { Task { await loadDevices() } }
+            }
+            Button("Link a Device", sign: .plus) { linking = true }.buttonStyle(.row(.main))
+        } note: {
+            Text("Your chats and calls are on each of them.")
+        }
+        if !devices.isEmpty { Bunch { SignOutButton(client: client, alone: devices.count == 1) } }
     }
 
     private func loadDevices() async {
@@ -159,15 +230,17 @@ private struct RecoverySection: View {
     }
 
     var body: some View {
-        Section {
+        Bunch("Recovery Key") {
             if on == true {
-                Button("Make a New Recovery Key") { replacing = true }
+                Button("Make a New Recovery Key", sign: .keyRound) { replacing = true }
+                    .buttonStyle(.row)
                     .confirmationDialog(
                         "Your current recovery key stops working.", isPresented: $replacing, titleVisibility: .visible
                     ) {
                         Button("Make New Key", action: makeKey)
                     }
-                Button("Turn Off", role: .destructive) { turningOff = true }
+                Button("Turn Off", sign: .x, role: .destructive) { turningOff = true }
+                    .buttonStyle(.row)
                     .confirmationDialog(
                         "If you then lose every device with Tether on it, your account and conversations can't be restored.",
                         isPresented: $turningOff, titleVisibility: .visible
@@ -175,11 +248,9 @@ private struct RecoverySection: View {
                         Button("Turn Off Recovery Key", role: .destructive, action: turnOff)
                     }
             } else {
-                Button("Set Up Recovery Key", action: makeKey).disabled(on == nil)
+                Button("Set Up Recovery Key", sign: .keyRound, action: makeKey).buttonStyle(.row(.main)).disabled(on == nil)
             }
-        } header: {
-            Text("Recovery Key")
-        } footer: {
+        } note: {
             VStack(alignment: .leading, spacing: 8) {
                 if !status.isEmpty { Text(status) }
                 ErrorText(error)
@@ -230,37 +301,81 @@ private struct RecoveryKeyView: View {
     }
 
     var body: some View {
-        VStack(spacing: 20) {
-            Text("Your Recovery Key").font(.title2.bold())
-            Text("""
-            Write it down, or keep it in a password manager: it's shown only this once. With it and your username, \
-            anyone can take over your account, so keep it private.
-            """)
-            .multilineTextAlignment(.center)
-            Text(lines)
-                .font(.title3.monospaced().bold())
-                .minimumScaleFactor(0.5)
-                .lineLimit(2)
-                .textSelection(.enabled)
-                .padding()
-                .frame(maxWidth: .infinity)
-                .background(.quaternary, in: .rect(cornerRadius: 12))
-                .accessibilityIdentifier("recovery-key")
-            Button(copied ? "Copied" : "Copy") {
-                // Not to your other devices' clipboards, and gone in two minutes.
-                UIPasteboard.general.setItems(
-                    [[UTType.utf8PlainText.identifier: key]],
-                    options: [.localOnly: true, .expirationDate: Date.now.addingTimeInterval(120)]
-                )
-                copied = true
+        Page("Your Recovery Key", .none) {
+            Rows {
+                Text("""
+                Write it down, or keep it in a password manager: it's shown only this once. With it and your username, \
+                anyone can take over your account, so keep it private.
+                """)
+                .foregroundStyle(.dim)
+                Text(lines)
+                    .font(.title3.monospaced().bold())
+                    .minimumScaleFactor(0.5)
+                    .lineLimit(2)
+                    .textSelection(.enabled)
+                    .padding(18)
+                    .frame(maxWidth: .infinity)
+                    .background(.ground, in: .rect(cornerRadius: 14))
+                    .accessibilityIdentifier("recovery-key")
+                Button(copied ? "Copied" : "Copy", sign: copied ? .check : .copy) {
+                    // Not to your other devices' clipboards, and gone in two minutes.
+                    UIPasteboard.general.setItems(
+                        [[UTType.utf8PlainText.identifier: key]],
+                        options: [.localOnly: true, .expirationDate: Date.now.addingTimeInterval(120)]
+                    )
+                    copied = true
+                }
+                .buttonStyle(.quiet())
             }
-            Button { dismiss() } label: { Text("I've Saved It").frame(maxWidth: .infinity) }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.large)
+        } foot: {
+            MainButton(title: "I've Saved It") { dismiss() }
         }
-        .padding(24)
-        .presentationDetents([.large])
+        .window()
         .interactiveDismissDisabled()
+    }
+}
+
+/// How Tether looks. The size of its words is the phone's.
+private struct LookSettings: View {
+    @AppStorage(Looks.line) private var line = true
+    @AppStorage(Looks.moves) private var moves = true
+    @Environment(\.accessibilityReduceMotion) private var calm
+
+    var body: some View {
+        Rows {
+            Bunch {
+                Toggle(isOn: $line) { RowWords("The Line Through Chats", detail: "It joins the pictures of whoever wrote") }
+                Toggle(isOn: calm ? .constant(false) : $moves) {
+                    RowWords("Movement", detail: "The line swings when somebody talks or pulls at it")
+                }
+                .disabled(calm)
+            } note: {
+                VStack(alignment: .leading, spacing: 8) {
+                    if calm { Text("Reduce Motion is on in your \(UIDevice.current.model)'s settings, so nothing moves.") }
+                    Text("Words are as large as you've set them in your \(UIDevice.current.model)'s settings.")
+                }
+            }
+            .toggleStyle(.row)
+        }
+    }
+}
+
+/// Something to read outside of Tether.
+private struct Paper: View {
+    let title: String
+    let address: String
+
+    init(_ title: String, _ address: String) { (self.title, self.address) = (title, address) }
+
+    var body: some View {
+        Link(destination: URL(string: address)!) {
+            HStack {
+                Text(title)
+                Spacer(minLength: 12)
+                Image(sign: .externalLink).across(18).foregroundStyle(.faint)
+            }
+        }
+        .buttonStyle(.row)
     }
 }
 
@@ -273,30 +388,34 @@ struct ChangeUsernameView: View {
     @State private var username = ""
     @State private var busy = false
     @State private var error: String?
+    @FocusState private var focused: Bool
 
     var body: some View {
-        Form {
-            Section {
-                TextField("New Username", text: $username)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .submitLabel(.done)
-                    .onSubmit(submit)
-                    .accessibilityIdentifier("new-username")
-            } footer: {
-                VStack(alignment: .leading, spacing: 8) {
-                    if !tidy(username).isEmpty, !isUsername(tidy(username)) { Text(usernameRule) }
-                    Text("Everyone you talk to will see the new one. Your old username stays reserved for you for 30 days, and you can change it once a week.")
-                    ErrorText(error)
+        Page("Change Username", .back, busy: busy) {
+            Rows {
+                VStack(alignment: .leading, spacing: 10) {
+                    TextField("New Username", text: $username)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .submitLabel(.done)
+                        .onSubmit(submit)
+                        .focused($focused)
+                        .modifier(Field(focused: focused))
+                        .accessibilityIdentifier("new-username")
+                    Group {
+                        if !tidy(username).isEmpty, !isUsername(tidy(username)) { Text(usernameRule).foregroundStyle(.warned) }
+                        Text("Everyone you talk to will see the new one. Your old username stays reserved for you for 30 days, and you can change it once a week.")
+                        ErrorText(error)
+                    }
+                    .font(.look(14, like: .footnote))
+                    .foregroundStyle(.dim)
                 }
             }
-            Section {
-                Button("Change Username", action: submit)
-                    .disabled(busy || !isUsername(tidy(username)) || tidy(username) == current)
-            }
+        } foot: {
+            MainButton(
+                title: "Change Username", ready: isUsername(tidy(username)) && tidy(username) != current, busy: busy, action: submit
+            )
         }
-        .navigationTitle("Change Username")
-        .navigationBarTitleDisplayMode(.inline)
         .onAppear { if username.isEmpty { username = current } }
         .onChange(of: username) { error = nil }
     }

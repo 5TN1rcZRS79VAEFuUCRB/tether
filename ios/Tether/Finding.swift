@@ -59,31 +59,36 @@ struct SearchChatView: View {
     let client: TetherClient
     let conversation: Conversation
     let onShow: (String) -> Void
+    @Environment(\.ground) private var ground
     @State private var words = ""
-    @State private var searching = true
+    @FocusState private var searching: Bool
     /// Nil before anything was looked for.
     @State private var hits: [Hit]?
 
     var body: some View {
-        List(hits ?? [], id: \.message.id) { hit in
-            Button { onShow(hit.message.id) } label: { HitRow(hit: hit) }.buttonStyle(.plain)
-        }
-        .listStyle(.plain)
-        .overlay {
-            if hits?.isEmpty == true {
-                ContentUnavailableView.search(text: words)
-            } else if hits == nil {
-                ContentUnavailableView(
-                    "Search in \(conversation.title)", systemImage: "magnifyingglass", description: Text("Find a message by the words in it.")
-                )
+        Page("Search", .back) {
+            VStack(spacing: 0) {
+                SearchField(prompt: "Words in a message", text: $words, focused: $searching, ground: ground.row)
+                    .textInputAutocapitalization(.never)
+                    .padding(.horizontal, 14)
+                    .padding(.top, 4)
+                    .padding(.bottom, 8)
+                if hits?.isEmpty == true {
+                    Nothing("Nothing Found", .search, "No message here has “\(words)” in it.")
+                } else if hits == nil {
+                    Nothing("Search in \(conversation.title)", .search, "Find a message by the words in it.")
+                } else {
+                    List(hits ?? [], id: \.message.id) { hit in
+                        Button { onShow(hit.message.id) } label: { HitRow(hit: hit) }.buttonStyle(.dims).plainRow()
+                    }
+                    .listStyle(.plain)
+                    .scrollContentBackground(.hidden)
+                    .scrollDismissesKeyboard(.immediately)
+                }
             }
         }
-        .searchable(
-            text: $words, isPresented: $searching, placement: .navigationBarDrawer(displayMode: .always), prompt: "Words in a message"
-        )
-        .textInputAutocapitalization(.never)
-        .navigationTitle("Search")
-        .navigationBarTitleDisplayMode(.inline)
+        // Ready to type.
+        .onAppear { searching = true }
         .task(id: words) {
             // Not for every letter.
             guard (try? await Task.sleep(for: .milliseconds(150))) != nil else { return }
@@ -142,23 +147,23 @@ struct SharedView: View {
     @State private var said: String?
 
     var body: some View {
-        Group {
-            switch kind {
-            case .photos: SharedPhotos(client: client, id: conversation.id, onShow: onShow, onForward: forward, said: $said)
-            case .files: SharedFiles(client: client, id: conversation.id, onShow: onShow, onForward: forward)
-            case .links: SharedLinks(client: client, id: conversation.id, onShow: onShow)
+        Page("Photos, Files and Links", .back) {
+            VStack(spacing: 0) {
+                Segments(choices: Kind.allCases.map { ($0, $0.rawValue) }, chosen: $kind)
+                    .frame(maxWidth: 480)
+                    .padding(.horizontal, 14)
+                    .padding(.top, 4)
+                    .padding(.bottom, 8)
+                Group {
+                    switch kind {
+                    case .photos: SharedPhotos(client: client, id: conversation.id, onShow: onShow, onForward: forward, said: $said)
+                    case .files: SharedFiles(client: client, id: conversation.id, onShow: onShow, onForward: forward)
+                    case .links: SharedLinks(client: client, id: conversation.id, onShow: onShow)
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .safeAreaInset(edge: .top, spacing: 0) {
-            Picker("Show", selection: $kind) { ForEach(Kind.allCases, id: \.self) { Text($0.rawValue) } }
-                .pickerStyle(.segmented)
-                .padding(.horizontal)
-                .padding(.vertical, 8)
-                .background(.bar)
-        }
-        .navigationTitle("Photos, Files and Links")
-        .navigationBarTitleDisplayMode(.inline)
         .sheet(item: $forwarding) { ForwardView(client: client, from: conversation.id, messages: $0.ids) { said = $0 } }
         .saying($said)
     }
@@ -225,14 +230,14 @@ private struct SharedPhotos: View {
                                 .task { await photos.showing(place.index) }
                         }
                     } header: {
-                        Text(month.id).font(.headline).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 12).padding(.top, 12)
+                        Heading(month.id).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 12).padding(.top, 12).padding(.bottom, 4)
                     }
                 }
             }
             .padding(3)
         }
         .accessibilityIdentifier("shared photos")
-        .overlay { if photos.items?.isEmpty == true { NoneYet(kind: "Photos and Videos", image: "photo.on.rectangle.angled") } }
+        .overlay { if photos.items?.isEmpty == true { NoneYet(kind: "Photos and Videos", sign: .images) } }
         .task { await photos.more() }
         .fullScreenCover(item: $viewing) { sight in
             Viewer(client: client, sights: months.flatMap { $0.places.map(\.sight) }, start: sight, onForward: onForward) { viewing = nil }
@@ -259,23 +264,25 @@ private struct SharedFiles: View {
 
     var body: some View {
         List {
-            if let error = opened.error { ErrorText(error) }
+            if let error = opened.error { ErrorText(error).padding(.horizontal, 10).plainRow() }
             ForEach(Array((files.items ?? []).enumerated()), id: \.element.id) { index, message in
                 if case .attachment(let attachment) = message.body {
                     Button { opened.open(client, attachment) } label: {
                         SharedLabel(
-                            image: "doc.fill", title: attachment.name,
+                            sign: .fileText, title: attachment.name,
                             detail: "\(Int64(attachment.size).formatted(.byteCount(style: .file))) · \(message.from)"
                         ) { if opened.loading == attachment.fileId { Fetching(client: client, attachment: attachment) } }
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.dims)
                     .contextMenu { SharedMenu(message: message, onShow: onShow, onForward: onForward) }
                     .task { await files.showing(index) }
+                    .plainRow()
                 }
             }
         }
         .listStyle(.plain)
-        .overlay { if files.items?.isEmpty == true { NoneYet(kind: "Files", image: "doc") } }
+        .scrollContentBackground(.hidden)
+        .overlay { if files.items?.isEmpty == true { NoneYet(kind: "Files", sign: .fileText) } }
         .task { await files.more() }
         .opening(opened)
     }
@@ -300,20 +307,22 @@ private struct SharedLinks: View {
             ForEach(Array((links.items ?? []).enumerated()), id: \.offset) { index, link in
                 Button { if let url = URL(string: link.url) { openURL(url) } } label: {
                     SharedLabel(
-                        image: "link", title: link.title ?? link.address,
+                        sign: .link, title: link.title ?? link.address,
                         detail: (link.title == nil ? "" : "\(link.address) · ") + link.message.from
                     ) {}
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.dims)
                 .contextMenu {
-                    Button("Show in Chat", systemImage: "bubble.left") { onShow(link.message.id) }
-                    Button("Copy Link", systemImage: "doc.on.doc") { UIPasteboard.general.string = link.url }
+                    Button("Show in Chat", sign: .messageSquare) { onShow(link.message.id) }
+                    Button("Copy Link", sign: .copy) { UIPasteboard.general.string = link.url }
                 }
                 .task { await links.showing(index) }
+                .plainRow()
             }
         }
         .listStyle(.plain)
-        .overlay { if links.items?.isEmpty == true { NoneYet(kind: "Links", image: "link") } }
+        .scrollContentBackground(.hidden)
+        .overlay { if links.items?.isEmpty == true { NoneYet(kind: "Links", sign: .link) } }
         .task { await links.more() }
     }
 }
@@ -325,42 +334,43 @@ private struct SharedMenu: View {
 
     var body: some View {
         if let message {
-            Button("Show in Chat", systemImage: "bubble.left") { onShow(message.id) }
-            Button("Forward…", systemImage: "arrowshape.turn.up.right") { onForward(message) }
+            Button("Show in Chat", sign: .messageSquare) { onShow(message.id) }
+            Button("Forward…", sign: .forward) { onForward(message) }
         }
     }
 }
 
 private struct NoneYet: View {
     let kind: String
-    let image: String
+    let sign: Sign
 
-    var body: some View {
-        ContentUnavailableView("No \(kind)", systemImage: image, description: Text("Those sent in this chat show up here."))
-    }
+    var body: some View { Nothing("No \(kind)", sign, "Those sent in this chat show up here.") }
 }
 
 /// A file or a link: what it is, and whose.
 private struct SharedLabel<Trailing: View>: View {
-    let image: String
+    let sign: Sign
     let title: String
     let detail: String
     @ViewBuilder let trailing: Trailing
+    @Environment(\.mine) private var mine
 
     var body: some View {
         HStack(spacing: 12) {
-            Image(systemName: image)
-                .foregroundStyle(.tint)
+            Image(sign: sign)
+                .across(20)
+                .foregroundStyle(mine.line)
                 .frame(width: 40, height: 40)
-                .background(.quaternary, in: .rect(cornerRadius: 10))
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title).lineLimit(1).truncationMode(.middle)
-                Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                .background(mine.middle, in: .rect(cornerRadius: 10))
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title).font(.look(15.5, .medium)).foregroundStyle(.ink).lineLimit(1).truncationMode(.middle)
+                Text(detail).font(.look(13, like: .footnote)).foregroundStyle(.dim).lineLimit(1)
             }
             Spacer(minLength: 0)
             trailing
         }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
         .contentShape(.rect)
     }
 }
@@ -425,44 +435,47 @@ struct ForwardView: View {
     @State private var chats: [Conversation] = []
     @State private var chosen: [String] = []
     @State private var search = ""
+    @FocusState private var searching: Bool
     @State private var busy = false
     @State private var error: String?
 
     private var found: [Conversation] { matching(chats, search) }
 
     var body: some View {
-        NavigationStack {
-            List {
-                if let error { ErrorText(error) }
-                ForEach(found, id: \.id) { chat in
-                    let on = chosen.contains(chat.id)
-                    Button {
-                        if on { chosen.removeAll { $0 == chat.id } } else { chosen.append(chat.id) }
-                    } label: {
-                        TickLabel(name: chat.title, picture: model.picture(chat.pictureId), on: on)
+        Page("Forward to…", .cancel, busy: busy) {
+            VStack(spacing: 0) {
+                SearchField(prompt: "Search", text: $search, focused: $searching, ground: .higher)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .padding(.horizontal, 14)
+                    .padding(.top, 4)
+                    .padding(.bottom, 8)
+                ErrorText(error).font(.look(14, like: .footnote)).padding(.horizontal, 18).padding(.bottom, 6)
+                if found.isEmpty, !search.isEmpty {
+                    Nothing("Nobody Found", .search, "No chat or person is called “\(search)”.")
+                } else {
+                    ScrollView {
+                        Folk {
+                            ForEach(found, id: \.id) { chat in
+                                let on = chosen.contains(chat.id)
+                                Button {
+                                    if on { chosen.removeAll { $0 == chat.id } } else { chosen.append(chat.id) }
+                                } label: {
+                                    TickLabel(name: chat.title, picture: model.picture(chat.pictureId), on: on)
+                                }
+                                .buttonStyle(.person)
+                                .accessibilityAddTraits(on ? .isSelected : [])
+                            }
+                        }
+                        .padding(.horizontal, 18)
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityAddTraits(on ? .isSelected : [])
+                    .scrollDismissesKeyboard(.immediately)
                 }
             }
-            .listStyle(.plain)
-            .disabled(busy)
-            .overlay { if found.isEmpty, !search.isEmpty { ContentUnavailableView.search(text: search) } }
-            .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search")
-            .textInputAutocapitalization(.never)
-            .autocorrectionDisabled()
-            .navigationTitle("Forward to…")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.disabled(busy) }
-                ToolbarItem(placement: .confirmationAction) {
-                    if busy { ProgressView() } else {
-                        Button(chosen.count > 1 ? "Send to \(chosen.count)" : "Send", action: send).disabled(chosen.isEmpty)
-                    }
-                }
-            }
+        } foot: {
+            MainButton(title: chosen.count > 1 ? "Send to \(chosen.count)" : "Send", ready: !chosen.isEmpty, busy: busy, action: send)
         }
-        .interactiveDismissDisabled(busy)
+        .window()
         .task {
             let client = client
             chats = ((try? await offMain { try client.conversations() }) ?? []).filter { $0.state == .active }
@@ -500,10 +513,7 @@ struct TickLabel: View {
     var body: some View {
         HStack {
             PersonLabel(name: name, initial: name, picture: picture)
-            Image(systemName: on ? "checkmark.circle.fill" : "circle")
-                .font(.title3)
-                .foregroundStyle(on ? AnyShapeStyle(.tint) : AnyShapeStyle(.tertiary))
-                .accessibilityHidden(true)
+            Tick(on: on, hue: Hues.of(name))
         }
     }
 }

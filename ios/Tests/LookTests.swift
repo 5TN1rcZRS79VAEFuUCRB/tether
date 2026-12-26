@@ -6,7 +6,7 @@ import XCTest
 final class LookTests: XCTestCase {
     private func onALine(_ count: Int) -> Line {
         let line = Line(thick: 5, slack: 1.1)
-        let seats = Rows(per: 3).seats(count, 900, 500).seats
+        let seats = ToAndFro(per: 3).seats(count, 900, 500).seats
         let people = seats.enumerated().map { at, seat in
             var seat = seat
             seat.width = 100
@@ -77,7 +77,7 @@ final class LookTests: XCTestCase {
     func testPeopleComeAndGo() {
         let line = onALine(3)
         line.settle()
-        let seats = Rows(per: 3).seats(3, 900, 700).seats
+        let seats = ToAndFro(per: 3).seats(3, 900, 700).seats
         line.set(size: Spot(900, 700), people: [("0", 0), ("new", 1), ("2", 2)].map { id, at in
             var seat = seats[at]
             seat.width = 100
@@ -92,7 +92,7 @@ final class LookTests: XCTestCase {
     }
 
     func testRowsGoToAndFro() {
-        let ((across, _), seats) = Rows(per: 3).seats(5, 900, 500)
+        let ((across, _), seats) = ToAndFro(per: 3).seats(5, 900, 500)
         XCTAssertEqual(across, 300)
         XCTAssertEqual(seats.map(\.at.x), [150, 450, 750, 750, 450])
         XCTAssertEqual(seats[3].into, Spot(1, 0))

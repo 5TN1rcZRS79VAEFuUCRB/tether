@@ -36,60 +36,30 @@ struct DetailsView: View {
 
     var body: some View {
         NavigationStack {
-            List {
-                Section {
-                    VStack(spacing: 12) {
-                        Avatar(name: conversation.title, size: 96, picture: model.picture(conversation.pictureId))
-                        VStack(spacing: 2) {
-                            Text(conversation.title).font(.title2.weight(.semibold))
-                            if let under { Text(under).font(.subheadline).foregroundStyle(.secondary) }
+            Page("Details", titled: false, busy: busy) {
+                Rows {
+                    who
+                    Bunch {
+                        NavigationLink { SharedView(client: client, conversation: conversation, onShow: show) } label: { shared }
+                            .buttonStyle(.row)
+                        NavigationLink {
+                            SafetyNumbersView(client: client, people: conversation.members, onChanged: onChanged)
+                        } label: {
+                            Label(group ? "Safety Numbers" : "Safety Number", sign: .shieldCheck)
                         }
-                        .multilineTextAlignment(.center)
-                        if let error { ErrorText(error).font(.footnote) }
-                        quick
+                        .buttonStyle(.row(goes: true))
                     }
-                    .frame(maxWidth: .infinity)
-                    .listRowBackground(Color.clear)
-                    .listRowInsets(EdgeInsets())
+                    if group { people }
+                    if group, active { changes }
+                    endings
+                    safe
                 }
-                Section {
-                    NavigationLink {
-                        SharedView(client: client, conversation: conversation, onShow: show)
-                    } label: {
-                        VStack(alignment: .leading, spacing: 10) {
-                            Label("Photos, Files and Links", systemImage: "photo.on.rectangle")
-                            if !photos.isEmpty {
-                                HStack(spacing: 4) {
-                                    ForEach(photos, id: \.id) { message in
-                                        if case .attachment(let attachment) = message.body {
-                                            SmallPicture(client: client, attachment: attachment).frame(maxWidth: 72)
-                                        }
-                                    }
-                                }
-                                .accessibilityHidden(true)
-                            }
-                        }
-                    }
-                    NavigationLink {
-                        SafetyNumbersView(client: client, people: conversation.members, onChanged: onChanged)
-                    } label: {
-                        Label(group ? "Safety Numbers" : "Safety Number", systemImage: "checkmark.shield")
-                    }
-                } footer: {
-                    if let note = conversation.mutedNote { Text("\(note). Calls still ring.") }
-                }
-                if group { people }
-                if group, active { changes }
-                endings
             }
-            .disabled(busy)
-            .navigationTitle("Details")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
             .navigationDestination(isPresented: $searching) {
                 SearchChatView(client: client, conversation: conversation, onShow: show)
             }
         }
+        .window(.page)
         .task {
             let (client, id) = (client, conversation.id)
             photos = (try? await offMain { try client.shared(conversationId: id, kind: .media, before: nil, limit: 4) }) ?? []
@@ -159,81 +129,131 @@ struct DetailsView: View {
         return person?.verified == true ? "Safety number verified" : nil
     }
 
+    private var who: some View {
+        VStack(spacing: 14) {
+            Ringed(name: conversation.title, size: 104, picture: model.picture(conversation.pictureId), thick: 3.5, gap: 3)
+            VStack(spacing: 2) {
+                Text(conversation.title).font(.look(22, .title, like: .title2))
+                if let under { Text(under).font(.look(15, like: .subheadline)).foregroundStyle(.dim) }
+            }
+            .multilineTextAlignment(.center)
+            ErrorText(error).font(.look(14, like: .footnote))
+            quick
+            if let note = conversation.mutedNote {
+                Text("\(note). Calls still ring.").font(.look(13.5, like: .footnote)).foregroundStyle(.dim)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        // Beside the way out, not under it.
+        .padding(.top, -24)
+    }
+
     /// What's wanted most often, a tap away.
     private var quick: some View {
-        HStack(spacing: 8) {
+        HStack(alignment: .top, spacing: 8) {
             if active {
-                Button { model.calls.start(conversation, video: false) } label: { QuickLabel("Call", "phone") }
-                Button { model.calls.start(conversation, video: true) } label: { QuickLabel("Video", "video") }
+                Button { model.calls.start(conversation, video: false) } label: {
+                    QuickLabel("Call", .phone, hue: Hues.of(conversation.title))
+                }
+                Button { model.calls.start(conversation, video: true) } label: { QuickLabel("Video", .video) }
                 if conversation.muted {
-                    Button { mute(false) } label: { QuickLabel("Unmute", "bell") }
+                    Button { mute(false) } label: { QuickLabel("Unmute", .bell) }
                 } else {
-                    Menu { MuteChoices { mute(true, until: $0) } } label: { QuickLabel("Mute", "bell.slash") }
+                    Menu { MuteChoices { mute(true, until: $0) } } label: { QuickLabel("Mute", .bellOff) }
                 }
             }
-            Button { searching = true } label: { QuickLabel("Search", "magnifyingglass") }
+            Button { searching = true } label: { QuickLabel("Search", .search) }
         }
-        // Each a button of its own, not one row.
-        .buttonStyle(.borderless)
+        .buttonStyle(.dims)
         .frame(maxWidth: 420)
         .padding(.top, 4)
     }
 
-    private var people: some View {
-        Section("People") {
-            let me = client.account()
-            PersonLabel(name: "You", initial: me.username, picture: model.picture(me.userId))
-            ForEach(conversation.members, id: \.userId) { member in
-                Menu {
-                    if member.blocked {
-                        Button("Unblock", systemImage: "hand.raised.slash") { act { try await client.unblock(userId: member.userId) } }
-                    } else {
-                        Button("Message", systemImage: "bubble.left") { message(member) }
+    /// The way to everything that was sent, and the newest of it.
+    private var shared: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 10) {
+                Label("Photos, Files and Links", sign: .images)
+                Spacer(minLength: 0)
+                Image(sign: .chevronRight).across(18).foregroundStyle(.faint)
+            }
+            if !photos.isEmpty {
+                HStack(spacing: 4) {
+                    ForEach(photos, id: \.id) { message in
+                        if case .attachment(let attachment) = message.body {
+                            SmallPicture(client: client, attachment: attachment).frame(maxWidth: 84).clipShape(.rect(cornerRadius: 9))
+                        }
                     }
-                    Divider()
-                    if active {
-                        Button("Remove from Group", systemImage: "person.badge.minus", role: .destructive) { removing = member }
-                    }
-                    if !member.blocked {
-                        Button("Block", systemImage: "hand.raised", role: .destructive) { blockingMember = member }
-                    }
-                    Button("Report…", systemImage: "exclamationmark.bubble", role: .destructive) {
-                        dismiss()
-                        onReport(member)
-                    }
-                } label: {
-                    PersonLabel(
-                        name: member.username, initial: member.username, picture: model.picture(member.userId),
-                        detail: member.blocked ? "Blocked" : member.verified ? "Safety number verified" : nil
-                    )
                 }
-                .buttonStyle(.plain)
+                .accessibilityHidden(true)
+            }
+        }
+        .padding(.vertical, photos.isEmpty ? 0 : 5)
+    }
+
+    private var people: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Heading("People")
+            Folk {
+                let me = client.account()
+                PersonLabel(name: "You", initial: me.username, picture: model.picture(me.userId)).modifier(PersonRoom())
+                ForEach(conversation.members, id: \.userId) { member in
+                    Menu {
+                        if member.blocked {
+                            Button("Unblock", sign: .ban) { act { try await client.unblock(userId: member.userId) } }
+                        } else {
+                            Button("Message", sign: .messageSquare) { message(member) }
+                        }
+                        Divider()
+                        if active {
+                            Button("Remove from Group", sign: .userRoundMinus, role: .destructive) { removing = member }
+                        }
+                        if !member.blocked {
+                            Button("Block", sign: .ban, role: .destructive) { blockingMember = member }
+                        }
+                        Button("Report…", sign: .messageSquareWarning, role: .destructive) {
+                            dismiss()
+                            onReport(member)
+                        }
+                    } label: {
+                        HStack {
+                            PersonLabel(
+                                name: member.username, initial: member.username, picture: model.picture(member.userId),
+                                detail: member.blocked ? "Blocked" : member.verified ? "Safety number verified" : nil
+                            )
+                            Image(sign: .ellipsis).across(18).foregroundStyle(.faint)
+                        }
+                        .modifier(PersonRoom())
+                    }
+                    .buttonStyle(.dims)
+                }
             }
         }
     }
 
     private var changes: some View {
-        Section {
-            Button("Add People", systemImage: "person.badge.plus") { adding = true }
-            Button("Rename", systemImage: "pencil") {
+        Bunch {
+            Button("Add People", sign: .userRoundPlus) { adding = true }
+            Button("Rename", sign: .pencil) {
                 name = conversation.title
                 renaming = true
             }
-            PhotosPicker(selection: $picked, matching: .images) { Label("Change Picture", systemImage: "photo") }
+            PhotosPicker(selection: $picked, matching: .images) { Label("Change Picture", sign: .image) }
             if model.picture(conversation.id) != nil {
-                Button("Remove Picture", systemImage: "trash") {
+                Button("Remove Picture", sign: .trash2) {
                     act { try await client.setGroupPicture(conversationId: conversation.id, image: nil, mime: "") }
                 }
             }
         }
+        .buttonStyle(.row)
     }
 
     @ViewBuilder
     private var endings: some View {
         if group, active {
-            Section {
-                Button("Leave Group", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive) { leaving = true }
-                    .listItemTint(.red)
+            Bunch {
+                Button("Leave Group", sign: .logOut, role: .destructive) { leaving = true }
+                    .buttonStyle(.row)
                     .confirmationDialog("Leave \(conversation.title)?", isPresented: $leaving, titleVisibility: .visible) {
                         Button("Leave", role: .destructive) {
                             act(then: gone) { try await client.leave(conversationId: conversation.id) }
@@ -244,34 +264,44 @@ struct DetailsView: View {
             }
         }
         if conversation.state == .left {
-            Section {
-                Button("Delete Chat", systemImage: "trash", role: .destructive) { deleting = true }
-                    .listItemTint(.red)
+            Bunch {
+                Button("Delete Chat", sign: .trash2, role: .destructive) { deleting = true }
+                    .buttonStyle(.row)
                     .deletingChat(conversation, $deleting) {
                         act(then: gone) { try client.forget(conversationId: conversation.id) }
                     }
             }
         }
         if let person {
-            Section {
+            Bunch {
                 if person.blocked {
-                    Button("Unblock", systemImage: "hand.raised.slash") { act { try await client.unblock(userId: person.userId) } }
+                    Button("Unblock", sign: .ban) { act { try await client.unblock(userId: person.userId) } }.buttonStyle(.row)
                 } else {
-                    Button("Block", systemImage: "hand.raised", role: .destructive) { blocking = true }
-                        .listItemTint(.red)
+                    Button("Block", sign: .ban, role: .destructive) { blocking = true }
+                        .buttonStyle(.row)
                         .confirmationDialog("Block \(person.username)?", isPresented: $blocking, titleVisibility: .visible) {
                             Button("Block", role: .destructive) { act(then: gone) { try await client.block(userId: person.userId) } }
                         } message: {
                             Text("They can't message or call you, and they aren't told. You can unblock them in Account, under Blocked People.")
                         }
                 }
-                Button("Report…", systemImage: "exclamationmark.bubble", role: .destructive) {
+                Button("Report…", sign: .messageSquareWarning, role: .destructive) {
                     dismiss()
                     onReport(person)
                 }
-                .listItemTint(.red)
+                .buttonStyle(.row)
             }
         }
+    }
+
+    private var safe: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Image(sign: .lockKeyhole).font(.system(size: 13))
+            Text("What you write and say here is locked on your device and opened on theirs. The server in between can't read it.")
+        }
+        .font(.look(13.5, like: .footnote))
+        .foregroundStyle(.dim)
+        .padding(.horizontal, 2)
     }
 
     private func gone() {
@@ -302,21 +332,26 @@ struct DetailsView: View {
     }
 }
 
-/// A picture over a word, on a tile.
+/// A sign on a tile, with a word under it.
 private struct QuickLabel: View {
     let name: String
-    let image: String
+    let sign: Sign
+    let hue: Hue?
+    @Environment(\.ground) private var ground
 
-    init(_ name: String, _ image: String) { (self.name, self.image) = (name, image) }
+    init(_ name: String, _ sign: Sign, hue: Hue? = nil) { (self.name, self.sign, self.hue) = (name, sign, hue) }
 
     var body: some View {
         VStack(spacing: 6) {
-            Image(systemName: image).font(.title3).frame(height: 24)
-            Text(name).font(.caption)
+            Image(sign: sign)
+                .across(22)
+                .foregroundStyle(hue?.line ?? .ink)
+                .frame(maxWidth: .infinity)
+                .frame(height: 46)
+                .background(hue?.middle ?? ground.row, in: .rect(cornerRadius: 13))
+            Text(name).font(.look(12.5, like: .caption)).foregroundStyle(.dim).lineLimit(1)
         }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 10)
-        .background(Color(.secondarySystemGroupedBackground), in: .rect(cornerRadius: 12))
+        .contentShape(.rect)
         .accessibilityElement(children: .combine)
     }
 }
@@ -331,30 +366,30 @@ struct BlockedView: View {
     @State private var error: String?
 
     var body: some View {
-        List {
-            if !blocked.isEmpty {
-                Section {
-                    ForEach(blocked, id: \.userId) { person in
-                        HStack {
-                            PersonLabel(name: person.username, initial: person.username, picture: model.picture(person.userId))
-                            Button("Unblock") { unblock(person) }.buttonStyle(.borderless).disabled(busy != nil)
+        Page("Blocked People", .back) {
+            if loaded, blocked.isEmpty {
+                Nothing("Nobody's Blocked", .ban, "People you block can't message or call you, and they aren't told.")
+            } else {
+                Rows {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Folk {
+                            ForEach(blocked, id: \.userId) { person in
+                                HStack {
+                                    PersonLabel(name: person.username, initial: person.username, picture: model.picture(person.userId))
+                                    Button("Unblock") { unblock(person) }.buttonStyle(.quiet(small: true)).disabled(busy != nil)
+                                }
+                                .modifier(PersonRoom())
+                            }
                         }
+                        Group {
+                            if let error { ErrorText(error) } else if !blocked.isEmpty { Text("They can't message or call you, and they aren't told.") }
+                        }
+                        .font(.look(13.5, like: .footnote))
+                        .foregroundStyle(.dim)
                     }
-                } footer: {
-                    if let error { ErrorText(error) } else { Text("They can't message or call you, and they aren't told.") }
                 }
             }
         }
-        .overlay {
-            if loaded, blocked.isEmpty {
-                ContentUnavailableView(
-                    "Nobody's Blocked", systemImage: "hand.raised",
-                    description: Text("People you block can't message or call you, and they aren't told.")
-                )
-            }
-        }
-        .navigationTitle("Blocked People")
-        .navigationBarTitleDisplayMode(.inline)
         .task { reload() }
     }
 
@@ -386,9 +421,9 @@ struct PersonLabel: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            Avatar(name: initial, size: 36, picture: picture)
+            Avatar(name: initial, size: 38, picture: picture)
             VStack(alignment: .leading, spacing: 1) {
-                Text(name).font(.look(16, .semibold)).foregroundStyle(.ink)
+                Text(name).font(.look(16, .medium)).foregroundStyle(.ink)
                 if let detail { Text(detail).font(.look(13, like: .footnote)).foregroundStyle(.dim) }
             }
             Spacer(minLength: 0)
@@ -414,28 +449,28 @@ private struct SafetyNumbersView: View {
     @State private var verified: Set<String> = []
 
     var body: some View {
-        List {
-            ForEach(people, id: \.userId) { person in
-                Section {
-                    Text((try? client.safetyNumber(userId: person.userId)) ?? "Unknown")
-                        .font(.body.monospaced())
-                        .textSelection(.enabled)
-                    Toggle("They're the Same", isOn: Binding { verified.contains(person.userId) } set: { on in
-                        guard (try? client.setVerified(userId: person.userId, verified: on)) != nil else { return }
-                        if on { verified.insert(person.userId) } else { verified.remove(person.userId) }
-                        onChanged()
-                    })
-                } header: {
-                    Text(person.username).textCase(nil)
-                } footer: {
-                    if person.userId == people.last?.userId {
-                        Text("Compare these in person or on a call. If they're the same on both sides, nobody is in between.")
+        Page(people.count == 1 ? "Safety Number" : "Safety Numbers", .back) {
+            Rows {
+                Text("Compare these in person or on a call. If they're the same on both sides, nobody is in between.")
+                    .font(.look(14.5, like: .subheadline))
+                    .foregroundStyle(.dim)
+                ForEach(people, id: \.userId) { person in
+                    Bunch(person.username) {
+                        Text((try? client.safetyNumber(userId: person.userId)) ?? "Unknown")
+                            .font(.body.monospaced())
+                            .textSelection(.enabled)
+                            .padding(.vertical, 6)
+                            .modifier(RowGround())
+                        Toggle(isOn: Binding { verified.contains(person.userId) } set: { on in
+                            guard (try? client.setVerified(userId: person.userId, verified: on)) != nil else { return }
+                            if on { verified.insert(person.userId) } else { verified.remove(person.userId) }
+                            onChanged()
+                        }) { Text("They're the Same") }
+                        .toggleStyle(.row)
                     }
                 }
             }
         }
-        .navigationTitle(people.count == 1 ? "Safety Number" : "Safety Numbers")
-        .navigationBarTitleDisplayMode(.inline)
         .onAppear { verified = Set(people.filter(\.verified).map(\.userId)) }
     }
 }
@@ -458,6 +493,9 @@ struct PeopleSheet: View {
     @State private var search = ""
     @State private var busy = false
     @State private var error: String?
+    @FocusState private var field: Written?
+
+    private enum Written { case name, search }
 
     private var typed: String { tidy(search) }
     private var groupName: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -468,49 +506,44 @@ struct PeopleSheet: View {
     }
 
     var body: some View {
-        NavigationStack {
-            Form {
-                if named { Section { TextField("Group Name", text: $name) } }
-                Section {
+        Page(title, .cancel, busy: busy) {
+            Rows {
+                VStack(alignment: .leading, spacing: 10) {
+                    if named { TextField("Group Name", text: $name).focused($field, equals: .name).modifier(Field(focused: field == .name)) }
                     TextField(known.isEmpty ? "Their Username" : "Search or Type a Username", text: $search)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .submitLabel(.done)
                         .onSubmit(add)
                         .onChange(of: search) { error = nil }
-                } footer: {
-                    ErrorText(error)
+                        .focused($field, equals: .search)
+                        .modifier(Field(focused: field == .search))
+                    ErrorText(error).font(.look(14, like: .footnote))
                 }
-                Section("People") {
-                    if let stranger {
-                        Button(action: add) {
-                            HStack {
-                                PersonLabel(name: "Add @\(stranger)", initial: stranger, picture: nil)
-                                Image(systemName: "plus.circle").font(.title3).foregroundStyle(.tint)
+                VStack(alignment: .leading, spacing: 6) {
+                    Heading("People")
+                    Folk {
+                        if let stranger {
+                            Button(action: add) {
+                                HStack {
+                                    PersonLabel(name: "Add @\(stranger)", initial: stranger, picture: nil)
+                                    Image(sign: .plus).across(22).foregroundStyle(Hues.of(stranger).line)
+                                }
                             }
+                            .buttonStyle(.person)
                         }
-                        .buttonStyle(.plain)
-                    }
-                    ForEach(others.filter(fits), id: \.self) { row($0, picture: nil) }
-                    ForEach(known.filter { fits($0.username) }, id: \.userId) { row($0.username, picture: model.picture($0.userId)) }
-                }
-            }
-            .disabled(busy)
-            .navigationTitle(title)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.disabled(busy) }
-                ToolbarItem(placement: .confirmationAction) {
-                    if busy {
-                        ProgressView()
-                    } else {
-                        Button(ticked.count > 1 ? "\(action) (\(ticked.count))" : action, action: submit)
-                            .disabled(ticked.isEmpty || (named && groupName.isEmpty))
+                        ForEach(others.filter(fits), id: \.self) { row($0, picture: nil) }
+                        ForEach(known.filter { fits($0.username) }, id: \.userId) { row($0.username, picture: model.picture($0.userId)) }
                     }
                 }
             }
+        } foot: {
+            MainButton(
+                title: ticked.count > 1 ? "\(action) (\(ticked.count))" : action, ready: !ticked.isEmpty && !(named && groupName.isEmpty),
+                busy: busy, action: submit
+            )
         }
-        .interactiveDismissDisabled(busy)
+        .window()
         .task {
             known = await peopleYouKnow(client, without: without)
         }
@@ -525,7 +558,7 @@ struct PeopleSheet: View {
         } label: {
             TickLabel(name: username, picture: picture, on: on)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.person)
         .accessibilityAddTraits(on ? .isSelected : [])
     }
 

@@ -34,7 +34,7 @@ enum Seats {
         var per = small ? (count > 6 ? 3 : 2) : min(count, wide > 1100 ? 5 : 4)
         // A phone on its side has room for one or two rows.
         while !small, per < count, high / Double((count + per - 1) / per) < 110, wide / Double(per + 1) > 90 { per += 1 }
-        let rows = Rows(
+        let rows = ToAndFro(
             per: per, side: small ? 8 : 24, bottom: 10, uneven: count == 2 ? 0 : small ? 8 : 14, cell: count == 2 ? 430 : 300
         )
         let ((cell, row), seats) = rows.seats(count, wide, high)
@@ -123,7 +123,7 @@ enum Seats {
         let across = max(best.across, 40)
         let tall = across * shape
         let rows = Double((count + best.per - 1) / best.per)
-        let (_, seats) = Rows(per: best.per, cell: across + beside).seats(count, wide, (tall + under) * rows)
+        let (_, seats) = ToAndFro(per: best.per, cell: across + beside).seats(count, wide, (tall + under) * rows)
         let top = (high - (tall + under) * rows) / 2
         return zip(seats, shapes).map { seat, camera in
             var seat = seat
@@ -136,7 +136,7 @@ enum Seats {
 }
 
 /// Seats on a line that goes to and fro: the first row to the right, the next one back.
-struct Rows {
+struct ToAndFro {
     /// How many in a row.
     var per: Int
     /// Room that stays free at the sides and at the bottom.

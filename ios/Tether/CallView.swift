@@ -109,7 +109,7 @@ struct CallView: View {
             VStack(alignment: .leading, spacing: 0) {
                 Text(call.title).font(.look(16.5, .bold)).lineLimit(1)
                 HStack(spacing: 5) {
-                    Image(sign: .lockKeyhole).across(13).accessibilityLabel("End-to-end encrypted")
+                    Image(sign: .lockKeyhole, says: "End-to-end encrypted").across(13)
                     let people = call.tiles.filter { !$0.screen }.count
                     if let since = call.since { Text(since, style: .timer).monospacedDigit().fixedSize() } else { Text("Encrypted") }
                     if people > 2 { Text("· \(people) people") }
