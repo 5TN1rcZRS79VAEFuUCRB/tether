@@ -52,11 +52,17 @@ final class ChatTests: XCTestCase {
     private var newChat: XCUIElement { app.navigationBars["Tether"].buttons["New Chat"] }
 
     /// Hold something until its menu is there: a Mac that's busy can take
-    /// the whole press for a tap.
+    /// the whole press for a tap, which opens the chat when it's in the list.
     private func hold(_ element: XCUIElement, for item: XCUIElement, line: UInt = #line) {
+        let inList = newChat.exists
+        let back = app.buttons["BackButton"].firstMatch
         for seconds in [1.0, 2.0] {
             element.press(forDuration: seconds)
             if item.waitForExistence(timeout: 8) { return }
+            if inList, !newChat.exists, back.exists {
+                tapTop(back)
+                wait(newChat, 10, line: line)
+            }
         }
         element.press(forDuration: 3)
         wait(item, line: line)
