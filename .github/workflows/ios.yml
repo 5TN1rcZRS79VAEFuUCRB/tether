@@ -44,7 +44,7 @@ jobs:
         part: ${{ fromJSON(inputs.full && '["iPhone", "iPad", "release"]' || '["quick"]') }}
     name: ${{ matrix.part }}
     runs-on: macos-latest
-    timeout-minutes: 60
+    timeout-minutes: 95
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable

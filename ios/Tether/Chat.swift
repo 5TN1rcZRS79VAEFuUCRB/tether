@@ -1,7 +1,37 @@
 import AVFoundation
 import AVKit
+import os
 import PhotosUI
 import SwiftUI
+
+/// EXPERIMENT (branch blank-try): why a chat can go blank.
+/// A as it is, B with its end inside the lazy stack, C as A but looked after, D without gliding.
+@MainActor
+final class Try {
+    static let way = ProcessInfo.processInfo.environment["TETHER_TEST_LIST"] ?? "A"
+    static let log = Logger(subsystem: "tether.try", category: "list")
+    /// Rows that are there, by onAppear and onDisappear, and that show, by onScrollVisibilityChange.
+    static var there: Set<String> = []
+    static var seen: Set<String> = []
+    static var before = ""
+    static func say(_ text: String) { log.notice("\(way, privacy: .public) \(text, privacy: .public)") }
+}
+
+private struct Sees: ViewModifier {
+    let id: String
+    func body(content: Content) -> some View {
+        let told = content
+            .onAppear { Try.there.insert(id) }
+            .onDisappear { Try.there.remove(id) }
+        if #available(iOS 18, *) {
+            told.onScrollVisibilityChange(threshold: 0.01) { now in
+                if now { Try.seen.insert(id) } else { Try.seen.remove(id) }
+            }
+        } else {
+            told
+        }
+    }
+}
 
 struct ChatView: View {
     let client: TetherClient
@@ -90,20 +120,23 @@ struct ChatView: View {
                                     actions: actions
                                 )
                             }
+                            .modifier(Sees(id: shown.id))
                         }
+                        if Try.way == "B" { Color.clear.frame(height: 12).id(FollowNewest.end) }
                     }
                     .padding(.top, 12)
                     // What the chat scrolls to: the same place as its scroll
                     // anchor, or the two would pull against each other.
-                    Color.clear.frame(height: 12).id(FollowNewest.end)
+                    if Try.way != "B" { Color.clear.frame(height: 12).id(FollowNewest.end) }
                 }
             }
             .defaultScrollAnchor(.bottom)
             .scrollDismissesKeyboard(.interactively)
             .modifier(FollowNewest(
                 newest: messages.last, leftOff: leftOff, goneDown: goneDown, scroll: scroll, place: place,
-                following: $following, away: $away, atEnd: $atEnd, opening: $opening
+                following: $following, away: $away, atEnd: $atEnd, opening: $opening, lastRow: rows.last?.id
             ))
+            .onChange(of: replyingTo?.id) { Try.say("replying \(replyingTo != nil)") }
             .overlay(alignment: .bottomTrailing) {
                 DownButton(messages: messages, following: $following, away: $away, atEnd: $atEnd) { goneDown += 1 }
             }
@@ -653,6 +686,7 @@ private struct FollowNewest: ViewModifier {
     /// The newest message shows.
     @Binding var atEnd: Bool
     @Binding var opening: Bool
+    let lastRow: String?
     /// The first messages came.
     @State private var begun = false
     /// On its way to the newest message, for as long as it takes: on a busy phone that can be seconds.
@@ -757,6 +791,12 @@ private struct FollowNewest: ViewModifier {
                     // Unless it's on its way to a message meanwhile.
                     if !Task.isCancelled, following { opening = false }
                 }
+                .onScrollGeometryChange(for: [CGFloat].self) {
+                    [$0.contentOffset.y, $0.contentSize.height, $0.containerSize.height, $0.contentInsets.top, $0.contentInsets.bottom, $0.visibleRect.minY, $0.visibleRect.maxY].map { ($0 * 10).rounded() / 10 }
+                } action: { _, now in
+                    Try.say("geometry offset \(now[0]) content \(now[1]) box \(now[2]) insets \(now[3]) \(now[4]) shows \(now[5]) to \(now[6]) rows \(Try.there.count) \(Try.seen.count)")
+                }
+                .task { await watch() }
                 .onScrollGeometryChange(for: Bool.self) { $0.short > $0.containerSize.height / 2 } action: { _, now in
                     away = now
                 }
@@ -792,9 +832,37 @@ private struct FollowNewest: ViewModifier {
         if !following { following = place.short < 60 }
     }
 
+    /// EXPERIMENT: tells when no row is there or shows, and with C brings them back.
+    private func watch() async {
+        var blankFor = 0
+        while !Task.isCancelled {
+            try? await Task.sleep(for: .milliseconds(50))
+            let now = "rows \(Try.there.count) \(Try.seen.count) following \(following) opening \(opening) short \(Int(place.short))"
+            if now != Try.before { Try.before = now; Try.say(now) }
+            guard newest != nil, !opening else { continue }
+            blankFor = Try.there.isEmpty || Try.seen.isEmpty ? blankFor + 1 : 0
+            guard Try.way == "C", let lastRow else { continue }
+            switch blankFor {
+            case 3:
+                Try.say("heal 1: to the last row")
+                scroll.scrollTo(lastRow, anchor: .bottom)
+            case 9:
+                Try.say("heal 2: away and back")
+                scroll.scrollTo(lastRow, anchor: .top)
+                try? await Task.sleep(for: .milliseconds(30))
+                toNewest(animated: false)
+            case 15:
+                Try.say("heal 3: gave up")
+            default: break
+            }
+        }
+    }
+
     private func toNewest(animated: Bool) {
         guard newest != nil else { return }
         place.ask()
+        let animated = animated && Try.way != "D"
+        Try.say("to newest, gliding \(animated)")
         withAnimation(animated ? .snappy(duration: 0.25) : nil) { scroll.scrollTo(Self.end, anchor: .bottom) }
     }
 }

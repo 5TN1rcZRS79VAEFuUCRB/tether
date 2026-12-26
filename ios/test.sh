@@ -88,62 +88,21 @@ bob() {
     "$cli" send-file alice ios/Tests/clip.mp4
     "$cli" send alice see https://example.com
     "$cli" voice alice ios/Tests/tone.ogg --ms 3000
-    # Something to scroll through: pictures of all shapes between short and long texts.
-    until "$cli" read alice | grep -q "send pictures"; do
-        # The quick test has none, and goes on with the group.
-        if "$cli" list | grep -q "Lake trip"; then laptop; return; fi
-        sleep 1
-    done
+    until "$cli" read alice | grep -q "send lots"; do sleep 1; done
     icon=ios/Tether/Assets.xcassets/AppIcon.appiconset/icon.png
     shapes=("300 900" "900 300" "600 600" "80 700" "1000 420")
-    for n in $(seq 1 30); do
-        read -r height width <<< "${shapes[$((n % 5))]}"
-        sips -z "$height" "$width" "$icon" --out "$work/$n.png" > /dev/null
-        "$cli" send-file alice "$work/$n.png"
-        "$cli" send alice "line $n"
-        if [ $((n % 4)) = 0 ]; then "$cli" send alice "$(printf 'a long message that takes up several lines %.0s' $(seq 9))"; fi
+    for n in $(seq 1 230); do
+        if [ $((n % 23)) = 0 ]; then
+            read -r height width <<< "${shapes[$((n / 23 % 5))]}"
+            sips -z "$height" "$width" "$icon" --out "$work/$n.png" > /dev/null
+            "$cli" send-file alice "$work/$n.png"
+        fi
+        if [ $((n % 17)) = 0 ]; then "$cli" send alice "$(printf 'long message that takes up several lines %.0s' $(seq 12))"; fi
+        "$cli" send alice "filler $n"
     done
-    "$cli" send alice end of the pictures
-    # Photos picked several at a time arrive upright, with nothing left to turn.
-    until [ "$("$cli" read alice | grep -c 'file Photo.jpg')" -ge 2 ]; do sleep 1; done
-    sleep 10
-    verdict="photos upright" found=0
-    for id in $("$cli" read alice | grep -o 'file Photo.jpg ([^)]*) id [0-9a-f]*' | awk '{ print $NF }'); do
-        "$cli" get-file alice "$id" "$work/got.jpg"
-        size=$(sips -g pixelWidth -g pixelHeight -g orientation "$work/got.jpg" | awk '/pixel|orientation/ { sub(":", "", $1); printf "%s=%s ", $1, $2 }')
-        echo "received $size"
-        case "$size" in *orientation=[2-8]*) verdict="photos turned: $size";; esac
-        case "$size" in "pixelWidth=400 pixelHeight=300 "*) verdict="photos sideways: $size";; esac
-        case "$size" in "pixelWidth=300 pixelHeight=400 "*) found=1;; esac
-    done
-    if [ "$verdict" = "photos upright" ] && [ "$found" = 0 ]; then verdict="the sideways photo didn't come"; fi
-    "$cli" send alice "$verdict"
-    # A message taller than the screen, last in the chat, sent while the
-    # iPhone has left the app with the chat open.
-    until "$cli" read alice | grep -q "back in a minute"; do sleep 1; done
-    sleep 20
-    "$cli" send alice "A very long message. $(printf 'It goes on and on, line after line, more than a screen of it. %.0s' $(seq 40))the very end"
-    # Two voice messages play one after the other, and the long one keeps
-    # playing while new messages push it away.
-    until "$cli" read alice | grep -q "play it"; do sleep 1; done
-    "$cli" voice alice ios/Tests/tone.ogg --ms 3000
-    "$cli" voice alice ios/Tests/long.ogg --ms 60000
-    until "$cli" read alice | grep -q "it's playing"; do sleep 1; done
-    for n in $(seq 1 25); do "$cli" send alice "after the voice $n"; done
-    # More than a chat loads at once: scrolling up brings the older ones.
-    until "$cli" read alice | grep -q "send lots"; do sleep 1; done
-    for n in $(seq 1 260); do "$cli" send alice "filler $n"; done
-    "$cli" send alice "end of the filler"
     until "$cli" read alice | grep -q "send a gif"; do sleep 1; done
     "$cli" send-file alice ios/Tests/moving.gif
-    # Sent while the app isn't running: more than fits on a screen, then a few.
-    until "$cli" read alice | grep -q "leaving for a bit"; do sleep 1; done
-    sleep 5
-    for n in $(seq 1 60); do "$cli" send alice "missed $n"; done
-    until "$cli" read alice | grep -q "leaving again"; do sleep 1; done
-    sleep 5
-    for n in 61 62; do "$cli" send alice "missed $n"; done
-    laptop
+    sleep 7200
 }
 bob > "$work/bob.log" 2>&1 &
 pids+=($!)
@@ -156,6 +115,9 @@ xcodebuild build-for-testing "${test[@]}" -quiet
 echo "$(date +%T) waiting for the simulator"
 wait "$booting"
 echo "$(date +%T) testing"
+mkdir -p ios/build/screenshots
+xcrun simctl spawn "$device" log stream --level debug --style compact --predicate 'subsystem == "tether.try"' > ios/build/screenshots/try.log 2>&1 &
+pids+=($!)
 # Calls turn the microphone back on after Deafen; without the permission the
 # app (rightly) refuses and says to allow it in Settings.
 xcrun simctl privacy "$device" grant microphone xyz.t3500000.tether
