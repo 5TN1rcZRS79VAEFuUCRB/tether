@@ -896,6 +896,47 @@ final class ChatTests: XCTestCase {
         }
     }
 
+    /// EXPERIMENT 4 (branch blank-try): a chat that ends with many short messages, opened anew each time and flicked up to its first message.
+    func testTop() {
+        signUpAndChat()
+        let message = app.textViews["message"]
+        message.tap()
+        message.typeText("send lots")
+        app.buttons["Send"].tap()
+        wait(app.scrollViews.staticTexts["end of the filler"], 1500)
+        let began = Date()
+        var ways: [String] = [], round = 0, lap = 0
+        while Date().timeIntervalSince(began) < 55 * 60 {
+            if ways.isEmpty {
+                ways = ["A", "B", "G", "H", "K", "P"].shuffled()
+                lap += 1
+            }
+            let way = ways.removeLast()
+            round += 1
+            app.terminate()
+            app.launchEnvironment["TETHER_TEST_LIST"] = way
+            app.launch()
+            wait(app.staticTexts["bob"])
+            app.staticTexts["bob"].firstMatch.tap()
+            wait(message)
+            sleep(3)
+            // As in olderMessagesLoad with the keyboard open, and every second time without.
+            if lap % 2 == 1 { message.tap() }
+            sleep(1)
+            Self.log.notice("test \(way, privacy: .public) round \(round) begins, keyboard \(lap % 2 == 1)")
+            let first = app.scrollViews.staticTexts["hello from the iPhone"]
+            let from = app.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.15))
+            let start = Date()
+            var flicks = 0
+            for _ in 1...45 where !first.exists {
+                from.press(forDuration: 0.01, thenDragTo: from.withOffset(CGVector(dx: 0, dy: 250)), withVelocity: .fast, thenHoldForDuration: 0)
+                flicks += 1
+            }
+            Self.log.notice("test \(way, privacy: .public) round \(round): \(first.exists ? "at the first" : "NOT at the first", privacy: .public) after \(flicks) flicks and \(Int(Date().timeIntervalSince(start))) s")
+            if !first.exists || round <= 6 { shot("\(way) \(round)") }
+        }
+    }
+
     func testSignUpChatAndComeBack() {
         signUpAndChat()
         let message = app.textViews["message"]

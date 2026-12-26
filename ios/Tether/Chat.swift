@@ -4,13 +4,15 @@ import os
 import PhotosUI
 import SwiftUI
 
-/// EXPERIMENT 3 (branch blank-try, never to be merged): the chat answers and calls off by itself, over and over.
-/// A: its end below the list, as it was. B: its end in the list. L: as B, and it loses its rows until the list is made anew.
+/// EXPERIMENT 4 (branch blank-try, never to be merged): how to get past a top that isn't one.
+/// A: its end below the list, as it was. B: its end in the list. The others are as B, and at a false top they first
+/// G: go to the uppermost row there is, K: go to the one before that, H: change the list's spacing by a hair,
+/// P: as H, and already before the top, when there can't be room enough for the rows above.
 @MainActor
 final class Try {
     static let environment = ProcessInfo.processInfo.environment
     static let way = environment["TETHER_TEST_LIST"] ?? "B"
-    static let toggles = environment["TETHER_TEST_LIST"] != nil
+    static let toggles = environment["TETHER_TEST_TOGGLE"] != nil
     /// Begins once the button to the newest message was tapped.
     static let up = environment["TETHER_TEST_UP"] != nil
     static let log = Logger(subsystem: "tether.try", category: "list")
@@ -19,6 +21,11 @@ final class Try {
     static var bottom: CGFloat = 0
     /// How often each step was needed to bring rows back.
     static var steps = [0, 0, 0, 0, 0, 0]
+    /// What the list believes, and where it is in it.
+    static var believed: CGFloat = 0
+    static var offset: CGFloat = 0
+    /// In which order the ways out of a false top are tried.
+    static let order: [Int] = ["G": [1, 3, 2, 4], "H": [3, 1, 2, 4], "K": [2, 3, 1, 4], "P": [3, 1, 2, 4]][way] ?? []
     static func say(_ text: String) { log.notice("\(way, privacy: .public)\(up ? "u" : "-", privacy: .public) \(text, privacy: .public)") }
 }
 
@@ -81,6 +88,8 @@ struct ChatView: View {
     @State private var list = 0
     /// EXPERIMENT: the list with this number shows no rows.
     @State private var losing: Int?
+    /// EXPERIMENT: between the rows, a hair or nothing.
+    @State private var hair: CGFloat = 0
     private static let page: UInt32 = 300
     /// Opening a chat, at most this many are loaded to show where you left off.
     private static let mostUnread: UInt32 = 2000
@@ -106,6 +115,7 @@ struct ChatView: View {
             ))
             .task { for await _ in place.losses() { await findRows(scroll) } }
             .task { await toggle(scroll) }
+            .task { await watchTop(scroll) }
             .overlay(alignment: .bottomTrailing) {
                 DownButton(messages: messages, following: $following, away: $away, atEnd: $atEnd) { goneDown += 1 }
             }
@@ -243,10 +253,13 @@ struct ChatView: View {
 
     @ViewBuilder
     private func lazy(_ scroll: ScrollViewProxy) -> some View {
-        LazyVStack(alignment: .leading, spacing: 0) {
+        LazyVStack(alignment: .leading, spacing: hair) {
             if messages.count >= Int(limit) {
                 ProgressView().frame(maxWidth: .infinity).padding(8)
                     .task(id: loadingOlder) { await loadOlder(scroll) }
+                    .onAppear { place.spinner = true }
+                    .onDisappear { place.spinner = false }
+                    .id("older")
             }
             let newestMine = messages.last { $0.outgoing }?.id
             // One view for each, whatever it has over it: SwiftUI
@@ -280,6 +293,68 @@ struct ChatView: View {
         }
         .padding(.top, 12)
         .id(list)
+    }
+
+    /// EXPERIMENT: what the list has of its first rows, and where.
+    private var there: String {
+        let known = rows.indices.filter { place.has(rows[$0].id) }
+        let some = known.prefix(4).map { n in
+            let at = place.frames[rows[n].id] ?? .zero
+            return "\(n):\(Int(at.minY))-\(Int(at.maxY))"
+        }
+        return "of \(rows.count) rows \(known.count) [\(some.joined(separator: " "))] spinner \(place.older ? place.spinner ? "there" : "missing" : "none")"
+    }
+
+    /// EXPERIMENT: is it at the top of what it believes in, with rows above? Then it tries its ways out, one after the other.
+    private func watchTop(_ scroll: ScrollViewProxy) async {
+        while rows.isEmpty || opening { try? await Task.sleep(for: .milliseconds(200)) }
+        Try.say("TOP opened: believes \(Int(Try.believed)) at \(Int(Try.offset)), \(there)")
+        let clock = ContinuousClock()
+        var stuck: ContinuousClock.Instant?, tried = 0, last = clock.now
+        while !Task.isCancelled {
+            try? await Task.sleep(for: .milliseconds(50))
+            guard let top = rows.firstIndex(where: { place.has($0.id) }) else { continue }
+            let above = CGFloat(top) * 19 + (place.older ? 36 : 0)
+            // Already on the way: there can't be room enough.
+            if Try.way == "P", !place.atTop, Try.offset > 0, Try.offset + 116 < above, clock.now - last > .milliseconds(400) {
+                last = clock.now
+                let (offset, believed, was) = (Try.offset, Try.believed, place.frames[rows[top].id]?.minY ?? 0)
+                hair = hair == 0 ? 0.001 : 0
+                try? await Task.sleep(for: .milliseconds(120))
+                Try.say("TOP early: \(top) rows above \(Int(offset)) of \(Int(believed)), now \(Int(Try.offset)) of \(Int(Try.believed)), its uppermost row \(Int(was)) -> \(Int(place.frames[rows[min(top, rows.count - 1)].id]?.minY ?? -9999))")
+                continue
+            }
+            guard place.atTop, !place.topThere else {
+                if let began = stuck, tried > 0 || clock.now - began > .milliseconds(300) {
+                    Try.say("TOP free after \(Int((clock.now - began) / .milliseconds(1))) ms and \(tried) steps: believes \(Int(Try.believed)) at \(Int(Try.offset)), \(there)")
+                }
+                (stuck, tried) = (nil, 0)
+                continue
+            }
+            if stuck == nil {
+                stuck = clock.now
+                Try.say("TOP false: believes \(Int(Try.believed)) at \(Int(Try.offset)), idle \(place.idle), \(there)")
+            }
+            guard place.idle, tried < Try.order.count else { continue }
+            let step = Try.order[tried]
+            tried += 1
+            let row = rows[top].id, was = place.frames[row]?.minY ?? 0
+            let (offset, believed) = (Try.offset, Try.believed)
+            switch step {
+            case 1: scroll.scrollTo(row, anchor: .top)
+            case 2: scroll.scrollTo(top > 0 ? rows[top - 1].id : "older", anchor: .top)
+            case 3: hair = hair == 0 ? 0.001 : 0
+            default:
+                list += 1
+                try? await Task.sleep(for: .milliseconds(50))
+                scroll.scrollTo(row, anchor: .top)
+            }
+            for wait in [30, 90, 180, 300] {
+                try? await Task.sleep(for: .milliseconds(wait))
+                Try.say("TOP step \(step) (try \(tried)) + \(wait) ms: believes \(Int(believed)) -> \(Int(Try.believed)) at \(Int(offset)) -> \(Int(Try.offset)), row \(top) \(Int(was)) -> \(Int(place.frames[row]?.minY ?? -9999)), \(place.atTop ? place.topThere ? "true top" : "still false" : "free"), \(there)")
+                if !place.atTop || place.topThere { break }
+            }
+        }
     }
 
     /// EXPERIMENT: answers and calls off, over and over, and tells how the chat took it.
@@ -396,6 +471,8 @@ struct ChatView: View {
     /// message on screen be drawn again.
     private func prepare(_ scroll: ScrollViewProxy) {
         place.newest = rows.last?.id
+        place.first = rows.first?.id
+        place.older = messages.count >= Int(limit)
         looker.show = { viewing = $0 }
         actions.quote = { quoted in Task { await show(quoted, scroll) } }
         actions.react = { react($0, $1) }
@@ -737,6 +814,15 @@ private final class Place {
     var newest: String? { didSet { if oldValue == nil, newest != nil { lost?.yield() } } }
     private var lost: AsyncStream<Void>.Continuation?
 
+    /// EXPERIMENT: what the chat begins with, whether that's there, and whether it's at the top of what it believes in.
+    var first: String?
+    var older = false
+    var spinner = false
+    var atTop = false
+    var idle = true
+    var frames: [String: CGRect] = [:]
+    var topThere: Bool { older ? spinner : first.map { has($0) } ?? true }
+
     /// There are messages, but the list shows none of them.
     var blank: Bool { rows.isEmpty && newest != nil }
 
@@ -789,6 +875,7 @@ private struct Counted: ViewModifier {
 
     func body(content: Content) -> some View {
         content
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .scrollView) } action: { place.frames[row] = $0 }
             .onAppear { place.came(me, row) }
             .onDisappear { place.went(me) }
     }
@@ -844,6 +931,7 @@ private struct FollowNewest: ViewModifier {
             moved
                 .onScrollPhaseChange { old, new, context in
                     touching = new == .tracking || new == .interacting
+                    place.idle = new == .idle
                     if touching { opening = false }
                     place.glidesFrom = nil
                     switch new {
@@ -895,8 +983,12 @@ private struct FollowNewest: ViewModifier {
                         }
                     }
                 }
-                .onScrollGeometryChange(for: [CGFloat].self) { [$0.short, $0.bottom] } action: { _, now in
+                .onScrollGeometryChange(for: [CGFloat].self) {
+                    [$0.short, $0.bottom, $0.contentSize.height, $0.contentOffset.y, $0.contentInsets.top]
+                } action: { _, now in
                     place.short = now[0]
+                    (Try.believed, Try.offset) = (now[2], now[3])
+                    place.atTop = now[3] + now[4] < 1
                     Try.travel += abs(now[1] - Try.bottom)
                     Try.bottom = now[1]
                     // Up, away from the newest message, as after a tap on the
