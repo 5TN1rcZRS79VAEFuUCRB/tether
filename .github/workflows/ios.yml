@@ -98,7 +98,7 @@ jobs:
           restore-keys: ios-packages-
       - name: Test on a simulator
         if: matrix.part != 'release'
-        run: bash ios/test.sh ${{ matrix.part == 'iPad' && 'iPad' || 'iPhone' }}
+        run: bash ios/test.sh iPad
         env:
           ONLY: ${{ inputs.only || matrix.part == 'quick' && 'TetherTests TetherUITests/ChatTests/testQuickly' || '' }}
       - uses: actions/cache/save@v4

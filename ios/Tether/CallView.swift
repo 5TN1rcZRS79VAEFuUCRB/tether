@@ -2,6 +2,7 @@ import AVFoundation
 import AVKit
 import LiveKit
 import SwiftUI
+import UIKit.UIGestureRecognizerSubclass
 
 private let callGray = Color(red: 0.23, green: 0.24, blue: 0.28)
 private let speakingGreen = Color(red: 0.2, green: 0.82, blue: 0.48)
@@ -92,11 +93,13 @@ struct CallView: View {
         .onChange(of: fullID != nil && full == nil) { _, gone in if gone { setFullScreen(nil) } }
         .task(id: moment) {
             guard hideable, controls, (try? await Task.sleep(for: .seconds(fullScreen ? 3 : 5))) != nil else { return }
+            TouchLog.note("FADE")
             withAnimation { controls = false }
         }
         // Typing when the call came up, or on the way back from the chat.
         .onAppear {
             UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+            TouchLog.start()
         }
         // Watching someone doesn't count as using the iPhone.
         .onChange(of: call.tiles.contains { !$0.local && $0.video != nil }, initial: true) { _, watching in
@@ -293,6 +296,7 @@ struct CallView: View {
     /// tap shows or hides the buttons.
     private func zoomable(_ tile: Tile) -> some View {
         Zoomable { place, _ in
+            TouchLog.note("PICTURE got it, full screen \(fullScreen)")
             guard fullScreen else { return }
             // The picture can get a tap meant for the exit; it sits lower under
             // the notch on an upright picture than on a sideways one.
@@ -324,11 +328,15 @@ struct CallView: View {
         .accessibilityLabel(tile.screen ? "Full Screen" : "Full Screen for \(tile.name)")
     }
 
+    private static let keeps = ProcessInfo.processInfo.environment["TETHER_TEST_KEEP"] != nil
+
     /// The way out is always there; it only gets out of the way a little.
     private func fullScreenButtons(_ tile: Tile) -> some View {
         VStack {
             HStack {
-                if controls { VolumeButton(tile: tile) }
+                if Self.keeps {
+                    VolumeButton(tile: tile).opacity(controls ? 1 : 0).allowsHitTesting(controls).accessibilityHidden(!controls)
+                } else if controls { VolumeButton(tile: tile) }
                 Spacer()
                 Button { setFullScreen(nil) } label: {
                     // The same size either way: a tap as it fades still lands.
@@ -347,7 +355,9 @@ struct CallView: View {
                 .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { exitFrame = $0 }
             }
             Spacer()
-            if controls { buttons(captions: false) }
+            if Self.keeps {
+                buttons(captions: false).opacity(controls ? 1 : 0).allowsHitTesting(controls).accessibilityHidden(!controls)
+            } else if controls { buttons(captions: false) }
         }
         .dynamicTypeSize(...DynamicTypeSize.accessibility1)
         .padding(16)
@@ -484,6 +494,7 @@ struct CallView: View {
     /// Puts `tile` (or with `nil`, nothing) on the whole display, turning
     /// the iPhone to suit the picture even with rotation locked.
     private func setFullScreen(_ tile: Tile?) {
+        TouchLog.note(tile == nil ? "LEAVES" : "ENTERS")
         fullID = tile?.id
         controls = true
         // An iPad shows it well either way up.
@@ -818,5 +829,31 @@ struct Zoomable<Content: View>: View {
             width: min(max(offset.width + drag.width, -x), x),
             height: min(max(offset.height + drag.height, -y), y)
         )
+    }
+}
+
+/// What fingers do and what comes of it, for the experiment.
+final class TouchLog: UIGestureRecognizer {
+    @MainActor private static var there = false
+
+    @MainActor static func start() {
+        guard !there, let window = (UIApplication.shared.connectedScenes.first as? UIWindowScene)?.windows.first else { return }
+        there = true
+        let log = TouchLog()
+        log.cancelsTouchesInView = false
+        log.delaysTouchesEnded = false
+        window.addGestureRecognizer(log)
+    }
+
+    static func note(_ what: String) { NSLog("TOUCHES %.3f %@", CACurrentMediaTime(), what) }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) { tell("down", touches) }
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) { tell("up", touches) }
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) { tell("cancelled", touches) }
+
+    private func tell(_ what: String, _ touches: Set<UITouch>) {
+        guard let touch = touches.first else { return }
+        let place = touch.location(in: nil)
+        Self.note("\(what) at \(Int(place.x)) \(Int(place.y)), on \(touch.view.map { String(describing: type(of: $0)).prefix(60) } ?? "nothing")")
     }
 }

@@ -183,6 +183,9 @@ if [ -n "${ONLY:-}" ]; then which=(); for name in $ONLY; do which+=("-only-testi
 xcodebuild test-without-building "${test[@]}" -resultBundlePath "ios/build/$kind.xcresult" \
     "${which[@]}" -parallel-testing-enabled NO -quiet || {
     status=$?
+    xcrun simctl spawn "$device" log show --style compact --last 25m --predicate 'eventMessage BEGINSWITH "TOUCHES"' > "$work/touches.txt" 2>&1 || true
+    mkdir -p ios/build/screenshots; cp "$work/touches.txt" ios/build/screenshots/ || true
+    wc -l "$work/touches.txt"; grep -B12 -A3 LOST "$work/touches.txt" | cut -c1-200 | head -300 || true
     # With -quiet it names the tests that failed, but not what went wrong.
     xcrun xcresulttool get test-results summary --path "ios/build/$kind.xcresult" | python3 -c '
 import json, sys
