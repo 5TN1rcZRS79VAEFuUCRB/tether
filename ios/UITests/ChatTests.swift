@@ -845,24 +845,7 @@ final class ChatTests: XCTestCase {
 
     private static let log = Logger(subsystem: "tether.try", category: "test")
 
-    /// EXPERIMENT: what of the chat is on the screen.
-    private func rowsOnScreen() -> Int {
-        guard let snapshot = try? app.snapshot() else { return -1 }
-        var found = 0
-        let bottom = app.textViews["message"].frame.minY
-        func look(_ element: XCUIElementSnapshot) {
-            let words = element.label
-            if words.hasPrefix("filler") || words == "send a gif" || words.hasPrefix("moving") || words.hasPrefix("end of") || words == "Seen" || words.hasPrefix("long"),
-               element.frame.maxY > 130, element.frame.minY < bottom { found += 1 }
-            element.children.forEach(look)
-        }
-        look(snapshot)
-        return found
-    }
-
-    /// EXPERIMENT (branch blank-try): how often answering a message leaves the
-    /// chat blank after a way up to its first message and back, with three
-    /// ways of building it, and what brings it back.
+    /// EXPERIMENT 3 (branch blank-try): the app answers and calls off by itself, over and over, and logs how the chat took it.
     func testBlank() {
         let began = Date()
         signUpAndChat()
@@ -871,25 +854,29 @@ final class ChatTests: XCTestCase {
         message.typeText("send lots")
         app.buttons["Send"].tap()
         wait(app.scrollViews.staticTexts["end of the filler"], 1500)
-        var tally: [String: (Int, Int)] = [:]
-        var told: [String] = []
-        let ways = ["A", "B", "D"]
-        let start = Int.random(in: 0..<3)
-        var round = 0, gifs = 0
-        while Date().timeIntervalSince(began) < 130 * 60 {
-            let way = ways[(start + round) % 3]
+        for n in 1...2 {
+            message.tap()
+            message.typeText("send a gif")
+            app.buttons["Send"].tap()
+            _ = app.buttons["moving\(n).gif"].waitForExistence(timeout: 60)
+        }
+        let plans = [("A", false), ("B", false), ("A", true), ("B", true), ("L", false)]
+        var round = Int.random(in: 0..<plans.count)
+        while Date().timeIntervalSince(began) < 80 * 60 {
+            let (way, up) = plans[round % plans.count]
             round += 1
             app.terminate()
             app.launchEnvironment["TETHER_TEST_LIST"] = way
+            app.launchEnvironment["TETHER_TEST_UP"] = up ? "1" : nil
             app.launch()
             wait(app.staticTexts["bob"])
             app.staticTexts["bob"].firstMatch.tap()
             wait(message)
-            sleep(2)
-            message.tap()
-            sleep(1)
-            // Once with rows it has yet to measure on the way, once with all of them known.
-            for lap in 1...2 {
+            sleep(3)
+            Self.log.notice("test \(way, privacy: .public) round \(round), up \(up)")
+            if up {
+                message.tap()
+                sleep(1)
                 // As olderMessagesLoad does.
                 let first = app.scrollViews.staticTexts["hello from the iPhone"]
                 let from = app.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.15))
@@ -898,49 +885,15 @@ final class ChatTests: XCTestCase {
                     from.press(forDuration: 0.01, thenDragTo: from.withOffset(CGVector(dx: 0, dy: 250)), withVelocity: .fast, thenHoldForDuration: 0)
                     flicks += 1
                 }
-                Self.log.notice("test \(way, privacy: .public) round \(round): lap \(lap): at the first after \(flicks)")
-                // As gifMoves does.
-                message.tap()
-                message.typeText("send a gif")
-                gifs += 1
-                app.buttons["Send"].tap()
-                let gif = app.buttons["moving\(gifs).gif"]
-                guard gif.waitForExistence(timeout: 60) else {
-                    Self.log.notice("test \(way, privacy: .public) round \(round): the gif isn't there")
-                    shot("lost \(way) \(round)")
-                    continue
-                }
-                sleep(3)
-                for _ in 1...3 { _ = gif.screenshot().pngRepresentation; usleep(300_000) }
-                for n in 1...3 {
-                    guard gif.exists, gif.isHittable else { break }
-                    gif.press(forDuration: 1)
-                    let reply = app.buttons["Reply"]
-                    guard reply.waitForExistence(timeout: 8) else { continue }
-                    Self.log.notice("test \(way, privacy: .public) round \(round) \(n): reply")
-                    reply.tap()
-                    _ = app.buttons["Cancel Reply"].waitForExistence(timeout: 10)
-                    sleep(1)
-                    let rows = rowsOnScreen()
-                    tally[way, default: (0, 0)].0 += 1
-                    if rows == 0 {
-                        tally[way, default: (0, 0)].1 += 1
-                        shot("blank \(way) \(round) \(n)")
-                        told.append("\(way) round \(round) \(n) blank")
-                        Self.log.notice("test \(way, privacy: .public) round \(round) \(n): BLANK")
-                    }
-                    let cancel = app.buttons["Cancel Reply"]
-                    if cancel.exists { cancel.tap() }
-                    usleep(600_000)
-                }
+                Self.log.notice("test \(way, privacy: .public) round \(round): at the first after \(flicks)")
+                let down = app.buttons["Go to the Newest Message"]
+                if down.waitForExistence(timeout: 5) { down.tap() }
+            }
+            for n in 1...(way == "L" ? 2 : 6) {
+                sleep(45)
+                if n % 3 == 1 { shot("\(way) \(up ? "up" : "") \(round) \(n)") }
             }
         }
-        let report = tally.sorted { $0.key < $1.key }.map { "\($0.key): \($0.value.1) of \($0.value.0) blank" }.joined(separator: ", ") + "\n" + told.joined(separator: "\n")
-        let attachment = XCTAttachment(string: report)
-        attachment.name = "tally"
-        attachment.lifetime = .keepAlways
-        add(attachment)
-        Self.log.notice("test tally \(report, privacy: .public)")
     }
 
     func testSignUpChatAndComeBack() {

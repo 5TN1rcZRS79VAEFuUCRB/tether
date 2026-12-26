@@ -133,6 +133,10 @@ Gradle builds the Rust core for the phone and generates its Kotlin bindings
 on the way. The database key is sealed by a key in the Android Keystore, so
 it never leaves the phone.
 
+It also changes one call inside LiveKit as it's packed into the app, for the
+order of a camera's sizes (`OrderSizes` in `app/build.gradle.kts`). If a new
+version of LiveKit does it another way, the build stops and says so.
+
 APKs come out one per CPU type (`arm64-v8a` for phones, `x86_64` for the
 emulator); `-PforEmulator` builds only the latter, in a third of the time. `./gradlew assembleRelease` signs with the key described in
 `~/.config/tether-release/signing.properties` (`storeFile`, `storePassword`,

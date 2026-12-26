@@ -624,8 +624,8 @@ impl Engine {
                             }
                             {
                                 let mut all = self.asked.lock().unwrap();
-                                let asked = all.entry(video.sid()).or_default();
-                                asked.is(whole(&publication).unwrap_or_default(), screen);
+                                let asked = all.entry(video.sid()).or_insert_with(|| Asked::new(source(&publication)));
+                                asked.is(whole(&publication).unwrap_or_default());
                                 // The server has forgotten which size was enough.
                                 asked.forgotten();
                             }
@@ -1395,23 +1395,23 @@ impl Engine {
         else {
             return;
         };
-        let source = if screen { TrackSource::Screenshare } else { TrackSource::Camera };
+        let which = if screen { TrackSource::Screenshare } else { TrackSource::Camera };
         for (sid, publication) in participant.track_publications() {
-            if publication.source() != source || !publication.is_subscribed() {
+            if publication.source() != which || !publication.is_subscribed() {
                 continue;
             }
             let now = Instant::now();
             let mut all = self.asked.lock().unwrap();
-            let asked = all.entry(sid).or_default();
+            let asked = all.entry(sid).or_insert_with(|| Asked::new(source(&publication)));
             let whole = whole(&publication);
-            asked.is(whole.unwrap_or_default(), screen);
+            asked.is(whole.unwrap_or_default());
             if size == 0 {
-                asked.want(Most::Nothing, screen, now);
+                asked.want(Most::Nothing, now);
             } else if whole.is_some() {
-                asked.shown(size, screen, now);
+                asked.shown(size, now);
             } else {
                 // There's nothing smaller.
-                asked.want(Most::Whole, screen, now);
+                asked.want(Most::Whole, now);
             }
             drop(all);
             self.ask_for(&publication);
@@ -1421,8 +1421,10 @@ impl Engine {
     /// Ask for a video in the size it's wanted in, or that there's room for.
     fn ask_for(&self, publication: &RemoteTrackPublication) {
         let most = *self.most.lock().unwrap();
-        let ask = self.asked.lock().unwrap().entry(publication.sid()).or_default().ask(most);
-        let Some(ask) = ask else { return };
+        let mut all = self.asked.lock().unwrap();
+        let asked = all.entry(publication.sid()).or_insert_with(|| Asked::new(source(publication)));
+        let Some(ask) = asked.ask(most) else { return };
+        drop(all);
         tracing::info!(source = ?publication.source(), ?ask, "asking for video");
         let (size, pictures) = ask.of(source(publication));
         let quality = size.map(|size| match size {
@@ -1471,11 +1473,7 @@ impl Engine {
                 let asked = self.asked.lock().unwrap();
                 look.videos.extend(videos.iter().map(|video| {
                     let asked = asked.get(&video.sid());
-                    // A phone's screen has no size in between.
-                    let (size, whole) = match asked {
-                        Some(asked) if !is_phones_screen(video) => asked.sizes(),
-                        _ => (0, 0),
-                    };
+                    let (size, whole) = asked.map(Asked::sizes).unwrap_or_default();
                     Video {
                         screen: video.source() == TrackSource::Screenshare,
                         wanted: asked.map(Asked::wanted).unwrap_or_default(),
@@ -1589,7 +1587,9 @@ async fn receive_video(
         // Again whenever it changes: with how it's shown, or how well it gets here.
         if std::mem::replace(&mut size, (width, height)) != (width, height) {
             tracing::info!(%identity, screen, width, height, "receiving video");
-            asked.lock().unwrap().entry(track.sid()).or_default().arrives(width.min(height) as i32, Instant::now());
+            if let Some(asked) = asked.lock().unwrap().get_mut(&track.sid()) {
+                asked.arrives(width.min(height) as i32, Instant::now());
+            }
         }
         let mut rgba = vec![0u8; (width * height * 4) as usize];
         // libyuv names formats by word order: its "ABGR" is R, G, B, A in memory.
@@ -1648,15 +1648,11 @@ fn source(publication: &RemoteTrackPublication) -> Source {
     }
 }
 
-fn is_phones_screen(publication: &RemoteTrackPublication) -> bool {
-    source(publication) == Source::Screen { computer: false }
-}
-
 /// How big a video is on its shorter side, as its sender says; none if there's
 /// nothing smaller to ask for.
 fn whole(publication: &RemoteTrackPublication) -> Option<i32> {
     let TrackDimension(width, height) = publication.dimension();
-    (publication.simulcasted() && !is_phones_screen(publication)).then_some(width.min(height) as i32)
+    publication.simulcasted().then_some(width.min(height) as i32)
 }
 
 /// How often the log says how sound and video are getting there.

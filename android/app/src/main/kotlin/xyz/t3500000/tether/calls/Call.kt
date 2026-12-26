@@ -88,6 +88,7 @@ class Call(
     val frontCamera = MutableStateFlow(true)
     /** This phone's screen is going out to the call. */
     val sharing = MutableStateFlow(false)
+    var screen: SharedScreen? = null
     /** The sound of the phone's apps, while sharing. */
     var screenSound: ScreenAudioCapturer? = null
     /** This phone's connection can't take any video just now. */
