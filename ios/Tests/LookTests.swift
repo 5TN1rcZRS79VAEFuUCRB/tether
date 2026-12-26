@@ -172,4 +172,36 @@ final class LookTests: XCTestCase {
         XCTAssertEqual(Hue(200), Hue(0))
         XCTAssertEqual(Hue.all.count, 9)
     }
+
+    /// Where one row's piece of the line through a chat ends, the next one's begins, and goes the same way.
+    func testTheLineThroughAChatIsWhole() {
+        for right in [true, false] {
+            let first = Strand.piece(Tie(first: true, last: false, right: right), from: Strand.faceAt, start: 0, high: 90)
+            let middle = Strand.piece(Tie(first: false, last: false, right: right), from: 0, start: 0, high: 40)
+            let last = Strand.piece(Tie(first: false, last: true, right: right, below: Strand.faceAt), from: 0, start: 0, high: 60)
+            XCTAssertEqual(first.a, Spot(Strand.x, Strand.faceAt))
+            for (upper, lower, high) in [(first, middle, 90.0), (middle, last, 40)] {
+                assertNear(upper.d - Spot(0, high), lower.a, 0.001)
+                // Straight down, both.
+                XCTAssertEqual(upper.c.x, upper.d.x)
+                XCTAssertEqual(lower.a.x, lower.b.x)
+            }
+            // To the middle of whoever is next, whose row it isn't.
+            assertNear(last.d, Spot(Strand.x, 60 + Strand.faceAt), 0.001)
+            XCTAssertEqual(middle.at(0.5).x > Strand.x, right)
+        }
+    }
+
+    /// What's behind a picture isn't drawn, and the rest is where it was.
+    func testTheLineBeginsUnderAPicture() {
+        let whole = Strand.piece(Tie(), from: Strand.faceAt, start: 0, high: 140)
+        let seen = Strand.piece(Tie(), from: Strand.faceAt, start: Strand.faceAt + 18, high: 140)
+        XCTAssertEqual(seen.a.y, Strand.faceAt + 18, accuracy: 0.01)
+        assertNear(seen.d, whole.d, 0.001)
+        for part in stride(from: 0.0, through: 1, by: 0.1) {
+            let spot = seen.at(part)
+            let nearest = (0...400).map { (whole.at(Double($0) / 400) - spot).long }.min()!
+            XCTAssertLessThan(nearest, 0.4)
+        }
+    }
 }
