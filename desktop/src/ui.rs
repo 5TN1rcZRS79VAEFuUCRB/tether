@@ -2248,7 +2248,7 @@ fn sign_of(text: &str) -> Option<(&'static str, &str)> {
         "📷" => "camera-photo-symbolic",
         "🎞️" => "image-x-generic-symbolic",
         "🎵" => "audio-x-generic-symbolic",
-        "📎" => "mail-attachment-symbolic",
+        "📎" => "text-x-generic-symbolic",
         _ => return None,
     };
     Some((sign, words))
@@ -2412,7 +2412,7 @@ mod tests {
         assert_eq!(sign_of("📞 Missed call"), Some(("call-missed-symbolic", "Missed call")));
         assert_eq!(sign_of("📹 Video call · 0:12"), Some(("camera-web-symbolic", "Video call · 0:12")));
         assert_eq!(sign_of("🎞️ GIF"), Some(("image-x-generic-symbolic", "GIF")));
-        assert_eq!(sign_of("📎 packing list.pdf"), Some(("mail-attachment-symbolic", "packing list.pdf")));
+        assert_eq!(sign_of("📎 packing list.pdf"), Some(("text-x-generic-symbolic", "packing list.pdf")));
         for text in ["", "📞", "see you at eight", "🎉 finally"] {
             assert_eq!(sign_of(text), None);
         }
