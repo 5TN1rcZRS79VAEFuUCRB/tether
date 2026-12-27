@@ -143,6 +143,9 @@ final class Motion {
 
     func wake() { (alone, last) = (0, nil) }
 
+    /// Somebody still has something to do with it.
+    func stay() { alone = 0 }
+
     /// Goes on until then. Whether anything still moves.
     func step(to now: Date) -> Bool {
         let passed = last.map { min(max(now.timeIntervalSince($0), 0), 0.1) } ?? 1 / 60

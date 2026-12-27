@@ -22,7 +22,7 @@ struct Tile: Identifiable {
     let sound: Bool
     /// What's wrong with their connection to the call, if anything.
     var trouble: String?
-    /// How loud they talk, from 0 to 1. Only since the last word about it: every half a second or so.
+    /// How loud they talk, from 0 to 1, by the server's last word about it: there's one every half a second or so.
     var loud = 0.0
     #if DEBUG
     /// For pictures of a call: what a camera or a screen would show.
@@ -40,13 +40,6 @@ extension Tile: Equatable {
             && a.video === b.video && a.size == b.size && a.muted == b.muted
             && a.undecryptable == b.undecryptable && a.sound == b.sound && a.trouble == b.trouble
     }
-}
-
-/// From 0 to 1, for what the server says somebody's level is: a share of the loudest possible, of which talking is a
-/// small one.
-private func loudness(_ level: Float) -> Double {
-    let decibels = 20 * log10(Double(max(level, 1e-4)))
-    return min(max((decibels + 48) / 36, 0.3), 1)
 }
 
 /// A call this iPhone is in.
@@ -81,6 +74,9 @@ final class Call {
     /// Looks after what comes in from `room`.
     @ObservationIgnored fileprivate var incoming: Incoming?
     @ObservationIgnored fileprivate var keys: BaseKeyProvider?
+    /// Hear how loud everybody else talks, by their identities, and how loud you do.
+    @ObservationIgnored private var voices: [String: (track: RemoteAudioTrack, listening: Listening)] = [:]
+    @ObservationIgnored private var mine: Listening?
     @ObservationIgnored fileprivate var someoneCame = false
     @ObservationIgnored fileprivate var over = false
     /// The other side ended it: when they're gone from the room, that's it.
@@ -121,6 +117,7 @@ final class Call {
     /// Rebuild the tiles from the room as it is now.
     fileprivate func refresh() {
         if reconnecting || rejoining {
+            if rejoining { voices = [:] }
             // Everyone stays on screen until it's known who is still there,
             // but their videos are gone with the old connection.
             tiles = tiles.filter { !$0.screen }.map { tile in
@@ -157,7 +154,7 @@ final class Call {
                 id: identity, identity: identity, name: name, local: local, screen: false,
                 video: filmed, size: size(filmed),
                 muted: voice == nil || voice?.isMuted == true, undecryptable: broken, sound: !local,
-                trouble: trouble, loud: participant.isSpeaking && voice?.isMuted == false ? loudness(participant.audioLevel) : 0
+                trouble: trouble, loud: participant.isSpeaking && voice?.isMuted == false ? max(Heard.said(participant.audioLevel), 0.3) : 0
             ))
             if let screen = publication(.screenShareVideo)?.track as? VideoTrack {
                 tiles.append(Tile(
@@ -172,6 +169,46 @@ final class Call {
             .forEach { add($0, local: false) }
         add(room.localParticipant, local: true)
         self.tiles = tiles
+        listen(room)
+    }
+
+    // MARK: How loud everybody talks
+
+    /// To everybody who's there now.
+    private func listen(_ room: Room) {
+        let before = voices
+        voices = [:]
+        for participant in room.remoteParticipants.values {
+            let voice = participant.trackPublications.values.first { $0.source == .microphone }
+            guard let identity = participant.identity?.stringValue, let track = voice?.track as? RemoteAudioTrack else { continue }
+            if let known = before[identity], known.track === track {
+                voices[identity] = known
+            } else {
+                let listening = Listening()
+                track.add(audioRenderer: listening)
+                voices[identity] = (track, listening)
+            }
+        }
+    }
+
+    /// To you, as you're sent.
+    fileprivate func listenToYou() {
+        if mine != nil { return }
+        let listening = Listening()
+        AudioManager.shared.add(localAudioRenderer: listening)
+        mine = listening
+    }
+
+    fileprivate func stopListening() {
+        if let mine { AudioManager.shared.remove(localAudioRenderer: mine) }
+        (mine, voices) = (nil, [:])
+    }
+
+    /// From 0 to 1, just now. If there's no sound to go by, what the server says.
+    func loudness(_ identity: String) -> Double {
+        guard let tile = tiles.first(where: { $0.identity == identity && !$0.screen }), !tile.muted else { return 0 }
+        if tile.local, !microphone { return 0 }
+        return (tile.local ? mine : voices[identity]?.listening)?.loudness ?? tile.loud
     }
 }
 
@@ -408,6 +445,7 @@ final class Calls: NSObject {
         call.keys = keys
         call.room = room
         call.incoming = Incoming(room)
+        call.listenToYou()
         try await room.connect(url: join.url, token: join.token)
         if call.over {
             await room.disconnect()
@@ -687,6 +725,7 @@ final class Calls: NSObject {
         // Who never got into someone else's call can't tell who's there.
         let alone = call.alone && (call.started || call.connected)
         call.over = true
+        call.stopListening()
         if active === call { active = nil }
         watchEar()
         if let reason { provider.reportCall(with: call.uuid, endedAt: nil, reason: reason) }

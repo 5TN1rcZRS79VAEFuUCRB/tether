@@ -118,6 +118,8 @@ final class Line {
     var deepest = Double.infinity
     private(set) var time = 0.0
     private var size = Spot.zero
+    /// Nothing moves: whoever talks only shines.
+    private var calm = false
 
     init(thick: Double, slack: Double, deepest: Double = .infinity) {
         (self.thick, self.slack, self.deepest) = (thick, slack, deepest)
@@ -126,7 +128,7 @@ final class Line {
     /// Everybody who should be on it, in their order, where they belong, and where the line comes from and goes on
     /// to. With `calm` they're there at once.
     func set(size: Spot, people: [(Tied, Seat)], start: End? = nil, end: End? = nil, calm: Bool = false) {
-        self.size = size
+        (self.size, self.calm) = (size, calm)
         let first = !knots.contains { !$0.end }
         var before = Dictionary(knots.filter { !$0.end }.map { ($0.who.id, $0) }) { one, _ in one }
         func edge(_ id: String, _ end: End) -> Knot {
@@ -170,6 +172,7 @@ final class Line {
         for at in knots.indices {
             knots[at].at = knots[at].seat.at
             knots[at].speed = .zero
+            knots[at].loud = 0
             knots[at].grown = 1
             knots[at].held = nil
         }
@@ -184,7 +187,7 @@ final class Line {
     func place(_ id: String) -> Place? {
         knots.first { $0.who.id == id }.map {
             Place(
-                at: $0.at, width: $0.seat.width, height: $0.seat.high, scale: $0.scale, loud: $0.loud,
+                at: $0.at, width: $0.seat.width, height: $0.seat.high, scale: $0.scale, loud: calm ? $0.louder : $0.loud,
                 round: $0.seat.height == nil, away: $0.who.away, upright: $0.seat.out.y > 0
             )
         }
@@ -244,7 +247,8 @@ final class Line {
             force += (to - knot.at) * stiff - knot.speed * damp
             knot.speed += force * passed
             knot.at += knot.speed * passed
-            knot.loud += (knot.louder - knot.loud) * min(passed * (knot.louder > knot.loud ? 16 : 7), 1)
+            // It's there with the voice, and goes a little after it.
+            knot.loud += (knot.louder - knot.loud) * min(passed * (knot.louder > knot.loud ? 40 : 9), 1)
             knot.grown = min(knot.grown + passed * 3.4, 1)
             let far = abs(knot.at.x - to.x) + abs(knot.at.y - to.y)
             busy = busy || knot.held != nil || knot.grown < 1 || knot.loud > 0.02 || far > 0.15

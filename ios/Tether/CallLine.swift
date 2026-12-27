@@ -17,15 +17,15 @@ private struct Mate: Identifiable, Equatable {
     var sharing = false
     /// What's going on with them, if there's something to say.
     var said: String?
-    /// How loud they are, from 0 to 1.
-    var loud = 0.0
+    /// The server says so, now and then. The line hears it for itself.
+    var talks = false
 
     var away: Bool { tile == nil && !you }
     var muted: Bool { tile?.muted == true }
     /// There's a picture that moves, and how high it is for its width.
     @MainActor var shape: Double? { tile?.shape }
 
-    /// What there's to see of them. How loud they are is the line's.
+    /// What there's to see of them.
     static func == (a: Mate, b: Mate) -> Bool {
         a.id == b.id && a.name == b.name && a.called == b.called && a.hue == b.hue && a.picture === b.picture
             && a.tile == b.tile && a.you == b.you && a.deafened == b.deafened && a.sharing == b.sharing && a.said == b.said
@@ -59,6 +59,7 @@ struct CallLine: View {
     @Environment(AppModel.self) private var model
     @Environment(\.mine) private var mine
     @Environment(\.still) private var still
+    @Environment(\.scenePhase) private var phase
     @State private var motion = Motion(Line(thick: 5, slack: 1.09), sways: 0.7, lasts: 12)
     @State private var awake = true
     /// Goes up to draw it once more although it rests.
@@ -67,6 +68,10 @@ struct CallLine: View {
     @State private var chosen: String?
     /// Who's being pulled at, and where a finger holds them.
     @State private var held: (id: String, off: Spot)?
+    /// Whose voice shakes whom: the call's name for them, by the line's.
+    @State private var voices: [String: String] = [:]
+    /// Who shines, and when they were last heard: only if nothing may shake.
+    @State private var heard: [String: Date] = [:]
 
     private var line: Line { motion.line }
     /// The ring round a picture, and the room between them.
@@ -89,7 +94,12 @@ struct CallLine: View {
             .onChange(of: Asked(mates: mates, seats: seats, still: still), initial: true) { before, asked in
                 seat(asked, size, new: before.mates)
             }
-            .onChange(of: mates.map(\.loud), initial: true) { hear(mates) }
+        }
+        .task(id: Hearing(call: ObjectIdentifier(call), still: still, hidden: phase == .background)) {
+            // While the line moves, it asks before each picture.
+            while phase != .background, (try? await Task.sleep(for: .milliseconds(30))) != nil {
+                if still { shine() } else if !awake, hear() { wake() }
+            }
         }
         .task(id: mates.contains(where: \.away)) {
             // It's ringing at the other end.
@@ -133,7 +143,7 @@ struct CallLine: View {
             return Mate(
                 id: id, name: tile.name, called: tile.name, hue: Hues.of(tile.name), picture: model.picture(tile.userId), tile: tile,
                 sharing: sharing.contains(tile.identity), said: tile.undecryptable ? "Can't decrypt" : tile.trouble,
-                loud: call.deafened ? 0 : tile.loud
+                talks: tile.speaking
             )
         }
         if found.isEmpty {
@@ -146,7 +156,7 @@ struct CallLine: View {
         let own = people.first(where: \.local)
         found.append(Mate(
             id: "you", name: "You", called: account?.username ?? "You", hue: mine, picture: model.picture(account?.userId),
-            tile: own, you: true, deafened: call.deafened, loud: call.microphone ? own?.loud ?? 0 : 0
+            tile: own, you: true, deafened: call.deafened, talks: call.microphone && own?.speaking == true
         ))
         return found
     }
@@ -166,13 +176,44 @@ struct CallLine: View {
         for mate in asked.mates where !mate.away && !mate.you {
             if before.first(where: { $0.id == mate.id })?.away != false, !before.isEmpty { line.pluck(mate.id, power: 330) }
         }
-        hear(asked.mates)
+        voices = Dictionary(asked.mates.compactMap { mate in mate.tile.map { (mate.id, $0.identity) } }) { one, _ in one }
+        heard = asked.still ? heard.filter { voices[$0.key] != nil } : [:]
+        for mate in asked.mates where mate.tile == nil || asked.still && heard[mate.id] == nil { line.setLoud(mate.id, 0) }
         wake()
     }
 
-    private func hear(_ mates: [Mate]) {
-        for mate in mates { line.setLoud(mate.id, still ? 0 : mate.loud) }
-        if mates.contains(where: { $0.loud > 0 }) { wake() }
+    // MARK: Voices
+
+    /// What the line listens to, and when.
+    private struct Hearing: Equatable {
+        let call: ObjectIdentifier
+        let still, hidden: Bool
+    }
+
+    /// Let everybody shake as loud as they talk. Whether anybody does.
+    private func hear() -> Bool {
+        var some = false
+        for (id, identity) in voices {
+            let loud = call.loudness(identity)
+            line.setLoud(id, loud)
+            some = some || loud > 0.02
+        }
+        return some
+    }
+
+    /// Whoever talks has a shine around them, that stays between two words.
+    private func shine() {
+        let now = Date.now
+        for (id, identity) in voices {
+            if call.loudness(identity) > 0.15 {
+                if heard.updateValue(now, forKey: id) != nil { continue }
+                line.setLoud(id, 0.6)
+            } else if let last = heard[id], now.timeIntervalSince(last) > 0.6 {
+                heard[id] = nil
+                line.setLoud(id, 0)
+            } else { continue }
+            drawn += 1
+        }
     }
 
     // MARK: Moving
@@ -184,8 +225,9 @@ struct CallLine: View {
     }
 
     private func step(to now: Date) {
-        guard awake, !motion.step(to: now) else { return }
-        Task { awake = false }
+        guard awake else { return }
+        if hear() { motion.stay() }
+        if !motion.step(to: now) { Task { awake = false } }
     }
 
     private func pluck(_ mate: Mate, _ power: Double) {
@@ -246,7 +288,7 @@ struct CallLine: View {
     private func state(_ mate: Mate) -> String {
         [
             mate.said, mate.muted ? "Muted" : nil, mate.deafened ? "Deafened" : nil,
-            mate.sharing ? "Sharing their screen" : nil, mate.loud > 0 ? "Talking" : nil,
+            mate.sharing ? "Sharing their screen" : nil, mate.talks ? "Talking" : nil,
         ].compactMap { $0 }.joined(separator: ", ")
     }
 

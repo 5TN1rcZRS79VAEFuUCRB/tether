@@ -66,6 +66,40 @@ final class LookTests: XCTestCase {
         assertNear(line.place("2")?.at, Spot(750, 250))
     }
 
+    /// The line is there with a voice, and goes a little after it.
+    func testTremblesWithAVoiceAtOnce() {
+        let line = onALine(3)
+        run(line, 8)
+        let straight = line.points(0, count: 40)
+        line.setLoud("1", 1)
+        run(line, 0.05)
+        XCTAssertGreaterThan(line.place("1")!.loud, 0.8)
+        XCTAssertGreaterThan(zip(line.points(0, count: 40), straight).map { ($0 - $1).long }.max()!, 3)
+        line.setLoud("1", 0)
+        run(line, 0.05)
+        XCTAssertGreaterThan(line.place("1")!.loud, 0.4)
+        run(line, 0.4)
+        XCTAssertLessThan(line.place("1")!.loud, 0.02)
+    }
+
+    /// For whoever doesn't want anything to move, whoever talks only has a shine around them.
+    func testNothingTremblesWhenItMayNotMove() {
+        let line = Line(thick: 5, slack: 1.1)
+        let people = [Line.Seat(at: Spot(100, 100), width: 90), Line.Seat(at: Spot(400, 100), width: 90)].enumerated()
+        func set(calm: Bool) { line.set(size: Spot(500, 200), people: people.map { (Line.Tied(id: "\($0)"), $1) }, calm: calm) }
+        set(calm: false)
+        line.setLoud("0", 1)
+        run(line, 1)
+        XCTAssertGreaterThan(line.place("0")!.scale, 1)
+        set(calm: true)
+        XCTAssertEqual(line.place("0")!.loud, 1)
+        XCTAssertEqual(line.place("0")!.scale, 1)
+        let hanging = line.points(0, count: 40)
+        line.setLoud("0", 0)
+        XCTAssertEqual(line.place("0")!.loud, 0)
+        XCTAssertEqual(line.points(0, count: 40), hanging)
+    }
+
     func testGoesAroundWhoeverIsWider() {
         let line = Line(thick: 5, slack: 1.1)
         let above = Line.Seat(at: Spot(600, 100), width: 100)
@@ -139,6 +173,61 @@ final class LookTests: XCTestCase {
                 XCTAssert(apart, "\(what): \(at) is over another")
             }
         }
+    }
+
+    // MARK: How loud a voice is
+
+    /// One after the other, so many 10 ms of so many decibels, and how loud it's said to be at the end of each.
+    private func after(_ parts: [(times: Int, decibels: Double)]) -> [Double] {
+        var heard = Heard()
+        var now = 1_000.0
+        return parts.map { part in
+            for _ in 0..<part.times {
+                now += 0.01
+                heard.sound(pow(10, part.decibels / 20), lasting: 0.01, at: now)
+            }
+            return heard.loudness(at: now)!
+        }
+    }
+
+    func testAVoiceIsThereAtOnceAndSoonGone() {
+        let loud = after([(200, -70), (1, -30), (1, -16), (3, -70), (30, -70)])
+        XCTAssertEqual(loud[0], 0)
+        XCTAssert((0.5..<0.6).contains(loud[1]), "\(loud)")
+        XCTAssertGreaterThan(loud[2], 0.99)
+        XCTAssert((0.7..<0.95).contains(loud[3]), "\(loud): it isn't missed when it's asked for now and then")
+        XCTAssertEqual(loud[4], 0)
+    }
+
+    func testANoiseThatStaysIsNoVoice() {
+        // A fan starts. After three seconds it's known, and a voice still shows.
+        let loud = after([(200, -90), (10, -38), (320, -38), (3, -20), (100, -38)])
+        XCTAssertGreaterThan(loud[1], 0.2)
+        XCTAssertEqual(loud[2], 0)
+        XCTAssertGreaterThan(loud[3], 0.6)
+        XCTAssertEqual(loud[4], 0)
+    }
+
+    func testALongNoteStaysOne() {
+        XCTAssertGreaterThan(after([(1, -20), (1_000, -18)])[1], 0.7)
+    }
+
+    func testNothingSaysHowLoudItIsOnceNoSoundComes() {
+        var heard = Heard()
+        XCTAssertNil(heard.loudness(at: 5))
+        heard.sound(0.1, lasting: 0.01, at: 5)
+        XCTAssertNotNil(heard.loudness(at: 5.4))
+        XCTAssertNil(heard.loudness(at: 5.6))
+    }
+
+    func testLargePiecesOfASoundFadeAsFastAsSmallOnes() {
+        var (small, large) = (Heard(), Heard())
+        small.sound(0.1, lasting: 0.01, at: 0)
+        large.sound(0.1, lasting: 0.01, at: 0)
+        for at in 1...4 { small.sound(1e-5, lasting: 0.01, at: Double(at) / 100) }
+        large.sound(1e-5, lasting: 0.04, at: 0.04)
+        XCTAssertEqual(small.loudness(at: 0.04)!, large.loudness(at: 0.04)!, accuracy: 1e-9)
+        XCTAssertGreaterThan(large.loudness(at: 0.04)!, 0.5)
     }
 
     func testTheKnotIsTheSameUpsideDown() {

@@ -1,3 +1,4 @@
+import AVFoundation
 import CryptoKit
 import LiveKit
 import SwiftUI
@@ -50,6 +51,38 @@ final class CallTests: XCTestCase {
         try await waitFor("the warning", within: 40) { self.said.last { !$0.decryption.isEmpty }?.decryption.first?.works == false }
     }
 
+    /// The line trembles with what's heard, and not with what the server says about it now and then.
+    func testVoicesAreHeardAsTheyCome() async throws {
+        // Without a microphone and a loudspeaker: this Mac has none. The app waits for CallKit otherwise.
+        let sound = AudioManager.shared
+        try sound.setManualRenderingMode(true)
+        try sound.setEngineAvailability(.default)
+        let own = Listening()
+        sound.add(localAudioRenderer: own)
+        defer { sound.remove(localAudioRenderer: own) }
+        friend = Room(roomOptions: Calls.options(Calls.keys(Self.key, slot: 3)))
+        try await friend.connect(url: server, token: token("friend"))
+        try await friend.localParticipant.setMicrophone(enabled: true, captureOptions: .noProcessing)
+        room = Room(roomOptions: Calls.options(Calls.keys(Self.key, slot: 3)))
+        try await room.connect(url: server, token: token("me"))
+        var voice: RemoteAudioTrack?
+        try await waitFor("the friend's voice") {
+            voice = self.room.remoteParticipants.values.first?.trackPublications.values.first?.track as? RemoteAudioTrack
+            return voice != nil
+        }
+        let theirs = Listening()
+        XCTAssertNil(theirs.loudness)
+        voice?.add(audioRenderer: theirs)
+        try await waitFor("silence") { own.loudness == 0 && theirs.loudness == 0 }
+
+        // Heard also by whoever has turned them down.
+        voice?.volume = 0
+        filming = hum(in: sound.mixer)
+        try await waitFor("a hum") { own.loudness ?? 0 > 0.6 && theirs.loudness ?? 0 > 0.6 }
+        filming?.cancel()
+        try await waitFor("silence again") { own.loudness == 0 && theirs.loudness == 0 }
+    }
+
     func testWebRTCHasOurSwitchesToo() async throws {
         _ = try await callFrom(friendsKey: Self.key)
         XCTAssertTrue(WebRTC.told.hasPrefix("WebRTC-IceHandshakeDtls/Enabled/WebRTC-Audio-Red-For-Opus/Enabled-2/"), WebRTC.told)
@@ -69,6 +102,8 @@ final class CallTests: XCTestCase {
         looking?.cancel()
         await friend?.disconnect()
         await room?.disconnect()
+        try? AudioManager.shared.setEngineAvailability(.none)
+        try? AudioManager.shared.setManualRenderingMode(false)
         window?.isHidden = true
     }
 
@@ -133,6 +168,24 @@ final class CallTests: XCTestCase {
                 capturer.capture(buffer)
                 step += 1
                 try? await Task.sleep(for: .milliseconds(66))
+            }
+        }
+    }
+
+    /// A low note into the microphone, with a gap now and then, as a voice has them.
+    private func hum(in mixer: MixerEngineObserver) -> Task<Void, Never> {
+        Task.detached {
+            let format = AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 1)!
+            var at = 0
+            while !Task.isCancelled {
+                let piece = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 4_800)!
+                piece.frameLength = 4_800
+                for sample in 0..<4_800 {
+                    piece.floatChannelData![0][sample] = at % 24_000 < 19_200 ? 0.15 * sin(Float(at % 480) / 480 * 4 * .pi) : 0
+                    at += 1
+                }
+                mixer.capture(appAudio: piece)
+                try? await Task.sleep(for: .milliseconds(100))
             }
         }
     }
