@@ -75,7 +75,7 @@ struct RootView: View {
         .environment(\.mine, mine)
         .modifier(AsChosen())
         .tint(mine.line)
-        .background(.side)
+        .background { Color.side.ignoresSafeArea() }
         .preferredColorScheme(.dark)
         .alert(
             calls.notice ?? "",

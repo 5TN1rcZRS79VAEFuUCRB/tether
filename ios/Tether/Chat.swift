@@ -63,6 +63,9 @@ struct ChatView: View {
     @State private var place = Place()
     /// Another number is another list, made from nothing.
     @State private var list = 0
+    /// Between the rows there's nothing, or so little that nobody sees it: a
+    /// change of it has the list guess anew how high all of them are.
+    @State private var hair: CGFloat = 0
     private static let page: UInt32 = 300
     /// Opening a chat, at most this many are loaded to show where you left off.
     private static let mostUnread: UInt32 = 2000
@@ -71,10 +74,12 @@ struct ChatView: View {
         ScrollViewReader { scroll in
             let _ = prepare(scroll)
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 0) {
+                LazyVStack(alignment: .leading, spacing: hair) {
                     if messages.count >= Int(limit) {
                         ProgressView().frame(maxWidth: .infinity).padding(8)
                             .task(id: loadingOlder) { await loadOlder(scroll) }
+                            .onAppear { place.signs += 1 }
+                            .onDisappear { place.signs -= 1 }
                     }
                     let newestMine = messages.last { $0.outgoing }?.id
                     let oldest = rows.first?.id
@@ -121,7 +126,7 @@ struct ChatView: View {
             .scrollDismissesKeyboard(.interactively)
             .modifier(FollowNewest(
                 newest: messages.last, leftOff: leftOff, goneDown: goneDown, scroll: scroll, place: place,
-                following: $following, away: $away, atEnd: $atEnd, opening: $opening
+                following: $following, away: $away, atEnd: $atEnd, opening: $opening, hair: $hair
             ))
             .task { for await _ in place.losses() { await findRows(scroll) } }
             .overlay(alignment: .bottomTrailing) {
@@ -163,8 +168,10 @@ struct ChatView: View {
                 }
             }
         }
-        .safeAreaInset(edge: .bottom, spacing: 0) { bottomBar.background(.ground) }
-        .background(.ground)
+        // Down to the end of the screen, under the keyboard too: the line goes on
+        // under where you write, and would show through it.
+        .safeAreaInset(edge: .bottom, spacing: 0) { bottomBar.background { Color.ground.ignoresSafeArea() } }
+        .background { Color.ground.ignoresSafeArea() }
         .sheet(isPresented: $showingDetails) {
             if let conversation {
                 DetailsView(
@@ -344,6 +351,8 @@ struct ChatView: View {
     /// message on screen be drawn again.
     private func prepare(_ scroll: ScrollViewProxy) {
         place.newest = rows.last?.id
+        place.oldest = rows.first?.id
+        place.more = messages.count >= Int(limit)
         looker.show = { viewing = $0 }
         actions.quote = { quoted in Task { await show(quoted, scroll) } }
         actions.react = { react($0, $1) }
@@ -538,6 +547,7 @@ struct ChatView: View {
         try? await Task.sleep(for: .milliseconds(50))
         guard !Task.isCancelled, !loadingOlder, messages.count >= Int(limit) else { return }
         loadingOlder = true
+        place.loading = true
         let oldest = messages.first?.id
         limit += Self.page
         Task {
@@ -548,6 +558,7 @@ struct ChatView: View {
             if #available(iOS 18, *) { stays = !following }
             if stays, let oldest { scroll.scrollTo(rowShowing(oldest, in: messages, newFrom: newFrom), anchor: .top) }
             loadingOlder = false
+            place.loading = false
         }
     }
 
@@ -694,6 +705,23 @@ private final class Place {
         }
     }
 
+    /// What it begins with: its first row, and as long as there are older
+    /// messages to load the sign over it, which the list has made or not.
+    var oldest: String?
+    var more = false
+    var signs = 0
+    var loading = false
+    /// It's at the top of the height it believes in. Known from iOS 18 on, as is whether anything moves it.
+    var atTop = false
+    var idle = true
+    var makingRoom = false
+
+    /// It's at its top, but what it begins with is further up, where nobody can get to.
+    var falseTop: Bool {
+        guard atTop, idle, !loading else { return false }
+        return more ? signs == 0 : oldest.map { !rows.values.contains($0) } ?? false
+    }
+
     func came(_ me: UUID, _ row: String) { rows[me] = row }
 
     func went(_ me: UUID) {
@@ -757,6 +785,7 @@ private struct FollowNewest: ViewModifier {
     /// The newest message shows.
     @Binding var atEnd: Bool
     @Binding var opening: Bool
+    @Binding var hair: CGFloat
     /// The first messages came.
     @State private var begun = false
     /// On its way to the newest message, for as long as it takes: on a busy phone that can be seconds.
@@ -789,6 +818,8 @@ private struct FollowNewest: ViewModifier {
                 .onScrollPhaseChange { old, new, context in
                     touching = new == .tracking || new == .interacting
                     if touching { opening = false }
+                    place.idle = new == .idle
+                    makeRoom()
                     place.glidesFrom = nil
                     switch new {
                     case .tracking:
@@ -867,6 +898,10 @@ private struct FollowNewest: ViewModifier {
                 .onScrollGeometryChange(for: Bool.self) { $0.short < 60 } action: { _, now in
                     atEnd = now
                 }
+                .onScrollGeometryChange(for: Bool.self) { $0.contentOffset.y + $0.contentInsets.top < 1 } action: { _, now in
+                    place.atTop = now
+                    makeRoom()
+                }
                 // Left below its end, as when the keyboard went away with the
                 // app in the background: blank space under the newest message.
                 .onScrollGeometryChange(for: Bool.self) { $0.short < -30 } action: { _, past in
@@ -882,6 +917,25 @@ private struct FollowNewest: ViewModifier {
                 guard begun, let leftOff, place.goingTo == nil else { return }
                 await place.go(to: leftOff, at: Self.leftOffAt, scroll) { true }
             }
+        }
+    }
+
+    /// The list guesses how high the rows are that it hasn't made yet. On the
+    /// way up it can believe that it's at its top while the first messages are
+    /// still above that, and nothing scrolls there. When it guesses anew it
+    /// makes room for them, and what's on the screen stays where it is.
+    private func makeRoom() {
+        guard place.falseTop, !opening, !place.makingRoom else { return }
+        place.makingRoom = true
+        Task {
+            for _ in 0..<20 {
+                // What's missing may just be coming.
+                try? await Task.sleep(for: .milliseconds(50))
+                guard place.falseTop else { break }
+                hair = hair == 0 ? 0.001 : 0
+                try? await Task.sleep(for: .milliseconds(250))
+            }
+            place.makingRoom = false
         }
     }
 

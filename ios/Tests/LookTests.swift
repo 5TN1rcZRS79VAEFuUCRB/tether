@@ -171,8 +171,8 @@ final class LookTests: XCTestCase {
         XCTAssertEqual(hex(Tone(0.62796, 0.25768, 29.234)), "ff0000")
         XCTAssertEqual(hex(Tone(0.207, 0.01, 273)), "16171c")
         XCTAssertEqual(hex(Tone(0.94, 0.024, 84)), "f3eada")
-        // The orange that also stands in the icon.
-        XCTAssertEqual(hex(Hue(1).itself), "efad85")
+        // The orange that also stands in the icon, #efad85: the core makes it, and a Mac rounds the other way.
+        XCTAssertTrue(["efad85", "f0ad85"].contains(hex(Hue(1).itself)), hex(Hue(1).itself))
         XCTAssertEqual(Hue(200), Hue(0))
         XCTAssertGreaterThanOrEqual(Hue.all.count, 9)
     }

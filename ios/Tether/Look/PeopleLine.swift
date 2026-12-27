@@ -12,7 +12,7 @@ struct PeopleLine: View {
 
     let mates: [Mate]
     let onTap: (Mate) -> Void
-    @State private var motion = Motion(Line(thick: 3.2, slack: 1.2), sways: 0.4, lasts: 12)
+    @State private var motion = Motion(Line(thick: 3.2, slack: 1.2, deepest: 18), sways: 0.4, lasts: 12)
     @State private var awake = true
     @Environment(\.still) private var still
     @ScaledMetric(relativeTo: .footnote) private var letters = 13.0

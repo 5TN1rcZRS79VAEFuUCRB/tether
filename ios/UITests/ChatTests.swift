@@ -85,6 +85,11 @@ final class ChatTests: XCTestCase {
                 tapTop(back)
                 wait(newChat, 10, line: line)
             }
+            // Its menu can be there with nothing in it for the test to see: away with it, then.
+            if !element.isHittable {
+                app.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.9)).tap()
+                sleep(2)
+            }
         }
         element.press(forDuration: 3)
         wait(item, line: line)

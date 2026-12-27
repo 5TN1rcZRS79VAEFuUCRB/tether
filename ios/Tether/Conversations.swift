@@ -3,6 +3,7 @@ import SwiftUI
 struct ConversationsView: View {
     let client: TetherClient
     @Environment(AppModel.self) private var model
+    @Environment(\.mine) private var mine
     @Environment(\.horizontalSizeClass) private var width
     @Environment(\.verticalSizeClass) private var height
     @State private var conversations: [Conversation] = []
@@ -294,7 +295,7 @@ struct ConversationsView: View {
                     Menu("Mute", sign: .bellOff) { MuteChoices { mute(conversation, until: $0) } }
                 }
             } preview: {
-                ChatPeek(client: client, chat: conversation).environment(model)
+                ChatPeek(client: client, chat: conversation).environment(model).environment(\.mine, mine)
             }
     }
 

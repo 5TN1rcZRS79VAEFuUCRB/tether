@@ -114,10 +114,14 @@ final class Line {
     /// How thick it is, and how much longer than the straight way.
     var thick: Double
     var slack: Double
+    /// How far the middle of a piece may hang down, however long it is.
+    var deepest = Double.infinity
     private(set) var time = 0.0
     private var size = Spot.zero
 
-    init(thick: Double, slack: Double) { (self.thick, self.slack) = (thick, slack) }
+    init(thick: Double, slack: Double, deepest: Double = .infinity) {
+        (self.thick, self.slack, self.deepest) = (thick, slack, deepest)
+    }
 
     /// Everybody who should be on it, in their order, where they belong, and where the line comes from and goes on
     /// to. With `calm` they're there at once.
@@ -150,7 +154,10 @@ final class Line {
         }
         for at in links.indices {
             let (from, to) = tips(at, home: true)
-            links[at].rest = (to - from).long * (links[at].turn ? 1.25 : slack)
+            let far = max((to - from).long, 1)
+            // `hang`, the other way round.
+            let most = 1 + deepest * deepest / (0.375 * far * far)
+            links[at].rest = far * (links[at].turn ? 1.25 : min(slack, most))
         }
         if calm { settle() }
     }
