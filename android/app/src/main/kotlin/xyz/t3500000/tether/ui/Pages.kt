@@ -32,32 +32,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.outlined.Logout
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.outlined.AlternateEmail
-import androidx.compose.material.icons.outlined.Block
-import androidx.compose.material.icons.outlined.CloudOff
-import androidx.compose.material.icons.outlined.Computer
-import androidx.compose.material.icons.outlined.DeleteForever
-import androidx.compose.material.icons.outlined.DeleteOutline
-import androidx.compose.material.icons.outlined.Description
-import androidx.compose.material.icons.outlined.Devices
-import androidx.compose.material.icons.outlined.Group
-import androidx.compose.material.icons.outlined.GroupAdd
-import androidx.compose.material.icons.outlined.Image
-import androidx.compose.material.icons.outlined.Lock
-import androidx.compose.material.icons.outlined.Notifications
-import androidx.compose.material.icons.outlined.PhotoCamera
-import androidx.compose.material.icons.outlined.Share
-import androidx.compose.material.icons.outlined.Smartphone
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.InputChip
 import androidx.compose.material3.MaterialTheme
@@ -79,7 +58,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.Role
@@ -105,6 +83,9 @@ import xyz.t3500000.tether.core.Device
 import xyz.t3500000.tether.core.Event
 import xyz.t3500000.tether.core.Person
 import xyz.t3500000.tether.core.TetherClient
+import xyz.t3500000.tether.look.Avatar
+import xyz.t3500000.tether.look.Icon
+import xyz.t3500000.tether.look.Sign
 
 /** For what sits at the bottom of a page: over the keyboard and the system's buttons, and beside the camera. */
 @Composable
@@ -125,7 +106,7 @@ internal fun Page(
         topBar = {
             TopAppBar(
                 title = { Text(title, Modifier.semantics { heading() }) },
-                navigationIcon = { IconButton(onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } },
+                navigationIcon = { IconButton(onBack) { Icon(Sign.ArrowLeft, "Back") } },
             )
         },
         bottomBar = { Box(Modifier.fillMaxWidth().besideTheEdges()) { bottom() } },
@@ -180,9 +161,9 @@ fun NewChatPage(tether: Tether, client: TetherClient, onBack: () -> Unit, onGrou
                 }
             }
             if (wanted.isEmpty()) {
-                item(key = "group") { IconRow("New Group", Icons.Outlined.GroupAdd, onClick = onGroup) }
+                item(key = "group") { IconRow("New Group", Sign.UsersRound, onClick = onGroup) }
                 item(key = "invite") {
-                    IconRow("Invite a Friend", Icons.Outlined.Share) { Files.invite(context, client) }
+                    IconRow("Invite a Friend", Sign.Share2) { Files.invite(context, client) }
                 }
             }
             if (username != null) {
@@ -237,7 +218,7 @@ private fun LazyListScope.people(tether: Tether, known: List<Person>, picked: Pi
                     label = { Text(name) },
                     enabled = enabled,
                     avatar = { Avatar(name, 24.dp, picture) },
-                    trailingIcon = { Icon(Icons.Default.Close, "Remove $name", Modifier.size(18.dp)) },
+                    trailingIcon = { Icon(Sign.X, "Remove $name", Modifier.size(18.dp)) },
                 )
             }
         }
@@ -306,7 +287,7 @@ fun NewGroupPage(tether: Tether, client: TetherClient, onBack: () -> Unit, onOpe
                 ) {
                     if (name.isBlank()) {
                         Box(Modifier.size(52.dp).background(MaterialTheme.colorScheme.primaryContainer, CircleShape), contentAlignment = Alignment.Center) {
-                            Icon(Icons.Outlined.Group, null, tint = MaterialTheme.colorScheme.onPrimaryContainer)
+                            Icon(Sign.UsersRound, null, tint = MaterialTheme.colorScheme.onPrimaryContainer)
                         }
                     } else {
                         Avatar(name.trim(), 52.dp)
@@ -402,7 +383,7 @@ fun LinkDevicePage(client: TetherClient, onBack: () -> Unit) {
             verticalArrangement = Arrangement.spacedBy(16.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Icon(Icons.Outlined.Devices, null, Modifier.size(56.dp), tint = MaterialTheme.colorScheme.primary)
+            Icon(Sign.Laptop, null, Modifier.size(56.dp), tint = MaterialTheme.colorScheme.primary)
             if (linked) {
                 Text("Linked", style = MaterialTheme.typography.titleLarge)
                 Text("Your chats appear on it in a moment.", textAlign = TextAlign.Center)
@@ -505,25 +486,25 @@ fun AccountPage(
             )
             error?.let { Text(it, Modifier.padding(horizontal = 24.dp), color = MaterialTheme.colorScheme.error, textAlign = TextAlign.Center) }
             SheetHeading("You")
-            SheetRow("Change Username", Icons.Outlined.AlternateEmail) { renaming = true }
-            SheetRow(if (picture == null) "Choose Picture" else "Change Picture", Icons.Outlined.Image) { if (!busy) choose() }
-            if (picture != null) SheetRow("Remove Picture", Icons.Outlined.DeleteOutline) { if (!busy) apply(null) }
-            SheetRow("Invite a Friend", Icons.Outlined.Share) { Files.invite(context, client) }
+            SheetRow("Change Username", Sign.UserRound) { renaming = true }
+            SheetRow(if (picture == null) "Choose Picture" else "Change Picture", Sign.Image) { if (!busy) choose() }
+            if (picture != null) SheetRow("Remove Picture", Sign.Trash2) { if (!busy) apply(null) }
+            SheetRow("Invite a Friend", Sign.Share2) { Files.invite(context, client) }
             SheetHeading("This phone")
-            SheetRow("Notifications", Icons.Outlined.Notifications, more = true, onClick = onNotifications)
+            SheetRow("Notifications", Sign.Bell, more = true, onClick = onNotifications)
             SheetHeading("Privacy")
-            SheetRow("Blocked People", Icons.Outlined.Block, more = true, onClick = onBlocked)
+            SheetRow("Blocked People", Sign.Ban, more = true, onClick = onBlocked)
             SheetHeading("Devices")
             for (device in devices) DeviceRow(client, device) { scope.launch { loadDevices() } }
-            SheetRow("Link a Device", Icons.Outlined.Devices, detail = "Use Tether on a computer or another phone too", more = true, onClick = onLink)
+            SheetRow("Link a Device", Sign.Laptop, detail = "Use Tether on a computer or another phone too", more = true, onClick = onLink)
             SheetHeading("Recovery key")
             RecoverySection(client, enabled = !busy)
             SheetHeading("About")
-            SheetRow("Privacy Policy", Icons.Outlined.Lock) { runCatching { uris.openUri(PRIVACY) } }
-            SheetRow("Terms of Use", Icons.Outlined.Description) { runCatching { uris.openUri(TERMS) } }
+            SheetRow("Privacy Policy", Sign.LockKeyhole) { runCatching { uris.openUri(PRIVACY) } }
+            SheetRow("Terms of Use", Sign.FileText) { runCatching { uris.openUri(TERMS) } }
             HorizontalDivider(Modifier.padding(vertical = 8.dp))
-            if (devices.isNotEmpty()) SheetRow("Sign Out", Icons.AutoMirrored.Outlined.Logout) { signingOut = true }
-            SheetRow("Delete Account", Icons.Outlined.DeleteForever, MaterialTheme.colorScheme.error) { deleting = true }
+            if (devices.isNotEmpty()) SheetRow("Sign Out", Sign.LogOut) { signingOut = true }
+            SheetRow("Delete Account", Sign.Trash2, MaterialTheme.colorScheme.error) { deleting = true }
             Text(
                 listOfNotNull(version?.let { "Tether $it" }, tether.serverUrl.substringAfter("://")).joinToString(" · "),
                 Modifier.padding(top = 16.dp),
@@ -551,7 +532,7 @@ private fun DeviceRow(client: TetherClient, device: Device, onRemoved: () -> Uni
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(20.dp),
     ) {
-        Icon(if (phone) Icons.Outlined.Smartphone else Icons.Outlined.Computer, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        Icon(if (phone) Sign.Smartphone else Sign.Laptop, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
         Column(Modifier.weight(1f)) {
             Text(device.name, style = MaterialTheme.typography.bodyLarge)
             Text(
@@ -786,7 +767,7 @@ fun ColumnScope.OfflineBar(tether: Tether) {
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Icon(Icons.Outlined.CloudOff, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            Icon(Sign.WifiOff, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
             Text("No connection. Messages go once it's back.", style = MaterialTheme.typography.bodyMedium)
         }
     }
@@ -794,7 +775,7 @@ fun ColumnScope.OfflineBar(tether: Tether) {
 
 /** A row with its icon in a circle, lined up with the people under it. */
 @Composable
-internal fun IconRow(text: String, icon: ImageVector, onClick: () -> Unit) {
+internal fun IconRow(text: String, icon: Sign, onClick: () -> Unit) {
     Row(
         Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = onClick).padding(horizontal = 24.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -815,15 +796,15 @@ fun AttachSheet(onDone: () -> Unit, onCamera: () -> Unit, onMedia: () -> Unit, o
             Modifier.fillMaxWidth().widthIn(max = 480.dp).padding(horizontal = 24.dp, vertical = 8.dp),
             horizontalArrangement = Arrangement.SpaceEvenly,
         ) {
-            AttachButton("Camera", Icons.Outlined.PhotoCamera) { close(onCamera) }
-            AttachButton("Photos", Icons.Outlined.Image) { close(onMedia) }
-            AttachButton("File", Icons.Outlined.Description) { close(onFile) }
+            AttachButton("Camera", Sign.Camera) { close(onCamera) }
+            AttachButton("Photos", Sign.Image) { close(onMedia) }
+            AttachButton("File", Sign.FileText) { close(onFile) }
         }
     }
 }
 
 @Composable
-private fun AttachButton(text: String, icon: ImageVector, onClick: () -> Unit) {
+private fun AttachButton(text: String, icon: Sign, onClick: () -> Unit) {
     Column(
         Modifier.clip(MaterialTheme.shapes.large).clickable(role = Role.Button, onClick = onClick).padding(horizontal = 16.dp, vertical = 12.dp),
         horizontalAlignment = Alignment.CenterHorizontally,

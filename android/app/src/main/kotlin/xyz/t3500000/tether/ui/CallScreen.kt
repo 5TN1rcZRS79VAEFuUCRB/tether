@@ -35,7 +35,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -65,36 +64,10 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ScreenShare
-import androidx.compose.material.icons.automirrored.filled.StopScreenShare
-import androidx.compose.material.icons.automirrored.filled.VolumeDown
-import androidx.compose.material.icons.automirrored.filled.VolumeMute
-import androidx.compose.material.icons.automirrored.filled.VolumeOff
-import androidx.compose.material.icons.automirrored.filled.VolumeUp
-import androidx.compose.material.icons.filled.BluetoothAudio
-import androidx.compose.material.icons.filled.Call
-import androidx.compose.material.icons.filled.CallEnd
-import androidx.compose.material.icons.filled.Cameraswitch
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Fullscreen
-import androidx.compose.material.icons.filled.FullscreenExit
-import androidx.compose.material.icons.filled.Headset
-import androidx.compose.material.icons.filled.HeadsetMic
-import androidx.compose.material.icons.filled.HeadsetOff
-import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.Mic
-import androidx.compose.material.icons.filled.MicOff
-import androidx.compose.material.icons.filled.MoreHoriz
-import androidx.compose.material.icons.filled.PhoneInTalk
-import androidx.compose.material.icons.filled.Videocam
-import androidx.compose.material.icons.filled.VideocamOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.FilledTonalIconButton
-import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.ListItem
@@ -132,11 +105,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -158,9 +129,9 @@ import androidx.core.util.Consumer
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
-import com.twilio.audioswitch.AudioDevice
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.twilio.audioswitch.AudioDevice
 import io.livekit.android.renderer.TextureViewRenderer
 import io.livekit.android.room.Room
 import io.livekit.android.room.track.VideoTrack
@@ -179,6 +150,9 @@ import xyz.t3500000.tether.calls.Volumes
 import xyz.t3500000.tether.calls.clock
 import xyz.t3500000.tether.calls.isHeadset
 import xyz.t3500000.tether.calls.shapeOf
+import xyz.t3500000.tether.look.Avatar
+import xyz.t3500000.tether.look.Icon
+import xyz.t3500000.tether.look.Sign
 
 private val CallBackground = Color(0xFF101114)
 private val CallGradient = Brush.verticalGradient(listOf(Color(0xFF1D2B45), CallBackground, CallBackground))
@@ -197,14 +171,10 @@ private val Shade = arrayOf(0f to Color.Black.copy(alpha = 0.7f), 0.7f to Color.
 private val LocalTether = staticCompositionLocalOf<Tether?> { null }
 private val TileBackground = Color(0xFF24262C)
 
-/** Calls are dark whatever the phone is, as pictures look best. */
+/** A tap beside the buttons isn't one on the chat underneath. */
 @Composable
 private fun CallTheme(content: @Composable () -> Unit) {
-    LightSigns()
-    TetherTheme(dark = true) {
-        // A tap beside the buttons isn't one on the chat underneath.
-        Box(Modifier.fillMaxSize().pointerInput(Unit) {}) { content() }
-    }
+    Box(Modifier.fillMaxSize().pointerInput(Unit) {}) { content() }
 }
 
 /** `onAnswer` with whether to turn the camera on. */
@@ -224,8 +194,8 @@ fun IncomingCall(ringing: Ringing, calls: Calls, onAnswer: (Boolean) -> Unit) = 
                 TextButton({ onAnswer(false) }, Modifier.padding(bottom = 24.dp)) { Text("Answer Without Camera", color = Color.White) }
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                RoundButton("Decline", Icons.Default.CallEnd, HangUpRed) { calls.decline() }
-                RoundButton("Answer", if (ringing.video) Icons.Default.Videocam else Icons.Default.Call, Color(0xFF2E9E5B)) { onAnswer(ringing.video) }
+                RoundButton("Decline", Sign.PhoneOff, HangUpRed) { calls.decline() }
+                RoundButton("Answer", if (ringing.video) Sign.Video else Sign.Phone, Color(0xFF2E9E5B)) { onAnswer(ringing.video) }
             }
         }
     }
@@ -305,7 +275,7 @@ fun callClock(call: Call): String? {
 }
 
 @Composable
-private fun RoundButton(label: String, icon: androidx.compose.ui.graphics.vector.ImageVector, color: Color, onClick: () -> Unit) {
+private fun RoundButton(label: String, icon: Sign, color: Color, onClick: () -> Unit) {
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
         FilledIconButton(
             onClick,
@@ -528,7 +498,7 @@ private fun Header(call: Call, calls: Calls, status: String?, duo: Tile?, shade:
     ) {
         Box(Modifier.fillMaxWidth().heightIn(min = HeaderHeight).padding(horizontal = 8.dp)) {
             IconButton(onHide, Modifier.align(Alignment.CenterStart)) {
-                Icon(Icons.Default.KeyboardArrowDown, "Back to Chat", Modifier.size(32.dp), tint = Color.White)
+                Icon(Sign.ChevronDown, "Back to Chat", Modifier.size(32.dp), tint = Color.White)
             }
             Column(
                 Modifier.align(Alignment.Center).padding(horizontal = 56.dp),
@@ -536,7 +506,7 @@ private fun Header(call: Call, calls: Calls, status: String?, duo: Tile?, shade:
             ) {
                 Text(call.title, color = Color.White, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Default.Lock, "End-to-end encrypted", Modifier.size(12.dp), tint = Color.White.copy(alpha = 0.7f))
+                    Icon(Sign.LockKeyhole, "End-to-end encrypted", Modifier.size(12.dp), tint = Color.White.copy(alpha = 0.7f))
                     val people = tiles.count { !it.screen }.takeIf { it > 2 }?.let { "$it people" }
                     Text(
                         listOfNotNull(callClock(call), people).joinToString(" · ").ifEmpty { "Encrypted" },
@@ -548,7 +518,7 @@ private fun Header(call: Call, calls: Calls, status: String?, duo: Tile?, shade:
             }
             if (camera && twoCameras) {
                 IconButton({ calls.switchCamera() }, Modifier.align(Alignment.CenterEnd)) {
-                    Icon(Icons.Default.Cameraswitch, "Switch Camera", tint = Color.White)
+                    Icon(Sign.SwitchCamera, "Switch Camera", tint = Color.White)
                 }
             }
         }
@@ -597,11 +567,11 @@ private fun Controls(call: Call, calls: Calls, labels: Boolean, shade: Boolean, 
             horizontalArrangement = Arrangement.SpaceEvenly,
         ) {
             Control(
-                if (microphone) "Mute" else "Unmute", if (microphone) Icons.Default.Mic else Icons.Default.MicOff,
+                if (microphone) "Mute" else "Unmute", if (microphone) Sign.Mic else Sign.MicOff,
                 if (microphone) null else Off, labels,
             ) { calls.setMicrophone(!microphone) }
             Control(
-                "Camera", if (camera) Icons.Default.Videocam else Icons.Default.VideocamOff, if (camera) Color.White else null, labels,
+                "Camera", if (camera) Sign.Video else Sign.VideoOff, if (camera) Color.White else null, labels,
                 description = if (camera) "Turn Camera Off" else "Turn Camera On",
             ) { calls.setCamera(!camera) }
             val now = output
@@ -612,12 +582,12 @@ private fun Controls(call: Call, calls: Calls, labels: Boolean, shade: Boolean, 
                 )
             } else if (outputs.size != 1) { // A tablet has nothing but its speakers.
                 Control(
-                    "Speaker", if (speaker) Icons.AutoMirrored.Filled.VolumeUp else Icons.Default.PhoneInTalk, if (speaker) Color.White else null, labels,
+                    "Speaker", if (speaker) Sign.Volume2 else Sign.Smartphone, if (speaker) Color.White else null, labels,
                     description = if (speaker) "Use Earpiece" else "Use Speaker",
                 ) { calls.setSpeaker(!speaker) }
             }
-            Control("More", Icons.Default.MoreHoriz, null, labels, onClick = onMore)
-            Control("Hang Up", Icons.Default.CallEnd, HangUpRed, labels) { calls.hangUp() }
+            Control("More", Sign.Ellipsis, null, labels, onClick = onMore)
+            Control("Hang Up", Sign.PhoneOff, HangUpRed, labels) { calls.hangUp() }
         }
     }
 }
@@ -626,7 +596,7 @@ private fun Controls(call: Call, calls: Calls, labels: Boolean, shade: Boolean, 
 @Composable
 private fun Control(
     label: String,
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    icon: Sign,
     color: Color?,
     labels: Boolean,
     description: String = label,
@@ -663,10 +633,10 @@ private fun Control(
 }
 
 private fun iconOf(output: AudioDevice) = when (output) {
-    is AudioDevice.BluetoothHeadset -> Icons.Default.BluetoothAudio
-    is AudioDevice.WiredHeadset -> Icons.Default.HeadsetMic
-    is AudioDevice.Speakerphone -> Icons.AutoMirrored.Filled.VolumeUp
-    is AudioDevice.Earpiece -> Icons.Default.PhoneInTalk
+    is AudioDevice.BluetoothHeadset -> Sign.Bluetooth
+    is AudioDevice.WiredHeadset -> Sign.Headset
+    is AudioDevice.Speakerphone -> Sign.Volume2
+    is AudioDevice.Earpiece -> Sign.Smartphone
 }
 
 private fun nameOf(output: AudioDevice) = when (output) {
@@ -689,7 +659,7 @@ private fun OutputSheet(call: Call, calls: Calls, onClose: () -> Unit) {
                 ListItem(
                     headlineContent = { Text(nameOf(one)) },
                     leadingContent = { Icon(iconOf(one), null) },
-                    trailingContent = if (one == output) ({ Icon(Icons.Default.Check, null, tint = MaterialTheme.colorScheme.primary) }) else null,
+                    trailingContent = if (one == output) ({ Icon(Sign.Check, null, tint = MaterialTheme.colorScheme.primary) }) else null,
                     colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                     modifier = Modifier.selectable(one == output, role = Role.RadioButton) {
                         calls.setOutput(one)
@@ -719,7 +689,7 @@ private fun MoreSheet(call: Call, calls: Calls, others: List<Tile>, onClose: () 
         Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 16.dp)) {
             CallSheetRow(
                 if (sharing) "Stop Sharing Your Screen" else "Share Your Screen",
-                if (sharing) Icons.AutoMirrored.Filled.StopScreenShare else Icons.AutoMirrored.Filled.ScreenShare,
+                if (sharing) Sign.MonitorUp else Sign.MonitorUp,
             ) {
                 if (sharing) {
                     calls.stopScreenShare()
@@ -730,7 +700,7 @@ private fun MoreSheet(call: Call, calls: Calls, others: List<Tile>, onClose: () 
             }
             CallSheetRow(
                 if (deafened) "Undeafen" else "Deafen",
-                if (deafened) Icons.Default.HeadsetOff else Icons.Default.Headset,
+                if (deafened) Sign.HeadphoneOff else Sign.Headphones,
                 "Hear nobody, and be muted too".takeIf { !deafened },
             ) {
                 calls.setDeafened(!deafened)
@@ -752,7 +722,7 @@ private fun MoreSheet(call: Call, calls: Calls, others: List<Tile>, onClose: () 
 }
 
 @Composable
-private fun CallSheetRow(text: String, icon: androidx.compose.ui.graphics.vector.ImageVector, detail: String? = null, onClick: () -> Unit) {
+private fun CallSheetRow(text: String, icon: Sign, detail: String? = null, onClick: () -> Unit) {
     ListItem(
         headlineContent = { Text(text) },
         supportingContent = detail?.let { { Text(it) } },
@@ -903,7 +873,7 @@ private fun TileView(room: Room, tile: Tile, modifier: Modifier, fit: Boolean = 
                     .padding(horizontal = 6.dp, vertical = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                if (tile.muted && !tile.screen) Icon(Icons.Default.MicOff, "Muted", Modifier.size(14.dp), tint = Color.White)
+                if (tile.muted && !tile.screen) Icon(Sign.MicOff, "Muted", Modifier.size(14.dp), tint = Color.White)
                 Text(
                     tile.name, Modifier.padding(start = 4.dp).weight(1f, fill = false), color = Color.White,
                     style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis,
@@ -948,10 +918,10 @@ private fun VolumeButton(room: Room, tile: Tile, modifier: Modifier) {
     ) {
         Icon(
             when {
-                level <= 0f -> Icons.AutoMirrored.Filled.VolumeOff
-                level < 0.5f -> Icons.AutoMirrored.Filled.VolumeMute
-                level <= Volumes.NORMAL -> Icons.AutoMirrored.Filled.VolumeDown
-                else -> Icons.AutoMirrored.Filled.VolumeUp
+                level <= 0f -> Sign.VolumeX
+                level < 0.5f -> Sign.Volume
+                level <= Volumes.NORMAL -> Sign.Volume1
+                else -> Sign.Volume2
             },
             "$title for ${tile.name}",
             Modifier.size(20.dp),
@@ -1002,7 +972,7 @@ private fun FullScreenButton(tile: Tile, modifier: Modifier, onClick: () -> Unit
             containerColor = Color.Black.copy(alpha = 0.55f),
             contentColor = Color.White,
         ),
-    ) { Icon(Icons.Default.Fullscreen, if (tile.screen) "Full Screen" else "Full Screen for ${tile.name}") }
+    ) { Icon(Sign.Maximize2, if (tile.screen) "Full Screen" else "Full Screen for ${tile.name}") }
 }
 
 /**
@@ -1048,7 +1018,7 @@ private fun SharedScreen(
                 ),
             ) {
                 Icon(
-                    if (fullScreen) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
+                    if (fullScreen) Sign.Minimize2 else Sign.Maximize2,
                     if (fullScreen) "Exit Full Screen" else "Full Screen",
                 )
             }
@@ -1150,28 +1120,6 @@ private fun FullScreenMode(on: Boolean, landscape: Boolean) {
             }
         }
         onDispose { if (on) activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED }
-    }
-}
-
-/** Over something dark whatever the theme: the phone's clock and signs are light. */
-@Composable
-@Suppress("DEPRECATION")
-internal fun LightSigns(navigation: Boolean = true) {
-    val activity = LocalContext.current.findActivity() ?: return
-    val light = !isSystemInDarkTheme()
-    // Turning the phone sets them back.
-    DisposableEffect(light, navigation, LocalConfiguration.current) {
-        val bars = WindowCompat.getInsetsController(activity.window, activity.window.decorView)
-        bars.isAppearanceLightStatusBars = false
-        if (navigation) bars.isAppearanceLightNavigationBars = false
-        // Before Android 10, the phone's buttons lie on a colour of their own.
-        val behind = activity.window.navigationBarColor
-        if (navigation && Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) activity.window.navigationBarColor = Color.Transparent.toArgb()
-        onDispose {
-            bars.isAppearanceLightStatusBars = light
-            bars.isAppearanceLightNavigationBars = light
-            if (navigation && Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) activity.window.navigationBarColor = behind
-        }
     }
 }
 

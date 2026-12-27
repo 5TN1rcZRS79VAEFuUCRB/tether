@@ -29,31 +29,11 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material.icons.automirrored.outlined.Chat
-import androidx.compose.material.icons.automirrored.outlined.Logout
-import androidx.compose.material.icons.outlined.Block
-import androidx.compose.material.icons.outlined.Call
-import androidx.compose.material.icons.outlined.DeleteOutline
-import androidx.compose.material.icons.outlined.Edit
-import androidx.compose.material.icons.outlined.Image
-import androidx.compose.material.icons.outlined.MusicNote
-import androidx.compose.material.icons.outlined.Notifications
-import androidx.compose.material.icons.outlined.NotificationsOff
-import androidx.compose.material.icons.outlined.PersonAdd
-import androidx.compose.material.icons.outlined.PersonRemove
-import androidx.compose.material.icons.outlined.PhotoLibrary
-import androidx.compose.material.icons.outlined.Report
-import androidx.compose.material.icons.outlined.Search
-import androidx.compose.material.icons.outlined.VerifiedUser
-import androidx.compose.material.icons.outlined.Videocam
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
@@ -75,7 +55,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextRange
@@ -100,6 +79,9 @@ import xyz.t3500000.tether.core.MessageBody
 import xyz.t3500000.tether.core.Person
 import xyz.t3500000.tether.core.SharedKind
 import xyz.t3500000.tether.core.TetherClient
+import xyz.t3500000.tether.look.Avatar
+import xyz.t3500000.tether.look.Icon
+import xyz.t3500000.tether.look.Sign
 import xyz.t3500000.tether.toast
 
 private enum class Asking { Rename, Safety, Leave, Delete, Block, Report, Remove }
@@ -204,14 +186,14 @@ fun DetailsPage(
                     horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
                 ) {
                     if (active) {
-                        QuickButton("Call", Icons.Outlined.Call) { onCall(false) }
-                        QuickButton("Video", Icons.Outlined.Videocam) { onCall(true) }
+                        QuickButton("Call", Sign.Phone) { onCall(false) }
+                        QuickButton("Video", Sign.Video) { onCall(true) }
                         QuickButton(
                             if (conversation.muted) "Unmute" else "Mute",
-                            if (conversation.muted) Icons.Outlined.Notifications else Icons.Outlined.NotificationsOff,
+                            if (conversation.muted) Sign.Bell else Sign.BellOff,
                         ) { if (conversation.muted) act { client.setMuted(conversation.id, false, null) } else muting = true }
                     }
-                    QuickButton("Search", Icons.Outlined.Search, onSearch)
+                    QuickButton("Search", Sign.Search, onSearch)
                 }
             }
             if (conversation.muted) item(key = "muted") {
@@ -224,7 +206,7 @@ fun DetailsPage(
                 )
             }
             item(key = "shared") {
-                SheetRow("Photos, Files and Links", Icons.Outlined.PhotoLibrary, more = true, onClick = onShared)
+                SheetRow("Photos, Files and Links", Sign.Images, more = true, onClick = onShared)
                 if (photos.isNotEmpty()) {
                     LazyRow(
                         Modifier.padding(bottom = 8.dp),
@@ -242,14 +224,14 @@ fun DetailsPage(
                     }
                 }
                 if (active && Build.VERSION.SDK_INT >= 30 && !conversation.muted) {
-                    SheetRow("Sound and Priority", Icons.Outlined.MusicNote, more = true) { openChatSettings(context, conversation.id) }
+                    SheetRow("Sound and Priority", Sign.Music, more = true) { openChatSettings(context, conversation.id) }
                 }
-                SheetRow(if (group) "Safety Numbers" else "Safety Number", Icons.Outlined.VerifiedUser) { asking = Asking.Safety }
+                SheetRow(if (group) "Safety Numbers" else "Safety Number", Sign.ShieldCheck) { asking = Asking.Safety }
             }
             if (group) {
                 item(key = "people") {
                     SheetHeading("People")
-                    if (active) IconRow("Add People", Icons.Outlined.PersonAdd, onAddPeople)
+                    if (active) IconRow("Add People", Sign.UserRoundPlus, onAddPeople)
                     val me = remember(client) { client.account() }
                     PersonRow("You", rememberPicture(tether, me.userId), avatarName = me.username)
                 }
@@ -268,25 +250,25 @@ fun DetailsPage(
             }
             if (group && active) item(key = "group") {
                 SheetHeading("Group")
-                SheetRow("Rename", Icons.Outlined.Edit) { asking = Asking.Rename }
-                SheetRow(if (picture == null) "Choose Picture" else "Change Picture", Icons.Outlined.Image, onClick = ::choosePicture)
+                SheetRow("Rename", Sign.Pencil) { asking = Asking.Rename }
+                SheetRow(if (picture == null) "Choose Picture" else "Change Picture", Sign.Image, onClick = ::choosePicture)
                 if (picture != null) {
-                    SheetRow("Remove Picture", Icons.Outlined.DeleteOutline) { act { client.setGroupPicture(conversation.id, null, "") } }
+                    SheetRow("Remove Picture", Sign.Trash2) { act { client.setGroupPicture(conversation.id, null, "") } }
                 }
-                SheetRow("Leave Group", Icons.AutoMirrored.Outlined.Logout, MaterialTheme.colorScheme.error) { asking = Asking.Leave }
+                SheetRow("Leave Group", Sign.LogOut, MaterialTheme.colorScheme.error) { asking = Asking.Leave }
             }
             if (conversation.state == ConversationState.LEFT) item(key = "left") {
                 HorizontalDivider(Modifier.padding(vertical = 8.dp))
-                SheetRow("Delete Chat", Icons.Outlined.DeleteOutline, MaterialTheme.colorScheme.error) { asking = Asking.Delete }
+                SheetRow("Delete Chat", Sign.Trash2, MaterialTheme.colorScheme.error) { asking = Asking.Delete }
             }
             if (person != null) item(key = "person") {
                 HorizontalDivider(Modifier.padding(vertical = 8.dp))
                 SheetRow(
                     if (person.blocked) "Unblock ${person.username}" else "Block ${person.username}",
-                    Icons.Outlined.Block,
+                    Sign.Ban,
                     MaterialTheme.colorScheme.error,
                 ) { if (person.blocked) act { client.unblock(person.userId) } else asking = Asking.Block }
-                SheetRow("Report ${person.username}", Icons.Outlined.Report, MaterialTheme.colorScheme.error) { asking = Asking.Report }
+                SheetRow("Report ${person.username}", Sign.MessageSquareWarning, MaterialTheme.colorScheme.error) { asking = Asking.Report }
             }
         }
     }
@@ -297,18 +279,18 @@ fun DetailsPage(
     member?.let { one ->
         if (asking == null) BottomSheet({ if (asking == null) member = null }) { close ->
             PersonRow(one.username, rememberPicture(tether, one.userId))
-            if (one.blocked) SheetRow("Unblock", Icons.Outlined.Block) {
+            if (one.blocked) SheetRow("Unblock", Sign.Ban) {
                 close { act { client.unblock(one.userId) } }
-            } else SheetRow("Message", Icons.AutoMirrored.Outlined.Chat) {
+            } else SheetRow("Message", Sign.MessageSquare) {
                 close { scope.launch { runCatching { client.startDm(one.username) }.onSuccess(onOpen).onFailure { error = it.message } } }
             }
-            if (active) SheetRow("Remove from Group", Icons.Outlined.PersonRemove, MaterialTheme.colorScheme.error) {
+            if (active) SheetRow("Remove from Group", Sign.UserRoundMinus, MaterialTheme.colorScheme.error) {
                 close { member = one; asking = Asking.Remove }
             }
-            if (!one.blocked) SheetRow("Block", Icons.Outlined.Block, MaterialTheme.colorScheme.error) {
+            if (!one.blocked) SheetRow("Block", Sign.Ban, MaterialTheme.colorScheme.error) {
                 close { member = one; asking = Asking.Block }
             }
-            SheetRow("Report", Icons.Outlined.Report, MaterialTheme.colorScheme.error) {
+            SheetRow("Report", Sign.MessageSquareWarning, MaterialTheme.colorScheme.error) {
                 close { member = one; asking = Asking.Report }
             }
         }
@@ -404,7 +386,7 @@ private val REASONS = listOf(
 
 /** One of the things most done with a chat, side by side at the top. */
 @Composable
-private fun RowScope.QuickButton(text: String, icon: ImageVector, onClick: () -> Unit) {
+private fun RowScope.QuickButton(text: String, icon: Sign, onClick: () -> Unit) {
     Surface(
         onClick,
         Modifier.weight(1f).widthIn(max = 112.dp),
@@ -573,7 +555,7 @@ internal fun SheetHeading(text: String, start: Dp = 24.dp) {
 @Composable
 internal fun SheetRow(
     text: String,
-    icon: ImageVector,
+    icon: Sign,
     color: Color = MaterialTheme.colorScheme.onSurface,
     detail: String? = null,
     /** It leads to a page of its own. */
@@ -590,7 +572,7 @@ internal fun SheetRow(
             Text(text, style = MaterialTheme.typography.bodyLarge, color = color)
             detail?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
         }
-        if (more) Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (more) Icon(Sign.ChevronRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 

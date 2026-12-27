@@ -33,18 +33,8 @@ import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.Chat
-import androidx.compose.material.icons.automirrored.outlined.Forward
-import androidx.compose.material.icons.automirrored.outlined.InsertDriveFile
-import androidx.compose.material.icons.filled.ContentCopy
-import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.outlined.FileDownload
-import androidx.compose.material.icons.outlined.Link
-import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
-import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.PrimaryTabRow
@@ -102,6 +92,9 @@ import xyz.t3500000.tether.core.Piece
 import xyz.t3500000.tether.core.SharedKind
 import xyz.t3500000.tether.core.SharedLink
 import xyz.t3500000.tether.core.TetherClient
+import xyz.t3500000.tether.look.Avatar
+import xyz.t3500000.tether.look.Icon
+import xyz.t3500000.tether.look.Sign
 import xyz.t3500000.tether.toast
 import xyz.t3500000.tether.writeTo
 
@@ -308,11 +301,11 @@ fun SharedPage(
         val attachment = (message.body as? MessageBody.Attachment)?.attachment
         val context = LocalContext.current
         BottomSheet({ holding = null }) { close ->
-            SheetRow("Show in Chat", Icons.AutoMirrored.Filled.Chat) { close { onShow(message.id) } }
-            SheetRow("Forward…", Icons.AutoMirrored.Outlined.Forward) { close { onForward(listOf(message.id)) } }
+            SheetRow("Show in Chat", Sign.MessageSquare) { close { onShow(message.id) } }
+            SheetRow("Forward…", Sign.Forward) { close { onForward(listOf(message.id)) } }
             if (attachment != null) {
-                SheetRow("Save", Icons.Outlined.FileDownload) { close { save(listOf(attachment)) } }
-                SheetRow("Share…", Icons.Outlined.Share) {
+                SheetRow("Save", Sign.Download) { close { save(listOf(attachment)) } }
+                SheetRow("Share…", Sign.Share2) {
                     close {
                         scope.launch {
                             runCatching { Files.share(context, client, listOf(attachment)) }.onFailure { toast(context, "Couldn't share it.") }
@@ -424,7 +417,7 @@ private fun SharedFiles(client: TetherClient, conversationId: String, onHold: (M
             LaunchedEffect(Unit) { paged.showing(messages.indexOf(message)) }
             val attachment = (message.body as MessageBody.Attachment).attachment
             SharedRow(
-                { Icon(Icons.AutoMirrored.Outlined.InsertDriveFile, null, tint = MaterialTheme.colorScheme.primary) },
+                { Icon(Sign.FileText, null, tint = MaterialTheme.colorScheme.primary) },
                 attachment.name,
                 "${size(attachment.size)} · ${from(message)}",
                 onMore = { onHold(message) },
@@ -463,7 +456,7 @@ private fun Links(client: TetherClient, conversationId: String, onShow: (String)
             val link = links[index]
             val address = link.url.substringAfter("://").removePrefix("www.").trimEnd('/')
             SharedRow(
-                { Icon(Icons.Outlined.Link, null, tint = MaterialTheme.colorScheme.primary) },
+                { Icon(Sign.Link, null, tint = MaterialTheme.colorScheme.primary) },
                 link.title ?: address,
                 if (link.title != null) "$address · ${from(link.message)}" else from(link.message),
                 onMore = { holding = link },
@@ -472,8 +465,8 @@ private fun Links(client: TetherClient, conversationId: String, onShow: (String)
     }
     holding?.let { link ->
         BottomSheet({ holding = null }) { close ->
-            SheetRow("Show in Chat", Icons.AutoMirrored.Filled.Chat) { close { onShow(link.message.id) } }
-            SheetRow("Copy Link", Icons.Default.ContentCopy) {
+            SheetRow("Show in Chat", Sign.MessageSquare) { close { onShow(link.message.id) } }
+            SheetRow("Copy Link", Sign.Copy) {
                 close { scope.launch { clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("Link", link.url))) } }
             }
         }
@@ -501,7 +494,7 @@ private fun SharedRow(icon: @Composable () -> Unit, name: String, detail: String
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        IconButton(onMore) { Icon(Icons.Default.MoreVert, "More", tint = MaterialTheme.colorScheme.onSurfaceVariant) }
+        IconButton(onMore) { Icon(Sign.EllipsisVertical, "More", tint = MaterialTheme.colorScheme.onSurfaceVariant) }
     }
 }
 

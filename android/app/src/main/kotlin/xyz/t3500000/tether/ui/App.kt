@@ -49,19 +49,9 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.outlined.Logout
-import androidx.compose.material.icons.filled.Call
-import androidx.compose.material.icons.filled.CallEnd
-import androidx.compose.material.icons.filled.Mic
-import androidx.compose.material.icons.filled.MicOff
-import androidx.compose.material.icons.outlined.Visibility
-import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledIconButton
-import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
@@ -128,6 +118,12 @@ import xyz.t3500000.tether.calls.Calls
 import xyz.t3500000.tether.core.ConversationState
 import xyz.t3500000.tether.core.PendingLink
 import xyz.t3500000.tether.core.TetherClient
+import xyz.t3500000.tether.look.Hue
+import xyz.t3500000.tether.look.Hues
+import xyz.t3500000.tether.look.Icon
+import xyz.t3500000.tether.look.Shade
+import xyz.t3500000.tether.look.Sign
+import xyz.t3500000.tether.look.TetherTheme
 
 /** Whether a call covers the app. */
 val LocalCovered = compositionLocalOf { false }
@@ -161,7 +157,10 @@ fun App(tether: Tether) {
     val incoming = ringing
     val callHidden = current?.hidden?.collectAsStateWithLifecycle()?.value ?: false
     val bar = current != null && callHidden && incoming == null
-    Surface(Modifier.fillMaxSize().focusWhenAsked(), color = MaterialTheme.colorScheme.background) {
+    val me by tether.me.collectAsStateWithLifecycle()
+    // Tether's own colour, until there's somebody.
+    TetherTheme(me?.let { Hues.of(it.username) } ?: Hue.of(1)) {
+    Box(Modifier.fillMaxSize().background(Shade.side).focusWhenAsked()) {
         val signedIn = client
         // Screen readers don't read the chat behind a call.
         val covered = (current != null && !callHidden) || incoming != null
@@ -213,6 +212,7 @@ fun App(tether: Tether) {
             IncomingCall(incoming, tether.calls) { video -> askForCall(video) { tether.calls.answer(video) } }
         }
     }
+    }
 }
 
 /** Most often it's a blink, and then the chats are there: only say so when it isn't. */
@@ -231,7 +231,6 @@ private fun Starting() {
 private fun CallBar(call: Call, calls: Calls, onReturn: () -> Unit) {
     val microphone by call.microphone.collectAsStateWithLifecycle()
     val status by call.status.collectAsStateWithLifecycle()
-    LightSigns(navigation = false)
     Surface(
         Modifier.fillMaxWidth().clickable(onClickLabel = "go back to the call", onClick = onReturn),
         color = CallGreen,
@@ -244,7 +243,7 @@ private fun CallBar(call: Call, calls: Calls, onReturn: () -> Unit) {
                 .padding(start = 16.dp, end = 8.dp, top = 4.dp, bottom = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Icon(Icons.Default.Call, null, Modifier.size(20.dp))
+            Icon(Sign.Phone, null, Modifier.size(20.dp))
             Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
                 Text(call.title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall)
                 Text(
@@ -255,13 +254,13 @@ private fun CallBar(call: Call, calls: Calls, onReturn: () -> Unit) {
                 )
             }
             IconButton({ calls.setMicrophone(!microphone) }) {
-                Icon(if (microphone) Icons.Default.Mic else Icons.Default.MicOff, if (microphone) "Mute" else "Unmute")
+                Icon(if (microphone) Sign.Mic else Sign.MicOff, if (microphone) "Mute" else "Unmute")
             }
             FilledIconButton(
                 { calls.hangUp() },
                 Modifier.size(40.dp),
                 colors = IconButtonDefaults.filledIconButtonColors(containerColor = Color(0xFFD93F3F), contentColor = Color.White),
-            ) { Icon(Icons.Default.CallEnd, "Hang Up", Modifier.size(20.dp)) }
+            ) { Icon(Sign.PhoneOff, "Hang Up", Modifier.size(20.dp)) }
         }
     }
 }
@@ -536,7 +535,7 @@ private fun SignedOut(tether: Tether, username: String) {
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Icon(Icons.AutoMirrored.Outlined.Logout, null, Modifier.size(56.dp), tint = MaterialTheme.colorScheme.primary)
+        Icon(Sign.LogOut, null, Modifier.size(56.dp), tint = MaterialTheme.colorScheme.primary)
         Text(
             "Signed Out",
             Modifier.padding(top = 16.dp).semantics { heading() },
@@ -611,7 +610,7 @@ private fun Onboarding(tether: Tether) {
         }
         if (step != Step.Welcome) {
             IconButton({ step = Step.Welcome }, Modifier.align(Alignment.TopStart).padding(4.dp)) {
-                Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back")
+                Icon(Sign.ArrowLeft, "Back")
             }
         }
     }
@@ -722,7 +721,7 @@ private fun Restore(tether: Tether) {
         visualTransformation = if (shown) VisualTransformation.None else PasswordVisualTransformation(),
         trailingIcon = {
             IconButton({ shown = !shown }) {
-                if (shown) Icon(Icons.Outlined.VisibilityOff, "Hide Key") else Icon(Icons.Outlined.Visibility, "Show Key")
+                if (shown) Icon(Sign.EyeOff, "Hide Key") else Icon(Sign.Eye, "Show Key")
             }
         },
         keyboardOptions = KeyboardOptions(

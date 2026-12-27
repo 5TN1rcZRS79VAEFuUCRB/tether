@@ -1,11 +1,13 @@
 package xyz.t3500000.tether
 
 import android.content.Intent
+import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.core.content.IntentCompat
@@ -17,8 +19,8 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import xyz.t3500000.tether.look.Looks
 import xyz.t3500000.tether.ui.App
-import xyz.t3500000.tether.ui.TetherTheme
 
 class MainActivity : ComponentActivity() {
     private val tether get() = (application as TetherApp).tether
@@ -26,8 +28,9 @@ class MainActivity : ComponentActivity() {
     @OptIn(ExperimentalCoroutinesApi::class)
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
-        setContent { TetherTheme { App(tether) } }
+        // Always dark, with light signs on the bars.
+        enableEdgeToEdge(SystemBarStyle.dark(Color.TRANSPARENT), SystemBarStyle.dark(Color.TRANSPARENT))
+        setContent { App(tether) }
         if (savedInstanceState == null) handle(intent)
         // A ringing or ongoing call shows over the lock screen and wakes it;
         // not one tucked behind the chat, which would show the chat there.
@@ -36,6 +39,11 @@ class MainActivity : ComponentActivity() {
             combine(tether.calls.ringing, callShown) { ringing, shown -> ringing != null || shown }
                 .collect(::showWhenLocked)
         }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        Looks.follow(this)
     }
 
     override fun onNewIntent(intent: Intent) {

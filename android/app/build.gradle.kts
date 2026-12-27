@@ -19,6 +19,7 @@ val ndk = "28.2.13676358"
 val repo = rootDir.parentFile
 val jniOut = layout.buildDirectory.dir("generated/jniLibs")
 val bindingsOut = layout.buildDirectory.dir("generated/uniffi")
+val lettersOut = layout.buildDirectory.dir("generated/letters")
 val forEmulator = providers.gradleProperty("forEmulator").isPresent
 
 // The release key stays outside the repo. Without it, release builds are unsigned.
@@ -105,6 +106,7 @@ android {
 
     sourceSets["main"].jniLibs.directories.add(jniOut.get().asFile.path)
     sourceSets["main"].kotlin.directories.add(bindingsOut.get().asFile.path)
+    sourceSets["main"].res.directories.add(lettersOut.get().asFile.path)
 }
 
 // The Rust core: build it for the phone's CPUs, then write the Kotlin bindings of
@@ -137,7 +139,14 @@ val coreBindings by tasks.registering(Exec::class) {
     )
 }
 
-tasks.named("preBuild") { dependsOn(coreBindings) }
+// The letters are the iPhone app's (design/fonts makes them), under names that Android takes.
+val letters by tasks.registering(Copy::class) {
+    from(repo.resolve("ios/Tether/Look/Fonts")) { include("*.ttf") }
+    into(lettersOut.map { it.dir("font") })
+    rename { it.replace("BricolageGrotesque-", "bricolage_").lowercase() }
+}
+
+tasks.named("preBuild") { dependsOn(coreBindings, letters) }
 
 // LiveKit sends a video in several sizes and lists them from big to small,
 // which WebRTC doesn't expect. In place of turning the list over, it calls
@@ -205,4 +214,5 @@ dependencies {
     implementation("androidx.media3:media3-effect:1.11.2")
     // UniFFI's Kotlin calls into the Rust library through JNA.
     implementation("net.java.dev.jna:jna:5.19.1@aar")
+    testImplementation("junit:junit:4.13.2")
 }

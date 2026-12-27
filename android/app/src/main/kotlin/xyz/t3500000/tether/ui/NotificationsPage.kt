@@ -15,8 +15,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.MusicNote
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
@@ -43,6 +41,7 @@ import xyz.t3500000.tether.core.Conversation
 import xyz.t3500000.tether.core.NotificationContent
 import xyz.t3500000.tether.core.NotificationSettings
 import xyz.t3500000.tether.core.TetherClient
+import xyz.t3500000.tether.look.Sign
 
 private const val HOUR = 3_600_000L
 
@@ -152,7 +151,7 @@ fun NotificationsPage(tether: Tether, client: TetherClient, onBack: () -> Unit) 
                 change(settings.copy(mentions = it))
             }
             SheetHeading("Sound")
-            SheetRow("Sound and Vibration", Icons.Outlined.MusicNote, detail = "In Android's settings, also for single chats") { system() }
+            SheetRow("Sound and Vibration", Sign.Music, detail = "In Android's settings, also for single chats") { system() }
         }
     }
 }

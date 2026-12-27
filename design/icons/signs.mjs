@@ -1,6 +1,7 @@
-// The signs in the iPhone app: Lucide's (ISC, https://lucide.dev), as Apple's own kind of symbol, so they go with the
-// words beside them in size and weight. `node signs.mjs LUCIDE/icons` writes ios/Tether/Look/Signs.xcassets and Signs.swift.
-// Such a symbol is drawn three times, thin, regular and heavy, with the same points: iOS finds what's between.
+// The signs in the apps for phones: Lucide's (ISC, https://lucide.dev). `node signs.mjs LUCIDE/icons` writes
+// - ios/Tether/Look/Signs.xcassets and Signs.swift, as Apple's own kind of symbol, so they go with the words beside them in
+//   size and weight. Such a symbol is drawn three times, thin, regular and heavy, with the same points: iOS finds what's between.
+// - look/Signs.kt in the Android app, where they're lines.
 // The name as it's drawn (desktop/data/name.txt, by draw.mjs) goes with them.
 import fs from "node:fs";
 import { flat, read } from "./lucide.mjs";
@@ -23,6 +24,10 @@ const signs = [
   "ellipsis", "ellipsis-vertical", "chevron-right", "chevron-left", "chevron-down", "chevron-up", "x", "triangle-alert", "circle-alert", "info",
   "rotate-cw", "wifi-off", "panel-left", "undo-2",
 ];
+// Android has a sign of its own for sharing, and says which device a call comes out of.
+const ANDROID = [...signs.filter((sign) => sign !== "share"), "share-2", "headset"];
+// These say where something is on the way through the app: they point the other way where people read from the right.
+const TURNS = ["reply", "forward", "arrow-left", "log-out", "chevron-right", "chevron-left", "undo-2"];
 
 // How thick the lines are, on Lucide's square of 24.
 const WEIGHTS = { Ultralight: 0.9, Regular: 1.8, Black: 3 };
@@ -159,4 +164,56 @@ fs.writeFileSync(new URL("Contents.json", name), json({
   images: [{ filename: "name.svg", idiom: "universal" }],
   properties: { "preserves-vector-representation": true, "template-rendering-intent": "original" },
 }));
-console.log(`${signs.length} signs and the name`);
+
+/** The lines themselves. */
+const lines = (name) => read(from, name).map(({ closed, pieces }) => {
+  let [d, at] = ["", null];
+  const spot = ([x, y]) => `${short(x)} ${short(y)}`;
+  for (const { a, b, r, large, sweep } of pieces) {
+    if (!at || Math.hypot(at[0] - a[0], at[1] - a[1]) > 1e-6) d += `M${spot(a)}`;
+    d += r === undefined ? `L${spot(b)}` : `A${short(r)} ${short(r)} 0 ${Number(large)} ${Number(sweep)} ${spot(b)}`;
+    at = b;
+  }
+  return closed ? `${d}Z` : d;
+}).join("");
+const short = (value) => String(Math.round(value * 100) / 100);
+
+const app = new URL("../../android/app/src/main/", import.meta.url);
+const kotlin = ANDROID.map((sign) => {
+  const [name, filled] = [sign].flat();
+  const called = name.replace(/(?:^|-)(\w)/g, (_, letter) => letter.toUpperCase());
+  const how = [filled && "filled = true", TURNS.includes(name) && "turns = true"].filter(Boolean).map((part) => `, ${part}`).join("");
+  return `    ${called}("${lines(name)}"${how}),`;
+});
+fs.writeFileSync(new URL("kotlin/xyz/t3500000/tether/look/Signs.kt", app), `// Written by design/icons/signs.mjs: change it there.
+package xyz.t3500000.tether.look
+
+/** The signs on buttons and beside words, by their names at https://lucide.dev (ISC): lines on a square of 24. */
+enum class Sign(
+    internal val lines: String,
+    /** What they go around is filled. */
+    internal val filled: Boolean = false,
+    /** It points the other way where people read from the right. */
+    internal val turns: Boolean = false,
+) {
+${kotlin.join("\n")}
+}
+`);
+fs.writeFileSync(new URL("res/drawable/drawn_name.xml", app), `<?xml version="1.0" encoding="utf-8"?>
+<!-- Written by design/icons/signs.mjs: change it there. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="${size[1]}dp"
+    android:height="${size[2]}dp"
+    android:viewportWidth="${size[1]}"
+    android:viewportHeight="${size[2]}">
+${shapes.map(([paint, x, y, d]) => `    <group
+        android:translateX="${x}"
+        android:translateY="${y}">
+        <path
+            android:fillColor="${PAINTS[paint]}"
+            android:fillType="evenOdd"
+            android:pathData="${d}" />
+    </group>`).join("\n")}
+</vector>
+`);
+console.log(`${signs.length} signs for iPhones, ${ANDROID.length} for Android, and the name`);

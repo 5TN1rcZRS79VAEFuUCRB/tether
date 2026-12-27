@@ -35,14 +35,6 @@ import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.outlined.Forward
-import androidx.compose.material.icons.filled.Pause
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.outlined.FileDownload
-import androidx.compose.material.icons.outlined.Share
-import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
@@ -68,9 +60,9 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.painter.BitmapPainter
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.painter.BitmapPainter
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
@@ -97,6 +89,8 @@ import xyz.t3500000.tether.Files
 import xyz.t3500000.tether.core.Attachment
 import xyz.t3500000.tether.core.Message
 import xyz.t3500000.tether.core.TetherClient
+import xyz.t3500000.tether.look.Icon
+import xyz.t3500000.tether.look.Sign
 import xyz.t3500000.tether.toast
 
 /** A picture or video, and the message it came in (none for a link's). */
@@ -175,7 +169,7 @@ fun Viewer(
                         .safeDrawingPadding().padding(start = 4.dp, end = 4.dp, top = 4.dp, bottom = 24.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    IconButton(onClose) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Close", tint = Color.White) }
+                    IconButton(onClose) { Icon(Sign.ArrowLeft, "Close", tint = Color.White) }
                     Column(Modifier.weight(1f).padding(horizontal = 4.dp)) {
                         sight.message?.let { message ->
                             Text(
@@ -194,16 +188,16 @@ fun Viewer(
                             )
                         }
                     }
-                    IconButton({ onSave(listOf(sight.attachment)) }) { Icon(Icons.Outlined.FileDownload, "Save", tint = Color.White) }
+                    IconButton({ onSave(listOf(sight.attachment)) }) { Icon(Sign.Download, "Save", tint = Color.White) }
                     IconButton({
                         if (!sharing) scope.launch {
                             sharing = true
                             runCatching { Files.share(context, client, listOf(sight.attachment)) }.onFailure { toast(context, "Couldn't share it.") }
                             sharing = false
                         }
-                    }) { Icon(Icons.Outlined.Share, "Share", tint = Color.White) }
+                    }) { Icon(Sign.Share2, "Share", tint = Color.White) }
                     if (onForward != null && sight.message != null) {
-                        IconButton({ onForward(sight.message) }) { Icon(Icons.AutoMirrored.Outlined.Forward, "Forward", tint = Color.White) }
+                        IconButton({ onForward(sight.message) }) { Icon(Sign.Forward, "Forward", tint = Color.White) }
                     }
                 }
             }
@@ -387,7 +381,7 @@ internal fun VideoScreen(film: MediaDataSource, onError: () -> Unit, onClose: ()
         Box(Modifier.fillMaxSize().background(Color.Black)) {
             VideoPlayer(film, bars, null, { bars = !bars }, onError)
             if (bars) IconButton(onClose, Modifier.safeDrawingPadding().padding(4.dp)) {
-                Icon(Icons.AutoMirrored.Filled.ArrowBack, "Close", tint = Color.White)
+                Icon(Sign.ArrowLeft, "Close", tint = Color.White)
             }
         }
     }
@@ -481,7 +475,7 @@ private fun VideoPlayer(film: MediaDataSource, bars: Boolean, caption: String?, 
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     IconButton({ setPlaying(!playing) }) {
                         Icon(
-                            if (playing) Icons.Default.Pause else Icons.Default.PlayArrow,
+                            if (playing) Sign.Pause else Sign.Play,
                             if (playing) "Pause" else "Play",
                             Modifier.size(32.dp),
                             tint = Color.White,

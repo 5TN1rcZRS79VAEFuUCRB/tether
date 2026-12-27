@@ -1,0 +1,410 @@
+package xyz.t3500000.tether.look
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.InlineTextContent
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.appendInlineContent
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.LocalContentColor
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.addPathNodes
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.error
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.Placeholder
+import androidx.compose.ui.text.PlaceholderVerticalAlign
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
+import xyz.t3500000.tether.core.faceOf
+
+// Signs.
+
+private val drawn = arrayOfNulls<ImageVector>(Sign.entries.size)
+
+/** The sign, ready to be drawn in any colour. */
+val Sign.image: ImageVector
+    get() = drawn[ordinal] ?: ImageVector.Builder(name, 24.dp, 24.dp, 24f, 24f, autoMirror = turns).addPath(
+        addPathNodes(lines),
+        fill = if (filled) SolidColor(Color.Black) else null,
+        stroke = SolidColor(Color.Black),
+        strokeLineWidth = 1.8f,
+        strokeLineCap = StrokeCap.Round,
+        strokeLineJoin = StrokeJoin.Round,
+    ).build().also { drawn[ordinal] = it }
+
+/** A sign, and what a screen reader calls it, if the words beside it don't say. */
+@Composable
+fun Icon(sign: Sign, says: String?, modifier: Modifier = Modifier, tint: Color = LocalContentColor.current, across: Dp = 21.dp) {
+    androidx.compose.material3.Icon(sign.image, says, modifier.size(across), tint)
+}
+
+/**
+ * For what the core's words about a message begin with, and the rest of them:
+ * the system's own emoji can be loud.
+ */
+fun signOf(words: String): Pair<Sign, String>? {
+    val rest = words.substringAfter(' ', "")
+    val sign = when (words.substringBefore(' ')) {
+        "📞" -> if (rest.startsWith("Missed")) Sign.PhoneMissed else Sign.Phone
+        "📹", "🎥" -> if (rest.startsWith("Missed")) Sign.PhoneMissed else Sign.Video
+        "🎤" -> Sign.Mic
+        "📷" -> Sign.Camera
+        "🎞️" -> Sign.Image
+        "🎵" -> Sign.Music
+        "📎" -> Sign.FileText
+        else -> return null
+    }
+    return sign to rest
+}
+
+/**
+ * The core's words about a message, with a sign where they begin with an
+ * emoji. Hand what comes back to the text as its `inlineContent`.
+ */
+fun AnnotatedString.Builder.appendAbout(words: String, colour: Color): Map<String, InlineTextContent> {
+    val (sign, rest) = signOf(words) ?: return emptyMap<String, InlineTextContent>().also { append(words) }
+    // The words say what it is.
+    appendInlineContent(sign.name, " ")
+    append(" $rest")
+    return mapOf(
+        sign.name to InlineTextContent(Placeholder(1.1.em, 1.1.em, PlaceholderVerticalAlign.TextCenter)) {
+            androidx.compose.material3.Icon(sign.image, null, Modifier.fillMaxSize(), colour)
+        },
+    )
+}
+
+/** Only a sign to tap, with room around it for a finger. */
+@Composable
+fun SignButton(
+    title: String,
+    sign: Sign,
+    modifier: Modifier = Modifier,
+    across: Dp = 21.dp,
+    room: Dp = 42.dp,
+    tint: Color = LocalContentColor.current,
+    enabled: Boolean = true,
+    onClick: () -> Unit,
+) {
+    Box(
+        modifier.size(room).clip(RoundedCornerShape(11.dp)).clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .alpha(if (enabled) 1f else 0.4f),
+        contentAlignment = Alignment.Center,
+    ) { Icon(sign, title, tint = tint, across = across) }
+}
+
+// Buttons.
+
+/** What a page is about, in your colour or somebody else's. */
+@Composable
+fun MainButton(
+    title: String,
+    modifier: Modifier = Modifier,
+    sign: Sign? = null,
+    hue: Hue = LocalMine.current,
+    small: Boolean = false,
+    enabled: Boolean = true,
+    /** At work: a circle turns in place of what it's called. */
+    busy: Boolean = false,
+    onClick: () -> Unit,
+) = Filled(title, hue.line, hue.on, modifier, sign, small, enabled, busy, onClick)
+
+/** Everything else. */
+@Composable
+fun QuietButton(
+    title: String,
+    modifier: Modifier = Modifier,
+    sign: Sign? = null,
+    words: Color = Shade.ink,
+    small: Boolean = false,
+    enabled: Boolean = true,
+    busy: Boolean = false,
+    onClick: () -> Unit,
+) = Filled(title, LocalGround.current.button, words, modifier, sign, small, enabled, busy, onClick)
+
+/** Something will be gone, or ends. */
+@Composable
+fun RedButton(
+    title: String,
+    modifier: Modifier = Modifier,
+    sign: Sign? = null,
+    small: Boolean = false,
+    enabled: Boolean = true,
+    busy: Boolean = false,
+    onClick: () -> Unit,
+) = Filled(title, Shade.leave, Color.White, modifier, sign, small, enabled, busy, onClick)
+
+@Composable
+private fun Filled(
+    title: String, ground: Color, words: Color, modifier: Modifier, sign: Sign?, small: Boolean, enabled: Boolean, busy: Boolean,
+    onClick: () -> Unit,
+) {
+    val across = if (small) 16.dp else 19.dp
+    Box(
+        modifier.alpha(if (enabled || busy) 1f else 0.45f).clip(RoundedCornerShape(if (small) 9.dp else 12.dp)).background(ground)
+            .clickable(enabled = enabled && !busy, role = Role.Button, onClick = onClick)
+            .defaultMinSize(minHeight = if (small) 34.dp else 46.dp)
+            .padding(horizontal = if (small) 14.dp else 18.dp, vertical = 5.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Row(
+            Modifier.alpha(if (busy) 0f else 1f), Arrangement.spacedBy(if (small) 7.dp else 9.dp), Alignment.CenterVertically,
+        ) {
+            if (sign != null) Icon(sign, null, tint = words, across = across)
+            Text(title, style = if (small) smallWords else words(), color = words, textAlign = TextAlign.Center)
+        }
+        if (busy) CircularProgressIndicator(Modifier.size(across), words, strokeWidth = 2.dp)
+    }
+}
+
+private val smallWords = look(14.0, FontWeight.SemiBold)
+private val buttonWords = look(15.5, FontWeight.SemiBold)
+private fun words() = buttonWords
+
+// Pictures.
+
+/** Their picture, or their initials in the colour that goes with the name. Their name is beside it, for screen readers. */
+@Composable
+fun Avatar(name: String, size: Dp, picture: ImageBitmap? = null, modifier: Modifier = Modifier) {
+    if (picture != null) {
+        Image(picture, null, modifier.size(size).clip(CircleShape), contentScale = ContentScale.Crop)
+        return
+    }
+    val hue = Hues.of(name)
+    Box(modifier.size(size).clip(CircleShape).background(hue.high).clearAndSetSemantics {}, contentAlignment = Alignment.Center) {
+        // As large as the circle asks for, whatever size text has.
+        val high = with(LocalDensity.current) { (size * 0.42f).toSp() }
+        Text(
+            remember(name) { faceOf(name).initials }, color = hue.line, maxLines = 1, softWrap = false,
+            style = TextStyle(fontFamily = Letters, fontSize = high, fontWeight = FontWeight.SemiBold),
+        )
+    }
+}
+
+/** With a ring in their colour around it. `size` is the whole. */
+@Composable
+fun Ringed(name: String, size: Dp, picture: ImageBitmap? = null, modifier: Modifier = Modifier, thick: Dp = 2.5.dp, gap: Dp = 2.dp) {
+    Box(modifier.size(size).border(thick, Hues.of(name).line, CircleShape), contentAlignment = Alignment.Center) {
+        Avatar(name, size - (thick + gap) * 2, picture)
+    }
+}
+
+/** How many, on somebody's colour. Without one it's there, but doesn't call out. */
+@Composable
+fun Count(text: String, hue: Hue?, says: String, modifier: Modifier = Modifier) {
+    Box(
+        modifier.background(hue?.line ?: Shade.highest, CircleShape).defaultMinSize(19.dp, 19.dp).padding(horizontal = 6.dp)
+            .clearAndSetSemantics { contentDescription = says },
+        contentAlignment = Alignment.Center,
+    ) { Text(text, color = hue?.on ?: Shade.ink, style = countWords, maxLines = 1, softWrap = false) }
+}
+
+private val countWords = look(12.0, FontWeight.Bold).copy(fontFeatureSettings = "tnum")
+
+// Fields.
+
+/** Something to write in, on a ground of its own. What went wrong with it, or what it may be, stands below. */
+@Composable
+fun Field(
+    value: TextFieldValue,
+    onValue: (TextFieldValue) -> Unit,
+    prompt: String,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    problem: String? = null,
+    note: String? = null,
+    lines: Int = 1,
+    style: TextStyle = look(16.0),
+    options: KeyboardOptions = KeyboardOptions.Default,
+    actions: KeyboardActions = KeyboardActions.Default,
+    seen: VisualTransformation = VisualTransformation.None,
+    before: (@Composable () -> Unit)? = null,
+    after: (@Composable () -> Unit)? = null,
+) {
+    val source = remember { MutableInteractionSource() }
+    val focused by source.collectIsFocusedAsState()
+    Column(Modifier.fillMaxWidth()) {
+        BasicTextField(
+            value, onValue,
+            modifier.fillMaxWidth().semantics {
+                contentDescription = prompt
+                if (problem != null) error(problem)
+            },
+            enabled = enabled,
+            textStyle = style.copy(color = if (enabled) Shade.ink else Shade.dim),
+            keyboardOptions = options,
+            keyboardActions = actions,
+            singleLine = lines == 1,
+            maxLines = lines,
+            visualTransformation = seen,
+            interactionSource = source,
+            cursorBrush = SolidColor(LocalMine.current.line),
+        ) { words ->
+            Row(
+                Modifier.clip(fieldShape).background(LocalGround.current.row)
+                    .border(if (focused) 1.5.dp else 0.dp, if (focused) LocalGround.current.edge else Color.Transparent, fieldShape)
+                    .heightIn(min = 46.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                before?.invoke()
+                Box(
+                    Modifier.weight(1f).padding(start = if (before == null) 14.dp else 0.dp, end = if (after == null) 14.dp else 4.dp)
+                        .padding(vertical = 10.dp),
+                    contentAlignment = if (style.textAlign == TextAlign.Center) Alignment.Center else Alignment.CenterStart,
+                ) {
+                    if (value.text.isEmpty()) {
+                        Text(prompt, Modifier.clearAndSetSemantics {}, Shade.dim, style = style, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    words()
+                }
+                after?.invoke()
+            }
+        }
+        (problem ?: note)?.let {
+            Text(it, Modifier.padding(start = 2.dp, top = 7.dp), if (problem != null) Shade.bad else Shade.dim, style = look(13.5))
+        }
+    }
+}
+
+private val fieldShape = RoundedCornerShape(11.dp)
+
+/** The same, where nobody asks where the cursor is. */
+@Composable
+fun Field(
+    value: String,
+    onValue: (String) -> Unit,
+    prompt: String,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    problem: String? = null,
+    note: String? = null,
+    lines: Int = 1,
+    style: TextStyle = look(16.0),
+    options: KeyboardOptions = KeyboardOptions.Default,
+    actions: KeyboardActions = KeyboardActions.Default,
+    seen: VisualTransformation = VisualTransformation.None,
+    before: (@Composable () -> Unit)? = null,
+    after: (@Composable () -> Unit)? = null,
+) {
+    var field by remember { mutableStateOf(TextFieldValue(value, TextRange(value.length))) }
+    // Changed by somebody else than whoever types.
+    val shown = if (field.text == value) field else field.copy(value, TextRange(minOf(field.selection.end, value.length)))
+    Field(
+        shown,
+        {
+            field = it
+            if (it.text != value) onValue(it.text)
+        },
+        prompt, modifier, enabled, problem, note, lines, style, options, actions, seen, before, after,
+    )
+}
+
+/** What to look for. */
+@Composable
+fun SearchField(
+    text: String,
+    prompt: String,
+    modifier: Modifier = Modifier,
+    /** Something is on its way: a circle turns at its end. */
+    busy: Boolean = false,
+    /** With something to do when it's typed, rather than only the keyboard to put away. */
+    onGo: (() -> Unit)? = null,
+    onText: (String) -> Unit,
+) {
+    val focus = LocalFocusManager.current
+    Field(
+        text, onText, prompt, modifier,
+        options = KeyboardOptions(autoCorrectEnabled = false, imeAction = if (onGo != null) ImeAction.Go else ImeAction.Search),
+        actions = KeyboardActions(onSearch = { focus.clearFocus() }, onGo = { onGo?.invoke() }),
+        before = { Icon(Sign.Search, null, Modifier.padding(start = 12.dp, end = 10.dp), Shade.dim, 19.dp) },
+        after = when {
+            busy -> ({ CircularProgressIndicator(Modifier.padding(end = 12.dp).size(18.dp), strokeWidth = 2.dp) })
+            text.isEmpty() -> null
+            else -> ({ SignButton("Clear", Sign.X, across = 18.dp, room = 40.dp, tint = Shade.dim) { onText("") } })
+        },
+    )
+    // Back clears the search before it leaves.
+    BackHandler(text.isNotEmpty()) { onText(""); focus.clearFocus() }
+}
+
+// Nothing to show.
+
+/** Nothing to show: says why, and what to do about it. */
+@Composable
+fun Nothing(
+    title: String,
+    sign: Sign? = null,
+    text: String? = null,
+    modifier: Modifier = Modifier,
+    actions: (@Composable ColumnScope.() -> Unit)? = null,
+) {
+    Column(
+        modifier.fillMaxWidth().padding(28.dp), Arrangement.spacedBy(6.dp, Alignment.CenterVertically), Alignment.CenterHorizontally,
+    ) {
+        if (sign != null) Icon(sign, null, Modifier.padding(bottom = 6.dp), Shade.faint, 34.dp)
+        Text(title, Modifier.widthIn(max = 420.dp), textAlign = TextAlign.Center, style = title(19.0))
+        if (text != null) Text(text, Modifier.widthIn(max = 420.dp), Shade.dim, textAlign = TextAlign.Center, style = look(15.0))
+        if (actions != null) {
+            Spacer(Modifier.height(6.dp))
+            actions()
+        }
+    }
+}
+
+/** What's in there is this dark or light, words and signs. */
+@Composable
+fun Inked(colour: Color, content: @Composable () -> Unit) = CompositionLocalProvider(LocalContentColor provides colour, content = content)

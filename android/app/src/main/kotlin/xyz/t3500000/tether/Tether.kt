@@ -19,6 +19,8 @@ import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.channels.consumeEach
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -28,6 +30,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 import xyz.t3500000.tether.calls.Calls
+import xyz.t3500000.tether.core.Account
 import xyz.t3500000.tether.core.ClientConfig
 import xyz.t3500000.tether.core.Conversation
 import xyz.t3500000.tether.core.Draft
@@ -41,6 +44,8 @@ import xyz.t3500000.tether.core.beginLink as beginLinking
 import xyz.t3500000.tether.core.open as openAccount
 import xyz.t3500000.tether.core.recover as recoverAccount
 import xyz.t3500000.tether.core.register as registerAccount
+import xyz.t3500000.tether.look.Hues
+import xyz.t3500000.tether.look.Looks
 
 /** Older than this when it arrives, a message piled up while Tether was closed. */
 private const val PILED_UP_MS = 60_000L
@@ -54,6 +59,7 @@ class TetherApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        Looks.open(this)
         tether = Tether(this)
     }
 }
@@ -99,8 +105,31 @@ class Tether(private val app: Application) {
     /** The conversation on screen, which needs no notifications. */
     val visibleConversation = MutableStateFlow<String?>(null)
 
-    /** The chats as last listed, to show at once while they're read again. */
-    var listed: List<Conversation>? = null
+    /** You, */
+    val me = MutableStateFlow<Account?>(null)
+
+    /** and your chats, the one with something new first. Null until they've been read. */
+    val chats = MutableStateFlow<List<Conversation>?>(null)
+    private val somethingNew = Channel<Unit>(Channel.CONFLATED)
+
+    /** Who's on the line over the chats, by their ids. */
+    var mates = emptyList<String>()
+
+    /** Read them again, and give whoever is new, or has a new picture, their colour. */
+    suspend fun readChats() {
+        val client = clientState.value ?: return
+        val read = read(client) ?: return
+        // Not those of an account that was erased meanwhile.
+        if (clientState.value === client) chats.value = read
+    }
+
+    private suspend fun read(client: TetherClient): List<Conversation>? = withContext(Dispatchers.IO) {
+        runCatching {
+            client.conversations().also { chats ->
+                runCatching { Hues.give(client, chats) }.onFailure { Log.w("Tether", "couldn't give out the colours", it) }
+            }
+        }.onFailure { Log.w("Tether", "couldn't read the chats", it) }.getOrNull()
+    }
 
     /** What's written in each chat but not sent. */
     val drafts = MutableStateFlow<Map<String, Draft>>(emptyMap())
@@ -195,7 +224,14 @@ class Tether(private val app: Application) {
         scope.launch { eventFlow.collect(calls::onEvent) }
         // Copies of files that were opened in other apps last time.
         scope.launch(Dispatchers.IO) { Files.clear(app); Picked.clear(app) }
-        scope.launch { eventFlow.collect { if (it is Event.PictureChanged) pictures.changed(it.id) } }
+        scope.launch {
+            eventFlow.collect {
+                if (it is Event.PictureChanged) pictures.changed(it.id)
+                if (it !is Event.Typing) somethingNew.trySend(Unit)
+            }
+        }
+        // Once for all that came in meanwhile.
+        scope.launch { somethingNew.consumeEach { readChats() } }
     }
 
     /** What's picked to send in a chat. */
@@ -373,7 +409,9 @@ class Tether(private val app: Application) {
         clientState.value?.disconnect()
         clientState.value = null
         signedOut.value = false
-        listed = null
+        chats.value = null
+        mates = emptyList()
+        me.value = null
         drafts.value = emptyMap()
         picks.values.forEach(Picks::clear)
         picks.clear()
@@ -396,8 +434,9 @@ class Tether(private val app: Application) {
             }
         })
         signedOut.value = client.signedOut()
+        me.value = client.account()
         // So the list is there at once, not a moment after its page.
-        listed = withContext(Dispatchers.IO) { runCatching { client.conversations() }.getOrNull() }
+        chats.value = read(client)
         clientState.value = client
         if (foreground) {
             client.setInUse(true)

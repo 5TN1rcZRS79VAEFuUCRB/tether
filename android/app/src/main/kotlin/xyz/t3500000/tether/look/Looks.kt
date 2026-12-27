@@ -1,0 +1,55 @@
+package xyz.t3500000.tether.look
+
+import android.animation.ValueAnimator
+import android.app.UiModeManager
+import android.content.Context
+import android.content.SharedPreferences
+import android.os.Build
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.core.content.edit
+
+/** What can be chosen about how Tether looks. It's kept on this phone. */
+object Looks {
+    private var kept: SharedPreferences? = null
+    private var calm by mutableStateOf(false)
+    private var movingState by mutableStateOf(true)
+    private var strungState by mutableStateOf(true)
+
+    /** The line runs through chats. */
+    var strung: Boolean
+        get() = strungState
+        set(on) {
+            strungState = on
+            kept?.edit { putBoolean(LINE, on) }
+        }
+
+    /** The line sways and trembles. */
+    var moving: Boolean
+        get() = movingState
+        set(on) {
+            movingState = on
+            kept?.edit { putBoolean(MOVEMENT, on) }
+        }
+
+    /** Nothing moves by itself: chosen here, or because the phone's animations are off. */
+    val still get() = calm || !movingState
+
+    fun open(context: Context) {
+        kept = context.getSharedPreferences("look", Context.MODE_PRIVATE).also {
+            strungState = it.getBoolean(LINE, true)
+            movingState = it.getBoolean(MOVEMENT, true)
+        }
+    }
+
+    /** What the phone is set to, whenever Tether comes back on the screen. */
+    fun follow(context: Context) {
+        calm = !ValueAnimator.areAnimatorsEnabled()
+        Shade.clearer = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
+            context.getSystemService(UiModeManager::class.java).contrast >= 0.5f
+    }
+
+    private const val LINE = "line"
+    private const val MOVEMENT = "movement"
+}

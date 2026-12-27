@@ -66,27 +66,6 @@ import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.CallMissed
-import androidx.compose.material.icons.automirrored.filled.Reply
-import androidx.compose.material.icons.automirrored.filled.Send
-import androidx.compose.material.icons.automirrored.outlined.Forward
-import androidx.compose.material.icons.automirrored.outlined.InsertDriveFile
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Call
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.ContentCopy
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.TextFields
-import androidx.compose.material.icons.filled.Videocam
-import androidx.compose.material.icons.outlined.DeleteOutline
-import androidx.compose.material.icons.outlined.Edit
-import androidx.compose.material.icons.outlined.FileDownload
-import androidx.compose.material.icons.outlined.PhotoCamera
-import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
@@ -94,7 +73,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -121,13 +99,11 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.keepScreenOn
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -143,12 +119,13 @@ import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.keepScreenOn
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
@@ -171,7 +148,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import java.text.DateFormat
 import java.util.Calendar
 import java.util.Date
-import java.util.UUID
 import kotlin.math.abs
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -198,6 +174,9 @@ import xyz.t3500000.tether.core.MessageBody
 import xyz.t3500000.tether.core.MessageStatus
 import xyz.t3500000.tether.core.Person
 import xyz.t3500000.tether.core.TetherClient
+import xyz.t3500000.tether.look.Avatar
+import xyz.t3500000.tether.look.Icon
+import xyz.t3500000.tether.look.Sign
 import xyz.t3500000.tether.toast
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -217,7 +196,7 @@ fun Chat(
     onJoin: (String, Boolean) -> Unit,
 ) {
     // As the list has it, so its name and picture are there at once.
-    var conversation by remember { mutableStateOf(tether.listed?.firstOrNull { it.id == conversationId }) }
+    var conversation by remember { mutableStateOf(tether.chats.value?.firstOrNull { it.id == conversationId }) }
     /** Its messages have been read. */
     var loadedOnce by remember(conversationId) { mutableStateOf(false) }
     val cameIn = remember(conversationId) { System.currentTimeMillis() }
@@ -542,7 +521,7 @@ fun Chat(
         topBar = {
             TopAppBar(
                 navigationIcon = {
-                    IconButton(onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
+                    IconButton(onBack) { Icon(Sign.ArrowLeft, "Back") }
                 },
                 title = {
                     Row(
@@ -580,8 +559,8 @@ fun Chat(
                 },
                 actions = {
                     if (current?.state == ConversationState.ACTIVE) {
-                        IconButton({ onCall(false) }) { Icon(Icons.Default.Call, "Call") }
-                        IconButton({ onCall(true) }) { Icon(Icons.Default.Videocam, "Video Call") }
+                        IconButton({ onCall(false) }) { Icon(Sign.Phone, "Call") }
+                        IconButton({ onCall(true) }) { Icon(Sign.Video, "Video Call") }
                     }
                 },
             )
@@ -797,7 +776,7 @@ fun Chat(
                     },
                     containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                     contentColor = MaterialTheme.colorScheme.onSurface,
-                ) { Icon(Icons.Default.KeyboardArrowDown, "Go to the Newest Message") }
+                ) { Icon(Sign.ChevronDown, "Go to the Newest Message") }
             }
         }
         }
@@ -880,7 +859,7 @@ private fun SwipeToReply(enabled: Boolean, onReply: () -> Unit, content: @Compos
         ),
     ) {
         Icon(
-            Icons.AutoMirrored.Filled.Reply, null,
+            Sign.Reply, null,
             Modifier.align(Alignment.CenterStart).padding(start = 16.dp).graphicsLayer {
                 val part = (moved.value / far).coerceIn(0f, 1f)
                 alpha = part
@@ -914,7 +893,7 @@ private fun QuickReactions(mine: String?, onMore: () -> Unit, onPick: (String) -
         Box(
             room.background(MaterialTheme.colorScheme.surfaceContainerHighest).clickable(role = Role.Button, onClick = onMore),
             contentAlignment = Alignment.Center,
-        ) { Icon(Icons.Default.Add, "More Reactions") }
+        ) { Icon(Sign.Plus, "More Reactions") }
     }
 }
 
@@ -1116,9 +1095,9 @@ private fun MessageItem(
                     }
                     Icon(
                         when {
-                            body.missed -> Icons.AutoMirrored.Filled.CallMissed
-                            body.video -> Icons.Default.Videocam
-                            else -> Icons.Default.Call
+                            body.missed -> Sign.PhoneMissed
+                            body.video -> Sign.Video
+                            else -> Sign.Phone
                         },
                         null,
                         tint = tint,
@@ -1262,28 +1241,28 @@ private fun MessageItem(
                     }
                 }
                 if (unsent.isNotEmpty()) {
-                    if (canAnswer) SheetRow("Try Again", Icons.Default.Refresh) { close { onResend(unsent) } }
-                    SheetRow("Delete", Icons.Outlined.DeleteOutline, MaterialTheme.colorScheme.error) { close { onDiscard(unsent) } }
+                    if (canAnswer) SheetRow("Try Again", Sign.RotateCw) { close { onResend(unsent) } }
+                    SheetRow("Delete", Sign.Trash2, MaterialTheme.colorScheme.error) { close { onDiscard(unsent) } }
                 }
                 if (answerable) {
-                    SheetRow("Reply", Icons.AutoMirrored.Filled.Reply) { close(onReply) }
+                    SheetRow("Reply", Sign.Reply) { close(onReply) }
                     if (files.none { it.voice }) {
-                        SheetRow("Forward…", Icons.AutoMirrored.Outlined.Forward) { close { onForward(shown.map { it.id }) } }
+                        SheetRow("Forward…", Sign.Forward) { close { onForward(shown.map { it.id }) } }
                     }
                 }
                 // What a picture or file has written with it can be copied too.
                 val words = (body as? MessageBody.Text)?.text ?: files.mapNotNull { it.caption }.joinToString("\n").ifEmpty { null }
                 if (words != null) {
-                    SheetRow("Copy Text", Icons.Default.ContentCopy) { close { clipboard.setText(AnnotatedString(words)) } }
-                    if (body is MessageBody.Text) SheetRow("Select Text", Icons.Default.TextFields) { close { selecting = true } }
+                    SheetRow("Copy Text", Sign.Copy) { close { clipboard.setText(AnnotatedString(words)) } }
+                    if (body is MessageBody.Text) SheetRow("Select Text", Sign.TextSelect) { close { selecting = true } }
                 }
                 if (files.isNotEmpty() && files.none { it.voice }) {
-                    SheetRow(if (files.size > 1) "Save All ${files.size}" else "Save", Icons.Outlined.FileDownload) { close { onSave(files) } }
-                    SheetRow("Share…", Icons.Outlined.Share) { close { onShare(files) } }
+                    SheetRow(if (files.size > 1) "Save All ${files.size}" else "Save", Sign.Download) { close { onSave(files) } }
+                    SheetRow("Share…", Sign.Share2) { close { onShare(files) } }
                 }
                 if (answerable && outgoing) {
-                    if (editable(message)) SheetRow("Edit", Icons.Outlined.Edit) { close(onEdit) }
-                    SheetRow("Delete", Icons.Outlined.DeleteOutline, MaterialTheme.colorScheme.error) { close(onDelete) }
+                    if (editable(message)) SheetRow("Edit", Sign.Pencil) { close(onEdit) }
+                    SheetRow("Delete", Sign.Trash2, MaterialTheme.colorScheme.error) { close(onDelete) }
                 }
             }
         }
@@ -1486,7 +1465,7 @@ private fun FileCard(client: TetherClient, attachment: Attachment, onOpen: () ->
         } while (here != null)
     }
     Card({ asked++; onOpen() }, "open it", onMenu) {
-        Icon(Icons.AutoMirrored.Outlined.InsertDriveFile, null, tint = MaterialTheme.colorScheme.primary)
+        Icon(Sign.FileText, null, tint = MaterialTheme.colorScheme.primary)
         Column(Modifier.weight(1f, fill = false)) {
             Text(attachment.name, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
             Text(
@@ -1496,7 +1475,7 @@ private fun FileCard(client: TetherClient, attachment: Attachment, onOpen: () ->
             )
         }
         IconButton({ asked++; onSave() }, Modifier.size(40.dp)) {
-            Icon(Icons.Outlined.FileDownload, "Save", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            Icon(Sign.Download, "Save", tint = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }
@@ -1579,7 +1558,7 @@ private fun Composer(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                IconButton(onCancelReply) { Icon(Icons.Default.Close, "Cancel Reply") }
+                IconButton(onCancelReply) { Icon(Sign.X, "Cancel Reply") }
             }
         }
         error?.let {
@@ -1626,14 +1605,14 @@ private fun Composer(
             Row(Modifier.alpha(if (recorder != null) 0f else 1f), verticalAlignment = Alignment.Bottom) {
             var attaching by remember { mutableStateOf(false) }
             IconButton({ attaching = true }, Modifier.padding(bottom = 4.dp), enabled = enabled) {
-                Icon(Icons.Default.Add, "Send a File")
+                Icon(Sign.Plus, "Send a File")
             }
             if (attaching) AttachSheet({ attaching = false }, onCamera, onMedia, onFile)
             TextField(
                 state = field,
                 placeholder = { Text(to?.let { "Message $it" } ?: "Message", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 trailingIcon = if (draft.isEmpty()) {
-                    { IconButton(onCamera, enabled = enabled) { Icon(Icons.Outlined.PhotoCamera, "Take Photo") } }
+                    { IconButton(onCamera, enabled = enabled) { Icon(Sign.Camera, "Take Photo") } }
                 } else {
                     null
                 },
@@ -1664,11 +1643,11 @@ private fun Composer(
             if (held || recorder == null && draft.isBlank() && !picks.any) {
                 RecordButton(recorder, held, enabled, onRecord, { held = it }, { slid = it }, onCancelRecording, onSendRecording, beside)
             } else if (recorder != null) {
-                FilledIconButton(onSendRecording, beside.size(48.dp)) { Icon(Icons.AutoMirrored.Filled.Send, "Send") }
+                FilledIconButton(onSendRecording, beside.size(48.dp)) { Icon(Sign.ArrowUp, "Send") }
             } else {
                 // Once everything that's meant to go is ready.
                 FilledIconButton(onSend, beside.size(48.dp), enabled = enabled && picks.preparing.isEmpty()) {
-                    Icon(Icons.AutoMirrored.Filled.Send, "Send")
+                    Icon(Sign.ArrowUp, "Send")
                 }
             }
         }

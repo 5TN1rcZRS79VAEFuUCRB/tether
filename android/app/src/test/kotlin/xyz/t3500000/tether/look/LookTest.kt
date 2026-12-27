@@ -1,0 +1,306 @@
+package xyz.t3500000.tether.look
+
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.graphics.vector.PathNode
+import kotlin.math.abs
+import kotlin.math.min
+import kotlin.math.pow
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/** The line everybody is on: how it moves, where people are on it, its knot and its colours. */
+class LookTest {
+    private fun onALine(count: Int): Line {
+        val line = Line(thick = 5f, slack = 1.1f)
+        val seats = ToAndFro(per = 3).seats(count, 900f, 500f).seats
+        line.set(Size(900f, 500f), seats.mapIndexed { at, seat -> Line.Tied("$at") to seat.copy(width = 100f) })
+        return line
+    }
+
+    private fun Line.run(seconds: Double): Boolean {
+        var busy = true
+        repeat((seconds * 60).toInt()) { busy = step(1 / 60f, sway = 0f) }
+        return busy
+    }
+
+    private fun assertNear(wanted: Offset, there: Offset?, most: Float = 0.5f) {
+        assertNotNull("nobody's there", there)
+        assertTrue("$there and $wanted", (there!! - wanted).getDistance() < most)
+    }
+
+    @Test
+    fun comesToRestWhereEverybodyBelongs() {
+        val line = onALine(5)
+        assertFalse("it never stops", line.run(8.0))
+        for ((id, home) in listOf("0" to Offset(150f, 125f), "2" to Offset(750f, 125f), "3" to Offset(750f, 375f), "4" to Offset(450f, 375f))) {
+            assertNear(home, line.knot(id)?.at)
+            assertEquals(1f, line.knot(id)!!.scale)
+        }
+        // It hangs down between two next to each other.
+        assertTrue(line.points(0, 2)[1].y > 135)
+    }
+
+    /** On a tablet two people can be far apart. */
+    @Test
+    fun aLongPieceDoesntHangDeep() {
+        fun middle(deepest: Float): Float {
+            val line = Line(thick = 3.2f, slack = 1.2f, deepest = deepest)
+            val seats = listOf(60f, 760f).map { Line.Tied("$it") to Line.Seat(Offset(it, 50f), 56f) }
+            line.set(Size(820f, 104f), seats, calm = true)
+            return line.points(0, 2)[1].y - 50
+        }
+        assertEquals(18f, middle(18f), 1f)
+        assertTrue(middle(Float.POSITIVE_INFINITY) > 100)
+    }
+
+    @Test
+    fun whoeverIsPulledAtTakesTheNextAlongAndComesBack() {
+        val line = onALine(3)
+        line.run(8.0)
+        line.hold("2", Offset(880f, 480f))
+        line.run(3.0)
+        assertTrue(line.knot("2")!!.at.y > 380)
+        val next = line.knot("1")!!.at
+        assertTrue("$next", next.x > 455 && next.y > 255)
+        line.hold("2", null)
+        assertFalse(line.run(8.0))
+        assertNear(Offset(750f, 250f), line.knot("2")?.at)
+    }
+
+    /** The line is there with a voice, and goes a little after it. */
+    @Test
+    fun tremblesWithAVoiceAtOnce() {
+        val line = onALine(3)
+        line.run(8.0)
+        val straight = line.points(0, 40)
+        line.setLoud("1", 1f)
+        line.run(0.05)
+        assertTrue(line.loud(line.knot("1")!!) > 0.8)
+        assertTrue(line.points(0, 40).zip(straight) { a, b -> (a - b).getDistance() }.max() > 3)
+        line.setLoud("1", 0f)
+        line.run(0.05)
+        assertTrue(line.loud(line.knot("1")!!) > 0.4)
+        line.run(0.4)
+        assertTrue(line.loud(line.knot("1")!!) < 0.02)
+    }
+
+    /** For whoever doesn't want anything to move, whoever talks only has a shine around them. */
+    @Test
+    fun nothingTremblesWhenItMayNotMove() {
+        val line = Line(thick = 5f, slack = 1.1f)
+        val people = listOf(100f, 400f).mapIndexed { at, x -> Line.Tied("$at") to Line.Seat(Offset(x, 100f), 90f) }
+        line.set(Size(500f, 200f), people)
+        line.setLoud("0", 1f)
+        line.run(1.0)
+        assertTrue(line.knot("0")!!.scale > 1)
+        line.set(Size(500f, 200f), people, calm = true)
+        assertEquals(1f, line.loud(line.knot("0")!!))
+        assertEquals(1f, line.knot("0")!!.scale)
+        val hanging = line.points(0, 40)
+        line.setLoud("0", 0f)
+        assertEquals(0f, line.loud(line.knot("0")!!))
+        assertEquals(hanging, line.points(0, 40))
+    }
+
+    @Test
+    fun goesAroundWhoeverIsWider() {
+        val line = Line(thick = 5f, slack = 1.1f)
+        val above = Line.Seat(Offset(600f, 100f), 100f)
+        val below = Line.Seat(Offset(600f, 380f), 320f, 180f, into = Offset(1f, 0f))
+        line.set(Size(800f, 500f), listOf(Line.Tied("a") to above, Line.Tied("b") to below), calm = true)
+        for (spot in line.points(0, 40)) if (spot.y > 380 - 90) assertTrue("over the tile at $spot", spot.x >= 600 + 160 - 0.01)
+    }
+
+    @Test
+    fun staysCalmWhenPicturesAreLate() {
+        val line = onALine(6)
+        repeat(600) { line.step(2f, sway = 1f) }
+        for (id in 0 until 6) {
+            val at = line.knot("$id")!!.at
+            assertTrue("$at", at.x in 0f..900f && at.y in 0f..500f)
+        }
+    }
+
+    /** Whoever stays keeps their place on the way to the new one; whoever's new begins small. */
+    @Test
+    fun peopleComeAndGo() {
+        val line = onALine(3)
+        line.settle()
+        val seats = ToAndFro(per = 3).seats(3, 900f, 700f).seats
+        line.set(Size(900f, 700f), listOf("0" to 0, "new" to 1, "2" to 2).map { (id, at) -> Line.Tied(id) to seats[at].copy(width = 100f) })
+        assertNear(Offset(150f, 250f), line.knot("0")?.at, 0.01f)
+        assertEquals(0f, line.knot("new")!!.scale)
+        assertNull(line.knot("1"))
+        line.run(8.0)
+        assertNear(Offset(150f, 350f), line.knot("0")?.at)
+        assertEquals(1f, line.knot("new")!!.scale)
+    }
+
+    @Test
+    fun rowsGoToAndFro() {
+        val rows = ToAndFro(per = 3).seats(5, 900f, 500f)
+        assertEquals(300f, rows.room.width)
+        assertEquals(listOf(150f, 450f, 750f, 750f, 450f), rows.seats.map { it.at.x })
+        assertEquals(Offset(1f, 0f), rows.seats[3].into)
+    }
+
+    /** In a call everybody has room, whatever the screen is like and whoever has a camera on. */
+    @Test
+    fun everybodyHasRoomInACall() {
+        val screens = listOf(320f to 380f, 360f to 520f, 402f to 640f, 700f to 240f, 820f to 1000f, 1180f to 640f)
+        // Computers' cameras, phones' ones, and both.
+        val shapes = listOf(0.5625f to 0.5625f, 1.78f to 1.78f, 1.78f to 0.5625f, 0.5625f to 1.78f)
+        for ((wide, high) in screens) for (count in 1..9) for (with in 0..count) for (shape in shapes) {
+            val cameras = List(count) { if (it >= with) null else if (it % 2 == 0) shape.first else shape.second }
+            check(Seats.inCall(cameras, Size(wide, high)), wide, high, "$cameras in $wide x $high")
+            check(Seats.strip(cameras, Size(wide, 122f)), wide, 122f, "$cameras under a screen in $wide")
+        }
+    }
+
+    private fun check(seats: List<Line.Seat>, wide: Float, high: Float, what: String) {
+        seats.forEachIndexed { at, seat ->
+            assertTrue("$what: $seat is small", min(seat.width, seat.high) > 20)
+            assertTrue("$what: $seat", seat.at.x - seat.width / 2 >= 0 && seat.at.x + seat.width / 2 <= wide)
+            assertTrue("$what: $seat", seat.at.y - seat.high / 2 >= 0 && seat.at.y + seat.high / 2 <= high)
+            for (other in seats.take(at)) {
+                val off = seat.at - other.at
+                // Computers' numbers have an end.
+                val apart = abs(off.x) + 0.01 >= (seat.width + other.width) / 2 || abs(off.y) + 0.01 >= (seat.high + other.high) / 2
+                assertTrue("$what: $at is over another", apart)
+            }
+        }
+    }
+
+    // How loud a voice is.
+
+    /** One after the other, so many 10 ms of so many decibels, and how loud it's said to be at the end of each. */
+    private fun after(vararg parts: Pair<Int, Double>): List<Float> {
+        val heard = Heard()
+        var now = 1_000.0
+        return parts.map { (times, decibels) ->
+            repeat(times) {
+                now += 0.01
+                heard.sound(10.0.pow(decibels / 20), 0.01, now)
+            }
+            heard.loudness(now)!!
+        }
+    }
+
+    @Test
+    fun aVoiceIsThereAtOnceAndSoonGone() {
+        val loud = after(200 to -70.0, 1 to -30.0, 1 to -16.0, 3 to -70.0, 30 to -70.0)
+        assertEquals(0f, loud[0])
+        assertTrue("$loud", loud[1] in 0.5f..0.6f)
+        assertTrue(loud[2] > 0.99)
+        assertTrue("$loud: it isn't missed when it's asked for now and then", loud[3] in 0.7f..0.95f)
+        assertEquals(0f, loud[4])
+    }
+
+    @Test
+    fun aNoiseThatStaysIsNoVoice() {
+        // A fan starts. After three seconds it's known, and a voice still shows.
+        val loud = after(200 to -90.0, 10 to -38.0, 320 to -38.0, 3 to -20.0, 100 to -38.0)
+        assertTrue(loud[1] > 0.2)
+        assertEquals(0f, loud[2])
+        assertTrue(loud[3] > 0.6)
+        assertEquals(0f, loud[4])
+    }
+
+    @Test
+    fun aLongNoteStaysOne() = assertTrue(after(1 to -20.0, 1_000 to -18.0)[1] > 0.7)
+
+    @Test
+    fun nothingSaysHowLoudItIsOnceNoSoundComes() {
+        val heard = Heard()
+        assertNull(heard.loudness(5.0))
+        heard.sound(0.1, 0.01, 5.0)
+        assertNotNull(heard.loudness(5.4))
+        assertNull(heard.loudness(5.6))
+    }
+
+    @Test
+    fun largePiecesOfASoundFadeAsFastAsSmallOnes() {
+        val small = Heard()
+        val large = Heard()
+        for (heard in listOf(small, large)) heard.sound(0.1, 0.01, 0.0)
+        for (at in 1..4) small.sound(1e-5, 0.01, at / 100.0)
+        large.sound(1e-5, 0.04, 0.04)
+        assertEquals(small.loudness(0.04)!!, large.loudness(0.04)!!, 1e-6f)
+        assertTrue(large.loudness(0.04)!! > 0.5)
+    }
+
+    @Test
+    fun theKnotLiesAcrossTheLineAndTheTurnsBesideIt() {
+        for ((post, thick) in listOf(5f to 5f, 3.2f to 3.2f, 20f to 10f)) {
+            val knot = Hitch(post, thick)
+            val (lower, upper, over) = knot.pieces.map(::ends)
+            // The same upside down.
+            assertTrue(lower.zip(upper) { a, b -> (a + b).getDistance() }.max() < 0.01)
+            assertEquals(over.maxOf { it.y }, -over.minOf { it.y }, 0.01f)
+            assertEquals(over.maxOf { it.x }, -over.minOf { it.x }, 0.01f)
+            // As far as it hides what it's tied round.
+            assertEquals(knot.half - knot.gap, over.maxOf { it.y }, 0.01f)
+            assertTrue(over.all { it.x.isFinite() && it.y.isFinite() })
+        }
+    }
+
+    /** Where its parts end. */
+    private fun ends(piece: List<PathNode>) = piece.mapNotNull {
+        when (it) {
+            is PathNode.MoveTo -> Offset(it.x, it.y)
+            is PathNode.LineTo -> Offset(it.x, it.y)
+            is PathNode.ArcTo -> Offset(it.arcStartX, it.arcStartY)
+            else -> null
+        }
+    }
+
+    @Test
+    fun coloursAreWhatBrowsersMakeOfThem() {
+        fun hex(light: Double, strong: Double, kind: Double) = "%06x".format(Tone(light, strong, kind).color.toArgb() and 0xffffff)
+        assertEquals("ffffff", hex(1.0, 0.0, 0.0))
+        assertEquals("000000", hex(0.0, 0.0, 0.0))
+        // Pure red is oklch(0.62796 0.25768 29.234).
+        assertEquals("ff0000", hex(0.62796, 0.25768, 29.234))
+        assertEquals("16171c", hex(0.207, 0.01, 273.0))
+        assertEquals("f3eada", hex(0.94, 0.024, 84.0))
+    }
+
+    /** Where one row's piece of the line through a chat ends, the next one's begins, and goes the same way. */
+    @Test
+    fun theLineThroughAChatIsWhole() {
+        for (right in listOf(true, false)) {
+            val first = Strand.piece(Tie(last = false, right = right), Strand.FACE_AT, 0f, 90f)
+            val middle = Strand.piece(Tie(first = false, last = false, right = right), 0f, 0f, 40f)
+            val last = Strand.piece(Tie(first = false, right = right, below = Strand.FACE_AT), 0f, 0f, 60f)
+            assertEquals(Offset(Strand.X, Strand.FACE_AT), first.a)
+            for ((upper, lower, high) in listOf(Triple(first, middle, 90f), Triple(middle, last, 40f))) {
+                assertNear(lower.a, upper.d - Offset(0f, high), 0.001f)
+                // Straight down, both.
+                assertEquals(upper.c.x, upper.d.x)
+                assertEquals(lower.a.x, lower.b.x)
+            }
+            // To the middle of whoever is next, whose row it isn't.
+            assertNear(Offset(Strand.X, 60 + Strand.FACE_AT), last.d, 0.001f)
+            assertEquals(right, middle.at(0.5f).x > Strand.X)
+        }
+    }
+
+    /** What's behind a picture isn't drawn, and the rest is where it was. */
+    @Test
+    fun theLineBeginsUnderAPicture() {
+        val whole = Strand.piece(Tie(), Strand.FACE_AT, 0f, 140f)
+        val seen = Strand.piece(Tie(), Strand.FACE_AT, Strand.FACE_AT + 18, 140f)
+        assertEquals(Strand.FACE_AT + 18, seen.a.y, 0.01f)
+        assertNear(whole.d, seen.d, 0.001f)
+        for (part in 0..10) {
+            val spot = seen.at(part / 10f)
+            assertTrue((0..400).minOf { (whole.at(it / 400f) - spot).getDistance() } < 0.4)
+        }
+    }
+}

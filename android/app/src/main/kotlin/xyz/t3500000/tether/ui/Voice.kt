@@ -1,8 +1,5 @@
 package xyz.t3500000.tether.ui
 
-import kotlin.math.log10
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.foundation.Canvas
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -14,6 +11,8 @@ import android.media.MediaPlayer
 import android.media.MediaRecorder
 import android.os.Build
 import android.os.SystemClock
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -32,16 +31,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.KeyboardArrowUp
-import androidx.compose.material.icons.filled.Mic
-import androidx.compose.material.icons.filled.Pause
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material3.FilledIconButton
-import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
@@ -81,6 +71,7 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.core.content.edit
 import java.io.File
+import kotlin.math.log10
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.delay
@@ -89,6 +80,8 @@ import kotlinx.coroutines.withContext
 import xyz.t3500000.tether.CoreSource
 import xyz.t3500000.tether.core.Attachment
 import xyz.t3500000.tether.core.TetherClient
+import xyz.t3500000.tether.look.Icon
+import xyz.t3500000.tether.look.Sign
 
 /** Recordings shorter than this are taken as a slip and dropped. */
 const val SHORTEST_RECORDING_MS = 700L
@@ -386,7 +379,7 @@ internal fun RecordingBar(
     val red = MaterialTheme.colorScheme.error
     val time = formatDuration(elapsed)
     Row(modifier.heightIn(min = 56.dp), verticalAlignment = Alignment.CenterVertically) {
-        if (!held) IconButton(onCancel) { Icon(Icons.Default.Delete, "Throw Away the Recording") }
+        if (!held) IconButton(onCancel) { Icon(Sign.Trash2, "Throw Away the Recording") }
         Box(Modifier.padding(start = if (held) 16.dp else 4.dp).size(10.dp).background(red, CircleShape))
         Text(
             time,
@@ -413,7 +406,7 @@ internal fun RecordingBar(
                 }.padding(start = 12.dp, end = 20.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                Icon(Sign.ChevronLeft, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
                 Text("Slide to cancel", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium, maxLines = 1)
             }
         }
@@ -504,8 +497,8 @@ internal fun RecordButton(
                 Arrangement.SpaceBetween,
                 Alignment.CenterHorizontally,
             ) {
-                Icon(Icons.Outlined.Lock, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                Icon(Icons.Default.KeyboardArrowUp, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                Icon(Sign.LockKeyhole, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                Icon(Sign.ChevronUp, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
         FilledIconButton(
@@ -515,7 +508,7 @@ internal fun RecordButton(
                 scaleY = scaleX
             },
             enabled = enabled,
-        ) { Icon(Icons.Default.Mic, "Record a Voice Message") }
+        ) { Icon(Sign.Mic, "Record a Voice Message") }
     }
 }
 
@@ -544,7 +537,7 @@ fun VoiceMessage(client: TetherClient, attachment: Attachment) {
     Surface(Modifier.padding(vertical = 2.dp), RoundedCornerShape(16.dp), MaterialTheme.colorScheme.surfaceContainerHigh) {
     Row(Modifier.padding(start = 8.dp, end = 12.dp, top = 8.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         FilledIconButton(onClick = { if (mine) Playback.toggleVoice() else Playback.playVoice(context, client, attachment) }) {
-            Icon(if (playing) Icons.Default.Pause else Icons.Default.PlayArrow, if (playing) "Pause" else "Play")
+            Icon(if (playing) Sign.Pause else Sign.Play, if (playing) "Pause" else "Play")
         }
         Column(Modifier.padding(start = 4.dp).width(220.dp)) {
             Slider(

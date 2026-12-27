@@ -37,11 +37,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -58,9 +54,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.painter.BitmapPainter
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.painter.BitmapPainter
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.contentDescription
@@ -97,6 +93,8 @@ import xyz.t3500000.tether.core.TextBlock
 import xyz.t3500000.tether.core.TextSpan
 import xyz.t3500000.tether.core.formatText
 import xyz.t3500000.tether.firstFrame
+import xyz.t3500000.tether.look.Icon
+import xyz.t3500000.tether.look.Sign
 
 /** Files up to this size are fetched without asking. */
 val INLINE_LIMIT = 20_000_000uL
@@ -342,7 +340,7 @@ fun VideoMessage(client: TetherClient, attachment: Attachment, onOpen: () -> Uni
 @Composable
 internal fun PlayMark(size: Dp = 54.dp) {
     Box(Modifier.size(size).background(Color.Black.copy(alpha = 0.6f), CircleShape), contentAlignment = Alignment.Center) {
-        Icon(Icons.Default.PlayArrow, null, Modifier.size(size / 2), tint = Color.White)
+        Icon(Sign.Play, null, Modifier.size(size / 2), tint = Color.White)
     }
 }
 
@@ -486,7 +484,7 @@ fun PickedRow(picks: Picks, onLook: (Outgoing) -> Unit) {
                 if (preview != null) {
                     Image(preview, item.name, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
                     if (item.mime.startsWith("video/")) {
-                        Icon(Icons.Default.PlayArrow, "Video", Modifier.align(Alignment.Center), tint = Color.White)
+                        Icon(Sign.Play, "Video", Modifier.align(Alignment.Center), tint = Color.White)
                     }
                 } else {
                     Surface(color = MaterialTheme.colorScheme.surfaceVariant, modifier = Modifier.fillMaxSize()) {
@@ -520,7 +518,7 @@ private fun TakeOut(label: String, modifier: Modifier, onClick: () -> Unit) {
         modifier.padding(2.dp).size(24.dp).background(Color.Black.copy(alpha = 0.6f), CircleShape).clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(Icons.Default.Close, label, Modifier.size(16.dp), tint = Color.White)
+        Icon(Sign.X, label, Modifier.size(16.dp), tint = Color.White)
     }
 }
 
@@ -536,7 +534,7 @@ fun PickedPreview(item: Outgoing, onDone: () -> Unit) {
     WholeScreen(onDone) {
         Column(Modifier.fillMaxSize().background(Color.Black).safeDrawingPadding()) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onDone) { Icon(Icons.Default.Close, "Close", tint = Color.White) }
+                IconButton(onDone) { Icon(Sign.X, "Close", tint = Color.White) }
                 Text(item.name, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
@@ -545,7 +543,7 @@ fun PickedPreview(item: Outgoing, onDone: () -> Unit) {
                     Image(preview, item.name, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
                     if (item.mime.startsWith("video/")) {
                         Box(Modifier.size(54.dp).background(Color.Black.copy(alpha = 0.6f), CircleShape), contentAlignment = Alignment.Center) {
-                            Icon(Icons.Default.PlayArrow, "Video", tint = Color.White)
+                            Icon(Sign.Play, "Video", tint = Color.White)
                         }
                     }
                 } else {
