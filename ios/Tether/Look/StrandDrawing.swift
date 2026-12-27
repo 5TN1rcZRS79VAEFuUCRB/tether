@@ -83,7 +83,7 @@ struct Wound: View {
 
 /// The day over its first message, and where what you haven't read begins.
 struct ChatDivider: View {
-    let day: String?
+    let day: Date?
     let new: Bool
     /// Of whoever's message is under it.
     let hue: Hue
@@ -94,7 +94,7 @@ struct ChatDivider: View {
     var body: some View {
         HStack(alignment: .top, spacing: 0) {
             Wound(hue: new ? mine : hue).frame(width: Strand.x * 2)
-            Text([day, new ? "New" : nil].compactMap { $0 }.joined(separator: " · "))
+            Text([day?.dayName, new ? "New" : nil].compactMap { $0 }.joined(separator: " · "))
                 .font(.look(13, .semibold, like: .footnote))
                 .foregroundStyle(new ? mine.line : .dim)
                 .frame(minHeight: 20)

@@ -386,6 +386,7 @@ private extension SharedLink {
 
 private extension Message {
     /// "You, Yesterday"
+    @MainActor
     var from: String { "\(outgoing ? "You" : senderUsername), \(date.brief)" }
 }
 

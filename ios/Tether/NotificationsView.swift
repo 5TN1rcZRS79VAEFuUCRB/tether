@@ -86,12 +86,10 @@ struct MuteChoices: View {
 
 extension Conversation {
     /// "Muted until 9:30 AM", if it is.
+    @MainActor
     var mutedNote: String? {
         guard muted else { return nil }
         guard let mutedUntil else { return "Muted" }
-        let until = Date(timeIntervalSince1970: Double(mutedUntil) / 1000)
-        let time = until.formatted(date: .omitted, time: .shortened)
-        return Calendar.current.isDateInToday(until)
-            ? "Muted until \(time)" : "Muted until \(until.formatted(.dateTime.weekday(.abbreviated).month(.abbreviated).day())), \(time)"
+        return "Muted until \(Date(timeIntervalSince1970: Double(mutedUntil) / 1000).ahead)"
     }
 }

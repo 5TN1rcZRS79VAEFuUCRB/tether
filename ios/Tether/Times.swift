@@ -1,46 +1,90 @@
-import Foundation
+import SwiftUI
 
+/// Which day it is. Whatever names a day asks this, so that it's written anew
+/// once there's another: in an app left open over midnight, yesterday's
+/// messages went on looking like today's.
+@MainActor @Observable
+final class Today {
+    static let shared = Today()
+
+    /// When it began.
+    private(set) var began = Calendar.current.startOfDay(for: .now)
+
+    private init() {
+        // At midnight, when the clock is set, and in another time zone.
+        NotificationCenter.default.addObserver(
+            forName: UIApplication.significantTimeChangeNotification, object: nil, queue: .main
+        ) { _ in MainActor.assumeIsolated { Today.shared.look(at: .now) } }
+    }
+
+    func look(at now: Date) {
+        let began = Calendar.current.startOfDay(for: now)
+        if began != self.began { self.began = began }
+    }
+
+    /// How many midnights ago that was; less than none for what's still to come.
+    func since(_ date: Date) -> Int {
+        // Rounded: a day on which clocks are changed is an hour shorter or longer.
+        Int((began.timeIntervalSince(Calendar.current.startOfDay(for: date)) / 86_400).rounded())
+    }
+
+    func sameYear(_ date: Date) -> Bool { Calendar.current.isDate(date, equalTo: began, toGranularity: .year) }
+}
+
+@MainActor
 extension Date {
+    /// "3:45 PM", or "15:45".
+    var clock: String { formatted(date: .omitted, time: .shortened) }
+
     /// For the list of chats, as short as it can be: the time, Yesterday, Mon, Dec 3 or the date.
     var brief: String {
-        let calendar = Calendar.current
-        if calendar.isDateInToday(self) || self > .now { return formatted(date: .omitted, time: .shortened) }
-        if calendar.isDateInYesterday(self) { return "Yesterday" }
-        let days = calendar.dateComponents([.day], from: calendar.startOfDay(for: self), to: calendar.startOfDay(for: .now)).day ?? 0
-        if days < 7 { return formatted(.dateTime.weekday(.abbreviated)) }
-        if calendar.isDate(self, equalTo: .now, toGranularity: .year) { return formatted(.dateTime.month(.abbreviated).day()) }
-        return formatted(date: .numeric, time: .omitted)
+        switch Today.shared.since(self) {
+        case ...0: clock
+        case 1: "Yesterday"
+        case ..<7: formatted(.dateTime.weekday(.abbreviated))
+        case _ where Today.shared.sameYear(self): formatted(.dateTime.month(.abbreviated).day())
+        default: formatted(date: .numeric, time: .omitted)
+        }
     }
 
     /// For the line between days in a chat.
     var dayName: String {
-        let calendar = Calendar.current
-        if calendar.isDateInToday(self) || self > .now { return "Today" }
-        if calendar.isDateInYesterday(self) { return "Yesterday" }
         let day = Date.FormatStyle.dateTime.weekday(.wide).month(.wide).day()
-        return formatted(calendar.isDate(self, equalTo: .now, toGranularity: .year) ? day : day.year())
+        return switch Today.shared.since(self) {
+        case ...0: "Today"
+        case 1: "Yesterday"
+        default: formatted(Today.shared.sameYear(self) ? day : day.year())
+        }
     }
 
     /// For the list of devices.
     var lastUsed: String {
-        let calendar = Calendar.current
-        if calendar.isDateInToday(self) || self > .now { return "Last used today" }
-        return calendar.isDateInYesterday(self) ? "Last used yesterday" : "Last used \(brief)"
+        switch Today.shared.since(self) {
+        case ...0: "Last used today"
+        case 1: "Last used yesterday"
+        default: "Last used \(brief)"
+        }
     }
 
     /// The day and the time, short: "Today, 12:07 PM", "Dec 3 at 12:07 PM".
     var moment: String {
-        let calendar = Calendar.current
-        if calendar.isDateInToday(self) || calendar.isDateInYesterday(self) {
-            return "\(dayName), \(formatted(date: .omitted, time: .shortened))"
-        }
+        if Today.shared.since(self) < 2 { return "\(dayName), \(clock)" }
         let day = Date.FormatStyle.dateTime.month(.abbreviated).day().hour().minute()
-        return formatted(calendar.isDate(self, equalTo: .now, toGranularity: .year) ? day : day.year())
+        return formatted(Today.shared.sameYear(self) ? day : day.year())
+    }
+
+    /// When something will be over: "9:30 PM", "tomorrow, 9:30 PM", "Mon, 9:30 PM", "Jan 3, 9:30 PM".
+    var ahead: String {
+        switch -Today.shared.since(self) {
+        case ...0: clock
+        case 1: "tomorrow, \(clock)"
+        case ..<7: "\(formatted(.dateTime.weekday(.abbreviated))), \(clock)"
+        default: "\(formatted(.dateTime.month(.abbreviated).day())), \(clock)"
+        }
     }
 
     /// "December", or "December 2025".
     var monthName: String {
-        let thisYear = Calendar.current.isDate(self, equalTo: .now, toGranularity: .year)
-        return thisYear ? formatted(.dateTime.month(.wide)) : formatted(.dateTime.month(.wide).year())
+        formatted(Today.shared.sameYear(self) ? .dateTime.month(.wide) : .dateTime.month(.wide).year())
     }
 }

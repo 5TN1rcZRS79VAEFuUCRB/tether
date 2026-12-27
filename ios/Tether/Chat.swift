@@ -85,6 +85,8 @@ struct ChatView: View {
         .opening(opened)
         // The message being changed comes into view, so its box can take the cursor.
         .onChange(of: editing?.id) { if let id = editing?.id { place.show(id) } }
+        // In another time zone, other messages are the first of their day.
+        .onChange(of: Today.shared.began) { refresh() }
         .task(id: goTo) {
             guard let wanted = goTo else { return }
             await show(wanted)
@@ -733,7 +735,7 @@ struct ShownMessage: Identifiable, Equatable {
     /// How many deleted in a row it stands for, when it was.
     let deleted: Int
     /// The day over it, if it's the first of one.
-    let day: String?
+    let day: Date?
     /// The line over what's new is above it.
     let new: Bool
     /// Who it's from: not again for the next ones.
@@ -765,7 +767,7 @@ func shownMessages(_ messages: [Message], newFrom: String?, all: Bool) -> [Shown
         let day = previous.map { !Calendar.current.isDate($0.date, inSameDayAs: message.date) } ?? all
         rows.append(ShownMessage(
             message: message, album: album, deleted: deleted[message.id] ?? 1,
-            day: day ? message.date.dayName : nil, new: new, heading: !message.happened && (new || !message.continues(previous))
+            day: day ? message.date : nil, new: new, heading: !message.happened && (new || !message.continues(previous))
         ))
     }
     // From each to the next, on one side and then on the other.
@@ -1047,7 +1049,7 @@ struct MessageRow: View {
 
     /// Only when there's something to say.
     private var notes: String {
-        var notes = timed && !heading ? [message.date.formatted(date: .omitted, time: .shortened)] : []
+        var notes = timed && !heading ? [message.date.clock] : []
         if message.edited { notes.append("Edited") }
         switch message.status {
         case .failed: notes.append("Not sent")

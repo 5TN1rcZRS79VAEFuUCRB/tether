@@ -174,6 +174,7 @@ final class AppModel {
         useChanged()
         switch phase {
         case .active:
+            Today.shared.look(at: .now)
             guard let client else {
                 if problem != nil { Task { await start() } }
                 return
