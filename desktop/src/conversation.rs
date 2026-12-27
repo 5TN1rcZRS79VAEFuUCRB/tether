@@ -172,6 +172,8 @@ pub struct ConversationView {
     /// How many messages to draw, and whether there are older ones.
     limit: Cell<u32>,
     more: Cell<bool>,
+    /// The day on which its beginning was written.
+    began_on: Cell<(i32, i32)>,
     /// After going far back: when the newest one that's drawn came. There
     /// are newer ones, which are added on the way down.
     until: Cell<Option<i64>>,
@@ -838,6 +840,7 @@ impl ConversationView {
             offered: RefCell::default(),
             limit: Cell::new(PAGE),
             more: Cell::new(false),
+            began_on: Cell::default(),
             until: Cell::new(None),
             jumping: Cell::new(false),
             flung: Cell::new(false),
@@ -1481,10 +1484,11 @@ impl ConversationView {
         }
         self.thread.set_beads(beads);
         self.show_readers();
-        // Where the chat began, once there's nothing older.
+        // Where the chat began, once there's nothing older. That names a day.
+        let today = crate::clock::today();
         if self.more.get() {
             self.thread.set_beginning(None);
-        } else if !self.thread.has_beginning() {
+        } else if self.began_on.replace(today) != today || !self.thread.has_beginning() {
             self.thread.set_beginning(self.beginning(&ui));
         }
     }

@@ -1119,6 +1119,7 @@ impl Ui {
                 move || ui.show_clock_problem()
             ),
         );
+        let day = Cell::new(clock::today());
         glib::timeout_add_seconds_local(
             30,
             clone!(
@@ -1127,6 +1128,10 @@ impl Ui {
                 #[upgrade_or]
                 glib::ControlFlow::Break,
                 move || {
+                    // "Today" and "Yesterday" are others from midnight on.
+                    if day.replace(clock::today()) != clock::today() {
+                        ui.handle(Event::ConversationsChanged);
+                    }
                     if ui.clock_banner.is_revealed() {
                         // Nothing else may ask the server for a while; ask
                         // now so a fixed clock clears the warning.

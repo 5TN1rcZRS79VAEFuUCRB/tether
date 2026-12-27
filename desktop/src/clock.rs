@@ -63,6 +63,11 @@ pub fn days_ago(time: &gtk::glib::DateTime, now: &gtk::glib::DateTime) -> i64 {
     (midnight(now) - midnight(time)) / 86_400
 }
 
+/// Which day it is, to notice when another has begun.
+pub fn today() -> (i32, i32) {
+    glib::DateTime::now_local().map_or((0, 0), |now| (now.year(), now.day_of_year()))
+}
+
 /// For the list of devices: "Last used today", "Last used Mon".
 pub fn last_used(milliseconds: i64) -> String {
     let days = match (glib::DateTime::from_unix_local(milliseconds / 1000), glib::DateTime::now_local()) {
