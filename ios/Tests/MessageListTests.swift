@@ -297,11 +297,12 @@ final class MessageListTests: XCTestCase {
     func testIsGoneWithItsPage() async throws {
         try show(Chat(rows(50)))
         await wait(0.4)
-        weak var list = list
-        XCTAssertNotNil(list)
+        weak var gone: UIView?
+        gone = list
+        XCTAssertNotNil(gone)
         window.rootViewController = nil
         await wait(1)
-        XCTAssertNil(list)
+        XCTAssertNil(gone)
     }
 
     // MARK: What it needs

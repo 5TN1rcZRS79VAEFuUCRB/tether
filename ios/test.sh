@@ -173,7 +173,9 @@ pids+=($!)
 test=(-project ios/Tether.xcodeproj -scheme Tether -destination "id=$device"
     -derivedDataPath ios/build/derived CODE_SIGN_IDENTITY=-)
 echo "$(date +%T) building the app"
-xcodebuild build-for-testing "${test[@]}" -quiet
+build() { xcodebuild build-for-testing "${test[@]}" -quiet 2>&1 | tee "$work/build.log"; }
+# On a fresh Mac, Xcode may not know the simulator before it has started.
+build || { grep -q "Unable to find a device" "$work/build.log"; xcrun simctl bootstatus "$device" > /dev/null; sleep 10; build; }
 # Fully started before the tests: on a busy machine the app wouldn't open.
 echo "$(date +%T) waiting for the simulator"
 wait "$booting"

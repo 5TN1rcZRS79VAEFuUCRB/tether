@@ -781,12 +781,18 @@ final class ChatTests: XCTestCase {
                 Thread.sleep(forTimeInterval: seconds)
                 let last = said[newest].firstMatch
                 let gap = last.exists ? message.frame.minY - last.frame.maxY : -999
-                gaps.append("\(how): \(Int(gap.rounded()))")
+                gaps.append("\(how): \(Int(gap.rounded())), \(last.exists ? last.frame : .null)")
                 if gap < 0 || gap > 90 {
                     shot("13-\(how)")
                     XCTFail("\(how): the newest message is \(gap) over the message box")
                 }
             }
+            guard how.hasSuffix(".1") else { return }
+            shot("13-\(how)")
+            let tree = XCTAttachment(string: app.debugDescription)
+            tree.name = "13-tree-\(how)"
+            tree.lifetime = .keepAlways
+            add(tree)
         }
         func open() {
             let erin = app.staticTexts["erin"].firstMatch
