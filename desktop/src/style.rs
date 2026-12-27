@@ -34,12 +34,20 @@ pub fn load() {
 const WINDOW_BUTTONS: &str = r#"
 windowcontrols.end {
     border-spacing: 0;
-    /* The room around everything in a title bar. */
-    margin: -6px -7px -7px 0;
+    /* Out of the room around everything in a title bar, up to its top. */
+    margin: -6px -7px 8px 0;
+}
+.chats headerbar windowcontrols.end {
+    margin: -6px -14px 27px 0;
+}
+.people-top windowcontrols.end,
+.chat-top windowcontrols.end,
+.call-top windowcontrols.end {
+    margin: 0 -8px 0 0;
 }
 windowcontrols > button {
     min-width: 46px;
-    min-height: 47px;
+    min-height: 32px;
     padding: 0;
     border-radius: 0;
 }
@@ -98,7 +106,7 @@ fn window_buttons(display: &gdk::Display) {
     use gtk::{gio, prelude::FileExt};
 
     // Between two pixels, the shapes' lines would blur.
-    let (width, height, shape) = (px(46), px(47), px(10));
+    let (width, height, shape) = (px(46), px(32), px(10));
     let middle = format!("0 {}px {}px 0", (width - shape) % 2, (height - shape) % 2);
     let css = bigger(WINDOW_BUTTONS, zoom())
         .replace("ICONS", &gio::File::for_path(icon_dir()).uri())

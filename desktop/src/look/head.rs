@@ -8,6 +8,12 @@ use gtk::glib::{self, clone};
 
 use crate::zoom::px;
 
+/// How high it is on top of a chat, and the way back and the window's buttons
+/// in it, all as in the stylesheet.
+const HEIGHT: i32 = 64;
+const BACK: i32 = 36;
+const BUTTON: i32 = 34;
+
 pub struct Head {
     pub root: gtk::WindowHandle,
     /// What's on the left, after the way back.
@@ -29,18 +35,23 @@ impl Head {
             .icon_name("go-previous-symbolic")
             .tooltip_text("Back")
             .action_name("navigation.pop")
-            .valign(gtk::Align::Center)
+            .valign(gtk::Align::Start)
+            .margin_top(px((HEIGHT - BACK) / 2))
             .margin_start(px(6))
             .visible(false)
             .css_classes(["flat"])
             .build();
         back.update_property(&[gtk::accessible::Property::Label("Back")]);
-        let left =
-            gtk::WindowControls::builder().side(gtk::PackType::Start).valign(gtk::Align::Center).visible(false).build();
+        // At the same place on every page, however high what's beside them is:
+        // in the middle of a chat's. On Windows they're in the corner.
+        let down = if cfg!(windows) { 0 } else { px((HEIGHT - BUTTON) / 2) };
+        let buttons = |side: gtk::PackType| {
+            gtk::WindowControls::builder().side(side).valign(gtk::Align::Start).margin_top(down).build()
+        };
+        let (left, right) = (buttons(gtk::PackType::Start), buttons(gtk::PackType::End));
+        left.set_visible(false);
         start.append(&left);
         start.append(&back);
-        let place = if cfg!(windows) { gtk::Align::Start } else { gtk::Align::Center };
-        let right = gtk::WindowControls::builder().side(gtk::PackType::End).valign(place).build();
         right.bind_property("empty", &right, "visible").invert_boolean().sync_create().build();
         let line = gtk::Box::builder().css_classes([class]).hexpand(true).build();
         line.append(&start);

@@ -5,13 +5,15 @@
    it and --soft is for smaller words on those. */
 :root {
     font-variation-settings: "opsz" 14;
-    outline-color: color-mix(in srgb, var(--c) 80%, white);
 }
+/* Drawn for larger sizes. On Windows that's a font of its own. */
 .title-1,
 .title-2,
 .title-3,
 .title-4,
-.large-title {
+.large-title,
+.people-top .title {
+    font-family: "Bricolage Grotesque Title", "Bricolage Grotesque";
     font-weight: 640;
     letter-spacing: -0.01em;
     font-variation-settings: "opsz" 24;
@@ -40,7 +42,7 @@ tooltip.background {
     background-color: var(--paper);
     color: var(--print);
     font-size: 0.9em;
-    font-weight: 560;
+    font-weight: 540;
     box-shadow: none;
 }
 tooltip > contents,
@@ -60,7 +62,7 @@ button,
 menubutton > button,
 splitbutton > button {
     border-radius: 10px;
-    font-weight: 560;
+    font-weight: 540;
 }
 button.pill {
     padding: 9px 22px;
@@ -121,16 +123,25 @@ entry,
 spinbutton {
     border-radius: 11px;
 }
-/* The window's own buttons: shapes alone, on nothing. */
-windowcontrols > button {
+/* The window's own buttons: shapes alone, on nothing, and the same ones
+   wherever they are. */
+windowcontrols > button,
+.chats headerbar windowcontrols > button.image-button,
+.people-top windowcontrols > button.image-button,
+.chat-top windowcontrols > button.image-button {
     min-width: 34px;
     min-height: 34px;
+    -gtk-icon-size: 16px;
     margin: 0;
     padding: 0;
     border-radius: 10px;
     background: none;
     box-shadow: none;
     color: var(--dim);
+}
+/* Its title bar has more room around everything than the others. */
+.chats headerbar windowcontrols.end {
+    margin: -1px -6px 1px 0;
 }
 windowcontrols > button > image,
 windowcontrols > button:hover > image,
@@ -202,7 +213,7 @@ toast {
     border-radius: 13px;
     background-color: var(--paper);
     color: var(--print);
-    font-weight: 560;
+    font-weight: 540;
     box-shadow: 0 8px 26px rgba(5, 6, 9, 0.45);
 }
 toast button {
@@ -226,7 +237,7 @@ banner > revealer > widget > label,
 banner > revealer > widget > button {
     filter: none;
     font-size: 0.93em;
-    font-weight: 560;
+    font-weight: 540;
 }
 banner > revealer > widget > button {
     min-height: 22px;
@@ -383,7 +394,7 @@ banner > revealer > widget > button {
 .list-heading {
     margin: 10px 18px 4px 18px;
     font-size: 0.9em;
-    font-weight: 560;
+    font-weight: 540;
     color: var(--dim);
 }
 /* A call that goes on somewhere. */
@@ -430,13 +441,23 @@ banner > revealer > widget > button {
 }
 /* Nobody is picked: everybody on the line. */
 .people-top {
-    padding: 26px 32px 0 32px;
+    padding: 0 8px 0 32px;
+}
+.people-top.narrow {
+    padding-left: 0;
 }
 .people-top .title {
+    margin-top: 26px;
     font-size: 1.68em;
-    font-weight: 640;
     letter-spacing: -0.025em;
-    font-variation-settings: "opsz" 25;
+}
+/* Beside the way back. */
+.people-top.narrow .title {
+    margin-top: 15px;
+    margin-left: 6px;
+}
+.people-top.narrow .said {
+    margin-left: 6px;
 }
 .people-top .said {
     margin-top: 2px;
@@ -516,6 +537,7 @@ rope > button.knot:hover {
 .chat-top .tied {
     --under: var(--t1);
 }
+.people-top button.image-button,
 .chat-top button.image-button,
 .chat-top menubutton > button {
     min-width: 36px;
@@ -687,7 +709,7 @@ button.again {
     margin-right: 24px;
     margin-bottom: 14px;
     font-size: 0.9em;
-    font-weight: 560;
+    font-weight: 540;
     color: var(--dim);
 }
 .divider.new {
@@ -705,7 +727,7 @@ button.again {
     box-shadow: none;
 }
 row.button label {
-    font-weight: 560;
+    font-weight: 540;
 }
 row.button.suggested-action,
 row.button.suggested-action:hover {
@@ -917,7 +939,7 @@ button.reaction {
     min-height: 23px;
     padding: 2px 9px 2px 8px;
     border-radius: 9px;
-    font-weight: 560;
+    font-weight: 540;
     background-color: var(--up);
 }
 .message:hover button.reaction {
@@ -1380,7 +1402,7 @@ button.quick,
 .quick > button {
     padding: 11px 6px 10px 6px;
     border-radius: 14px;
-    font-weight: 560;
+    font-weight: 540;
     background-color: var(--up2);
 }
 button.quick:hover,

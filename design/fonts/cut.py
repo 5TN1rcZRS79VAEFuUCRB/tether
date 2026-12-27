@@ -1,5 +1,6 @@
-# Fixed weights of Bricolage Grotesque for the phones: iOS and Android each pick a face by its name. The desktop app
-# uses the whole font (desktop/data/fonts), which this makes them from. Needs fonttools:
+# Fixed weights of Bricolage Grotesque for where the font can't be used with all its weights in one: iOS and Android
+# each pick a face by its name, and on Windows Pango knows no such fonts. On Linux the desktop app uses the whole one
+# (desktop/data/fonts), which this makes them from. Needs fonttools:
 #     python cut.py ../../desktop/data/fonts/bricolage-grotesque.ttf ../../ios/Tether/Look/Fonts
 import math
 import sys

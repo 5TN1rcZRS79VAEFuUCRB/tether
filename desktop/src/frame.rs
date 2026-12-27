@@ -25,7 +25,6 @@ use windows_sys::Win32::{
         Threading::GetCurrentThreadId,
     },
     UI::{
-        Controls::WM_MOUSELEAVE,
         Input::KeyboardAndMouse::{TME_LEAVE, TME_NONCLIENT, TRACKMOUSEEVENT, TrackMouseEvent},
         Shell::{ABE_BOTTOM, ABE_LEFT, ABE_RIGHT, ABE_TOP, ABM_GETAUTOHIDEBAREX, APPBARDATA, SHAppBarMessage},
         WindowsAndMessaging::*,
@@ -62,6 +61,9 @@ struct Frame {
     /// The maximise button, while the pointer's on it: Windows has it then,
     /// not GTK.
     under: RefCell<Option<gtk::Widget>>,
+    /// The pointer was inside last, where GTK hears of it, not in the title
+    /// bar.
+    inside: Cell<bool>,
 }
 
 /// Before the window is shown for the first time.
@@ -82,6 +84,7 @@ pub fn start(window: &impl IsA<gtk::Window>, opens_at: Option<(i32, i32)>) {
             sized: Cell::default(),
             refuses: Cell::default(),
             under: RefCell::default(),
+            inside: Cell::default(),
         });
         let handle = handle(&surface);
         let frame = Box::into_raw(frame);
@@ -315,6 +318,35 @@ impl Frame {
             before.unset_state_flags(gtk::StateFlags::PRELIGHT | gtk::StateFlags::ACTIVE);
         }
     }
+
+    /// Tells GTK where on the screen the pointer is now, or that it isn't on
+    /// anything. In a title bar Windows doesn't, and GTK would go on taking it
+    /// for where it was before: Close stayed red.
+    fn tell(&self, window: HWND, at: Option<POINT>) {
+        // SAFETY: the window is there, and GTK has the message like any other.
+        unsafe {
+            let mut place = POINT { x: -1, y: -1 };
+            if let Some(at) = at {
+                place = at;
+                ScreenToClient(window, &mut place);
+            }
+            let place = u32::from(place.x as u16) | u32::from(place.y as u16) << 16;
+            CallWindowProcW(self.gtk.get(), window, WM_MOUSEMOVE, 0, place as LPARAM);
+        }
+    }
+}
+
+/// Asks Windows to say when the pointer leaves the window's inside, or its
+/// title bar. It says that once.
+fn ask_for_leave(window: HWND, title_bar: bool) {
+    let mut ask = TRACKMOUSEEVENT {
+        cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+        dwFlags: if title_bar { TME_LEAVE | TME_NONCLIENT } else { TME_LEAVE },
+        hwndTrack: window,
+        dwHoverTime: 0,
+    };
+    // SAFETY: it's only read.
+    unsafe { TrackMouseEvent(&mut ask) };
 }
 
 /// Whenever GTK puts the window on the whole screen, back from there, or shows
@@ -431,23 +463,32 @@ unsafe extern "system" fn messages(window: HWND, message: u32, wparam: WPARAM, l
                 frame.at(window, at).0 as LRESULT
             }
             WM_NCMOUSEMOVE if wparam == HTMAXBUTTON as WPARAM => {
-                let (_, button) = frame.at(window, point(lparam));
+                let at = point(lparam);
+                let (_, button) = frame.at(window, at);
                 if button.is_some() && *frame.under.borrow() != button {
-                    // To hear when it goes.
-                    let mut ask = TRACKMOUSEEVENT {
-                        cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
-                        dwFlags: TME_LEAVE | TME_NONCLIENT,
-                        hwndTrack: window,
-                        dwHoverTime: 0,
-                    };
-                    TrackMouseEvent(&mut ask);
+                    frame.inside.set(false);
+                    frame.tell(window, Some(at));
+                    ask_for_leave(window, true);
                 }
                 frame.point_at(button);
                 // Windows shows the layouts to choose from.
                 DefWindowProcW(window, message, wparam, lparam)
             }
-            WM_NCMOUSEMOVE | WM_NCMOUSELEAVE | WM_MOUSEMOVE | WM_MOUSELEAVE => {
+            // It may have left for the inside, which Windows tells first.
+            WM_NCMOUSEMOVE | WM_NCMOUSELEAVE => {
+                if frame.under.borrow().is_some() || (message == WM_NCMOUSEMOVE && frame.inside.replace(false)) {
+                    frame.point_at(None);
+                    frame.tell(window, None);
+                }
+                gtk()
+            }
+            WM_MOUSEMOVE => {
                 frame.point_at(None);
+                // GTK asks for that when the pointer comes into the window,
+                // but no more once it has been in the title bar.
+                if !frame.inside.replace(true) {
+                    ask_for_leave(window, false);
+                }
                 gtk()
             }
             WM_NCLBUTTONDOWN | WM_NCLBUTTONDBLCLK if wparam == HTMAXBUTTON as WPARAM => {

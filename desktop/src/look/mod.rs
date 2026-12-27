@@ -28,7 +28,20 @@ pub use wave::Wave;
 
 /// Bricolage Grotesque, by Mathieu Triay and others (SIL Open Font License,
 /// `data/fonts/OFL.txt`), as Google Fonts has it: all weights in one file.
-const FONT: &[u8] = include_bytes!("../../data/fonts/bricolage-grotesque.ttf");
+#[cfg(not(windows))]
+const FONTS: [(&str, &[u8]); 1] = [("all", include_bytes!("../../data/fonts/bricolage-grotesque.ttf"))];
+/// Pango can't take one weight out of such a file on Windows, so it gets those
+/// that were made of it for the iPhone (`design/fonts/cut.py`).
+#[cfg(windows)]
+const FONTS: [(&str, &[u8]); 7] = [
+    ("regular", include_bytes!("../../../ios/Tether/Look/Fonts/BricolageGrotesque-Regular.ttf")),
+    ("italic", include_bytes!("../../../ios/Tether/Look/Fonts/BricolageGrotesque-Italic.ttf")),
+    ("medium", include_bytes!("../../../ios/Tether/Look/Fonts/BricolageGrotesque-Medium.ttf")),
+    ("semibold", include_bytes!("../../../ios/Tether/Look/Fonts/BricolageGrotesque-SemiBold.ttf")),
+    ("bold", include_bytes!("../../../ios/Tether/Look/Fonts/BricolageGrotesque-Bold.ttf")),
+    ("bold-italic", include_bytes!("../../../ios/Tether/Look/Fonts/BricolageGrotesque-BoldItalic.ttf")),
+    ("title", include_bytes!("../../../ios/Tether/Look/Fonts/BricolageGrotesque-Title.ttf")),
+];
 const FAMILY: &str = "Bricolage Grotesque";
 
 /// In points. Whoever has larger text everywhere has it here, too.
@@ -111,14 +124,16 @@ fn font(display: &gdk::Display) -> Result<(), glib::Error> {
     let folder = glib::user_cache_dir().join("tether").join("fonts");
     let failed = |error: std::io::Error| glib::Error::new(glib::FileError::Failed, &error.to_string());
     std::fs::create_dir_all(&folder).map_err(failed)?;
-    // Named by its size, so a newer one doesn't replace what another copy of
-    // Tether has open.
-    let path = folder.join(format!("bricolage-{}.ttf", FONT.len()));
-    if std::fs::read(&path).ok().as_deref() != Some(FONT) {
-        std::fs::write(&path, FONT).map_err(failed)?;
-    }
     let Some(map) = gtk::Label::new(None).pango_context().font_map() else { return Ok(()) };
-    map.add_font_file(&path)?;
+    for (name, font) in FONTS {
+        // With its size, so a newer one doesn't replace what another copy of
+        // Tether has open.
+        let path = folder.join(format!("bricolage-{name}-{}.ttf", font.len()));
+        if std::fs::read(&path).ok().as_deref() != Some(font) {
+            std::fs::write(&path, font).map_err(failed)?;
+        }
+        map.add_font_file(&path)?;
+    }
     let settings = gtk::Settings::for_display(display);
     whole_letters(&settings);
     let before = settings.gtk_font_name().map(|name| pango::FontDescription::from_string(&name).size());
