@@ -224,7 +224,10 @@ struct ConversationsView: View {
     }
 
     private var newChat: some View {
-        SignButton("New Chat", .squarePen, across: 22) { sheet = .new }.foregroundStyle(.dim).keyboardShortcut("n")
+        SignButton("New Chat", .squarePen, across: 22) { sheet = .new }
+            .foregroundStyle(.dim)
+            .keyboardShortcut("n")
+            .accessibilityIdentifier("compose")
     }
 
     /// You, and the way to everything about you.

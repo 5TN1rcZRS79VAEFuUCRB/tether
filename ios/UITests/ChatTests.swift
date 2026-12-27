@@ -49,7 +49,29 @@ final class ChatTests: XCTestCase {
     }
 
     /// The one over the list: an iPad has another beside it.
-    private var newChat: XCUIElement { app.navigationBars["Tether"].buttons["New Chat"] }
+    private var newChat: XCUIElement { app.buttons["compose"] }
+
+    /// Over a chat: who it's with, and the buttons to call them.
+    private var head: XCUIElement { app.otherElements["head"] }
+
+    /// Over what's in a window: its name, and the way out.
+    private func page(_ title: String) -> XCUIElement { app.otherElements["page \(title)"] }
+
+    /// Somewhere to write, by what it says while nothing is in it.
+    private func field(_ prompt: String) -> XCUIElement {
+        app.descendants(matching: .any).matching(NSPredicate(format: "placeholderValue == %@", prompt)).firstMatch
+    }
+
+    /// The window with everything about you, at one of its tabs.
+    private func settings(_ tab: String) {
+        let tabs = app.otherElements["settings"]
+        if !tabs.exists {
+            tapTop(app.buttons["Account"])
+            wait(tabs, 10)
+        }
+        tapTop(tabs.buttons[tab])
+        wait(page(tab), 10)
+    }
 
     /// Hold something until its menu is there: a Mac that's busy can take
     /// the whole press for a tap, which opens the chat when it's in the list.
@@ -200,11 +222,11 @@ final class ChatTests: XCTestCase {
         hold(app.scrollViews.staticTexts["our photos"], for: app.buttons["Save All \(count)"])
         shot("5-album-held")
         app.buttons["Forward…"].tap()
-        wait(app.navigationBars["Forward to…"], 10)
+        wait(page("Forward to…"), 10)
         sleep(1)
         shot("5-forward")
         app.buttons["Cancel"].firstMatch.tap()
-        XCTAssert(app.navigationBars["Forward to…"].waitForNonExistence(timeout: 10), "forwarding can be called off")
+        XCTAssert(page("Forward to…").waitForNonExistence(timeout: 10), "forwarding can be called off")
         // A tap shows a picture on the whole screen.
         let last = app.scrollViews.buttons.matching(identifier: "Photo.jpg").firstMatch
         wait(last, 30)
@@ -469,11 +491,10 @@ final class ChatTests: XCTestCase {
     /// From the list: a message found by its words. From the chat: who it's
     /// with, and the photos, files and links in it.
     private func findThings() {
-        let field = app.searchFields.firstMatch
-        if !field.waitForExistence(timeout: 3) { app.collectionViews.firstMatch.swipeDown() }
-        wait(field, 10)
-        field.tap()
-        field.typeText("answering")
+        let search = field("Search or type a username")
+        wait(search, 10)
+        search.tap()
+        search.typeText("answering")
         let hit = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'answering you'")).firstMatch
         let row = app.buttons.matching(NSPredicate(format: "label CONTAINS 'answering you'")).firstMatch
         wait(app.staticTexts["Messages"], 10)
@@ -483,12 +504,12 @@ final class ChatTests: XCTestCase {
         shows(app.scrollViews.staticTexts["answering you"], "it's shown in the chat")
         shot("9-shown")
 
-        tapTop(app.navigationBars.buttons.matching(NSPredicate(format: "label CONTAINS 'bob'")).firstMatch)
-        wait(app.navigationBars["Details"], 10)
+        tapTop(head.buttons.matching(NSPredicate(format: "label CONTAINS 'bob'")).firstMatch)
+        wait(page("Details"), 10)
         sleep(1)
         shot("9-details")
-        app.collectionViews.buttons["Search"].firstMatch.tap()
-        let words = app.searchFields["Words in a message"]
+        app.scrollViews.buttons["Search"].firstMatch.tap()
+        let words = field("Words in a message")
         wait(words, 10)
         words.tap()
         words.typeText("bob")
@@ -499,10 +520,10 @@ final class ChatTests: XCTestCase {
         XCTAssert(words.waitForNonExistence(timeout: 10), "back to the chat")
         shows(app.scrollViews.staticTexts["hi from bob"], "it's shown in the chat")
 
-        tapTop(app.navigationBars.buttons.matching(NSPredicate(format: "label CONTAINS 'bob'")).firstMatch)
-        wait(app.navigationBars["Details"], 10)
+        tapTop(head.buttons.matching(NSPredicate(format: "label CONTAINS 'bob'")).firstMatch)
+        wait(page("Details"), 10)
         app.buttons.matching(NSPredicate(format: "label CONTAINS 'Photos, Files and Links'")).firstMatch.tap()
-        wait(app.navigationBars["Photos, Files and Links"], 10)
+        wait(page("Photos, Files and Links"), 10)
         sleep(2)
         shot("9-photos")
         // The newest: the same ones can be in the chat behind this.
@@ -517,8 +538,8 @@ final class ChatTests: XCTestCase {
         app.buttons["Files"].tap()
         wait(app.staticTexts["No Files"], 10)
         shot("9-files")
-        tapTop(app.navigationBars["Photos, Files and Links"].buttons.firstMatch)
-        wait(app.navigationBars["Details"], 10)
+        tapTop(page("Photos, Files and Links").buttons["Back"])
+        wait(page("Details"), 10)
         tapTop(app.buttons["Done"])
         wait(app.textViews["message"], 10)
     }
@@ -535,7 +556,8 @@ final class ChatTests: XCTestCase {
         wait(name, 10)
         name.tap()
         name.typeText("Lake trip")
-        let bob = app.buttons.matching(NSPredicate(format: "label == 'bob'")).firstMatch
+        // Not the one on the line over the list, behind this window.
+        let bob = app.scrollViews.buttons.matching(NSPredicate(format: "label == 'bob'")).firstMatch
         wait(bob, 10)
         bob.tap()
         XCTAssert(bob.isSelected, "ticked")
@@ -543,7 +565,7 @@ final class ChatTests: XCTestCase {
         tapTop(app.buttons["Create"])
         let message = app.textViews["message"]
         wait(message)
-        let header = app.navigationBars.buttons.matching(NSPredicate(format: "label CONTAINS 'Lake trip'")).firstMatch
+        let header = head.buttons.matching(NSPredicate(format: "label CONTAINS 'Lake trip'")).firstMatch
         wait(header, 30)
         message.tap()
         message.typeText("hey @b")
@@ -567,7 +589,7 @@ final class ChatTests: XCTestCase {
         wait(app.scrollViews.staticTexts["@alice sure"], 10)
 
         tapTop(header)
-        wait(app.navigationBars["Details"], 10)
+        wait(page("Details"), 10)
         sleep(1)
         shot("10-details")
         let leave = app.buttons["Leave Group"]
@@ -692,14 +714,14 @@ final class ChatTests: XCTestCase {
         wait(watched, 10)
         sleep(1)
         shot("12-watching")
-        XCTAssert(app.navigationBars.buttons["Video Call"].isHittable, "it isn't over the chat's buttons")
+        XCTAssert(head.buttons["Video Call"].isHittable, "it isn't over the chat's buttons")
         watched.press(forDuration: 0.1, thenDragTo: message)
         sleep(1)
         shot("12-watching-below")
         XCTAssertLessThanOrEqual(watched.frame.maxY, message.frame.minY, "nor over the message box")
         watched.tap()
         wait(app.buttons["Full Screen"], 10)
-        app.buttons["Hang Up"].tap()
+        app.buttons["Leave"].tap()
         wait(message, 10)
 
         recordByHolding()
@@ -759,9 +781,9 @@ final class ChatTests: XCTestCase {
         sleep(2)
         shot("14-large-chat")
         tapTop(app.buttons["Call"])
-        wait(app.buttons["Hang Up"])
+        wait(app.buttons["Leave"])
         shot("14-large-call")
-        app.buttons["Hang Up"].tap()
+        app.buttons["Leave"].tap()
         wait(app.textViews["message"])
     }
 
@@ -783,8 +805,7 @@ final class ChatTests: XCTestCase {
         app.terminate()
         app.launch()
         wait(app.staticTexts["bob"])
-        tapTop(app.buttons["Account"])
-        wait(app.navigationBars["Account"], 10)
+        settings("Devices")
         let link = app.buttons["Link a Device"]
         for _ in 1...4 where !link.isHittable {
             app.swipeUp(velocity: .slow)
@@ -942,18 +963,18 @@ final class ChatTests: XCTestCase {
         wait(bar)
         sleep(1)
         shot("3-call-bar")
-        let header = app.navigationBars.buttons["Video Call"]
+        let header = head.buttons["Video Call"]
         XCTAssert(header.isHittable, "the bar isn't over the chat's buttons")
         XCTAssertGreaterThanOrEqual(header.frame.minY, bar.frame.maxY - 1)
-        // Hanging up from the bar; then just the two of you.
-        app.buttons["Hang Up"].tap()
+        // Leaving from the bar; then just the two of you.
+        app.buttons["Leave"].tap()
         XCTAssert(bar.waitForNonExistence(timeout: 10), "the bar goes with the call")
         header.tap()
         wait(app.buttons["Back to Chat"])
         XCTAssertFalse(app.buttons["Full Screen"].exists, "nobody shares a screen")
         sleep(1)
         shot("3-call-of-two")
-        app.buttons["Hang Up"].tap()
+        app.buttons["Leave"].tap()
         wait(message)
 
         // The account is still there after a restart.
@@ -981,9 +1002,9 @@ final class ChatTests: XCTestCase {
         shot("11-removing")
         app.buttons["Remove Device"].firstMatch.tap()
         XCTAssert(app.buttons["Remove Laptop"].waitForNonExistence(timeout: 20), "it's gone from the list")
-        tapTop(app.buttons["Done"])
-        tapTop(app.buttons["Account"])
-        wait(app.navigationBars["Account"], 10)
+        shot("11-one-device")
+        settings("You")
+        shot("6-you")
         let recovery = app.buttons["Set Up Recovery Key"]
         for _ in 1...4 where !recovery.isHittable {
             app.swipeUp(velocity: .slow)
@@ -1000,24 +1021,18 @@ final class ChatTests: XCTestCase {
         wait(app.buttons["Make a New Recovery Key"])
         shot("6-account")
 
-        let notifications = app.buttons["Notifications"]
-        let title = app.navigationBars["Account"]
-        // Down inside the list, not on the title: that would close it. What's
-        // under the title counts as hittable, but a tap there hits the title.
-        for _ in 1...4 where !notifications.isHittable || notifications.frame.minY < title.frame.maxY {
-            let middle = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
-            middle.press(forDuration: 0.05, thenDragTo: middle.withOffset(CGVector(dx: 0, dy: 200)))
-        }
-        notifications.tap()
+        settings("Notifications")
         wait(app.switches.firstMatch, 10)
         shot("6-notifications")
         app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'Name Only'")).firstMatch.tap()
-        tapTop(app.navigationBars["Notifications"].buttons.firstMatch)
-        wait(app.buttons["Notifications"], 10)
+        settings("Look")
+        wait(app.switches.firstMatch, 10)
+        shot("6-look")
+        settings("You")
         app.buttons["Blocked People"].tap()
         wait(app.staticTexts["Nobody's Blocked"], 10)
         shot("6-blocked")
-        tapTop(app.navigationBars["Blocked People"].buttons.firstMatch)
+        tapTop(page("Blocked People").buttons["Back"])
         wait(app.buttons["Blocked People"], 10)
 
         // Deleting the account starts over.
