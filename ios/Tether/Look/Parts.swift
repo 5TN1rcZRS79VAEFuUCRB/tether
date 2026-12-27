@@ -9,6 +9,9 @@ extension Image {
     /// Alone, with what a screen reader calls it.
     init(sign: Sign, says: String) { self.init("sign/\(sign.rawValue)", label: Text(says)) }
 
+    /// Beside a title. That's not decorative: in a menu it would take the whole entry away from a screen reader.
+    fileprivate init(beside sign: Sign) { self.init("sign/\(sign.rawValue)", label: Text(verbatim: "")) }
+
     /// That large, whatever the words around it are.
     func across(_ size: CGFloat, _ weight: Font.Weight = .regular) -> some View {
         // In letters of 17 points a sign is 20 across.
@@ -44,10 +47,10 @@ extension Text {
 }
 
 extension Label where Title == Text, Icon == Image {
-    init(_ title: LocalizedStringKey, sign: Sign) { self.init { Text(title) } icon: { Image(sign: sign) } }
+    init(_ title: LocalizedStringKey, sign: Sign) { self.init { Text(title) } icon: { Image(beside: sign) } }
 
     @_disfavoredOverload
-    init(_ title: some StringProtocol, sign: Sign) { self.init { Text(title) } icon: { Image(sign: sign) } }
+    init(_ title: some StringProtocol, sign: Sign) { self.init { Text(title) } icon: { Image(beside: sign) } }
 }
 
 extension Button where Label == SwiftUI.Label<Text, Image> {

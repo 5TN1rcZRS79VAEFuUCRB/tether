@@ -399,6 +399,8 @@ final class ChatTests: XCTestCase {
         hold(theirs, for: loves.firstMatch)
         sleep(1)
         shot("3-quick-reactions")
+        // Whoever has it read out hears of the rest of the menu too.
+        for entry in ["Reply", "Forward…", "Copy Text", "Report…"] { XCTAssert(app.buttons[entry].exists, entry) }
         loves.firstMatch.tap()
         XCTAssert(app.buttons["Reply"].waitForNonExistence(timeout: 10), "the menu closes")
         wait(app.scrollViews.buttons["❤️ from You"], 10)
@@ -1039,6 +1041,13 @@ final class ChatTests: XCTestCase {
         shot("6-blocked")
         tapTop(page("Blocked People").buttons["Back"])
         wait(app.buttons["Blocked People"], 10)
+        let credits = app.buttons["Credits"]
+        for _ in 1...4 where !credits.isHittable { app.swipeUp(velocity: .slow) }
+        credits.tap()
+        wait(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'SIL Open Font License'")).firstMatch, 10)
+        shot("6-credits")
+        tapTop(page("Credits").buttons["Back"])
+        wait(credits, 10)
 
         // Deleting the account starts over.
         let delete = app.buttons["Delete Account"]

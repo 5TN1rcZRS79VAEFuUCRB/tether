@@ -41,6 +41,18 @@ final class LookTests: XCTestCase {
         XCTAssertNil(line.under(Spot(300, 125)))
     }
 
+    /// On an iPad two people can be far apart.
+    func testALongPieceDoesntHangDeep() {
+        func middle(_ deepest: Double) -> Double {
+            let line = Line(thick: 3.2, slack: 1.2, deepest: deepest)
+            let seats = [Line.Seat(at: Spot(60, 50), width: 56), Line.Seat(at: Spot(760, 50), width: 56)]
+            line.set(size: Spot(820, 104), people: seats.enumerated().map { (Line.Tied(id: "\($0)"), $1) }, calm: true)
+            return line.points(0, count: 2)[1].y - 50
+        }
+        XCTAssertEqual(middle(18), 18, accuracy: 1)
+        XCTAssertGreaterThan(middle(.infinity), 100)
+    }
+
     func testWhoeverIsPulledAtTakesTheNextAlongAndComesBack() {
         let line = onALine(3)
         run(line, 8)
