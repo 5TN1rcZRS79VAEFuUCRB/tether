@@ -227,7 +227,12 @@ fn dated(answer: &[u8], behind: u64) -> Vec<u8> {
 
 impl BadConnection {
     pub async fn to(server: &TestServer) -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        // The computer itself keeps little of what's on its way, or a whole
+        // file would have left before any of it arrived.
+        let socket = tokio::net::TcpSocket::new_v4().unwrap();
+        socket.set_recv_buffer_size(64 * 1024).unwrap();
+        socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let listener = socket.listen(1024).unwrap();
         let connection = Self {
             url: format!("http://{}", listener.local_addr().unwrap()),
             offline: Default::default(),
