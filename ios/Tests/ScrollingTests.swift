@@ -390,14 +390,17 @@ final class ScrollingTests: XCTestCase {
         let first = list.scrolling.rows.made.first { $0.top >= list.scrolling.top }!.id
         let at = list.at(first)!
         for id in list.ids { list.highs[id] = 30 }
-        list.scrolling.turn(high: 300, list.measure)
+        list.scrolling.turn(high: 300, head: 0, foot: 0, list.measure)
         list.fill()
         XCTAssertEqual(list.at(first)!, at, accuracy: 0.001)
         let end = List(1000)
+        end.scrolling.room(head: 12, foot: 20, end.measure)
         for id in end.ids { end.highs[id] = 30 }
-        end.scrolling.turn(high: 300, end.measure)
+        // What's under the last one isn't as high as it was either.
+        end.scrolling.turn(high: 300, head: 8, foot: 11, end.measure)
         end.fill()
         XCTAssertEqual(end.short, 0)
+        XCTAssertEqual(end.at("999")!, 300 - 11 - 30)
         XCTAssertTrue(end.scrolling.following)
     }
 }

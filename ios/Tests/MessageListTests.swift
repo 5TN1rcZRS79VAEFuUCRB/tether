@@ -22,7 +22,7 @@ final class MessageListTests: XCTestCase {
             await wait(0.6)
             XCTAssertGreaterThan(ends.count, 3)
             XCTAssertLessThan(ends.map(abs).max() ?? .infinity, 0.6, "of \(count): \(ends.prefix(5))")
-            XCTAssertLessThan(eyes.hole, 1, "of \(count)")
+            XCTAssertLessThan(eyes.hole, 1, "of \(count): \(eyes.worst)")
         }
     }
 
@@ -33,16 +33,34 @@ final class MessageListTests: XCTestCase {
         await wait(0.6)
         XCTAssertGreaterThan(tops.count, 3)
         for top in tops { XCTAssertEqual(top, 0.12 * Self.high, accuracy: 0.6) }
-        XCTAssertLessThan(eyes.hole, 1)
+        XCTAssertLessThan(eyes.hole, 1, eyes.worst)
+    }
+
+    /// Wanted somewhere before there's anything to see: it isn't shown anywhere else first.
+    func testOpensWhereItsWanted() async throws {
+        let chat = Chat(rows(200))
+        chat.place.show("70")
+        try show(chat)
+        var tops: [CGFloat] = []
+        eyes.each = { tops.append($0.top("70") ?? .infinity) }
+        await wait(0.6)
+        XCTAssertGreaterThan(tops.count, 3)
+        for top in tops { XCTAssertEqual(top, tops[0], accuracy: 0.6) }
+        XCTAssertLessThan(tops[0], Self.high)
+        XCTAssertLessThan(eyes.hole, 1, eyes.worst)
     }
 
     /// What comes pushes the rest up, and nothing ever goes down for it.
     func testNewOnesComeInAtItsEnd() async throws {
         let chat = try show(Chat(rows(60)))
         await wait(0.4)
-        var down: CGFloat = 0, before: Picture?
+        var down: CGFloat = 0, most = "", before: Picture?
         eyes.each = { picture in
-            for row in picture.rows { if let was = before?.top(row.id) { down = max(down, row.top - was) } }
+            // What's under the last one makes room for the next, though, and the list only follows then.
+            for row in picture.rows where row.id != "end" {
+                guard let was = before?.top(row.id), row.top - was > down else { continue }
+                (down, most) = (row.top - was, row.id)
+            }
             before = picture
         }
         for wait in [0.5, 0.05, 0.1, 0.3, 0.02, 0.02, 0.02] {
@@ -54,8 +72,8 @@ final class MessageListTests: XCTestCase {
             await wait(0.08)
         }
         await wait(1)
-        XCTAssertLessThan(down, 1)
-        XCTAssertLessThan(eyes.hole, 4)
+        XCTAssertLessThan(down, 1, most)
+        XCTAssertLessThan(eyes.hole, 4, eyes.worst)
         XCTAssertEqual(try XCTUnwrap(before?.short), 0, accuracy: 0.6)
         XCTAssertNotNil(before?.top(chat.rows.last!.id))
     }
@@ -91,7 +109,7 @@ final class MessageListTests: XCTestCase {
         chat.rows.removeLast(40)
         await wait(0.4)
         XCTAssertLessThan(strayed, 0.6, most)
-        XCTAssertLessThan(eyes.hole, 1)
+        XCTAssertLessThan(eyes.hole, 1, eyes.worst)
         XCTAssertTrue(chat.place.away)
         XCTAssertFalse(chat.place.atEnd)
     }
@@ -120,7 +138,7 @@ final class MessageListTests: XCTestCase {
             eyes.each = nil
             XCTAssertLessThan(slipped, 1.1, spot)
         }
-        XCTAssertLessThan(eyes.hole, 1.5)
+        XCTAssertLessThan(eyes.hole, 1.5, eyes.worst)
     }
 
     /// A row that's being changed isn't covered either.
@@ -160,7 +178,7 @@ final class MessageListTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(then.top(rows[0].id)), rows[0].top, accuracy: 0.6)
         XCTAssertEqual(try XCTUnwrap(then.top(rows[1].id)), rows[1].top, accuracy: 0.6)
         if let next = then.top(rows[2].id) { XCTAssertEqual(next, rows[2].top + 40, accuracy: 0.6) }
-        XCTAssertLessThan(eyes.hole, 4)
+        XCTAssertLessThan(eyes.hole, 4, eyes.worst)
     }
 
     func testGoesWhereItsWanted() async throws {
@@ -187,8 +205,12 @@ final class MessageListTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(eyes.see()?.short), 0, accuracy: 0.6)
         XCTAssertTrue(chat.place.atEnd)
         XCTAssertFalse(chat.place.away)
-        XCTAssertLessThan(eyes.hole, 1.5)
+        XCTAssertLessThan(eyes.hole, 1.5, eyes.worst)
         XCTAssertTrue(isInOrder(chat), "read out in another order than they're shown")
+        // UIKit takes what lies outside of the view it's in for out of sight, and nobody gets to hear of it.
+        let holds = try XCTUnwrap(list?.subviews.first)
+        for row in holds.subviews where !row.isHidden { XCTAssertTrue(holds.bounds.insetBy(dx: -1, dy: -1).contains(row.frame), "\(row.frame) in \(holds.bounds)") }
+        XCTAssertEqual(holds.frame, holds.bounds)
     }
 
     /// A tap on the clock. UIKit alone would go as far as rows were made by then.
@@ -199,7 +221,7 @@ final class MessageListTests: XCTestCase {
         XCTAssertEqual(list.delegate?.scrollViewShouldScrollToTop?(list), false)
         await wait(0.9)
         XCTAssertEqual(try XCTUnwrap(eyes.see()?.top("top")), 0, accuracy: 0.6)
-        XCTAssertLessThan(eyes.hole, 1.5)
+        XCTAssertLessThan(eyes.hole, 1.5, eyes.worst)
     }
 
     /// A finger does, or VoiceOver.
@@ -213,7 +235,7 @@ final class MessageListTests: XCTestCase {
             await wait(0.015)
         }
         await wait(0.5)
-        XCTAssertLessThan(eyes.hole, 1.5)
+        XCTAssertLessThan(eyes.hole, 1.5, eyes.worst)
         XCTAssertNotNil(eyes.see()?.top("0"))
         // There are older ones. They're asked for before the top shows, and only once.
         XCTAssertEqual(chat.asked, 1)
@@ -451,6 +473,8 @@ private struct Picture {
     /// How far it is from the window's lower edge to the list's end, if that shows.
     var short: CGFloat? { rows.first { $0.id == "end" }.map { $0.end - high } }
 
+    var words: String { rows.map { "\($0.id) at \(Int($0.top))-\(Int($0.end))" }.joined(separator: ", ") + " of \(Int(high))" }
+
     /// The highest strip with nothing in it, though there's more to show.
     var hole: CGFloat {
         guard let first = rows.first else { return 0 }
@@ -468,8 +492,9 @@ private struct Picture {
 private final class Eyes: NSObject {
     var each: ((Picture) -> Void)?
     private(set) var pictures = 0
-    /// The highest there was.
+    /// The highest there was, and what there was to see then.
     private(set) var hole: CGFloat = 0
+    private(set) var worst = ""
     private let window: UIWindow
     private var link: CADisplayLink?
 
@@ -485,7 +510,7 @@ private final class Eyes: NSObject {
     @objc private func look() {
         guard let picture = see() else { return }
         pictures += 1
-        hole = max(hole, picture.hole)
+        if picture.hole > hole { (hole, worst) = (picture.hole, picture.words) }
         each?(picture)
     }
 
