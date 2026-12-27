@@ -26,8 +26,7 @@ fun MuteFor(onDone: () -> Unit, onChosen: (until: Long?) -> Unit) = Sheet(onDone
 /** Under a muted chat: for how long. */
 fun mutedNote(context: Context, conversation: Conversation): String {
     val until = conversation.mutedUntil ?: return "Its messages don't notify you on this phone."
-    val day = dayName(context, until)
-    return "Muted until " + if (day == "Today") clockTime(until) else "$day, ${clockTime(until)}"
+    return "Muted until ${timeAhead(context, until)}"
 }
 
 /** Android's own page for one chat: its sound, whether it pops up, and its priority. */

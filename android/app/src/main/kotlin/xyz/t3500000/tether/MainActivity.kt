@@ -21,6 +21,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import xyz.t3500000.tether.look.Looks
 import xyz.t3500000.tether.ui.App
+import xyz.t3500000.tether.ui.Today
 
 class MainActivity : ComponentActivity() {
     private val tether get() = (application as TetherApp).tether
@@ -44,6 +45,7 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         Looks.follow(this)
+        Today.look(this)
     }
 
     override fun onNewIntent(intent: Intent) {

@@ -46,6 +46,7 @@ import xyz.t3500000.tether.core.recover as recoverAccount
 import xyz.t3500000.tether.core.register as registerAccount
 import xyz.t3500000.tether.look.Hues
 import xyz.t3500000.tether.look.Looks
+import xyz.t3500000.tether.ui.Today
 
 /** Older than this when it arrives, a message piled up while Tether was closed. */
 private const val PILED_UP_MS = 60_000L
@@ -60,6 +61,7 @@ class TetherApp : Application() {
     override fun onCreate() {
         super.onCreate()
         Looks.open(this)
+        Today.open(this)
         tether = Tether(this)
     }
 }
