@@ -170,21 +170,36 @@ object Picked {
     private suspend fun take(context: Context, uri: Uri, file: File, progress: (Float) -> Unit): Outgoing {
         val resolver = context.contentResolver
         val mime = resolver.getType(uri) ?: "application/octet-stream"
-        // Keyboards don't name their GIFs.
-        val kind = MimeTypeMap.getSingleton().getExtensionFromMimeType(mime)
-        var name = if (kind == null) "File" else if (mime.startsWith("image/")) "Picture.$kind" else "File.$kind"
+        var name: String? = null
         var length = 0L
         resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { cursor ->
             if (cursor.moveToFirst()) {
-                cursor.getString(0)?.let { name = it }
+                name = cursor.getString(0)
                 if (!cursor.isNull(1)) length = cursor.getLong(1)
             }
         }
+        val called = nameFor(name, mime, MimeTypeMap.getSingleton().getExtensionFromMimeType(mime))
         // Not every app says how long it is.
-        if (length <= MOST && copy(context, uri, file)) return Outgoing(name, mime, file, previewOf(mime, file))
+        if (length <= MOST && copy(context, uri, file)) return Outgoing(called, mime, file, previewOf(mime, file))
         if (!mime.startsWith("video/")) throw IOException(TOO_BIG)
         shrink(context, uri, file, progress)
-        return Outgoing(name.substringBeforeLast('.') + ".mp4", "video/mp4", file, previewOf("video/mp4", file))
+        return Outgoing(called.substringBeforeLast('.') + ".mp4", "video/mp4", file, previewOf("video/mp4", file))
+    }
+
+    /**
+     * What to call it. Keyboards don't name their GIFs, and Android's own
+     * picker only numbers what it hands over, which says nothing to anybody.
+     */
+    internal fun nameFor(given: String?, mime: String, ending: String?): String {
+        val kind = mime.substringBefore('/')
+        val seen = kind == "image" || kind == "video"
+        if (given != null && !(seen && given.substringBeforeLast('.').all(Char::isDigit))) return given
+        val name = when (kind) {
+            "image" -> "Picture"
+            "video" -> "Video"
+            else -> "File"
+        }
+        return if (ending == null) name else "$name.$ending"
     }
 
     /** False if there's more of it than can be sent. */
