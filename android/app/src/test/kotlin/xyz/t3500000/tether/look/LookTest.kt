@@ -163,6 +163,24 @@ class LookTest {
         }
     }
 
+    /** Under a shared screen their names don't run into each other. */
+    @Test
+    fun namesHaveRoomUnderAScreen() {
+        for (wide in listOf(320f, 360f, 411f, 820f)) for (count in 1..12) {
+            val names = Seats.strip(List(count) { null }, Size(wide, 122f)).map { seat ->
+                val most = Seats.nameInStrip(seat.at.x, count, wide)
+                seat.at.x - most / 2..seat.at.x + most / 2
+            }
+            val sides = if (Seats.crowded(count, wide)) 2 else 1
+            names.forEachIndexed { at, name ->
+                val what = "$name of $count in $wide"
+                assertTrue(what, name.start > 0 && name.endInclusive < wide)
+                assertTrue(what, name.endInclusive - name.start > 35)
+                if (at >= sides) assertTrue(what, name.start > names[at - sides].endInclusive)
+            }
+        }
+    }
+
     private fun check(seats: List<Line.Seat>, wide: Float, high: Float, what: String) {
         seats.forEachIndexed { at, seat ->
             assertTrue("$what: $seat is small", min(seat.width, seat.high) > 20)

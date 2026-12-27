@@ -238,9 +238,14 @@ internal fun CallLine(
                     val seat = seats[at]
                     if (strip || shapes[at] == null) {
                         key(mate.id) {
-                            val most = if (strip) (size.width - 16) / mates.size - 6 else if (mates.size == 2) 260f else seat.width * 1.45f
+                            val most = when {
+                                strip -> Seats.nameInStrip(seat.at.x, mates.size, size.width)
+                                mates.size == 2 -> 260f
+                                else -> seat.width * 1.45f
+                            }
                             // Above the first one, where the line goes on under them.
-                            Named(motion, mate, seat, max(most, 40f), above = !strip && at == 0 && seat.stands, small = strip)
+                            val above = if (strip) at % 2 == 0 && Seats.crowded(mates.size, size.width) else at == 0 && seat.stands
+                            Named(motion, mate, seat, most, above, small = strip)
                         }
                     }
                 }
@@ -347,11 +352,14 @@ private fun Person(
                 room, video, mate.tile.mirrored, fit = false,
                 Modifier.fillMaxSize().clip(RoundedCornerShape(corner(seat.high).dp)).background(Shade.side), 1 / shape,
             )
-            if (!strip && large) Chip(Sign.Maximize2, Modifier.align(Alignment.BottomEnd).padding(10.dp), across = 16)
+            // In a small one, both would cover who's in it. A tap shows it large all the same.
+            val roomy = seat.width >= ROOMY
+            if (!strip && large && roomy) Chip(Sign.Maximize2, Modifier.align(Alignment.BottomEnd).padding(10.dp), across = 16)
             if (!strip && named) {
-                val most = seat.width - 20 - (if (large) 40 else 0)
+                val edge = if (roomy) 10 else 6
+                val most = seat.width - 2 * edge - (if (large && roomy) 40 else 0)
                 Box(
-                    Modifier.align(Alignment.BottomStart).padding(10.dp).widthIn(max = max(most, 40f).dp).onPicture(9)
+                    Modifier.align(Alignment.BottomStart).padding(edge.dp).widthIn(max = max(most, 40f).dp).onPicture(9)
                         .padding(horizontal = 10.dp, vertical = 5.dp).clearAndSetSemantics {},
                 ) { NameTag(mate, small = true) }
             }
@@ -365,6 +373,9 @@ private fun Person(
         }
     }
 }
+
+/** A moving picture this wide has room for a name and a button. */
+private const val ROOMY = 170f
 
 private val faded = ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(0.15f) })
 

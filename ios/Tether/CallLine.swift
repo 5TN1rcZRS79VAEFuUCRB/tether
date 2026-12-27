@@ -116,9 +116,9 @@ struct CallLine: View {
 
     /// The line itself, the rings and the names, over the pictures.
     private func lines(_ mates: [Mate], _ seats: [Line.Seat], _ size: Spot, _ now: Date) -> some View {
-        Canvas { [drawn] context, _ in draw(context, mates, now, drawn) } symbols: {
+        Canvas { [drawn] context, size in draw(context, size, mates, now, drawn) } symbols: {
             ForEach(Array(zip(mates, seats)), id: \.0.id) { mate, seat in
-                NameTag(mate: mate, inside: !strip && mate.shape != nil, small: strip, most: room(seat, mates.count, size)).tag(mate.id)
+                NameTag(mate: mate, inside: !strip && mate.shape != nil, small: strip, most: room(mate, seat, mates.count, size)).tag(mate.id)
             }
         }
         .allowsHitTesting(false)
@@ -126,10 +126,19 @@ struct CallLine: View {
     }
 
     /// How wide a name can be there.
-    private func room(_ seat: Line.Seat, _ count: Int, _ size: Spot) -> Double {
-        if strip { return (size.x - 16) / Double(count) - 6 }
+    private func room(_ mate: Mate, _ seat: Line.Seat, _ count: Int, _ size: Spot) -> Double {
+        if strip { return Seats.nameInStrip(seat.at.x, count, size.x) }
+        if mate.shape != nil { return max(seat.width - 2 * Self.edge(seat.width) - (seat.width >= Self.roomy && !mate.you ? 40 : 0), 40) }
         return count == 2 ? 260 : seat.width * 1.45
     }
+
+    /// A moving picture this wide has room for a name and a button. In a
+    /// smaller one, both would cover who's in it: a tap shows it large all
+    /// the same.
+    private static let roomy = 170.0
+
+    /// How far from the edges of a picture they are.
+    private static func edge(_ width: Double) -> Double { width >= roomy ? 10 : 6 }
 
     // MARK: Who's there
 
@@ -257,7 +266,7 @@ struct CallLine: View {
     private func person(_ mate: Mate) -> some View {
         if let place = line.place(mate.id) {
             let size = CGSize(width: place.width, height: place.height)
-            let large = !strip && mate.shape != nil && !mate.you
+            let large = !strip && mate.shape != nil && !mate.you && place.width >= Self.roomy
             MatePicture(mate: mate, size: size, ring: ring)
                 .equatable()
                 .frame(width: size.width, height: size.height)
@@ -292,9 +301,10 @@ struct CallLine: View {
         ].compactMap { $0 }.joined(separator: ", ")
     }
 
-    private func draw(_ context: GraphicsContext, _ mates: [Mate], _: Date, _: Int) {
+    private func draw(_ context: GraphicsContext, _ size: CGSize, _ mates: [Mate], _: Date, _: Int) {
         for mate in mates { line.drawRing(context, mate.id, mate.hue, shine: strip ? 6 : 9) }
         line.draw(context, ground: .ground)
+        let crowded = strip && Seats.crowded(mates.count, size.width)
         for (at, mate) in mates.enumerated() {
             guard let place = line.place(mate.id), let name = context.resolveSymbol(id: mate.id) else { continue }
             var here = context
@@ -302,10 +312,11 @@ struct CallLine: View {
             here.opacity = min(place.scale, 1)
             let (across, down) = (place.width / 2 * place.scale, place.height / 2 * place.scale)
             if !strip, !place.round {
-                here.draw(name, at: CGPoint(x: 10 - across, y: down - 10), anchor: .bottomLeading)
-            } else if !strip, place.upright, at == 0 {
-                // The line goes on under it.
-                here.draw(name, at: CGPoint(x: 0, y: -down - 9), anchor: .bottom)
+                let edge = Self.edge(place.width)
+                here.draw(name, at: CGPoint(x: edge - across, y: down - edge), anchor: .bottomLeading)
+            } else if crowded ? at % 2 == 0 : !strip && place.upright && at == 0 {
+                // The line goes on under it, or the names beside it are there.
+                here.draw(name, at: CGPoint(x: 0, y: -down - (strip ? 5 : 9)), anchor: .bottom)
             } else {
                 here.draw(name, at: CGPoint(x: 0, y: down + (strip ? 5 : 9)), anchor: .top)
             }
@@ -390,11 +401,31 @@ private struct NameTag: View {
         .foregroundStyle(mate.hue.name)
         // Any larger, and it covers who it's about.
         .dynamicTypeSize(...CallView.fits)
-        if inside {
-            words.padding(.horizontal, 10).padding(.vertical, 5).background(.side.opacity(0.82), in: .rect(cornerRadius: 9))
-        } else {
-            words.frame(maxWidth: most)
+        AtMost(width: most) {
+            if inside {
+                words.padding(.horizontal, 10).padding(.vertical, 5).background(.side.opacity(0.82), in: .rect(cornerRadius: 9))
+            } else {
+                words
+            }
         }
+    }
+}
+
+/// As wide as what's in it, but no wider than this. A frame with a `maxWidth`
+/// isn't enough where any width would do, as in a drawing.
+struct AtMost: Layout {
+    let width: Double
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache _: inout ()) -> CGSize {
+        subviews.first?.sizeThatFits(within(proposal)) ?? .zero
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache _: inout ()) {
+        subviews.first?.place(at: bounds.origin, proposal: within(proposal))
+    }
+
+    private func within(_ proposal: ProposedViewSize) -> ProposedViewSize {
+        ProposedViewSize(width: min(proposal.width ?? width, width), height: proposal.height)
     }
 }
 

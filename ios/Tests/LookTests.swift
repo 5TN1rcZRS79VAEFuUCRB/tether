@@ -162,6 +162,25 @@ final class LookTests: XCTestCase {
         }
     }
 
+    /// Under a shared screen their names don't run into each other.
+    func testNamesHaveRoomUnderAScreen() {
+        for wide in [320.0, 375, 402, 820] {
+            for count in 1...12 {
+                let seats = Seats.strip(Array(repeating: nil, count: count), size: Spot(wide, 122))
+                let names = seats.map { seat in
+                    let most = Seats.nameInStrip(seat.at.x, count, wide)
+                    return seat.at.x - most / 2...seat.at.x + most / 2
+                }
+                let sides = Seats.crowded(count, wide) ? 2 : 1
+                for (at, name) in names.enumerated() {
+                    XCTAssert(name.lowerBound > 0 && name.upperBound < wide, "\(name) of \(count) in \(wide)")
+                    XCTAssertGreaterThan(name.upperBound - name.lowerBound, 35, "\(count) in \(wide)")
+                    if at >= sides { XCTAssertGreaterThan(name.lowerBound, names[at - sides].upperBound, "\(count) in \(wide)") }
+                }
+            }
+        }
+    }
+
     private func check(_ seats: [Line.Seat], _ size: Spot, _ what: String) {
         for (at, seat) in seats.enumerated() {
             XCTAssertGreaterThan(min(seat.width, seat.high), 20, what)

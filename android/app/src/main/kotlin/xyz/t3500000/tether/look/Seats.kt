@@ -51,17 +51,30 @@ object Seats {
     /** In one row under a shared screen. */
     fun strip(shapes: List<Float?>, size: Size): List<Line.Seat> {
         val count = shapes.size
-        val gap = min(160f, (size.width - 16) / max(count, 1))
+        val gap = gapInStrip(count, size.width)
         val across = min(min(66f, size.height * 0.4f), gap * 0.78f)
+        // Names are under them, or on both sides.
+        val high = size.height * (if (crowded(count, size.width)) 0.5f else 0.4f)
         return shapes.mapIndexed { at, moving ->
             val off = (at - (count - 1) / 2f) * gap
-            val middle = Offset(size.width / 2 + off, size.height * 0.4f + (if (at % 2 == 0) -4 else 5))
+            val middle = Offset(size.width / 2 + off, high + (if (at % 2 == 0) -4 else 5))
             if (moving == null) return@mapIndexed Line.Seat(middle, across)
             val shape = moving.coerceIn(0.75f, 1.34f)
             val width = min(min(size.height * 0.6f, 86f) / shape, gap * 0.8f)
             Line.Seat(middle, width, width * shape)
         }
     }
+
+    /** So many in one row that their names would run into each other: every second one is over its picture then. */
+    fun crowded(count: Int, wide: Float): Boolean = gapInStrip(count, wide) < 52
+
+    /** How wide the name of somebody at [x] can be in that row. */
+    fun nameInStrip(x: Float, count: Int, wide: Float): Float {
+        val gap = gapInStrip(count, wide)
+        return if (crowded(count, wide)) min(2 * gap - 6, 2 * min(x, wide - x) - 6) else gap - 6
+    }
+
+    private fun gapInStrip(count: Int, wide: Float) = min(160f, (wide - 16) / max(count, 1))
 
     private fun rows(count: Int, per: Int) = (count + per - 1) / per
 

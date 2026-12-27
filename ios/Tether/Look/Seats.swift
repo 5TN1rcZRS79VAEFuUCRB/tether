@@ -50,11 +50,13 @@ enum Seats {
     /// In one row under a shared screen.
     static func strip(_ shapes: [Double?], size: Spot) -> [Line.Seat] {
         let count = shapes.count
-        let gap = min(160, (size.x - 16) / Double(max(count, 1)))
+        let gap = gapInStrip(count, size.x)
         let across = min(66, size.y * 0.4, gap * 0.78)
+        // Names are under them, or on both sides.
+        let high = size.y * (crowded(count, size.x) ? 0.5 : 0.4)
         return shapes.enumerated().map { at, shape in
             let off = (Double(at) - Double(count - 1) / 2) * gap
-            var seat = Line.Seat(at: Spot(size.x / 2 + off, size.y * 0.4 + (at % 2 == 0 ? -4 : 5)), width: across)
+            var seat = Line.Seat(at: Spot(size.x / 2 + off, high + (at % 2 == 0 ? -4 : 5)), width: across)
             if let shape {
                 let tall = min(size.y * 0.6, 86)
                 let shape = within(shape, 0.75, 1.34)
@@ -64,6 +66,18 @@ enum Seats {
             return seat
         }
     }
+
+    /// So many in one row that their names would run into each other: every
+    /// second one is over its picture then.
+    static func crowded(_ count: Int, _ wide: Double) -> Bool { gapInStrip(count, wide) < 52 }
+
+    /// How wide the name of somebody at `x` can be in that row.
+    static func nameInStrip(_ x: Double, _ count: Int, _ wide: Double) -> Double {
+        let gap = gapInStrip(count, wide)
+        return crowded(count, wide) ? min(2 * gap - 6, 2 * min(x, wide - x) - 6) : gap - 6
+    }
+
+    private static func gapInStrip(_ count: Int, _ wide: Double) -> Double { min(160, (wide - 16) / Double(max(count, 1))) }
 
     private static func within(_ number: Double, _ least: Double, _ most: Double) -> Double { min(max(number, least), most) }
 
