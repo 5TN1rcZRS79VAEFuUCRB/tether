@@ -23,7 +23,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
@@ -62,7 +61,6 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import xyz.t3500000.tether.R
@@ -78,6 +76,7 @@ import xyz.t3500000.tether.look.Rows
 import xyz.t3500000.tether.look.Shade
 import xyz.t3500000.tether.look.Sign
 import xyz.t3500000.tether.look.SignButton
+import xyz.t3500000.tether.look.fits
 import xyz.t3500000.tether.look.focusedAtOnce
 import xyz.t3500000.tether.look.look
 
@@ -281,7 +280,7 @@ private fun LinkThisPhone(tether: Tether, onBack: () -> Unit) {
                     SelectionContainer {
                         Text(
                             code, style = look(28.0).copy(fontFamily = FontFamily.Monospace), maxLines = 1, softWrap = false,
-                            autoSize = TextAutoSize.StepBased(14.sp, 28.sp, 0.5.sp),
+                            autoSize = fits(14.0, 28.0),
                         )
                     }
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally), verticalArrangement = Arrangement.spacedBy(8.dp)) {

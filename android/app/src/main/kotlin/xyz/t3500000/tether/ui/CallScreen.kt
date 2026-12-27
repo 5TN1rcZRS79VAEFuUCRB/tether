@@ -47,7 +47,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -96,7 +95,6 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.coerceAtLeast
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.twilio.audioswitch.AudioDevice
 import io.livekit.android.room.Room
@@ -127,6 +125,7 @@ import xyz.t3500000.tether.look.Sheet
 import xyz.t3500000.tether.look.Sign
 import xyz.t3500000.tether.look.SignButton
 import xyz.t3500000.tether.look.Slide
+import xyz.t3500000.tether.look.fits
 import xyz.t3500000.tether.look.look
 import xyz.t3500000.tether.look.title
 
@@ -479,7 +478,7 @@ private fun RowScope.CallButton(
         if (captions) {
             // The button says it already.
             Text(
-                caption, Modifier.clearAndSetSemantics {}, Shade.dim, autoSize = TextAutoSize.StepBased(9.sp, 12.5.sp, 0.5.sp),
+                caption, Modifier.clearAndSetSemantics {}, Shade.dim, autoSize = fits(9.0, 12.5),
                 style = look(12.5), maxLines = 1, softWrap = false,
             )
         }

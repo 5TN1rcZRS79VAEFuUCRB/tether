@@ -25,7 +25,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
@@ -62,7 +61,6 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.coerceAtLeast
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.core.app.NotificationManagerCompat
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -104,6 +102,7 @@ import xyz.t3500000.tether.look.RowWords
 import xyz.t3500000.tether.look.Rows
 import xyz.t3500000.tether.look.Shade
 import xyz.t3500000.tether.look.Sign
+import xyz.t3500000.tether.look.fits
 import xyz.t3500000.tether.look.focusedAtOnce
 import xyz.t3500000.tether.look.look
 import xyz.t3500000.tether.look.row
@@ -168,7 +167,7 @@ private fun Tabs(chosen: Tab, onChoose: (Tab) -> Unit) {
                 Icon(tab.sign, null, tint = words, across = 21.dp)
                 Text(
                     tab.title, color = words, style = look(12.0, FontWeight.Medium), maxLines = 1, softWrap = false,
-                    autoSize = TextAutoSize.StepBased(9.sp, 12.sp, 0.5.sp),
+                    autoSize = fits(9.0, 12.0),
                 )
             }
         }
@@ -256,7 +255,7 @@ private fun YourPicture(tether: Tether, client: TetherClient, me: Account) {
         }
         Text(
             "@${me.username}", Modifier.semantics { heading() }, style = title(22.0), maxLines = 1, softWrap = false,
-            autoSize = TextAutoSize.StepBased(13.sp, 22.sp, 0.5.sp),
+            autoSize = fits(13.0, 22.0),
         )
         Text(
             "Only the people you talk to can see your picture: it's end-to-end encrypted.",
@@ -408,7 +407,7 @@ private fun NewKey(key: String, onDone: () -> Unit) {
                 key.split("-").chunked(4).joinToString("\n") { it.joinToString("-") },
                 Modifier.fillMaxWidth().background(Shade.ground, RoundedCornerShape(14.dp)).padding(horizontal = 12.dp, vertical = 18.dp),
                 style = look(18.0, FontWeight.Bold).copy(fontFamily = FontFamily.Monospace, textAlign = TextAlign.Center),
-                softWrap = false, autoSize = TextAutoSize.StepBased(10.sp, 18.sp, 0.5.sp),
+                softWrap = false, autoSize = fits(10.0, 18.0),
             )
         }
     }
