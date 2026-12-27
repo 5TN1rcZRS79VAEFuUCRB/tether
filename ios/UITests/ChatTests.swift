@@ -616,6 +616,77 @@ final class ChatTests: XCTestCase {
         XCTAssert(row.waitForNonExistence(timeout: 10), "it's off the list")
     }
 
+    /// An experiment: what of a row's menu a test can read, in one way and another.
+    func testMenus() {
+        signUpAndChat()
+        continueAfterFailure = true
+        var report: [String] = []
+        let names = ["Mark as Unread", "Pin", "Unpin", "Mute", "Unmute"]
+        let row = app.staticTexts["bob"].firstMatch
+
+        func start(_ way: String) {
+            app.terminate()
+            app.launchEnvironment["TETHER_TEST_PEEK"] = way
+            app.launchArguments = way == "still" ? ["-movement", "NO"] : []
+            app.launch()
+            _ = row.waitForExistence(timeout: 30)
+            sleep(2)
+        }
+        func away() {
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.9)).tap()
+            sleep(2)
+        }
+        func look(_ state: String, times: Int = 2) {
+            for time in 1...times {
+                row.press(forDuration: 1.2)
+                let pressed = Date.now
+                var seen: [String] = []
+                while seen.isEmpty, Date.now.timeIntervalSince(pressed) < 6 {
+                    seen = names.filter { app.buttons[$0].exists }
+                }
+                let took = Date.now.timeIntervalSince(pressed)
+                if seen.isEmpty, !newChat.exists, app.buttons["BackButton"].firstMatch.exists {
+                    report.append("\(state) \(time): the press was a tap")
+                    tapTop(app.buttons["BackButton"].firstMatch)
+                    continue
+                }
+                let tree = app.debugDescription
+                let cells = tree.components(separatedBy: "\n").filter { $0.contains(" Cell, ") }.count
+                report.append("\(state) \(time): \(seen) after \(String(format: "%.1f", took)) s, \(cells) cells")
+                let attachment = XCTAttachment(string: tree)
+                attachment.name = "tree \(state) \(time)"
+                attachment.lifetime = .keepAlways
+                add(attachment)
+                shot("\(state) \(time)")
+                away()
+            }
+        }
+
+        start("")
+        look("fresh")
+        // As pinAndMute does it.
+        row.press(forDuration: 1.2)
+        if app.buttons["Mute"].waitForExistence(timeout: 8) {
+            app.buttons["Mute"].tap()
+            wait(app.buttons["Until You Turn It Back On"], 10)
+            app.buttons["Until You Turn It Back On"].tap()
+            wait(app.images["Muted"], 10)
+        } else {
+            report.append("couldn't mute")
+            away()
+        }
+        look("muted")
+        app.cells.containing(.staticText, identifier: "bob").firstMatch.swipeRight(velocity: .slow)
+        if app.buttons["Pin"].waitForExistence(timeout: 5) { app.buttons["Pin"].tap() }
+        wait(app.images["Pinned"], 10)
+        look("pinned", times: 3)
+        for way in ["", "still", "none", "text", "box", "system"] {
+            start(way)
+            look("way \(way)")
+        }
+        XCTFail("REPORT " + report.joined(separator: " | "))
+    }
+
     /// What every push is checked with: a new account chats with Bob.
     func testQuickly() {
         signUpAndChat()

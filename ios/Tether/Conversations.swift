@@ -283,20 +283,32 @@ struct ConversationsView: View {
                     Button("Mute", sign: .bellOff) { muting = conversation }.tint(.highest)
                 }
             }
-            .contextMenu {
-                // Accepting a request comes first.
-                if conversation.state == .active { readButton(conversation) }
-                pinButton(conversation)
-                if conversation.state == .left {
-                    deleteButton(conversation, role: .destructive)
-                } else if conversation.muted {
-                    unmuteButton(conversation)
-                } else {
-                    Menu("Mute", sign: .bellOff) { MuteChoices { mute(conversation, until: $0) } }
-                }
-            } preview: {
+            .modifier(Held(way: Self.peek) { entries(conversation) } system: { plain(conversation) } preview: {
                 ChatPeek(client: client, chat: conversation).environment(model).environment(\.mine, mine)
-            }
+            })
+    }
+
+    private static let peek = ProcessInfo.processInfo.environment["TETHER_TEST_PEEK"] ?? ""
+
+    @ViewBuilder
+    private func entries(_ conversation: Conversation) -> some View {
+        // Accepting a request comes first.
+        if conversation.state == .active { readButton(conversation) }
+        pinButton(conversation)
+        if conversation.state == .left {
+            deleteButton(conversation, role: .destructive)
+        } else if conversation.muted {
+            unmuteButton(conversation)
+        } else {
+            Menu("Mute", sign: .bellOff) { MuteChoices { mute(conversation, until: $0) } }
+        }
+    }
+
+    @ViewBuilder
+    private func plain(_ conversation: Conversation) -> some View {
+        Button("Mark as Unread", systemImage: "message") {}
+        Button("Pin", systemImage: "pin") {}
+        Button("Unmute", systemImage: "bell") {}
     }
 
     private func pinButton(_ chat: Conversation) -> some View {
@@ -708,6 +720,24 @@ struct LinkDeviceView: View {
                 self.error = error.text
             }
             busy = false
+        }
+    }
+}
+
+/// An experiment: what of a row's menu can be read by a test, in one way and another.
+private struct Held<Entries: View, Plain: View, Peek: View>: ViewModifier {
+    let way: String
+    @ViewBuilder let entries: () -> Entries
+    @ViewBuilder let system: () -> Plain
+    @ViewBuilder let preview: () -> Peek
+
+    func body(content: Content) -> some View {
+        switch way {
+        case "none": content.contextMenu { entries() }
+        case "text": content.contextMenu { entries() } preview: { Text("a preview").padding(80) }
+        case "box": content.contextMenu { entries() } preview: { Color.ground.frame(width: 340, height: 420) }
+        case "system": content.contextMenu { system() } preview: { preview() }
+        default: content.contextMenu { entries() } preview: { preview() }
         }
     }
 }
