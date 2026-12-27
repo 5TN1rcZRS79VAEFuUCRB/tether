@@ -331,7 +331,7 @@ struct Listed {
 }
 
 #[derive(Clone, PartialEq)]
-enum Call {
+pub enum Call {
     /// This computer is in it.
     Joined,
     ToJoin(String),
@@ -1606,6 +1606,9 @@ impl Ui {
             .map(|(_, row)| row.clone());
         self.list.select_row(row.as_ref());
         self.filter_list();
+        if let Some(view) = self.current.borrow().as_ref() {
+            view.refresh_call();
+        }
         if self.at_home.get() {
             self.fill_home();
         }
@@ -1746,15 +1749,15 @@ impl Ui {
         }
     }
 
+    /// The call that goes on there.
+    pub fn call_in(&self, id: &str) -> Option<Call> {
+        let rows = self.rows.borrow();
+        rows.iter().find(|(shown, _)| shown.conversation.id == id).and_then(|(shown, _)| shown.call.clone())
+    }
+
     /// Join the call that goes on there, or go back to it.
     pub fn join_or_show(self: &Rc<Self>, id: &str) {
-        let call = self
-            .rows
-            .borrow()
-            .iter()
-            .find(|(shown, _)| shown.conversation.id == id)
-            .and_then(|(shown, _)| shown.call.clone());
-        match call {
+        match self.call_in(id) {
             Some(Call::Joined) => self.show_call(),
             Some(Call::ToJoin(call)) => self.calls.join(id, &call),
             None => {}
@@ -2241,10 +2244,10 @@ fn open_for_drops(ui: &Rc<Ui>, row: &gtk::ListBoxRow) {
     row.add_controller(over);
 }
 
-/// The sign for what the core's words about a message begin with, and the rest
-/// of them: the system's own emoji can be loud (Windows' telephone is pink).
-fn sign_of(text: &str) -> Option<(&'static str, &str)> {
-    let (emoji, words) = text.split_once(' ')?;
+/// The core's words about a message, and the sign for the emoji they begin
+/// with: the system's own can be loud (Windows' telephone is pink).
+pub fn sign_of(text: &str) -> (Option<&'static str>, &str) {
+    let Some((emoji, words)) = text.split_once(' ') else { return (None, text) };
     let sign = match emoji {
         "📞" | "📹" if words.starts_with("Missed") => "call-missed-symbolic",
         "📞" => "call-start-symbolic",
@@ -2254,9 +2257,9 @@ fn sign_of(text: &str) -> Option<(&'static str, &str)> {
         "🎞️" => "image-x-generic-symbolic",
         "🎵" => "audio-x-generic-symbolic",
         "📎" => "text-x-generic-symbolic",
-        _ => return None,
+        _ => return (None, text),
     };
-    Some((sign, words))
+    (Some(sign), words)
 }
 
 /// What a chat's row says.
@@ -2275,8 +2278,7 @@ fn fill_row(ui: &Rc<Ui>, row: &gtk::ListBoxRow, shown: &Listed) {
 
     let subtitle = one_line();
     subtitle.add_css_class("chat-preview");
-    let last = conversation.last_message.as_deref().unwrap_or("");
-    let (sign, last) = sign_of(last).map_or((None, last), |(sign, words)| (Some(sign), words));
+    let (sign, last) = sign_of(conversation.last_message.as_deref().unwrap_or(""));
     let mut signed = None;
     // What's said of it, in red.
     let before = gtk::Label::builder().css_classes(["chat-before"]).visible(false).build();
@@ -2414,12 +2416,12 @@ mod tests {
 
     #[test]
     fn a_row_shows_our_own_signs() {
-        assert_eq!(sign_of("📞 Missed call"), Some(("call-missed-symbolic", "Missed call")));
-        assert_eq!(sign_of("📹 Video call · 0:12"), Some(("camera-web-symbolic", "Video call · 0:12")));
-        assert_eq!(sign_of("🎞️ GIF"), Some(("image-x-generic-symbolic", "GIF")));
-        assert_eq!(sign_of("📎 packing list.pdf"), Some(("text-x-generic-symbolic", "packing list.pdf")));
+        assert_eq!(sign_of("📞 Missed call"), (Some("call-missed-symbolic"), "Missed call"));
+        assert_eq!(sign_of("📹 Video call · 0:12"), (Some("camera-web-symbolic"), "Video call · 0:12"));
+        assert_eq!(sign_of("🎞️ GIF"), (Some("image-x-generic-symbolic"), "GIF"));
+        assert_eq!(sign_of("📎 packing list.pdf"), (Some("text-x-generic-symbolic"), "packing list.pdf"));
         for text in ["", "📞", "see you at eight", "🎉 finally"] {
-            assert_eq!(sign_of(text), None);
+            assert_eq!(sign_of(text), (None, text));
         }
     }
 

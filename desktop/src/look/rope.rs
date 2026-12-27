@@ -50,6 +50,9 @@ pub struct Leaving {
     pub gap: f64,
 }
 
+/// From somebody's picture to the name under it.
+const NAME_GAP: i32 = 9;
+
 /// What a click on somebody does, with who it was.
 type Clicked = Rc<dyn Fn(&str)>;
 
@@ -70,6 +73,35 @@ fn between_rings(x: f64, (top, bottom): (f64, f64), half: f64, rings: &[(Point, 
         }
     }
     if least > most { (least + most) / 2.0 } else { x.clamp(least, most) }
+}
+
+/// What somebody at rest takes up, with the name under them.
+#[derive(Clone, Copy)]
+struct Taken {
+    left: f64,
+    right: f64,
+    top: f64,
+    bottom: f64,
+}
+
+/// How low a label that size hangs from the line between two who sit side by
+/// side, if there isn't room for it between them and their names: under those,
+/// unless the others are in its way there.
+fn under_names(pair: [Taken; 2], others: &[Taken], (wide, high): Point) -> Option<f64> {
+    let [left, right] = if pair[0].left <= pair[1].left { pair } else { [pair[1], pair[0]] };
+    let one_row = left.top < right.bottom && right.top < left.bottom;
+    let gap = f64::from(px(6));
+    if !one_row || right.left - left.right >= wide + gap * 2.0 {
+        return None;
+    }
+    let (top, middle) = (left.bottom.max(right.bottom) + gap, (left.left + right.right) / 2.0);
+    let covered = |other: &Taken| {
+        other.left < middle + wide / 2.0
+            && other.right > middle - wide / 2.0
+            && other.top < top + high + gap
+            && other.bottom > top
+    };
+    (!others.iter().any(covered)).then_some(top)
 }
 
 mod imp {
@@ -201,21 +233,54 @@ mod imp {
     }
 
     impl Rope {
-        /// The piece the label hangs from: between two it's about, or else
-        /// beside one of them.
-        fn hangs_from(&self) -> Option<(Point, f64, f64)> {
-            let line = self.line.borrow();
+        /// The two the label hangs between: both of them it's about, or else
+        /// one of them.
+        fn hangs_between(&self) -> Option<(String, String)> {
             let hanging = self.hanging.borrow();
             let (_, about, _) = hanging.as_ref()?;
             let is = |id: &String| u8::from(about.contains(id));
-            let pair =
-                line.pairs().into_iter().rev().max_by_key(|(a, b)| is(a) + is(b)).filter(|(a, b)| is(a) + is(b) > 0)?;
-            line.between(&pair.0, &pair.1)
+            let pairs = self.line.borrow().pairs();
+            pairs.into_iter().rev().max_by_key(|(a, b)| is(a) + is(b)).filter(|(a, b)| is(a) + is(b) > 0)
+        }
+
+        /// The middle of the piece it hangs from.
+        fn hangs_from(&self) -> Option<(Point, f64, f64)> {
+            let (one, other) = self.hangs_between()?;
+            self.line.borrow().between(&one, &other)
+        }
+
+        /// How low it hangs where there's no room right under the line.
+        fn hangs_low(&self, size: Point) -> Option<f64> {
+            let (one, other) = self.hangs_between()?;
+            let line = self.line.borrow();
+            let (mut pair, mut others) = (Vec::with_capacity(2), Vec::new());
+            // They swing together: so does it.
+            let mut moved = 0.0;
+            for shown in self.shown.borrow().iter() {
+                let id = &shown.mate.id;
+                let (Some(seat), Some(place)) = (line.seat(id), line.place(id)) else { continue };
+                let (_, wide, ..) = shown.tag.measure(gtk::Orientation::Horizontal, -1);
+                let (_, high, ..) = shown.tag.measure(gtk::Orientation::Vertical, wide);
+                let ((x, y), half) = (seat.at, (seat.width / 2.0).max(f64::from(wide) / 2.0));
+                let taken = Taken {
+                    left: x - half,
+                    right: x + half,
+                    top: y - place.height / 2.0,
+                    bottom: y + place.height / 2.0 + f64::from(px(NAME_GAP) + high),
+                };
+                if *id == one || *id == other {
+                    pair.push(taken);
+                    moved += (place.at.1 - y) / 2.0;
+                } else {
+                    others.push(taken);
+                }
+            }
+            Some(under_names(pair.try_into().ok()?, &others, size)? + moved)
         }
 
         pub(super) fn place_children(&self) {
             let line = self.line.borrow();
-            let gap = f64::from(px(9));
+            let gap = f64::from(px(NAME_GAP));
             for shown in self.shown.borrow().iter() {
                 let Some(place) = line.place(&shown.mate.id) else { continue };
                 let scale = place.scale.max(0.001);
@@ -243,7 +308,8 @@ mod imp {
                 let (_, wide, ..) = hanging.measure(gtk::Orientation::Horizontal, -1);
                 let (_, high, ..) = hanging.measure(gtk::Orientation::Vertical, wide);
                 let room = f64::from(wide) / 2.0 + 8.0;
-                let y = y + f64::from(px(14)) * grown;
+                let low = self.hangs_low((f64::from(wide), f64::from(high))).unwrap_or(y + f64::from(px(14)));
+                let y = y + (low - y) * grown;
                 let line = self.line.borrow();
                 let shown = self.shown.borrow();
                 let rings = shown.iter().filter_map(|shown| line.place(&shown.mate.id));
@@ -436,6 +502,14 @@ impl Rope {
 
     fn tick(&self, now: i64) -> glib::ControlFlow {
         let imp = self.imp();
+        if !moves(self) {
+            // That was switched off just now.
+            imp.line.borrow_mut().settle();
+            imp.place_children();
+            self.queue_draw();
+            imp.ticking.take();
+            return glib::ControlFlow::Break;
+        }
         let last = imp.last.get();
         if last != 0 && now - last < STEP && !imp.line.borrow().is_quick() {
             return glib::ControlFlow::Continue;
@@ -659,7 +733,7 @@ impl Shown {
 
 #[cfg(test)]
 mod tests {
-    use super::between_rings;
+    use super::{Taken, between_rings, px, under_names};
 
     #[test]
     fn a_label_hangs_beside_the_rings_not_over_them() {
@@ -676,5 +750,25 @@ mod tests {
         assert!((x - 200.0).abs() < 1.0, "{x}");
         // Under all of them, they don't matter.
         assert_eq!(between_rings(120.0, (190.0, 220.0), 60.0, &rings), 120.0);
+    }
+
+    #[test]
+    fn a_label_hangs_under_the_names_where_there_is_no_room_beside_them() {
+        let one = |x: f64, y: f64| Taken { left: x - 50.0, right: x + 50.0, top: y - 50.0, bottom: y + 80.0 };
+        let (left, right) = (one(100.0, 100.0), one(300.0, 120.0));
+        let gap = f64::from(px(6));
+        // A hundred between them: that's enough for the first of these.
+        assert_eq!(under_names([left, right], &[], (100.0 - gap * 2.0, 30.0)), None);
+        let low = Some(200.0 + gap);
+        assert_eq!(under_names([left, right], &[], (101.0 - gap * 2.0, 30.0)), low);
+        assert_eq!(under_names([right, left], &[], (150.0, 30.0)), low);
+        // Somebody in the next row is under it: only that far away it's fine.
+        let below = |y: f64| [one(200.0, y)];
+        assert_eq!(under_names([left, right], &below(270.0), (150.0, 30.0)), None);
+        assert_eq!(under_names([left, right], &below(320.0), (150.0, 30.0)), low);
+        // Beside it, they don't matter; nor do those above.
+        assert_eq!(under_names([left, right], &[one(400.0, 270.0), one(200.0, 0.0)], (150.0, 30.0)), low);
+        // Where the line turns to the next row, there are no names beside it.
+        assert_eq!(under_names([left, one(100.0, 340.0)], &[], (150.0, 30.0)), None);
     }
 }

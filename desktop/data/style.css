@@ -258,6 +258,10 @@ banner > revealer > widget > button {
     color: var(--c);
     font-weight: 640;
 }
+/* A picture can be see-through, and the line goes behind it. */
+.lettered > avatar.image {
+    background-color: var(--t3);
+}
 /* With the line around it, as somebody who's on it. */
 .tied {
     margin: 5px;
@@ -570,6 +574,14 @@ rope > button.knot:hover {
 }
 .chat-top button.call-them:hover {
     background-color: var(--t3);
+}
+.chat-top button.call-them.join {
+    font-weight: 640;
+    background-color: var(--c);
+    color: var(--on);
+}
+.chat-top button.call-them.join:hover {
+    filter: brightness(1.07);
 }
 /* GTK's own drawing (4.24) can leave a row of the last chat's name behind
    when another takes its place. Every other chat has this shade, which can't
@@ -1073,6 +1085,12 @@ button.reaction.mine,
 .picked {
     border-radius: 11px;
     background-color: var(--up2);
+}
+.picked button {
+    min-width: 26px;
+    min-height: 26px;
+    padding: 0;
+    -gtk-icon-size: 14px;
 }
 .share-preview {
     border-radius: 11px;

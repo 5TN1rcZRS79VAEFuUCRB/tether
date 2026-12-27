@@ -4,6 +4,8 @@
 //! the widgets with the pictures (`rope.rs`, and the stage of a call) say
 //! where everybody belongs.
 
+use std::time::{Duration, Instant};
+
 use gtk::{gdk, graphene, gsk, prelude::*};
 
 use super::{
@@ -12,6 +14,12 @@ use super::{
 };
 
 pub type Point = (f64, f64);
+
+/// Where nothing moves, whoever is louder than this has a steady shine, that
+/// stays between two words.
+const TALKS: f64 = 0.15;
+const SHINE: f64 = 0.6;
+const PAUSE: Duration = Duration::from_millis(600);
 
 /// Where somebody belongs.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -59,6 +67,8 @@ struct Knot {
     /// How loud they are, from 0 to 1, and what that's going towards.
     loud: f64,
     louder: f64,
+    /// Where nothing moves: when they last said something.
+    heard: Option<Instant>,
     /// From 0, when they've just come, to 1.
     grown: f64,
     /// The pointer is over it, from 0 to 1.
@@ -166,6 +176,7 @@ impl Line {
                     speed: (0.0, 0.0),
                     loud: 0.0,
                     louder: 0.0,
+                    heard: None,
                     // One after the other, the first time.
                     grown: if first { -0.16 * at as f64 } else { 0.0 },
                     raised: 0.0,
@@ -184,6 +195,7 @@ impl Line {
             speed: (0.0, 0.0),
             loud: 0.0,
             louder: 0.0,
+            heard: None,
             grown: 1.0,
             raised: 0.0,
             over: false,
@@ -213,11 +225,19 @@ impl Line {
             self.links[at].rest = straight * if self.links[at].turn { 1.25 } else { self.slack };
         }
         if calm {
-            self.settle();
+            self.calm();
         }
         for knot in &mut self.knots {
             knot.new = false;
         }
+    }
+
+    /// Nothing moves, or not any more.
+    pub fn calm(&mut self) {
+        for knot in &mut self.knots {
+            (knot.loud, knot.louder) = (0.0, 0.0);
+        }
+        self.settle();
     }
 
     /// Everything is where it belongs, at once.
@@ -238,20 +258,38 @@ impl Line {
         }
     }
 
+    /// Where they come to rest.
+    pub fn seat(&self, id: &str) -> Option<Seat> {
+        self.find(id).map(|knot| knot.seat)
+    }
+
     pub fn place(&self, id: &str) -> Option<Place> {
         self.find(id).map(|knot| Place {
             at: knot.at,
             width: knot.seat.width,
             height: knot.seat.high(),
             scale: knot.scale(),
-            loud: knot.loud,
+            loud: if knot.heard.is_some() { SHINE } else { knot.loud },
         })
     }
 
     pub fn set_loud(&mut self, id: &str, loud: f64) {
         if let Some(knot) = self.find_mut(id) {
             knot.louder = loud.clamp(0.0, 1.0);
+            knot.heard = None;
         }
+    }
+
+    /// The same where nothing moves. Returns whether it looks different now.
+    pub fn set_talking(&mut self, id: &str, loud: f64, now: Instant) -> bool {
+        let Some(knot) = self.find_mut(id) else { return false };
+        let before = knot.heard;
+        if loud > TALKS {
+            knot.heard = Some(now);
+        } else if before.is_some_and(|heard| now.duration_since(heard) > PAUSE) {
+            knot.heard = None;
+        }
+        before.is_some() != knot.heard.is_some()
     }
 
     pub fn set_over(&mut self, id: Option<&str>) {
@@ -702,6 +740,40 @@ mod tests {
         assert!(!run(&mut line, 8.0));
         let back = line.place("2").expect("on the line").at;
         assert!((back.0 - 750.0).abs() < 0.5 && (back.1 - 250.0).abs() < 0.5, "{back:?}");
+    }
+
+    #[test]
+    fn whoever_talks_has_a_steady_shine_where_nothing_moves() {
+        let mut line = on_a_line(2);
+        line.calm();
+        let quiet = line.points(0, 60);
+        line.set_loud("0", 1.0);
+        run(&mut line, 0.5);
+        assert!(line.place("0").expect("on the line").loud > 0.9);
+        // That's switched off in the middle of a word.
+        line.calm();
+        assert_eq!(line.place("0").expect("on the line").loud, 0.0);
+        let begin = Instant::now();
+        let mut says = |loud, at| {
+            let new = line.set_talking("0", loud, begin + Duration::from_millis(at));
+            let place = line.place("0").expect("on the line");
+            assert_eq!(place.scale, 1.0);
+            for (now, before) in line.points(0, 60).iter().zip(&quiet) {
+                assert!((now.0 - before.0).abs() < 0.01 && (now.1 - before.1).abs() < 0.01, "the line moves");
+            }
+            (new, place.loud)
+        };
+        assert_eq!(says(0.1, 0), (false, 0.0));
+        assert_eq!(says(0.4, 20), (true, SHINE));
+        assert_eq!(says(0.9, 40), (false, SHINE));
+        // Between two words.
+        assert_eq!(says(0.0, 600), (false, SHINE));
+        assert_eq!(says(0.0, 660), (true, 0.0));
+        assert_eq!(says(0.0, 680), (false, 0.0));
+        // And it's switched on again.
+        assert_eq!(says(0.4, 700), (true, SHINE));
+        line.set_loud("0", 0.0);
+        assert_eq!(line.place("0").expect("on the line").loud, 0.0);
     }
 
     #[test]

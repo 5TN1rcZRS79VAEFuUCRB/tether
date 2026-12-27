@@ -631,7 +631,7 @@ impl Calls {
         } else if active.window.people() > 0 {
             None
         } else if active.dm && active.someone_came.get() {
-            Some("They lost their connection. Waiting for them to come back…")
+            Some("They lost their connection. Waiting for them…")
         } else if active.dm {
             Some("Calling…")
         } else {

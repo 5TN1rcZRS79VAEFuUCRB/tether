@@ -69,11 +69,12 @@ pub fn face(name: &str, picture: Option<&gdk::Texture>) -> Option<gdk::Texture> 
     let area = graphene::Rect::new(0.0, 0.0, SIDE, SIDE);
     let snapshot = gtk::Snapshot::new();
     snapshot.push_rounded_clip(&gsk::RoundedRect::from_rect(area, SIDE / 2.0));
+    let hue = look::hue_of(name);
+    // Also behind a picture, which can be see-through.
+    snapshot.append_color(&hue.ground(), &area);
     match picture {
         Some(picture) => snapshot.append_scaled_texture(picture, gsk::ScalingFilter::Trilinear, &area),
         None => {
-            let hue = look::hue_of(name);
-            snapshot.append_color(&hue.ground(), &area);
             let layout = letters(&tether_core::face(name).initials, SIDE * 0.42)?;
             let (width, height) = layout.pixel_size();
             snapshot.translate(&graphene::Point::new((SIDE - width as f32) / 2.0, (SIDE - height as f32) / 2.0));

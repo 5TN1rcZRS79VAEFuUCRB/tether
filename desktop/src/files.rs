@@ -207,7 +207,11 @@ pub fn square(ui: &Rc<Ui>, attachment: &Attachment, side: i32) -> gtk::Widget {
 }
 
 pub fn icon_of(attachment: &Attachment) -> &'static str {
-    match mime_of(attachment).split('/').next() {
+    icon_for(&mime_of(attachment))
+}
+
+pub fn icon_for(mime: &str) -> &'static str {
+    match mime.split('/').next() {
         Some("image") => "image-x-generic-symbolic",
         Some("video") => "video-x-generic-symbolic",
         Some("audio") => "audio-x-generic-symbolic",

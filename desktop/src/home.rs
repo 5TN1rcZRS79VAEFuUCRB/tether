@@ -203,6 +203,8 @@ impl Home {
 fn with_icon(icon: &str, words: &str) -> gtk::Box {
     let line = gtk::Box::new(gtk::Orientation::Horizontal, px(8));
     line.append(&gtk::Image::builder().icon_name(icon).pixel_size(px(18)).build());
-    line.append(&gtk::Label::builder().label(words).ellipsize(gtk::pango::EllipsizeMode::End).build());
+    let label =
+        gtk::Label::builder().label(words).ellipsize(gtk::pango::EllipsizeMode::End).max_width_chars(24).build();
+    line.append(&label);
     line
 }

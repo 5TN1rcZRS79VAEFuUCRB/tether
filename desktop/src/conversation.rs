@@ -25,7 +25,7 @@ use crate::{
     media::{self, Video},
     moving, people, pictures, rt,
     selection::{self, Piece, Selection, Spot},
-    ui::Ui,
+    ui::{Call, Ui, sign_of},
     viewer::{self, Sight},
     voice, words,
     zoom::px,
@@ -74,7 +74,7 @@ pub struct ConversationView {
     menu: gtk::MenuButton,
     call: gtk::Button,
     video_call: gtk::Button,
-    /// "Call" beside its icon, where there's room.
+    /// What a click on it does, where there's room.
     call_word: gtk::Label,
     /// From their picture on top down to where the messages begin.
     above: look::Piece,
@@ -149,6 +149,7 @@ pub struct ConversationView {
     typing_shown: gtk::Revealer,
     reply_bar: gtk::Revealer,
     reply_who: gtk::Label,
+    reply_sign: gtk::Image,
     reply_label: gtk::Label,
     /// The picture being answered, small.
     reply_picture: adw::Bin,
@@ -656,11 +657,15 @@ impl ConversationView {
         reply_line.add_css_class("replying");
         let reply_picture = adw::Bin::new();
         let reply_who = gtk::Label::builder().css_classes(["who"]).build();
+        let reply_sign = gtk::Image::builder().pixel_size(px(15)).build();
+        let reply_words = gtk::Box::new(gtk::Orientation::Horizontal, px(4));
+        reply_words.append(&reply_sign);
+        reply_words.append(&reply_label);
         reply_line.append(&gtk::Image::from_icon_name("mail-reply-sender-symbolic"));
         reply_line.append(&gtk::Label::new(Some("Replying to")));
         reply_line.append(&reply_who);
         reply_line.append(&reply_picture);
-        reply_line.append(&reply_label);
+        reply_line.append(&reply_words);
         reply_line.append(&cancel_reply);
         let reply_bar = gtk::Revealer::builder().child(&reply_line).build();
         let picked_row = gtk::Box::builder().spacing(px(8)).build();
@@ -824,6 +829,7 @@ impl ConversationView {
             typing_shown: typing_line,
             reply_bar,
             reply_who,
+            reply_sign,
             reply_label,
             reply_picture,
             replying_to: RefCell::default(),
@@ -1101,13 +1107,21 @@ impl ConversationView {
                 glib::spawn_future_local(async move { view.send_file().await });
             }
         ));
-        for (button, video) in [(&view.call, false), (&view.video_call, true)] {
-            button.connect_clicked(clone!(
-                #[weak]
-                view,
-                move |_| view.start_call(video)
-            ));
-        }
+        view.call.connect_clicked(clone!(
+            #[weak]
+            view,
+            #[weak]
+            ui,
+            move |_| match ui.call_in(&view.id) {
+                Some(_) => ui.join_or_show(&view.id),
+                None => view.start_call(false),
+            }
+        ));
+        view.video_call.connect_clicked(clone!(
+            #[weak]
+            view,
+            move |_| view.start_call(true)
+        ));
         let actions = actions::group(ui, id);
         view.root.insert_action_group("conv", Some(&actions));
         *view.actions.borrow_mut() = Some(actions);
@@ -1550,8 +1564,12 @@ impl ConversationView {
         match message {
             Some(message) => {
                 self.reply_who.set_label(if message.outgoing { "yourself" } else { &message.sender_username });
-                look::wear(&self.reply_who, look::hue_of(&message.sender_username));
-                self.reply_label.set_label(&message.body.preview());
+                look::wear(&self.reply_bar, look::hue_of(&message.sender_username));
+                let about = message.body.preview();
+                let (sign, words) = sign_of(&about);
+                self.reply_sign.set_icon_name(sign);
+                self.reply_sign.set_visible(sign.is_some());
+                self.reply_label.set_label(words);
                 let picture = match (&message.body, self.ui.upgrade()) {
                     (MessageBody::Attachment(file), Some(ui)) if file.mime.starts_with("image/") => {
                         Some(files::square(&ui, file, 24))
@@ -1641,6 +1659,27 @@ impl ConversationView {
         self.reload();
     }
 
+    /// Call them, or get into the call that goes on here.
+    pub fn refresh_call(&self) {
+        let Some(ui) = self.ui.upgrade() else { return };
+        let (active, narrow, going) = (self.active.get(), ui.narrow(), ui.call_in(&self.id));
+        let (word, what) = match going {
+            None => ("Call", "Call"),
+            Some(Call::ToJoin(_)) => ("Join", "Join the Call"),
+            Some(Call::Joined) => ("Return", "Return to the Call"),
+        };
+        self.call.set_visible(active);
+        self.call.set_tooltip_text(Some(what));
+        if matches!(going, Some(Call::ToJoin(_))) {
+            self.call.add_css_class("join");
+        } else {
+            self.call.remove_css_class("join");
+        }
+        self.call_word.set_label(word);
+        self.call_word.set_visible(!narrow);
+        self.video_call.set_visible(active && !narrow && going.is_none());
+    }
+
     pub fn refresh_header(&self) {
         let (Some(conversation), Some(ui)) = (self.conversation(), self.ui.upgrade()) else { return };
         let picture = ui.picture_of(&conversation);
@@ -1695,12 +1734,10 @@ impl ConversationView {
             self.instead.set_child(request::panel(&ui, &conversation).as_ref());
             *self.instead_of.borrow_mut() = Some(instead);
         }
-        self.call.set_visible(active);
         let narrow = ui.narrow();
-        self.call_word.set_visible(!narrow);
+        self.refresh_call();
         // Their picture isn't over the line then: the way back is.
         self.above.set_visible(!narrow);
-        self.video_call.set_visible(active && !narrow);
         self.find_button.set_visible(!narrow);
         self.menu.set_menu_model(Some(&actions::menu(&conversation, actions::From::Header { narrow })));
         *self.members.borrow_mut() = conversation.members.clone();
@@ -2754,14 +2791,20 @@ impl ConversationView {
             if let Some(picture) = &quote.picture {
                 quoted.append(&files::square(ui, picture, 20));
             }
-            quoted.append(
+            let (sign, words) = sign_of(&quote.preview);
+            let about = gtk::Box::new(gtk::Orientation::Horizontal, px(4));
+            if let Some(sign) = sign {
+                about.append(&gtk::Image::builder().icon_name(sign).pixel_size(px(15)).build());
+            }
+            about.append(
                 &gtk::Label::builder()
-                    .label(&quote.preview)
+                    .label(words)
                     .xalign(0.0)
                     .ellipsize(gtk::pango::EllipsizeMode::End)
                     .max_width_chars(60)
                     .build(),
             );
+            quoted.append(&about);
             // A button, so it can be reached and pressed from the keyboard too.
             let jump = gtk::Button::builder()
                 .child(&quoted)
@@ -2770,7 +2813,7 @@ impl ConversationView {
                 .build();
             jump.add_css_class("flat");
             jump.add_css_class("quote-button");
-            jump.update_property(&[gtk::accessible::Property::Label(&format!("Reply to: {}", quote.preview))]);
+            jump.update_property(&[gtk::accessible::Property::Label(&format!("Reply to: {words}"))]);
             let original = quote.message_id.clone();
             jump.connect_clicked(clone!(
                 #[weak(rename_to = view)]
@@ -4339,17 +4382,28 @@ impl ConversationView {
                     .build()
                     .upcast(),
                 None => {
+                    let sign =
+                        gtk::Image::builder().icon_name(files::icon_for(&pending.mime)).pixel_size(px(20)).build();
+                    sign.add_css_class("dim-label");
+                    let unbroken = gtk::pango::AttrList::new();
+                    unbroken.insert(gtk::pango::AttrInt::new_insert_hyphens(false));
                     let label = gtk::Label::builder()
-                        .label(format!("📎\n{}", pending.name))
-                        .justify(gtk::Justification::Center)
+                        .label(&pending.name)
+                        .attributes(&unbroken)
+                        .xalign(0.0)
                         .wrap(true)
                         .wrap_mode(gtk::pango::WrapMode::WordChar)
-                        .lines(3)
-                        .ellipsize(gtk::pango::EllipsizeMode::End)
-                        .max_width_chars(8)
+                        .lines(2)
+                        .ellipsize(gtk::pango::EllipsizeMode::Middle)
+                        .width_chars(pending.name.chars().count().clamp(4, 18) as i32)
+                        .max_width_chars(18)
+                        .css_classes(["caption"])
                         .build();
-                    label.add_css_class("caption");
-                    label.upcast()
+                    // Beside what takes it out again.
+                    let file = gtk::Box::builder().spacing(px(8)).margin_start(px(12)).margin_end(px(34)).build();
+                    file.append(&sign);
+                    file.append(&label);
+                    file.upcast()
                 }
             };
             shown.set_size_request(px(72), px(72));
@@ -4365,7 +4419,7 @@ impl ConversationView {
                 .margin_end(px(2))
                 .build();
             remove.add_css_class("circular");
-            remove.add_css_class("osd");
+            remove.add_css_class(if pending.picture.is_some() { "osd" } else { "flat" });
             remove.connect_clicked(clone!(
                 #[weak(rename_to = view)]
                 self,

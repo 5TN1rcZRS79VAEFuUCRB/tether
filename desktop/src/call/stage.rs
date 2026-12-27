@@ -6,7 +6,7 @@
 use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use adw::{prelude::*, subclass::prelude::*};
@@ -815,7 +815,14 @@ impl Stage {
 
     /// How loud somebody talks, from 0 to 1.
     pub fn set_loud(&self, key: &str, loud: f64) {
-        self.imp().line.borrow_mut().set_loud(key, loud);
+        let line = &self.imp().line;
+        if !look::moves(self) {
+            if line.borrow_mut().set_talking(key, loud, Instant::now()) {
+                self.queue_draw();
+            }
+            return;
+        }
+        line.borrow_mut().set_loud(key, loud);
         if loud > 0.0 {
             self.start();
         }
@@ -965,7 +972,7 @@ impl Stage {
             return;
         }
         if !look::moves(self) {
-            imp.line.borrow_mut().settle();
+            imp.line.borrow_mut().calm();
             self.queue_allocate();
             return;
         }
@@ -976,6 +983,13 @@ impl Stage {
 
     fn tick(&self, now: i64) -> glib::ControlFlow {
         let imp = self.imp();
+        if !look::moves(self) {
+            // That was switched off just now.
+            imp.line.borrow_mut().calm();
+            self.queue_allocate();
+            imp.ticking.take();
+            return glib::ControlFlow::Break;
+        }
         let last = imp.last.get();
         if last != 0 && now - last < STEP && !imp.line.borrow().is_quick() {
             return glib::ControlFlow::Continue;

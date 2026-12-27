@@ -1709,7 +1709,7 @@ private struct Composer: View {
             }
             .lineLimit(1)
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel("Replying to \(message.outgoing ? "yourself" : message.senderUsername): \(message.preview)")
+            .accessibilityLabel("Replying to \(message.outgoing ? "yourself" : message.senderUsername): \(Sign.of(message.preview)?.rest ?? message.preview)")
             Spacer(minLength: 0)
             SignButton("Cancel Reply", .x, across: 18, room: 36) { replyingTo = nil }.foregroundStyle(.dim)
         }

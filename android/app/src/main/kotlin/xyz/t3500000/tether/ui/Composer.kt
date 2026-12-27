@@ -88,6 +88,7 @@ import xyz.t3500000.tether.look.SignButton
 import xyz.t3500000.tether.look.Strand
 import xyz.t3500000.tether.look.look
 import xyz.t3500000.tether.look.saysButton
+import xyz.t3500000.tether.look.signOf
 import xyz.t3500000.tether.look.strandEnd
 import xyz.t3500000.tether.look.written
 
@@ -246,7 +247,8 @@ private fun Answering(client: TetherClient, message: Message, modifier: Modifier
     Row(modifier.fillMaxWidth().heightIn(min = 36.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
         Row(
             Modifier.weight(1f).clearAndSetSemantics {
-                contentDescription = "Replying to ${if (message.outgoing) "yourself" else message.senderUsername}: ${message.preview}"
+                val words = signOf(message.preview)?.second ?: message.preview
+                contentDescription = "Replying to ${if (message.outgoing) "yourself" else message.senderUsername}: $words"
             },
             Arrangement.spacedBy(6.dp),
             Alignment.CenterVertically,

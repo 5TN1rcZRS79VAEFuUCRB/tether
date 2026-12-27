@@ -385,7 +385,8 @@ impl CallWindow {
     }
 
     pub fn set_status(&self, text: Option<&str>) {
-        self.waiting_status.set_label(text.unwrap_or(""));
+        // A sentence a line.
+        self.waiting_status.set_label(&text.unwrap_or("").replace(". ", ".\n"));
         *self.status.borrow_mut() = text.map(str::to_owned);
         self.show_note();
     }
