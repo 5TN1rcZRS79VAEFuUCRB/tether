@@ -1,0 +1,351 @@
+package xyz.t3500000.tether.ui
+
+import android.net.Uri
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.content.ReceiveContentListener
+import androidx.compose.foundation.content.consume
+import androidx.compose.foundation.content.contentReceiver
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isAltPressed
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isShiftPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import xyz.t3500000.tether.Outgoing
+import xyz.t3500000.tether.Picks
+import xyz.t3500000.tether.Tether
+import xyz.t3500000.tether.core.Account
+import xyz.t3500000.tether.core.Message
+import xyz.t3500000.tether.core.MessageBody
+import xyz.t3500000.tether.core.MessageStatus
+import xyz.t3500000.tether.core.Person
+import xyz.t3500000.tether.core.TetherClient
+import xyz.t3500000.tether.look.About
+import xyz.t3500000.tether.look.Avatar
+import xyz.t3500000.tether.look.Bunch
+import xyz.t3500000.tether.look.Field
+import xyz.t3500000.tether.look.Hues
+import xyz.t3500000.tether.look.Icon
+import xyz.t3500000.tether.look.LocalMine
+import xyz.t3500000.tether.look.MainButton
+import xyz.t3500000.tether.look.QuietButton
+import xyz.t3500000.tether.look.RowButton
+import xyz.t3500000.tether.look.Shade
+import xyz.t3500000.tether.look.Sheet
+import xyz.t3500000.tether.look.Sign
+import xyz.t3500000.tether.look.SignButton
+import xyz.t3500000.tether.look.Strand
+import xyz.t3500000.tether.look.look
+import xyz.t3500000.tether.look.strandEnd
+
+/** How large your picture is beside the box. */
+private const val YOU = 38
+
+private val writtenWords = look(16.0)
+private val errorWords = look(13.0)
+private val answeringName = look(13.5, FontWeight.SemiBold)
+private val answeringWords = look(13.5)
+private val mentionWords = look(15.5, FontWeight.SemiBold)
+
+/** Where you write, at the end of the line: beside your picture, and what goes with it above. */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+internal fun Composer(
+    tether: Tether,
+    client: TetherClient,
+    you: Account,
+    field: TextFieldState,
+    error: String?,
+    /** Pictures and files pasted, dropped here, or from the keyboard, as GIFs are, go there too. */
+    picks: Picks,
+    onLook: (Outgoing) -> Unit,
+    enabled: Boolean,
+    /** Who it goes to. */
+    to: String?,
+    /** Who can be mentioned. */
+    people: List<Person>,
+    replyingTo: Message?,
+    /** Goes up when Reply is chosen: the cursor comes here. */
+    replies: Int,
+    onCancelReply: () -> Unit,
+    /** Up on a keyboard, in an empty box: change your last message. */
+    onEditLast: () -> Unit,
+    /** Running while a voice message is recorded. */
+    recorder: VoiceRecorder?,
+    onRecord: () -> Unit,
+    onCancelRecording: () -> Unit,
+    onSendRecording: () -> Unit,
+    onCamera: () -> Unit,
+    onMedia: () -> Unit,
+    onFile: () -> Unit,
+    onSend: () -> Unit,
+) {
+    val mine = LocalMine.current
+    val focus = remember { FocusRequester() }
+    val source = remember { MutableInteractionSource() }
+    val writing by source.collectIsFocusedAsState()
+    val draft = field.text.toString()
+    /** The microphone button is held down. Let go early, or slid up, it records by itself. */
+    var held by remember { mutableStateOf(false) }
+    var slid by remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(replies) {
+        if (replies > 0) runCatching { focus.requestFocus() }
+    }
+    Column(
+        Modifier.fillMaxWidth().besideTheEdges().strandEnd(mine, 13f + YOU / 2).padding(end = 10.dp, top = 4.dp, bottom = 8.dp),
+        Arrangement.spacedBy(6.dp),
+    ) {
+        val beside = Modifier.padding(start = Strand.WORDS.dp)
+        if (replyingTo != null) Answering(client, replyingTo, beside, onCancelReply)
+        if (error != null) {
+            Text(error, beside.semantics { liveRegion = LiveRegionMode.Polite }, Shade.bad, style = errorWords)
+        }
+        if (recorder == null) {
+            if (picks.any) Box(beside) { PickedRow(picks, onLook) }
+            Mentions(tether, field, people, beside)
+        }
+        Row(verticalAlignment = Alignment.Bottom) {
+            Avatar(
+                you.username, YOU.dp, rememberPicture(tether, you.userId),
+                Modifier.padding(start = (Strand.X - YOU / 2).dp, end = 6.dp, bottom = 5.dp),
+            )
+            val box = RoundedCornerShape(14.dp)
+            // The buttons stay at the bottom as the text grows.
+            Row(
+                Modifier.weight(1f).background(Shade.up, box)
+                    .border(1.5.dp, if (writing) Shade.highest else Color.Transparent, box).padding(5.dp),
+                verticalAlignment = Alignment.Bottom,
+            ) {
+                Box(Modifier.weight(1f)) {
+                    // Under the recording it's still there: the keyboard would go with it, and the button from under the finger.
+                    Row(
+                        if (recorder != null) Modifier.alpha(0f).clearAndSetSemantics {} else Modifier,
+                        verticalAlignment = Alignment.Bottom,
+                    ) {
+                        Attach(enabled, onCamera, onMedia, onFile)
+                        BasicTextField(
+                            field,
+                            Modifier.weight(1f).contentReceiver(rememberPasted(picks)).focusRequester(focus)
+                                .semantics { contentDescription = to?.let { "Message $it" } ?: "Message" }
+                                .onPreviewKeyEvent { event ->
+                                    val up = event.type == KeyEventType.KeyDown && event.key == Key.DirectionUp &&
+                                        !event.isShiftPressed && !event.isCtrlPressed && !event.isAltPressed
+                                    if (up && draft.isEmpty()) onEditLast()
+                                    up && draft.isEmpty()
+                                },
+                            enabled = enabled,
+                            textStyle = writtenWords.copy(Shade.ink),
+                            keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
+                            lineLimits = TextFieldLineLimits.MultiLine(maxHeightInLines = 6),
+                            interactionSource = source,
+                            cursorBrush = SolidColor(mine.line),
+                            decorator = { words ->
+                                Box(Modifier.heightIn(min = 38.dp).padding(horizontal = 4.dp, vertical = 8.dp), Alignment.CenterStart) {
+                                    if (draft.isEmpty()) {
+                                        Text(
+                                            to?.let { "Message $it" } ?: "Message", Modifier.clearAndSetSemantics {}, Shade.dim,
+                                            style = writtenWords, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    words()
+                                }
+                            },
+                        )
+                        if (draft.isEmpty()) {
+                            SignButton("Take Photo", Sign.Camera, room = 38.dp, tint = Shade.dim, enabled = enabled, onClick = onCamera)
+                        }
+                    }
+                    if (recorder != null) RecordingBar(recorder, held, slid, onCancelRecording, Modifier.matchParentSize())
+                }
+                if (held || recorder == null && draft.isBlank() && !picks.any) {
+                    RecordButton(recorder, held, enabled, onRecord, { held = it }, { slid = it }, onCancelRecording, onSendRecording)
+                } else {
+                    // Once everything that's meant to go is ready.
+                    val ready = recorder != null || enabled && picks.preparing.isEmpty()
+                    Box(
+                        Modifier.size(38.dp).alpha(if (ready) 1f else 0.45f).clip(RoundedCornerShape(10.dp)).background(mine.line)
+                            .clickable(enabled = ready, role = Role.Button, onClick = if (recorder != null) onSendRecording else onSend),
+                        Alignment.Center,
+                    ) { Icon(Sign.ArrowUp, "Send", tint = mine.on) }
+                }
+            }
+        }
+    }
+}
+
+/** What's pasted or dropped and isn't text is picked to send. */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun rememberPasted(picks: Picks): ReceiveContentListener {
+    val take by rememberUpdatedState(picks::add)
+    return remember {
+        ReceiveContentListener { content ->
+            val files = mutableListOf<Uri>()
+            val rest = content.consume { item -> item.uri?.takeIf { it.scheme == "content" }?.let(files::add) ?: false }
+            take(files)
+            rest
+        }
+    }
+}
+
+/** What the next message answers. */
+@Composable
+private fun Answering(client: TetherClient, message: Message, modifier: Modifier, onCancel: () -> Unit) {
+    val hue = if (message.outgoing) LocalMine.current else Hues.of(message.senderUsername)
+    Row(modifier.fillMaxWidth().heightIn(min = 36.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+        Row(
+            Modifier.weight(1f).clearAndSetSemantics {
+                contentDescription = "Replying to ${if (message.outgoing) "yourself" else message.senderUsername}: ${message.preview}"
+            },
+            Arrangement.spacedBy(6.dp),
+            Alignment.CenterVertically,
+        ) {
+            Icon(Sign.Reply, null, Modifier.padding(end = 2.dp), hue.line, 16.dp)
+            Text(
+                if (message.outgoing) "You" else message.senderUsername, color = hue.line, style = answeringName,
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
+            (message.body as? MessageBody.Attachment)?.attachment?.takeIf { it.mime.startsWith("image/") }
+                ?.let { QuotedPicture(client, it, 24.dp) }
+            About(message.preview, answeringWords, Shade.dim)
+        }
+        SignButton("Cancel Reply", Sign.X, across = 18.dp, room = 36.dp, tint = Shade.dim, onClick = onCancel)
+    }
+}
+
+/** "@" and the start of a name, right before the cursor: whom it could be. */
+@Composable
+private fun Mentions(tether: Tether, field: TextFieldState, people: List<Person>, modifier: Modifier) {
+    val draft = field.text.toString()
+    val typed = draft.take(field.selection.start)
+    val start = NAME_STARTS.find(typed)?.groupValues?.get(1)?.lowercase() ?: return
+    if (!field.selection.collapsed) return
+    val meant = people.filter { it.username.startsWith(start) && it.username != start }.take(5)
+    if (meant.isEmpty()) return
+    Column(modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Shade.higher)) {
+        meant.forEach { person ->
+            Row(
+                Modifier.fillMaxWidth().clickable(role = Role.Button) {
+                    val before = typed.dropLast(start.length) + person.username + " "
+                    field.edit {
+                        replace(0, length, before + draft.drop(typed.length).trimStart())
+                        selection = TextRange(before.length)
+                    }
+                }.heightIn(min = 44.dp).padding(horizontal = 10.dp),
+                Arrangement.spacedBy(10.dp),
+                Alignment.CenterVertically,
+            ) {
+                Avatar(person.username, 28.dp, rememberPicture(tether, person.userId))
+                Text(
+                    person.username, color = Hues.of(person.username).line, style = mentionWords, maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+private val NAME_STARTS = Regex("(?:^|\\s)@([A-Za-z0-9_.]*)$")
+
+/** What to add to a message. */
+@Composable
+private fun RowScope.Attach(enabled: Boolean, onCamera: () -> Unit, onMedia: () -> Unit, onFile: () -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Box(
+        Modifier.align(Alignment.Bottom).size(40.dp, 38.dp).clip(RoundedCornerShape(10.dp))
+            .clickable(enabled = enabled, role = Role.Button) { open = true },
+        Alignment.Center,
+    ) { Icon(Sign.Plus, "Send a File", tint = Shade.dim, across = 22.dp) }
+    if (open) {
+        Sheet({ open = false }) { close ->
+            Bunch {
+                RowButton("Take Photo", Sign.Camera) { close(onCamera) }
+                RowButton("Photos and Videos", Sign.Image) { close(onMedia) }
+                RowButton("File", Sign.Folder) { close(onFile) }
+            }
+        }
+    }
+}
+
+/** Yours, text, and sent (or on its way). */
+internal fun editable(message: Message): Boolean =
+    message.outgoing && message.body is MessageBody.Text && message.status != MessageStatus.FAILED
+
+/**
+ * Changing a message where it is. On a keyboard, Enter saves, Shift+Enter
+ * starts a new line and Escape puts it back.
+ */
+@Composable
+internal fun EditBox(original: String, onSave: (String) -> Unit, onCancel: () -> Unit) {
+    var field by remember { mutableStateOf(TextFieldValue(original, TextRange(original.length))) }
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
+    Column(Modifier.fillMaxWidth().padding(vertical = 4.dp), Arrangement.spacedBy(8.dp)) {
+        Field(
+            field, { field = it }, "Edit Message",
+            Modifier.focusRequester(focus).onPreviewKeyEvent { event ->
+                if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                when {
+                    event.key == Key.Enter && !event.isShiftPressed -> { onSave(field.text); true }
+                    event.key == Key.Escape -> { onCancel(); true }
+                    else -> false
+                }
+            },
+            lines = 10,
+        )
+        Row(Modifier.align(Alignment.End), Arrangement.spacedBy(8.dp)) {
+            QuietButton("Cancel", small = true, onClick = onCancel)
+            MainButton("Save", small = true) { onSave(field.text) }
+        }
+    }
+}

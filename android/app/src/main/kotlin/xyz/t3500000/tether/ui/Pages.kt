@@ -22,7 +22,6 @@ import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
@@ -68,7 +67,6 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.Dispatchers
@@ -85,7 +83,9 @@ import xyz.t3500000.tether.core.Person
 import xyz.t3500000.tether.core.TetherClient
 import xyz.t3500000.tether.look.Avatar
 import xyz.t3500000.tether.look.Icon
+import xyz.t3500000.tether.look.Shade
 import xyz.t3500000.tether.look.Sign
+import xyz.t3500000.tether.look.look
 
 /** For what sits at the bottom of a page: over the keyboard and the system's buttons, and beside the camera. */
 @Composable
@@ -762,13 +762,12 @@ fun ColumnScope.OfflineBar(tether: Tether) {
     }
     AnimatedVisibility(shown) {
         Row(
-            Modifier.fillMaxWidth().padding(bottom = 8.dp)
-                .background(MaterialTheme.colorScheme.surfaceContainerHighest).padding(horizontal = 16.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            Modifier.fillMaxWidth().background(Shade.up).padding(horizontal = 14.dp, vertical = 8.dp),
+            Arrangement.spacedBy(9.dp, Alignment.CenterHorizontally),
+            Alignment.CenterVertically,
         ) {
-            Icon(Sign.WifiOff, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-            Text("No connection. Messages go once it's back.", style = MaterialTheme.typography.bodyMedium)
+            Icon(Sign.WifiOff, null, tint = Shade.warned, across = 17.dp)
+            Text("No connection. Messages go once it's back.", color = Shade.warned, style = look(13.5))
         }
     }
 }
@@ -785,34 +784,5 @@ internal fun IconRow(text: String, icon: Sign, onClick: () -> Unit) {
             Icon(icon, null, tint = MaterialTheme.colorScheme.onPrimaryContainer)
         }
         Text(text, style = MaterialTheme.typography.bodyLarge)
-    }
-}
-
-/** What to add to a message, as big buttons in reach of a thumb. */
-@Composable
-fun AttachSheet(onDone: () -> Unit, onCamera: () -> Unit, onMedia: () -> Unit, onFile: () -> Unit) {
-    BottomSheet(onDone) { close ->
-        Row(
-            Modifier.fillMaxWidth().widthIn(max = 480.dp).padding(horizontal = 24.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.SpaceEvenly,
-        ) {
-            AttachButton("Camera", Sign.Camera) { close(onCamera) }
-            AttachButton("Photos", Sign.Image) { close(onMedia) }
-            AttachButton("File", Sign.FileText) { close(onFile) }
-        }
-    }
-}
-
-@Composable
-private fun AttachButton(text: String, icon: Sign, onClick: () -> Unit) {
-    Column(
-        Modifier.clip(MaterialTheme.shapes.large).clickable(role = Role.Button, onClick = onClick).padding(horizontal = 16.dp, vertical = 12.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Box(Modifier.size(60.dp).background(MaterialTheme.colorScheme.primaryContainer, CircleShape), contentAlignment = Alignment.Center) {
-            Icon(icon, null, Modifier.size(28.dp), tint = MaterialTheme.colorScheme.onPrimaryContainer)
-        }
-        Text(text, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }

@@ -17,8 +17,10 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.vector.toPath
+import androidx.compose.ui.unit.LayoutDirection
 import kotlin.math.PI
 import kotlin.math.atan2
 import kotlin.math.ceil
@@ -32,6 +34,12 @@ fun corner(high: Float) = min(high * 0.17f, 16f)
 
 /** What's drawn in here is in dp. */
 fun DrawScope.inDp(draw: DrawScope.() -> Unit) = scale(density, Offset.Zero, draw)
+
+/** The same, from the side that lines of text begin at. */
+fun DrawScope.alongside(draw: DrawScope.() -> Unit) {
+    if (layoutDirection == LayoutDirection.Ltr) inDp(draw)
+    else scale(-density, density, Offset(size.width / 2, 0f)) { translate(size.width / 2 * (1 - 1 / density)) { draw() } }
+}
 
 /** Everything a line is drawn with, kept from one picture to the next. All of it is to be used `inDp`. */
 class LineBrush(private val line: Line) {

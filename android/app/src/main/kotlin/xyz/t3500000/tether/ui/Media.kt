@@ -20,13 +20,14 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
@@ -39,8 +40,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.compositionLocalOf
@@ -58,7 +57,9 @@ import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.painter.BitmapPainter
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.LinkAnnotation
@@ -68,6 +69,7 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withLink
@@ -94,7 +96,10 @@ import xyz.t3500000.tether.core.TextSpan
 import xyz.t3500000.tether.core.formatText
 import xyz.t3500000.tether.firstFrame
 import xyz.t3500000.tether.look.Icon
+import xyz.t3500000.tether.look.LocalMine
+import xyz.t3500000.tether.look.Shade
 import xyz.t3500000.tether.look.Sign
+import xyz.t3500000.tether.look.look
 
 /** Files up to this size are fetched without asking. */
 val INLINE_LIMIT = 20_000_000uL
@@ -244,7 +249,7 @@ fun Picture(
         failed = value == null
     }
     val room = (if (page != null) Modifier.size(page) else Modifier.chatSize(attachment, image))
-        ?.clip(RoundedCornerShape(12.dp))
+        ?.clip(RoundedCornerShape(13.dp))
     val loaded = image
     if (loaded != null && room != null) {
         Image(
@@ -255,8 +260,8 @@ fun Picture(
         )
     } else if (room != null && !failed) {
         // Its room until it's here, so nothing moves when it comes.
-        Box(room.background(MaterialTheme.colorScheme.surfaceVariant), contentAlignment = Alignment.Center) {
-            rememberFetched(client, attachment)?.let { FetchRing(it, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+        Box(room.background(Shade.up), contentAlignment = Alignment.Center) {
+            rememberFetched(client, attachment)?.let { FetchRing(it, color = Shade.dim) }
         }
     } else {
         otherwise()
@@ -279,10 +284,8 @@ internal fun rememberSmall(client: TetherClient, attachment: Attachment): ImageB
 
 /** A picture as a small square, beside what answers it. */
 @Composable
-internal fun QuotedPicture(client: TetherClient, attachment: Attachment) {
-    val square = Modifier.padding(end = 8.dp).size(36.dp).clip(RoundedCornerShape(6.dp))
-        .background(MaterialTheme.colorScheme.surfaceVariant)
-    Box(square) {
+internal fun QuotedPicture(client: TetherClient, attachment: Attachment, across: Dp) {
+    Box(Modifier.size(across).clip(RoundedCornerShape(5.dp)).background(Shade.higher)) {
         rememberSmall(client, attachment)?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
     }
 }
@@ -312,8 +315,8 @@ fun VideoMessage(client: TetherClient, attachment: Attachment, onOpen: () -> Uni
     val room = if (page != null) Modifier.size(page) else Modifier.chatSize(attachment, poster) ?: Modifier.size(240.dp, 135.dp)
     Box(
         Modifier
-            .clip(RoundedCornerShape(12.dp))
-            .background(Color(0xFF262626))
+            .clip(RoundedCornerShape(13.dp))
+            .background(Shade.up)
             .combinedClickable(onClickLabel = "play it", onLongClickLabel = "open its menu", onLongClick = onLongPress, onClick = onOpen)
             .semantics { contentDescription = attachment.spoken },
         contentAlignment = Alignment.Center,
@@ -324,23 +327,27 @@ fun VideoMessage(client: TetherClient, attachment: Attachment, onOpen: () -> Uni
         // One that waits for a tap says how much there is to fetch.
         val note = attachment.durationMs?.let { formatDuration(it.toLong()) }
             ?: if (attachment.size >= INLINE_LIMIT && poster == null) size(attachment.size) else null
-        note?.let {
-            Text(
-                it,
-                Modifier.align(Alignment.BottomStart).padding(8.dp)
-                    .background(Color.Black.copy(alpha = 0.6f), CircleShape).padding(horizontal = 8.dp, vertical = 2.dp),
-                color = Color.White,
-                style = MaterialTheme.typography.labelSmall,
-            )
-        }
+        note?.let { OnPicture(it, Modifier.align(Alignment.BottomStart)) }
     }
 }
+
+/** Something short in the corner of a picture. */
+@Composable
+internal fun OnPicture(text: String, modifier: Modifier) {
+    Box(
+        modifier.padding(8.dp).background(Color.Black.copy(alpha = 0.55f), RoundedCornerShape(7.dp)).heightIn(min = 21.dp).padding(horizontal = 7.dp),
+        contentAlignment = Alignment.Center,
+    ) { Text(text, color = Color.White, style = onPictureWords, maxLines = 1) }
+}
+
+private val onPictureWords = look(12.0, FontWeight.SemiBold).copy(fontFeatureSettings = "tnum")
 
 /** What says a picture is a video. */
 @Composable
 internal fun PlayMark(size: Dp = 54.dp) {
-    Box(Modifier.size(size).background(Color.Black.copy(alpha = 0.6f), CircleShape), contentAlignment = Alignment.Center) {
-        Icon(Sign.Play, null, Modifier.size(size / 2), tint = Color.White)
+    Box(Modifier.size(size).background(Color.Black.copy(alpha = 0.55f), CircleShape), contentAlignment = Alignment.Center) {
+        // Its middle isn't where it looks to be.
+        Icon(Sign.Play, null, Modifier.offset(x = size * 0.03f), Color.White, size * 0.44f)
     }
 }
 
@@ -381,28 +388,17 @@ fun FormattedText(text: String) {
     val names = LocalNames.current
     val blocks = remember(text, names) { formatText(text, names.people) }
     val uris = LocalUriHandler.current
-    val colors = MaterialTheme.colorScheme
-    val linkStyle = TextLinkStyles(SpanStyle(colors.primary, textDecoration = TextDecoration.Underline))
-    val codeStyle = SpanStyle(fontFamily = FontFamily.Monospace, background = colors.surfaceVariant)
-    val body = MaterialTheme.typography.bodyLarge
+    val mine = LocalMine.current
+    val linkStyle = TextLinkStyles(SpanStyle(mine.line, textDecoration = TextDecoration.Underline))
+    val codeStyle = SpanStyle(fontFamily = FontFamily.Monospace, background = Shade.up)
     fun styled(spans: List<TextSpan>) = buildAnnotatedString {
         spans.forEach { span ->
-            val decorations = listOfNotNull(
-                TextDecoration.LineThrough.takeIf { span.strike },
-            )
             val style = SpanStyle(
                 fontWeight = if (span.bold) FontWeight.Bold else null,
                 fontStyle = if (span.italic) FontStyle.Italic else null,
-                textDecoration = if (decorations.isEmpty()) null else TextDecoration.combine(decorations),
-            ).merge(if (span.code) codeStyle else null).merge(
-                when {
-                    !span.mention -> null
-                    // You're the one to look: marked, not just coloured.
-                    span.text.drop(1).equals(names.me, ignoreCase = true) ->
-                        SpanStyle(colors.onPrimaryContainer, fontWeight = FontWeight.Medium, background = colors.primaryContainer)
-                    else -> SpanStyle(colors.primary, fontWeight = FontWeight.Medium)
-                },
-            )
+                textDecoration = if (span.strike) TextDecoration.LineThrough else null,
+            ).merge(if (span.code) codeStyle else null)
+                .merge(if (span.mention) SpanStyle(mine.line, fontWeight = FontWeight.SemiBold) else null)
             withStyle(style) {
                 val link = span.link
                 if (link != null) {
@@ -413,87 +409,84 @@ fun FormattedText(text: String) {
             }
         }
     }
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
         blocks.forEach { block ->
             when (block) {
-                is TextBlock.Paragraph -> Text(styled(block.spans), style = body)
-                is TextBlock.Code -> Surface(color = colors.surfaceVariant, shape = RoundedCornerShape(6.dp)) {
-                    Text(
-                        block.text,
-                        style = body.copy(fontFamily = FontFamily.Monospace, fontSize = body.fontSize * 0.9f),
-                        modifier = Modifier.horizontalScroll(rememberScrollState()).padding(8.dp),
-                        softWrap = false,
-                    )
-                }
+                is TextBlock.Paragraph -> Text(styled(block.spans), style = said)
+                is TextBlock.Code -> Text(
+                    block.text,
+                    Modifier.fillMaxWidth().background(Shade.up, RoundedCornerShape(10.dp)).horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 11.dp, vertical = 9.dp),
+                    style = codeWords,
+                    softWrap = false,
+                )
                 is TextBlock.Quote -> Row(Modifier.height(IntrinsicSize.Min)) {
-                    Box(Modifier.width(3.dp).fillMaxHeight().background(colors.outline, RoundedCornerShape(2.dp)))
-                    Text(styled(block.spans), style = body, color = colors.onSurfaceVariant, modifier = Modifier.padding(start = 8.dp))
+                    Box(Modifier.width(3.dp).fillMaxHeight().background(Shade.highest, RoundedCornerShape(1.5.dp)))
+                    Text(styled(block.spans), Modifier.padding(start = 10.dp), Shade.dim, style = said)
                 }
-                is TextBlock.Item -> Row(Modifier.padding(start = (block.indent.toInt() * 16).dp)) {
-                    Text(block.marker, style = body, color = colors.onSurfaceVariant, modifier = Modifier.padding(end = 6.dp))
-                    Text(styled(block.spans), style = body)
+                is TextBlock.Item -> Row(Modifier.padding(start = (block.indent.toInt() * 16).dp), Arrangement.spacedBy(7.dp)) {
+                    Text(block.marker, color = Shade.dim, style = said)
+                    Text(styled(block.spans), style = said)
                 }
             }
         }
     }
 }
+
+private val said = look(16.0)
+private val codeWords = said.copy(fontFamily = FontFamily.Monospace, fontSize = 14.sp)
 
 /** What a link leads to. The sender's device looked; this one doesn't. */
 @Composable
 fun LinkCard(client: TetherClient, link: LinkPreview) {
     val uris = LocalUriHandler.current
-    val dim = MaterialTheme.colorScheme.onSurfaceVariant
-    Column(Modifier.padding(vertical = 4.dp).widthIn(max = 300.dp)) {
-        link.title?.let { title ->
-            // The address is the message's own; the rest is what the sender said it is.
-            val host = link.url.toUri().host.orEmpty().removePrefix("www.")
-            val site = link.site?.takeIf { !it.equals(host, ignoreCase = true) }
-            Surface(
-                onClick = { runCatching { uris.openUri(link.url) } },
-                shape = RoundedCornerShape(12.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                modifier = Modifier.padding(bottom = 4.dp),
-            ) {
-                Column(Modifier.padding(12.dp)) {
-                    Text(listOfNotNull(site, host).joinToString(" · "), style = MaterialTheme.typography.labelSmall, color = dim, maxLines = 1)
-                    Text(title, style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    link.description?.let {
-                        Text(it, style = MaterialTheme.typography.bodySmall, color = dim, maxLines = 3, overflow = TextOverflow.Ellipsis)
-                    }
-                }
-            }
-        }
-        link.media?.takeIf { it.size < INLINE_LIMIT }?.let {
-            val open = LocalViewer.current
-            if (it.mime.startsWith("video/")) VideoMessage(client, it, { open(Sight(it)) }) else Picture(client, it, { open(Sight(it)) })
-        }
+    val open = LocalViewer.current
+    val media = link.media?.takeIf { it.size < INLINE_LIMIT }
+    val picture = @Composable {
+        media?.let { if (it.mime.startsWith("video/")) VideoMessage(client, it, { open(Sight(it)) }) else Picture(client, it, { open(Sight(it)) }) }
+    }
+    val title = link.title
+    if (title == null) {
+        Box(Modifier.padding(vertical = 4.dp)) { picture() }
+        return
+    }
+    // The address is the message's own; the rest is what the sender said it is.
+    val host = link.url.toUri().host.orEmpty().removePrefix("www.")
+    val site = link.site?.takeIf { !it.equals(host, ignoreCase = true) }
+    Column(
+        Modifier.padding(vertical = 4.dp).widthIn(max = 330.dp).clip(RoundedCornerShape(13.dp)).background(Shade.up)
+            .clickable(onClickLabel = "open it") { runCatching { uris.openUri(link.url) } }.padding(12.dp),
+        Arrangement.spacedBy(2.dp),
+    ) {
+        Text(listOfNotNull(site, host).joinToString(" · "), color = Shade.dim, style = siteWords, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(title, style = linkTitle, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        link.description?.let { Text(it, color = Shade.dim, style = linkWords, maxLines = 3, overflow = TextOverflow.Ellipsis) }
+        if (media != null) Box(Modifier.padding(top = 8.dp)) { picture() }
     }
 }
+
+private val siteWords = look(12.5)
+private val linkTitle = look(15.0, FontWeight.SemiBold)
+private val linkWords = look(13.5)
 
 /** What's picked to send, waiting above the box: tap one to see it, or × to take it out. */
 @Composable
 fun PickedRow(picks: Picks, onLook: (Outgoing) -> Unit) {
-    LazyRow(
-        Modifier.fillMaxWidth().padding(top = 8.dp),
-        contentPadding = PaddingValues(horizontal = 16.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
+    LazyRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         items(picks.ready) { item ->
-            Box(Modifier.size(72.dp).clip(RoundedCornerShape(10.dp)).clickable { onLook(item) }) {
+            Box(Modifier.size(72.dp).clip(RoundedCornerShape(11.dp)).background(Shade.up).clickable { onLook(item) }, Alignment.Center) {
                 val preview = item.preview
                 if (preview != null) {
                     Image(preview, item.name, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-                    if (item.mime.startsWith("video/")) {
-                        Icon(Sign.Play, "Video", Modifier.align(Alignment.Center), tint = Color.White)
-                    }
+                    if (item.mime.startsWith("video/")) Icon(Sign.Play, "Video", tint = Color.White, across = 24.dp)
                 } else {
-                    Surface(color = MaterialTheme.colorScheme.surfaceVariant, modifier = Modifier.fillMaxSize()) {
+                    Column(Modifier.padding(4.dp), Arrangement.spacedBy(3.dp), Alignment.CenterHorizontally) {
+                        Icon(Sign.FileText, null, tint = LocalMine.current.line, across = 20.dp)
+                        // As small as it must be here, whatever size text has.
+                        val small = with(LocalDensity.current) { 11.dp.toSp() }
                         Text(
-                            item.name,
-                            Modifier.padding(4.dp),
-                            style = MaterialTheme.typography.labelSmall,
-                            maxLines = 3,
-                            overflow = TextOverflow.Ellipsis,
+                            item.name, color = Shade.dim, textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                            style = look(11.0).copy(fontSize = small, lineHeight = small * 1.2f),
                         )
                     }
                 }
@@ -501,11 +494,8 @@ fun PickedRow(picks: Picks, onLook: (Outgoing) -> Unit) {
             }
         }
         items(picks.preparing) { item ->
-            Box(
-                Modifier.size(72.dp).clip(RoundedCornerShape(10.dp)).background(MaterialTheme.colorScheme.surfaceVariant),
-                contentAlignment = Alignment.Center,
-            ) {
-                FetchRing(item.part, Modifier.size(36.dp), MaterialTheme.colorScheme.onSurfaceVariant)
+            Box(Modifier.size(72.dp).clip(RoundedCornerShape(11.dp)).background(Shade.up), Alignment.Center) {
+                FetchRing(item.part, Modifier.size(36.dp), Shade.dim)
                 TakeOut("Stop", Modifier.align(Alignment.TopEnd)) { item.stop() }
             }
         }
@@ -514,11 +504,11 @@ fun PickedRow(picks: Picks, onLook: (Outgoing) -> Unit) {
 
 @Composable
 private fun TakeOut(label: String, modifier: Modifier, onClick: () -> Unit) {
-    Box(
-        modifier.padding(2.dp).size(24.dp).background(Color.Black.copy(alpha = 0.6f), CircleShape).clickable(onClick = onClick),
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(Sign.X, label, Modifier.size(16.dp), tint = Color.White)
+    // Easier to hit than it looks.
+    Box(modifier.size(34.dp).clickable(interactionSource = null, indication = null, role = Role.Button, onClick = onClick).padding(4.dp), Alignment.TopEnd) {
+        Box(Modifier.size(22.dp).background(Color.Black.copy(alpha = 0.65f), CircleShape), Alignment.Center) {
+            Icon(Sign.X, label, tint = Color.White, across = 15.dp)
+        }
     }
 }
 

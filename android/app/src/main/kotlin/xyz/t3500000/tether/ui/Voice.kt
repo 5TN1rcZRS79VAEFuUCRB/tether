@@ -12,7 +12,6 @@ import android.media.MediaRecorder
 import android.os.Build
 import android.os.SystemClock
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -21,21 +20,18 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.requiredSize
+import androidx.compose.foundation.layout.requiredWidth
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.FilledIconButton
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Slider
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -51,9 +47,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerInputChange
@@ -67,6 +62,8 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.core.content.edit
@@ -80,8 +77,17 @@ import kotlinx.coroutines.withContext
 import xyz.t3500000.tether.CoreSource
 import xyz.t3500000.tether.core.Attachment
 import xyz.t3500000.tether.core.TetherClient
+import xyz.t3500000.tether.look.Hue
 import xyz.t3500000.tether.look.Icon
+import xyz.t3500000.tether.look.Levels
+import xyz.t3500000.tether.look.LocalMine
+import xyz.t3500000.tether.look.RecordingDot
+import xyz.t3500000.tether.look.Shade
 import xyz.t3500000.tether.look.Sign
+import xyz.t3500000.tether.look.SignButton
+import xyz.t3500000.tether.look.Wave
+import xyz.t3500000.tether.look.look
+import xyz.t3500000.tether.look.speaker
 
 /** Recordings shorter than this are taken as a slip and dropped. */
 const val SHORTEST_RECORDING_MS = 700L
@@ -355,7 +361,7 @@ fun formatDuration(milliseconds: Long): String {
     return "%d:%02d".format(seconds / 60, seconds % 60)
 }
 
-/** In place of the message box while it records: for how long, whether it hears you, and the way out. */
+/** Over the message box while it records: for how long, whether it hears you, and the way out. */
 @Composable
 internal fun RecordingBar(
     recorder: VoiceRecorder,
@@ -376,44 +382,34 @@ internal fun RecordingBar(
             delay(80)
         }
     }
-    val red = MaterialTheme.colorScheme.error
     val time = formatDuration(elapsed)
-    Row(modifier.heightIn(min = 56.dp), verticalAlignment = Alignment.CenterVertically) {
-        if (!held) IconButton(onCancel) { Icon(Sign.Trash2, "Throw Away the Recording") }
-        Box(Modifier.padding(start = if (held) 16.dp else 4.dp).size(10.dp).background(red, CircleShape))
-        Text(
-            time,
-            Modifier.padding(horizontal = 10.dp).semantics { contentDescription = "Recording, $time" },
-            style = MaterialTheme.typography.bodyLarge.copy(fontFeatureSettings = "tnum"),
-        )
-        val color = MaterialTheme.colorScheme.primary
-        Canvas(Modifier.weight(1f).height(32.dp)) {
-            // The newest at the right, moving to the left.
-            val step = 5.dp.toPx()
-            val thick = 3.dp.toPx()
-            levels.asReversed().forEachIndexed { index, level ->
-                val x = size.width - thick / 2 - index * step
-                if (x < 0f) return@forEachIndexed
-                val tall = (size.height - thick) * level / 2
-                drawLine(color, Offset(x, size.height / 2 - tall), Offset(x, size.height / 2 + tall), thick, StrokeCap.Round)
-            }
-        }
+    val turn = if (LocalLayoutDirection.current == LayoutDirection.Rtl) -1 else 1
+    Row(
+        // What's under it is still there, but not to be tapped.
+        modifier.pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent().changes.forEach { it.consume() } } },
+        Arrangement.spacedBy(10.dp), Alignment.CenterVertically,
+    ) {
+        if (held) Box(Modifier.width(40.dp), Alignment.Center) { RecordingDot() }
+        else SignButton("Throw Away the Recording", Sign.Trash2, across = 20.dp, room = 40.dp, tint = Shade.bad, onClick = onCancel)
+        Text(time, Modifier.semantics { contentDescription = "Recording, $time" }, Shade.dim, style = timeWords, maxLines = 1)
         if (held) {
             Row(
-                Modifier.graphicsLayer {
-                    translationX = -slid * 48.dp.toPx()
-                    alpha = 1f - 0.7f * slid
-                }.padding(start = 12.dp, end = 20.dp),
-                verticalAlignment = Alignment.CenterVertically,
+                Modifier.weight(1f).graphicsLayer {
+                    translationX = -60.dp.toPx() * slid * turn
+                    alpha = 1f - slid
+                }.padding(end = 20.dp),
+                Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally), Alignment.CenterVertically,
             ) {
-                Icon(Sign.ChevronLeft, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                Text("Slide to cancel", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium, maxLines = 1)
+                Icon(Sign.ChevronLeft, null, tint = Shade.dim, across = 16.dp)
+                Text("Slide to Cancel", color = Shade.dim, style = timeWords, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-        }
+        } else Levels(levels, Modifier.weight(1f).padding(end = 10.dp))
     }
 }
 
-/** As many as fit on the widest phone. */
+private val timeWords = look(14.0).copy(fontFeatureSettings = "tnum")
+
+/** As many as fit on the widest screen. */
 private const val LEVELS = 160
 
 /** Let go sooner than this, it was a tap. */
@@ -448,7 +444,7 @@ internal fun RecordButton(
     val place = remember { arrayOfNulls<LayoutCoordinates>(1) }
     fun PointerInputChange.onScreen() = place[0]?.takeIf { it.isAttached }?.localToRoot(position) ?: position
     Box(
-        modifier.size(48.dp).onPlaced { place[0] = it }.pointerInput(enabled, away) {
+        modifier.size(38.dp).onPlaced { place[0] = it }.pointerInput(enabled, away) {
             if (!enabled) return@pointerInput
             awaitEachGesture {
                 // Before the button gets it, which is there for keyboards and screen readers.
@@ -492,23 +488,25 @@ internal fun RecordButton(
         if (recording) {
             // Over the messages, out of the way of the finger.
             Column(
-                Modifier.offset(y = (-90).dp).requiredSize(40.dp, 76.dp)
-                    .background(MaterialTheme.colorScheme.surfaceContainerHigh, CircleShape).padding(vertical = 10.dp),
-                Arrangement.SpaceBetween,
+                Modifier.offset(y = (-90).dp).requiredWidth(38.dp).background(Shade.higher, CircleShape).padding(vertical = 11.dp),
+                Arrangement.spacedBy(8.dp),
                 Alignment.CenterHorizontally,
             ) {
-                Icon(Sign.LockKeyhole, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                Icon(Sign.ChevronUp, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                Icon(Sign.LockKeyhole, null, tint = Shade.dim, across = 18.dp)
+                Icon(Sign.ChevronUp, null, tint = Shade.dim, across = 14.dp)
             }
         }
-        FilledIconButton(
-            onRecord,
-            Modifier.size(48.dp).graphicsLayer {
-                scaleX = 1f + 0.3f * large
+        val mine = LocalMine.current
+        Box(
+            Modifier.requiredSize(38.dp).graphicsLayer {
+                scaleX = 0.6f + 1.1f * large
                 scaleY = scaleX
-            },
-            enabled = enabled,
-        ) { Icon(Sign.Mic, "Record a Voice Message") }
+                alpha = large
+            }.background(mine.line, CircleShape),
+        )
+        SignButton(
+            "Record a Voice Message", Sign.Mic, room = 38.dp, tint = lerp(Shade.dim, mine.on, large), enabled = enabled, onClick = onRecord,
+        )
     }
 }
 
@@ -534,59 +532,50 @@ fun VoiceMessage(client: TetherClient, attachment: Attachment) {
         }
     }
 
-    Surface(Modifier.padding(vertical = 2.dp), RoundedCornerShape(16.dp), MaterialTheme.colorScheme.surfaceContainerHigh) {
-    Row(Modifier.padding(start = 8.dp, end = 12.dp, top = 8.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-        FilledIconButton(onClick = { if (mine) Playback.toggleVoice() else Playback.playVoice(context, client, attachment) }) {
-            Icon(if (playing) Sign.Pause else Sign.Play, if (playing) "Pause" else "Play")
-        }
-        Column(Modifier.padding(start = 4.dp).width(220.dp)) {
-            Slider(
-                value = (dragging ?: position.toFloat()).coerceIn(0f, length.coerceAtLeast(1).toFloat()),
-                onValueChange = { dragging = it },
-                onValueChangeFinished = {
-                    val to = dragging?.toInt() ?: 0
-                    dragging = null
-                    // Moving it plays from there.
-                    if (mine) Playback.seekVoice(to) else Playback.playVoice(context, client, attachment, to)
-                },
-                valueRange = 0f..length.coerceAtLeast(1).toFloat(),
-                modifier = Modifier.height(28.dp).semantics { contentDescription = "Where it's at" },
+    val hue = speaker
+    fun part(milliseconds: Float) = if (length > 0) (milliseconds / length).coerceIn(0f, 1f) else 0f
+    val at = dragging ?: position.toFloat()
+    // As tall with the speed as without, so nothing moves.
+    Row(Modifier.padding(vertical = 2.dp).heightIn(min = 40.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+        Box(
+            Modifier.size(36.dp).clip(CircleShape).background(hue.middle)
+                .clickable(role = Role.Button) { if (mine) Playback.toggleVoice() else Playback.playVoice(context, client, attachment) },
+            Alignment.Center,
+        ) {
+            Icon(
+                if (playing) Sign.Pause else Sign.Play, if (playing) "Pause" else "Play",
+                if (playing) Modifier else Modifier.offset(x = 1.dp), hue.line, 17.dp,
             )
-            val at = dragging?.toLong() ?: position.toLong()
-            // As tall with the speed as without, so nothing moves.
-            Row(Modifier.fillMaxWidth().height(28.dp).padding(start = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    if (mine || dragging != null) "${formatDuration(at)} / ${formatDuration(length.toLong())}" else formatDuration(length.toLong()),
-                    Modifier.weight(1f),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                if (mine) SpeedButton()
-            }
         }
-    }
+        Wave(
+            part(at), hue, Modifier.weight(1f, fill = false).widthIn(max = 190.dp).fillMaxWidth(),
+            onMove = { dragging = it * length },
+            onEnd = {
+                dragging = null
+                // Moving it plays from there.
+                val to = (it * length).toInt()
+                if (mine) Playback.seekVoice(to) else Playback.playVoice(context, client, attachment, to)
+            },
+        )
+        Text(
+            if (mine || dragging != null) "${formatDuration(at.toLong())} / ${formatDuration(length.toLong())}" else formatDuration(length.toLong()),
+            color = Shade.dim, style = lengthWords, maxLines = 1, softWrap = false,
+        )
+        if (mine) SpeedButton(hue)
     }
 }
 
+private val lengthWords = look(13.0).copy(fontFeatureSettings = "tnum")
+private val speedWords = look(13.0, FontWeight.SemiBold)
+
 /** How fast it plays; a tap goes on to the next speed. */
 @Composable
-private fun SpeedButton() {
+private fun SpeedButton(hue: Hue) {
     val shown = if (Playback.speed == 1.5f) "1.5×" else "${Playback.speed.toInt()}×"
     Box(
-        Modifier
-            .size(52.dp, 28.dp)
-            .clip(CircleShape)
+        Modifier.clip(RoundedCornerShape(9.dp)).background(hue.middle)
             .clickable(onClickLabel = "Change", role = Role.Button, onClick = Playback::nextSpeed)
-            .semantics { contentDescription = "Speed $shown" }
-            .padding(vertical = 2.dp)
-            .background(MaterialTheme.colorScheme.secondaryContainer, CircleShape),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            shown,
-            Modifier.clearAndSetSemantics {},
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSecondaryContainer,
-        )
-    }
+            .semantics { contentDescription = "Speed $shown" }.defaultMinSize(40.dp, 27.dp).padding(horizontal = 6.dp),
+        Alignment.Center,
+    ) { Text(shown, Modifier.clearAndSetSemantics {}, hue.line, style = speedWords, maxLines = 1) }
 }

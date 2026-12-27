@@ -128,6 +128,17 @@ fun AnnotatedString.Builder.appendAbout(words: String, colour: Color): Map<Strin
     )
 }
 
+/** The core's words about a message, in as few lines. */
+@Composable
+fun About(words: String, style: TextStyle, colour: Color, modifier: Modifier = Modifier, lines: Int = 1) {
+    val (text, signs) = remember(words, colour) {
+        val whole = AnnotatedString.Builder()
+        val signs = whole.appendAbout(words, colour)
+        whole.toAnnotatedString() to signs
+    }
+    Text(text, modifier, colour, style = style, maxLines = lines, overflow = TextOverflow.Ellipsis, inlineContent = signs)
+}
+
 /** Only a sign to tap, with room around it for a finger. */
 @Composable
 fun SignButton(
@@ -220,12 +231,14 @@ private fun words() = buttonWords
 /** Their picture, or their initials in the colour that goes with the name. Their name is beside it, for screen readers. */
 @Composable
 fun Avatar(name: String, size: Dp, picture: ImageBitmap? = null, modifier: Modifier = Modifier) {
+    val hue = Hues.of(name)
+    val round = modifier.size(size).clip(CircleShape).background(hue.high)
     if (picture != null) {
-        Image(picture, null, modifier.size(size).clip(CircleShape), contentScale = ContentScale.Crop)
+        // Some are see-through in places.
+        Image(picture, null, round, contentScale = ContentScale.Crop)
         return
     }
-    val hue = Hues.of(name)
-    Box(modifier.size(size).clip(CircleShape).background(hue.high).clearAndSetSemantics {}, contentAlignment = Alignment.Center) {
+    Box(round.clearAndSetSemantics {}, contentAlignment = Alignment.Center) {
         // As large as the circle asks for, whatever size text has.
         val high = with(LocalDensity.current) { (size * 0.42f).toSp() }
         Text(

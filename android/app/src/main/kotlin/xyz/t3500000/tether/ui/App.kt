@@ -65,7 +65,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -118,15 +117,14 @@ import xyz.t3500000.tether.calls.Calls
 import xyz.t3500000.tether.core.ConversationState
 import xyz.t3500000.tether.core.PendingLink
 import xyz.t3500000.tether.core.TetherClient
+import xyz.t3500000.tether.look.Ask
 import xyz.t3500000.tether.look.Hue
 import xyz.t3500000.tether.look.Hues
 import xyz.t3500000.tether.look.Icon
+import xyz.t3500000.tether.look.LocalCovered
 import xyz.t3500000.tether.look.Shade
 import xyz.t3500000.tether.look.Sign
 import xyz.t3500000.tether.look.TetherTheme
-
-/** Whether a call covers the app. */
-val LocalCovered = compositionLocalOf { false }
 
 @Composable
 fun App(tether: Tether) {
@@ -382,6 +380,7 @@ private fun Signedin(
                             tether, client, conversation,
                             goTo = goTo?.takeIf { it.first == conversation }?.second,
                             onThere = { goTo = null },
+                            beside = wide,
                             onBack = ::back,
                             onDetails = { go(DETAILS) },
                             onForward = { go(FORWARD + it.joinToString(",")) },

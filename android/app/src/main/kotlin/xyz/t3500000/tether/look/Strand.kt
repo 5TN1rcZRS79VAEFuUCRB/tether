@@ -21,7 +21,7 @@ object Strand {
     const val SIGN = 30f
 
     /** How far the middle of those is under the upper edge of their row, and that of a new day's mark. */
-    const val FACE_AT = 35f
+    const val FACE_AT = 37f
     const val SIGN_AT = 30f
     const val DAY_AT = 28f
 
@@ -29,7 +29,7 @@ object Strand {
     const val END = 26f
 
     /** How far it's aside, beside a few messages in a row from the same person. */
-    private const val ASIDE = 5f
+    const val ASIDE = 5f
 
     /**
      * The piece from what a row has on the line, `from` under its upper edge,

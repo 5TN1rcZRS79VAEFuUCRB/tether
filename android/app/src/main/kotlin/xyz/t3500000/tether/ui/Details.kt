@@ -81,6 +81,7 @@ import xyz.t3500000.tether.core.SharedKind
 import xyz.t3500000.tether.core.TetherClient
 import xyz.t3500000.tether.look.Avatar
 import xyz.t3500000.tether.look.Icon
+import xyz.t3500000.tether.look.LocalCovered
 import xyz.t3500000.tether.look.Sign
 import xyz.t3500000.tether.toast
 
