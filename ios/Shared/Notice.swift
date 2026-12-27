@@ -141,7 +141,7 @@ enum Notice {
 }
 
 /// Pictures for notifications, the same as in the app: the one of someone or
-/// of a group, or the name's initials on a colour.
+/// of a group, or the name's initials in the colour that goes with it.
 enum Pictures {
     static func of(_ client: TetherClient, _ id: String, _ name: String) -> UIImage {
         let whole = CGRect(x: 0, y: 0, width: 192, height: 192)
@@ -157,31 +157,46 @@ enum Pictures {
                 let size = CGSize(width: own.size.width * scale, height: own.size.height * scale)
                 own.draw(in: CGRect(x: whole.midX - size.width / 2, y: whole.midY - size.height / 2, width: size.width, height: size.height))
             } else {
-                initials(name, in: whole, renderer.cgContext)
+                let hue = hue(name, client)
+                hue.touch(0.36, 0.046).ui.setFill()
+                renderer.fill(whole)
+                write(faceOf(name: name).initials, hue.itself.ui, in: whole)
             }
         }
     }
 
-    private static func initials(_ name: String, in whole: CGRect, _ context: CGContext) {
-        let face = faceOf(name: name)
-        let colours = [face.top, face.bottom].map { UIColor(rgb: $0).cgColor }
-        if let gradient = CGGradient(colorsSpace: CGColorSpace(name: CGColorSpace.sRGB), colors: colours as CFArray, locations: nil) {
-            context.drawLinearGradient(gradient, start: .zero, end: CGPoint(x: 0, y: whole.maxY), options: [])
-        }
-        let letters = face.initials as NSString
+    private static func hue(_ name: String, _ client: TetherClient) -> Hue {
+        let (people, groups) = ((try? client.conversations()) ?? []).names
+        let known = try? client.hues(people: people, groups: groups)
+        return Hue(Int(known?.of[name] ?? hueOf(name: name)))
+    }
+
+    private static func write(_ initials: String, _ colour: UIColor, in whole: CGRect) {
+        let letters = initials as NSString
         let attributes: [NSAttributedString.Key: Any] = [
-            .font: UIFont.systemFont(ofSize: whole.height * 0.42, weight: .bold), .foregroundColor: UIColor(rgb: face.letters),
+            .font: UIFont.systemFont(ofSize: whole.height * 0.42, weight: .semibold), .foregroundColor: colour,
         ]
         let size = letters.size(withAttributes: attributes)
         letters.draw(at: CGPoint(x: whole.midX - size.width / 2, y: whole.midY - size.height / 2), withAttributes: attributes)
     }
 }
 
-extension UIColor {
-    /// One of a face's colours: 0xRRGGBB.
-    convenience init(rgb: UInt32) {
-        let part = { (shift: UInt32) in CGFloat((rgb >> shift) & 0xff) / 255 }
-        self.init(red: part(16), green: part(8), blue: part(0), alpha: 1)
+extension [Conversation] {
+    /// Everybody in them, and the groups, by id.
+    var names: (people: [String: String], groups: [String: String]) {
+        var (people, groups): ([String: String], [String: String]) = ([:], [:])
+        for chat in self {
+            for person in chat.members { people[person.userId] = person.username }
+            if chat.kind == .group { groups[chat.id] = chat.title }
+        }
+        return (people, groups)
+    }
+}
+
+extension Tone {
+    var ui: UIColor {
+        let (red, green, blue) = parts
+        return UIColor(red: red, green: green, blue: blue, alpha: 1)
     }
 }
 

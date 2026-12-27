@@ -24,6 +24,8 @@ targets:
       - Shared
       - path: build/bindings
         group: Core
+      - path: ../design/icons/LICENSE-Lucide.txt
+        buildPhase: resources
     dependencies:
       - framework: build/TetherCore.xcframework
         embed: false

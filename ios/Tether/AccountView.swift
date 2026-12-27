@@ -144,6 +144,7 @@ struct AccountView: View {
             Paper("Privacy Policy", "https://github.com/5TN1rcZRS79VAEFuUCRB/tether/blob/main/PRIVACY.md")
             Paper("Terms of Use", "https://github.com/5TN1rcZRS79VAEFuUCRB/tether/blob/main/TERMS.md")
             Paper("Contact", "mailto:tetrahydramine@proton.me")
+            NavigationLink { CreditsView() } label: { Text("Credits") }.buttonStyle(.row(goes: true))
             RowWords("Server", value: account.serverUrl.replacing("https://", with: ""))
                 .modifier(RowGround())
                 .accessibilityElement(children: .combine)
@@ -376,6 +377,31 @@ private struct Paper: View {
             }
         }
         .buttonStyle(.row)
+    }
+}
+
+/// Whose work the look is made with, and on what terms.
+private struct CreditsView: View {
+    var body: some View {
+        Page("Credits", .back) {
+            Rows {
+                terms("Bricolage Grotesque, the typeface", "OFL")
+                terms("Lucide, the small signs", "LICENSE-Lucide")
+            }
+        }
+    }
+
+    private func terms(_ title: String, _ file: String) -> some View {
+        let words = Bundle.main.url(forResource: file, withExtension: "txt").flatMap { try? String(contentsOf: $0, encoding: .utf8) } ?? ""
+        return VStack(alignment: .leading, spacing: 9) {
+            Heading(title)
+            Text(words.trimmingCharacters(in: .whitespacesAndNewlines))
+                .font(.look(12.5, like: .caption))
+                .foregroundStyle(.dim)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 2)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 

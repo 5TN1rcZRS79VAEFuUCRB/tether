@@ -16,6 +16,33 @@ extension Image {
     }
 }
 
+extension Sign {
+    /// For what the core's words about a message begin with, and the rest of them: the system's own emoji can be loud.
+    static func of(_ words: String) -> (sign: Sign, rest: String)? {
+        guard let gap = words.firstIndex(of: " ") else { return nil }
+        let rest = String(words[words.index(after: gap)...])
+        let sign: Sign? = switch words[..<gap] {
+        case "📞", "📹" where rest.hasPrefix("Missed"): .phoneMissed
+        case "📞": .phone
+        case "📹", "🎥": .video
+        case "🎤": .mic
+        case "📷": .camera
+        case "🎞️": .image
+        case "🎵": .music
+        case "📎": .fileText
+        default: nil
+        }
+        return sign.map { ($0, rest) }
+    }
+}
+
+extension Text {
+    /// The core's words about a message, with a sign for their emoji.
+    init(about words: String) {
+        self = if let (sign, rest) = Sign.of(words) { Text(Image(sign: sign)) + Text(verbatim: " " + rest) } else { Text(verbatim: words) }
+    }
+}
+
 extension Label where Title == Text, Icon == Image {
     init(_ title: LocalizedStringKey, sign: Sign) { self.init { Text(title) } icon: { Image(sign: sign) } }
 

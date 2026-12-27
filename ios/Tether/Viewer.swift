@@ -107,23 +107,21 @@ struct Viewer: View {
     }
 
     private var top: some View {
-        HStack(spacing: 20) {
-            Button("Done", action: onDone).bold()
-            VStack(spacing: 0) {
+        HStack(spacing: 6) {
+            SignButton("Done", .x, action: onDone)
+            VStack(alignment: .leading, spacing: 1) {
                 if let message = sight.message {
-                    Text(message.outgoing ? "You" : message.senderUsername).font(.subheadline.weight(.semibold))
-                    Text(message.date.moment)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                    Text(message.outgoing ? "You" : message.senderUsername).font(.look(16, .bold)).foregroundStyle(.ink)
+                    Text(message.date.moment).font(.look(12.5, like: .caption)).foregroundStyle(.dim)
                 }
             }
             .lineLimit(1)
-            .frame(maxWidth: .infinity)
+            .frame(maxWidth: .infinity, alignment: .leading)
             .accessibilityElement(children: .combine)
-            Menu("More", systemImage: "ellipsis.circle") {
-                Button("Save to Photos", systemImage: "square.and.arrow.down", action: save)
+            Menu {
+                Button("Save to Photos", sign: .download, action: save)
                 if let onForward, let message = sight.message {
-                    Button("Forward…", systemImage: "arrowshape.turn.up.right") {
+                    Button("Forward…", sign: .forward) {
                         onDone()
                         Task {
                             try? await Task.sleep(for: .milliseconds(600))
@@ -131,22 +129,24 @@ struct Viewer: View {
                         }
                     }
                 }
+            } label: {
+                Image(sign: .ellipsis).across(21).frame(width: 42, height: 42).contentShape(.rect)
             }
-            .labelStyle(.roomyIcon(10))
-            Button("Share", systemImage: "square.and.arrow.up", action: share).labelStyle(.roomyIcon(10))
+            .accessibilityLabel("More")
+            SignButton("Share", .share, action: share)
         }
         .disabled(busy)
-        .font(.title3)
-        .foregroundStyle(.white)
-        .padding(.horizontal)
-        .padding(.top, 8)
+        .foregroundStyle(.ink)
+        .padding(.horizontal, 10)
+        .padding(.top, 6)
         .padding(.bottom, 24)
         .background(LinearGradient(colors: [.black.opacity(0.7), .clear], startPoint: .top, endPoint: .bottom).ignoresSafeArea())
     }
 
     private func words(_ caption: String) -> some View {
         Text(caption)
-            .foregroundStyle(.white)
+            .font(.look(15, like: .body))
+            .foregroundStyle(.ink)
             .frame(maxWidth: .infinity, alignment: .leading)
             .lineLimit(6)
             .padding(.horizontal, 20)
@@ -235,7 +235,7 @@ private struct PicturePage: View {
                     .accessibilityLabel(attachment.spoken)
                     .accessibilityAddTraits(.isImage)
             } else if failed {
-                Text("Couldn't load it").foregroundStyle(.secondary)
+                Text("Couldn't load it").font(.look(15, like: .body)).foregroundStyle(.dim)
             } else {
                 Fetching(client: client, attachment: attachment)
             }
@@ -454,21 +454,28 @@ private struct VideoPage: View {
                 Button {
                     if playing { player?.pause() } else { play() }
                 } label: {
-                    Image(systemName: playing ? "pause.fill" : "play.fill")
-                        .font(.title)
-                        .foregroundStyle(loading ? .clear : .white)
+                    Image(sign: playing ? .pause : .play)
+                        .across(30)
+                        .foregroundStyle(loading ? .clear : .ink)
                         .frame(width: 72, height: 72)
-                        .background(.black.opacity(0.5), in: .circle)
+                        .background(.black.opacity(0.55), in: .circle)
                         .contentShape(.circle)
                 }
+                .buttonStyle(.dims)
                 .accessibilityLabel(playing ? "Pause" : "Play")
-                .overlay { if loading { Fetching(client: client, attachment: attachment).tint(.white) } }
+                .overlay { if loading { Fetching(client: client, attachment: attachment).tint(.ink) } }
                 .disabled(loading)
-                if failed { Text("Couldn't play it").padding(8).background(.black.opacity(0.5), in: .capsule) }
+                if failed {
+                    Text("Couldn't play it")
+                        .font(.look(14.5, .medium, like: .subheadline))
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .background(.black.opacity(0.55), in: .rect(cornerRadius: 11))
+                }
                 Spacer()
                 if started { place }
             }
-            .foregroundStyle(.white)
+            .foregroundStyle(.ink)
         }
     }
 
@@ -483,10 +490,11 @@ private struct VideoPage: View {
                 player?.seek(to: CMTime(seconds: to, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
                 dragging = nil
             }
+            .tint(.ink)
             .accessibilityLabel("Where it's at")
             Text(clock(length))
         }
-        .font(.caption.monospacedDigit())
+        .font(.look(12.5, .medium, like: .caption).monospacedDigit())
         .padding(.horizontal, 20)
         .padding(.bottom, 44)
     }

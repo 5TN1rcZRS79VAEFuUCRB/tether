@@ -59,7 +59,7 @@ struct Page<Content: View, Foot: View>: View {
     /// `titled`: what it's called shows. `busy`: at work, so nothing in it can be tapped, nor the window closed.
     init(
         _ title: String, _ way: Way = .done, titled: Bool = true, busy: Bool = false,
-        @ViewBuilder content: () -> Content, @ViewBuilder foot: () -> Foot = { EmptyView() }
+        @ViewBuilder content: () -> Content, @ViewBuilder foot: () -> Foot
     ) {
         (self.title, self.way, self.titled, self.busy) = (title, way, titled, busy)
         (self.content, self.foot) = (content(), foot())
@@ -102,6 +102,13 @@ struct Page<Content: View, Foot: View>: View {
         .background(ground.under)
         .ownHead()
         .interactiveDismissDisabled(busy)
+    }
+}
+
+extension Page where Foot == EmptyView {
+    /// With nothing below.
+    init(_ title: String, _ way: Way = .done, titled: Bool = true, busy: Bool = false, @ViewBuilder content: () -> Content) {
+        self.init(title, way, titled: titled, busy: busy, content: content) { EmptyView() }
     }
 }
 

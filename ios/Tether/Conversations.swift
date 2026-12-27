@@ -457,8 +457,9 @@ private struct ConversationRow: View {
         }
         if !draft.isEmpty { return Text("Draft: ").foregroundStyle(.warned) + Text(verbatim: draft) }
         guard let last = conversation.lastMessage else { return Text("No messages yet") }
-        if conversation.lastUnsent { return Text("Not sent: ").foregroundStyle(.bad) + Text(verbatim: last) }
-        return Text(verbatim: conversation.lastSender.map { "\($0): \(last)" } ?? last)
+        let words = Text(about: last)
+        if conversation.lastUnsent { return Text("Not sent: ").foregroundStyle(.bad) + words }
+        return conversation.lastSender.map { Text(verbatim: "\($0): ") + words } ?? words
     }
 
     private var time: some View {

@@ -1,11 +1,6 @@
 import SwiftUI
 
 extension Tone {
-    var ui: UIColor {
-        let (red, green, blue) = parts
-        return UIColor(red: red, green: green, blue: blue, alpha: 1)
-    }
-
     var color: Color { Color(uiColor: ui) }
 
     /// For small words: as light as the others with Increase Contrast.
@@ -112,11 +107,7 @@ final class Hues {
     /// The colours of everybody in these chats, and of the groups. New pictures are looked at here, so it can take a
     /// moment.
     nonisolated static func given(_ chats: [Conversation], _ client: TetherClient) -> [String: Hue]? {
-        var people: [String: String] = [:], groups: [String: String] = [:]
-        for chat in chats {
-            for person in chat.members { people[person.userId] = person.username }
-            if chat.kind == .group { groups[chat.id] = chat.title }
-        }
+        let (people, groups) = chats.names
         guard var hues = try? client.hues(people: people, groups: groups) else { return nil }
         if !hues.unseen.isEmpty {
             for id in hues.unseen {
