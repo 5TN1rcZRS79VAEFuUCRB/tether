@@ -541,8 +541,9 @@ final class ChatTests: XCTestCase {
         wait(page("Photos, Files and Links"), 10)
         sleep(2)
         shot("9-photos")
-        // The newest: the same ones can be in the chat behind this.
-        app.scrollViews["shared photos"].buttons.firstMatch.tap()
+        // Here: the same ones can be in the chat behind this. The picture, not
+        // the video before it, whose buttons go by themselves as it plays.
+        app.scrollViews["shared photos"].buttons.element(boundBy: 1).tap()
         wait(app.buttons["Share"], 10)
         shot("9-photo-large")
         tapTop(app.buttons["Done"].firstMatch)
