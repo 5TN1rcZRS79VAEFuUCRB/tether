@@ -47,6 +47,8 @@ struct ChatView: View {
     @State private var opensAt: Scrolling.Spot = .end
     /// How many messages to show: more load as you scroll up to the oldest.
     @State private var limit: UInt32 = Self.page
+    /// How many were asked for when those that are here came.
+    @State private var asked: UInt32 = Self.page
     @State private var place = ListPlace()
     private static let page: UInt32 = 300
     /// Opening a chat, at most this many are loaded to show where you left off.
@@ -162,7 +164,7 @@ struct ChatView: View {
         let (group, canAnswer) = (conversation?.kind == .group, conversation?.state == .active)
         let people = (conversation?.members.map(\.username) ?? []) + [client.account().username]
         let newestMine = messages.last { $0.outgoing }?.id
-        let more = messages.count >= Int(limit)
+        let more = messages.count >= Int(asked)
         func part(_ what: Part.What) -> Part { Part(what: what, group: group, canAnswer: canAnswer, people: people, mine: mine) }
         return MessageList(
             place: place, ids: rows.map(\.id), opensAt: opensAt, mine: messages.last?.outgoing == true, kept: changing,
@@ -577,9 +579,9 @@ struct ChatView: View {
                     opensAt = .upper(new.id)
                 }
             }
-            if conversation != loaded.0 || messages != loaded.1 || self.rows != rows {
+            if conversation != loaded.0 || messages != loaded.1 || self.rows != rows || asked != most {
                 withAnimation(arrived ? nil : .snappy(duration: 0.25)) {
-                    (conversation, messages) = (loaded.0, loaded.1)
+                    (conversation, messages, asked) = (loaded.0, loaded.1, most)
                     self.rows = rows
                 }
             }
