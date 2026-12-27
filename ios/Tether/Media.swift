@@ -120,6 +120,7 @@ struct FormattedText: View {
         }
         .font(.look(16))
         .lineSpacing(3)
+        .tint(.linked)
         // Always its whole height: measured short while the chat is still
         // opening, a long message ran on past the end the chat scrolls to.
         .fixedSize(horizontal: false, vertical: true)
@@ -138,7 +139,7 @@ struct FormattedText: View {
             if span.mention { piece.foregroundColor = mine.line }
             if let link = span.link, let url = URL(string: link) {
                 piece.link = url
-                piece.foregroundColor = mine.line
+                piece.foregroundColor = .linked
                 piece.underlineStyle = .single
             }
             whole += piece

@@ -190,7 +190,7 @@ fn css(colour: gdk::RGBA) -> String {
 
 /// Our names for the colours, and GTK's with them.
 fn palette(mine: Hue, contrast: bool) -> String {
-    use Shade::{Bad, Dim, Faint, Ground, Higher, Highest, Ink, Leave, On, Paper, Print, Rule, Side, Up, Warned};
+    use Shade::{Bad, Dim, Faint, Ground, Higher, Highest, Ink, Leave, Link, On, Paper, Print, Rule, Side, Up, Warned};
     use std::fmt::Write;
 
     let nothing = gdk::RGBA::new(0.0, 0.0, 0.0, 0.0);
@@ -214,6 +214,7 @@ fn palette(mine: Hue, contrast: bool) -> String {
         ("lit", On.rgba()),
         ("paper", Paper.rgba()),
         ("print", Print.rgba()),
+        ("link", Link.rgba()),
         // Whoever's Tether this is, also inside of what's somebody else's.
         ("me", own("c")),
         ("mine-ground", own("t2")),

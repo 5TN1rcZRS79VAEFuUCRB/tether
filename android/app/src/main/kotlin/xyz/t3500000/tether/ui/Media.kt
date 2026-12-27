@@ -397,7 +397,7 @@ fun FormattedText(text: String) {
     val blocks = remember(text, names) { formatText(text, names.people) }
     val uris = LocalUriHandler.current
     val mine = LocalMine.current
-    val linkStyle = TextLinkStyles(SpanStyle(mine.line, textDecoration = TextDecoration.Underline))
+    val linkStyle = TextLinkStyles(SpanStyle(Shade.link, textDecoration = TextDecoration.Underline))
     val codeStyle = SpanStyle(fontFamily = FontFamily.Monospace, background = Shade.up)
     fun styled(spans: List<TextSpan>) = buildAnnotatedString {
         spans.forEach { span ->

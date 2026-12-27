@@ -67,7 +67,6 @@ import xyz.t3500000.tether.R
 import xyz.t3500000.tether.Tether
 import xyz.t3500000.tether.core.PendingLink
 import xyz.t3500000.tether.look.Field
-import xyz.t3500000.tether.look.LocalMine
 import xyz.t3500000.tether.look.MainButton
 import xyz.t3500000.tether.look.Note
 import xyz.t3500000.tether.look.Page
@@ -160,11 +159,10 @@ private fun SignUp(tether: Tether, onBack: () -> Unit) {
         "Create an Account",
         onBack,
         foot = {
-            val link = LocalMine.current.line
             Text(
                 buildAnnotatedString {
                     append("By creating an account, you agree to the ")
-                    withLink(LinkAnnotation.Url(TERMS, TextLinkStyles(SpanStyle(link)))) { append("Terms of Use") }
+                    withLink(LinkAnnotation.Url(TERMS, TextLinkStyles(SpanStyle(Shade.link)))) { append("Terms of Use") }
                     append(". There's no tolerance for abuse or objectionable content, and you can block and report anyone.")
                 },
                 Modifier.padding(horizontal = 2.dp), Shade.dim, style = look(13.0),

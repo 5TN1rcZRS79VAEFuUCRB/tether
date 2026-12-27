@@ -58,6 +58,8 @@ pub enum Shade {
     Paper,
     /// Words on that.
     Print,
+    /// What leads out of Tether, whoever wrote it.
+    Link,
 }
 
 impl Shade {
@@ -78,6 +80,7 @@ impl Shade {
             Self::Warned => oklch(0.84, 0.1, 88.0),
             Self::Paper => oklch(0.94, 0.012, 75.0),
             Self::Print => oklch(0.22, 0.015, 275.0),
+            Self::Link => oklch(0.76, 0.11, 250.0),
         }
     }
 }
@@ -168,6 +171,7 @@ mod tests {
         assert_eq!(hex(oklch(0.627_96, 0.257_68, 29.234)), "#ff0000");
         assert_eq!(hex(Shade::Ground.rgba()), "#16171c");
         assert_eq!(hex(Shade::Ink.rgba()), "#f3eada");
+        assert_eq!(hex(Shade::Link.rgba()), "#79b6f4");
         // Somebody's orange: oklch(0.80226 0.09536 52).
         assert_eq!(hex(Hue(1).line()), "#f0ad85");
     }

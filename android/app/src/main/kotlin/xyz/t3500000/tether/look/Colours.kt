@@ -34,6 +34,9 @@ object Shade {
     val good = Tone(0.62, 0.1, 165.0).color
     val warned = Tone(0.84, 0.1, 88.0).color
 
+    /** What leads out of Tether, whoever wrote it. */
+    val link = Tone(0.76, 0.11, 250.0).color
+
     /** What's said for a moment, over everything: light with dark words. */
     val paper = Tone(0.94, 0.012, 75.0).color
     val print = Tone(0.22, 0.015, 275.0).color

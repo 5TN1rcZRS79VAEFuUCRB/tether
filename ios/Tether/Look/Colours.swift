@@ -32,6 +32,7 @@ private enum Paint {
     static let warned = Tone(0.84, 0.1, 88).color
     static let paper = Tone(0.94, 0.012, 75).color
     static let print = Tone(0.22, 0.015, 275).color
+    static let linked = Tone(0.76, 0.11, 250).color
 }
 
 extension ShapeStyle where Self == Color {
@@ -56,6 +57,8 @@ extension ShapeStyle where Self == Color {
     /// What's said for a moment, over everything: light with dark words.
     static var paper: Color { Paint.paper }
     static var print: Color { Paint.print }
+    /// What leads out of Tether, whoever wrote it. (SwiftUI has a `link` of its own.)
+    static var linked: Color { Paint.linked }
 }
 
 extension Hue {

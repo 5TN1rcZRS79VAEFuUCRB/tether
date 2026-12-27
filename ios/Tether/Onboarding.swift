@@ -88,6 +88,7 @@ private struct SignUpView: View {
                 Text("By creating an account, you agree to the [Terms of Use](https://github.com/5TN1rcZRS79VAEFuUCRB/tether/blob/main/TERMS.md). There's no tolerance for abuse or objectionable content, and you can block and report anyone.")
                     .font(.look(13, like: .footnote))
                     .foregroundStyle(.dim)
+                    .tint(.linked)
                     .fixedSize(horizontal: false, vertical: true)
                 MainButton(title: "Agree and Create Account", ready: isUsername(username), busy: busy, action: submit)
             }

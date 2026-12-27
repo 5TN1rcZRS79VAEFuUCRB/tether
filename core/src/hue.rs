@@ -11,7 +11,7 @@ use crate::{Client, error::Result};
 
 /// The colours for names come first (as angles, in OKLCH): red, orange, indigo,
 /// green, teal, cyan, blue, violet and pink. …
-const NAMES: [f64; 9] = [18.0, 52.0, 273.0, 126.0, 172.0, 212.0, 246.0, 300.0, 345.0];
+const NAMES: [f64; 9] = [18.0, 52.0, 273.0, 148.0, 178.0, 212.0, 246.0, 300.0, 345.0];
 /// … Then come the pictures', in so many steps around the circle, …
 const STEPS: usize = 24;
 const STEP: f64 = 360.0 / STEPS as f64;
@@ -26,6 +26,9 @@ const GIVEN: &str = "colours";
 /// … and what the pictures have, each with which one it is; no hue if it has no
 /// clear one: "id=which:hue id=which:".
 const SEEN: &str = "picture-colours";
+/// How pictures are looked at. With another number here, each is looked at
+/// again, and keeps the colour it had until then.
+const LOOK: u8 = 2;
 
 /// What a colour looks like, as eyes see it (OKLCH).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -45,7 +48,7 @@ pub struct Tone {
 pub fn tone(hue: u8) -> Tone {
     let hue = usize::from(hue % HUES);
     let (angle, strength) = match hue.checked_sub(NAMES.len()) {
-        Some(hue) => ((hue / STRENGTHS.len()) as f64 * STEP, STRENGTHS[hue % STRENGTHS.len()]),
+        Some(hue) => (greener((hue / STRENGTHS.len()) as f64 * STEP), STRENGTHS[hue % STRENGTHS.len()]),
         None => (NAMES[hue], 1.0),
     };
     // Yellow is only yellow when it's light: darker it's mustard, and olive
@@ -58,6 +61,16 @@ pub fn tone(hue: u8) -> Tone {
         ground: angle - 24.0 * yellow(15.0),
         touch: (1.0 - 0.25 * yellow(17.0)) * strength.min(1.05),
     }
+}
+
+/// Nobody wears the yellowish green between yellow (105) and green: a picture
+/// that has it, as every lawn does, gives a real green, and those that follow
+/// make room for it.
+fn greener(angle: f64) -> f64 {
+    const LEAST: f64 = 141.0;
+    const NEXT: f64 = 165.0;
+    let part = (NEXT - angle) / (NEXT - 105.0 - STEP);
+    if (0.0..=1.0).contains(&part) { NEXT - part * (NEXT - LEAST) } else { angle }
 }
 
 /// The one that goes with a name, the same on all devices.
@@ -83,8 +96,9 @@ pub fn hue_of_picture(rgba: &[u8]) -> Option<u8> {
     const GREY: f64 = 0.03;
     /// … and stronger than this makes no difference.
     const FULL: f64 = 0.23;
-    /// That much a point must have of it on average.
-    const CLEAR: f64 = 0.006;
+    /// That much a point must have of it on average: little, as fair hair in
+    /// front of a white wall is a colour to go by, too.
+    const CLEAR: f64 = 0.0035;
 
     let side = (rgba.len() / 4).isqrt();
     if side < POINTS || side * side * 4 != rgba.len() {
@@ -225,14 +239,15 @@ impl Client {
     }
 }
 
-/// Whose pictures are here, by id, and which ones: from when, and how long. A
-/// new one's time comes first, and the last one stays until it's here itself.
+/// Whose pictures are here, by id, and which ones: from when, how long, and
+/// how they're looked at. A new one's time comes first, and the last one stays
+/// until it's here itself.
 fn pictures(connection: &Connection) -> Result<HashMap<String, String>> {
     let mut query = connection.prepare(
-        "SELECT user_id, changed_at || '.' || length(image) FROM pictures
+        "SELECT user_id, changed_at || '.' || length(image) || '/' || ?1 FROM pictures
          WHERE blob_id IS NOT NULL AND image IS NOT NULL",
     )?;
-    let rows = query.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+    let rows = query.query_map([LOOK], |row| Ok((row.get(0)?, row.get(1)?)))?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
@@ -347,7 +362,7 @@ mod tests {
         let looks = |picture: &[u8]| hue_of_picture(picture).map(tone).map(|tone| (tone.angle, tone.strong));
         let plain = |colour: [u8; 3]| square(move |_, _| colour);
         // Red as screens have it is at 29 degrees, green at 142 and blue at 264.
-        for (colour, angle) in [([255, 0, 0], 30.0), ([0, 255, 0], 135.0), ([0, 0, 255], 270.0), ([250, 0, 60], 15.0)] {
+        for (colour, angle) in [([255, 0, 0], 30.0), ([0, 255, 0], 149.0), ([0, 0, 255], 270.0), ([250, 0, 60], 15.0)] {
             assert_eq!(looks(&plain(colour)).map(|(angle, _)| angle), Some(angle), "{colour:?}");
         }
         // Black, white, and a grey with a touch of blue have none.
@@ -367,7 +382,10 @@ mod tests {
             square(
                 |x, y| if (x as f64 - 128.0).hypot(y as f64 - 128.0) < 90.0 { [205, 160, 130] } else { [90, 140, 60] },
             );
-        assert_eq!(looks(&lawn).map(|(angle, _)| angle), Some(135.0));
+        assert_eq!(looks(&lawn).map(|(angle, _)| angle), Some(149.0));
+        // Fair hair in front of a white wall is enough, and calm.
+        let fair = square(|x, _| if x < 128 { [222, 200, 172] } else { [240, 239, 237] });
+        assert_eq!(looks(&fair).map(|(angle, strong)| (angle, strong < 0.075)), Some((75.0, true)));
         // What's outside of the circle isn't seen.
         let corners =
             square(|x, y| if (x as f64 - 128.0).hypot(y as f64 - 128.0) > 132.0 { [255, 0, 0] } else { [90, 90, 90] });
@@ -389,6 +407,7 @@ mod tests {
             assert!(!yellow || usize::from(hue) >= NAMES.len(), "only pictures have yellow");
             assert!(!yellow || (tone.light > 0.83 && tone.ground < 95.0 && tone.touch < 0.95), "{tone:?}");
             assert!(tone.light >= 0.8 && tone.strong > 0.06 && tone.strong < 0.125, "{tone:?}");
+            assert!(!(106.0..140.0).contains(&tone.angle), "nobody's is a yellowish green: {tone:?}");
         }
     }
 

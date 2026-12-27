@@ -89,7 +89,17 @@ async fn people_wear_their_pictures_colours() {
     let green = plain([40, 160, 70, 255]);
     bob.look_at_picture(&alice_id, &green).unwrap();
     let green = hue_of_picture(&green).unwrap();
-    assert_eq!(hues(), Hues { of: [("alice".into(), green), ("bob".into(), named.of["bob"])].into(), unseen: vec![] });
+    let worn = Hues { of: [("alice".into(), green), ("bob".into(), named.of["bob"])].into(), unseen: vec![] };
+    assert_eq!(hues(), worn);
+
+    // If an older Tether looked at it, in another way, this one looks again,
+    // and she keeps her colour until then.
+    let seen = bob.kept("picture-colours").unwrap().unwrap();
+    let (before, after) = seen.split_once('/').unwrap();
+    bob.keep("picture-colours", &format!("{before}:{}", after.split_once(':').unwrap().1)).unwrap();
+    assert_eq!(hues(), Hues { unseen: vec![alice_id.clone()], ..worn.clone() });
+    bob.look_at_picture(&alice_id, &plain([40, 160, 70, 255])).unwrap();
+    assert_eq!(hues(), worn);
 
     // The next one is looked at too, and until then she keeps her colour.
     alice.set_picture(Some(b"something black and white"), "image/png").await.unwrap();

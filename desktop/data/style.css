@@ -6,6 +6,13 @@
 :root {
     font-variation-settings: "opsz" 14;
 }
+/* Links are links, whoever wrote them: libadwaita's wear your own colour. */
+link {
+    color: var(--link);
+}
+link:hover {
+    color: color-mix(in srgb, var(--link) 75%, white);
+}
 /* Drawn for larger sizes. On Windows that's a font of its own. */
 .title-1,
 .title-2,
