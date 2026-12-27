@@ -43,11 +43,10 @@
   sharp and moves less, a game the other way round. During a call, Tether goes
   before games on Windows.
   Everybody hangs on one line, which moves with the voice of whoever is
-  talking (on Android they have a green ring). A shared screen gets the room by
-  itself, and what you show sits in a corner you can drag it to. On a computer,
-  keys of your choice mute and deafen you while a game has the keyboard. On
-  Android, someone's picture stays in a small window when you go to another
-  app.
+  talking. A shared screen gets the room by itself, and on a computer, what
+  you show sits in a corner you can drag it to. There, keys of your choice mute
+  and deafen you while a game has the keyboard. On Android, someone's picture
+  stays in a small window when you go to another app.
 - **On the device**, everything is kept in a SQLCipher database whose key lives
   in the platform's key store.
 - **Notifications** say what a message says, show its photo and who it's from,
@@ -70,6 +69,9 @@
   with a lot unread opens where you left off, and a chat's name at the top
   opens its details: who's in it, a search of just that chat, every photo,
   file and link in it, safety numbers, leaving and blocking.
+  A message counts as read, and says so to whoever sent it, once its chat is
+  in front of you: not while the app is in the background, a call covers the
+  chat or nobody has touched the computer for two minutes.
   A chat can be muted for an hour, eight hours, a week, or until you turn it
   back on. Messages can be sent on to other chats, and photos and videos open
   on the whole screen, to swipe through and save. Typing `@` in a group offers
@@ -99,7 +101,8 @@
 - **Updates**: the apps ask their own Tether server about newer versions, not
   GitHub, every hour. On Windows and Linux a new one comes by itself and is
   put in place while the window is closed or nobody's at the computer, never
-  in a call; a banner by the chats does it right away. On Android the banner
+  in a call; a banner by the chats does it right away, or once the call is
+  over. On Android the banner
   has you allow Tether to install apps the first time. After that, new ones
   come by themselves there too (Android 12 or newer): over Wi-Fi, while
   nobody's using the phone. That takes Tether's notifications away, so it
