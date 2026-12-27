@@ -337,13 +337,13 @@ final class RowsView: UIScrollView {
             if host.frame != frame { moves.append((host, frame)) }
             shown.append(host)
         }
+        // Without any rows there's nothing for these two to be over and under.
         if let over {
             if let first = rows.made.first, rows.topKnown { put(over, first.top - rows.head, rows.head) }
-            over.isHidden = !rows.topKnown && scrolling.leaving.isEmpty
+            over.isHidden = !rows.topKnown && scrolling.leaving.isEmpty || rows.made.isEmpty
         }
         for row in scrolling.leaving + rows.made { if let host = gone.removeValue(forKey: row.id) { put(host, row.top, row.high) } }
         if let under {
-            // Without any rows there's nothing for it to be under.
             if let last = rows.made.last, rows.endKnown { put(under, last.end, rows.foot) }
             under.isHidden = !rows.endKnown && scrolling.leaving.isEmpty || rows.made.isEmpty
         }
