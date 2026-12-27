@@ -20,6 +20,7 @@
 
 #include "api/audio/builtin_audio_processing_builder.h"
 #include "api/make_ref_counted.h"
+#include "livekit/ceiling.h"
 #include "livekit/sound_threads.h"
 #include "modules/audio_processing/include/aec_dump.h"
 
@@ -181,14 +182,13 @@ class UntouchedVoice {
 class LouderBy {
  public:
   void Heard(const std::vector<int16_t>& before,
-             const std::vector<int16_t>& after,
-             float volume) {
+             const std::vector<int16_t>& after) {
     float was = 0.0f;
     float is = 0.0f;
     float peak = 0.0f;
     for (size_t i = 0; i < before.size(); ++i) {
       const float sample = before[i];
-      const float louder = after[i] / volume;
+      const float louder = after[i];
       was += sample * sample;
       is += louder * louder;
       peak = std::max(peak, std::abs(louder));
@@ -225,6 +225,10 @@ class LouderBy {
 // that has an echo in it (see `UntouchedVoice`). And nothing turns the
 // system's own microphone volume up or down, which would stay changed for
 // every other app; all of it happens to the sound itself.
+//
+// The volume that's set comes last, and what gets too loud is turned down for a
+// moment (see `Ceiling`), not cut off. A voice that's evened out only goes up
+// to `kVoiceTop`.
 //
 // One voice is one channel. The sound comes in two when the microphone has
 // two and anything is sent in two, be it the sound of a shared screen; it's
@@ -298,6 +302,7 @@ class MicrophoneProcessing : public AudioProcessing {
     if (muted_) {
       // Nobody hears it, and the rest is most of the work.
       std::fill_n(dest, output_config.num_samples(), int16_t{0});
+      ceiling_.Forget();
       return kNoError;
     }
     Clean(processed_.data(), out);
@@ -309,14 +314,14 @@ class MicrophoneProcessing : public AudioProcessing {
     if (result != kNoError) {
       return result;
     }
-    if (making_louder_ && volume_ > 0.0f) {
-      louder_by_.Heard(before_, processed_, volume_);
+    if (making_louder_) {
+      louder_by_.Heard(before_, processed_);
     }
+    SetVolume(processed_.data(), out, evens_out_ ? kVoiceTop : 1.0f);
     const size_t channels = output_config.num_channels();
     for (size_t i = 0; i < output_config.num_samples(); ++i) {
       dest[i] = processed_[i / channels];
     }
-    passed_on_volume_ = volume_;
     Sent(processed_.data(), out);
     return kNoError;
   }
@@ -341,7 +346,7 @@ class MicrophoneProcessing : public AudioProcessing {
       std::lock_guard<std::mutex> lock(mutex_);
       setting.GetFloat(&asked_.capture_level_adjustment.post_gain_factor);
       volume_ = asked_.capture_level_adjustment.post_gain_factor;
-      return last_->PostRuntimeSetting(setting);
+      return true;
     }
     if (setting.type() == RuntimeSetting::Type::kCaptureOutputUsed) {
       last_->PostRuntimeSetting(setting);
@@ -476,10 +481,10 @@ class MicrophoneProcessing : public AudioProcessing {
     last.gain_controller2.adaptive_digital.max_gain_change_db_per_second =
         24.0f;
     last.gain_controller2.adaptive_digital.headroom_db = 3.0f;
-    last.capture_level_adjustment = asked_.capture_level_adjustment;
     last_->ApplyConfig(last);
     wanted_ = asked_.noise_suppression.enabled;
     volume_ = asked_.capture_level_adjustment.post_gain_factor;
+    evens_out_ = gain;
     // WebRTC's noise removal changes how loud it is too.
     making_louder_ = gain && !last.noise_suppression.enabled;
     as_it_is_ = !asked_.high_pass_filter.enabled &&
@@ -508,21 +513,35 @@ class MicrophoneProcessing : public AudioProcessing {
     }
     if (muted_) {
       std::fill_n(dest, config.num_samples(), int16_t{0});
+      ceiling_.Forget();
       return kNoError;
     }
-    const size_t channels = config.num_channels();
-    const float volume = volume_;
-    const float step = (volume - passed_on_volume_) / config.num_frames();
-    for (size_t i = 0; i < config.num_samples(); ++i) {
-      if (i % channels == 0) {
-        passed_on_volume_ += step;
-      }
-      dest[i] = static_cast<int16_t>(std::clamp(
-          std::round(dest[i] * passed_on_volume_), -32768.0f, 32767.0f));
-    }
-    passed_on_volume_ = volume;
+    SetVolume(dest, config, 1.0f);
     Sent(dest, config);
     return kNoError;
+  }
+
+  // Makes it as loud as it's wanted, without a jump, but nothing of it louder
+  // than `top`. WebRTC would cut that off.
+  void SetVolume(int16_t* samples, const StreamConfig& config, float top) {
+    const size_t channels = config.num_channels();
+    const float volume = volume_;
+    const float step = (volume - last_volume_) / config.num_frames();
+    frame_.resize(config.num_samples());
+    for (size_t i = 0; i < frame_.size(); ++i) {
+      if (i % channels == 0) {
+        last_volume_ += step;
+      }
+      frame_[i] = samples[i] * last_volume_ / 32768.0f;
+    }
+    last_volume_ = volume;
+    ceiling_.set_top(top);
+    ceiling_.Process(frame_.data(), channels, config.num_frames(),
+                     config.sample_rate_hz());
+    std::transform(frame_.begin(), frame_.end(), samples, [](float sample) {
+      return static_cast<int16_t>(
+          std::clamp(std::round(sample * 32768.0f), -32768.0f, 32767.0f));
+    });
   }
 
   // For whoever shows how loud it is.
@@ -594,6 +613,7 @@ class MicrophoneProcessing : public AudioProcessing {
   Config asked_;
   std::atomic<bool> wanted_{false};
   std::atomic<bool> removing_echo_{false};
+  std::atomic<bool> evens_out_{false};
   std::atomic<bool> making_louder_{false};
   std::atomic<bool> as_it_is_{false};
   std::atomic<bool> muted_{false};
@@ -609,8 +629,9 @@ class MicrophoneProcessing : public AudioProcessing {
   RumbleFilter rumble_;
   UntouchedVoice untouched_;
   LouderBy louder_by_;
-  // How loud the last of it was. It gets louder and quieter without a jump.
-  float passed_on_volume_ = 1.0f;
+  // How loud the last of it was made. It changes without a jump.
+  float last_volume_ = 1.0f;
+  Ceiling ceiling_{1.0f};
   std::vector<float> heard_;
   std::vector<float> sent_;
   // Only used by the thread with the speakers' sound.

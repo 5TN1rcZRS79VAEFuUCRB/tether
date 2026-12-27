@@ -21,13 +21,14 @@
 
 #include "api/audio/audio_frame.h"
 #include "api/audio/audio_mixer.h"
+#include "livekit/voice_mixer.h"
 #include "modules/audio_mixer/audio_mixer_impl.h"
 #include "webrtc-sys/src/audio_mixer.rs.h"
 
 namespace livekit_ffi {
 
 AudioMixer::AudioMixer() {
-  audio_mixer_ = webrtc::AudioMixerImpl::Create();
+  audio_mixer_ = CreateVoiceMixer();  // Tether: the one that calls have.
 }
 
 void AudioMixer::add_source(rust::Box<AudioMixerSourceWrapper> source) {

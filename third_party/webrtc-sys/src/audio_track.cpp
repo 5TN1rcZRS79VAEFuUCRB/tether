@@ -29,6 +29,7 @@
 #include "audio/remix_resample.h"
 #include "common_audio/include/audio_util.h"
 #include "livekit/global_task_queue.h"
+#include "livekit/voice_mixer.h"
 #include "rtc_base/checks.h"
 #include "rtc_base/logging.h"
 #include "rtc_base/ref_counted_object.h"
@@ -58,7 +59,10 @@ inline AudioSourceOptions to_rust_audio_options(
 
 AudioTrack::AudioTrack(std::shared_ptr<RtcRuntime> rtc_runtime,
                        webrtc::scoped_refptr<webrtc::AudioTrackInterface> track)
-    : MediaStreamTrack(rtc_runtime, std::move(track)) {}
+    : MediaStreamTrack(rtc_runtime, std::move(track)) {
+  // Tether: as loud as it was sent.
+  set_volume(1.0);
+}
 
 AudioTrack::~AudioTrack() {
   webrtc::MutexLock lock(&mutex_);
@@ -81,11 +85,13 @@ void AudioTrack::remove_sink(
 }
 
 // Tether: a received track's source (webrtc::RemoteAudioSource) scales that
-// track alone, from 0 to 10, before it's mixed for the speakers, so echo
-// cancellation still hears what's played. A local track's source ignores
-// it. Done on the signaling thread, where the receiver expects it.
+// track alone, before it's mixed for the speakers, so echo cancellation still
+// hears what's played. It cuts off whatever gets too loud, so it's never told
+// to make anything louder: `CreateVoiceMixer` does that for all of them. A
+// local track's source ignores it. Done on the signaling thread, where the
+// receiver expects it.
 void AudioTrack::set_volume(double volume) const {
-  volume = std::clamp(volume, 0.0, 10.0);
+  volume = std::clamp(volume, 0.0, kLoudestTrack) / kLoudestTrack;
   webrtc::scoped_refptr<webrtc::AudioTrackInterface> audio(track());
   rtc_runtime_->signaling_thread()->PostTask([audio, volume] {
     if (webrtc::AudioSourceInterface* source = audio->GetSource()) {

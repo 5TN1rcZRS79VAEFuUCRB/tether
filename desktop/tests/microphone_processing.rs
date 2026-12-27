@@ -135,14 +135,14 @@ fn a_voice_comes_out_loud_whole_and_without_noise() {
         assert_eq!(later(&removed, &left, rate), 0, "at {rate} Hz");
     }
 
-    // What comes through a cable isn't touched, in neither ear. It may have to
-    // wait for what looks for an echo.
+    // What comes through a cable isn't touched, in neither ear. It waits 3 ms in
+    // case it gets too loud, and may have to for what looks for an echo.
     let music = music();
-    assert!(through_a_cable(&music, false) == music);
     ECHO.store(false, Ordering::Relaxed);
-    let looked_at = through_a_cable(&music, true);
-    let late = 2 * 431;
-    assert!(looked_at[2 * RATE / 10..] == music[2 * RATE / 10 - late..music.len() - late]);
+    for (echo, late) in [(false, 144), (true, 144 + 431)] {
+        let through = through_a_cable(&music, echo);
+        assert!(through[2 * RATE / 10..] == music[2 * (RATE / 10 - late)..music.len() - 2 * late], "echo {echo}");
+    }
     // An echo is taken out of it all the same.
     ECHO.store(true, Ordering::Relaxed);
     assert!(through_a_cable(&music, true).as_chunks().0.iter().all(|[left, right]| left == right));
@@ -167,6 +167,14 @@ fn a_voice_comes_out_loud_whole_and_without_noise() {
     let apart = level(&good) - level(&quiet);
     assert!(apart.abs() < 10., "{apart} dB apart");
     assert!(level(&quiet) > -32., "{} dB", level(&quiet));
+
+    // When somebody suddenly gets loud there's still room for what else plays,
+    // where they're heard. Without the switch it's as loud as they made it.
+    let shout: Vec<f32> = [voice(8, 0.1), voice(2, 0.6)].concat();
+    let most = |sound: &[f32]| sound.iter().fold(0f32, |most, sample| most.max(sample.abs()));
+    let (even, as_it_was) = (process(&shout, false, true), process(&shout, false, false));
+    assert!((0.49..0.501).contains(&most(&even)), "up to {}", most(&even));
+    assert!((most(&as_it_was) / most(&shout) - 1.).abs() < 0.1, "{} from {}", most(&as_it_was), most(&shout));
 
     // In the next call that's so from the start.
     let sound = voice(12, 0.002);

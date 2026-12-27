@@ -68,7 +68,9 @@ fn main() {
         "src/peer_connection.cpp",
         "src/peer_connection_factory.cpp",
         "src/microphone_processing.cpp", // Tether
+        "src/ceiling.cpp",               // Tether
         "src/sound_threads.cpp",         // Tether
+        "src/voice_mixer.cpp",           // Tether
         "src/voice_delay.cpp",           // Tether
         "src/voices_first.cpp",          // Tether
         "src/audio_device_controller.cpp",

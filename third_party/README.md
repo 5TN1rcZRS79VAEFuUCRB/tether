@@ -22,7 +22,18 @@ Each change is marked with a `Tether:` comment.
 
 - `webrtc-sys`: `AudioTrack::set_volume` (`include/livekit/audio_track.h`,
   `src/audio_track.cpp`, `src/audio_track.rs`) sets a received audio track's
-  playback volume through WebRTC's `AudioSourceInterface::SetVolume`.
+  playback volume, up to twice as loud as it was sent. WebRTC's
+  `AudioSourceInterface::SetVolume` makes it quieter; louder is done by the
+  mixer (below), as WebRTC cuts off what goes over the top.
+- `webrtc-sys`: what's heard in a call is put together by `CreateVoiceMixer`
+  (`include/livekit/voice_mixer.h`, `src/voice_mixer.cpp`,
+  `src/peer_connection_factory.cpp`, `src/audio_mixer.cpp`): WebRTC's mixer,
+  but nothing is cut off at the top anymore, and voices only go up to half of
+  what fits, so that the system doesn't cut them off together with the game or
+  film that plays besides. `Ceiling` (`include/livekit/ceiling.h`,
+  `src/ceiling.cpp`) keeps a sound below a top by turning it down for a moment;
+  it comes 3 ms later for that. Music, or whatever else is different in each
+  ear, may go all the way up.
 - `libwebrtc`: `RtcAudioTrack::set_volume` (`src/audio_track.rs`,
   `src/native/audio_track.rs`) makes it available from Rust.
 - `webrtc-sys`: `set_microphone_processing`, `set_microphone_volume` and
@@ -69,18 +80,18 @@ Each change is marked with a `Tether:` comment.
 - `webrtc-sys`: the microphone goes through `MicrophoneProcessing`
   (`include/livekit/microphone_processing.h`, `src/microphone_processing.cpp`)
   instead of WebRTC's usual processing: echo removal at the full 48 kHz, then
-  the app's own noise remover (`set_microphone_cleaner`), then the level, all
-  of it in one channel, also when the microphone has two. The echo removal's
-  result is only used while the app finds an echo (`set_echo_finder`). A
-  gentler filter than WebRTC's takes out rumble and leaves deep voices be. The
-  automatic volume gets there four times as fast as WebRTC's default, and
-  starts where it was in the last call (`microphone_gain`,
-  `set_microphone_gain`). It never touches the system's own microphone volume.
-  What isn't a voice from a microphone (`set_microphone_processing`) goes out
-  untouched, in all its channels, unless there's an echo in it. The app gets
-  what is sent (`set_microphone_listener`), to show how loud it is.
-  `create_microphone_apm` (`include/livekit/apm.h`, `src/apm.cpp`,
-  `src/apm.rs`) makes one for tests.
+  the app's own noise remover (`set_microphone_cleaner`), then the level, all of
+  it in one channel, also when the microphone has two. The echo removal's result
+  is only used while the app finds an echo (`set_echo_finder`). A gentler filter
+  than WebRTC's takes out rumble and leaves deep voices be. The automatic volume
+  gets there four times as fast as WebRTC's default, and starts where it was in
+  the last call (`microphone_gain`, `set_microphone_gain`), and leaves room at
+  the top (`Ceiling`, as above). It never touches the system's own microphone
+  volume. The volume that's set comes last, and cuts nothing off. What isn't a
+  voice from a microphone (`set_microphone_processing`) goes out untouched, in
+  all its channels, unless there's an echo in it. The app gets what is sent
+  (`set_microphone_listener`), to show how loud it is. `create_microphone_apm`
+  (`include/livekit/apm.h`, `src/apm.cpp`, `src/apm.rs`) makes one for tests.
 - `webrtc-sys`: each thread that a voice goes through says so as it starts
   (`include/livekit/sound_threads.h`, `src/sound_threads.cpp`, and where they
   are made: `src/webrtc.cpp`, `src/peer_connection_factory.cpp`,

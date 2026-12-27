@@ -42,6 +42,7 @@
 #include "livekit/audio_track.h"
 #include "livekit/microphone_processing.h"
 #include "livekit/voice_delay.h"
+#include "livekit/voice_mixer.h"
 #include "livekit/voices_first.h"
 #include "livekit/peer_connection.h"
 #include "livekit/rtc_error.h"
@@ -302,6 +303,7 @@ PeerConnectionFactory::PeerConnectionFactory(
   dependencies.neteq_factory = create_voice_delay_neteq_factory();  // Tether
   dependencies.network_controller_factory =
       create_voices_first_factory();  // Tether
+  dependencies.audio_mixer = CreateVoiceMixer();  // Tether
   // Tether: was webrtc::BuiltinAudioProcessingBuilder.
   dependencies.audio_processing_builder = std::make_unique<MicrophoneProcessingBuilder>();
   {
