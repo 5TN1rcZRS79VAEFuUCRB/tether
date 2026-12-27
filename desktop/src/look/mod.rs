@@ -14,7 +14,7 @@ mod wave;
 
 use std::cell::{Cell, RefCell};
 
-use gtk::{gdk, glib, pango, prelude::*};
+use gtk::{gdk, glib, gsk, pango, prelude::*};
 
 pub use colour::{Hue, Shade, hue_of, know};
 pub use head::Head;
@@ -87,6 +87,13 @@ pub fn belongs_to(hue: Hue) {
 /// The colour of whoever's Tether this is.
 pub fn mine() -> Hue {
     MINE.get().unwrap_or_else(|| hue_of(""))
+}
+
+/// How a line this thick is drawn. GTK 4.18 (Debian 13) knows no line without
+/// any thickness, as when somebody only starts growing: the program would end.
+#[expect(clippy::disallowed_methods)]
+pub fn stroke(thick: f32) -> gsk::Stroke {
+    gsk::Stroke::new(thick.max(0.01))
 }
 
 /// Whether things may move here: not where the computer is set to that, nor

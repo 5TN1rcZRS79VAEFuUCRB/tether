@@ -187,7 +187,7 @@ mod imp {
                 let builder = gsk::PathBuilder::new();
                 builder.move_to(from.0 as f32, from.1 as f32);
                 builder.line_to(area.x() + area.width() / 2.0, area.y() + 4.0);
-                snapshot.append_stroke(&builder.to_path(), &gsk::Stroke::new((thick * 0.7) as f32), &colour);
+                snapshot.append_stroke(&builder.to_path(), &crate::look::stroke((thick * 0.7) as f32), &colour);
                 let round = (thick * 0.95) as f32;
                 let dot = graphene::Rect::new(from.0 as f32 - round, from.1 as f32 - round, round * 2.0, round * 2.0);
                 snapshot.push_rounded_clip(&gsk::RoundedRect::from_rect(dot, round));
@@ -269,7 +269,7 @@ mod imp {
             };
             let across = place.width * place.scale;
             if mate.room {
-                let stroke = gsk::Stroke::new(px(2) as f32);
+                let stroke = crate::look::stroke(px(2) as f32);
                 stroke.set_dash(&[px(6) as f32, px(5) as f32]);
                 snapshot.append_stroke(&ring(across - 2.0), &stroke, &Shade::Faint.rgba());
                 return;
@@ -278,10 +278,10 @@ mod imp {
             if place.loud > 0.01 {
                 let wide = place.loud * f64::from(px(9));
                 let shine = mate.hue.line().with_alpha(0.28);
-                snapshot.append_stroke(&ring(across + wide), &gsk::Stroke::new(wide as f32), &shine);
+                snapshot.append_stroke(&ring(across + wide), &crate::look::stroke(wide as f32), &shine);
             }
             let thick = line.thick * place.scale;
-            snapshot.append_stroke(&ring(across - thick), &gsk::Stroke::new(thick as f32), &mate.hue.line());
+            snapshot.append_stroke(&ring(across - thick), &crate::look::stroke(thick as f32), &mate.hue.line());
         }
     }
 }

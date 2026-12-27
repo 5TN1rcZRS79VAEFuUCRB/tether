@@ -110,7 +110,7 @@ mod imp {
             let played = width * ((adjustment.value() - adjustment.lower()) / long).clamp(0.0, 1.0) as f32;
             let played = if wave.direction() == gtk::TextDirection::Rtl { width - played } else { played };
             let thick = px(1) as f32 * THICK;
-            let stroke = gsk::Stroke::new(thick);
+            let stroke = crate::look::stroke(thick);
             stroke.set_line_cap(gsk::LineCap::Round);
             stroke.set_line_join(gsk::LineJoin::Round);
             let colour = wave.color();

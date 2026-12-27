@@ -524,7 +524,7 @@ impl Line {
             builder.cubic_to(one.0 as f32, one.1 as f32, two.0 as f32, two.1 as f32, to.0 as f32, to.1 as f32);
         }
         let path = builder.to_path();
-        let stroke = gsk::Stroke::new(self.thick as f32);
+        let stroke = crate::look::stroke(self.thick as f32);
         stroke.set_line_cap(gsk::LineCap::Round);
         stroke.set_line_join(gsk::LineJoin::Round);
         let away = a.who.away || b.who.away;
@@ -568,7 +568,7 @@ impl Line {
         let wide = self.thick as f32 + 1.2;
         let area = graphene::Rect::new(-wide / 2.0, -hitch.half, wide, hitch.half * 2.0);
         snapshot.append_color(&self.ground, &area);
-        let gap = gsk::Stroke::new(hitch.gap * 2.0);
+        let gap = crate::look::stroke(hitch.gap * 2.0);
         let colour = self.colour(who, who);
         for piece in &hitch.pieces {
             snapshot.append_stroke(piece, &gap, &self.ground);

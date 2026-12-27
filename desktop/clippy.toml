@@ -1,0 +1,3 @@
+[[disallowed-methods]]
+path = "gsk4::Stroke::new"
+reason = "GTK 4.18 ends the program for a line without any thickness: use look::stroke"

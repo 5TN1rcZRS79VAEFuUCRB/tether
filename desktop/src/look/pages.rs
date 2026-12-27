@@ -256,7 +256,7 @@ mod imp {
             let gap = mix(flight.from.gap, GAP * zoom, part) as f32;
             let ring = gsk::PathBuilder::new();
             ring.add_circle(&picture.center(), half + gap + thick / 2.0);
-            snapshot.append_stroke(&ring.to_path(), &gsk::Stroke::new(thick), &flight.hue.line());
+            snapshot.append_stroke(&ring.to_path(), &crate::look::stroke(thick), &flight.hue.line());
         }
     }
 }

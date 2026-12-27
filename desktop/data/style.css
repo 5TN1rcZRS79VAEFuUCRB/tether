@@ -1328,8 +1328,9 @@ button.answer:hover {
     from { opacity: 0; transform: translateY(-24px); }
 }
 @keyframes ringing {
-    from, to { box-shadow: 0 0 0 2px var(--under), 0 0 0 4.5px var(--c), 0 0 0 5px color-mix(in srgb, var(--c) 40%, transparent); }
+    from { box-shadow: 0 0 0 2px var(--under), 0 0 0 4.5px var(--c), 0 0 0 5px color-mix(in srgb, var(--c) 40%, transparent); }
     50% { box-shadow: 0 0 0 2px var(--under), 0 0 0 4.5px var(--c), 0 0 0 11px color-mix(in srgb, var(--c) 16%, transparent); }
+    to { box-shadow: 0 0 0 2px var(--under), 0 0 0 4.5px var(--c), 0 0 0 5px color-mix(in srgb, var(--c) 40%, transparent); }
 }
 button.small {
     padding: 2px 12px;

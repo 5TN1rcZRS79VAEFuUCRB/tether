@@ -713,7 +713,7 @@ mod imp {
                     place.within(thick / 2.0).rect(),
                     (place.height / 2.0) as f32,
                 ));
-                let stroke = gsk::Stroke::new(thick as f32 * 0.8);
+                let stroke = look::stroke(thick as f32 * 0.8);
                 stroke.set_line_cap(gsk::LineCap::Round);
                 stroke.set_dash(&[0.1, thick as f32 * 2.2]);
                 snapshot.append_stroke(&builder.to_path(), &stroke, &colour.with_alpha(0.6));

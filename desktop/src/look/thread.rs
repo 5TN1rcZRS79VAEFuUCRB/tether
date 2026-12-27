@@ -303,7 +303,7 @@ fn point(x: f32, y: f32) -> graphene::Point {
 }
 
 fn stroke(thick: f32) -> gsk::Stroke {
-    let stroke = gsk::Stroke::new(thick);
+    let stroke = crate::look::stroke(thick);
     stroke.set_line_cap(gsk::LineCap::Round);
     stroke
 }
