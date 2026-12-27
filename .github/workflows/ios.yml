@@ -24,6 +24,15 @@ on:
       only:
         description: "Just this test, on an iPhone (like TetherUITests/ChatTests/testSignUpChatAndComeBack)"
         default: ""
+      xcode:
+        description: "On a Mac with this Xcode (like 27.2), in its newest iOS"
+        default: ""
+      device:
+        description: "The simulator's name (like iPhone 17)"
+        default: ""
+      as:
+        description: "Built as if with this SDK (like 26.5)"
+        default: ""
 
 # A newer push makes the check of the one before it pointless.
 concurrency:
@@ -43,10 +52,12 @@ jobs:
       matrix:
         part: ${{ fromJSON(inputs.full && '["iPhone", "iPad", "release"]' || '["quick"]') }}
     name: ${{ matrix.part }}
-    runs-on: macos-latest
+    runs-on: ${{ startsWith(inputs.xcode, '27') && 'xcode-27' || 'macos-latest' }}
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v5
+      - if: inputs.xcode
+        run: sudo xcode-select -s /Applications/Xcode_${{ inputs.xcode }}.app && xcodebuild -version
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-apple-ios, aarch64-apple-ios-sim
@@ -60,7 +71,7 @@ jobs:
           path: |
             ios/build/TetherCore.xcframework
             ios/build/bindings
-          key: ios-core-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'core/**', 'ffi/**', 'proto/**', 'ios/core.sh') }}
+          key: ios-core-${{ inputs.xcode }}${{ inputs.xcode && '-' || '' }}${{ hashFiles('Cargo.lock', 'Cargo.toml', 'core/**', 'ffi/**', 'proto/**', 'ios/core.sh') }}
       - if: steps.core.outputs.cache-hit != 'true'
         run: sh ios/core.sh
       # Now, so a failing test doesn't cost the next run a rebuild.
@@ -94,12 +105,13 @@ jobs:
         if: matrix.part == 'quick'
         with:
           path: ios/build/derived
-          key: ios-packages-${{ hashFiles('ios/project.yml') }}
-          restore-keys: ios-packages-
+          key: ios-packages-${{ inputs.xcode }}${{ inputs.xcode && '-' || '' }}${{ hashFiles('ios/project.yml') }}
       - name: Test on a simulator
         if: matrix.part != 'release'
         run: bash ios/test.sh ${{ matrix.part == 'iPad' && 'iPad' || 'iPhone' }}
         env:
+          DEVICE: ${{ inputs.device }}
+          AS: ${{ inputs.as }}
           ONLY: ${{ inputs.only || matrix.part == 'quick' && 'TetherTests TetherUITests/ChatTests/testQuickly' || '' }}
       - uses: actions/cache/save@v4
         if: ${{ !cancelled() && matrix.part == 'quick' && steps.packages.outputs.cache-hit != 'true' }}
