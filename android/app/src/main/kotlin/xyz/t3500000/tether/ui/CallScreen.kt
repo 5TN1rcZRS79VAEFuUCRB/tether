@@ -163,6 +163,7 @@ fun callClock(call: Call): String? {
 @Composable
 fun IncomingCall(ringing: Ringing, calls: Calls, onAnswer: (Boolean) -> Unit) = OverEverything(Shade.ground, "Incoming call") {
     BackHandler { calls.decline() }
+    KeepScreenOn(true)
     val me by calls.tether.me.collectAsStateWithLifecycle()
     val hue = Hues.of(ringing.name)
     // "Mara in Weekend trip", in a group.

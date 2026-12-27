@@ -219,6 +219,7 @@ class Tether(private val app: Application) {
             }
 
             override fun onStop(owner: LifecycleOwner) {
+                calls.left()
                 sendLater()
                 suggestChats()
                 // A call needs to hear about key changes and hang-ups.

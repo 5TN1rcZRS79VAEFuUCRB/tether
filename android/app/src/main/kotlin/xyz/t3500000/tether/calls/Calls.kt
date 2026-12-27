@@ -6,6 +6,7 @@ import android.app.Application
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.AudioAttributes
 import android.media.AudioManager
 import android.media.AudioRecordingConfiguration
 import android.media.MediaRecorder
@@ -15,6 +16,7 @@ import android.media.ToneGenerator
 import android.os.Build
 import android.os.PowerManager
 import android.os.SystemClock
+import android.os.VibrationAttributes
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
@@ -144,6 +146,13 @@ class Calls(private val app: Application, val tether: Tether, private val scope:
 
     private var ringtone: Ringtone? = null
     private var ringTimeout: Job? = null
+
+    /** When the phone began to ring, and whether it was made quiet since. */
+    private var rangAt = 0L
+    private var hushed = false
+
+    /** The notification rings and is there to answer. While Tether is in front, that's the ringing page, and Tether rings. */
+    private var notified = false
 
     private val client get() = tether.client.value
 
@@ -821,14 +830,41 @@ class Calls(private val app: Application, val tether: Tether, private val scope:
         stopRinging()
         val ringing = Ringing(conversationId, callId, heading, video, fromUserId, caller)
         ringingState.value = ringing
+        rangAt = SystemClock.elapsedRealtime()
         // In the background (or with the screen off) the notification rings
         // and opens the ringing screen; in the app, the app does.
-        if (tether.foreground) startRingtone() else tether.notifications.incomingCall(ringing, RING_SECONDS)
+        if (tether.foreground) startRingtone() else notifyOf(ringing)
         ringTimeout = scope.launch {
             delay(RING_SECONDS * 1000)
             stopRinging()
             missed(conversationId, heading, video)
         }
+    }
+
+    private fun notifyOf(ringing: Ringing) {
+        notified = true
+        val left = RING_SECONDS * 1000 - (SystemClock.elapsedRealtime() - rangAt)
+        if (left > 0) tether.notifications.incomingCall(ringing, left, quiet = hushed)
+    }
+
+    /** Tether isn't in front any more. If it rings, there must be something left to answer. */
+    fun left() {
+        val ringing = ringingState.value ?: return
+        // The power button, as the ringing page keeps the screen on: that's to make it quiet.
+        if (!app.getSystemService(PowerManager::class.java).isInteractive) hush()
+        else if (!notified && tether.notifications.canRing) {
+            silence()
+            notifyOf(ringing)
+        }
+    }
+
+    /** Make it quiet; it can still be answered. Whether there was anything to hear. */
+    fun hush(): Boolean {
+        val ringing = ringingState.value ?: return false
+        if (hushed) return false
+        hushed = true
+        if (notified) notifyOf(ringing) else silence()
+        return true
     }
 
     private fun missed(conversationId: String, heading: String, video: Boolean, text: String = if (video) "Missed video call" else "Missed call") {
@@ -864,7 +900,13 @@ class Calls(private val app: Application, val tether: Tether, private val scope:
         ringTimeout?.cancel()
         ringTimeout = null
         ringingState.value = null
+        hushed = false
+        notified = false
         tether.notifications.stopRinging()
+        silence()
+    }
+
+    private fun silence() {
         ringtone?.stop()
         ringtone = null
         vibrator()?.cancel()
@@ -877,7 +919,14 @@ class Calls(private val app: Application, val tether: Tether, private val scope:
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) isLooping = true
                 play()
             }
-            vibrator()?.vibrate(VibrationEffect.createWaveform(longArrayOf(0, 800, 800), 0))
+            // As a call's: a phone that's set to silent stays still.
+            val shaking = VibrationEffect.createWaveform(longArrayOf(0, 800, 800), 0)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                vibrator()?.vibrate(shaking, VibrationAttributes.createForUsage(VibrationAttributes.USAGE_RINGTONE))
+            } else {
+                @Suppress("DEPRECATION")
+                vibrator()?.vibrate(shaking, AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE).build())
+            }
         }
     }
 

@@ -550,8 +550,11 @@ class Notifications(
 
     // Calls.
 
-    /** Ring with the screen off or Tether in the background. */
-    fun incomingCall(ringing: Ringing, seconds: Long) {
+    /** Whether a call can be shown here, and rung for. */
+    val canRing get() = allowed() && manager.getNotificationChannelCompat(INCOMING)?.importance != NotificationManager.IMPORTANCE_NONE
+
+    /** Ring with the screen off or Tether in the background, or only show the call if it's to be [quiet]. */
+    fun incomingCall(ringing: Ringing, milliseconds: Long, quiet: Boolean) {
         val caller = caller(ringing.caller, faces.of(ringing.callerUserId, ringing.name))
         val ringScreen = PendingIntent.getActivity(
             context, 2, Intent(context, MainActivity::class.java).setAction(ACTION_RINGING),
@@ -584,9 +587,12 @@ class Notifications(
             .setFullScreenIntent(ringScreen, true)
             .setContentIntent(ringScreen)
             .setOngoing(true)
-            .setTimeoutAfter(seconds * 1000)
+            .setTimeoutAfter(milliseconds)
+            .setSilent(quiet)
             .build()
         notification.flags = notification.flags or Notification.FLAG_INSISTENT
+        // One that rings goes on ringing when it's only changed.
+        if (quiet) stopRinging()
         post(null, INCOMING_ID, notification)
     }
 

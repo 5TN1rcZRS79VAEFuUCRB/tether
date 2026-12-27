@@ -5,6 +5,7 @@ import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.view.KeyEvent
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -46,6 +47,12 @@ class MainActivity : ComponentActivity() {
         super.onStart()
         Looks.follow(this)
         Today.look(this)
+    }
+
+    /** As for the phone's own calls: a key for the volume makes the ringing quiet. */
+    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+        val volume = keyCode == KeyEvent.KEYCODE_VOLUME_DOWN || keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_MUTE
+        return (volume && tether.calls.hush()) || super.onKeyDown(keyCode, event)
     }
 
     override fun onNewIntent(intent: Intent) {
