@@ -280,6 +280,7 @@ final class ChatTests: XCTestCase {
         sleep(3)
         shot("6-came-back")
         XCTAssert(atTheEnd(), "coming back shows its end: message ends at \(long.frame.maxY), the box starts at \(message.frame.minY)")
+        XCTAssert(app.scrollViews.descendants(matching: .any)["New"].exists, "what came meanwhile has the line over it")
         app.terminate()
         app.launch()
         wait(app.staticTexts["bob"])

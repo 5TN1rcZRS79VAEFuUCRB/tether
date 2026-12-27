@@ -24,7 +24,8 @@ final class AppModel {
     @ObservationIgnored private(set) lazy var notifications = Notifications(model: self)
     @ObservationIgnored private(set) lazy var sendLater = SendLater(model: self)
     @ObservationIgnored private var opening: Task<Void, Never>?
-    /// The conversation on screen, which needs no notifications.
+    /// The conversation that's open. It needs no notifications, unless a call
+    /// is over it.
     @ObservationIgnored var visible: String?
     @ObservationIgnored var pushToken: String?
     /// A new recovery key is on screen. It's shown once, so nothing closes it.
@@ -155,6 +156,12 @@ final class AppModel {
         Task { try? await client.registerPush(service: "apns-nse", token: token, voipToken: voip) }
     }
 
+    /// Nobody sees the chats: there's a call over them.
+    private var covered: Bool { calls.active?.hidden == false }
+
+    /// Somebody has the conversation that's open in front of them.
+    var reading: Bool { active && !covered }
+
     /// While Tether is in use here, your other devices don't notify you.
     func useChanged() {
         client?.setInUse(inUse: active || calls.active != nil)
@@ -181,9 +188,6 @@ final class AppModel {
             }
             client.connect()
             notifications.clearPushed()
-            // Back in a chat left open: it doesn't appear again, so its
-            // notifications from meanwhile are cleared here.
-            if let visible { notifications.clear(visible) }
             clearRead()
             Task {
                 try? await client.sync()
@@ -307,7 +311,7 @@ final class AppModel {
         if UIApplication.shared.applicationState == .background { return true }
         // Opening Tether fetches what piled up; the list shows that already.
         // (Not `active`: that's still false while a tap is opening Tether.)
-        return isFresh(announcement) && visible != announcement.conversationId
+        return isFresh(announcement) && (covered || visible != announcement.conversationId)
     }
 
     /// Came in just now, not while Tether was kept from running.

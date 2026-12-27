@@ -43,6 +43,8 @@ struct ChatView: View {
     @State private var showingDetails = false
     /// The first message you hadn't read when you came in: the line over it stays while you're here.
     @State private var newFrom: String?
+    /// When somebody came here, or came back, until something unread has been found.
+    @State private var cameBack: Date? = .now
     /// Where the chat opens: at the row with that line, say.
     @State private var opensAt: Scrolling.Spot = .end
     /// How many messages to show: more load as you scroll up to the oldest.
@@ -140,7 +142,13 @@ struct ChatView: View {
             if VoicePlayer.shared.following?.chat == id { VoicePlayer.shared.following = nil }
         }
         .onReceive(model.events, perform: heard)
-        .onChange(of: model.active) { if model.active { refresh() } }
+        .onChange(of: model.reading) {
+            guard model.reading else { return }
+            // Here again, from another app or from a call over it.
+            model.notifications.clear(id)
+            cameBack = .now
+            refresh()
+        }
         .sheet(item: $reactingTo) { message in
             let mine = message.reactions.first { $0.mine }?.emoji
             // Choosing your current reaction again takes it back.
@@ -535,7 +543,7 @@ struct ChatView: View {
         let (client, id) = (client, id)
         var limit = limit
         // Only what's on screen counts as read.
-        let reading = model.active
+        let reading = model.reading
         let firstTime = conversation == nil
         let wanted = firstTime ? goTo : nil
         var left: String?
@@ -554,12 +562,20 @@ struct ChatView: View {
             self.limit = max(self.limit, limit)
         }
         let most = limit
+        let since = reading ? cameBack : nil
         let loaded = try? await offMain {
             let loaded = (try client.conversation(conversationId: id), try client.messages(conversationId: id, before: nil, limit: most))
+            let new = since == nil ? nil : try client.firstUnread(conversationId: id).flatMap { try client.message(conversationId: id, messageId: $0) }
             if reading { try client.markRead(conversationId: id) }
-            return loaded
+            return (loaded.0, loaded.1, new)
         }
         if reading { model.notifications.count() }
+        // What was sent before somebody came back is new, also when it only
+        // gets here after them.
+        if let since, let new = loaded?.2 {
+            cameBack = nil
+            if Double(new.receivedAt) / 1000 < since.timeIntervalSince1970 { newFrom = new.id }
+        }
         // More were asked for meanwhile: those are on their way.
         if let loaded, most == self.limit {
             // What's under messages eases in. New messages don't: scrolling

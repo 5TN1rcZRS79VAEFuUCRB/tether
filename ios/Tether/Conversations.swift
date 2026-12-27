@@ -436,7 +436,7 @@ private struct ConversationRow: View {
 
     private var hue: Hue { Hues.of(conversation.title) }
 
-    private var unread: UInt32 { isOpen && model.active ? 0 : conversation.unread }
+    private var unread: UInt32 { isOpen && model.reading ? 0 : conversation.unread }
 
     /// Something to read, or marked as such.
     private var standsOut: Bool { unread > 0 || conversation.markedUnread }
