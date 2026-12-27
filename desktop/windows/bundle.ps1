@@ -102,6 +102,8 @@ try {
     # Licenses of what ships inside.
     $licenses = New-Item -ItemType Directory -Force "$Out\share\licenses"
     Copy-Item LICENSE "$licenses\Tether.txt"
+    Copy-Item desktop\data\fonts\OFL.txt "$licenses\Bricolage Grotesque.txt"
+    Copy-Item design\icons\LICENSE-Lucide.txt "$licenses\Lucide.txt"
     if (Test-Path "$Gtk\share\licenses") { Copy-Item -Recurse "$Gtk\share\licenses\*" $licenses }
     if (Test-Path "$Gstreamer\share\licenses") { Copy-Item -Recurse -Force "$Gstreamer\share\licenses\*" $licenses }
 

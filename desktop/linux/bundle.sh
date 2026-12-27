@@ -36,6 +36,9 @@ trap 'rm -rf "$work"' EXIT
 mkdir "$work/$name"
 cp "$cache/target/release/tether" "$cache/target/release/tether-sound" desktop/linux/install.sh \
     desktop/data/tether.svg desktop/data/xyz._3500000.Tether.desktop.in LICENSE "$work/$name"
+# Those of the letters and the signs.
+cp desktop/data/fonts/OFL.txt "$work/$name/LICENSE-Bricolage-Grotesque.txt"
+cp design/icons/LICENSE-Lucide.txt "$work/$name"
 strip "$work/$name/tether" "$work/$name/tether-sound"
 mkdir -p target
 tar -czf "target/$name.tar.gz" --owner=0 --group=0 -C "$work" "$name"

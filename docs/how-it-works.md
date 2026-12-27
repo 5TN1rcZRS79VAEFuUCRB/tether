@@ -42,8 +42,9 @@
   way for the voices, and gets smaller instead of freezing; shared text stays
   sharp and moves less, a game the other way round. During a call, Tether goes
   before games on Windows.
-  Your own picture sits in a corner you can drag it to, a shared screen gets
-  the room by itself, and whoever is talking has a green ring. On a computer,
+  Everybody hangs on one line, which moves with the voice of whoever is
+  talking (on Android they have a green ring). A shared screen gets the room by
+  itself, and what you show sits in a corner you can drag it to. On a computer,
   keys of your choice mute and deafen you while a game has the keyboard. On
   Android, someone's picture stays in a small window when you go to another
   app.

@@ -22,6 +22,8 @@ mod forward;
 #[cfg(windows)]
 mod frame;
 mod home;
+#[cfg(windows)]
+mod icon;
 mod keystore;
 mod look;
 mod media;
@@ -149,6 +151,12 @@ fn main() -> glib::ExitCode {
     // Also how install.sh finds out whether it runs on this system at all.
     if arguments.iter().any(|argument| argument == "--version") {
         println!("Tether {}", env!("CARGO_PKG_VERSION"));
+        return glib::ExitCode::SUCCESS;
+    }
+    // The installer, after an update that changed it.
+    #[cfg(windows)]
+    if arguments.iter().any(|argument| argument == icon::ARGUMENT) {
+        icon::look_again();
         return glib::ExitCode::SUCCESS;
     }
     // The screen-share picker the wlroots portal runs (see share_picker.rs).

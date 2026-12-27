@@ -11,6 +11,7 @@
 | `ffi/`        | The core for the phone apps, through UniFFI (Kotlin, Swift)          |
 | `android/`    | The Android app (Kotlin + Jetpack Compose)                           |
 | `ios/`        | The iPhone and iPad app (SwiftUI)                                    |
+| `design/`     | Draws the icon, and makes the signs and letters the apps use         |
 
 ## The desktop app
 
@@ -42,14 +43,14 @@ that come from the keyboard. GIFs move in the chat and on the whole screen,
 unless animations are turned off on the device.
 
 Calls use the microphone and speakers through PulseAudio or PipeWire: the
-system's default ones, or those chosen in Settings, under Sound, where both can
+system's default ones, or those chosen in Settings, under Calls, where both can
 be tried. A call that's on follows a change there, and while a chosen one isn't
 plugged in, calls use the default. Ringing and the app's other sounds always
 come from the default speakers.
 
 Each call's media is encrypted with a key only the conversation's devices can
 derive; a person whose device can't decrypt shows as "Can't decrypt" in the
-call window. Click someone to make them large, or double-click for full
+call window. Click someone's video to make it large, or double-click it for full
 screen, where the buttons hide until the mouse moves. The shortcuts, such as
 Ctrl+M to mute, are listed under Keyboard Shortcuts.
 
@@ -89,7 +90,7 @@ every push and keeps the result as a download on the run.
 
 ```powershell
 desktop\windows\bundle.ps1
-iscc /DVersion=0.2.57 desktop\windows\tether.iss
+iscc /DVersion=0.3.0 desktop\windows\tether.iss
 ```
 
 It installs for the current user, without an administrator prompt, and
@@ -125,6 +126,23 @@ some emoji (❤️, ☀️) on Windows; `desktop/src/fonts.rs` helps it.
 During a call, the few threads a voice goes through run before everything
 else, so it also arrives whole behind a game that takes every processor, and
 Windows is kept from slowing the app down while its window is out of sight.
+
+### How it looks
+
+One line ties everybody together: on the first page, through a chat, round the
+people in a call. `desktop/src/look/line.rs` moves it, `knot.rs` ties it round
+the pictures, and `ios/Tether/Look` has the same for the iPhone. Everybody has
+the main colour of their picture, or without one a colour that goes with their
+name (`core/src/hue.rs`); the rest is dark and the same for everyone, in
+`desktop/data/style.css`.
+
+The icon is a letter t whose bar is a line tied round it with a clove hitch.
+`design/icons/mark.mjs` draws it, `draw.mjs` writes it for Linux together with
+the name on the first page, and `ico.mjs` for Windows in all its sizes. The
+small signs are [Lucide](https://lucide.dev)'s: `make.mjs` turns them into
+shapes for GTK, and `signs.mjs` into symbols for the iPhone. The letters are
+[Bricolage Grotesque](https://ateliertriay.github.io/bricolage/); iPhones and
+Windows need it in fixed weights, which `design/fonts/cut.py` makes.
 
 ## The Android app
 

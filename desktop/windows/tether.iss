@@ -1,7 +1,7 @@
 ; The Windows installer, built with Inno Setup 6 from the folder bundle.ps1
 ; makes:
 ;
-;   iscc /DVersion=0.2.57 /DBundle=..\..\dist\Tether desktop\windows\tether.iss
+;   iscc /DVersion=0.3.0 /DBundle=..\..\dist\Tether desktop\windows\tether.iss
 ;
 ; It installs for the current user only (no administrator prompt), in a
 ; folder they can choose the first time (any drive), and never touches
@@ -358,12 +358,21 @@ begin
   DelTree(App + '\new', True, True, True);
 end;
 
+// Whether the Tether that's there still has the icon from before 0.3 (that's
+// 0 * 65536 + 3), a shield.
+function HasShield: Boolean;
+var
+  Version, Rest: Cardinal;
+begin
+  Result := GetVersionNumbers(ExpandConstant('{app}\bin\tether.exe'), Version, Rest) and (Version < 3);
+end;
+
 procedure CurStepChanged(CurStep: TSetupStep);
 var
   New, Ready, Why: String;
   Lines: TArrayOfString;
   Tries, Code: Integer;
-  Runs: Boolean;
+  Runs, Shield: Boolean;
 begin
   if CurStep = ssInstall then
   begin
@@ -413,9 +422,13 @@ begin
         Why := 'Tether is still running. Quit it (also from the icon near the clock), then try again'
       else
       begin
+        Shield := HasShield;
         Replaced := PutInPlace;
         if not Replaced then
-          Why := 'another program is using its files. Restart the computer, then try again';
+          Why := 'another program is using its files. Restart the computer, then try again'
+        // Or Windows goes on showing the shield (desktop/src/icon.rs).
+        else if Shield then
+          Exec(ExpandConstant('{app}\bin\tether.exe'), '--new-icon', '', SW_HIDE, ewWaitUntilTerminated, Code);
       end;
     end;
     if not Replaced then
