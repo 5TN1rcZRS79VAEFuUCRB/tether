@@ -80,6 +80,7 @@ import androidx.compose.ui.zIndex
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlin.math.abs
 import kotlin.math.exp
@@ -115,6 +116,7 @@ import xyz.t3500000.tether.look.Ground
 import xyz.t3500000.tether.look.Hue
 import xyz.t3500000.tether.look.Hues
 import xyz.t3500000.tether.look.Icon
+import xyz.t3500000.tether.look.LocalCovered
 import xyz.t3500000.tether.look.LocalGround
 import xyz.t3500000.tether.look.LocalMine
 import xyz.t3500000.tether.look.Looks
@@ -174,6 +176,8 @@ fun Chat(
     var viewing by remember(conversationId) { mutableStateOf<Pair<List<Sight>, Sight>?>(null) }
     /** The first message you hadn't read when you came in: the line over it stays while you're here. */
     var newFrom by remember(conversationId) { mutableStateOf<String?>(null) }
+    /** When somebody came here, or came back, until something unread has been found. */
+    var cameBack by remember(conversationId) { mutableStateOf<Long?>(cameIn) }
     /** The newest message when you were last at the bottom: what came after it is counted on the way down. */
     var lastSeen by remember(conversationId) { mutableStateOf<String?>(null) }
     var recorder by remember { mutableStateOf<VoiceRecorder?>(null) }
@@ -259,11 +263,41 @@ fun Chat(
     /** The message just jumped to from a reply, outlined for a moment. */
     var highlighted by remember { mutableStateOf<String?>(null) }
 
-    DisposableEffect(conversationId) {
-        tether.visibleConversation.value = conversationId
-        tether.notifications.clearMessages(conversationId)
+    /** What was sent before somebody came back is new, also when it only gets here after them. */
+    suspend fun findNew() {
+        val since = cameBack ?: return
+        val first = withContext(Dispatchers.IO) {
+            runCatching { client.firstUnread(conversationId)?.let { client.message(conversationId, it) } }.getOrNull()
+        } ?: return
+        cameBack = null
+        if (first.receivedAt < since) newFrom = first.id
+    }
+
+    // Under a call nobody sees it.
+    val covered = LocalCovered.current
+    DisposableEffect(conversationId, covered) {
+        if (!covered) tether.visibleConversation.value = conversationId
         onDispose {
             if (tether.visibleConversation.value == conversationId) tether.visibleConversation.value = null
+        }
+    }
+    LifecycleStartEffect(conversationId, covered) {
+        if (!covered) {
+            tether.notifications.clearMessages(conversationId)
+            // Here again, from another app or from a call over it: what came
+            // meanwhile is in it already, and read now.
+            if (loadedOnce) {
+                cameBack = System.currentTimeMillis()
+                scope.launch {
+                    findNew()
+                    tether.seen(conversationId)
+                }
+            }
+        }
+        onStopOrDispose { }
+    }
+    DisposableEffect(conversationId) {
+        onDispose {
             keepDraft()
             if (field.text.isNotEmpty()) tether.stopTyping(conversationId)
         }
@@ -333,10 +367,8 @@ fun Chat(
             conversation = loaded
             messages = newest
             loadedOnce = true
-            withContext(Dispatchers.IO) { runCatching { client.markRead(conversationId) } }
-            // On screen, so the others may hear it was read. Nothing waits
-            // for that: on a bad connection it takes a while.
-            launch { runCatching { client.sendReadReceipt(conversationId) } }
+            findNew()
+            tether.seen(conversationId)
         }
         reload()
         typing = client.typing(conversationId)

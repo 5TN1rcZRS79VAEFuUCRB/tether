@@ -174,6 +174,18 @@ class Calls(private val app: Application, val tether: Tether, private val scope:
         open(conversationId, callId, video)
     }
 
+    /**
+     * "Answer" was tapped: quiet from here on, though Android may ask for the
+     * microphone first. Whoever leaves Tether at that question finds the
+     * notification again.
+     */
+    fun answering() {
+        hushed = ringingState.value != null
+        notified = false
+        tether.notifications.stopRinging()
+        silence()
+    }
+
     fun answer(video: Boolean = ringingState.value?.video == true) {
         val ringing = ringingState.value ?: return
         stopRinging()
@@ -205,6 +217,8 @@ class Calls(private val app: Application, val tether: Tether, private val scope:
         call.status.value = if (callId == null) "Calling…" else "Joining…"
         activeState.value = call
         CallService.show(app)
+        // Got into it late, but not missed after all.
+        tether.notifications.clearMissed(conversationId)
         scope.launch {
             try {
                 val join = if (callId == null) client.startCall(conversationId, video) else null

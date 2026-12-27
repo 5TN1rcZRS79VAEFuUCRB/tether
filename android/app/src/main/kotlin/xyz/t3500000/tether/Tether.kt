@@ -114,7 +114,7 @@ class Tether(private val app: Application) {
         },
     )
 
-    /** The conversation on screen, which needs no notifications. */
+    /** The conversation that's open, and not under a call. While Tether is in front it needs no notifications. */
     val visibleConversation = MutableStateFlow<String?>(null)
 
     /** You, */
@@ -212,9 +212,6 @@ class Tether(private val app: Application) {
                 clientState.value?.let { client ->
                     client.setInUse(true)
                     client.connect()
-                    // Back in a chat left open: it doesn't open again, so its
-                    // notifications from meanwhile are cleared here.
-                    visibleConversation.value?.let(notifications::clearMessages)
                     clearRead(client)
                     scope.launch {
                         runCatching { client.sync() }.onSuccess { notifications.caughtUp() }
@@ -270,7 +267,7 @@ class Tether(private val app: Application) {
         when (event) {
             is Event.Announced -> {
                 val announcement = event.announcement
-                if (foreground && visibleConversation.value == announcement.conversationId) return
+                if (showing(announcement.conversationId)) return
                 // Opening Tether fetches what piled up; the list shows that already.
                 if (foreground && System.currentTimeMillis() - announcement.at >= PILED_UP_MS) return
                 notifications.announce(announcement)
@@ -300,6 +297,20 @@ class Tether(private val app: Application) {
         // It may be gone from memory before there's a connection.
         sendLater()
         read(conversationId)
+    }
+
+    /** Somebody has this chat in front of them. */
+    private fun showing(conversationId: String) = foreground && visibleConversation.value == conversationId
+
+    /** What's in this chat is read now, if it's really on the screen, and the others may hear that. */
+    suspend fun seen(conversationId: String) {
+        val client = clientState.value ?: return
+        if (!showing(conversationId)) return
+        withContext(Dispatchers.IO) { runCatching { client.markRead(conversationId) } }
+        // The list counts anew.
+        somethingNew.trySend(Unit)
+        // Nothing waits for that: on a bad connection it takes a while.
+        scope.launch { runCatching { client.sendReadReceipt(conversationId) } }
     }
 
     /** Read without opening it: from its notification. */

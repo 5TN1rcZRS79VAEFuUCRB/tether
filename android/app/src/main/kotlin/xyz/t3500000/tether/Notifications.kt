@@ -233,6 +233,9 @@ class Notifications(
         show()
     }
 
+    /** They're in a call there now. */
+    fun clearMissed(conversationId: String) = later { cancel(conversationId, MISSED_ID) }
+
     /** The chat was opened. */
     fun clearMessages(conversationId: String) = later {
         remove { it.conversation == conversationId }
@@ -557,13 +560,12 @@ class Notifications(
     fun incomingCall(ringing: Ringing, milliseconds: Long, quiet: Boolean) {
         val caller = caller(ringing.caller, faces.of(ringing.callerUserId, ringing.name))
         val ringScreen = PendingIntent.getActivity(
-            context, 2, Intent(context, MainActivity::class.java).setAction(ACTION_RINGING),
+            context, 2, MainActivity.opened(context, ACTION_RINGING),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
         val answer = PendingIntent.getActivity(
             context, 3,
-            Intent(context, MainActivity::class.java)
-                .setAction(ACTION_ANSWER)
+            MainActivity.opened(context, ACTION_ANSWER)
                 .putExtra(EXTRA_CONVERSATION, ringing.conversationId)
                 .putExtra(EXTRA_CALL, ringing.callId)
                 .putExtra(EXTRA_VIDEO, ringing.video),
@@ -624,8 +626,7 @@ class Notifications(
         if (who != null && conversation != null) {
             notification.setLargeIcon(faces.of(conversation)).setColor(hue(conversation.title).line.toArgb())
             if (!group) {
-                val call = Intent(context, MainActivity::class.java)
-                    .setAction(ACTION_CALL)
+                val call = MainActivity.opened(context, ACTION_CALL)
                     .putExtra(EXTRA_CONVERSATION, conversationId)
                     .putExtra(EXTRA_VIDEO, video)
                 val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
@@ -668,10 +669,8 @@ class Notifications(
     }
 
     /** Null: Tether itself. */
-    private fun openIntent(conversationId: String?) = Intent(context, MainActivity::class.java)
-        .setAction(ACTION_OPEN)
+    private fun openIntent(conversationId: String?) = MainActivity.opened(context, ACTION_OPEN)
         .apply { if (conversationId != null) putExtra(EXTRA_CONVERSATION, conversationId) }
-        .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
 
     private fun open(conversationId: String?) = PendingIntent.getActivity(
         context, conversationId.hashCode(), openIntent(conversationId),

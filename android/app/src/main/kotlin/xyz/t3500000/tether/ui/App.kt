@@ -182,7 +182,10 @@ fun App(tether: Tether) {
                 },
             )
         } else if (incoming != null) {
-            IncomingCall(incoming, tether.calls) { video -> askForCall(video) { tether.calls.answer(video) } }
+            IncomingCall(incoming, tether.calls) { video ->
+                tether.calls.answering()
+                askForCall(video) { tether.calls.answer(video) }
+            }
         }
     }
     }
@@ -239,9 +242,12 @@ private fun CallBar(tether: Tether, call: Call, onReturn: () -> Unit) {
 @Composable
 private fun rememberCallPermissions(): (Boolean, () -> Unit) -> Unit {
     var then by remember { mutableStateOf<(() -> Unit)?>(null) }
-    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
-        then?.invoke()
-        then = null
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { answers ->
+        // Without any, the question itself is gone: Tether was opened anew, from a notification.
+        if (answers.isNotEmpty()) {
+            then?.invoke()
+            then = null
+        }
     }
     return { video, next ->
         val wanted = buildList {

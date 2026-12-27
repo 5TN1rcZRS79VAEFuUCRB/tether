@@ -1,5 +1,6 @@
 package xyz.t3500000.tether
 
+import android.content.Context
 import android.content.Intent
 import android.graphics.Color
 import android.net.Uri
@@ -86,7 +87,7 @@ class MainActivity : ComponentActivity() {
             Notifications.ACTION_ANSWER -> {
                 val call = intent.getStringExtra(Notifications.EXTRA_CALL) ?: return
                 conversation ?: return
-                tether.notifications.stopRinging()
+                tether.calls.answering()
                 tether.answerRequest.value =
                     Tether.Answer(conversation, call, intent.getBooleanExtra(Notifications.EXTRA_VIDEO, false))
             }
@@ -102,5 +103,19 @@ class MainActivity : ComponentActivity() {
             val flags = WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
             if (on) window.addFlags(flags) else window.clearFlags(flags)
         }
+    }
+
+    companion object {
+        /**
+         * Opens Tether from outside, as from a notification. What lies over
+         * it (a picker, a question of Android's) goes, or there'd be a second
+         * Tether on top of that. The category is only there to tell it from
+         * the ones of 0.3.0 and before, which Android would go on using,
+         * without the flags.
+         */
+        fun opened(context: Context, action: String): Intent = Intent(context, MainActivity::class.java)
+            .setAction(action)
+            .addCategory(Intent.CATEGORY_DEFAULT)
+            .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
     }
 }

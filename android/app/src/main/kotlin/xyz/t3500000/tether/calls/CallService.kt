@@ -49,12 +49,7 @@ class CallService : Service() {
             NotificationChannel(CHANNEL, "Ongoing calls", NotificationManager.IMPORTANCE_LOW),
         )
         val open = PendingIntent.getActivity(
-            this,
-            0,
-            Intent(this, MainActivity::class.java)
-                .setAction(Notifications.ACTION_SHOW_CALL)
-                .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
-            PendingIntent.FLAG_IMMUTABLE,
+            this, 0, MainActivity.opened(this, Notifications.ACTION_SHOW_CALL), PendingIntent.FLAG_IMMUTABLE,
         )
         val hangUp = PendingIntent.getService(
             this, 1, Intent(this, CallService::class.java).setAction(ACTION_HANG_UP), PendingIntent.FLAG_IMMUTABLE,
@@ -108,12 +103,7 @@ class CallService : Service() {
         /** Shown while the screen is shared (Android insists on one). */
         fun sharingNotification(context: Context, title: String): Notification {
             val open = PendingIntent.getActivity(
-                context,
-                0,
-                Intent(context, MainActivity::class.java)
-                    .setAction(Notifications.ACTION_SHOW_CALL)
-                    .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
-                PendingIntent.FLAG_IMMUTABLE,
+                context, 0, MainActivity.opened(context, Notifications.ACTION_SHOW_CALL), PendingIntent.FLAG_IMMUTABLE,
             )
             val stop = PendingIntent.getService(
                 context, 2, Intent(context, CallService::class.java).setAction(ACTION_STOP_SHARING),
