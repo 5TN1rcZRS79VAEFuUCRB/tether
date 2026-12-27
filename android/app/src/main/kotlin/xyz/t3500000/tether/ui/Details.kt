@@ -87,6 +87,7 @@ import xyz.t3500000.tether.look.heading
 import xyz.t3500000.tether.look.look
 import xyz.t3500000.tether.look.row
 import xyz.t3500000.tether.look.title
+import xyz.t3500000.tether.look.written
 
 /** What's asked about before it's done. */
 private sealed interface Asking {
@@ -175,7 +176,7 @@ fun DetailsPage(
                     Box(Modifier.clearAndSetSemantics {}.then(change)) { Ringed(conversation.title, 104.dp, picture, thick = 3.5.dp, gap = 3.dp) }
                     Text(
                         conversation.title, Modifier.padding(top = 14.dp).semantics { heading() },
-                        textAlign = TextAlign.Center, style = title(22.0),
+                        textAlign = TextAlign.Center, style = title(22.0).written,
                     )
                     val under = when {
                         conversation.state == ConversationState.LEFT -> "You're no longer in it"

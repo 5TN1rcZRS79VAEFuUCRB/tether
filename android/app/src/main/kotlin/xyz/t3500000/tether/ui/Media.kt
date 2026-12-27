@@ -100,6 +100,8 @@ import xyz.t3500000.tether.look.LocalMine
 import xyz.t3500000.tether.look.Shade
 import xyz.t3500000.tether.look.Sign
 import xyz.t3500000.tether.look.look
+import xyz.t3500000.tether.look.written
+import xyz.t3500000.tether.look.writtenInLine
 
 /** Files up to this size are fetched without asking. */
 val INLINE_LIMIT = 20_000_000uL
@@ -433,7 +435,7 @@ fun FormattedText(text: String) {
     }
 }
 
-private val said = look(16.0)
+private val said = look(16.0).written
 private val codeWords = said.copy(fontFamily = FontFamily.Monospace, fontSize = 14.sp)
 
 /** What a link leads to. The sender's device looked; this one doesn't. */
@@ -459,8 +461,8 @@ fun LinkCard(client: TetherClient, link: LinkPreview) {
         Arrangement.spacedBy(2.dp),
     ) {
         Text(listOfNotNull(site, host).joinToString(" · "), color = Shade.dim, style = siteWords, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        Text(title, style = linkTitle, maxLines = 2, overflow = TextOverflow.Ellipsis)
-        link.description?.let { Text(it, color = Shade.dim, style = linkWords, maxLines = 3, overflow = TextOverflow.Ellipsis) }
+        Text(title, style = linkTitle.writtenInLine, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        link.description?.let { Text(it, color = Shade.dim, style = linkWords.writtenInLine, maxLines = 3, overflow = TextOverflow.Ellipsis) }
         if (media != null) Box(Modifier.padding(top = 8.dp)) { picture() }
     }
 }

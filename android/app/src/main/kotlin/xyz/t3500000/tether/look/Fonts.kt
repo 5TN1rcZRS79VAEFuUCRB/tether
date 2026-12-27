@@ -1,11 +1,16 @@
 package xyz.t3500000.tether.look
 
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.LineHeightStyle
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDirection
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.sp
 import xyz.t3500000.tether.R
 
@@ -29,5 +34,12 @@ fun look(size: Double, heavy: FontWeight = FontWeight.Normal) =
 /** What a page is called, and other large words. */
 fun title(size: Double) =
     TextStyle(fontFamily = TitleLetters, fontSize = size.sp, fontWeight = FontWeight.Bold, lineHeight = (size * 1.15).sp, lineHeightStyle = evenly)
+
+/** For what people write: every paragraph runs the way its own letters do, whichever way the app's own words run. */
+val TextStyle.written: TextStyle get() = copy(textDirection = TextDirection.Content)
+
+/** The same for a line of it among others: they all begin on the same side. */
+val TextStyle.writtenInLine: TextStyle
+    @Composable get() = written.copy(textAlign = if (LocalLayoutDirection.current == LayoutDirection.Rtl) TextAlign.Right else TextAlign.Left)
 
 private val evenly = LineHeightStyle(LineHeightStyle.Alignment.Center, LineHeightStyle.Trim.None)

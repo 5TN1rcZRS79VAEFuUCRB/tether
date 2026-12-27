@@ -108,6 +108,7 @@ import xyz.t3500000.tether.look.Strand
 import xyz.t3500000.tether.look.hook
 import xyz.t3500000.tether.look.look
 import xyz.t3500000.tether.look.strand
+import xyz.t3500000.tether.look.written
 
 /** What a chat does for its messages. */
 internal class RowActions(
@@ -636,7 +637,7 @@ private fun MessageSheets(
                 QuietButton("Copy All", Modifier.weight(1f)) { selecting = false; clipboard.setText(AnnotatedString(body.text)) }
                 MainButton("Done", Modifier.weight(1f)) { selecting = false }
             },
-        ) { SelectionContainer { Text(body.text, style = look(16.0)) } }
+        ) { SelectionContainer { Text(body.text, style = look(16.0).written) } }
     }
 }
 

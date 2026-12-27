@@ -128,6 +128,7 @@ import xyz.t3500000.tether.look.SignButton
 import xyz.t3500000.tether.look.Strand
 import xyz.t3500000.tether.look.look
 import xyz.t3500000.tether.look.title
+import xyz.t3500000.tether.look.writtenInLine
 import xyz.t3500000.tether.toast
 
 @Composable
@@ -706,7 +707,7 @@ private fun Head(
             if (chat == null) return@Row
             Ringed(chat.title, 38.dp, rememberPicture(tether, pictureId(chat)))
             Column {
-                Text(chat.title, style = headWords, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(chat.title, style = headWords.writtenInLine, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 val people = "${chat.members.size + 1} people".takeIf { chat.kind == ConversationKind.GROUP && chat.state != ConversationState.LEFT }
                 (typing ?: people)?.let {
                     Text(it, color = if (typing != null) hue.line else hue.soft, style = underWords, maxLines = 1, overflow = TextOverflow.Ellipsis)

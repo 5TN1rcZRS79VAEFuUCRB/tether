@@ -133,6 +133,7 @@ import xyz.t3500000.tether.look.Sign
 import xyz.t3500000.tether.look.SignButton
 import xyz.t3500000.tether.look.appendAbout
 import xyz.t3500000.tether.look.look
+import xyz.t3500000.tether.look.writtenInLine
 import xyz.t3500000.tether.toast
 
 @Composable
@@ -639,7 +640,7 @@ private fun ConversationRow(
                 Row(Modifier.weight(1f), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
                     Text(
                         conversation.title, Modifier.weight(1f, fill = false),
-                        style = look(16.0, FontWeight.SemiBold), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        style = look(16.0, FontWeight.SemiBold).writtenInLine, maxLines = 1, overflow = TextOverflow.Ellipsis,
                     )
                     if (conversation.muted) Icon(Sign.BellOff, "Muted", tint = quiet, across = 14.dp)
                 }
@@ -650,7 +651,7 @@ private fun ConversationRow(
                 val (text, signs) = lastWords(conversation, typing, draft, hue, colour)
                 Text(
                     text, Modifier.weight(1f), colour,
-                    style = look(14.0), maxLines = if (large) 2 else 1, overflow = TextOverflow.Ellipsis, inlineContent = signs,
+                    style = look(14.0).writtenInLine, maxLines = if (large) 2 else 1, overflow = TextOverflow.Ellipsis, inlineContent = signs,
                 )
                 if (conversation.pinned) Icon(Sign.Pin, "Pinned", tint = quiet, across = 14.dp)
                 // Quieter for a muted chat.

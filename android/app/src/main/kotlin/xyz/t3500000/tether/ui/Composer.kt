@@ -87,6 +87,7 @@ import xyz.t3500000.tether.look.SignButton
 import xyz.t3500000.tether.look.Strand
 import xyz.t3500000.tether.look.look
 import xyz.t3500000.tether.look.strandEnd
+import xyz.t3500000.tether.look.written
 
 /** How large your picture is beside the box. */
 private const val YOU = 38
@@ -187,7 +188,7 @@ internal fun Composer(
                                     up && draft.isEmpty()
                                 },
                             enabled = enabled,
-                            textStyle = writtenWords.copy(Shade.ink),
+                            textStyle = writtenWords.written.copy(Shade.ink),
                             keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
                             lineLimits = TextFieldLineLimits.MultiLine(maxHeightInLines = 6),
                             interactionSource = source,

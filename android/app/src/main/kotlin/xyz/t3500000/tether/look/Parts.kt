@@ -149,7 +149,7 @@ fun About(words: String, style: TextStyle, colour: Color, modifier: Modifier = M
         val signs = whole.appendAbout(words, colour)
         whole.toAnnotatedString() to signs
     }
-    Text(text, modifier, colour, style = style, maxLines = lines, overflow = TextOverflow.Ellipsis, inlineContent = signs)
+    Text(text, modifier, colour, style = style.writtenInLine, maxLines = lines, overflow = TextOverflow.Ellipsis, inlineContent = signs)
 }
 
 /** Only a sign to tap, with room around it for a finger. */
@@ -351,7 +351,7 @@ fun Field(
                 if (problem != null) error(problem)
             },
             enabled = enabled,
-            textStyle = style.copy(color = if (enabled) Shade.ink else Shade.dim),
+            textStyle = style.written.copy(color = if (enabled) Shade.ink else Shade.dim),
             keyboardOptions = options,
             keyboardActions = actions,
             singleLine = lines == 1,

@@ -110,6 +110,7 @@ import xyz.t3500000.tether.look.Sign
 import xyz.t3500000.tether.look.SignButton
 import xyz.t3500000.tether.look.TickRow
 import xyz.t3500000.tether.look.look
+import xyz.t3500000.tether.look.writtenInLine
 import xyz.t3500000.tether.toast
 import xyz.t3500000.tether.writeTo
 
@@ -208,7 +209,7 @@ internal fun HitRow(tether: Tether, hit: Hit, chat: Conversation?, onClick: () -
             Text(
                 // In a list of chats, whose words they are too, unless that's plain.
                 if (chat != null && sender != chat.title) buildAnnotatedString { append("$sender: "); append(words) } else words,
-                color = Shade.dim, style = look(14.0), maxLines = 2, overflow = TextOverflow.Ellipsis,
+                color = Shade.dim, style = look(14.0).writtenInLine, maxLines = 2, overflow = TextOverflow.Ellipsis,
             )
         }
     }
@@ -502,7 +503,7 @@ private fun SharedRow(sign: Sign, name: String, detail: String, busy: Boolean = 
             Icon(sign, null, tint = mine.line, across = 20.dp)
         }
         Column(Modifier.weight(1f)) {
-            Text(name, style = look(15.5, FontWeight.Medium), maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
+            Text(name, style = look(15.5, FontWeight.Medium).writtenInLine, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
             Text(detail, color = Shade.dim, style = look(13.0), maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         // One that's here already opens at once.
