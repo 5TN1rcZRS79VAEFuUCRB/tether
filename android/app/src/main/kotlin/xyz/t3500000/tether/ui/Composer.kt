@@ -79,6 +79,7 @@ import xyz.t3500000.tether.look.Icon
 import xyz.t3500000.tether.look.LocalMine
 import xyz.t3500000.tether.look.MainButton
 import xyz.t3500000.tether.look.QuietButton
+import xyz.t3500000.tether.look.RecordingDot
 import xyz.t3500000.tether.look.RowButton
 import xyz.t3500000.tether.look.Shade
 import xyz.t3500000.tether.look.Sheet
@@ -86,6 +87,7 @@ import xyz.t3500000.tether.look.Sign
 import xyz.t3500000.tether.look.SignButton
 import xyz.t3500000.tether.look.Strand
 import xyz.t3500000.tether.look.look
+import xyz.t3500000.tether.look.saysButton
 import xyz.t3500000.tether.look.strandEnd
 import xyz.t3500000.tether.look.written
 
@@ -170,13 +172,13 @@ internal fun Composer(
                     .border(1.5.dp, if (writing) Shade.highest else Color.Transparent, box).padding(5.dp),
                 verticalAlignment = Alignment.Bottom,
             ) {
+                Attach(enabled, recorder != null, held, onCamera, onMedia, onFile, onCancelRecording)
                 Box(Modifier.weight(1f)) {
                     // Under the recording it's still there: the keyboard would go with it, and the button from under the finger.
                     Row(
                         if (recorder != null) Modifier.alpha(0f).clearAndSetSemantics {} else Modifier,
                         verticalAlignment = Alignment.Bottom,
                     ) {
-                        Attach(enabled, onCamera, onMedia, onFile)
                         BasicTextField(
                             field,
                             Modifier.weight(1f).contentReceiver(rememberPasted(picks)).focusRequester(focus)
@@ -209,18 +211,13 @@ internal fun Composer(
                             SignButton("Take Photo", Sign.Camera, room = 38.dp, tint = Shade.dim, enabled = enabled, onClick = onCamera)
                         }
                     }
-                    if (recorder != null) RecordingBar(recorder, held, slid, onCancelRecording, Modifier.matchParentSize())
+                    if (recorder != null) RecordingBar(recorder, held, slid, Modifier.matchParentSize())
                 }
-                if (held || recorder == null && draft.isBlank() && !picks.any) {
+                if (recorder != null || draft.isBlank() && !picks.any) {
                     RecordButton(recorder, held, enabled, onRecord, { held = it }, { slid = it }, onCancelRecording, onSendRecording)
                 } else {
                     // Once everything that's meant to go is ready.
-                    val ready = recorder != null || enabled && picks.preparing.isEmpty()
-                    Box(
-                        Modifier.size(38.dp).alpha(if (ready) 1f else 0.45f).clip(RoundedCornerShape(10.dp)).background(mine.line)
-                            .clickable(enabled = ready, role = Role.Button, onClick = if (recorder != null) onSendRecording else onSend),
-                        Alignment.Center,
-                    ) { Icon(Sign.ArrowUp, "Send", tint = mine.on) }
+                    SendButton(enabled && picks.preparing.isEmpty(), onSend)
                 }
             }
         }
@@ -301,15 +298,32 @@ private fun Mentions(tether: Tether, field: TextFieldState, people: List<Person>
 
 private val NAME_STARTS = Regex("(?:^|\\s)@([A-Za-z0-9_.]*)$")
 
-/** What to add to a message. */
+/** What to add to a message, or while it records, the way out of that. */
 @Composable
-private fun RowScope.Attach(enabled: Boolean, onCamera: () -> Unit, onMedia: () -> Unit, onFile: () -> Unit) {
+private fun RowScope.Attach(
+    enabled: Boolean,
+    recording: Boolean,
+    held: Boolean,
+    onCamera: () -> Unit,
+    onMedia: () -> Unit,
+    onFile: () -> Unit,
+    onThrowAway: () -> Unit,
+) {
     var open by remember { mutableStateOf(false) }
+    val throwAway = "Throw Away the Recording"
     Box(
-        Modifier.align(Alignment.Bottom).size(40.dp, 38.dp).clip(RoundedCornerShape(10.dp))
-            .clickable(enabled = enabled, role = Role.Button) { open = true },
+        Modifier.align(Alignment.Bottom).size(40.dp, 38.dp).then(
+            if (recording) Modifier.saysButton(throwAway, does = onThrowAway)
+            else Modifier.saysButton("Send a File", enabled) { open = true },
+        ),
         Alignment.Center,
-    ) { Icon(Sign.Plus, "Send a File", tint = Shade.dim, across = 22.dp) }
+    ) {
+        when {
+            recording && held -> RecordingDot()
+            recording -> SignButton(throwAway, Sign.Trash2, across = 20.dp, room = 38.dp, tint = Shade.bad, onClick = onThrowAway)
+            else -> SignButton("Send a File", Sign.Plus, across = 22.dp, room = 38.dp, tint = Shade.dim, enabled = enabled) { open = true }
+        }
+    }
     if (open) {
         Sheet({ open = false }) { close ->
             Bunch {
@@ -319,6 +333,16 @@ private fun RowScope.Attach(enabled: Boolean, onCamera: () -> Unit, onMedia: () 
             }
         }
     }
+}
+
+@Composable
+internal fun SendButton(ready: Boolean, onSend: () -> Unit) {
+    val mine = LocalMine.current
+    Box(
+        Modifier.size(38.dp).alpha(if (ready) 1f else 0.45f).clip(RoundedCornerShape(10.dp)).background(mine.line)
+            .clickable(enabled = ready, role = Role.Button, onClick = onSend),
+        Alignment.Center,
+    ) { Icon(Sign.ArrowUp, "Send", tint = mine.on) }
 }
 
 /** Yours, text, and sent (or on its way). */

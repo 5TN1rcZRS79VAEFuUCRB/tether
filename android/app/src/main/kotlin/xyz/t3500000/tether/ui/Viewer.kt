@@ -72,6 +72,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -101,6 +105,7 @@ import xyz.t3500000.tether.look.Sign
 import xyz.t3500000.tether.look.SignButton
 import xyz.t3500000.tether.look.Slide
 import xyz.t3500000.tether.look.look
+import xyz.t3500000.tether.look.saysWhere
 import xyz.t3500000.tether.look.written
 import xyz.t3500000.tether.toast
 
@@ -331,8 +336,9 @@ private fun VideoPage(
         VideoPlayer(ready, bars, attachment.caption, onBars) { film = null; wanted = false; failed = true }
         return
     }
+    val watched = Modifier.semantics { onClick("play") { wanted = true; true } }
     Box(
-        Modifier.fillMaxSize().clickable(interactionSource = null, indication = null) { onBars(!bars) },
+        Modifier.fillMaxSize().then(watched).clickable(interactionSource = null, indication = null) { onBars(!bars) },
         contentAlignment = Alignment.Center,
     ) {
         poster?.let { Image(it, attachment.caption ?: "Video", Modifier.fillMaxSize(), contentScale = ContentScale.Fit) }
@@ -450,7 +456,11 @@ private fun VideoPlayer(film: MediaDataSource, bars: Boolean, caption: String?, 
         delay(BARS_STAY)
         setBars(false)
     }
-    Box(Modifier.fillMaxSize().clickable(interactionSource = null, indication = null) { onBars(!bars) }, Alignment.Center) {
+    val watched = Modifier.semantics {
+        contentDescription = caption ?: "Video"
+        onClick(if (playing) "pause" else "play") { setPlaying(!playing); true }
+    }
+    Box(Modifier.fillMaxSize().then(watched).clickable(interactionSource = null, indication = null) { onBars(!bars) }, Alignment.Center) {
         AndroidView(
             { context ->
                 TextureView(context).apply {
@@ -483,21 +493,24 @@ private fun VideoPlayer(film: MediaDataSource, bars: Boolean, caption: String?, 
             caption?.let { Text(it, color = Shade.ink, style = captionWords, maxLines = 3, overflow = TextOverflow.Ellipsis) }
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
                 val length = if (ready) player.duration.coerceAtLeast(1) else 1
-                val now = formatDuration(position.toLong())
-                Text(now, color = Shade.ink, style = clockWords)
-                Slide(
-                    position.toFloat().coerceIn(0f, length.toFloat()), remember(length) { 0f..length.toFloat() }, "Where it's at",
-                    Modifier.weight(1f), Shade.ink, "$now of ${formatDuration(length.toLong())}",
-                ) {
-                    if (ready) {
-                        touched++
-                        position = it.toInt()
-                        // To the very spot: the plain seek goes to the whole picture before it, and
-                        // screen recordings can have one at the start only.
-                        player.seekTo(position.toLong(), MediaPlayer.SEEK_CLOSEST)
-                    }
+                val whole = formatDuration(length.toLong())
+                val at = position.toFloat().coerceIn(0f, length.toFloat())
+                fun move(to: Float) {
+                    if (!ready) return
+                    touched++
+                    position = to.toInt()
+                    // To the very spot: the plain seek goes to the whole picture before it, and
+                    // screen recordings can have one at the start only.
+                    player.seekTo(position.toLong(), MediaPlayer.SEEK_CLOSEST)
                 }
-                Text(formatDuration(length.toLong()), color = Shade.ink, style = clockWords)
+                Text(formatDuration(position.toLong()), Modifier.clearAndSetSemantics {}, Shade.ink, style = clockWords)
+                Slide(
+                    at, remember(length) { 0f..length.toFloat() }, "Where it's at",
+                    Modifier.weight(1f)
+                        .saysWhere(at / length, playing, { "${formatDuration((it * length).toLong())} of $whole" }) { move(it * length) },
+                    Shade.ink,
+                ) { move(it) }
+                Text(whole, Modifier.clearAndSetSemantics {}, Shade.ink, style = clockWords)
             }
         }
     }

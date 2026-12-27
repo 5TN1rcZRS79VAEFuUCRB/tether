@@ -438,7 +438,7 @@ private fun DeviceRow(client: TetherClient, device: Device, onRemoved: () -> Uni
         device.platform == "ios" || device.platform == "android" -> Sign.Smartphone
         else -> Sign.Laptop
     }
-    Row(Modifier.row(), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.semantics(mergeDescendants = true) {}.row(), verticalAlignment = Alignment.CenterVertically) {
         RowWords(device.name, sign, detail = if (device.current) "This phone" else lastUsed(context, device.lastUsed))
         if (!device.current) {
             QuietButton(

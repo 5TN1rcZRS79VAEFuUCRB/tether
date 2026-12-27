@@ -62,11 +62,17 @@ import androidx.compose.ui.graphics.vector.addPathNodes
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.error
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.Placeholder
@@ -150,6 +156,18 @@ fun About(words: String, style: TextStyle, colour: Color, modifier: Modifier = M
         whole.toAnnotatedString() to signs
     }
     Text(text, modifier, colour, style = style.writtenInLine, maxLines = lines, overflow = TextOverflow.Ellipsis, inlineContent = signs)
+}
+
+/**
+ * One button to a screen reader, whatever is drawn in it. It stays where it is
+ * while its sign and what it does change: when a button goes and another comes
+ * in its place, the reader starts again at the top of the page.
+ */
+fun Modifier.saysButton(title: String, enabled: Boolean = true, does: () -> Unit): Modifier = clearAndSetSemantics {
+    role = Role.Button
+    contentDescription = title
+    onClick { does(); true }
+    if (!enabled) disabled()
 }
 
 /** Only a sign to tap, with room around it for a finger. */
@@ -239,6 +257,21 @@ private val smallWords = look(14.0, FontWeight.SemiBold)
 private val buttonWords = look(15.5, FontWeight.SemiBold)
 private fun words() = buttonWords
 
+/**
+ * What a screen reader says about something to slide, and lets people do with
+ * it. What a slider says by itself comes in two pieces.
+ */
+fun Modifier.saysSlider(
+    title: String, now: String?, value: Float, range: ClosedFloatingPointRange<Float>, onValue: (Float) -> Unit,
+): Modifier =
+    // Not a part of the message it's in, or nobody could get at it.
+    semantics(mergeDescendants = true) {}.clearAndSetSemantics {
+        contentDescription = title
+        if (now != null) stateDescription = now
+        progressBarRangeInfo = ProgressBarRangeInfo(value.coerceIn(range), range)
+        setProgress { onValue(it.coerceIn(range)); true }
+    }
+
 /** How much of something there is: a thumb to pull along a line. [says] is for screen readers. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -256,11 +289,7 @@ fun Slide(
     val state = remember(range) { SliderState(value, trackRange = range) }
     state.value = value
     Slider(
-        state, onValue,
-        modifier.semantics {
-            contentDescription = says
-            if (now != null) stateDescription = now
-        },
+        state, onValue, modifier.saysSlider(says, now, value, range, onValue),
         interactionSource = source,
         thumb = { Box(Modifier.size(20.dp).clip(CircleShape).background(colour).indication(source, Pressed)) },
         track = {

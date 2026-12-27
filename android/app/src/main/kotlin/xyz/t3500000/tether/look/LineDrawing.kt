@@ -4,6 +4,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -19,6 +21,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.toPath
 import androidx.compose.ui.unit.LayoutDirection
 import kotlin.math.PI
@@ -222,5 +225,31 @@ class Motion(
     private companion object {
         /** From one picture to the next, in nanoseconds. */
         const val SHORTEST = 10_000_000L
+    }
+}
+
+/**
+ * Drawn where [id] is on the line just now: beside [seat], where it's laid
+ * out. A picture grows with them. Words come with them, [edge] from their
+ * middle: as far from the edge of the picture as ever.
+ *
+ * It isn't a layer that moves, as each move of one is reported to screen
+ * readers and to whatever else helps people with the phone. With everybody
+ * swaying, a screen reader falls behind by seconds.
+ */
+fun Modifier.goesWith(motion: Motion, id: String, seat: Offset, picture: Boolean, edge: Float = 0f): Modifier = drawWithContent {
+    motion.picture
+    val knot = motion.line.knot(id)
+    val scale = knot?.scale ?: 1f
+    val beside = ((knot?.at ?: seat) - seat + Offset(0f, (scale - 1) * edge)) * density
+    withTransform({
+        translate(beside.x, beside.y)
+        if (picture) scale(scale)
+    }) { this@drawWithContent.drawContent() }
+}.graphicsLayer {
+    // What's in it is drawn once.
+    if (!picture) {
+        motion.picture
+        alpha = min(motion.line.knot(id)?.scale ?: 1f, 1f)
     }
 }

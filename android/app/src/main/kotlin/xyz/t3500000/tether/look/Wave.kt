@@ -14,7 +14,10 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.Path
@@ -26,14 +29,10 @@ import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.input.pointer.PointerInputScope
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalLayoutDirection
-import androidx.compose.ui.semantics.ProgressBarRangeInfo
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.progressBarRangeInfo
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.cos
 import kotlin.math.max
@@ -64,11 +63,6 @@ fun Wave(
     fun PointerInputScope.part(x: Float) = (x / size.width).coerceIn(0f, 1f).let { if (turned) 1 - it else it }
     Box(
         modifier.height(26.dp)
-            .semantics {
-                contentDescription = "Where it's at"
-                progressBarRangeInfo = ProgressBarRangeInfo(at, 0f..1f)
-                setProgress { end(it.coerceIn(0f, 1f)); true }
-            }
             .pointerInput(turned) { detectTapGestures { end(part(it.x)) } }
             .pointerInput(turned) {
                 var last = 0f
@@ -93,6 +87,26 @@ fun Wave(
             },
     )
 }
+
+/**
+ * For whoever has the screen read out: how far something has played, from 0 to 1, and a way to move it. While it plays
+ * that would be read out again and again, over what's to be heard. So then it only says from where it plays.
+ */
+@Composable
+fun Modifier.saysWhere(at: Float, playing: Boolean, words: (Float) -> String, onEnd: (Float) -> Unit): Modifier {
+    val now by rememberUpdatedState(at)
+    val end by rememberUpdatedState(onEnd)
+    var from by remember(playing) { mutableFloatStateOf(at) }
+    val said = if (playing) from else at
+    return saysSlider("Where it's at", if (playing) "Playing from ${words(said)}" else words(said), said, 0f..1f) { to ->
+        from = stepped(to, said, now)
+        end(from)
+    }
+}
+
+/** A step further or back is one from where it is now, not from where it was `said` to be. Android's are a twentieth. */
+internal fun stepped(to: Float, said: Float, now: Float): Float =
+    (if (abs(abs(to - said) - 0.05f) < 0.0001f) now + to - said else to).coerceIn(0f, 1f)
 
 /** From (0, 0) to the right, straight at both ends. */
 private fun swinging(wide: Float) = Path().apply {

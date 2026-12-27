@@ -82,6 +82,17 @@ fun lastUsed(context: Context, milliseconds: Long): String = when (Today.since(m
     else -> "Last used today"
 }
 
+/**
+ * How long something has been going on by now, for a screen reader: "5
+ * minutes", "1 hour 20 minutes"; `null` in the first minute. It reads out
+ * whatever changes at the place it's at, so with seconds it would never stop.
+ */
+fun minutesSoFar(milliseconds: Long): String? {
+    fun count(number: Long, what: String) = when (number) { 0L -> null; 1L -> "1 $what"; else -> "$number ${what}s" }
+    val minutes = milliseconds / 60_000
+    return listOfNotNull(count(minutes / 60, "hour"), count(minutes % 60, "minute")).joinToString(" ").ifEmpty { null }
+}
+
 /** For the line between days in a chat. */
 fun dayName(context: Context, milliseconds: Long): String {
     val days = Today.since(milliseconds)

@@ -83,4 +83,17 @@ class TimesTest {
         said.value
         assertEquals(3, asked)
     }
+
+    @Test
+    fun saysHowLongInWholeMinutes() {
+        val minute = 60_000L
+        assertEquals(null, minutesSoFar(0))
+        assertEquals(null, minutesSoFar(minute - 1))
+        assertEquals("1 minute", minutesSoFar(minute))
+        assertEquals("1 minute", minutesSoFar(2 * minute - 1))
+        assertEquals("59 minutes", minutesSoFar(59 * minute))
+        assertEquals("1 hour", minutesSoFar(60 * minute + 30_000))
+        assertEquals("1 hour 1 minute", minutesSoFar(61 * minute))
+        assertEquals("25 hours 20 minutes", minutesSoFar((25 * 60 + 20) * minute))
+    }
 }

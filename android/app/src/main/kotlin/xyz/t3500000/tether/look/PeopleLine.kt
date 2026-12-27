@@ -23,7 +23,6 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.Role
@@ -36,7 +35,6 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.max
 import androidx.compose.ui.unit.sp
-import kotlin.math.min
 
 /** Somebody on the line over the chats. */
 data class Mate(val id: String, val name: String, val hue: Hue, val picture: ImageBitmap?, val typing: Boolean)
@@ -95,24 +93,12 @@ fun PeopleLine(mates: List<Mate>, modifier: Modifier = Modifier, onTap: (Mate) -
                             val across = Seats.ACROSS - 2 * line.thick - 4
                             Avatar(
                                 mate.name, across.dp, mate.picture,
-                                Modifier.offset(y = (seat.at.y - across / 2).dp).graphicsLayer {
-                                    motion.picture
-                                    val knot = line.knot(mate.id) ?: return@graphicsLayer
-                                    translationX = (knot.at.x - seat.at.x) * density
-                                    translationY = (knot.at.y - seat.at.y) * density
-                                    scaleX = knot.scale
-                                    scaleY = knot.scale
-                                },
+                                Modifier.offset(y = (seat.at.y - across / 2).dp).goesWith(motion, mate.id, seat.at, picture = true),
                             )
                             Text(
                                 mate.name,
-                                Modifier.offset(y = (seat.at.y + Seats.ACROSS / 2 + 5).dp).graphicsLayer {
-                                    motion.picture
-                                    val knot = line.knot(mate.id) ?: return@graphicsLayer
-                                    translationX = (knot.at.x - seat.at.x) * density
-                                    translationY = (knot.at.y - seat.at.y) * density
-                                    alpha = min(knot.scale, 1f)
-                                }.widthIn(max = (Seats.APART - 6).dp).clearAndSetSemantics {},
+                                Modifier.offset(y = (seat.at.y + Seats.ACROSS / 2 + 5).dp).goesWith(motion, mate.id, seat.at, picture = false)
+                                    .widthIn(max = (Seats.APART - 6).dp).clearAndSetSemantics {},
                                 color = mate.hue.name, style = nameWords, maxLines = 1, overflow = TextOverflow.Ellipsis,
                             )
                         }

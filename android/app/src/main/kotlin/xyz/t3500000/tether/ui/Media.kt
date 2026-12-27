@@ -227,7 +227,8 @@ fun decode(bytes: ByteArray, longest: Int = 1600): Bitmap? {
 
 /**
  * A picture in the chat (or with [page], in the middle of that much room, as
- * in an album). A tap shows it on the whole screen; a long press does [onLongPress].
+ * in an album, where [place] says which it is of how many). A tap shows it on
+ * the whole screen; a long press does [onLongPress].
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -237,6 +238,7 @@ fun Picture(
     onOpen: () -> Unit,
     onLongPress: (() -> Unit)? = null,
     page: DpSize? = null,
+    place: String? = null,
     otherwise: @Composable () -> Unit = {},
 ) {
     var failed by remember(attachment.fileId) { mutableStateOf(false) }
@@ -253,7 +255,7 @@ fun Picture(
     if (loaded != null && room != null) {
         Image(
             rememberMoving(client, attachment) ?: remember(loaded) { BitmapPainter(loaded) },
-            attachment.spoken,
+            listOfNotNull(attachment.spoken, place).joinToString(),
             room.combinedClickable(onClickLabel = "show it larger", onLongClickLabel = "open its menu", onLongClick = onLongPress, onClick = onOpen),
             contentScale = attachment.scaleIn(page),
         )
@@ -309,23 +311,30 @@ internal fun rememberPoster(client: TetherClient, attachment: Attachment): Image
 /** A video in the chat: its first frame, and a tap plays it on the whole screen. */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun VideoMessage(client: TetherClient, attachment: Attachment, onOpen: () -> Unit, onLongPress: (() -> Unit)? = null, page: DpSize? = null) {
+fun VideoMessage(
+    client: TetherClient,
+    attachment: Attachment,
+    onOpen: () -> Unit,
+    onLongPress: (() -> Unit)? = null,
+    page: DpSize? = null,
+    place: String? = null,
+) {
     val poster = rememberPoster(client, attachment)
+    // One that waits for a tap says how much there is to fetch.
+    val note = attachment.durationMs?.let { formatDuration(it.toLong()) }
+        ?: if (attachment.size >= INLINE_LIMIT && poster == null) size(attachment.size) else null
     val room = if (page != null) Modifier.size(page) else Modifier.chatSize(attachment, poster) ?: Modifier.size(240.dp, 135.dp)
     Box(
         Modifier
             .clip(RoundedCornerShape(13.dp))
             .background(Shade.up)
             .combinedClickable(onClickLabel = "play it", onLongClickLabel = "open its menu", onLongClick = onLongPress, onClick = onOpen)
-            .semantics { contentDescription = attachment.spoken },
+            .semantics { contentDescription = listOfNotNull(attachment.spoken, note, place).joinToString() },
         contentAlignment = Alignment.Center,
     ) {
         poster?.let { Image(it, null, room, contentScale = attachment.scaleIn(page)) } ?: Box(room)
         PlayMark()
         if (poster == null) rememberFetched(client, attachment)?.let { FetchRing(it, Modifier.size(54.dp)) }
-        // One that waits for a tap says how much there is to fetch.
-        val note = attachment.durationMs?.let { formatDuration(it.toLong()) }
-            ?: if (attachment.size >= INLINE_LIMIT && poster == null) size(attachment.size) else null
         note?.let { OnPicture(it, Modifier.align(Alignment.BottomStart)) }
     }
 }

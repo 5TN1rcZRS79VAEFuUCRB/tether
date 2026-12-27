@@ -27,6 +27,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -58,13 +59,14 @@ internal fun AlbumView(client: TetherClient, members: List<Message>, onSave: (Li
                 HorizontalPager(pager, Modifier.size(room), pageSpacing = 8.dp) { page ->
                     val (message, shown) = pictures[page]
                     val look = { open(Sight(shown, message)) }
+                    val place = "${page + 1} of ${pictures.size}".takeIf { pictures.size > 1 }
                     if (shown.mime.startsWith("video/")) {
-                        VideoMessage(client, shown, look, onMenu, page = room)
+                        VideoMessage(client, shown, look, onMenu, room, place)
                     } else {
-                        Picture(client, shown, look, onLongPress = onMenu, page = room)
+                        Picture(client, shown, look, onMenu, room, place)
                     }
                 }
-                if (pictures.size > 1) OnPicture("${pager.currentPage + 1}/${pictures.size}", Modifier.align(Alignment.TopEnd))
+                if (pictures.size > 1) OnPicture("${pager.currentPage + 1}/${pictures.size}", Modifier.align(Alignment.TopEnd).clearAndSetSemantics {})
             }
         }
         if (pictures.size > 1) {

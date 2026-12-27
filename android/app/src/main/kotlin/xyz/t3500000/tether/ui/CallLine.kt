@@ -59,7 +59,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import io.livekit.android.room.Room
 import kotlin.math.max
-import kotlin.math.min
 import kotlinx.coroutines.delay
 import xyz.t3500000.tether.Tether
 import xyz.t3500000.tether.calls.Call
@@ -80,6 +79,7 @@ import xyz.t3500000.tether.look.Seats
 import xyz.t3500000.tether.look.Shade
 import xyz.t3500000.tether.look.Sign
 import xyz.t3500000.tether.look.corner
+import xyz.t3500000.tether.look.goesWith
 import xyz.t3500000.tether.look.inDp
 import xyz.t3500000.tether.look.look
 
@@ -320,8 +320,9 @@ private fun Person(
         else -> Modifier.combinedClickable(
             null, Focused, role = Role.Button,
             onClickLabel = if (large) "show it on the whole display" else "change the volume",
-            onLongClickLabel = "change the volume".takeIf { large },
-            onLongClick = { volume() },
+            onLongClickLabel = "change the volume",
+            // Otherwise a tap does so already.
+            onLongClick = ({ volume(); Unit }).takeIf { large },
         ) {
             pluck()
             if (large) mate.tile?.let(onFull) else volume()
@@ -332,18 +333,15 @@ private fun Person(
             .onGloballyPositioned { place = it.boundsInRoot() }
             .then(if (still) Modifier else Modifier.pulled(mate.id, motion))
             .then(touched)
-            .semantics {
-                contentDescription = mate.name
-                stateDescription = mate.state
-            }
-            .graphicsLayer {
-                motion.picture
-                val knot = line.knot(mate.id) ?: return@graphicsLayer
-                translationX = (knot.at.x - seat.at.x) * density
-                translationY = (knot.at.y - seat.at.y) * density
-                scaleX = knot.scale
-                scaleY = knot.scale
-            },
+            .then(
+                // It rings: who it is and what to do about it is said beside them.
+                if (!named) Modifier.clearAndSetSemantics {}
+                else Modifier.semantics(mergeDescendants = true) {
+                    contentDescription = mate.name
+                    stateDescription = mate.state
+                },
+            )
+            .goesWith(motion, mate.id, seat.at, picture = true),
         contentAlignment = Alignment.Center,
     ) {
         val video = mate.tile?.video
@@ -379,10 +377,11 @@ private const val ROOMY = 170f
 
 private val faded = ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(0.15f) })
 
+/** For a screen reader. Not that they're talking: it would say so again and again, while they do. */
 private val CallMate.state
     get() = listOfNotNull(
         said, "Muted".takeIf { muted && !away }, "Deafened".takeIf { deafened }, "Sharing their screen".takeIf { sharing && !you },
-        "Sharing your screen".takeIf { sharing && you }, "Talking".takeIf { tile?.speaking == true && !muted },
+        "Sharing your screen".takeIf { sharing && you },
     ).joinToString(", ")
 
 /** Whoever's pulled at comes along, and takes the others with them. */
@@ -411,15 +410,8 @@ private fun Named(motion: Motion, mate: CallMate, seat: Line.Seat, most: Float, 
     val gap = if (small) 5f else 9f
     val top = if (above) seat.at.y - seat.high / 2 - gap - high else seat.at.y + seat.high / 2 + gap
     Box(
-        Modifier.offset((seat.at.x - most / 2).dp, top.dp).size(most.dp, high.dp).graphicsLayer {
-            motion.picture
-            val knot = motion.line.knot(mate.id) ?: return@graphicsLayer
-            // At the edge of the picture, also while that grows.
-            val grown = (knot.scale - 1) * seat.high / 2 * (if (above) -1 else 1)
-            translationX = (knot.at.x - seat.at.x) * density
-            translationY = (knot.at.y - seat.at.y + grown) * density
-            alpha = min(knot.scale, 1f)
-        }.clearAndSetSemantics {},
+        Modifier.offset((seat.at.x - most / 2).dp, top.dp).size(most.dp, high.dp)
+            .goesWith(motion, mate.id, seat.at, picture = false, edge = seat.high / 2 * (if (above) -1 else 1)).clearAndSetSemantics {},
         if (above) Alignment.BottomCenter else Alignment.TopCenter,
     ) { NameTag(mate, small) }
 }

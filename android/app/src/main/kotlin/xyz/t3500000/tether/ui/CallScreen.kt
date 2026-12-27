@@ -83,10 +83,13 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.traversalIndex
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -143,9 +146,9 @@ private fun UpTo(most: Float, content: @Composable () -> Unit) {
     else CompositionLocalProvider(LocalDensity provides Density(now.density, most), content = content)
 }
 
-/** How long the call has been going, counting along; `null` until someone is there. */
+/** How long the call has been going, in milliseconds, counting along; `null` until someone is there. */
 @Composable
-fun callClock(call: Call): String? {
+fun callLasts(call: Call): Long? {
     val since by call.since.collectAsStateWithLifecycle()
     val start = since ?: return null
     val now by produceState(SystemClock.elapsedRealtime(), start) {
@@ -154,7 +157,7 @@ fun callClock(call: Call): String? {
             delay(1000 - (value - start) % 1000)
         }
     }
-    return clock((now - start).coerceAtLeast(0))
+    return (now - start).coerceAtLeast(0)
 }
 
 // It rings.
@@ -344,11 +347,15 @@ private fun Head(call: Call, calls: Calls, onHide: () -> Unit, onMessage: () -> 
                 call.title, Modifier.semantics { heading() }, style = look(16.5, FontWeight.Bold), maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
-                Icon(Sign.LockKeyhole, "End-to-end encrypted", tint = Shade.dim, across = 13.dp)
-                val people = tiles.count { !it.screen }.takeIf { it > 2 }?.let { "$it people" }
+            val lasts = callLasts(call)
+            val people = tiles.count { !it.screen }.takeIf { it > 2 }?.let { "$it people" }
+            val says = listOfNotNull(lasts?.let(::minutesSoFar)?.let { "$it so far" }, people, "End-to-end encrypted").joinToString()
+            Row(
+                Modifier.clearAndSetSemantics { contentDescription = says }, Arrangement.spacedBy(5.dp), Alignment.CenterVertically,
+            ) {
+                Icon(Sign.LockKeyhole, null, tint = Shade.dim, across = 13.dp)
                 Text(
-                    listOfNotNull(callClock(call) ?: "Encrypted", people).joinToString(" · "), color = Shade.dim,
+                    listOfNotNull(lasts?.let(::clock) ?: "Encrypted", people).joinToString(" · "), color = Shade.dim,
                     style = look(13.0).copy(fontFeatureSettings = "tnum"), maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
             }
@@ -728,7 +735,14 @@ private fun VolumeCard(room: Room, tile: Tile, beside: Rect, onDone: () -> Unit)
     val hue = Hues.of(if (tile.screen) tile.name.removeSuffix("'s screen") else tile.name)
     val clear = WindowInsets.safeDrawing
     val direction = LocalLayoutDirection.current
-    Box(Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { onDone() } }) {
+    Box(Modifier.fillMaxSize()) {
+        // A screen reader reads what's on the card first, and nothing that's behind it.
+        val away = Modifier.semantics(true) {
+            traversalIndex = 1f
+            contentDescription = "Close"
+            onClick { onDone(); true }
+        }
+        Box(Modifier.matchParentSize().pointerInput(Unit) { detectTapGestures { onDone() } }.then(away))
         CompositionLocalProvider(LocalGround provides Ground.Window) {
             Column(
                 Modifier.layout { measurable, room ->
@@ -751,7 +765,8 @@ private fun VolumeCard(room: Room, tile: Tile, beside: Rect, onDone: () -> Unit)
                     .pointerInput(Unit) { detectTapGestures {} }.semantics { paneTitle = "Volume" }.padding(16.dp),
                 Arrangement.spacedBy(6.dp),
             ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                // What there is to slide says it all.
+                Row(Modifier.clearAndSetSemantics {}, Arrangement.spacedBy(12.dp)) {
                     val words = look(15.5, FontWeight.SemiBold)
                     Text(tile.name, Modifier.weight(1f), hue.line, style = words, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text("${(level * 100).roundToInt()}%", color = Shade.dim, style = words.copy(fontFeatureSettings = "tnum"))

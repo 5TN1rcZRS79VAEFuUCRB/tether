@@ -321,4 +321,16 @@ class LookTest {
             assertTrue((0..400).minOf { (whole.at(it / 400f) - spot).getDistance() } < 0.4)
         }
     }
+
+    /** What's read out about something that plays says where it began. A step from there is one from where it is by now. */
+    @Test
+    fun stepsWhilePlaying() {
+        assertEquals(0.35f, stepped(0.15f, 0.1f, 0.3f), 0.0001f)
+        assertEquals(0.25f, stepped(0.05f, 0.1f, 0.3f), 0.0001f)
+        // Sent to a place.
+        assertEquals(0.5f, stepped(0.5f, 0.1f, 0.3f), 0.0001f)
+        // Not past its ends.
+        assertEquals(1f, stepped(0.15f, 0.1f, 0.98f), 0.0001f)
+        assertEquals(0f, stepped(0.05f, 0.1f, 0.02f), 0.0001f)
+    }
 }

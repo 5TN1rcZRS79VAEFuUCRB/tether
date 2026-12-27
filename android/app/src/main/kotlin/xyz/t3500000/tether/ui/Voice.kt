@@ -28,7 +28,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.requiredWidth
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -81,12 +80,13 @@ import xyz.t3500000.tether.look.Hue
 import xyz.t3500000.tether.look.Icon
 import xyz.t3500000.tether.look.Levels
 import xyz.t3500000.tether.look.LocalMine
-import xyz.t3500000.tether.look.RecordingDot
 import xyz.t3500000.tether.look.Shade
 import xyz.t3500000.tether.look.Sign
 import xyz.t3500000.tether.look.SignButton
 import xyz.t3500000.tether.look.Wave
 import xyz.t3500000.tether.look.look
+import xyz.t3500000.tether.look.saysButton
+import xyz.t3500000.tether.look.saysWhere
 import xyz.t3500000.tether.look.speaker
 
 /** Recordings shorter than this are taken as a slip and dropped. */
@@ -361,7 +361,7 @@ fun formatDuration(milliseconds: Long): String {
     return "%d:%02d".format(seconds / 60, seconds % 60)
 }
 
-/** Over the message box while it records: for how long, whether it hears you, and the way out. */
+/** Over the message box while it records: for how long, and whether it hears you. */
 @Composable
 internal fun RecordingBar(
     recorder: VoiceRecorder,
@@ -369,7 +369,6 @@ internal fun RecordingBar(
     held: Boolean,
     /** How far the finger has slid towards throwing it away, of 1. */
     slid: Float,
-    onCancel: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var elapsed by remember(recorder) { mutableLongStateOf(0L) }
@@ -386,12 +385,13 @@ internal fun RecordingBar(
     val turn = if (LocalLayoutDirection.current == LayoutDirection.Rtl) -1 else 1
     Row(
         // What's under it is still there, but not to be tapped.
-        modifier.pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent().changes.forEach { it.consume() } } },
+        modifier.pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent().changes.forEach { it.consume() } } }
+            .padding(start = 10.dp),
         Arrangement.spacedBy(10.dp), Alignment.CenterVertically,
     ) {
-        if (held) Box(Modifier.width(40.dp), Alignment.Center) { RecordingDot() }
-        else SignButton("Throw Away the Recording", Sign.Trash2, across = 20.dp, room = 40.dp, tint = Shade.bad, onClick = onCancel)
-        Text(time, Modifier.semantics { contentDescription = "Recording, $time" }, Shade.dim, style = timeWords, maxLines = 1)
+        // What's read out is recorded, too.
+        val says = minutesSoFar(elapsed)?.let { "Recording for $it" } ?: "Recording"
+        Text(time, Modifier.clearAndSetSemantics { contentDescription = says }, Shade.dim, style = timeWords, maxLines = 1)
         if (held) {
             Row(
                 Modifier.weight(1f).graphicsLayer {
@@ -417,7 +417,8 @@ private const val TAP_MS = 350L
 
 /**
  * Records while it's held down, and letting go sends it. Sliding away from it
- * throws the recording away, and sliding up lets it go on by itself, as a tap does.
+ * throws the recording away, and sliding up lets it go on by itself, as a tap
+ * does: then it's the button that sends it.
  */
 @Composable
 internal fun RecordButton(
@@ -439,13 +440,17 @@ internal fun RecordButton(
     val send by rememberUpdatedState(onSend)
     val away = if (LocalLayoutDirection.current == LayoutDirection.Rtl) 1f else -1f
     val recording = recorder != null && held
+    val alone = recorder != null && !held
     val large by animateFloatAsState(if (recording) 1f else 0f, label = "held")
     // Where the finger is on the screen: the button itself can move, as when the keyboard goes.
     val place = remember { arrayOfNulls<LayoutCoordinates>(1) }
     fun PointerInputChange.onScreen() = place[0]?.takeIf { it.isAttached }?.localToRoot(position) ?: position
     Box(
-        modifier.size(38.dp).onPlaced { place[0] = it }.pointerInput(enabled, away) {
-            if (!enabled) return@pointerInput
+        modifier.size(38.dp).onPlaced { place[0] = it }.then(
+            if (alone) Modifier.saysButton("Send the Recording", does = onSend)
+            else Modifier.saysButton("Record a Voice Message", enabled, onRecord),
+        ).pointerInput(enabled, away, alone) {
+            if (!enabled || alone) return@pointerInput
             awaitEachGesture {
                 // Before the button gets it, which is there for keyboards and screen readers.
                 val down = awaitFirstDown(pass = PointerEventPass.Initial)
@@ -485,6 +490,7 @@ internal fun RecordButton(
         },
         contentAlignment = Alignment.Center,
     ) {
+        if (alone) return@Box SendButton(true, onSend)
         if (recording) {
             // Over the messages, out of the way of the finger.
             Column(
@@ -547,19 +553,22 @@ fun VoiceMessage(client: TetherClient, attachment: Attachment) {
                 if (playing) Modifier else Modifier.offset(x = 1.dp), hue.line, 17.dp,
             )
         }
+        val (gone, whole) = formatDuration(at.toLong()) to formatDuration(length.toLong())
+        // Moving it plays from there.
+        fun move(part: Float) {
+            dragging = null
+            val to = (part * length).toInt()
+            if (mine) Playback.seekVoice(to) else Playback.playVoice(context, client, attachment, to)
+        }
         Wave(
-            part(at), hue, Modifier.weight(1f, fill = false).widthIn(max = 190.dp).fillMaxWidth(),
-            onMove = { dragging = it * length },
-            onEnd = {
-                dragging = null
-                // Moving it plays from there.
-                val to = (it * length).toInt()
-                if (mine) Playback.seekVoice(to) else Playback.playVoice(context, client, attachment, to)
-            },
+            part(at), hue,
+            Modifier.weight(1f, fill = false).widthIn(max = 190.dp).fillMaxWidth()
+                .saysWhere(part(at), playing, { "${formatDuration((it * length).toLong())} of $whole" }) { move(it) },
+            onMove = { dragging = it * length }, onEnd = { move(it) },
         )
         Text(
-            if (mine || dragging != null) "${formatDuration(at.toLong())} / ${formatDuration(length.toLong())}" else formatDuration(length.toLong()),
-            color = Shade.dim, style = lengthWords, maxLines = 1, softWrap = false,
+            if (mine || dragging != null) "$gone / $whole" else whole, Modifier.semantics { contentDescription = "Voice message, $whole" },
+            Shade.dim, style = lengthWords, maxLines = 1, softWrap = false,
         )
         if (mine) SpeedButton(hue)
     }

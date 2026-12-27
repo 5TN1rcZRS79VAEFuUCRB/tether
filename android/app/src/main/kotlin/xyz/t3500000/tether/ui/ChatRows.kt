@@ -107,6 +107,7 @@ import xyz.t3500000.tether.look.Sign
 import xyz.t3500000.tether.look.Strand
 import xyz.t3500000.tether.look.hook
 import xyz.t3500000.tether.look.look
+import xyz.t3500000.tether.look.signOf
 import xyz.t3500000.tether.look.strand
 import xyz.t3500000.tether.look.written
 
@@ -213,7 +214,9 @@ private fun CallSign(call: MessageBody.Call, hue: Hue) {
 /** Who called, if that's not plain, what became of it, and when. */
 @Composable
 private fun Called(message: Message, call: MessageBody.Call, hue: Hue, now: RowsNow, actions: RowActions) {
-    FlowRow(Modifier.padding(vertical = 3.dp), Arrangement.spacedBy(7.dp), itemVerticalAlignment = Alignment.CenterVertically) {
+    // Read out as one, but for the button.
+    val whole = Modifier.semantics(mergeDescendants = true) {}
+    FlowRow(whole.padding(vertical = 3.dp), Arrangement.spacedBy(7.dp), itemVerticalAlignment = Alignment.CenterVertically) {
         if (now.group && !message.outgoing) {
             Text(message.senderUsername.ifEmpty { "Someone" }, Modifier.alignByBaseline(), hue.line, style = happenedName)
         }
@@ -478,7 +481,11 @@ private fun Quoted(tether: Tether, client: TetherClient, quote: Quote, now: Rows
     val you = quote.senderUsername == "You"
     val name = if (you) now.me else quote.senderUsername
     Row(
-        Modifier.clip(RoundedCornerShape(6.dp)).clickable(onClickLabel = "show the message", onClick = onShow).heightIn(min = 22.dp),
+        Modifier.clip(RoundedCornerShape(6.dp)).clickable(onClickLabel = "show the message", onClick = onShow).heightIn(min = 22.dp)
+            .clearAndSetSemantics {
+                val words = signOf(quote.preview)?.second ?: quote.preview
+                contentDescription = if (name.isEmpty()) "In reply to: $words" else "In reply to ${quote.senderUsername}: $words"
+            },
         Arrangement.spacedBy(6.dp),
         Alignment.CenterVertically,
     ) {

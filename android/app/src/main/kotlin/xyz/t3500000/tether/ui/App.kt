@@ -65,6 +65,8 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.text
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -75,6 +77,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import xyz.t3500000.tether.Tether
 import xyz.t3500000.tether.calls.Call
+import xyz.t3500000.tether.calls.clock
 import xyz.t3500000.tether.core.ConversationKind
 import xyz.t3500000.tether.core.ConversationState
 import xyz.t3500000.tether.core.TetherClient
@@ -216,8 +219,11 @@ private fun CallBar(tether: Tether, call: Call, onReturn: () -> Unit) {
         Ringed(call.title, 32.dp, picture, thick = 2.dp, gap = 1.5.dp)
         Column(Modifier.weight(1f)) {
             Text(call.title, style = look(14.0, FontWeight.Bold), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            val lasts = callLasts(call)
+            val says = status ?: lasts?.let(::minutesSoFar)?.let { "On a call for $it" } ?: "On a call"
             Text(
-                status ?: callClock(call) ?: "On a call", color = hue.line, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                status ?: lasts?.let(::clock) ?: "On a call", Modifier.clearAndSetSemantics { text = AnnotatedString(says) },
+                color = hue.line, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 style = look(12.5).copy(fontFeatureSettings = "tnum"),
             )
         }
