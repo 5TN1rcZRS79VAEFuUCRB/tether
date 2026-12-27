@@ -395,13 +395,26 @@ private struct CreditsView: View {
         let words = Bundle.main.url(forResource: file, withExtension: "txt").flatMap { try? String(contentsOf: $0, encoding: .utf8) } ?? ""
         return VStack(alignment: .leading, spacing: 9) {
             Heading(title)
-            Text(words.trimmingCharacters(in: .whitespacesAndNewlines))
+            Text(words.unbroken.trimmingCharacters(in: .whitespacesAndNewlines))
                 .font(.look(12.5, like: .caption))
                 .foregroundStyle(.dim)
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.horizontal, 2)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+extension String {
+    /// Without the line breaks that only fit a wide page, and the lines drawn with dashes.
+    var unbroken: String {
+        var text = ""
+        for line in split(separator: "\n", omittingEmptySubsequences: false) where line.isEmpty || !line.allSatisfy({ $0 == "-" }) {
+            let before = text.split(separator: "\n", omittingEmptySubsequences: false).last ?? ""
+            // A short line ends there on purpose.
+            text += (line.isEmpty || before.isEmpty || before.count < 55 ? "\n" : " ") + line
+        }
+        return text
     }
 }
 

@@ -1724,7 +1724,7 @@ private struct QuoteView: View {
                 if let picture = quote.picture {
                     SmallPicture(client: client, attachment: picture).frame(width: 22).accessibilityHidden(true)
                 }
-                Text(quote.preview).font(.look(14, like: .subheadline)).foregroundStyle(.dim)
+                Text(about: quote.preview).font(.look(14, like: .subheadline)).foregroundStyle(.dim)
             }
             .lineLimit(1)
             .frame(minHeight: 22)
@@ -2076,7 +2076,7 @@ private struct Composer: View {
                 if case .attachment(let file) = message.body, file.mime.hasPrefix("image/") {
                     SmallPicture(client: client, attachment: file).frame(width: 24).accessibilityHidden(true)
                 }
-                Text(message.preview).font(.look(13.5, like: .footnote)).foregroundStyle(.dim)
+                Text(about: message.preview).font(.look(13.5, like: .footnote)).foregroundStyle(.dim)
             }
             .lineLimit(1)
             .accessibilityElement(children: .ignore)

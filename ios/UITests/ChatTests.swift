@@ -717,7 +717,7 @@ final class ChatTests: XCTestCase {
         app.buttons["Exit Full Screen"].tap()
         wait(app.buttons["Full Screen"])
         tapBeside(app.buttons["Back to Chat"], dx: 0, dy: 16)
-        let watched = app.buttons["Watching bob"]
+        let watched = app.buttons["Watching bob's screen"]
         wait(watched, 10)
         sleep(1)
         shot("12-watching")

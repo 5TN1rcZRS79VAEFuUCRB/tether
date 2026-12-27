@@ -144,8 +144,6 @@ struct DetailsView: View {
             }
         }
         .frame(maxWidth: .infinity)
-        // Beside the way out, not under it.
-        .padding(.top, -24)
     }
 
     /// What's wanted most often, a tap away.

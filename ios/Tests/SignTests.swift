@@ -21,4 +21,11 @@ final class SignTests: XCTestCase {
         XCTAssertNil(about("🎤"))
         XCTAssertNil(about("🎉 it works"))
     }
+
+    func testALicenceFitsANarrowPage() {
+        XCTAssertEqual(
+            "---\nPREAMBLE\nThe goals of the Open Font License (OFL) are to stimulate worldwide\ndevelopment.\n\nThe end.".unbroken,
+            "\nPREAMBLE\nThe goals of the Open Font License (OFL) are to stimulate worldwide development.\n\nThe end."
+        )
+    }
 }

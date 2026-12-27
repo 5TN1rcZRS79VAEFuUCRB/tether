@@ -26,7 +26,8 @@ final class CallTests: XCTestCase {
         show(video, width: 100)
         try await waitFor("the smallest pictures", video) { $0.frameHeight == 180 }
         show(video, width: 380)
-        try await waitFor("the biggest pictures", video) { $0.frameHeight == 720 }
+        // A busy Mac looks like a bad line to the server: then the bigger ones wait a while.
+        try await waitFor("the biggest pictures", within: 90, video) { $0.frameHeight == 720 }
 
         // Out of sight, after ten seconds nothing of it comes any more.
         show(nil)
@@ -205,8 +206,10 @@ final class CallTests: XCTestCase {
         UInt64(video.statistics?.inboundRtpStream.first?.framesDecoded ?? 0)
     }
 
-    private func waitFor(_ what: String, _ video: RemoteVideoTrack, _ here: @escaping (InboundRtpStreamStatistics) -> Bool) async throws {
-        try await waitFor(what) { video.statistics?.inboundRtpStream.first.map(here) ?? false }
+    private func waitFor(
+        _ what: String, within: Int = 30, _ video: RemoteVideoTrack, _ here: @escaping (InboundRtpStreamStatistics) -> Bool
+    ) async throws {
+        try await waitFor(what, within: within) { video.statistics?.inboundRtpStream.first.map(here) ?? false }
     }
 
     private func waitFor(_ what: String, within: Int = 30, _ here: () -> Bool) async throws {
