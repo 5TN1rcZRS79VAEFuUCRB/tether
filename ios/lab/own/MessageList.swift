@@ -1,0 +1,572 @@
+import SwiftUI
+import UIKit
+
+/// A chat's messages, one under the other, the newest at the end.
+///
+/// It isn't SwiftUI's own lazy list. That one works out where its rows are again and again while it scrolls to one, and
+/// now and then it never got done with that: the app stood still for good. Here everything about where rows are is
+/// decided in one place, once for each picture (`Scrolling` knows how, `RowsView` does it), and what's in a row is up to
+/// SwiftUI as anywhere else.
+struct MessageList<Input: Equatable, Row: View>: UIViewRepresentable {
+    let place: ListPlace
+    /// The rows, the oldest first.
+    let ids: [String]
+    /// Where it opens.
+    let opensAt: Scrolling.Spot
+    /// The newest one is your own: when it comes, it's shown wherever you are.
+    let mine: Bool
+    /// One that's kept in view: it's being changed.
+    let kept: String?
+    /// There are more before the first one, and this loads them.
+    let older: (() -> Void)?
+    /// What there is to see in a part of it. A part is only drawn anew when that's something else.
+    let input: (ListPart) -> Input
+    /// Nothing from around the list gets into its rows by itself, so whatever they need has to be given to them here.
+    @ViewBuilder let row: (Input) -> Row
+
+    func makeUIView(context: Context) -> RowsView { RowsView() }
+
+    func updateUIView(_ list: RowsView, context: Context) {
+        let (input, row, change) = (input, row, context.transaction)
+        place.list = list
+        list.place = place
+        list.make = { Host(input($0), row) }
+        list.renew = { ($0 as? Host<Input, Row>)?.take(input($1), eased: $2) ?? false }
+        list.take(RowsView.News(
+            ids: ids, opensAt: opensAt, mine: mine, kept: kept, older: older,
+            eased: change.animation != nil && !change.disablesAnimations
+        ))
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: RowsView, context: Context) -> CGSize? {
+        proposal.replacingUnspecifiedDimensions()
+    }
+
+    static func dismantleUIView(_ list: RowsView, coordinator: ()) { list.stop() }
+}
+
+enum ListPart {
+    /// Over the first row, and under the last one.
+    case top, end
+    case row(Int)
+}
+
+/// Where a chat's list is, and the way to move it.
+@MainActor @Observable
+final class ListPlace {
+    /// Well up from its end.
+    fileprivate(set) var away = false
+    /// Its end shows, or will in a moment.
+    fileprivate(set) var atEnd = true
+    @ObservationIgnored fileprivate weak var list: RowsView?
+
+    func goToEnd() { list?.go(to: .end) }
+
+    /// One that isn't there yet is gone to when it comes.
+    func show(_ row: String) { list?.go(to: .middle(row)) }
+}
+
+/// The list itself. Whatever happens, it only asks for a layout, and that puts everything where it belongs.
+final class RowsView: UIScrollView {
+    struct News {
+        let ids: [String]
+        let opensAt: Scrolling.Spot
+        let mine: Bool
+        let kept: String?
+        let older: (() -> Void)?
+        var eased: Bool
+    }
+
+    fileprivate weak var place: ListPlace?
+    fileprivate var make: (ListPart) -> RowHost = { _ in RowHost(UIView()) }
+    fileprivate var renew: (RowHost, ListPart, Bool) -> Bool = { _, _, _ in false }
+    private var scrolling = Scrolling()
+    private var ids: [String] = []
+    private var older: (() -> Void)?
+    /// The rows that are made, and what's over and under all of them.
+    private var hosts: [String: RowHost] = [:]
+    private var over: RowHost?
+    private var under: RowHost?
+    private let content = AllRows()
+    /// For this width they're as high as they are.
+    private var wide: CGFloat = 0
+
+    /// What has come since the last layout.
+    private var news: News?
+    private var wish: Scrolling.Spot?
+    private var changed = false
+    private var easesChange = false
+    private var passed: CFTimeInterval = 0
+
+    private var link: CADisplayLink?
+    private var ticked: CFTimeInterval?
+    private let touches = Touches()
+    /// From when a finger begins to scroll until nothing runs on any more.
+    private var grabbed = false
+    /// When it last moved, and whether it's going to look again soon if it still does.
+    private var movedAt: CFTimeInterval = 0
+    private var looksAgain = false
+    /// Older ones were asked for when this one was the first.
+    private var askedAt: String?
+    private var busy = false
+    private var again = false
+    private var layouts = 0
+    private var layoutsSince: CFTimeInterval = 0
+    /// From when on spare rows are made for this picture, and whether one of them is.
+    private var spareSince: CFTimeInterval = 0
+    private var spared = false
+
+    init() {
+        super.init(frame: .zero)
+        contentInsetAdjustmentBehavior = .never
+        alwaysBounceVertical = true
+        keyboardDismissMode = .interactive
+        delegate = touches
+        addSubview(content)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("not from a file") }
+
+    fileprivate func take(_ news: News) {
+        var news = news
+        // Two at once: what came without easing in isn't to drop and spring back.
+        if let before = self.news { news.eased = news.eased && before.eased }
+        self.news = news
+        setNeedsLayout()
+    }
+
+    fileprivate func go(to spot: Scrolling.Spot) {
+        wish = spot
+        setNeedsLayout()
+    }
+
+    /// A row has become higher or lower by itself.
+    fileprivate func rowChanged(eased: Bool) {
+        easesChange = changed ? easesChange && eased : eased
+        changed = true
+        setNeedsLayout()
+    }
+
+    // MARK: Moving
+
+    /// A finger begins to scroll.
+    fileprivate func grab() {
+        wish = nil
+        grabbed = true
+        scrolling.grabbed()
+        run()
+    }
+
+    /// At every picture, as long as something moves.
+    private func run() {
+        if link == nil {
+            let link = CADisplayLink(target: Ticks(self), selector: #selector(Ticks.tick))
+            link.add(to: .main, forMode: .common)
+            self.link = link
+        }
+        if link?.isPaused == true { ticked = nil }
+        link?.isPaused = false
+    }
+
+    fileprivate func tick(_ link: CADisplayLink) {
+        passed += ticked.map { link.timestamp - $0 } ?? link.duration
+        ticked = link.timestamp
+        if grabbed, !isTracking, !isDragging, !isDecelerating {
+            grabbed = false
+            movedAt = link.timestamp
+            scrolling.rested()
+        }
+        setNeedsLayout()
+    }
+
+    fileprivate func stop() {
+        link?.invalidate()
+        link = nil
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window == nil { stop() } else { setNeedsLayout() }
+    }
+
+    // MARK: Layout
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        guard !busy, bounds.width > 0, bounds.height > 0 else { return }
+        // However wrong something may go, the app never stands still for it: there's one more go at it after everything
+        // else has had its turn.
+        let now = CACurrentMediaTime()
+        if now - layoutsSince > 0.016 { (layouts, layoutsSince) = (0, now) }
+        layouts += 1
+        guard layouts <= 30 else { return later() }
+        busy = true
+        arrange(now)
+        busy = false
+    }
+
+    private func later() {
+        guard !again else { return }
+        again = true
+        DispatchQueue.main.async { [weak self] in
+            self?.again = false
+            self?.setNeedsLayout()
+        }
+    }
+
+    private func arrange(_ now: CFTimeInterval) {
+        let high: Scrolling.Measure = { [unowned self] in self.high(of: $0) }
+        let news = news
+        self.news = nil
+        let quiet = news == nil && !changed && wish == nil
+        let was = scrolling.top
+        var eased = news?.eased ?? true
+
+        // The window, as it is by now.
+        if bounds.width == wide {
+            scrolling.window(top: contentOffset.y, high: bounds.height, held: isDragging, coasting: isDecelerating)
+        } else {
+            wide = bounds.width
+            scrolling.turn(high: bounds.height, high)
+            eased = false
+        }
+        let before = scrolling.top
+
+        // The rows, and what's in them.
+        if let news {
+            let opens = scrolling.rows.made.isEmpty
+            ids = news.ids
+            older = news.older
+            let numbers = Dictionary(ids.enumerated().map { ($1, $0) }) { $1 }
+            for (id, host) in hosts { if let number = numbers[id] { host.stale = renew(host, .row(number), eased) || host.stale } }
+            if let over { over.stale = renew(over, .top, eased) || over.stale }
+            if let under { under.stale = renew(under, .end, eased) || under.stale }
+            if opens {
+                makeRoom()
+                let spot = wish.flatMap { wish in ids.contains { wish == .middle($0) } ? wish : nil }
+                if spot != nil { wish = nil }
+                scrolling.take(ids, opensAt: spot ?? news.opensAt, high)
+                scrolling.straighten()
+            } else {
+                scrolling.take(ids, mine: news.mine, high)
+                makeRoom()
+            }
+            scrolling.keep(news.kept)
+        } else if changed {
+            scrolling.settle(high)
+            makeRoom()
+        }
+        if changed { eased = eased && easesChange }
+        changed = false
+        if let wish, scrolling.go(to: wish, high) { self.wish = nil }
+
+        // On its way, if it is. It doesn't run on from a finger then.
+        if scrolling.going != nil, isDecelerating { setContentOffset(contentOffset, animated: false) }
+        let shifted = scrolling.top != before
+        if passed > 0, !isTracking { scrolling.step(after: passed) }
+        passed = 0
+        let full = scrolling.fill(spare: spare(now), high)
+        if scrolling.top != was { movedAt = now }
+        let moves = scrolling.going != nil || grabbed || isTracking
+        if quiet, !moves, now - movedAt > 0.5, isCrooked {
+            scrolling.straighten()
+            eased = false
+        }
+
+        show(eased: eased && !shifted && scrolling.leaving.isEmpty)
+        if moves || !full { run() } else { link?.isPaused = true }
+        if !moves, isCrooked { lookAgain() }
+        tell()
+    }
+
+    /// It doesn't begin where counting does: some rows were higher or lower than it took them for. That's no harm, but
+    /// UIKit doesn't scroll to anything that's before there, for VoiceOver for one.
+    private var isCrooked: Bool { abs(scrolling.rows.limits(bounds.height).lowerBound) > 0.5 }
+
+    /// Once nothing has moved for a while.
+    private func lookAgain() {
+        guard !looksAgain else { return }
+        looksAgain = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
+            self?.looksAgain = false
+            self?.setNeedsLayout()
+        }
+    }
+
+    /// Next to what shows, rows are made for a few thousandths of a second in each picture, so that a finger never
+    /// waits for them. At least one, or it would never get done.
+    private func spare(_ now: CFTimeInterval) -> () -> Bool {
+        if now - spareSince > 0.012 { (spareSince, spared) = (now, false) }
+        return { [unowned self] in
+            defer { spared = true }
+            return !spared || CACurrentMediaTime() < spareSince + 0.004
+        }
+    }
+
+    /// How high a row is. It's made for that, if it isn't there.
+    private func high(of number: Int) -> CGFloat {
+        let id = ids[number]
+        if let host = hosts[id] { return host.high(wide) }
+        let host = add(.row(number))
+        hosts[id] = host
+        return host.high(wide)
+    }
+
+    private func add(_ part: ListPart) -> RowHost {
+        let host = make(part)
+        host.list = self
+        UIView.performWithoutAnimation { content.addSubview(host) }
+        return host
+    }
+
+    /// For what's over the first row, and under the last one.
+    private func makeRoom() {
+        let over = over ?? add(.top), under = under ?? add(.end)
+        (self.over, self.under) = (over, under)
+        scrolling.room(head: over.high(wide), foot: under.high(wide)) { [unowned self] in high(of: $0) }
+    }
+
+    /// Put everything where it is now.
+    private func show(eased: Bool) {
+        let rows = scrolling.rows
+        var gone = hosts
+        var shown: [RowHost] = []
+        var moves: [(RowHost, CGRect)] = []
+        func put(_ host: RowHost, _ top: CGFloat, _ high: CGFloat) {
+            let frame = CGRect(x: 0, y: top, width: wide, height: high)
+            if host.frame != frame { moves.append((host, frame)) }
+            shown.append(host)
+        }
+        if let over {
+            if let first = rows.made.first, rows.topKnown { put(over, first.top - rows.head, rows.head) }
+            over.isHidden = !rows.topKnown && scrolling.leaving.isEmpty
+        }
+        for row in scrolling.leaving + rows.made { if let host = gone.removeValue(forKey: row.id) { put(host, row.top, row.high) } }
+        if let under {
+            // Without any rows there's nothing for it to be under.
+            if let last = rows.made.last, rows.endKnown { put(under, last.end, rows.foot) }
+            under.isHidden = !rows.endKnown && scrolling.leaving.isEmpty || rows.made.isEmpty
+        }
+        for (id, host) in gone {
+            if id == scrolling.kept, rows.number(of: id) != nil {
+                // Somebody's writing in it.
+                put(host, scrolling.limits.lowerBound - 100_000, host.frame.height)
+                continue
+            }
+            hosts[id] = nil
+            host.leave(fading: eased && rows.number(of: id) == nil && host.placed)
+        }
+
+        // Later ones lie over earlier ones, as the line does that goes from one to the next.
+        var order = content.subviews
+        for (number, host) in shown.enumerated() where order[number] !== host {
+            content.insertSubview(host, at: number)
+            order = content.subviews
+        }
+
+        let easing = eased ? moves.filter { host, frame in host.placed && (shows(host.frame) || shows(frame)) } : []
+        UIView.performWithoutAnimation {
+            let slow = Set(easing.map { ObjectIdentifier($0.0) })
+            for (host, frame) in moves where !slow.contains(ObjectIdentifier(host)) { host.frame = frame }
+        }
+        if !easing.isEmpty {
+            // As SwiftUI's own of the same name, which moves what's in the rows.
+            UIView.animate(springDuration: 0.25, bounce: 0.15, options: .allowUserInteraction) {
+                for (host, frame) in easing { host.frame = frame }
+            }
+        }
+        for host in shown { host.placed = true }
+        move()
+    }
+
+    private func shows(_ frame: CGRect) -> Bool {
+        frame.maxY > scrolling.top && frame.minY < scrolling.top + scrolling.high
+    }
+
+    /// Where it is, and how far it can go.
+    private func move() {
+        let (rows, limits) = (scrolling.rows, scrolling.limits)
+        let end = limits.upperBound + bounds.height
+        // While it moves a guess isn't worth a change, unless there's little room left.
+        let room = 3 * bounds.height
+        let rests = scrolling.going == nil && !grabbed
+        if rests || rows.topKnown || contentOffset.y + contentInset.top < room || contentInset.top < -limits.lowerBound - room {
+            if abs(contentInset.top + limits.lowerBound) > 0.1 { contentInset.top = -limits.lowerBound }
+        }
+        if rests || rows.endKnown || contentSize.height + contentInset.bottom - contentOffset.y - bounds.height < room {
+            // It can end over where its counting begins.
+            if abs(contentInset.bottom - min(0, end)) > 0.1 { contentInset.bottom = min(0, end) }
+            if abs(contentSize.height - max(0, end)) > 0.1 || contentSize.width != wide {
+                contentSize = CGSize(width: wide, height: max(0, end))
+            }
+        }
+        let pixel = 1 / max(1, traitCollection.displayScale)
+        if abs(contentOffset.y - scrolling.top) > 0.6 * pixel {
+            contentOffset = CGPoint(x: 0, y: (scrolling.top / pixel).rounded() * pixel)
+        }
+    }
+
+    /// Let those know who want to.
+    private func tell() {
+        let (away, atEnd) = (scrolling.away, scrolling.atEnd || scrolling.following)
+        if let place, place.away != away || place.atEnd != atEnd {
+            // Not while SwiftUI is still busy with what brought this about.
+            DispatchQueue.main.async {
+                if place.away != away { place.away = away }
+                if place.atEnd != atEnd { place.atEnd = atEnd }
+            }
+        }
+        if !scrolling.nearTop {
+            askedAt = nil
+        } else if let older, askedAt != ids.first {
+            askedAt = ids.first
+            DispatchQueue.main.async(execute: older)
+        }
+    }
+}
+
+/// Holds the rows, wherever they are.
+private final class AllRows: UIView {
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool { true }
+}
+
+/// What the list hears from its scrolling.
+private final class Touches: NSObject, UIScrollViewDelegate {
+    func scrollViewWillBeginDragging(_ scrollView: UIScrollView) { (scrollView as? RowsView)?.grab() }
+
+    /// A tap on the clock. Going there is up to the list, which has yet to make the rows up there.
+    func scrollViewShouldScrollToTop(_ scrollView: UIScrollView) -> Bool {
+        (scrollView as? RowsView)?.go(to: .top)
+        return false
+    }
+}
+
+/// So that the display doesn't hold on to a list that's gone.
+@MainActor
+private final class Ticks: NSObject {
+    private weak var list: RowsView?
+
+    init(_ list: RowsView) { self.list = list }
+
+    @objc func tick(_ link: CADisplayLink) {
+        if let list { list.tick(link) } else { link.invalidate() }
+    }
+}
+
+/// One of the list's rows.
+class RowHost: UIView {
+    fileprivate weak var list: RowsView?
+    /// It has a place, rather than having been made only just now.
+    fileprivate var placed = false
+    /// Something else is in it.
+    fileprivate var stale = false
+    private let inside: UIView
+    private var known: (wide: CGFloat, high: CGFloat)?
+    private let born = CACurrentMediaTime()
+    private var changedAt: CFTimeInterval = 0
+
+    fileprivate init(_ inside: UIView) {
+        self.inside = inside
+        super.init(frame: .zero)
+        addSubview(inside)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("not from a file") }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        if inside.frame != bounds { inside.frame = bounds }
+    }
+
+    fileprivate func high(_ wide: CGFloat) -> CGFloat {
+        if !stale, let known, known.wide == wide { return known.high }
+        stale = false
+        let high = whole(inside.systemLayoutSizeFitting(
+            CGSize(width: wide, height: 0), withHorizontalFittingPriority: .required, verticalFittingPriority: .fittingSizeLevel
+        ).height)
+        known = (wide, high)
+        return high
+    }
+
+    /// To whole pixels: letters between them are blurred.
+    private func whole(_ high: CGFloat) -> CGFloat {
+        guard high.isFinite else { return 0 }
+        let scale = max(1, traitCollection.displayScale)
+        return min(max(0, (high * scale - 0.01).rounded(.up) / scale), 100_000)
+    }
+
+    /// What's in it says how high that is now.
+    fileprivate func told(_ size: CGSize) {
+        guard let known, abs(known.wide - size.width) < 0.5, abs(known.high - whole(size.height)) > 0.1 else { return }
+        self.known = (known.wide, whole(size.height))
+        // One step of a movement of its own isn't eased again.
+        let now = CACurrentMediaTime()
+        list?.rowChanged(eased: now - born > 0.3 && now - changedAt > 0.1)
+        changedAt = now
+    }
+
+    fileprivate func leave(fading: Bool) {
+        guard fading else { return removeFromSuperview() }
+        isUserInteractionEnabled = false
+        UIView.animate(withDuration: 0.2) { self.alpha = 0 } completion: { _ in self.removeFromSuperview() }
+    }
+}
+
+/// One with SwiftUI in it.
+private final class Host<Input: Equatable, Row: View>: RowHost {
+    private let held: Held<Input>
+
+    init(_ input: Input, _ row: @escaping (Input) -> Row) {
+        let held = Held(input)
+        self.held = held
+        let shell = UIHostingConfiguration { Shell(held: held, row: row) }.margins(.all, 0).minSize(width: 0, height: 0)
+        super.init(shell.makeContentView())
+        held.told = { [weak self] in self?.told($0) }
+    }
+
+    /// Whether that's something else than before.
+    func take(_ input: Input, eased: Bool) -> Bool {
+        guard input != held.input else { return false }
+        withAnimation(eased ? .snappy(duration: 0.25) : nil) { held.input = input }
+        return true
+    }
+}
+
+@MainActor @Observable
+private final class Held<Input> {
+    var input: Input
+    @ObservationIgnored var told: (CGSize) -> Void = { _ in }
+
+    init(_ input: Input) { self.input = input }
+}
+
+private struct Shell<Input, Row: View>: View {
+    let held: Held<Input>
+    let row: (Input) -> Row
+
+    var body: some View {
+        AtTheTop {
+            row(held.input)
+                .frame(maxWidth: .infinity, alignment: .topLeading)
+                .onGeometryChange(for: CGSize.self) { $0.size } action: { held.told($0) }
+        }
+        // What's under the keyboard or the end of the screen isn't to move up for that.
+        .ignoresSafeArea()
+    }
+}
+
+/// Takes up all the room there is, with what's in it at the top of that and as high as it likes to be. Asked how much
+/// room it needs, it says that.
+private struct AtTheTop: Layout {
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let size = subviews.first?.sizeThatFits(ProposedViewSize(width: proposal.width, height: nil)) ?? .zero
+        guard let high = proposal.height, high > 0, high < 100_000 else { return size }
+        return CGSize(width: size.width, height: high)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews.first?.place(at: bounds.origin, proposal: ProposedViewSize(width: bounds.width, height: nil))
+    }
+}

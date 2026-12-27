@@ -19,11 +19,13 @@ jobs:
       matrix:
         mac: ${{ fromJSON(inputs.macs) }}
     name: ${{ matrix.mac.kind }} ${{ matrix.mac.n }}
-    runs-on: macos-latest
+    runs-on: ${{ matrix.mac.image || 'macos-latest' }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v5
       - run: ios/lab/run.sh "${{ matrix.mac.kind }}" "${{ inputs.ways }}" "${{ inputs.seconds }}" "${{ inputs.minutes }}" "${{ matrix.mac.hogs }}"
+        env:
+          IOS: ${{ matrix.mac.ios || 'iOS' }}
       - if: always()
         uses: actions/upload-artifact@v5
         with:

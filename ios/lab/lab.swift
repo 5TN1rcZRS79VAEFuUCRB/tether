@@ -8,10 +8,12 @@ import UIKit
 /// What's tried:
 /// A: as the app has it. M: the chat's end below the list, as it was before. B: without gliding.
 /// C: as A, and a thread of its own makes the list anew when the app hangs. D: a plain stack. E: upside down.
-/// G: UIKit's scroll view glides by itself.
+/// G: UIKit's scroll view glides by itself. I: the app's own list.
 enum Try {
     static let environment = ProcessInfo.processInfo.environment
-    static let way = environment["WAY"] ?? "A"
+    static let way = (environment["WAY"] ?? "A").uppercased()
+    /// A small letter: it only opens chats, one after the other, and looks whether their end shows.
+    static let opens = environment["WAY"]?.first?.isLowercase == true
     static let seconds = Double(environment["SECONDS"] ?? "60") ?? 60
     static let room = way != "D"
     nonisolated(unsafe) static var poke: (() -> Void)?
@@ -23,7 +25,7 @@ enum Try {
     static func does(_ what: String) { doing.withLock { $0 = what } }
 
     static func say(_ text: String) {
-        print(String(format: "%@ %6.1f ", way, Date().timeIntervalSince(began)) + text)
+        print(String(format: "%@ %6.1f ", opens ? way.lowercased() : way, Date().timeIntervalSince(began)) + text)
         fflush(stdout)
     }
 
@@ -122,6 +124,30 @@ func made(_ count: Int) -> [Message] {
     return out
 }
 
+/// As friends really write: mostly short, some of it deleted, a call now and then.
+@MainActor
+func talk(_ count: Int) -> [Message] {
+    let words = ["ok", "lol", "yeah", "wait what", "im on my way", "did you see that", "no way", "haha", "brb", "call me when you're home, I have to tell you something"]
+    var out: [Message] = []
+    while out.count < count {
+        let n = out.count
+        var one = Message(id: UUID().uuidString, kind: .text(words.randomElement()!))
+        switch Int.random(in: 0..<30) {
+        case 0..<2: one.kind = .picture([900, 600, 300].randomElement()!, [900, 600, 300].randomElement()!)
+        case 2..<5: one.kind = .text(String(repeating: "something longer that goes on and on for a while ", count: .random(in: 2...8)))
+        case 5..<7: one.kind = .call
+        case 7..<9: one.kind = .notice
+        default: break
+        }
+        one.outgoing = n > 0 && Int.random(in: 0..<3) > 0 ? out[n - 1].outgoing : Bool.random()
+        one.heading = n == 0 || out[n - 1].outgoing != one.outgoing || Int.random(in: 0..<6) == 0
+        if n == 0 || Int.random(in: 0..<25) == 0 { one.day = "Sunday, December 27" }
+        if Int.random(in: 0..<20) == 0 { one.reactions = .random(in: 1...3) }
+        out.append(one)
+    }
+    return out
+}
+
 @main
 struct LabApp: App {
     init() {
@@ -152,47 +178,170 @@ struct Lab: View {
 @MainActor @Observable
 final class Driver {
     var chat = 0
-    var messages: [Message] = []
+    var messages: [Message] = [] { didSet { Eyes.shared.oldest = messages.first?.id } }
     var keyboard: CGFloat = 0
+    /// Where one writes, and how many lines the friend's typing takes.
+    var bar: CGFloat = 62
+    var typing = 0
     var leftOff: String?
     var goneDown = 0
+    /// There are older ones that can be loaded.
+    var more = false
     /// Told by the chat.
     @ObservationIgnored var opened = false
     @ObservationIgnored var go: ((String) -> Void)?
+    @ObservationIgnored private var olderCame = 0
+    private let eyes = Eyes.shared
 
     private func wait(_ range: ClosedRange<Int>) async { try? await Task.sleep(for: .milliseconds(Int.random(in: range))) }
 
     func run() async {
+        eyes.open()
+        if Try.opens { await openings() } else { await talking() }
+        let counts = Try.counts.withLock { $0 }.sorted { $0.key < $1.key }.map { "\($0.key) \($0.value)" }.joined(separator: ", ")
+        Try.say("  \(eyes.sum())")
+        eyes.says()
+        Try.say("DONE: \(counts); processor \(String(format: "%.1f", Double(clock()) / Double(CLOCKS_PER_SEC))) s")
+        exit(0)
+    }
+
+    /// The page with older ones comes in.
+    func older() {
+        let chat = chat
+        Task {
+            await wait(20...200)
+            guard chat == self.chat, more else { return }
+            olderCame += 1
+            var before = talk(.random(in: 20...60))
+            before[0].day = "Saturday, December 26"
+            messages = before + messages
+            more = messages.count < 400
+        }
+    }
+
+    private func openings() async {
         let start = Date()
-        var round = 0, came = 0, sent = 0, downs = 0
+        var round = 0
+        var atOnce = Tally("end just after opening"), end = Tally("end after opening"), up = Tally("left off after opening")
         while Date().timeIntervalSince(start) < Try.seconds {
             round += 1
-            opened = false
+            (opened, eyes.expects, more) = (false, false, false)
+            (bar, keyboard, typing) = (62, 0, 0)
+            let first = round % 3 == 0 ? made(.random(in: 1...120)) : talk(.random(in: 1...300))
+            leftOff = round % 5 == 0 && first.count > 30 ? first[first.count - .random(in: 12...28)].id : nil
+            // Empty at first, as long as they're read from the disk.
+            messages = Bool.random() ? [] : first
+            var did = "\(first.count)"
+            Try.does("opens chat \(round) with \(first.count), left off \(leftOff != nil)")
+            chat += 1
+            if messages.isEmpty {
+                await wait(5...60)
+                messages = first
+                did += " later"
+            }
+            for _ in 0..<40 where !opened { await wait(50...50) }
+            await wait(150...150)
+            if leftOff == nil { atOnce.add(eyes.short(), " \(did)") }
+            eyes.expects = true
+            for _ in 0..<Int.random(in: 0...3) {
+                let last = messages.count - 1
+                switch Int.random(in: 0..<6) {
+                case 0:
+                    withAnimation(.snappy(duration: 0.25)) { messages[max(0, last - .random(in: 0...4))].reactions = 2 }
+                    did += " reaction"
+                case 1:
+                    withAnimation(.snappy(duration: 0.25)) { messages[max(0, last - .random(in: 0...2))].seen.toggle() }
+                    did += " seen"
+                case 2:
+                    bar = [62, 82, 102, 130].randomElement()!
+                    did += " bar \(Int(bar))"
+                case 3:
+                    withAnimation(.easeOut(duration: 0.2)) { typing = typing == 0 ? 1 : 0 }
+                    did += " typing \(typing)"
+                case 4:
+                    withAnimation(.easeOut(duration: 0.25)) { keyboard = keyboard == 0 ? 380 : 0 }
+                    did += " keyboard \(Int(keyboard))"
+                default:
+                    messages += talk(1)
+                    did += " one more"
+                }
+                await wait(10...250)
+            }
+            await wait(800...800)
+            if let leftOff {
+                let seen = eyes.see()
+                up.add(seen.rows.contains { $0.id == leftOff } ? 0 : nil, " \(did)")
+            } else {
+                end.add(eyes.short(), " \(did)")
+            }
+        }
+        for tally in [atOnce, end, up] { tally.say() }
+        Try.say("  \(round) chats opened")
+    }
+
+    private func talking() async {
+        let start = Date()
+        var round = 0, came = 0, sent = 0, downs = 0
+        var opening = Tally("end after opening"), kept = Tally("end after messages"), down = Tally("end after going down")
+        var stayed = Tally("moved further up"), slipped = Tally("end while the keyboard moves"), shown = Tally("shown after going there")
+        while Date().timeIntervalSince(start) < Try.seconds {
+            round += 1
+            (opened, eyes.expects) = (false, false)
             let first = made(.random(in: 3...70))
             // Every second time from where you left off.
             leftOff = round % 2 == 0 && first.count > 30 ? first[first.count - .random(in: 12...28)].id : nil
-            messages = first
+            (messages, more, bar, typing) = (first, Try.way == "I" && Bool.random(), 62, 0)
             Try.does("opens chat \(round) with \(first.count), left off \(leftOff != nil)")
             chat += 1
             for _ in 0..<40 where !opened { await wait(100...100) }
             await wait(200...600)
+            eyes.expects = true
+            if leftOff == nil { opening.add(eyes.short(), " \(first.count)") }
+            let toEnd = leftOff == nil
+            if toEnd { eyes.holdEnd() }
             withAnimation(.easeOut(duration: 0.25)) { keyboard = Bool.random() ? 380 : 0 }
-            await wait(300...500)
+            await wait(400...600)
+            if toEnd { slipped.add(eyes.letGoEnd(), " \(Int(keyboard))") }
             if leftOff == nil || Bool.random() {
                 // They come in, often one while the one before still glides.
                 let quick = Bool.random()
+                eyes.onlyUp = toEnd
                 for n in 0..<Int.random(in: 10...30) {
                     came += 1
                     Try.does("takes in message \(n) of round \(round), quick \(quick)")
                     messages += made(.random(in: 1...(quick ? 3 : 1)))
                     await wait(quick ? 10...150 : 100...500)
                 }
+                await wait(900...900)
+                eyes.onlyUp = false
+                if toEnd { kept.add(eyes.short(), quick ? " quick" : "") }
             }
             for n in 0..<Int.random(in: 4...8) {
                 // Sent, or the button tapped, from further up.
                 Try.does("goes up, \(n) of round \(round)")
-                if n > 0 || leftOff == nil { go?(messages[.random(in: 0..<max(1, messages.count - 5))].id) }
+                var there: String?
+                if n > 0 || leftOff == nil {
+                    let id = messages[.random(in: 0..<max(1, messages.count - 5))].id
+                    there = id
+                    go?(id)
+                }
                 await wait(150...700)
+                if Int.random(in: 0..<3) == 0 {
+                    // Further up nothing moves, whatever comes.
+                    await wait(900...900)
+                    if let there { shown.add(eyes.see().rows.contains { $0.id == there } ? 0 : nil) }
+                    let far = (eyes.short() ?? 10_000) > 150
+                    if far { eyes.hold() }
+                    Try.does("takes in some while further up, \(n) of round \(round)")
+                    for _ in 0..<Int.random(in: 1...4) {
+                        var one = made(1)
+                        one[0].outgoing = false
+                        messages += one
+                        await wait(50...300)
+                    }
+                    await wait(300...300)
+                    if far { stayed.add(eyes.letGo()) }
+                }
                 if Bool.random() {
                     sent += 1
                     Try.does("sends from further up, \(n) of round \(round)")
@@ -205,6 +354,10 @@ final class Driver {
                     goneDown += 1
                 }
                 await wait(150...900)
+                if Int.random(in: 0..<3) == 0 {
+                    await wait(1000...1000)
+                    down.add(eyes.short())
+                }
                 if Int.random(in: 0..<4) == 0 {
                     Try.does("moves the keyboard, \(n) of round \(round)")
                     withAnimation(.easeOut(duration: 0.25)) { keyboard = keyboard == 0 ? 380 : 0 }
@@ -212,8 +365,8 @@ final class Driver {
                 }
             }
         }
-        Try.say("DONE: \(round) chats, \(came) came in, \(sent) sent from above, \(downs) times down; \(Try.counts.withLock { $0 }.sorted { $0.key < $1.key }.map { "\($0.key) \($0.value)" }.joined(separator: ", "))")
-        exit(0)
+        for tally in [opening, slipped, kept, shown, stayed, down] { tally.say() }
+        Try.say("  \(round) chats, \(came) came in, \(sent) sent from above, \(downs) times down, older ones \(olderCame) times")
     }
 }
 
@@ -229,7 +382,11 @@ struct Chat: View {
     private var messages: [Message] { driver.messages }
 
     var body: some View {
-        if Try.way == "E" { UpsideDown(driver: driver) } else { upright }
+        switch Try.way {
+        case "E": UpsideDown(driver: driver)
+        case "I": Own(driver: driver)
+        default: upright
+        }
     }
 
     private var upright: some View {
@@ -240,19 +397,19 @@ struct Chat: View {
                 case "D":
                     VStack(alignment: .leading, spacing: 0) {
                         rows
-                        ChatEnd().id(FollowNewest.end)
+                        ChatEnd(typing: driver.typing).id(FollowNewest.end)
                     }
                     .padding(.top, 12)
                     .id(list)
                 case "M":
                     VStack(spacing: 0) {
                         LazyVStack(alignment: .leading, spacing: hair) { rows }.padding(.top, 12).id(list)
-                        ChatEnd().id(FollowNewest.end)
+                        ChatEnd(typing: driver.typing).id(FollowNewest.end)
                     }
                 default:
                     LazyVStack(alignment: .leading, spacing: hair) {
                         rows
-                        ChatEnd().id(FollowNewest.end)
+                        ChatEnd(typing: driver.typing).id(FollowNewest.end)
                     }
                     .padding(.top, 12)
                     .id(list)
@@ -266,8 +423,8 @@ struct Chat: View {
             ))
             .task { for await _ in place.losses() { await findRows(scroll) } }
         }
-        .safeAreaInset(edge: .top, spacing: 0) { Color(white: 0.12).frame(height: 62).background { Color(white: 0.12).ignoresSafeArea() } }
-        .safeAreaInset(edge: .bottom, spacing: 0) { Color(white: 0.12).frame(height: 62) }
+        .safeAreaInset(edge: .top, spacing: 0) { Color(white: 0.12).frame(height: 62).background { Probe(id: "head") }.background { Color(white: 0.12).ignoresSafeArea() } }
+        .safeAreaInset(edge: .bottom, spacing: 0) { Color(white: 0.12).frame(height: driver.bar).background { Probe(id: "bar") } }
         .onChange(of: opening) { if !opening { driver.opened = true } }
     }
 
@@ -332,7 +489,7 @@ struct UpsideDown: View {
             let _ = { driver.go = { row in scroll.scrollTo(row, anchor: .center) } }()
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
-                    ChatEnd().id("end")
+                    ChatEnd(typing: driver.typing).id("end")
                     ForEach(driver.messages.reversed()) { message in
                         Row(message: message, oldest: message.id == driver.messages.first?.id).scaleEffect(x: 1, y: -1)
                     }
@@ -349,11 +506,15 @@ struct UpsideDown: View {
 }
 
 struct ChatEnd: View {
+    var typing = 0
+
     var body: some View {
         Color.clear
             .frame(height: 26)
             .overlay(alignment: .topLeading) { Beyond().offset(y: 26) }
-            .animation(.easeOut(duration: 0.2), value: 0)
+            .overlay(alignment: .leading) { if typing > 0 { Text("bob is typing").font(.caption).padding(.leading, 56) } }
+            .animation(.easeOut(duration: 0.2), value: typing)
+            .background { Probe(id: "end") }
     }
 }
 
@@ -407,6 +568,7 @@ struct Row: View {
             }
         }
         .overlay(alignment: .topLeading) { if oldest { Beyond().offset(y: -3000) } }
+        .background { Probe(id: message.id) }
     }
 
     private func happened(call: Bool) -> some View {
@@ -471,6 +633,7 @@ struct Row: View {
                     .padding(.bottom, 3)
                 }
                 if timed || slow { Text("Sending…").font(.caption).transition(.opacity) }
+                if message.seen { Text("Seen").font(.caption).transition(.opacity) }
             }
             .frame(maxWidth: 680, alignment: .leading)
             .background { RoundedRectangle(cornerRadius: 9).fill(.orange).padding(.horizontal, -7).padding(.vertical, -3).opacity(0) }

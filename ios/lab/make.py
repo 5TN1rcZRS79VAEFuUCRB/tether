@@ -27,3 +27,15 @@ pieces = re.sub(r"^private (final class|struct)", r"\1", pieces, flags=re.M)
 pieces = pieces.replace("fileprivate var", "var")
 (here / "pieces.swift").write_text("import SwiftUI\n\n" + pieces)
 print(len(pieces.splitlines()), "lines")
+
+# The app's own list, as it is, with a few things counted.
+mine = (here / "own/MessageList.swift").read_text()
+def put(old, new):
+    global mine
+    if mine.count(old) != 1: sys.exit(f"{old!r} is there {mine.count(old)} times")
+    mine = mine.replace(old, new)
+put("        guard layouts <= 30 else { return later() }\n", "        guard layouts <= 30 else { Try.count(\"over 30 layouts\"); return later() }\n        Try.count(\"layouts\")\n")
+put("        list?.rowChanged(", "        Try.count(\"heights told\")\n        list?.rowChanged(")
+put("        let host = make(part)\n", "        let host = make(part)\n        Try.count(\"rows made\")\n")
+(here / "MessageList.swift").write_text(mine)
+(here / "Scrolling.swift").write_text((here / "own/Scrolling.swift").read_text())

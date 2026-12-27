@@ -7,8 +7,12 @@ cd "$(dirname "$0")"
 out=$PWD/out; rm -rf "$out" build; mkdir -p "$out" build/Lab.app
 device=$(xcrun simctl list devices available -j | KIND=$kind python3 -c '
 import json, os, sys
-found = [d for r, ds in sorted(json.load(sys.stdin)["devices"].items()) if "iOS" in r for d in ds if d["name"].startswith(os.environ["KIND"])]
+all = sorted(json.load(sys.stdin)["devices"].items())
+print("there are", [r.split(".")[-1] for r, ds in all if ds], file=sys.stderr)
+found = [d for r, ds in all if os.environ.get("IOS", "iOS") in r for d in ds if d["name"].startswith(os.environ["KIND"])]
+print(found[-1]["name"], file=sys.stderr)
 print(found[-1]["udid"])')
+[ -n "$device" ] || exit 1
 xcrun simctl shutdown all || true
 xcrun simctl bootstatus "$device" -b > /dev/null &
 booting=$!
@@ -32,7 +36,7 @@ cat > build/Lab.app/Info.plist <<'P'
 P
 # As the tests build the app: Swift 5, nothing made faster.
 xcrun --sdk iphonesimulator swiftc -parse-as-library -swift-version 5 -Onone -g -target arm64-apple-ios18.0-simulator \
-    -module-name Lab -o build/Lab.app/Lab lab.swift pieces.swift 2>&1 | grep -E "error|warning: var" | head -40
+    -module-name Lab -o build/Lab.app/Lab ./*.swift 2>&1 | grep -E "error|warning: var" | head -40
 [ -x build/Lab.app/Lab ] || exit 1
 codesign -s - --force build/Lab.app
 echo "$(date +%T) waiting for the simulator"
@@ -40,6 +44,15 @@ wait "$booting"
 xcrun simctl install "$device" build/Lab.app || exit 1
 for ((n = 0; n < hogs; n++)); do yes > /dev/null & done
 echo "$(date +%T) starting on $(sysctl -n hw.ncpu) processors, $hogs of them taken"
+# What it looks like, before anything counts.
+for way in $(echo "$ways" | tr ' ' '\n' | sort -u | grep -E "^[AI]$"); do
+    xcrun simctl io "$device" recordVideo --codec=h264 --force "$out/$kind-film-$way.mp4" > /dev/null 2>&1 &
+    film=$!
+    SIMCTL_CHILD_WAY=$way SIMCTL_CHILD_SECONDS=25 xcrun simctl launch --console "$device" try.list.lab 2>&1 | tr -d '\r' > "$out/$kind-film-$way.log" &
+    sleep 9; xcrun simctl io "$device" screenshot "$out/$kind-film-$way.png" > /dev/null 2>&1
+    wait $!
+    kill -INT $film; wait $film
+done
 end=$((SECONDS + minutes * 60)) n=0
 while [ $SECONDS -lt $end ]; do
     for way in $ways; do
@@ -50,12 +63,12 @@ while [ $SECONDS -lt $end ]; do
                 echo "$line"
                 case "$line" in
                 *FROZEN*)
-                    if [ ! -e "$out/$kind-$way.txt" ]; then
-                        sudo -n sample Lab 2 -file "$out/$kind-$way.txt" > /dev/null 2>&1
-                        xcrun simctl io "$device" screenshot "$out/$kind-$way.png" > /dev/null 2>&1 &
+                    if [ ! -e "$out/$kind-frozen-$way$n.txt" ]; then
+                        sudo -n sample Lab 2 -file "$out/$kind-frozen-$way$n.txt" > /dev/null 2>&1
+                        xcrun simctl io "$device" screenshot "$out/$kind-frozen-$way$n.png" > /dev/null 2>&1 &
                     fi;;
                 esac
-            done | tee -a "$out/$kind.log" | grep -vE "starts on|^try.list.lab" | tr -d '\r' | cut -c1-400
+            done | tee -a "$out/$kind.log" | grep -vE "starts on|^try.list.lab" | tr -d '\r' | cut -c1-1200
     done
 done
 kill $(jobs -p) 2> /dev/null
