@@ -29,7 +29,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
@@ -39,7 +38,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.compositionLocalOf
@@ -86,7 +84,6 @@ import kotlinx.coroutines.withContext
 import xyz.t3500000.tether.CoreSource
 import xyz.t3500000.tether.Outgoing
 import xyz.t3500000.tether.Picks
-import xyz.t3500000.tether.StoredSource
 import xyz.t3500000.tether.core.Attachment
 import xyz.t3500000.tether.core.LinkPreview
 import xyz.t3500000.tether.core.TetherClient
@@ -510,38 +507,6 @@ private fun TakeOut(label: String, modifier: Modifier, onClick: () -> Unit) {
     Box(modifier.size(34.dp).clickable(interactionSource = null, indication = null, role = Role.Button, onClick = onClick).padding(4.dp), Alignment.TopEnd) {
         Box(Modifier.size(22.dp).background(Color.Black.copy(alpha = 0.65f), CircleShape), Alignment.Center) {
             Icon(Sign.X, label, tint = Color.White, across = 15.dp)
-        }
-    }
-}
-
-/** One picked thing, big, before it's sent. */
-@Composable
-fun PickedPreview(item: Outgoing, onDone: () -> Unit) {
-    // A video plays, as it will once sent; one that won't shows its first frame.
-    var unplayable by remember(item) { mutableStateOf(false) }
-    if (item.mime.startsWith("video/") && !unplayable) {
-        VideoScreen(remember(item) { StoredSource(item.file) }, onError = { unplayable = true }, onClose = onDone)
-        return
-    }
-    WholeScreen(onDone) {
-        Column(Modifier.fillMaxSize().background(Color.Black).safeDrawingPadding()) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onDone) { Icon(Sign.X, "Close", tint = Color.White) }
-                Text(item.name, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                val preview = item.preview
-                if (preview != null) {
-                    Image(preview, item.name, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
-                    if (item.mime.startsWith("video/")) {
-                        Box(Modifier.size(54.dp).background(Color.Black.copy(alpha = 0.6f), CircleShape), contentAlignment = Alignment.Center) {
-                            Icon(Sign.Play, "Video", tint = Color.White)
-                        }
-                    }
-                } else {
-                    Text(item.name, color = Color.White, modifier = Modifier.padding(24.dp))
-                }
-            }
         }
     }
 }

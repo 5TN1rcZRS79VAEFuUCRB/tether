@@ -527,7 +527,7 @@ private fun SharedScreen(
     val shape = videoShape(room, tile.video) ?: (16 / 9f)
     Column(modifier.padding(horizontal = 8.dp), Arrangement.spacedBy(9.dp, Alignment.CenterVertically), Alignment.CenterHorizontally) {
         Box(Modifier.weight(1f, fill = false).aspectRatio(shape).clip(RoundedCornerShape(14.dp)).background(Color.Black)) {
-            TileView(tether, room, tile, Modifier.fillMaxSize().zooms(zoom, onFull), zoom = { zoom.scale })
+            TileView(tether, room, tile, Modifier.fillMaxSize().zooms(zoom, shape, onFull), zoom = { zoom.scale })
             if (low) FullButton(Modifier.align(Alignment.BottomEnd).padding(8.dp), onFull)
         }
         if (!low) {
@@ -603,7 +603,7 @@ private fun FullDisplay(
             Modifier.fillMaxSize().graphicsLayer {
                 translationY = pull
                 alpha = 1 - (abs(pull) / (far * 4)).coerceIn(0f, 0.6f)
-            }.zooms(zoom, onTap),
+            }.zooms(zoom, videoShape(room, large.video), onTap),
             zoom = { zoom.scale },
         )
         if (you != null) {
@@ -759,7 +759,7 @@ private fun VolumeCard(room: Room, tile: Tile, beside: Rect, onDone: () -> Unit)
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
                     Icon(loudSign(level), null, tint = Shade.dim, across = 20.dp)
                     Slide(
-                        level, 0f..Volumes.LOUDEST, "${if (tile.screen) "Stream Volume" else "Volume"} for ${tile.name}", Modifier.weight(1f), hue,
+                        level, 0f..Volumes.LOUDEST, "${if (tile.screen) "Stream Volume" else "Volume"} for ${tile.name}", Modifier.weight(1f), hue.line,
                         "${(level * 100).roundToInt()}%",
                     ) { set((it * 20).roundToInt() / 20f) }
                 }

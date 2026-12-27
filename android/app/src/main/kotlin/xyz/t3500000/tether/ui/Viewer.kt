@@ -7,40 +7,44 @@ import android.view.Surface
 import android.view.TextureView
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.Orientation
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.calculatePan
-import androidx.compose.foundation.gestures.calculateZoom
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemBarsIgnoringVisibility
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -56,21 +60,19 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.painter.BitmapPainter
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -86,11 +88,20 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import xyz.t3500000.tether.CoreSource
 import xyz.t3500000.tether.Files
+import xyz.t3500000.tether.Outgoing
+import xyz.t3500000.tether.StoredSource
 import xyz.t3500000.tether.core.Attachment
 import xyz.t3500000.tether.core.Message
 import xyz.t3500000.tether.core.TetherClient
 import xyz.t3500000.tether.look.Icon
+import xyz.t3500000.tether.look.Inked
+import xyz.t3500000.tether.look.QuietButton
+import xyz.t3500000.tether.look.Shade
 import xyz.t3500000.tether.look.Sign
+import xyz.t3500000.tether.look.SignButton
+import xyz.t3500000.tether.look.Slide
+import xyz.t3500000.tether.look.look
+import xyz.t3500000.tether.look.written
 import xyz.t3500000.tether.toast
 
 /** A picture or video, and the message it came in (none for a link's). */
@@ -157,61 +168,33 @@ fun Viewer(
             ) { page ->
                 val attachment = sights[page].attachment
                 if (attachment.mime.startsWith("video/")) {
-                    VideoPage(client, attachment, page == pager.settledPage, atOnce = page == first, bars) { bars = !bars }
+                    VideoPage(client, attachment, page == pager.settledPage, atOnce = page == first, bars && pull == 0f) { bars = it }
                 } else {
                     PicturePage(client, attachment, page == pager.settledPage, onZoomed = { zoomed = it }) { bars = !bars }
                 }
             }
             val sight = sights.getOrNull(pager.currentPage) ?: return@Box
-            AnimatedVisibility(bars && pull == 0f, Modifier.align(Alignment.TopCenter), enter = fadeIn(), exit = fadeOut()) {
-                Row(
-                    Modifier.fillMaxWidth().background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.7f), Color.Transparent)))
-                        .safeDrawingPadding().padding(start = 4.dp, end = 4.dp, top = 4.dp, bottom = 24.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    IconButton(onClose) { Icon(Sign.ArrowLeft, "Close", tint = Color.White) }
-                    Column(Modifier.weight(1f).padding(horizontal = 4.dp)) {
-                        sight.message?.let { message ->
-                            Text(
-                                if (message.outgoing) "You" else message.senderUsername,
-                                color = Color.White,
-                                style = MaterialTheme.typography.titleSmall,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                "${dayName(context, message.sentAt)}, ${clockTime(message.sentAt)}",
-                                color = Color.White.copy(alpha = 0.8f),
-                                style = MaterialTheme.typography.bodySmall,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
-                    IconButton({ onSave(listOf(sight.attachment)) }) { Icon(Sign.Download, "Save", tint = Color.White) }
-                    IconButton({
-                        if (!sharing) scope.launch {
-                            sharing = true
-                            runCatching { Files.share(context, client, listOf(sight.attachment)) }.onFailure { toast(context, "Couldn't share it.") }
-                            sharing = false
-                        }
-                    }) { Icon(Sign.Share2, "Share", tint = Color.White) }
-                    if (onForward != null && sight.message != null) {
-                        IconButton({ onForward(sight.message) }) { Icon(Sign.Forward, "Forward", tint = Color.White) }
+            val message = sight.message
+            Over(
+                bars && pull == 0f,
+                message?.let { if (it.outgoing) "You" else it.senderUsername },
+                message?.let { "${dayName(context, it.sentAt)}, ${clockTime(it.sentAt)}" },
+                onClose,
+            ) {
+                SignButton("Save", Sign.Download) { onSave(listOf(sight.attachment)) }
+                SignButton("Share", Sign.Share2, enabled = !sharing) {
+                    scope.launch {
+                        sharing = true
+                        runCatching { Files.share(context, client, listOf(sight.attachment)) }.onFailure { toast(context, "Couldn't share it.") }
+                        sharing = false
                     }
                 }
+                if (onForward != null && message != null) SignButton("Forward", Sign.Forward) { onForward(message) }
             }
             val caption = sight.attachment.caption
             // A video has its own things down there.
-            val video = sight.attachment.mime.startsWith("video/")
-            AnimatedVisibility(bars && pull == 0f && caption != null && !video, Modifier.align(Alignment.BottomCenter), enter = fadeIn(), exit = fadeOut()) {
-                Text(
-                    caption.orEmpty(),
-                    Modifier.fillMaxWidth().background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.7f))))
-                        .safeDrawingPadding().heightIn(max = 160.dp).verticalScroll(rememberScrollState())
-                        .padding(start = 20.dp, end = 20.dp, top = 24.dp, bottom = 16.dp),
-                    color = Color.White,
-                )
+            Under(bars && pull == 0f && caption != null && !sight.attachment.mime.startsWith("video/")) {
+                Text(caption.orEmpty(), Modifier.fillMaxWidth().heightIn(max = 160.dp).verticalScroll(rememberScrollState()), Shade.ink, style = captionWords)
             }
         }
     }
@@ -219,6 +202,57 @@ fun Viewer(
 
 /** Pulled this far and let go, it closes. */
 private val PULL_TO_CLOSE = 96.dp
+
+private val nameWords = look(16.0, FontWeight.Bold)
+private val dateWords = look(12.5)
+private val captionWords = look(15.0).written
+private val clockWords = look(12.5, FontWeight.Medium).copy(fontFeatureSettings = "tnum")
+private val problemWords = look(15.0)
+
+// Behind words on a picture. It's still dark enough where the words end.
+private val dark = Color.Black.copy(alpha = 0.75f)
+private val half = Color.Black.copy(alpha = 0.55f)
+
+/** The edges of the screen, also while the phone's own bars are hidden: what goes with them doesn't jump. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun edges() = WindowInsets.systemBarsIgnoringVisibility.union(WindowInsets.displayCutout)
+
+/** Over it: the way back, what it is, and what can be done with it. */
+@Composable
+private fun BoxScope.Over(shown: Boolean, name: String?, detail: String?, onClose: () -> Unit, actions: @Composable RowScope.() -> Unit = {}) {
+    AnimatedVisibility(shown, Modifier.align(Alignment.TopCenter), enter = fadeIn(tween(150)), exit = fadeOut(tween(150))) {
+        Inked(Shade.ink) {
+            Row(
+                Modifier.fillMaxWidth().background(Brush.verticalGradient(0f to dark, 0.6f to half, 1f to Color.Transparent))
+                    .windowInsetsPadding(edges().only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
+                    .padding(start = 6.dp, end = 6.dp, top = 6.dp, bottom = 24.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                SignButton("Close", Sign.ArrowLeft, across = 23.dp, onClick = onClose)
+                Column(Modifier.weight(1f).padding(horizontal = 6.dp), Arrangement.spacedBy(1.dp)) {
+                    name?.let { Text(it, style = nameWords, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                    detail?.let { Text(it, color = Shade.dim, style = dateWords, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                }
+                actions()
+            }
+        }
+    }
+}
+
+/** Under it, on the same dark as what's over it. */
+@Composable
+private fun BoxScope.Under(shown: Boolean, content: @Composable ColumnScope.() -> Unit) {
+    AnimatedVisibility(shown, Modifier.align(Alignment.BottomCenter), enter = fadeIn(tween(150)), exit = fadeOut(tween(150))) {
+        Column(
+            Modifier.fillMaxWidth().background(Brush.verticalGradient(0f to Color.Transparent, 0.4f to half, 1f to dark))
+                .windowInsetsPadding(edges().only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
+                .padding(start = 20.dp, end = 20.dp, top = 28.dp, bottom = 14.dp),
+            Arrangement.spacedBy(6.dp),
+            content = content,
+        )
+    }
+}
 
 /** The phone's own bars: light on the dark, and gone with everything else. */
 @Composable
@@ -233,10 +267,7 @@ private fun SystemBars(shown: Boolean) {
     }
 }
 
-/**
- * One picture: pinch or double-tap to zoom, drag to look around. Starts with
- * the chat's copy, then a sharper one.
- */
+/** One picture. Starts with the chat's copy, then a sharper one. */
 @Composable
 private fun PicturePage(client: TetherClient, attachment: Attachment, current: Boolean, onZoomed: (Boolean) -> Unit, onTap: () -> Unit) {
     val small = rememberSmall(client, attachment)
@@ -248,86 +279,30 @@ private fun PicturePage(client: TetherClient, attachment: Attachment, current: B
         }
         failed = value == null
     }
-    var scale by remember { mutableFloatStateOf(1f) }
-    var offset by remember { mutableStateOf(Offset.Zero) }
-    val scope = rememberCoroutineScope()
-    LaunchedEffect(current) {
-        // Swiped away from: back to its whole size.
-        if (!current) { scale = 1f; offset = Offset.Zero }
-    }
-    LaunchedEffect(scale > 1f, current) { if (current) onZoomed(scale > 1f) }
+    val zoom = remember { Zoom() }
+    // Swiped away from: back to its whole size.
+    LaunchedEffect(current) { if (!current) zoom.reset() }
+    LaunchedEffect(zoom.zoomed, current) { if (current) onZoomed(zoom.zoomed) }
     val picture = large ?: small
     if (picture == null) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            if (failed) Text("Couldn't load this picture.", color = Color.White)
-            else FetchRing(rememberFetched(client, attachment))
+            if (failed) Text("Couldn't load this picture.", color = Shade.dim, style = problemWords)
+            else FetchRing(rememberFetched(client, attachment), color = Shade.ink)
         }
         return
     }
     val moving = if (current) rememberMoving(client, attachment, 4096) else null
     Image(
-        moving ?: remember(picture) { BitmapPainter(picture) },
-        attachment.spoken,
-        Modifier
-            .fillMaxSize()
-            .pointerInput(Unit) {
-                detectTapGestures(
-                    onTap = { onTap() },
-                    onDoubleTap = { at ->
-                        val (from, wasAt) = scale to offset
-                        val to = if (from > 1f) 1f else 2.5f
-                        // Into where it was tapped.
-                        val goal = if (from > 1f) Offset.Zero else Offset(size.width / 2f - at.x, size.height / 2f - at.y) * (to - 1f)
-                        scope.launch {
-                            animate(0f, 1f) { part, _ ->
-                                scale = from + (to - from) * part
-                                offset = wasAt + (goal - wasAt) * part
-                            }
-                        }
-                    },
-                )
-            }
-            .pointerInput(Unit) {
-                awaitEachGesture {
-                    awaitFirstDown(requireUnconsumed = false)
-                    // A finger is never quite still: only past this does it move anything.
-                    var moved = Offset.Zero
-                    var pinched = 1f
-                    var moving = false
-                    do {
-                        val event = awaitPointerEvent()
-                        val pan = event.calculatePan()
-                        val zoom = event.calculateZoom()
-                        moved += pan
-                        pinched *= zoom
-                        val several = event.changes.count { it.pressed } > 1
-                        if (!moving && (several || scale > 1f)) {
-                            moving = moved.getDistance() > viewConfiguration.touchSlop || abs(pinched - 1f) > 0.03f
-                        }
-                        if (moving) {
-                            scale = (scale * zoom).coerceIn(1f, 8f)
-                            // Kept within the picture's edges.
-                            val (x, y) = size.width * (scale - 1) / 2 to size.height * (scale - 1) / 2
-                            offset = Offset((offset.x + pan.x).coerceIn(-x, x), (offset.y + pan.y).coerceIn(-y, y))
-                        }
-                        // Two fingers never turn the page or close it.
-                        if (moving || several) event.changes.forEach { if (it.positionChanged()) it.consume() }
-                    } while (event.changes.any { it.pressed })
-                }
-            }
-            .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-                translationX = offset.x
-                translationY = offset.y
-            },
+        moving ?: remember(picture) { BitmapPainter(picture) }, attachment.spoken, Modifier.fillMaxSize().zooms(zoom, picture.width / picture.height.toFloat(), onTap),
         contentScale = ContentScale.Fit,
     )
 }
 
 /** One video: its first frame until it plays, which the one that was tapped does at once. */
 @Composable
-private fun VideoPage(client: TetherClient, attachment: Attachment, current: Boolean, atOnce: Boolean, bars: Boolean, onTap: () -> Unit) {
+private fun VideoPage(
+    client: TetherClient, attachment: Attachment, current: Boolean, atOnce: Boolean, bars: Boolean, onBars: (Boolean) -> Unit,
+) {
     var wanted by remember { mutableStateOf(atOnce) }
     var failed by remember { mutableStateOf(false) }
     var film by remember { mutableStateOf<MediaDataSource?>(null) }
@@ -353,43 +328,68 @@ private fun VideoPage(client: TetherClient, attachment: Attachment, current: Boo
     DisposableEffect(current) { onDispose { if (current) wanted = false } }
     val ready = film
     if (ready != null) {
-        VideoPlayer(ready, bars, attachment.caption, onTap) { film = null; wanted = false; failed = true }
+        VideoPlayer(ready, bars, attachment.caption, onBars) { film = null; wanted = false; failed = true }
         return
     }
     Box(
-        Modifier.fillMaxSize().clickable(interactionSource = null, indication = null, onClick = onTap),
+        Modifier.fillMaxSize().clickable(interactionSource = null, indication = null) { onBars(!bars) },
         contentAlignment = Alignment.Center,
     ) {
         poster?.let { Image(it, attachment.caption ?: "Video", Modifier.fillMaxSize(), contentScale = ContentScale.Fit) }
         when {
-            failed -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Text("Couldn't play this video.", color = Color.White)
-                TextButton({ wanted = true }) { Text("Try Again") }
+            failed -> Column(
+                Modifier.background(Color.Black.copy(alpha = 0.55f), RoundedCornerShape(14.dp)).padding(horizontal = 18.dp, vertical = 14.dp),
+                Arrangement.spacedBy(10.dp),
+                Alignment.CenterHorizontally,
+            ) {
+                Text("Couldn't play this video.", color = Shade.ink, style = problemWords)
+                QuietButton("Try Again", small = true) { wanted = true }
             }
-            wanted -> FetchRing(rememberFetched(client, attachment))
-            else -> Box(Modifier.clickable(onClickLabel = "play it") { wanted = true }.semantics { contentDescription = "Play" }) { PlayMark(72.dp) }
+            wanted -> FetchRing(rememberFetched(client, attachment), color = Shade.ink)
+            else -> PlayButton(false) { wanted = true }
         }
     }
 }
 
-/** A video on the whole screen, by itself: one that's about to be sent. */
+/** In the middle of a video: plays it, or stops it for a while. */
 @Composable
-internal fun VideoScreen(film: MediaDataSource, onError: () -> Unit, onClose: () -> Unit) {
-    WholeScreen(onClose) {
+private fun PlayButton(playing: Boolean, onClick: () -> Unit) {
+    Box(
+        Modifier.size(72.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.55f)).clickable(role = Role.Button, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        // The middle of the sign for it isn't where it looks to be.
+        Icon(if (playing) Sign.Pause else Sign.Play, if (playing) "Pause" else "Play", if (playing) Modifier else Modifier.offset(x = 2.dp), Shade.ink, 30.dp)
+    }
+}
+
+/** One picked thing, big, before it's sent. A video plays, as it will once sent; one that won't shows its first frame. */
+@Composable
+fun PickedPreview(item: Outgoing, onDone: () -> Unit) {
+    var unplayable by remember(item) { mutableStateOf(false) }
+    val video = item.mime.startsWith("video/")
+    WholeScreen(onDone) {
         var bars by remember { mutableStateOf(true) }
         SystemBars(bars)
-        Box(Modifier.fillMaxSize().background(Color.Black)) {
-            VideoPlayer(film, bars, null, { bars = !bars }, onError)
-            if (bars) IconButton(onClose, Modifier.safeDrawingPadding().padding(4.dp)) {
-                Icon(Sign.ArrowLeft, "Close", tint = Color.White)
+        Box(Modifier.fillMaxSize().background(Color.Black), Alignment.Center) {
+            val preview = item.preview
+            when {
+                video && !unplayable -> VideoPlayer(remember(item) { StoredSource(item.file) }, bars, null, { bars = it }) { unplayable = true }
+                preview != null -> {
+                    val zooms = Modifier.zooms(remember(item) { Zoom() }, preview.width / preview.height.toFloat()) { bars = !bars }
+                    Image(preview, item.name, Modifier.fillMaxSize().then(zooms), contentScale = ContentScale.Fit)
+                    if (video) PlayMark()
+                }
+                else -> Text(item.name, Modifier.padding(24.dp), Shade.dim, style = problemWords)
             }
+            Over(bars, item.name, null, onDone)
         }
     }
 }
 
-/** Plays [film] and closes it after, with what it needs at the bottom. */
+/** Plays [film] and closes it after, with what it needs over it. */
 @Composable
-private fun VideoPlayer(film: MediaDataSource, bars: Boolean, caption: String?, onTap: () -> Unit, onError: () -> Unit) {
+private fun VideoPlayer(film: MediaDataSource, bars: Boolean, caption: String?, onBars: (Boolean) -> Unit, onError: () -> Unit) {
     val player = remember { MediaPlayer() }
     var ready by remember { mutableStateOf(false) }
     var playing by remember { mutableStateOf(false) }
@@ -397,6 +397,7 @@ private fun VideoPlayer(film: MediaDataSource, bars: Boolean, caption: String?, 
     var position by remember { mutableIntStateOf(0) }
     var view by remember { mutableStateOf<TextureView?>(null) }
     val failed by rememberUpdatedState(onError)
+    val setBars by rememberUpdatedState(onBars)
     val context = LocalContext.current
     fun setPlaying(on: Boolean) {
         if (!ready || on == playing) return
@@ -422,6 +423,8 @@ private fun VideoPlayer(film: MediaDataSource, bars: Boolean, caption: String?, 
             Sound.giveBack()
             playing = false
             position = player.duration.coerceAtLeast(0)
+            // To watch it again, or go.
+            setBars(true)
         }
         player.setOnErrorListener { _, _, _ -> failed(); true }
         runCatching { player.setDataSource(film); player.prepareAsync() }.onFailure { failed() }
@@ -439,7 +442,15 @@ private fun VideoPlayer(film: MediaDataSource, bars: Boolean, caption: String?, 
             delay(250)
         }
     }
-    Box(Modifier.fillMaxSize().clickable(interactionSource = null, indication = null, onClick = onTap), contentAlignment = Alignment.Center) {
+    var touched by remember { mutableIntStateOf(0) }
+    val aloud = readAloud()
+    // Out of its way, unless something there was just touched.
+    LaunchedEffect(playing, bars, touched) {
+        if (!playing || !bars || aloud) return@LaunchedEffect
+        delay(BARS_STAY)
+        setBars(false)
+    }
+    Box(Modifier.fillMaxSize().clickable(interactionSource = null, indication = null) { onBars(!bars) }, Alignment.Center) {
         AndroidView(
             { context ->
                 TextureView(context).apply {
@@ -465,46 +476,32 @@ private fun VideoPlayer(film: MediaDataSource, bars: Boolean, caption: String?, 
             },
             Modifier.aspectRatio(shape),
         )
-        AnimatedVisibility(bars, Modifier.align(Alignment.BottomCenter), enter = fadeIn(), exit = fadeOut()) {
-            Column(
-                Modifier.fillMaxWidth().background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.7f))))
-                    .safeDrawingPadding().padding(start = 12.dp, end = 20.dp, top = 24.dp, bottom = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                caption?.let { Text(it, Modifier.padding(start = 8.dp), color = Color.White, maxLines = 3, overflow = TextOverflow.Ellipsis) }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconButton({ setPlaying(!playing) }) {
-                        Icon(
-                            if (playing) Sign.Pause else Sign.Play,
-                            if (playing) "Pause" else "Play",
-                            Modifier.size(32.dp),
-                            tint = Color.White,
-                        )
+        AnimatedVisibility(bars && ready, enter = fadeIn(tween(150)), exit = fadeOut(tween(150))) {
+            PlayButton(playing) { setPlaying(!playing) }
+        }
+        Under(bars) {
+            caption?.let { Text(it, color = Shade.ink, style = captionWords, maxLines = 3, overflow = TextOverflow.Ellipsis) }
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                val length = if (ready) player.duration.coerceAtLeast(1) else 1
+                val now = formatDuration(position.toLong())
+                Text(now, color = Shade.ink, style = clockWords)
+                Slide(
+                    position.toFloat().coerceIn(0f, length.toFloat()), remember(length) { 0f..length.toFloat() }, "Where it's at",
+                    Modifier.weight(1f), Shade.ink, "$now of ${formatDuration(length.toLong())}",
+                ) {
+                    if (ready) {
+                        touched++
+                        position = it.toInt()
+                        // To the very spot: the plain seek goes to the whole picture before it, and
+                        // screen recordings can have one at the start only.
+                        player.seekTo(position.toLong(), MediaPlayer.SEEK_CLOSEST)
                     }
-                    val length = if (ready) player.duration.coerceAtLeast(1) else 1
-                    Slider(
-                        position.toFloat().coerceIn(0f, length.toFloat()),
-                        {
-                            if (ready) {
-                                position = it.toInt()
-                                // To the very spot: the plain seek goes to the whole picture before it, and
-                                // screen recordings can have one at the start only.
-                                player.seekTo(position.toLong(), MediaPlayer.SEEK_CLOSEST)
-                            }
-                        },
-                        Modifier.weight(1f).padding(horizontal = 8.dp),
-                        valueRange = 0f..length.toFloat(),
-                        colors = SliderDefaults.colors(
-                            thumbColor = Color.White, activeTrackColor = Color.White, inactiveTrackColor = Color.White.copy(alpha = 0.3f),
-                        ),
-                    )
-                    Text(
-                        "${formatDuration(position.toLong())} / ${formatDuration(length.toLong())}",
-                        color = Color.White,
-                        style = MaterialTheme.typography.labelMedium,
-                    )
                 }
+                Text(formatDuration(length.toLong()), color = Shade.ink, style = clockWords)
             }
         }
     }
 }
+
+/** How long a video leaves what's over it there. */
+private const val BARS_STAY = 2500L

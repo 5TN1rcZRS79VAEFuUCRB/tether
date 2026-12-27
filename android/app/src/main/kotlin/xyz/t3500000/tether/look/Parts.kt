@@ -247,7 +247,7 @@ fun Slide(
     range: ClosedFloatingPointRange<Float>,
     says: String,
     modifier: Modifier = Modifier,
-    hue: Hue = LocalMine.current,
+    colour: Color = LocalMine.current.line,
     /** What it's set to, where that isn't so much of a hundred. */
     now: String? = null,
     onValue: (Float) -> Unit,
@@ -262,7 +262,7 @@ fun Slide(
             if (now != null) stateDescription = now
         },
         interactionSource = source,
-        thumb = { Box(Modifier.size(20.dp).clip(CircleShape).background(hue.line).indication(source, Pressed)) },
+        thumb = { Box(Modifier.size(20.dp).clip(CircleShape).background(colour).indication(source, Pressed)) },
         track = {
             Box(
                 Modifier.fillMaxWidth().height(4.dp).drawBehind {
@@ -270,7 +270,7 @@ fun Slide(
                     drawRoundRect(Shade.highest, cornerRadius = round)
                     val until = Size(size.width * state.coercedValueAsFraction, size.height)
                     val from = if (layoutDirection == LayoutDirection.Rtl) size.width - until.width else 0f
-                    drawRoundRect(hue.line, Offset(from, 0f), until, round)
+                    drawRoundRect(colour, Offset(from, 0f), until, round)
                 },
             )
         },
