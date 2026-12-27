@@ -336,7 +336,8 @@ impl Line {
             force.1 += (to.1 - knot.at.1) * stiff - knot.speed.1 * damp;
             knot.speed = (knot.speed.0 + force.0 * passed, knot.speed.1 + force.1 * passed);
             knot.at = (knot.at.0 + knot.speed.0 * passed, knot.at.1 + knot.speed.1 * passed);
-            let quick = if knot.louder > knot.loud { 16.0 } else { 7.0 };
+            // It's there with the voice, and goes a little after it.
+            let quick = if knot.louder > knot.loud { 40.0 } else { 9.0 };
             knot.loud += (knot.louder - knot.loud) * (passed * quick).min(1.0);
             knot.grown = (knot.grown + passed * 3.4).min(1.0);
             let raised = if knot.over { 1.0 } else { 0.0 };
@@ -367,6 +368,14 @@ impl Line {
             busy |= link.speed.0.abs() + link.speed.1.abs() > 1.0;
         }
         busy
+    }
+
+    /// Whether anything goes so fast that it looks better the more often it's
+    /// drawn.
+    pub fn is_quick(&self) -> bool {
+        let fast = |(x, y): Point, most: f64| x.abs() + y.abs() > most;
+        self.knots.iter().any(|knot| knot.held.is_some() || knot.grown < 1.0 || fast(knot.speed, 20.0))
+            || self.links.iter().any(|link| fast(link.speed, 40.0))
     }
 
     /// Where a piece begins and ends, at the edges of what it's tied to; at

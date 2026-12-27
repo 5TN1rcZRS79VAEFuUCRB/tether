@@ -142,6 +142,10 @@ pub struct TrackPublishOptions {
     pub source: TrackSource,
     pub stream: String,
     pub preconnect_buffer: bool,
+    /// Tether: send the microphone's sound with two channels. A
+    /// [`NativeAudioSource`](libwebrtc::audio_source::native::NativeAudioSource)
+    /// with two always goes out like that.
+    pub stereo: bool,
     pub frame_metadata_features: FrameMetadataFeatures,
     /// Preferred encoder backend for video tracks published with these options.
     ///
@@ -179,6 +183,7 @@ impl Default for TrackPublishOptions {
             source: TrackSource::Unknown,
             stream: "".to_string(),
             preconnect_buffer: false,
+            stereo: false,
             frame_metadata_features: FrameMetadataFeatures::default(),
             video_encoder: VideoEncoderBackend::Auto,
             scalability_mode: None,

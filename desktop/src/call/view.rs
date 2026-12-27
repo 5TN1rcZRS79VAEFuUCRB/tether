@@ -568,7 +568,7 @@ impl CallWindow {
             button
         });
         let less = gtk::Button::builder()
-            .icon_name("view-restore-symbolic")
+            .icon_name("view-grid-symbolic")
             .tooltip_text("As Large as the Others")
             .visible(false)
             .css_classes(["call-tool"])
@@ -1051,12 +1051,14 @@ impl CallWindow {
         size * tile.child.scale_factor()
     }
 
-    /// Who talks right now, and how loud.
-    pub fn set_speaking(&self, voices: &[(String, f32)]) {
-        for key in self.tiles.borrow().keys().filter(|key| !key.ends_with("#screen")) {
-            let level = voices.iter().find(|(speaker, _)| speaker == key).map(|(_, level)| *level);
-            self.stage.set_loud(key, level.map_or(0.0, loudness));
-        }
+    /// How loud someone talks right now, from 0 to 1.
+    pub fn set_loud(&self, key: &str, loud: f64) {
+        self.stage.set_loud(key, loud);
+    }
+
+    /// Whether the call can be seen, and not the rest of Tether or nothing.
+    pub fn is_shown(&self) -> bool {
+        self.stage.is_mapped()
     }
 
     pub fn set_encryption(&self, key: &str, ok: bool) {
@@ -1236,13 +1238,6 @@ fn waiting(conversation: &str, picture: Option<&gdk::Texture>, hue: Hue) -> (Mem
         away: true,
     };
     (member, status)
-}
-
-/// From 0 to 1, for what the server says somebody's level is: a share of the
-/// loudest possible, of which talking is a small one.
-fn loudness(level: f32) -> f64 {
-    let decibels = 20.0 * f64::from(level.max(1e-4)).log10();
-    ((decibels + 48.0) / 36.0).clamp(0.3, 1.0)
 }
 
 /// The bar over a chat while the call goes on: back to it, or mute and leave

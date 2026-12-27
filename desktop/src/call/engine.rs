@@ -50,6 +50,7 @@ use livekit::options::{AudioEncoding, DegradationPreference, VideoCodec, VideoEn
 
 use super::{
     capture::{self, Capture, Latest, Outputs},
+    loud,
     priority::{self, FullSpeed},
     screen::{self, SOUND_CHUNK, SOUND_RATE},
 };
@@ -226,10 +227,6 @@ pub enum Update {
         identity: String,
         muted: bool,
     },
-    /// Who talks right now, and how loud: from 0 to 1.
-    Speaking {
-        voices: Vec<(String, f32)>,
-    },
     /// Whether this person's media can be decrypted.
     Encryption {
         identity: String,
@@ -397,6 +394,8 @@ pub struct Engine {
     audio: Option<PlatformAudio>,
     switches: Arc<Switches>,
     has_microphone: bool,
+    /// Whether the microphone's sound goes out with two channels.
+    in_stereo: tokio::sync::Mutex<bool>,
     camera: tokio::sync::Mutex<Option<(Capture, Sending)>>,
     screen: tokio::sync::Mutex<Option<ScreenShare>>,
     /// Counts screen captures, to tell them apart.
@@ -414,14 +413,26 @@ pub struct Engine {
     renewals: Mutex<HashMap<TrackSid, Renewal>>,
     /// Whether what everyone sends can be decrypted.
     readable: Mutex<HashMap<String, Readable<TrackSid>>>,
-    /// Everyone's sound coming in: their identity, whether it's a shared
-    /// screen's, and the track (for its volume).
-    sounds: Mutex<Vec<(String, bool, RemoteAudioTrack)>>,
+    /// Everyone's sound coming in.
+    sounds: Mutex<Vec<Incoming>>,
+    /// How loud the server says those are who talk right now.
+    said: Mutex<HashMap<String, f32>>,
     /// The picture size asked for, by the video's track.
     asked: Arc<Mutex<HashMap<TrackSid, Asked>>>,
     /// The most that's asked for of any, so that the connection can take it.
     most: Mutex<Most>,
     _full_speed: FullSpeed,
+}
+
+/// Someone's sound.
+struct Incoming {
+    identity: String,
+    /// It's their shared screen's.
+    screen: bool,
+    /// For its volume.
+    track: RemoteAudioTrack,
+    /// How loud they talk.
+    voice: Option<loud::Listening>,
 }
 
 /// Asking anew for a track that has stopped coming.
@@ -507,19 +518,9 @@ impl Engine {
         };
         switches.use_microphone(microphone.as_ref());
         let has_microphone = microphone.is_some();
+        let in_stereo = microphone::as_it_is();
         if let (Some(track), Some(room)) = (microphone, &joining.0) {
-            // Full quality: Opus at 64 kbit/s (the default is 48) loses
-            // nothing of a voice, and no DTX, which thins quiet speech and
-            // breathing into comfort noise. Each packet carries the two
-            // before it as well, for when some don't arrive, so this
-            // sends three times that.
-            let options = TrackPublishOptions {
-                source: TrackSource::Microphone,
-                dtx: false,
-                audio_encoding: Some(AudioEncoding { max_bitrate: 64_000 }),
-                ..Default::default()
-            };
-            room.local_participant().publish_track(LocalTrack::Audio(track), options).await?;
+            room.local_participant().publish_track(LocalTrack::Audio(track), voice(in_stereo)).await?;
         }
         let room = joining.0.take().context("no room")?;
 
@@ -531,6 +532,7 @@ impl Engine {
             audio,
             switches,
             has_microphone,
+            in_stereo: tokio::sync::Mutex::new(in_stereo),
             camera: tokio::sync::Mutex::default(),
             screen: tokio::sync::Mutex::default(),
             captures: AtomicU64::default(),
@@ -541,6 +543,7 @@ impl Engine {
             readable: Mutex::default(),
             receiving: Mutex::default(),
             sounds: Mutex::default(),
+            said: Mutex::default(),
             asked: Arc::default(),
             most: Mutex::new(line.most()),
             _full_speed: full_speed,
@@ -553,7 +556,8 @@ impl Engine {
         }
         engine.encrypt_with_current_key();
         if cfg!(windows) && engine.audio.is_some() {
-            engine.tasks.lock().unwrap().push(tokio::spawn(watch_microphone(sender.clone())));
+            let handle = tokio::spawn(engine.clone().watch_microphone());
+            engine.tasks.lock().unwrap().push(handle);
         }
         let handle = tokio::spawn(engine.clone().run(events, sender));
         engine.tasks.lock().unwrap().push(handle);
@@ -651,7 +655,13 @@ impl Engine {
                                 // Not in between: they may be deafening themselves right now.
                                 let mut sounds = self.sounds.lock().unwrap();
                                 audio.rtc_track().set_volume(self.level(&identity, screen));
-                                sounds.push((identity.clone(), screen, audio.clone()));
+                                let voice = (!screen).then(|| loud::Listening::to(audio.rtc_track()));
+                                sounds.push(Incoming {
+                                    identity: identity.clone(),
+                                    screen,
+                                    track: audio.clone(),
+                                    voice,
+                                });
                             }
                             if screen && renewed.is_none() {
                                 send(Update::ScreenSound { identity: identity.clone(), present: true }).await;
@@ -667,7 +677,7 @@ impl Engine {
                 RoomEvent::TrackUnsubscribed { track, publication, participant } => {
                     let sid = track.sid();
                     self.watch(sid.clone(), None);
-                    self.sounds.lock().unwrap().retain(|(_, _, track)| track.sid() != sid);
+                    self.sounds.lock().unwrap().retain(|sound| sound.track.sid() != sid);
                     if !self.is_renewing(&sid) {
                         self.gone(&publication, &participant, &sender).await;
                     }
@@ -700,7 +710,7 @@ impl Engine {
                 RoomEvent::ActiveSpeakersChanged { speakers } => {
                     let voice =
                         |one: &livekit::participant::Participant| (one.identity().to_string(), one.audio_level());
-                    send(Update::Speaking { voices: speakers.iter().map(voice).collect() }).await;
+                    *self.said.lock().unwrap() = speakers.iter().map(voice).collect();
                 }
                 RoomEvent::E2eeStateChanged { participant, state } => {
                     let identity = participant.identity().to_string();
@@ -801,22 +811,76 @@ impl Engine {
     }
 
     /// Follow a change in the sound settings. Can take a moment.
-    pub fn sound_changed(&self, change: microphone::Change) {
+    pub fn sound_changed(self: &Arc<Self>, change: microphone::Change) {
         let _runtime = crate::rt::runtime().enter();
-        if matches!(change, microphone::Change::Device | microphone::Change::Speakers) {
-            if let Some(audio) = &self.audio {
-                if change == microphone::Change::Device {
-                    microphone::choose(audio);
-                } else {
-                    microphone::choose_speakers(audio);
-                }
+        match (change, &self.audio) {
+            (microphone::Change::Device, Some(audio)) => {
+                microphone::choose(audio);
+                microphone::look_for_echo();
+                self.suit_microphone();
+            }
+            (microphone::Change::Speakers, Some(audio)) => {
+                microphone::choose_speakers(audio);
                 microphone::look_for_echo();
             }
+            (microphone::Change::Volume, _) => microphone::process(),
+            (microphone::Change::Processing, _) => self.suit_microphone(),
+            _ => {}
+        }
+    }
+
+    /// Something else is to be done to the microphone's sound: it was set so,
+    /// or it's another one.
+    fn suit_microphone(self: &Arc<Self>) {
+        microphone::process();
+        self.switches.processing_changed();
+        let task = tokio::spawn(self.clone().send_all_channels());
+        self.tasks.lock().unwrap().push(task);
+    }
+
+    /// Sends one channel of the microphone's sound or two, whatever it should
+    /// be now. That's settled when it's published, so this does it anew.
+    async fn send_all_channels(self: Arc<Self>) {
+        let Some(audio) = &self.audio else { return };
+        let mut in_stereo = self.in_stereo.lock().await;
+        let stereo = microphone::as_it_is();
+        if std::mem::replace(&mut *in_stereo, stereo) == stereo {
             return;
         }
-        microphone::process();
-        if change == microphone::Change::Processing {
-            self.switches.processing_changed();
+        tracing::info!(stereo, "sending the microphone anew");
+        self.unpublish(TrackSource::Microphone).await;
+        let track = LocalAudioTrack::create_audio_track("microphone", audio.rtc_source());
+        self.switches.use_microphone(Some(&track));
+        let me = self.room.local_participant();
+        while let Err(error) = me.publish_track(LocalTrack::Audio(track.clone()), voice(stereo)).await {
+            tracing::warn!("sending the microphone: {error}");
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+        self.encrypt_with_current_key();
+    }
+
+    /// Tells when there's nothing to record, once that has lasted for a
+    /// second: not while the sound only moves to another microphone. And sees
+    /// when that isn't one but a cable, or no longer.
+    async fn watch_microphone(self: Arc<Self>) {
+        let (mut told, mut before) = (None, None);
+        let mut every = tokio::time::interval(Duration::from_secs(1));
+        every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            every.tick().await;
+            let engine = self.clone();
+            let look = move || (engine.audio.as_ref().is_some_and(microphone::look), microphone::trouble());
+            let Ok((changed, trouble)) = tokio::task::spawn_blocking(look).await else { return };
+            if changed {
+                self.suit_microphone();
+            }
+            if trouble == std::mem::replace(&mut before, trouble) && trouble != told {
+                told = trouble;
+                tracing::info!(?trouble, "the microphone");
+                if self.updates.send(Update::Microphone { trouble }).await.is_err() {
+                    return;
+                }
+            }
         }
     }
 
@@ -1122,13 +1186,7 @@ impl Engine {
         // turned it off for the microphone, so the other side heard
         // themselves through the speakers whenever the screen was shared.
         // Match the microphone's.
-        let settings = microphone::settings();
-        let options = AudioSourceOptions {
-            echo_cancellation: settings.echo_cancellation,
-            noise_suppression: settings.noise_suppression,
-            auto_gain_control: settings.auto_gain,
-        };
-        let source = NativeAudioSource::new(options, SOUND_RATE, 2, 50);
+        let source = NativeAudioSource::new(microphone::options(), SOUND_RATE, 2, 50);
         let feed = tokio::spawn({
             let source = source.clone();
             async move {
@@ -1176,9 +1234,9 @@ impl Engine {
     pub fn set_volume(&self, identity: &str, screen: bool, level: f64) {
         volume::set(identity, screen, level);
         let level = self.level(identity, screen);
-        for (other, other_screen, track) in self.sounds.lock().unwrap().iter() {
-            if *other_screen == screen && volume::person(other) == volume::person(identity) {
-                track.rtc_track().set_volume(level);
+        for sound in self.sounds.lock().unwrap().iter() {
+            if sound.screen == screen && volume::person(&sound.identity) == volume::person(identity) {
+                sound.track.rtc_track().set_volume(level);
             }
         }
     }
@@ -1186,9 +1244,26 @@ impl Engine {
     /// Hear nobody (screens' sound included), or everyone again at the
     /// volume each was at, as the switch is now.
     pub fn deafened(&self) {
-        for (identity, screen, track) in self.sounds.lock().unwrap().iter() {
-            track.rtc_track().set_volume(self.level(identity, *screen));
+        for sound in self.sounds.lock().unwrap().iter() {
+            sound.track.rtc_track().set_volume(self.level(&sound.identity, sound.screen));
         }
+    }
+
+    /// How loud someone talks right now, from 0 to 1.
+    pub fn loudness(&self, identity: &str) -> f64 {
+        let sounds = self.sounds.lock().unwrap();
+        let heard = sounds.iter().find(|sound| !sound.screen && sound.identity == identity);
+        heard.and_then(|sound| sound.voice.as_ref()?.loudness()).unwrap_or_else(|| self.said(identity))
+    }
+
+    /// How loud you do.
+    pub fn my_loudness(&self) -> f64 {
+        loud::mine().unwrap_or_else(|| self.said(self.room.local_participant().identity().as_str()))
+    }
+
+    /// What the server says, a few times a second.
+    fn said(&self, identity: &str) -> f64 {
+        self.said.lock().unwrap().get(identity).map_or(0.0, |level| loud::said(*level))
     }
 
     /// How loud someone plays right now.
@@ -1527,22 +1602,18 @@ impl Engine {
     }
 }
 
-/// Tells when there's nothing to record, once that has lasted for a second:
-/// not while the sound only moves to another microphone.
-async fn watch_microphone(updates: async_channel::Sender<Update>) {
-    let (mut told, mut before) = (None, None);
-    let mut every = tokio::time::interval(Duration::from_secs(1));
-    every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    loop {
-        every.tick().await;
-        let Ok(trouble) = tokio::task::spawn_blocking(microphone::trouble).await else { return };
-        if trouble == std::mem::replace(&mut before, trouble) && trouble != told {
-            told = trouble;
-            tracing::info!(?trouble, "the microphone");
-            if updates.send(Update::Microphone { trouble }).await.is_err() {
-                return;
-            }
-        }
+/// How the microphone's sound is sent. Full quality: Opus at 64 kbit/s (the
+/// default is 48) loses nothing of a voice, nor at 128 of music in stereo. No
+/// DTX, which thins quiet speech and breathing into comfort noise. Each packet
+/// carries the two before it as well, for when some don't arrive, so this sends
+/// three times that.
+fn voice(stereo: bool) -> TrackPublishOptions {
+    TrackPublishOptions {
+        source: TrackSource::Microphone,
+        dtx: false,
+        stereo,
+        audio_encoding: Some(AudioEncoding { max_bitrate: if stereo { 128_000 } else { 64_000 } }),
+        ..Default::default()
     }
 }
 

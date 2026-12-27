@@ -49,7 +49,8 @@ class AudioProcessingModule {
   // Tether
   AudioProcessingModule(bool echo_cancellation,
                         bool noise_suppression,
-                        bool auto_gain_control);
+                        bool auto_gain_control,
+                        bool voice);
 
   int process_stream(const int16_t* src,
                      size_t src_len,
@@ -75,7 +76,8 @@ class AudioProcessingModule {
 std::unique_ptr<AudioProcessingModule> create_microphone_apm(
     bool echo_cancellation,
     bool noise_suppression,
-    bool auto_gain_control);
+    bool auto_gain_control,
+    bool voice);
 
 std::unique_ptr<AudioProcessingModule> create_apm(
     bool echo_canceller_enabled,

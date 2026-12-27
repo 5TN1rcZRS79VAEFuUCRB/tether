@@ -62,6 +62,7 @@ struct Microphone {
   std::atomic<bool> echo_cancellation{true};
   std::atomic<bool> noise_suppression{true};
   std::atomic<bool> auto_gain_control{true};
+  std::atomic<bool> voice{true};
   std::atomic<float> volume{1.0f};
   std::mutex mutex;
   // The newest factory's; both guarded by `mutex`.
@@ -108,6 +109,7 @@ class MicrophoneSource : public webrtc::LocalAudioSource {
     options.echo_cancellation = microphone().echo_cancellation.load();
     options.noise_suppression = microphone().noise_suppression.load();
     options.auto_gain_control = microphone().auto_gain_control.load();
+    options.highpass_filter = microphone().voice.load();
     return options;
   }
 };
@@ -418,10 +420,12 @@ bool PeerConnectionFactory::zero_playout_delay_enabled() const {
 // Tether
 void set_microphone_processing(bool echo_cancellation,
                                bool noise_suppression,
-                               bool auto_gain_control) {
+                               bool auto_gain_control,
+                               bool voice) {
   microphone().echo_cancellation = echo_cancellation;
   microphone().noise_suppression = noise_suppression;
   microphone().auto_gain_control = auto_gain_control;
+  microphone().voice = voice;
 }
 
 // Tether

@@ -99,10 +99,13 @@ class PeerConnectionFactory {
 };
 
 // Tether: the microphone's settings, for every call in this process. Changed
-// processing takes hold when the microphone's track is next enabled.
+// processing takes hold when the microphone's track is next enabled. What isn't
+// a `voice` from a microphone keeps both channels and its deepest tones, unless
+// its noise is taken out or its volume evened out.
 void set_microphone_processing(bool echo_cancellation,
                                bool noise_suppression,
-                               bool auto_gain_control);
+                               bool auto_gain_control,
+                               bool voice);
 void set_microphone_volume(float volume);
 // Tether: record from the system's default microphone, now and from now on.
 bool use_default_microphone();

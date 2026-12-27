@@ -33,6 +33,12 @@ using MicrophoneHeard = rust::Fn<bool(rust::Slice<const float>, uint32_t)>;
 
 void set_echo_finder(SpeakersPlayed played, MicrophoneHeard heard);
 
+// Gets 10 ms of the microphone's sound (mono, from -1 to 1, at the given rate)
+// as it's sent. Not while it's muted.
+using MicrophoneSent = rust::Fn<void(rust::Slice<const float>, uint32_t)>;
+
+void set_microphone_listener(MicrophoneSent sent);
+
 // How much louder the automatic volume makes a voice, in dB. It finds out by
 // itself, which takes a few seconds, and the next microphone starts with what
 // it found with the last. Not a number while that isn't known.

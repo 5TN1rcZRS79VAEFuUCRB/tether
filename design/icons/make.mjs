@@ -28,7 +28,7 @@ const icons = {
   "pan-down": "chevron-down", "pan-up": "chevron-up", "pan-end": "chevron-right", "pan-start": "chevron-left",
   "object-select": "check", "edit-clear": "x", "window-new": "square-arrow-out-up-right", "adw-external-link": "external-link",
   "window-close": "x", "window-minimize": "minus", "window-maximize": "square", "window-restore": "copy",
-  "view-fullscreen": "maximize-2", "view-restore": "minimize-2", "view-reveal": "eye", "view-conceal": "eye-off",
+  "view-fullscreen": "maximize-2", "view-restore": "minimize-2", "view-grid": "layout-grid", "view-reveal": "eye", "view-conceal": "eye-off",
   "dialog-warning": "triangle-alert", "dialog-error": "circle-alert", "dialog-information": "info", "dialog-question": "circle-question-mark",
   "value-increase": "plus", "value-decrease": "minus", "document-open": "folder-open", "folder": "folder",
   "applications-graphics": "palette",

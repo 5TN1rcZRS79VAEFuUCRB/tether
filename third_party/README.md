@@ -76,6 +76,9 @@ Each change is marked with a `Tether:` comment.
   automatic volume gets there four times as fast as WebRTC's default, and
   starts where it was in the last call (`microphone_gain`,
   `set_microphone_gain`). It never touches the system's own microphone volume.
+  What isn't a voice from a microphone (`set_microphone_processing`) goes out
+  untouched, in all its channels, unless there's an echo in it. The app gets
+  what is sent (`set_microphone_listener`), to show how loud it is.
   `create_microphone_apm` (`include/livekit/apm.h`, `src/apm.cpp`,
   `src/apm.rs`) makes one for tests.
 - `webrtc-sys`: each thread that a voice goes through says so as it starts
@@ -141,15 +144,17 @@ Each change is marked with a `Tether:` comment.
   (`src/vp9_resize.rs`, linked in place of two of libvpx's functions). Its own
   way, which it uses unless both sides can be divided by 16, took a third of the
   time a 1920x1080 picture needed.
-- `libwebrtc`: `native::microphone::set_cleaner`, `set_echo_finder`, `gain` and
-  `set_gain`, and `native::apm::AudioProcessingModule::microphone` make those
-  available from Rust.
+- `libwebrtc`: `native::microphone::set_cleaner`, `set_echo_finder`,
+  `set_listener`, `gain` and `set_gain`, and
+  `native::apm::AudioProcessingModule::microphone` make those available from
+  Rust.
 - `livekit`: encrypted calls send spare copies of the sound too
   (`src/room/participant/local_participant.rs`), as LiveKit's phone SDKs do.
   Its examples and tests are left out.
 - `livekit`: a sound with two channels is announced as one
-  (`src/room/participant/local_participant.rs`). Otherwise the server has it
-  sent in mono in most calls.
+  (`src/room/participant/local_participant.rs`), the microphone's if
+  `TrackPublishOptions::stereo` (`src/room/options.rs`) says so. Otherwise the
+  server has it sent in mono in most calls.
 - `livekit`: switching to a microphone or speakers that have just gone
   (`src/platform_audio/mod.rs`) goes on with the ones from before instead of
   leaving the call without.

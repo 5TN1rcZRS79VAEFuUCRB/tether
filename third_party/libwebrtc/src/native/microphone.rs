@@ -2,9 +2,17 @@
 
 use webrtc_sys::peer_connection_factory::ffi;
 
-/// Takes hold when the microphone's track is next enabled.
-pub fn set_processing(echo_cancellation: bool, noise_suppression: bool, auto_gain_control: bool) {
-    ffi::set_microphone_processing(echo_cancellation, noise_suppression, auto_gain_control);
+/// Takes hold when the microphone's track is next enabled. What isn't a `voice`
+/// from a microphone, but music through a virtual cable, say, keeps both
+/// channels and its deepest tones, if neither its noise is taken out nor its
+/// volume evened out.
+pub fn set_processing(
+    echo_cancellation: bool,
+    noise_suppression: bool,
+    auto_gain_control: bool,
+    voice: bool,
+) {
+    ffi::set_microphone_processing(echo_cancellation, noise_suppression, auto_gain_control, voice);
 }
 
 /// 1 is as recorded.
@@ -58,6 +66,12 @@ pub fn set_cleaner(clean: fn(&mut [f32], u32) -> bool) {
 /// echo removal doesn't touch the voice.
 pub fn set_echo_finder(played: fn(&[f32], u32), heard: fn(&[f32], u32) -> bool) {
     ffi::set_echo_finder(played, heard);
+}
+
+/// What gets the microphone's sound from now on as it's sent: 10 ms of it (mono,
+/// from -1 to 1) at the given rate. Nothing comes while it's muted.
+pub fn set_listener(sent: fn(&[f32], u32)) {
+    ffi::set_microphone_listener(sent);
 }
 
 /// How many dB louder the automatic volume makes a voice, if that's known. It

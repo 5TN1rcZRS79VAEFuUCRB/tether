@@ -977,7 +977,7 @@ impl Stage {
     fn tick(&self, now: i64) -> glib::ControlFlow {
         let imp = self.imp();
         let last = imp.last.get();
-        if last != 0 && now - last < STEP {
+        if last != 0 && now - last < STEP && !imp.line.borrow().is_quick() {
             return glib::ControlFlow::Continue;
         }
         imp.last.set(now);

@@ -43,12 +43,14 @@ impl AudioProcessingModule {
         echo_cancellation: bool,
         noise_suppression: bool,
         auto_gain_control: bool,
+        voice: bool,
     ) -> Self {
         Self {
             sys_handle: sys_apm::create_microphone_apm(
                 echo_cancellation,
                 noise_suppression,
                 auto_gain_control,
+                voice,
             ),
         }
     }

@@ -5,6 +5,7 @@
 
 mod actions;
 mod autostart;
+mod cable;
 mod call;
 mod choosing;
 mod clock;

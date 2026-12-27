@@ -1,6 +1,9 @@
 //! The microphones and speakers there are, by name. GStreamer finds them for
 //! Settings and WebRTC for calls, so both must mean the same one by a name.
 
+#[cfg(windows)]
+pub mod windows;
+
 use gst::prelude::{DeviceExt as _, *};
 
 /// Names are cut here, in bytes. WebRTC cuts them too, but anywhere after
@@ -12,6 +15,9 @@ const LONGEST: usize = 120;
 pub struct Devices {
     pub microphones: Vec<(String, gst::Device)>,
     pub speakers: Vec<(String, gst::Device)>,
+    /// The names of the system's default ones.
+    pub default_microphone: Option<String>,
+    pub default_speakers: Option<String>,
 }
 
 impl Devices {
@@ -21,12 +27,22 @@ impl Devices {
             return Self::default();
         }
         let (mut microphones, mut speakers) = (Vec::new(), Vec::new());
+        #[cfg(windows)]
+        let (default_microphone, default_speakers) = (windows::default_microphone(), windows::default_speakers());
+        #[cfg(not(windows))]
+        let (mut default_microphone, mut default_speakers) = (None, None);
         for device in monitor.devices() {
             let properties = device.properties().unwrap_or_else(|| gst::Structure::new_empty("none"));
+            let speaker = device.has_classes("Audio/Sink");
+            #[cfg(not(windows))]
+            if properties.get("is-default") == Ok(true) {
+                let default = if speaker { &mut default_speakers } else { &mut default_microphone };
+                *default = Some(device.display_name().to_string());
+            }
             if !usable(&properties) {
                 continue;
             }
-            let found = if device.has_classes("Audio/Sink") { &mut speakers } else { &mut microphones };
+            let found = if speaker { &mut speakers } else { &mut microphones };
             let id = id(&properties).unwrap_or_else(|| found.len().to_string());
             // PipeWire's may come again as PulseAudio's.
             if !found.iter().any(|(_, other, _)| *other == id) {
@@ -34,7 +50,7 @@ impl Devices {
             }
         }
         monitor.stop();
-        Self { microphones: named(microphones), speakers: named(speakers) }
+        Self { microphones: named(microphones), speakers: named(speakers), default_microphone, default_speakers }
     }
 }
 

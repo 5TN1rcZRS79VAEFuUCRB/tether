@@ -48,6 +48,7 @@ pub mod ffi {
             echo_cancellation: bool,
             noise_suppression: bool,
             auto_gain_control: bool,
+            voice: bool,
         ) -> UniquePtr<AudioProcessingModule>;
 
         fn create_apm(

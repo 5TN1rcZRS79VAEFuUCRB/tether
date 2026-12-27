@@ -8,6 +8,7 @@ mod card;
 pub mod engine;
 pub mod hearing;
 pub mod keys;
+pub mod loud;
 pub mod priority;
 pub mod ring;
 mod screen;
@@ -135,6 +136,8 @@ impl Active {
     fn say_unheard(&self, why: Option<(Rc<Ui>, &str)>) {
         let toast = why.map(|(ui, why)| {
             let toast = dialogs::toast(why);
+            toast.set_button_label(Some("Settings"));
+            toast.set_action_name(Some("app.sound"));
             toast.set_timeout(0);
             toast.set_priority(adw::ToastPriority::High);
             ui.add_toast(toast.clone());
@@ -385,6 +388,7 @@ impl Calls {
             active.connected.set(Some(Instant::now()));
             calls.watch_sizes(&active);
             Self::watch_microphone(&active);
+            Self::watch_voices(&active);
             if video {
                 active.window.camera.set_active(true);
             }
@@ -707,6 +711,35 @@ impl Calls {
         );
     }
 
+    /// The line trembles with everybody's voice, as they talk.
+    fn watch_voices(active: &Rc<Active>) {
+        glib::timeout_add_local(
+            Duration::from_millis(20),
+            clone!(
+                #[weak]
+                active,
+                #[upgrade_or]
+                glib::ControlFlow::Break,
+                move || {
+                    if active.over.get() {
+                        return glib::ControlFlow::Break;
+                    }
+                    let window = &active.window;
+                    if window.is_shown()
+                        && let Some(engine) = active.engine.borrow().as_ref()
+                    {
+                        for identity in window.identities() {
+                            window.set_loud(&identity, engine.loudness(&identity));
+                        }
+                        let on = window.microphone.is_active() && window.microphone.is_sensitive();
+                        window.set_loud(ME, if on { engine.my_loudness() } else { 0.0 });
+                    }
+                    glib::ControlFlow::Continue
+                }
+            ),
+        );
+    }
+
     /// Someone came or went. Not for those already there on joining.
     fn chime(active: &Active, sound: Sound) {
         let settled = active.connected.get().is_some_and(|at| at.elapsed() > Duration::from_secs(2));
@@ -835,10 +868,6 @@ impl Calls {
                 window.set_connection(&Self::key_for(active, &identity), connection)
             }
             Update::Muted { identity, muted } => window.set_muted(&Self::key_for(active, &identity), muted),
-            Update::Speaking { voices } => {
-                let keyed = |(identity, level): &(String, f32)| (Self::key_for(active, identity), *level);
-                window.set_speaking(&voices.iter().map(keyed).collect::<Vec<_>>());
-            }
             Update::Encryption { identity, ok } => window.set_encryption(&Self::key_for(active, &identity), ok),
             Update::VideoStarted { identity, screen, slot } => {
                 let name = active.names.borrow().get(&identity).cloned().unwrap_or_default();

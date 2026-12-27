@@ -40,6 +40,11 @@ struct Finder {
   std::optional<MicrophoneHeard> heard;
 };
 
+struct Listener {
+  std::mutex mutex;
+  std::optional<MicrophoneSent> sent;
+};
+
 Cleaner& cleaner() {
   // Never destroyed: WebRTC's threads can outlive static destructors.
   static Cleaner* cleaner = new Cleaner();
@@ -49,6 +54,11 @@ Cleaner& cleaner() {
 Finder& finder() {
   static Finder* finder = new Finder();
   return *finder;
+}
+
+Listener& listener() {
+  static Listener* listener = new Listener();
+  return *listener;
 }
 
 // How much louder the automatic volume makes a voice, in dB: found with one
@@ -114,23 +124,29 @@ class RumbleFilter {
 // and goes over into that and back without a click.
 class UntouchedVoice {
  public:
-  // Puts it in place of `processed` unless there's an `echo`.
+  // All its channels, or in each the one of `processed` while there's an
+  // `echo`. That can be where the result goes, if there's only one.
   void Process(const int16_t* voice,
                const StreamConfig& config,
                bool echo,
-               int16_t* processed) {
-    if (config.sample_rate_hz() != rate_) {
+               const int16_t* processed,
+               int16_t* result) {
+    const size_t channels = config.num_channels();
+    if (config.sample_rate_hz() != rate_ || channels != channels_) {
       rate_ = config.sample_rate_hz();
-      waiting_.assign(EchoRemovalDelay(rate_), 0);
+      channels_ = channels;
+      waiting_.assign(EchoRemovalDelay(rate_) * channels, 0);
       processed_share_ = 1.0f;
     }
-    const size_t count = config.num_frames();
+    const size_t count = config.num_samples();
     waiting_.insert(waiting_.end(), voice, voice + count);
     const float step = (echo ? 1.0f : -1.0f) / (kChangeSeconds * rate_);
     for (size_t i = 0; i < count; ++i) {
-      processed_share_ = std::clamp(processed_share_ + step, 0.0f, 1.0f);
-      processed[i] = static_cast<int16_t>(
-          std::lround(processed_share_ * processed[i] +
+      if (i % channels == 0) {
+        processed_share_ = std::clamp(processed_share_ + step, 0.0f, 1.0f);
+      }
+      result[i] = static_cast<int16_t>(
+          std::lround(processed_share_ * processed[i / channels] +
                       (1.0f - processed_share_) * waiting_[i]));
     }
     waiting_.erase(waiting_.begin(), waiting_.begin() + count);
@@ -156,6 +172,7 @@ class UntouchedVoice {
 
   static constexpr float kChangeSeconds = 0.01f;
   int rate_ = 0;
+  size_t channels_ = 0;
   float processed_share_ = 1.0f;
   std::vector<int16_t> waiting_;
 };
@@ -212,6 +229,10 @@ class LouderBy {
 // One voice is one channel. The sound comes in two when the microphone has
 // two and anything is sent in two, be it the sound of a shared screen; it's
 // mixed down first, and goes out the same in both.
+//
+// What isn't a voice from a microphone, and has nothing asked for but what
+// removes an echo, is left as it is (see `PassOn`). That's what no high-pass
+// filter says.
 class MicrophoneProcessing : public AudioProcessing {
  public:
   MicrophoneProcessing(webrtc::scoped_refptr<AudioProcessing> first,
@@ -253,6 +274,9 @@ class MicrophoneProcessing : public AudioProcessing {
                     const StreamConfig& output_config,
                     int16_t* const dest) override {
     CarriesSound();
+    if (as_it_is_ && input_config == output_config) {
+      return PassOn(src, input_config, dest);
+    }
     const StreamConfig in(input_config.sample_rate_hz(), 1);
     const StreamConfig out(output_config.sample_rate_hz(), 1);
     MixDown(src, input_config);
@@ -267,7 +291,7 @@ class MicrophoneProcessing : public AudioProcessing {
     }
     if (removing_echo_ && in == out) {
       untouched_.Process(voice_.data(), in, EchoIn(voice_.data(), in),
-                         processed_.data());
+                         processed_.data(), processed_.data());
     } else {
       untouched_.Forget();
     }
@@ -292,6 +316,8 @@ class MicrophoneProcessing : public AudioProcessing {
     for (size_t i = 0; i < output_config.num_samples(); ++i) {
       dest[i] = processed_[i / channels];
     }
+    passed_on_volume_ = volume_;
+    Sent(processed_.data(), out);
     return kNoError;
   }
   int ProcessStream(const float* const* src,
@@ -456,6 +482,57 @@ class MicrophoneProcessing : public AudioProcessing {
     volume_ = asked_.capture_level_adjustment.post_gain_factor;
     // WebRTC's noise removal changes how loud it is too.
     making_louder_ = gain && !last.noise_suppression.enabled;
+    as_it_is_ = !asked_.high_pass_filter.enabled &&
+                !asked_.noise_suppression.enabled && !gain;
+  }
+
+  // Music, say, that another app plays into a virtual cable, or a voice that
+  // one has made ready already. All its channels go out as they came in, only
+  // as loud as they're wanted. But what's played here can come back through a
+  // cable just as it can through a microphone, and that's taken out.
+  int PassOn(const int16_t* src, const StreamConfig& config, int16_t* dest) {
+    if (removing_echo_) {
+      const StreamConfig mono(config.sample_rate_hz(), 1);
+      MixDown(src, config);
+      processed_ = voice_;
+      const int result = first_->ProcessStream(voice_.data(), mono, mono,
+                                               processed_.data());
+      if (result != kNoError) {
+        return result;
+      }
+      untouched_.Process(src, config, EchoIn(voice_.data(), mono),
+                         processed_.data(), dest);
+    } else {
+      untouched_.Forget();
+      std::copy_n(src, config.num_samples(), dest);
+    }
+    if (muted_) {
+      std::fill_n(dest, config.num_samples(), int16_t{0});
+      return kNoError;
+    }
+    const size_t channels = config.num_channels();
+    const float volume = volume_;
+    const float step = (volume - passed_on_volume_) / config.num_frames();
+    for (size_t i = 0; i < config.num_samples(); ++i) {
+      if (i % channels == 0) {
+        passed_on_volume_ += step;
+      }
+      dest[i] = static_cast<int16_t>(std::clamp(
+          std::round(dest[i] * passed_on_volume_), -32768.0f, 32767.0f));
+    }
+    passed_on_volume_ = volume;
+    Sent(dest, config);
+    return kNoError;
+  }
+
+  // For whoever shows how loud it is.
+  void Sent(const int16_t* samples, const StreamConfig& config) {
+    std::lock_guard<std::mutex> lock(listener().mutex);
+    if (listener().sent) {
+      ToMono(samples, config, sent_);
+      (*listener().sent)(rust::Slice<const float>(sent_.data(), sent_.size()),
+                         static_cast<uint32_t>(config.sample_rate_hz()));
+    }
   }
 
   // All of the microphone's channels, in `voice_`.
@@ -518,6 +595,7 @@ class MicrophoneProcessing : public AudioProcessing {
   std::atomic<bool> wanted_{false};
   std::atomic<bool> removing_echo_{false};
   std::atomic<bool> making_louder_{false};
+  std::atomic<bool> as_it_is_{false};
   std::atomic<bool> muted_{false};
   std::atomic<float> volume_{1.0f};
   // WebRTC's default, 15 dB, is too loud a start for most microphones.
@@ -531,7 +609,10 @@ class MicrophoneProcessing : public AudioProcessing {
   RumbleFilter rumble_;
   UntouchedVoice untouched_;
   LouderBy louder_by_;
+  // How loud the last of it was. It gets louder and quieter without a jump.
+  float passed_on_volume_ = 1.0f;
   std::vector<float> heard_;
+  std::vector<float> sent_;
   // Only used by the thread with the speakers' sound.
   std::vector<float> played_;
 };
@@ -547,6 +628,11 @@ void set_echo_finder(SpeakersPlayed played, MicrophoneHeard heard) {
   std::lock_guard<std::mutex> lock(finder().mutex);
   finder().played = played;
   finder().heard = heard;
+}
+
+void set_microphone_listener(MicrophoneSent sent) {
+  std::lock_guard<std::mutex> lock(listener().mutex);
+  listener().sent = sent;
 }
 
 void set_microphone_gain(float db) {

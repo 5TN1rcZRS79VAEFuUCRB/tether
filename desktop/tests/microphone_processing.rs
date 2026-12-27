@@ -41,7 +41,7 @@ fn tone(pitch: f32) -> Vec<f32> {
 /// As in someone's first call.
 fn process(sound: &[f32], noise: bool, gain: bool) -> Vec<f32> {
     microphone::set_gain(None);
-    process_with(AudioProcessingModule::microphone(false, noise, gain), sound)
+    process_with(AudioProcessingModule::microphone(false, noise, gain, true), sound)
 }
 
 fn process_with(mut processing: AudioProcessingModule, sound: &[f32]) -> Vec<f32> {
@@ -67,7 +67,7 @@ static ECHO: AtomicBool = AtomicBool::new(true);
 /// `voice` with its echo taken out, at that rate, while something plays, …
 fn without_echo(voice: &[i16], rate: usize, there_is_one: bool) -> Vec<i16> {
     ECHO.store(there_is_one, Ordering::Relaxed);
-    let mut processing = AudioProcessingModule::microphone(true, false, false);
+    let mut processing = AudioProcessingModule::microphone(true, false, false, true);
     let mut out = voice.to_vec();
     for frame in out.chunks_exact_mut(rate / 100) {
         processing.process_reverse_stream(&mut vec![0; rate / 100], rate as i32, 1).unwrap();
@@ -86,6 +86,27 @@ fn later(a: &[i16], b: &[i16], rate: usize) -> isize {
     (-most..=most).max_by(|a, b| like(*a).total_cmp(&like(*b))).unwrap()
 }
 
+/// Something else in each ear, with deep tones.
+fn music() -> Vec<i16> {
+    let (left, right) = (tone(440.), tone(660.));
+    let deep = tone(30.);
+    let both = left.iter().zip(&right).zip(&deep).flat_map(|((left, right), deep)| [left + deep, right - deep]);
+    both.map(|sample| (sample * 32_768.) as i16).collect()
+}
+
+/// What comes through a virtual cable, 10 ms at a time.
+fn through_a_cable(sound: &[i16], echo: bool) -> Vec<i16> {
+    let mut processing = AudioProcessingModule::microphone(echo, false, false, false);
+    let mut out = sound.to_vec();
+    for frame in out.as_chunks_mut::<{ 2 * RATE / 100 }>().0 {
+        processing.process_reverse_stream(&mut vec![0; RATE / 100], RATE as i32, 1).unwrap();
+        processing.process_stream(frame, RATE as i32, 2).unwrap();
+    }
+    out
+}
+
+static SENT: Mutex<Vec<f32>> = Mutex::new(Vec::new());
+
 /// One test: there's one cleaner for the whole process.
 #[test]
 fn a_voice_comes_out_loud_whole_and_without_noise() {
@@ -99,7 +120,7 @@ fn a_voice_comes_out_loud_whole_and_without_noise() {
     for echo in [false, true] {
         let changed = |pitch| {
             let sound = tone(pitch);
-            level(&process_with(AudioProcessingModule::microphone(echo, false, false), &sound)) - level(&sound)
+            level(&process_with(AudioProcessingModule::microphone(echo, false, false, true), &sound)) - level(&sound)
         };
         assert!(changed(85.).abs() < 1.5, "85 Hz changed by {} dB, echo {echo}", changed(85.));
         assert!(changed(12.) < -20., "12 Hz changed by {} dB, echo {echo}", changed(12.));
@@ -114,6 +135,33 @@ fn a_voice_comes_out_loud_whole_and_without_noise() {
         assert_eq!(later(&removed, &left, rate), 0, "at {rate} Hz");
     }
 
+    // What comes through a cable isn't touched, in neither ear. It may have to
+    // wait for what looks for an echo.
+    let music = music();
+    assert!(through_a_cable(&music, false) == music);
+    ECHO.store(false, Ordering::Relaxed);
+    let looked_at = through_a_cable(&music, true);
+    let late = 2 * 431;
+    assert!(looked_at[2 * RATE / 10..] == music[2 * RATE / 10 - late..music.len() - late]);
+    // An echo is taken out of it all the same.
+    ECHO.store(true, Ordering::Relaxed);
+    assert!(through_a_cable(&music, true).as_chunks().0.iter().all(|[left, right]| left == right));
+    // From a microphone it's one voice, in both ears, and has no deep tones.
+    let mut mixed = music.clone();
+    AudioProcessingModule::microphone(false, false, false, true).process_stream(&mut mixed, RATE as i32, 2).unwrap();
+    assert!(mixed.as_chunks().0.iter().all(|[left, right]| left == right));
+
+    // Whoever wants to know how loud it is hears it as it's sent.
+    microphone::set_listener(|frame, rate| {
+        assert_eq!((frame.len(), rate), (RATE / 100, RATE as u32));
+        SENT.lock().unwrap().extend(frame);
+    });
+    let heard = process(&hiss(1, 0.1), false, true);
+    let far = SENT.lock().unwrap().drain(..).zip(&heard).map(|(told, heard)| (told - heard).abs()).fold(0., f32::max);
+    assert!(far < 1e-4, "{far} apart");
+    through_a_cable(&music, false);
+    assert_eq!(SENT.lock().unwrap().len(), music.len() / 2);
+
     // A quiet microphone's voice becomes about as loud as a good one's.
     let (quiet, good) = (process(&voice(12, 0.01), false, true), process(&voice(12, 0.2), false, true));
     let apart = level(&good) - level(&quiet);
@@ -125,7 +173,7 @@ fn a_voice_comes_out_loud_whole_and_without_noise() {
     let first = process(&sound, false, true);
     let found = microphone::gain().expect("it had 12 seconds to find out");
     assert!((level(&first) - level(&sound) - found).abs() < 1., "{found} dB");
-    let next = process_with(AudioProcessingModule::microphone(false, false, true), &sound);
+    let next = process_with(AudioProcessingModule::microphone(false, false, true, true), &sound);
     let start = |sound: &[f32]| level(&sound[..RATE]);
     assert!(start(&next) > level(&first) - 5., "{} dB, later {} dB", start(&next), level(&first));
     assert!(start(&next) > start(&first) + 8., "{} dB, before {} dB", start(&next), start(&first));
@@ -146,7 +194,7 @@ fn a_voice_comes_out_loud_whole_and_without_noise() {
     let both: Vec<f32> = noise.iter().zip(&hiss(4, 0.03)[1..]).flat_map(|(left, right)| [*left, *right]).collect();
     let mut samples: Vec<i16> = both.iter().map(|sample| (sample * 32_768.) as i16).collect();
     samples.truncate(3 * 2 * RATE);
-    AudioProcessingModule::microphone(true, true, false).process_stream(&mut samples, RATE as i32, 2).unwrap();
+    AudioProcessingModule::microphone(true, true, false, true).process_stream(&mut samples, RATE as i32, 2).unwrap();
     for channel in 0..2 {
         let one: Vec<f32> =
             samples.iter().skip(channel).step_by(2).map(|sample| f32::from(*sample) / 32_768.).collect();

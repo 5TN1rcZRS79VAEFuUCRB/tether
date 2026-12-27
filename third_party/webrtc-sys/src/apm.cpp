@@ -61,10 +61,11 @@ int AudioProcessingModule::set_stream_delay_ms(int delay_ms) {
 // Tether: set up as calls set it up, for tests.
 AudioProcessingModule::AudioProcessingModule(bool echo_cancellation,
                                              bool noise_suppression,
-                                             bool auto_gain_control) {
+                                             bool auto_gain_control,
+                                             bool voice) {
   apm_ = CreateMicrophoneProcessing(webrtc::CreateEnvironment(), 1.0f);
   webrtc::AudioProcessing::Config config = apm_->GetConfig();
-  config.high_pass_filter.enabled = true;
+  config.high_pass_filter.enabled = voice;
   config.echo_canceller.enabled = echo_cancellation;
   config.noise_suppression.enabled = noise_suppression;
   config.noise_suppression.level =
@@ -76,9 +77,10 @@ AudioProcessingModule::AudioProcessingModule(bool echo_cancellation,
 std::unique_ptr<AudioProcessingModule> create_microphone_apm(
     bool echo_cancellation,
     bool noise_suppression,
-    bool auto_gain_control) {
+    bool auto_gain_control,
+    bool voice) {
   return std::make_unique<AudioProcessingModule>(
-      echo_cancellation, noise_suppression, auto_gain_control);
+      echo_cancellation, noise_suppression, auto_gain_control, voice);
 }
 
 std::unique_ptr<AudioProcessingModule> create_apm(
