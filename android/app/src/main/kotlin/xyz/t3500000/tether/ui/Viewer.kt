@@ -235,7 +235,7 @@ private fun BoxScope.Over(shown: Boolean, name: String?, detail: String?, onClos
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 SignButton("Close", Sign.ArrowLeft, across = 23.dp, onClick = onClose)
-                Column(Modifier.weight(1f).padding(horizontal = 6.dp), Arrangement.spacedBy(1.dp)) {
+                Column(Modifier.weight(1f).padding(horizontal = 6.dp).semantics(mergeDescendants = true) {}, Arrangement.spacedBy(1.dp)) {
                     name?.let { Text(it, style = nameWords, maxLines = 1, overflow = TextOverflow.Ellipsis) }
                     detail?.let { Text(it, color = Shade.dim, style = dateWords, maxLines = 1, overflow = TextOverflow.Ellipsis) }
                 }

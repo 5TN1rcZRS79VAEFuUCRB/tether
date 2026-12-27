@@ -698,7 +698,7 @@ private fun Head(
         if (!beside) SignButton("Back", Sign.ArrowLeft, across = 23.dp, room = 44.dp, tint = hue.soft, onClick = onBack)
         Row(
             Modifier.weight(1f).clip(RoundedCornerShape(12.dp))
-                .clickable(enabled = chat != null, onClickLabel = "see its details", onClick = onDetails)
+                .clickable(enabled = chat != null, onClickLabel = "see the details", onClick = onDetails)
                 .padding(start = if (beside) 10.dp else 4.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
             Arrangement.spacedBy(11.dp),
             Alignment.CenterVertically,

@@ -6,6 +6,8 @@ import android.net.Network
 import android.net.Uri
 import android.os.Build
 import android.util.Log
+import androidx.compose.ui.AndroidComposeUiFlags
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
@@ -58,8 +60,11 @@ class TetherApp : Application() {
     lateinit var tether: Tether
         private set
 
+    @OptIn(ExperimentalComposeUiApi::class)
     override fun onCreate() {
         super.onCreate()
+        // With a keyboard in use, a screen reader would jump to where the keyboard is each time something scrolls.
+        AndroidComposeUiFlags.isScrollAccessibilityFocusEventEnabled = false
         Looks.open(this)
         Today.open(this)
         tether = Tether(this)

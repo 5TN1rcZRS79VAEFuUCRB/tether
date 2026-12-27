@@ -57,6 +57,8 @@ import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -385,21 +387,20 @@ private fun Photos(
                             if (attachment.viewable) onOpen(sightsIn(messages), Sight(attachment, message)) else onHold(message)
                         },
                     contentAlignment = Alignment.Center,
-                ) { SmallPicture(client, attachment) }
+                ) { SmallPicture(client, attachment, "${attachment.spoken}, ${from(message)}") }
             }
         }
     }
 }
 
-/** A picture or video filling a small square. */
+/** A picture or video filling a small square. What's `said` of it goes for those that can't be shown, too. */
 @Composable
-internal fun SmallPicture(client: TetherClient, attachment: Attachment) {
+internal fun SmallPicture(client: TetherClient, attachment: Attachment, said: String = attachment.spoken) {
     val picture = if (attachment.viewable) rememberSmall(client, attachment) else null
-    val video = attachment.mime.startsWith("video/")
-    picture?.let {
-        Image(it, attachment.spoken, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+    Box(Modifier.fillMaxSize().semantics { contentDescription = said }, Alignment.Center) {
+        picture?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
+        if (attachment.mime.startsWith("video/")) PlayMark(32.dp)
     }
-    if (video) PlayMark(32.dp)
 }
 
 @Composable
