@@ -43,115 +43,18 @@ struct ChatView: View {
     @State private var showingDetails = false
     /// The first message you hadn't read when you came in: the line over it stays while you're here.
     @State private var newFrom: String?
-    /// The row with that line, where the chat opens.
-    @State private var leftOff: String?
-    /// The newest message is kept in view as more come.
-    @State private var following = true
-    /// Well up from the newest message, and whether it shows.
-    @State private var away = false
-    @State private var atEnd = true
-    /// How often the button to the newest message was tapped.
-    @State private var goneDown = 0
+    /// Where the chat opens: at the row with that line, say.
+    @State private var opensAt: Scrolling.Spot = .end
     /// How many messages to show: more load as you scroll up to the oldest.
     @State private var limit: UInt32 = Self.page
-    @State private var loadingOlder = false
-    @State private var openedAt = Date.now
-    /// Still finding its place: a chat opens there without gliding, and
-    /// laying out a long one can take seconds. Only from iOS 18 on is there
-    /// a way to tell when it has.
-    @State private var opening = true
-    @State private var place = Place()
-    /// Another number is another list, made from nothing.
-    @State private var list = 0
-    /// Between the rows there's nothing, or so little that nobody sees it: a
-    /// change of it has the list guess anew how high all of them are.
-    @State private var hair: CGFloat = 0
+    @State private var place = ListPlace()
     private static let page: UInt32 = 300
     /// Opening a chat, at most this many are loaded to show where you left off.
     private static let mostUnread: UInt32 = 2000
 
     var body: some View {
-        ScrollViewReader { scroll in
-            let _ = prepare(scroll)
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: hair) {
-                    if messages.count >= Int(limit) {
-                        ProgressView().frame(maxWidth: .infinity).padding(8)
-                            .task(id: loadingOlder) { await loadOlder(scroll) }
-                            .onAppear { place.signs += 1 }
-                            .onDisappear { place.signs -= 1 }
-                    }
-                    let newestMine = messages.last { $0.outgoing }?.id
-                    let oldest = rows.first?.id
-                    // One view for each, whatever it has over it: SwiftUI
-                    // has to lay out all of them to count them otherwise,
-                    // at every change.
-                    ForEach(rows) { shown in
-                        VStack(alignment: .leading, spacing: 0) {
-                            if shown.marked {
-                                ChatDivider(day: shown.day, new: shown.new, hue: shown.hue(mine), below: shown.beadUnderMark)
-                            }
-                            MessageRow(
-                                client: client,
-                                shown: shown,
-                                group: conversation?.kind == .group,
-                                showSeen: shown.latest.id == newestMine,
-                                canAnswer: conversation?.state == .active,
-                                highlighted: highlighted == shown.id,
-                                editing: editing?.id == shown.id,
-                                actions: actions
-                            )
-                        }
-                        .overlay(alignment: .topLeading) {
-                            if shown.id == oldest {
-                                StrandBeyond(hue: shown.hue(mine)).offset(y: shown.beadBegins - StrandBeyond.long)
-                            }
-                        }
-                        .modifier(Counted(row: shown.id, place: place))
-                    }
-                    // What the chat scrolls to: the same place as its scroll
-                    // anchor, or the two would pull against each other. It's
-                    // one of the list's rows, so going there makes the list
-                    // lay out what's there. Below the list it would be where
-                    // the list guesses that it ends, which it does anew
-                    // whenever the keyboard or the reply bar comes or goes,
-                    // and by far too much after a few pictures: the chat
-                    // jumped, and could stay there with nothing in it.
-                    ChatEnd(typing: rows.isEmpty ? [] : typing, line: !rows.isEmpty).id(FollowNewest.end)
-                }
-                .padding(.top, 12)
-                .id(list)
-            }
-            .defaultScrollAnchor(.bottom)
-            .scrollDismissesKeyboard(.interactively)
-            .modifier(FollowNewest(
-                newest: messages.last, leftOff: leftOff, goneDown: goneDown, scroll: scroll, place: place,
-                following: $following, away: $away, atEnd: $atEnd, opening: $opening, hair: $hair
-            ))
-            .task { for await _ in place.losses() { await findRows(scroll) } }
-            .overlay(alignment: .bottomTrailing) {
-                DownButton(messages: messages, following: $following, away: $away, atEnd: $atEnd) { goneDown += 1 }
-            }
-            .overlay { if messages.isEmpty, conversation?.state == .active { hello } }
-            // The message being changed comes into view, so its box can take the cursor.
-            .onChange(of: editing?.id) {
-                guard let id = editing?.id else { return }
-                place.leave()
-                withAnimation { scroll.scrollTo(id, anchor: .center) }
-            }
-            .task(id: goTo) {
-                guard let wanted = goTo else { return }
-                await show(wanted, scroll)
-                // Also when the chat was left before it got there: the next one isn't to look for it.
-                if goTo == wanted { goTo = nil }
-            }
-        }
-        .environment(\.look, looker)
-        .environment(\.people, (conversation?.members.map(\.username) ?? []) + [client.account().username])
-        .environment(opened)
-        .opening(opened)
-        .saying($said)
-        .safeAreaInset(edge: .top, spacing: 0) {
+        let _ = prepare()
+        VStack(spacing: 0) {
             VStack(spacing: 0) {
                 head
                 OfflineBar()
@@ -167,11 +70,25 @@ struct ChatView: View {
                     .background(.up)
                 }
             }
+            // What's said for a moment comes out from under it.
+            .zIndex(1)
+            list
+                .overlay(alignment: .bottomTrailing) { DownButton(messages: messages, place: place) }
+                .overlay { if messages.isEmpty, conversation?.state == .active { hello } }
+                .saying($said)
+            // Down to the end of the screen, under the keyboard too.
+            bottomBar.background { Color.ground.ignoresSafeArea() }
         }
-        // Down to the end of the screen, under the keyboard too: the line goes on
-        // under where you write, and would show through it.
-        .safeAreaInset(edge: .bottom, spacing: 0) { bottomBar.background { Color.ground.ignoresSafeArea() } }
         .background { Color.ground.ignoresSafeArea() }
+        .opening(opened)
+        // The message being changed comes into view, so its box can take the cursor.
+        .onChange(of: editing?.id) { if let id = editing?.id { place.show(id) } }
+        .task(id: goTo) {
+            guard let wanted = goTo else { return }
+            await show(wanted)
+            // Also when the chat was left before it got there: the next one isn't to look for it.
+            if goTo == wanted { goTo = nil }
+        }
         .sheet(isPresented: $showingDetails) {
             if let conversation {
                 DetailsView(
@@ -237,6 +154,84 @@ struct ChatView: View {
         }
         .sheet(item: $selecting) { SelectTextView(text: $0.preview(full: true)) }
         .sheet(item: $sharing, onDismiss: { lastShared?.delete() }) { ShareSheet(file: $0) }
+    }
+
+    /// The messages. What there is to see in them is read here, and handed to those rows it's for.
+    private var list: some View {
+        let (rows, lit, changing, typing, mine) = (rows, highlighted, editing?.id, typing, mine)
+        let (group, canAnswer) = (conversation?.kind == .group, conversation?.state == .active)
+        let people = (conversation?.members.map(\.username) ?? []) + [client.account().username]
+        let newestMine = messages.last { $0.outgoing }?.id
+        let more = messages.count >= Int(limit)
+        func part(_ what: Part.What) -> Part { Part(what: what, group: group, canAnswer: canAnswer, people: people, mine: mine) }
+        return MessageList(
+            place: place, ids: rows.map(\.id), opensAt: opensAt, mine: messages.last?.outgoing == true, kept: changing,
+            older: more ? loadOlder : nil,
+            input: { spot in
+                switch spot {
+                case .top: return part(.top(more: more))
+                case .end: return part(.end(typing: rows.isEmpty ? [] : typing, line: !rows.isEmpty))
+                case .row(let number):
+                    let shown = rows[number]
+                    return part(.message(
+                        shown, oldest: number == 0, showSeen: shown.latest.id == newestMine,
+                        highlighted: shown.id == lit, editing: shown.id == changing
+                    ))
+                }
+            },
+            row: drawn
+        )
+    }
+
+    /// Everything that can be another in a part of the list.
+    private struct Part: Equatable {
+        enum What: Equatable {
+            /// Over the oldest message that's here.
+            case top(more: Bool)
+            case message(ShownMessage, oldest: Bool, showSeen: Bool, highlighted: Bool, editing: Bool)
+            /// Under the newest one.
+            case end(typing: [String], line: Bool)
+        }
+
+        let what: What
+        let group: Bool
+        let canAnswer: Bool
+        let people: [String]
+        let mine: Hue
+    }
+
+    /// Made once for each of them, so nothing that can change is asked for here but by what's handed in.
+    private func drawn(_ part: Part) -> some View {
+        Group {
+            switch part.what {
+            case .top(let more):
+                VStack(spacing: 0) { if more { ProgressView().frame(maxWidth: .infinity).padding(8) } }.padding(.top, 12)
+            case .message(let shown, let oldest, let showSeen, let highlighted, let editing):
+                VStack(alignment: .leading, spacing: 0) {
+                    if shown.marked {
+                        ChatDivider(day: shown.day, new: shown.new, hue: shown.hue(part.mine), below: shown.beadUnderMark)
+                    }
+                    MessageRow(
+                        client: client, shown: shown, group: part.group, showSeen: showSeen, canAnswer: part.canAnswer,
+                        highlighted: highlighted, editing: editing, actions: actions
+                    )
+                }
+                .overlay(alignment: .topLeading) {
+                    if oldest { StrandBeyond(hue: shown.hue(part.mine)).offset(y: shown.beadBegins - StrandBeyond.long) }
+                }
+            case .end(let typing, let line): ChatEnd(typing: typing, line: line)
+            }
+        }
+        .environment(\.look, looker)
+        .environment(\.people, part.people)
+        .environment(opened)
+        // The same as around the whole app.
+        .foregroundStyle(.ink)
+        .font(.look(16))
+        .environment(\.mine, part.mine)
+        .modifier(AsChosen())
+        .tint(part.mine.line)
+        .environment(model)
     }
 
     /// Who it's with, and the way to call them.
@@ -349,12 +344,9 @@ struct ChatView: View {
     /// What messages call when they're tapped or held. They aren't handed
     /// closures of their own: those would count as new each time, and every
     /// message on screen be drawn again.
-    private func prepare(_ scroll: ScrollViewProxy) {
-        place.newest = rows.last?.id
-        place.oldest = rows.first?.id
-        place.more = messages.count >= Int(limit)
+    private func prepare() {
         looker.show = { viewing = $0 }
-        actions.quote = { quoted in Task { await show(quoted, scroll) } }
+        actions.quote = { quoted in Task { await show(quoted) } }
         actions.react = { react($0, $1) }
         actions.save = { save($0, $1) }
         actions.cancel = { editing = nil }
@@ -431,21 +423,13 @@ struct ChatView: View {
     }
 
     /// Scroll to a message, however far back, and light it up for a moment.
-    private func show(_ wanted: String, _ scroll: ScrollViewProxy) async {
+    private func show(_ wanted: String) async {
         // Asked for while the chat is still opening.
         for _ in 0..<100 where conversation == nil { try? await Task.sleep(for: .milliseconds(50)) }
-        let far = !messages.contains { $0.id == wanted }
-        // Finding its place anew: nothing takes it back to the newest message.
-        let settling = far || opening && Date.now.timeIntervalSince(openedAt) < 10
-        following = false
-        opening = settling
-        place.goingTo = wanted
-        if far {
+        if !messages.contains(where: { $0.id == wanted }) {
             let (client, id) = (client, id)
             guard let depth = (try? await offMain { try client.depth(conversationId: id, messageId: wanted) }).flatMap({ $0 }) else {
                 error = "That message isn't on this \(UIDevice.current.model) any more."
-                opening = false
-                if #available(iOS 18, *) { following = place.short < 60 } else { following = true }
                 return
             }
             limit = max(limit, depth + 50)
@@ -455,23 +439,11 @@ struct ChatView: View {
         }
         guard !Task.isCancelled else { return }
         let row = rowShowing(wanted, in: messages, newFrom: newFrom)
+        place.show(row)
         withAnimation { highlighted = row }
-        if settling {
-            // Unless another was asked for meanwhile.
-            guard await place.go(to: row, at: .center, scroll, while: { opening && !following }) else { return }
-            // You may have sent something meanwhile.
-            if #available(iOS 18, *), opening, !following { following = place.short < 60 }
-            opening = false
-        } else {
-            withAnimation { scroll.scrollTo(row, anchor: .center) }
-        }
-        // Before iOS 18 nothing tells when the person scrolls back down.
-        if #unavailable(iOS 18) { following = true }
         Task {
             try? await Task.sleep(for: .seconds(1.8))
             if highlighted == row { withAnimation { highlighted = nil } }
-            // One right at the end moves nothing, so nothing else says that it's there.
-            if #available(iOS 18, *), !following, !opening, place.short < 8 { following = true }
         }
     }
 
@@ -534,50 +506,10 @@ struct ChatView: View {
         }
     }
 
-    /// The top of what's loaded shows, scrolled up to or because all of it
-    /// fits on the screen: the messages before it load, and the one you were
-    /// at stays where it was.
-    private func loadOlder(_ scroll: ScrollViewProxy) async {
-        // It can show for a moment while the chat is still opening.
-        if #available(iOS 18, *) {
-            while opening, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(100)) }
-        } else {
-            try? await Task.sleep(for: .seconds(max(0, 1 - Date.now.timeIntervalSince(openedAt))))
-        }
-        try? await Task.sleep(for: .milliseconds(50))
-        guard !Task.isCancelled, !loadingOlder, messages.count >= Int(limit) else { return }
-        loadingOlder = true
-        place.loading = true
-        let oldest = messages.first?.id
+    /// The top of what's loaded is near: the messages before it.
+    private func loadOlder() {
         limit += Self.page
-        Task {
-            await reload()
-            // Where that one is now is known once they're all drawn.
-            await Task.yield()
-            var stays = true
-            if #available(iOS 18, *) { stays = !following }
-            if stays, let oldest { scroll.scrollTo(rowShowing(oldest, in: messages, newFrom: newFrom), anchor: .top) }
-            loadingOlder = false
-            place.loading = false
-        }
-    }
-
-    /// A list busy laying out has no rows for a moment. One that has lost
-    /// them stays empty until a finger moves it: it's sent to where it was,
-    /// then away and back, and then it's made anew.
-    private func findRows(_ scroll: ScrollViewProxy) async {
-        var tries = 0, fine = 0
-        while tries < 5, fine < 5 {
-            try? await Task.sleep(for: .milliseconds(200))
-            guard !Task.isCancelled else { return }
-            guard place.blank, let newest = place.newest else { fine += 1; continue }
-            (tries, fine) = (tries + 1, 0)
-            let row = following ? newest : place.left ?? place.goingTo ?? newest
-            if tries == 2 { scroll.scrollTo(row, anchor: .top) }
-            if tries == 3 { list += 1 }
-            if tries > 1 { try? await Task.sleep(for: .milliseconds(50)) }
-            scroll.scrollTo(row, anchor: following ? .bottom : .center)
-        }
+        refresh()
     }
 
     /// Something changed. While that's being loaded more may: that's one
@@ -601,16 +533,19 @@ struct ChatView: View {
         // Only what's on screen counts as read.
         let reading = model.active
         let firstTime = conversation == nil
+        let wanted = firstTime ? goTo : nil
         var left: String?
         if firstTime {
-            // From where you left off, unless that's very far.
-            let found = try? await offMain { () -> (String, UInt32)? in
-                guard let left = try client.firstUnread(conversationId: id) else { return nil }
-                return (left, try client.depth(conversationId: id, messageId: left) ?? 0)
+            // From where you left off, unless that's very far. Or at the one that's asked for.
+            let found = try? await offMain {
+                let left = try client.firstUnread(conversationId: id)
+                let depth = try left.flatMap { try client.depth(conversationId: id, messageId: $0) } ?? 0
+                return (left, depth, try wanted.flatMap { try client.depth(conversationId: id, messageId: $0) } ?? 0)
             }
-            if let (first, depth) = found {
+            if let (first, depth, far) = found {
                 left = first
                 if depth >= limit, depth <= Self.mostUnread { limit = depth + 50 }
+                if far >= limit { limit = far + 50 }
             }
             self.limit = max(self.limit, limit)
         }
@@ -635,7 +570,13 @@ struct ChatView: View {
                 newFrom = nil
             }
             let rows = shownMessages(loaded.1, newFrom: newFrom, all: loaded.1.count < Int(most)).bending(like: self.rows)
-            if firstTime, leftOff == nil { leftOff = rows.first(where: \.new)?.id }
+            if firstTime, opensAt == .end {
+                if let wanted, loaded.1.contains(where: { $0.id == wanted }) {
+                    opensAt = .middle(rowShowing(wanted, in: loaded.1, newFrom: newFrom))
+                } else if let new = rows.first(where: \.new) {
+                    opensAt = .upper(new.id)
+                }
+            }
             if conversation != loaded.0 || messages != loaded.1 || self.rows != rows {
                 withAnimation(arrived ? nil : .snappy(duration: 0.25)) {
                     (conversation, messages) = (loaded.0, loaded.1)
@@ -648,332 +589,11 @@ struct ChatView: View {
     }
 }
 
-/// Where the chat is. Written at every step of a scroll, which draws nothing anew.
-@MainActor
-private final class Place {
-    /// How far it is from here to the end. Only known from iOS 18 on.
-    var short: CGFloat = 0
-    /// The row it's finding its way to.
-    var goingTo: String? { didSet { turn += 1 } }
-    /// Only the last one asked for goes on.
-    private var turn = 0
-    /// Going to the newest message was just asked for: what starts to glide
-    /// now is that, and not a tap on the clock, which goes to the top.
-    private(set) var justAsked = false
-    private var asks = 0
-
-    func ask() {
-        justAsked = true
-        asks += 1
-        let mine = asks
-        Task {
-            // For a second, in steps: a phone too busy to draw starts to glide
-            // seconds later, and only one step goes by meanwhile.
-            for _ in 0..<10 {
-                try? await Task.sleep(for: .milliseconds(100))
-                guard asks == mine else { return }
-            }
-            justAsked = false
-        }
-    }
-
-    /// Going elsewhere: what starts to glide now is that.
-    func leave() {
-        asks += 1
-        justAsked = false
-    }
-
-    /// Where the bottom edge was when something nobody asked for here began to glide.
-    var glidesFrom: CGFloat?
-
-    /// The rows the list has made: those on the screen and a few around it.
-    private var rows: [UUID: String] = [:]
-    /// The one that went last: where the chat was, when none is left.
-    private(set) var left: String?
-    /// The chat's last row, once its messages have loaded.
-    var newest: String? { didSet { if oldValue == nil, newest != nil { lost?.yield() } } }
-    private var lost: AsyncStream<Void>.Continuation?
-
-    /// There are messages, but the list shows none of them.
-    var blank: Bool { rows.isEmpty && newest != nil }
-
-    /// Each time that could be so.
-    func losses() -> AsyncStream<Void> {
-        AsyncStream(bufferingPolicy: .bufferingNewest(1)) {
-            lost = $0
-            $0.yield()
-        }
-    }
-
-    /// What it begins with: its first row, and as long as there are older
-    /// messages to load the sign over it, which the list has made or not.
-    var oldest: String?
-    var more = false
-    var signs = 0
-    var loading = false
-    /// It's at the top of the height it believes in. Known from iOS 18 on, as is whether anything moves it.
-    var atTop = false
-    var idle = true
-    var makingRoom = false
-
-    /// It's at its top, but what it begins with is further up, where nobody can get to.
-    var falseTop: Bool {
-        guard atTop, idle, !loading else { return false }
-        return more ? signs == 0 : oldest.map { !rows.values.contains($0) } ?? false
-    }
-
-    func came(_ me: UUID, _ row: String) { rows[me] = row }
-
-    func went(_ me: UUID) {
-        guard let row = rows.removeValue(forKey: me) else { return }
-        left = row
-        if rows.isEmpty { lost?.yield() }
-    }
-
-    /// Go to a row without gliding. What's on the way there isn't laid out
-    /// yet, so where it is only shows as it gets there: until it has stayed
-    /// put for a second, or `wanted` no more. False if it was sent elsewhere
-    /// meanwhile.
-    @discardableResult
-    func go(to row: String, at anchor: UnitPoint, _ scroll: ScrollViewProxy, while wanted: () -> Bool) async -> Bool {
-        goingTo = row
-        let mine = turn
-        var steady = 0, before: CGFloat = .infinity
-        // Before iOS 18 nothing tells that a finger wants to go elsewhere.
-        var tries = 4
-        if #available(iOS 18, *) { tries = 200 }
-        for _ in 0..<tries where steady < 10 && turn == mine && wanted() && !Task.isCancelled {
-            scroll.scrollTo(row, anchor: anchor)
-            try? await Task.sleep(for: .milliseconds(100))
-            steady = abs(short - before) < 1 ? steady + 1 : 0
-            before = short
-        }
-        return turn == mine && !Task.isCancelled
-    }
-}
-
-/// Tells the chat's place while the list has this row.
-private struct Counted: ViewModifier {
-    let row: String
-    let place: Place
-    /// Not the message: a new row can come for it before the old one goes.
-    @State private var me = UUID()
-
-    func body(content: Content) -> some View {
-        content
-            .onAppear { place.came(me, row) }
-            .onDisappear { place.went(me) }
-    }
-}
-
-/// Keeps the newest message in view as messages come, pictures load and the
-/// keyboard opens, unless you've scrolled away from it.
-private struct FollowNewest: ViewModifier {
-    static let end = "end of the chat"
-    let newest: Message?
-    /// Where to open instead, with what's new under it: the row the line is
-    /// over. When all of that fits, the newest message is at the bottom all
-    /// the same.
-    let leftOff: String?
-    /// How often you asked for the newest message, wherever it is from here.
-    let goneDown: Int
-    let scroll: ScrollViewProxy
-    let place: Place
-    @Binding var following: Bool
-    /// Well up from the newest message.
-    @Binding var away: Bool
-    /// The newest message shows.
-    @Binding var atEnd: Bool
-    @Binding var opening: Bool
-    @Binding var hair: CGFloat
-    /// The first messages came.
-    @State private var begun = false
-    /// On its way to the newest message, for as long as it takes: on a busy phone that can be seconds.
-    @State private var gliding = false
-    @State private var settling = false
-    /// A finger on the chat: past its end then is the finger's doing.
-    @State private var touching = false
-    @State private var pastEnd = false
-    @Environment(\.scenePhase) private var phase
-
-    func body(content: Content) -> some View {
-        let moved = content.onChange(of: newest?.id) { old, _ in
-            // Not while reading further up, unless you sent it. The first ones
-            // to load weren't sent just now.
-            guard following || old != nil && newest?.outgoing == true else { return }
-            following = true
-            if old == nil {
-                begun = true
-                if #available(iOS 18, *), leftOff != nil { following = false }
-            }
-            if following { toNewest(animated: !opening) }
-        }
-        .onChange(of: goneDown) {
-            opening = false
-            following = true
-            toNewest(animated: true)
-        }
-        if #available(iOS 18, *) {
-            moved
-                .onScrollPhaseChange { old, new, context in
-                    touching = new == .tracking || new == .interacting
-                    if touching { opening = false }
-                    place.idle = new == .idle
-                    makeRoom()
-                    place.glidesFrom = nil
-                    switch new {
-                    case .tracking:
-                        break
-                    case .animating:
-                        // What moves while the chat opens is SwiftUI making
-                        // room, even when nothing here asked for a glide.
-                        gliding = opening || place.justAsked
-                        // Later it can be that too, or going to somewhere else
-                        // in the chat: which one shows on the way.
-                        if !gliding { place.glidesFrom = context.geometry.bottom }
-                    case .idle:
-                        if following, gliding || old == .animating {
-                            // A picture loading halfway, or a phone too busy to draw, can leave it short.
-                            toNewest(animated: false)
-                        } else if old != .tracking || !following, !opening {
-                            // A tap too, when it came while the chat was still finding its place.
-                            following = context.geometry.short < 60
-                            // A glide to somewhere near can end a little short too.
-                            if following, old == .animating { toNewest(animated: false) }
-                        }
-                        gliding = false
-                    default:
-                        gliding = false
-                        following = false
-                    }
-                }
-                .onScrollGeometryChange(for: [CGFloat].self) {
-                    [$0.contentSize.height, $0.containerSize.height, $0.contentInsets.bottom]
-                } action: { _, _ in
-                    // Once the layout is done, not during it: scrolling can
-                    // change the heights again, and the app would freeze
-                    // going round and round.
-                    guard following, !settling else { return }
-                    settling = true
-                    Task {
-                        try? await Task.sleep(for: .milliseconds(20))
-                        // Until it shows where that's going.
-                        if place.glidesFrom != nil { try? await Task.sleep(for: .milliseconds(100)) }
-                        settling = false
-                        guard following else { return }
-                        toNewest(animated: !opening)
-                        // Heights that settled on the way can leave it short, on a busy phone more than once.
-                        for _ in 0..<5 {
-                            try? await Task.sleep(for: .milliseconds(400))
-                            guard following, place.short > 1 else { return }
-                            toNewest(animated: false)
-                        }
-                    }
-                }
-                .onScrollGeometryChange(for: [CGFloat].self) { [$0.short, $0.bottom] } action: { _, now in
-                    place.short = now[0]
-                    // Up, away from the newest message, as after a tap on the
-                    // clock. Room for something new is made going down.
-                    if let from = place.glidesFrom, now[1] < from - 30, now[0] > 30 {
-                        place.glidesFrom = nil
-                        following = false
-                    }
-                }
-                .task(id: begun) {
-                    guard begun else { return }
-                    if let leftOff, place.goingTo == nil { return await open(at: leftOff) }
-                    // Until it has stayed at its end for a second, but not forever.
-                    var steady = 0
-                    for _ in 0..<200 where steady < 10 && opening && following {
-                        if place.short > 8 { toNewest(animated: false) }
-                        steady = place.short > 8 ? 0 : steady + 1
-                        try? await Task.sleep(for: .milliseconds(100))
-                    }
-                    // Unless it's on its way to a message meanwhile.
-                    if !Task.isCancelled, following { opening = false }
-                }
-                .onScrollGeometryChange(for: Bool.self) { $0.short > $0.containerSize.height / 2 } action: { _, now in
-                    away = now
-                }
-                .onScrollGeometryChange(for: Bool.self) { $0.short < 60 } action: { _, now in
-                    atEnd = now
-                }
-                .onScrollGeometryChange(for: Bool.self) { $0.contentOffset.y + $0.contentInsets.top < 1 } action: { _, now in
-                    place.atTop = now
-                    makeRoom()
-                }
-                // Left below its end, as when the keyboard went away with the
-                // app in the background: blank space under the newest message.
-                .onScrollGeometryChange(for: Bool.self) { $0.short < -30 } action: { _, past in
-                    pastEnd = past
-                    if past, !touching { toNewest(animated: true) }
-                }
-                // Scrolling while in the background can come to nothing.
-                .onChange(of: phase) {
-                    if phase == .active, pastEnd { toNewest(animated: false) }
-                }
-        } else {
-            moved.task(id: begun) {
-                guard begun, let leftOff, place.goingTo == nil else { return }
-                await place.go(to: leftOff, at: Self.leftOffAt, scroll) { true }
-            }
-        }
-    }
-
-    /// The list guesses how high the rows are that it hasn't made yet. On the
-    /// way up it can believe that it's at its top while the first messages are
-    /// still above that, and nothing scrolls there. When it guesses anew it
-    /// makes room for them, and what's on the screen stays where it is.
-    private func makeRoom() {
-        guard place.falseTop, !opening, !place.makingRoom else { return }
-        place.makingRoom = true
-        Task {
-            for _ in 0..<20 {
-                // What's missing may just be coming.
-                try? await Task.sleep(for: .milliseconds(50))
-                guard place.falseTop else { break }
-                hair = hair == 0 ? 0.001 : 0
-                try? await Task.sleep(for: .milliseconds(250))
-            }
-            place.makingRoom = false
-        }
-    }
-
-    /// Near the top, with the end of what you had read over it.
-    private static let leftOffAt = UnitPoint(x: 0.5, y: 0.12)
-
-    private func open(at row: String) async {
-        // Unless it's on its way to a message meanwhile.
-        guard await place.go(to: row, at: Self.leftOffAt, scroll, while: { opening && !following }), opening else { return }
-        opening = false
-        // You may have sent something meanwhile.
-        if !following { following = place.short < 60 }
-    }
-
-    private func toNewest(animated: Bool) {
-        guard newest != nil else { return }
-        place.ask()
-        withAnimation(animated ? .snappy(duration: 0.25) : nil) { scroll.scrollTo(Self.end, anchor: .bottom) }
-    }
-}
-
-@available(iOS 18, *)
-extension ScrollGeometry {
-    /// Where in the chat the bottom edge is, over the message box. What's under the bars counts as visible.
-    fileprivate var bottom: CGFloat { visibleRect.maxY - contentInsets.bottom }
-    /// How far it is from there to the end.
-    fileprivate var short: CGFloat { contentSize.height - bottom }
-}
-
 /// Back to the newest message: well up from it, or when something came that
 /// doesn't show, however little is missing. With how many came meanwhile.
 private struct DownButton: View {
     let messages: [Message]
-    // Bindings, so that only this is drawn anew when they change, not the chat.
-    @Binding var following: Bool
-    @Binding var away: Bool
-    @Binding var atEnd: Bool
-    let action: () -> Void
+    let place: ListPlace
     /// The newest one that showed.
     @State private var seen: String?
     @Environment(\.mine) private var mine
@@ -985,13 +605,13 @@ private struct DownButton: View {
 
     var body: some View {
         let missed = missed
-        let shows = following || atEnd
-        let wanted = away || !shows && missed > 0
+        let shows = place.atEnd
+        let wanted = place.away || !shows && missed > 0
         ZStack {
             // Something that's always there, for what follows to hold on to.
             Color.clear.frame(width: 0, height: 0)
             if wanted {
-                Button(action: action) {
+                Button { place.goToEnd() } label: {
                     Image(sign: .arrowDown)
                         .across(20)
                         .foregroundStyle(.ink)
