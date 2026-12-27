@@ -1,7 +1,6 @@
 package xyz.t3500000.tether.ui
 
 import android.Manifest
-import android.content.ClipData
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -10,9 +9,7 @@ import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
 import android.net.Uri
 import android.os.Build
-import android.os.PersistableBundle
 import android.provider.Settings
-import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -52,22 +49,10 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.InlineTextContent
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.TextField
-import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -81,20 +66,15 @@ import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.ClipEntry
-import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -107,13 +87,11 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.coerceAtLeast
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LifecycleResumeEffect
@@ -135,6 +113,7 @@ import xyz.t3500000.tether.core.Event
 import xyz.t3500000.tether.core.Hit
 import xyz.t3500000.tether.core.TetherClient
 import xyz.t3500000.tether.look.Avatar
+import xyz.t3500000.tether.look.Bunch
 import xyz.t3500000.tether.look.Count
 import xyz.t3500000.tether.look.Hue
 import xyz.t3500000.tether.look.Hues
@@ -144,10 +123,12 @@ import xyz.t3500000.tether.look.MainButton
 import xyz.t3500000.tether.look.Mate
 import xyz.t3500000.tether.look.Nothing
 import xyz.t3500000.tether.look.PeopleLine
-import xyz.t3500000.tether.look.PersonRow
 import xyz.t3500000.tether.look.QuietButton
+import xyz.t3500000.tether.look.RowButton
 import xyz.t3500000.tether.look.SearchField
 import xyz.t3500000.tether.look.Shade
+import xyz.t3500000.tether.look.Sheet
+import xyz.t3500000.tether.look.SheetHead
 import xyz.t3500000.tether.look.Sign
 import xyz.t3500000.tether.look.SignButton
 import xyz.t3500000.tether.look.appendAbout
@@ -465,29 +446,31 @@ private fun ChatSheet(
     onDone: () -> Unit,
 ) {
     val left = conversation.state == ConversationState.LEFT
-    BottomSheet(onDone) { close ->
-        PersonRow(conversation.title, picture)
-        // Accepting a request comes first.
-        if (conversation.state == ConversationState.ACTIVE) {
-            if (conversation.unread > 0u || conversation.markedUnread) {
-                SheetRow("Mark as Read", Sign.MessageSquareCheck) { close(onRead) }
-            } else {
-                SheetRow("Mark as Unread", Sign.MessageSquareDot) { close(onUnread) }
+    Sheet(onDone) { close ->
+        SheetHead(conversation.title, picture)
+        val note = when {
+            // Nothing comes from a group you're out of.
+            left -> null
+            conversation.muted -> mutedNote(LocalContext.current, conversation)
+            else -> "Muted chats don't notify you on this phone. Calls still ring."
+        }
+        Bunch(note = note) {
+            // Accepting a request comes first.
+            if (conversation.state == ConversationState.ACTIVE) {
+                if (conversation.unread > 0u || conversation.markedUnread) {
+                    RowButton("Mark as Read", Sign.MessageSquareCheck) { close(onRead) }
+                } else {
+                    RowButton("Mark as Unread", Sign.MessageSquareDot) { close(onUnread) }
+                }
+            }
+            if (conversation.pinned) RowButton("Unpin", Sign.PinOff) { close(onPin) }
+            else RowButton("Pin to Top", Sign.Pin) { close(onPin) }
+            when {
+                left -> RowButton("Delete Chat", Sign.Trash2, colour = Shade.bad) { close(onDelete) }
+                conversation.muted -> RowButton("Unmute", Sign.Bell) { close(onMute) }
+                else -> RowButton("Mute…", Sign.BellOff) { close(onMute) }
             }
         }
-        SheetRow(if (conversation.pinned) "Unpin" else "Pin to Top", Sign.Pin) { close(onPin) }
-        // Nothing comes from a group you're out of.
-        if (left) SheetRow("Delete Chat", Sign.Trash2, MaterialTheme.colorScheme.error) { close(onDelete) }
-        if (!left) SheetRow(
-            if (conversation.muted) "Unmute" else "Mute…",
-            if (conversation.muted) Sign.Bell else Sign.BellOff,
-        ) { close(onMute) }
-        if (!left) Text(
-            if (conversation.muted) mutedNote(LocalContext.current, conversation) else "Muted chats don't notify you on this phone. Calls still ring.",
-            Modifier.padding(horizontal = 24.dp, vertical = 8.dp),
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
     }
 }
 
@@ -531,41 +514,9 @@ private fun NotificationsBanner() {
     }
 }
 
-@Composable
-internal fun SearchBox(
-    text: String,
-    prompt: String,
-    requester: FocusRequester? = null,
-    busy: Boolean = false,
-    onGo: (() -> Unit)? = null,
-    onText: (String) -> Unit,
-) {
-    val focus = LocalFocusManager.current
-    TextField(
-        value = text,
-        onValueChange = onText,
-        placeholder = { Text(prompt, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-        leadingIcon = { Icon(Sign.Search, null) },
-        trailingIcon = when {
-            busy -> ({ CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp) })
-            text.isEmpty() -> null
-            else -> ({ IconButton({ onText("") }) { Icon(Sign.X, "Clear") } })
-        },
-        singleLine = true,
-        shape = CircleShape,
-        colors = TextFieldDefaults.colors(focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent),
-        keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = if (onGo != null) ImeAction.Go else ImeAction.Search),
-        keyboardActions = KeyboardActions(onSearch = { focus.clearFocus() }, onGo = { onGo?.invoke() }),
-        modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 8.dp)
-            .then(if (requester != null) Modifier.focusRequester(requester) else Modifier),
-    )
-    // Back clears the search before it leaves.
-    BackHandler(text.isNotEmpty()) { onText(""); focus.clearFocus() }
-}
-
 /** The chats whose name, or someone in them, has what's searched for: the best matches first. */
 internal fun matching(all: List<Conversation>, search: String): List<Conversation> {
-    val wanted = search.trim().removePrefix("@").lowercase()
+    val wanted = tidy(search)
     if (wanted.isEmpty()) return all
     fun rank(conversation: Conversation) = when {
         conversation.title.lowercase().startsWith(wanted) -> 0
@@ -576,9 +527,11 @@ internal fun matching(all: List<Conversation>, search: String): List<Conversatio
     return all.filter { rank(it) < 3 }.sortedBy(::rank)
 }
 
+/** What was typed to find someone, as usernames are written. */
+internal fun tidy(typed: String): String = typed.trim().removePrefix("@").lowercase()
+
 /** What's searched for, if it could be someone's username. */
-internal fun searchedUsername(search: String): String? =
-    search.trim().removePrefix("@").lowercase().takeIf { Regex("[a-z][a-z0-9_.]{2,31}").matches(it) }
+internal fun searchedUsername(search: String): String? = tidy(search).takeIf { Regex("[a-z][a-z0-9_.]{2,31}").matches(it) }
 
 /** Nobody you've talked to by that name: offer to. */
 @Composable
@@ -747,126 +700,6 @@ private fun lastWords(
         }
     }
     return text to signs
-}
-
-/** The recovery key: set one up, replace it, or turn it off. */
-@Composable
-internal fun RecoverySection(client: TetherClient, enabled: Boolean) {
-    val scope = rememberCoroutineScope()
-    // null while checking.
-    var on by remember { mutableStateOf<Boolean?>(null) }
-    var busy by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
-    var key by remember { mutableStateOf<String?>(null) }
-    var asking by remember { mutableStateOf<String?>(null) }
-    var unchecked by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(client) {
-        runCatching { client.recoveryEnabled() }
-            .onSuccess { on = it }
-            .onFailure { unchecked = "Couldn't check whether it's on: ${it.message}" }
-    }
-    fun makeKey() {
-        busy = true
-        error = null
-        scope.launch {
-            runCatching { client.setUpRecovery() }
-                .onSuccess { key = it; on = true }
-                .onFailure { error = "Couldn't set up a recovery key: ${it.message}" }
-            busy = false
-        }
-    }
-    fun turnOff() {
-        busy = true
-        error = null
-        scope.launch {
-            runCatching { client.turnOffRecovery() }
-                .onSuccess { on = false }
-                .onFailure { error = "Couldn't turn it off: ${it.message}" }
-            busy = false
-        }
-    }
-    Text(
-        when (on) {
-            null -> unchecked ?: "Checking…"
-            true -> "On. With your username and recovery key you can restore your account and conversations on a new device if you lose all of yours."
-            false -> "Off. If you lose every device with Tether on it, your account and conversations are gone. A recovery key lets you restore them on a new device."
-        },
-        Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 4.dp),
-        style = MaterialTheme.typography.bodyMedium,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-    )
-    val ready = on != null && enabled && !busy
-    if (on == true) {
-        OutlinedButton({ asking = "replace" }, enabled = ready) { Text("Make a New Recovery Key") }
-        TextButton({ asking = "off" }, enabled = ready) { Text("Turn Off") }
-    } else {
-        Button(::makeKey, enabled = ready) { Text("Set Up Recovery Key") }
-    }
-    error?.let { Text(it, color = MaterialTheme.colorScheme.error, textAlign = TextAlign.Center) }
-    when (asking) {
-        "replace" -> AlertDialog(
-            onDismissRequest = { asking = null },
-            title = { Text("Make a New Recovery Key?") },
-            text = { Text("Your current recovery key stops working.") },
-            confirmButton = { TextButton({ asking = null; makeKey() }) { Text("Make New Key") } },
-            dismissButton = { TextButton({ asking = null }) { Text("Cancel") } },
-        )
-        "off" -> AlertDialog(
-            onDismissRequest = { asking = null },
-            title = { Text("Turn Off the Recovery Key?") },
-            text = { Text("If you then lose every device with Tether on it, your account and conversations can't be restored.") },
-            confirmButton = { TextButton({ asking = null; turnOff() }) { Text("Turn Off") } },
-            dismissButton = { TextButton({ asking = null }) { Text("Cancel") } },
-        )
-    }
-    key?.let { shown -> RecoveryKeyDialog(shown) { key = null } }
-}
-
-/** A new recovery key, shown once, until it's been saved. */
-@Composable
-private fun RecoveryKeyDialog(key: String, onDone: () -> Unit) {
-    val scope = rememberCoroutineScope()
-    val clipboard = LocalClipboard.current
-    var copied by remember { mutableStateOf(false) }
-    AlertDialog(
-        onDismissRequest = {},
-        title = { Text("Your Recovery Key") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text(
-                    "Write it down, or keep it in a password manager: it's shown only this once. With it and your username, anyone can take over your account, so keep it private.",
-                )
-                Surface(
-                    Modifier.fillMaxWidth().semantics { contentDescription = "Recovery key" },
-                    color = MaterialTheme.colorScheme.surfaceVariant,
-                    shape = MaterialTheme.shapes.medium,
-                ) {
-                    SelectionContainer {
-                        Text(
-                            // Two lines of four groups, rather than wherever it happens to wrap.
-                            key.split("-").chunked(4).joinToString("\n") { it.joinToString("-") },
-                            Modifier.fillMaxWidth().padding(16.dp),
-                            fontFamily = FontFamily.Monospace,
-                            style = MaterialTheme.typography.titleMedium,
-                            textAlign = TextAlign.Center,
-                        )
-                    }
-                }
-                TextButton({
-                    scope.launch {
-                        val clip = ClipData.newPlainText("Tether recovery key", key)
-                        // Keeps it out of the clipboard preview on Android 13 and later.
-                        clip.description.extras = PersistableBundle().apply {
-                            putBoolean("android.content.extra.IS_SENSITIVE", true)
-                        }
-                        clipboard.setClipEntry(ClipEntry(clip))
-                        copied = true
-                    }
-                }) { Text(if (copied) "Copied" else "Copy") }
-            }
-        },
-        confirmButton = { TextButton(onDone) { Text("I've Saved It") } },
-    )
 }
 
 /** Whose picture a conversation shows: the group's own, or the other person's in a DM. */

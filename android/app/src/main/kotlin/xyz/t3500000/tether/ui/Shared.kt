@@ -7,7 +7,6 @@ import android.provider.DocumentsContract
 import android.text.format.DateUtils
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -18,12 +17,14 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.calculateEndPadding
+import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -31,20 +32,15 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
-import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Button
-import androidx.compose.material3.Checkbox
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.PrimaryTabRow
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Tab
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -53,19 +49,18 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalUriHandler
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
@@ -92,10 +87,29 @@ import xyz.t3500000.tether.core.Piece
 import xyz.t3500000.tether.core.SharedKind
 import xyz.t3500000.tether.core.SharedLink
 import xyz.t3500000.tether.core.TetherClient
+import xyz.t3500000.tether.look.Above
 import xyz.t3500000.tether.look.Avatar
+import xyz.t3500000.tether.look.Bunch
+import xyz.t3500000.tether.look.Heading
+import xyz.t3500000.tether.look.Hues
 import xyz.t3500000.tether.look.Icon
 import xyz.t3500000.tether.look.LocalCovered
+import xyz.t3500000.tether.look.LocalMine
+import xyz.t3500000.tether.look.LongRows
+import xyz.t3500000.tether.look.MainButton
+import xyz.t3500000.tether.look.Middle
+import xyz.t3500000.tether.look.Note
+import xyz.t3500000.tether.look.Nothing
+import xyz.t3500000.tether.look.Page
+import xyz.t3500000.tether.look.RowButton
+import xyz.t3500000.tether.look.SearchField
+import xyz.t3500000.tether.look.Segments
+import xyz.t3500000.tether.look.Shade
+import xyz.t3500000.tether.look.Sheet
 import xyz.t3500000.tether.look.Sign
+import xyz.t3500000.tether.look.SignButton
+import xyz.t3500000.tether.look.TickRow
+import xyz.t3500000.tether.look.look
 import xyz.t3500000.tether.toast
 import xyz.t3500000.tether.writeTo
 
@@ -165,9 +179,8 @@ private fun saveInto(context: Context, folder: Uri, attachment: Attachment, from
 }
 
 /** A found message's words, with those that were searched for standing out. */
-@Composable
-private fun marked(pieces: List<Piece>): AnnotatedString {
-    val style = SpanStyle(MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold)
+private fun marked(pieces: List<Piece>, colour: Color): AnnotatedString {
+    val style = SpanStyle(colour, fontWeight = FontWeight.Bold)
     return buildAnnotatedString { pieces.forEach { if (it.hit) withStyle(style) { append(it.text) } else append(it.text) } }
 }
 
@@ -176,70 +189,61 @@ private fun marked(pieces: List<Piece>): AnnotatedString {
 internal fun HitRow(tether: Tether, hit: Hit, chat: Conversation?, onClick: () -> Unit) {
     val message = hit.message
     val sender = if (message.outgoing) "You" else message.senderUsername
-    val dim = MaterialTheme.colorScheme.onSurfaceVariant
+    val name = chat?.title ?: message.senderUsername
     Row(
-        Modifier.fillMaxWidth().clickable(onClickLabel = "show it in the chat", onClick = onClick).padding(horizontal = 16.dp, vertical = 10.dp),
-        horizontalArrangement = Arrangement.spacedBy(16.dp),
+        Modifier.padding(horizontal = 8.dp).fillMaxWidth().clip(RoundedCornerShape(14.dp))
+            .clickable(onClickLabel = "show it in the chat", onClick = onClick).padding(horizontal = 10.dp, vertical = 8.dp),
+        Arrangement.spacedBy(13.dp),
     ) {
         // Its words line up with the chats' above it.
-        Box(Modifier.width(52.dp), Alignment.TopCenter) {
-            if (chat != null) Avatar(chat.title, 40.dp, rememberPicture(tether, pictureId(chat)))
-            else Avatar(message.senderUsername, 40.dp, rememberPicture(tether, message.senderUserId))
+        Box(Modifier.width(46.dp), Alignment.TopCenter) {
+            Avatar(name, 38.dp, rememberPicture(tether, if (chat != null) pictureId(chat) else message.senderUserId))
         }
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Column(Modifier.weight(1f), Arrangement.spacedBy(1.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    chat?.title ?: sender,
-                    Modifier.weight(1f),
-                    style = MaterialTheme.typography.bodyLarge,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    briefTime(LocalContext.current, message.sentAt),
-                    Modifier.padding(start = 8.dp),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = dim,
-                )
+                Text(chat?.title ?: sender, Modifier.weight(1f), style = hitName, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(briefTime(LocalContext.current, message.sentAt), Modifier.padding(start = 8.dp), Shade.faint, style = look(12.0))
             }
-            val words = marked(hit.snippet)
+            val words = marked(hit.snippet, Hues.of(name).line)
             Text(
                 // In a list of chats, whose words they are too, unless that's plain.
                 if (chat != null && sender != chat.title) buildAnnotatedString { append("$sender: "); append(words) } else words,
-                style = MaterialTheme.typography.bodyMedium,
-                color = dim,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
+                color = Shade.dim, style = look(14.0), maxLines = 2, overflow = TextOverflow.Ellipsis,
             )
         }
     }
 }
 
+private val hitName = look(15.5, FontWeight.SemiBold)
+
 /** One chat's messages, by the words in them. */
 @Composable
 fun SearchChatPage(tether: Tether, client: TetherClient, conversationId: String, onBack: () -> Unit, onShow: (String) -> Unit) {
     var search by rememberSaveable { mutableStateOf("") }
-    // Null while looking.
-    var hits by remember { mutableStateOf<List<Hit>?>(emptyList()) }
+    // Null before anything was looked for.
+    var hits by remember { mutableStateOf<List<Hit>?>(null) }
     val title = remember { runCatching { client.conversation(conversationId).title }.getOrDefault("") }
     val focus = remember { FocusRequester() }
     LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
     LaunchedEffect(search) {
         if (search.isBlank()) {
-            hits = emptyList()
+            hits = null
             return@LaunchedEffect
         }
         // Not for every letter.
         delay(150)
         hits = withContext(Dispatchers.IO) { runCatching { client.search(search, conversationId, HITS) }.getOrDefault(emptyList()) }
     }
-    Page("Search in $title", onBack) { padding ->
-        Column(Modifier.fillMaxSize().padding(padding)) {
-            SearchBox(search, "Words in a message", focus) { search = it }
-            LazyColumn(Modifier.fillMaxSize()) {
-                items(hits.orEmpty(), key = { it.message.id }) { hit -> HitRow(tether, hit, null) { onShow(hit.message.id) } }
-                if (hits?.isEmpty() == true && search.isNotBlank()) item { Nothing("No messages with “${search.trim()}”.") }
+    Page("Search", onBack) { padding ->
+        Column(Modifier.fillMaxSize()) {
+            Above(padding) { SearchField(search, "Words in a message", Modifier.focusRequester(focus)) { search = it } }
+            LongRows(padding) {
+                val found = hits
+                when {
+                    found == null -> item { Nothing("Search in $title", Sign.Search, "Find a message by the words in it.") }
+                    found.isEmpty() -> item { Nothing("Nothing Found", Sign.Search, "No message here has “${search.trim()}” in it.") }
+                    else -> items(found, key = { it.message.id }) { hit -> HitRow(tether, hit, null) { onShow(hit.message.id) } }
+                }
             }
         }
     }
@@ -247,17 +251,6 @@ fun SearchChatPage(tether: Tether, client: TetherClient, conversationId: String,
 
 /** At most this many messages for one search. */
 internal const val HITS = 200u
-
-/** Says there's nothing on a page, in the middle of it. */
-@Composable
-internal fun Nothing(text: String) {
-    Text(
-        text,
-        Modifier.fillMaxWidth().padding(32.dp),
-        textAlign = TextAlign.Center,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-    )
-}
 
 /** Everything that was sent in a chat besides words: photos and videos, files, and links. */
 @Composable
@@ -275,22 +268,17 @@ fun SharedPage(
     /** Held down, or its three dots tapped: what can be done with it. */
     var holding by remember { mutableStateOf<Message?>(null) }
     Page("Photos, Files and Links", onBack) { padding ->
-        Column(Modifier.fillMaxSize().padding(padding)) {
-            PrimaryTabRow(pager.currentPage) {
-                listOf("Photos", "Files", "Links").forEachIndexed { index, name ->
-                    Tab(
-                        pager.currentPage == index,
-                        { scope.launch { pager.animateScrollToPage(index) } },
-                        text = { Text(name) },
-                        unselectedContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+        Column(Modifier.fillMaxSize()) {
+            Above(padding) {
+                Segments(listOf("Photos", "Files", "Links"), pager.currentPage, Modifier.align(Alignment.CenterHorizontally).widthIn(max = 480.dp)) {
+                    scope.launch { pager.animateScrollToPage(it) }
                 }
             }
             HorizontalPager(pager, Modifier.fillMaxSize(), key = { it }) { page ->
                 when (page) {
-                    0 -> Photos(client, conversationId, onHold = { holding = it }) { all, one -> viewing = all to one }
-                    1 -> SharedFiles(client, conversationId) { holding = it }
-                    else -> Links(client, conversationId, onShow)
+                    0 -> Photos(client, conversationId, padding, onHold = { holding = it }) { all, one -> viewing = all to one }
+                    1 -> SharedFiles(client, conversationId, padding) { holding = it }
+                    else -> Links(client, conversationId, padding, onShow)
                 }
             }
         }
@@ -301,15 +289,17 @@ fun SharedPage(
     holding?.let { message ->
         val attachment = (message.body as? MessageBody.Attachment)?.attachment
         val context = LocalContext.current
-        BottomSheet({ holding = null }) { close ->
-            SheetRow("Show in Chat", Sign.MessageSquare) { close { onShow(message.id) } }
-            SheetRow("Forward…", Sign.Forward) { close { onForward(listOf(message.id)) } }
-            if (attachment != null) {
-                SheetRow("Save", Sign.Download) { close { save(listOf(attachment)) } }
-                SheetRow("Share…", Sign.Share2) {
-                    close {
-                        scope.launch {
-                            runCatching { Files.share(context, client, listOf(attachment)) }.onFailure { toast(context, "Couldn't share it.") }
+        Sheet({ holding = null }) { close ->
+            Bunch {
+                RowButton("Show in Chat", Sign.MessageSquare) { close { onShow(message.id) } }
+                RowButton("Forward…", Sign.Forward) { close { onForward(listOf(message.id)) } }
+                if (attachment != null) {
+                    RowButton("Save", Sign.Download) { close { save(listOf(attachment)) } }
+                    RowButton("Share…", Sign.Share2) {
+                        close {
+                            scope.launch {
+                                runCatching { Files.share(context, client, listOf(attachment)) }.onFailure { toast(context, "Couldn't share it.") }
+                            }
                         }
                     }
                 }
@@ -317,6 +307,11 @@ fun SharedPage(
         }
     }
 }
+
+/** One of the three has nothing in it. */
+@Composable
+private fun NoneYet(padding: PaddingValues, kind: String, sign: Sign) =
+    Middle(padding) { Nothing("No $kind", sign, "Those sent in this chat show up here.") }
 
 /** Reads more of a list as it's scrolled to its end. */
 @Composable
@@ -335,7 +330,7 @@ private class Paged<T> {
     /** Null until the first have been read. */
     var items by mutableStateOf<List<T>?>(null)
     var done by mutableStateOf(false)
-    var wanted by mutableStateOf(0)
+    var wanted by mutableIntStateOf(0)
 
     /** This one is on screen: near the end, read on. */
     fun showing(index: Int) {
@@ -355,35 +350,35 @@ private fun monthName(context: Context, milliseconds: Long): String {
     return DateUtils.formatDateTime(context, milliseconds, flags or if (year) DateUtils.FORMAT_NO_YEAR else DateUtils.FORMAT_SHOW_YEAR)
 }
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun Photos(client: TetherClient, conversationId: String, onHold: (Message) -> Unit, onOpen: (List<Sight>, Sight) -> Unit) {
+private fun Photos(
+    client: TetherClient, conversationId: String, padding: PaddingValues, onHold: (Message) -> Unit, onOpen: (List<Sight>, Sight) -> Unit,
+) {
     val context = LocalContext.current
     val paged = rememberPaged(conversationId, Message::receivedAt) { client.shared(conversationId, SharedKind.MEDIA, it, Paged.PAGE.toUInt()) }
     val messages = paged.items ?: return
-    if (messages.isEmpty()) return Nothing("Photos and videos sent in this chat show up here.")
+    if (messages.isEmpty()) return NoneYet(padding, "Photos and Videos", Sign.Images)
     val months = remember(messages) { messages.groupBy { monthName(context, it.sentAt) } }
+    val direction = LocalLayoutDirection.current
     LazyVerticalGrid(
         GridCells.Adaptive(108.dp),
         Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(4.dp),
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
+        contentPadding = PaddingValues(
+            start = padding.calculateStartPadding(direction) + 3.dp, end = padding.calculateEndPadding(direction) + 3.dp,
+            bottom = padding.calculateBottomPadding() + 3.dp,
+        ),
+        horizontalArrangement = Arrangement.spacedBy(3.dp),
+        verticalArrangement = Arrangement.spacedBy(3.dp),
     ) {
         months.forEach { (month, those) ->
             item("month $month", { GridItemSpan(maxLineSpan) }) {
-                Text(
-                    month,
-                    Modifier.padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 4.dp),
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.primary,
-                )
+                Heading(month, Modifier.padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 4.dp))
             }
             items(those, key = { it.id }) { message ->
                 LaunchedEffect(Unit) { paged.showing(messages.indexOf(message)) }
                 val attachment = (message.body as MessageBody.Attachment).attachment
                 Box(
-                    Modifier.aspectRatio(1f).clip(RoundedCornerShape(6.dp)).background(MaterialTheme.colorScheme.surfaceVariant)
+                    Modifier.aspectRatio(1f).clip(RoundedCornerShape(5.dp)).background(Shade.higher)
                         .combinedClickable(onLongClickLabel = "open its menu", onLongClick = { onHold(message) }) {
                             // Too big to look at here: what can be done with it instead.
                             if (attachment.viewable) onOpen(sightsIn(messages), Sight(attachment, message)) else onHold(message)
@@ -407,23 +402,40 @@ internal fun SmallPicture(client: TetherClient, attachment: Attachment) {
 }
 
 @Composable
-private fun SharedFiles(client: TetherClient, conversationId: String, onHold: (Message) -> Unit) {
+private fun SharedFiles(client: TetherClient, conversationId: String, padding: PaddingValues, onHold: (Message) -> Unit) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+    /** The one that's on its way to another app, and how many percent of it are here. */
+    var opening by remember { mutableStateOf<Attachment?>(null) }
+    var here by remember { mutableStateOf<UByte?>(null) }
+    LaunchedEffect(opening) {
+        here = null
+        val attachment = opening ?: return@LaunchedEffect
+        delay(600)
+        while (true) {
+            here = client.downloaded(attachment)
+            delay(200)
+        }
+    }
     val paged = rememberPaged(conversationId, Message::receivedAt) { client.shared(conversationId, SharedKind.FILES, it, Paged.PAGE.toUInt()) }
     val messages = paged.items ?: return
-    if (messages.isEmpty()) return Nothing("Files sent in this chat show up here.")
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(vertical = 8.dp)) {
+    if (messages.isEmpty()) return NoneYet(padding, "Files", Sign.FileText)
+    LongRows(padding) {
         items(messages, key = { it.id }) { message ->
             LaunchedEffect(Unit) { paged.showing(messages.indexOf(message)) }
             val attachment = (message.body as MessageBody.Attachment).attachment
+            val busy = opening?.fileId == attachment.fileId
+            val size = size(attachment.size)
             SharedRow(
-                { Icon(Sign.FileText, null, tint = MaterialTheme.colorScheme.primary) },
-                attachment.name,
-                "${size(attachment.size)} · ${from(message)}",
-                onMore = { onHold(message) },
+                Sign.FileText, attachment.name,
+                here?.takeIf { busy }?.let { "$it% of $size" } ?: "$size · ${from(message)}",
+                busy, onMore = { onHold(message) },
             ) {
-                scope.launch { openFile(context, client, attachment) }
+                // A big one takes a while to get here: not twice.
+                if (opening == null) scope.launch {
+                    opening = attachment
+                    try { openFile(context, client, attachment) } finally { opening = null }
+                }
             }
         }
     }
@@ -443,59 +455,60 @@ private fun from(message: Message): String =
     "${if (message.outgoing) "You" else message.senderUsername}, ${briefTime(LocalContext.current, message.sentAt)}"
 
 @Composable
-private fun Links(client: TetherClient, conversationId: String, onShow: (String) -> Unit) {
+private fun Links(client: TetherClient, conversationId: String, padding: PaddingValues, onShow: (String) -> Unit) {
     val uris = LocalUriHandler.current
     val scope = rememberCoroutineScope()
     val clipboard = LocalClipboard.current
     var holding by remember { mutableStateOf<SharedLink?>(null) }
     val paged = rememberPaged<SharedLink>(conversationId, { it.message.receivedAt }) { client.sharedLinks(conversationId, it, Paged.PAGE.toUInt()) }
     val links = paged.items ?: return
-    if (links.isEmpty()) return Nothing("Links sent in this chat show up here.")
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(vertical = 8.dp)) {
+    if (links.isEmpty()) return NoneYet(padding, "Links", Sign.Link)
+    LongRows(padding) {
         items(links.size) { index ->
             LaunchedEffect(Unit) { paged.showing(index) }
             val link = links[index]
             val address = link.url.substringAfter("://").removePrefix("www.").trimEnd('/')
             SharedRow(
-                { Icon(Sign.Link, null, tint = MaterialTheme.colorScheme.primary) },
-                link.title ?: address,
+                Sign.Link, link.title ?: address,
                 if (link.title != null) "$address · ${from(link.message)}" else from(link.message),
                 onMore = { holding = link },
             ) { runCatching { uris.openUri(link.url) } }
         }
     }
     holding?.let { link ->
-        BottomSheet({ holding = null }) { close ->
-            SheetRow("Show in Chat", Sign.MessageSquare) { close { onShow(link.message.id) } }
-            SheetRow("Copy Link", Sign.Copy) {
-                close { scope.launch { clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("Link", link.url))) } }
+        Sheet({ holding = null }) { close ->
+            Bunch {
+                RowButton("Show in Chat", Sign.MessageSquare) { close { onShow(link.message.id) } }
+                RowButton("Copy Link", Sign.Copy) {
+                    close { scope.launch { clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("Link", link.url))) } }
+                }
             }
         }
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
+/** A file or a link: what it is, and whose. */
 @Composable
-private fun SharedRow(icon: @Composable () -> Unit, name: String, detail: String, onMore: () -> Unit, onClick: () -> Unit) {
+private fun SharedRow(sign: Sign, name: String, detail: String, busy: Boolean = false, onMore: () -> Unit, onClick: () -> Unit) {
+    val mine = LocalMine.current
     Row(
-        Modifier.fillMaxWidth().combinedClickable(onLongClickLabel = "open its menu", onLongClick = onMore, onClick = onClick).padding(start = 16.dp, top = 6.dp, bottom = 6.dp, end = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(16.dp),
+        Modifier.padding(horizontal = 8.dp).fillMaxWidth().clip(RoundedCornerShape(12.dp))
+            .combinedClickable(onLongClickLabel = "open its menu", onLongClick = onMore, onClick = onClick)
+            .padding(start = 10.dp, top = 7.dp, bottom = 7.dp),
+        Arrangement.spacedBy(12.dp),
+        Alignment.CenterVertically,
     ) {
-        Surface(Modifier.size(44.dp), RoundedCornerShape(12.dp), MaterialTheme.colorScheme.surfaceContainerHigh) {
-            Box(contentAlignment = Alignment.Center) { icon() }
+        Box(Modifier.size(40.dp).background(mine.middle, RoundedCornerShape(10.dp)), Alignment.Center) {
+            Icon(sign, null, tint = mine.line, across = 20.dp)
         }
         Column(Modifier.weight(1f)) {
-            Text(name, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
-            Text(
-                detail,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            Text(name, style = look(15.5, FontWeight.Medium), maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
+            Text(detail, color = Shade.dim, style = look(13.0), maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        IconButton(onMore) { Icon(Sign.EllipsisVertical, "More", tint = MaterialTheme.colorScheme.onSurfaceVariant) }
+        // One that's here already opens at once.
+        val slow by produceState(false, busy) { value = false; if (busy) { delay(300); value = true } }
+        if (slow) Box(Modifier.size(42.dp), Alignment.Center) { CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp) }
+        else SignButton("More", Sign.EllipsisVertical, tint = Shade.dim, onClick = onMore)
     }
 }
 
@@ -522,7 +535,7 @@ fun ForwardPage(tether: Tether, client: TetherClient, conversationId: String, me
             }.await()
             busy = false
             if (failed.isEmpty()) {
-                toast(context, if (chosen.size == 1) "Sent to ${chosen.first().title}." else "Sent to ${chosen.size} chats.")
+                toast(context, if (chosen.size == 1) "Sent to ${chosen.first().title}" else "Sent to ${chosen.size} chats")
                 onBack()
             } else {
                 chosen = failed
@@ -533,61 +546,27 @@ fun ForwardPage(tether: Tether, client: TetherClient, conversationId: String, me
     Page(
         "Forward to…",
         onBack,
-        bottom = {
-            Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                if (chosen.size > 1) {
-                    Text(
-                        chosen.joinToString(", ") { it.title },
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                Button(::send, Modifier.fillMaxWidth(), enabled = chosen.isNotEmpty() && !busy) {
-                    Text(
-                        when {
-                            busy -> "Sending…"
-                            chosen.size == 1 -> "Send to ${chosen.first().title}"
-                            chosen.size > 1 -> "Send to ${chosen.size} Chats"
-                            else -> "Send"
-                        },
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
+        foot = {
+            error?.let { Note(it, colour = Shade.bad) }
+            Ticked(chosen.map { it.title })
+            MainButton(
+                if (chosen.size > 1) "Send to ${chosen.size}" else "Send", Modifier.fillMaxWidth(),
+                enabled = chosen.isNotEmpty(), busy = busy, onClick = ::send,
+            )
         },
     ) { padding ->
-        Column(Modifier.fillMaxSize().padding(padding)) {
-            val all = chats ?: return@Column
-            if (all.size > 6) SearchBox(search, "Search") { search = it }
-            val found = matching(all, search)
-            LazyColumn(Modifier.fillMaxSize()) {
+        Column(Modifier.fillMaxSize()) {
+            Above(padding) { SearchField(search, "Search") { search = it } }
+            val found = matching(chats.orEmpty(), search)
+            LongRows(padding) {
                 items(found, key = { it.id }) { chat ->
                     val on = chosen.any { it.id == chat.id }
                     TickRow(chat.title, rememberPicture(tether, pictureId(chat)), on, enabled = !busy) {
                         chosen = if (on) chosen.filter { it.id != chat.id } else chosen + chat
                     }
                 }
-                if (found.isEmpty()) item { Nothing("No chats found.") }
+                if (found.isEmpty() && search.isNotBlank()) item(key = "nobody") { NobodyFound(search) }
             }
         }
-    }
-}
-
-/** Someone, or a chat, to tick. */
-@Composable
-internal fun TickRow(name: String, picture: androidx.compose.ui.graphics.ImageBitmap?, on: Boolean, enabled: Boolean = true, onChange: () -> Unit) {
-    Row(
-        Modifier.fillMaxWidth().toggleable(on, enabled, Role.Checkbox) { onChange() }.padding(start = 24.dp, end = 12.dp, top = 6.dp, bottom = 6.dp)
-            .semantics(mergeDescendants = true) { contentDescription = name },
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(16.dp),
-    ) {
-        Avatar(name, 40.dp, picture)
-        Text(name, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        Checkbox(on, null, Modifier.padding(12.dp), enabled = enabled)
     }
 }

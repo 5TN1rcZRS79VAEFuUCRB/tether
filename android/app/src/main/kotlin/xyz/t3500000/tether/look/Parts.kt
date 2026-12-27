@@ -33,6 +33,7 @@ import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -41,6 +42,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
@@ -278,6 +281,8 @@ fun Field(
     prompt: String,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
+    /** What it's for, where the prompt is an example. */
+    says: String = prompt,
     problem: String? = null,
     note: String? = null,
     lines: Int = 1,
@@ -294,7 +299,7 @@ fun Field(
         BasicTextField(
             value, onValue,
             modifier.fillMaxWidth().semantics {
-                contentDescription = prompt
+                contentDescription = says
                 if (problem != null) error(problem)
             },
             enabled = enabled,
@@ -335,6 +340,14 @@ fun Field(
 
 private val fieldShape = RoundedCornerShape(11.dp)
 
+/** Where a page is there to write something: the keyboard comes along with it. */
+@Composable
+fun Modifier.focusedAtOnce(): Modifier {
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
+    return focusRequester(focus)
+}
+
 /** The same, where nobody asks where the cursor is. */
 @Composable
 fun Field(
@@ -343,6 +356,7 @@ fun Field(
     prompt: String,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
+    says: String = prompt,
     problem: String? = null,
     note: String? = null,
     lines: Int = 1,
@@ -362,7 +376,7 @@ fun Field(
             field = it
             if (it.text != value) onValue(it.text)
         },
-        prompt, modifier, enabled, problem, note, lines, style, options, actions, seen, before, after,
+        prompt, modifier, enabled, says, problem, note, lines, style, options, actions, seen, before, after,
     )
 }
 

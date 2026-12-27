@@ -18,6 +18,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.layout.Arrangement
@@ -57,6 +59,8 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -119,6 +123,7 @@ internal class RowActions(
     val share: (List<Attachment>) -> Unit,
     val resend: (List<String>) -> Unit,
     val discard: (List<String>) -> Unit,
+    val report: (Message) -> Unit,
     val join: (String, Boolean) -> Unit,
     val callBack: (Boolean) -> Unit,
 )
@@ -341,18 +346,19 @@ private fun Said(
                         Text(clockTime(message.sentAt), Modifier.alignByBaseline(), Shade.faint, style = smallWords, maxLines = 1)
                     }
                 }
-                message.reply?.let { quote -> Quoted(tether, client, quote, now) { actions.quote(quote.messageId) } }
+                val held = Modifier.heldToo(::openMenu)
+                message.reply?.let { quote -> Box(held) { Quoted(tether, client, quote, now) { actions.quote(quote.messageId) } } }
                 CompositionLocalProvider(LocalSpeaker provides hue) {
                     when (body) {
                         is MessageBody.Text if editing ->
                             EditBox(body.text, { actions.saveEdit(message, it) }, actions.cancelEdit)
-                        is MessageBody.Text -> {
+                        is MessageBody.Text -> Column(held, Arrangement.spacedBy(2.dp)) {
                             FormattedText(body.text)
                             message.link?.let { LinkCard(client, it) }
                         }
                         is MessageBody.Attachment if shown.album != null -> AlbumView(client, shown.album, actions.save, ::openMenu)
                         is MessageBody.Attachment ->
-                            if (body.attachment.voice) VoiceMessage(client, body.attachment)
+                            if (body.attachment.voice) Box(held) { VoiceMessage(client, body.attachment) }
                             else AttachmentView(client, message, body.attachment, { actions.save(listOf(body.attachment)) }, ::openMenu)
                         is MessageBody.Deleted -> Text(
                             if (shown.deleted > 1) "${shown.deleted} messages deleted" else "Message deleted",
@@ -414,6 +420,27 @@ private fun Said(
         if (pull.any) PullSign(pull, turn, Modifier.align(Alignment.CenterStart))
     }
     MessageSheets(client, shown, now, answerable, unsent, menu, { menu = it }, actions)
+}
+
+/** For what only knows taps: held, a link opens the message's menu like the rest of it, and not what it leads to. */
+private fun Modifier.heldToo(onHold: () -> Unit): Modifier = pointerInput(Unit) {
+    awaitEachGesture {
+        val down = awaitFirstDown(requireUnconsumed = false)
+        // Not on such a thing: the message hears of that itself.
+        if (!down.isConsumed) return@awaitEachGesture
+        val gone = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
+            do {
+                val finger = awaitPointerEvent(PointerEventPass.Initial).changes.singleOrNull()
+            } while (finger != null && finger.pressed && (finger.position - down.position).getDistance() < viewConfiguration.touchSlop)
+        }
+        if (gone != null) return@awaitEachGesture
+        onHold()
+        // And it doesn't hear that the finger is lifted.
+        do {
+            val event = awaitPointerEvent(PointerEventPass.Initial)
+            event.changes.forEach { it.consume() }
+        } while (event.changes.any { it.pressed })
+    }
 }
 
 /** Jumped to: marked for a moment. */
@@ -593,6 +620,7 @@ private fun MessageSheets(
                     if (editable(message)) RowButton("Edit", Sign.Pencil) { close { actions.edit(message) } }
                     RowButton("Delete", Sign.Trash2, colour = Shade.bad) { close { actions.delete(shown.all) } }
                 }
+                if (!message.outgoing) RowButton("Report…", Sign.MessageSquareWarning) { close { actions.report(message) } }
             }
         }
     }

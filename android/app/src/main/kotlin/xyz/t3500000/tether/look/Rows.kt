@@ -5,6 +5,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
@@ -14,12 +15,15 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.calculateEndPadding
+import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.exclude
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.onConsumedWindowInsetsChanged
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
@@ -27,6 +31,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
@@ -36,6 +44,10 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -43,11 +55,15 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.coerceAtLeast
 import androidx.compose.ui.unit.dp
 
 // What pages and sheets are made of: a head, rows in bunches on a ground of
@@ -57,6 +73,9 @@ import androidx.compose.ui.unit.dp
 enum class Ground(val under: Color, val row: Color, val button: Color, val edge: Color) {
     /** A page by itself. */
     Page(Shade.side, Shade.up, Shade.higher, Shade.highest),
+
+    /** A page beside the list of chats, which it stands out from. */
+    Beside(Shade.ground, Shade.up, Shade.higher, Shade.highest),
 
     /** A sheet or a question over the rest. */
     Window(Shade.up, Shade.higher, Shade.higher, Shade.highest),
@@ -78,22 +97,28 @@ fun Page(
     onBack: () -> Unit,
     actions: @Composable RowScope.() -> Unit = {},
     foot: (@Composable ColumnScope.() -> Unit)? = null,
+    /** Off where what's on it says what it's about. */
+    titled: Boolean = true,
     content: @Composable (PaddingValues) -> Unit,
 ) {
-    Column(Modifier.fillMaxSize().background(Shade.side).imePadding()) {
+    val sides = WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom).exclude(WindowInsets.ime)
+    // Beside something else, only what's on its own side.
+    var edges by remember { mutableStateOf(sides) }
+    Column(
+        Modifier.fillMaxSize().background(LocalGround.current.under).semantics { paneTitle = title }
+            .onConsumedWindowInsetsChanged { edges = sides.exclude(it) }.imePadding(),
+    ) {
         Row(
             Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
                 .padding(start = 6.dp, end = 8.dp, top = 8.dp, bottom = 6.dp).heightIn(min = 44.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             SignButton("Back", Sign.ArrowLeft, onClick = onBack)
-            Text(
-                title, Modifier.weight(1f).padding(horizontal = 4.dp).semantics { heading() },
-                style = title(19.0), maxLines = 1, overflow = TextOverflow.Ellipsis,
-            )
+            Box(Modifier.weight(1f).padding(horizontal = 4.dp)) {
+                if (titled) Text(title, Modifier.semantics { heading() }, style = title(19.0), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
             actions()
         }
-        val edges = WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom).exclude(WindowInsets.ime)
         Box(Modifier.weight(1f).fillMaxWidth(), Alignment.TopCenter) {
             content(if (foot == null) edges.asPaddingValues() else edges.only(WindowInsetsSides.Horizontal).asPaddingValues())
         }
@@ -120,13 +145,64 @@ fun Rows(padding: PaddingValues, content: @Composable ColumnScope.() -> Unit) {
     }
 }
 
-/** Rows that belong together, with what they're about above, and what there's to say about them below. */
+/** Only something in the middle: what's missing, or what's done. */
 @Composable
-fun Bunch(title: String? = null, note: String? = null, content: @Composable ColumnScope.() -> Unit) {
+fun Middle(padding: PaddingValues, content: @Composable ColumnScope.() -> Unit) = Column(
+    Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(padding), Arrangement.Center, Alignment.CenterHorizontally, content,
+)
+
+/** Many rows, made as they're scrolled to. They scroll from the very edge of a wide screen, too. */
+@Composable
+fun LongRows(
+    padding: PaddingValues,
+    modifier: Modifier = Modifier,
+    state: LazyListState = rememberLazyListState(),
+    content: LazyListScope.() -> Unit,
+) = BoxWithConstraints(modifier.fillMaxSize()) {
+    LazyColumn(Modifier.fillMaxSize(), state, inTheMiddle(padding, maxWidth, bottom = 12.dp), content = content)
+}
+
+/** Something else among many rows, with as much room round it as between bunches. */
+fun LazyListScope.among(key: Any, content: @Composable ColumnScope.() -> Unit) = item(key) {
+    Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 12.dp), content = content)
+}
+
+/** What the next of many rows are about. */
+fun LazyListScope.heading(text: String) = item("heading $text") {
+    Heading(text, Modifier.padding(start = 18.dp, end = 18.dp, top = 12.dp, bottom = 6.dp))
+}
+
+/** What stays above many rows: what to search for in them, or which ones to show. */
+@Composable
+fun Above(padding: PaddingValues, content: @Composable ColumnScope.() -> Unit) = BoxWithConstraints(Modifier.fillMaxWidth()) {
+    val direction = LocalLayoutDirection.current
+    val room = inTheMiddle(padding, maxWidth, bottom = 0.dp)
+    Column(
+        Modifier.fillMaxWidth().padding(
+            start = room.calculateStartPadding(direction) + 18.dp, end = room.calculateEndPadding(direction) + 18.dp, top = 4.dp, bottom = 8.dp,
+        ),
+        content = content,
+    )
+}
+
+/** The room beside something on a page that has this much [across], and [bottom] more below it. */
+@Composable
+private fun inTheMiddle(padding: PaddingValues, across: Dp, bottom: Dp): PaddingValues {
+    val direction = LocalLayoutDirection.current
+    val start = padding.calculateStartPadding(direction)
+    val end = padding.calculateEndPadding(direction)
+    val aside = ((across - start - end - widest) / 2).coerceAtLeast(0.dp)
+    return PaddingValues(start = start + aside, end = end + aside, bottom = padding.calculateBottomPadding() + bottom)
+}
+
+/** Rows that belong together, with what they're about above, and below what went wrong and what else there's to say. */
+@Composable
+fun Bunch(title: String? = null, note: String? = null, problem: String? = null, content: @Composable ColumnScope.() -> Unit) {
     Column(Modifier.fillMaxWidth(), Arrangement.spacedBy(9.dp)) {
         if (title != null) Heading(title)
         // The ground between them is the line.
         Column(Modifier.clip(RoundedCornerShape(14.dp)), Arrangement.spacedBy(1.5.dp), content = content)
+        if (problem != null) Note(problem, colour = Shade.bad)
         if (note != null) Note(note)
     }
 }
@@ -179,6 +255,8 @@ fun RowButton(
     colour: Color = Shade.ink,
     /** To another page. */
     goes: Boolean = false,
+    /** To something outside of Tether. */
+    leaves: Boolean = false,
     enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
@@ -187,16 +265,17 @@ fun RowButton(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         RowWords(title, sign, detail, value, colour)
-        if (goes) Icon(Sign.ChevronRight, null, Modifier.padding(start = 10.dp), Shade.faint, 18.dp)
+        val end = if (goes) Sign.ChevronRight else if (leaves) Sign.ExternalLink else null
+        if (end != null) Icon(end, null, Modifier.padding(start = 10.dp), Shade.faint, 18.dp)
     }
 }
 
 /** What a bunch of rows is about, to tap. */
 @Composable
-fun MainRow(title: String, sign: Sign? = null, onClick: () -> Unit) {
+fun MainRow(title: String, sign: Sign? = null, enabled: Boolean = true, onClick: () -> Unit) {
     val mine = LocalMine.current
     Row(
-        Modifier.clickable(role = Role.Button, onClick = onClick).row(mine.middle),
+        Modifier.clickable(enabled = enabled, role = Role.Button, onClick = onClick).row(mine.middle).alpha(if (enabled) 1f else 0.45f),
         Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
         Alignment.CenterVertically,
     ) {

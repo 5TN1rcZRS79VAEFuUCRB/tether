@@ -109,6 +109,8 @@ internal fun Composer(
     /** Pictures and files pasted, dropped here, or from the keyboard, as GIFs are, go there too. */
     picks: Picks,
     onLook: (Outgoing) -> Unit,
+    /** There are messages, whose line ends here. */
+    begun: Boolean,
     enabled: Boolean,
     /** Who it goes to. */
     to: String?,
@@ -142,7 +144,8 @@ internal fun Composer(
         if (replies > 0) runCatching { focus.requestFocus() }
     }
     Column(
-        Modifier.fillMaxWidth().besideTheEdges().strandEnd(mine, 13f + YOU / 2).padding(end = 10.dp, top = 4.dp, bottom = 8.dp),
+        Modifier.fillMaxWidth().besideTheEdges().then(if (begun) Modifier.strandEnd(mine, 13f + YOU / 2) else Modifier)
+            .padding(end = 10.dp, top = 4.dp, bottom = 8.dp),
         Arrangement.spacedBy(6.dp),
     ) {
         val beside = Modifier.padding(start = Strand.WORDS.dp)

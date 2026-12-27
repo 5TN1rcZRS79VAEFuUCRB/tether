@@ -31,6 +31,12 @@ object Hues {
 
     fun of(name: String): Hue = known[name] ?: others.getOrPut(name) { Hue.of(hueOf(name).toInt()) }
 
+    /** Those of an account that was here before, too. */
+    fun forget() {
+        known = emptyMap()
+        others.clear()
+    }
+
     /**
      * Gives them out to everybody in these chats, and to the groups. New
      * pictures are looked at here, so it can take a moment.

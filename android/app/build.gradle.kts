@@ -140,10 +140,22 @@ val coreBindings by tasks.registering(Exec::class) {
 }
 
 // The letters are the iPhone app's (design/fonts makes them), under names that Android takes.
+// Their licence and the signs' come along, for the page that shows them.
 val letters by tasks.registering(Copy::class) {
-    from(repo.resolve("ios/Tether/Look/Fonts")) { include("*.ttf") }
-    into(lettersOut.map { it.dir("font") })
-    rename { it.replace("BricolageGrotesque-", "bricolage_").lowercase() }
+    into(lettersOut)
+    from(repo.resolve("ios/Tether/Look/Fonts")) {
+        include("*.ttf")
+        into("font")
+        rename { it.replace("BricolageGrotesque-", "bricolage_").lowercase() }
+    }
+    from(repo.resolve("ios/Tether/Look/Fonts/OFL.txt")) {
+        into("raw")
+        rename { "ofl.txt" }
+    }
+    from(repo.resolve("design/icons/LICENSE-Lucide.txt")) {
+        into("raw")
+        rename { "license_lucide.txt" }
+    }
 }
 
 tasks.named("preBuild") { dependsOn(coreBindings, letters) }

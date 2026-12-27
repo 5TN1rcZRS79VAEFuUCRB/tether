@@ -13,7 +13,10 @@ import androidx.core.content.edit
 /** What can be chosen about how Tether looks. It's kept on this phone. */
 object Looks {
     private var kept: SharedPreferences? = null
-    private var calm by mutableStateOf(false)
+
+    /** The phone's own animations are off. */
+    var calm by mutableStateOf(false)
+        private set
     private var movingState by mutableStateOf(true)
     private var strungState by mutableStateOf(true)
 
@@ -36,11 +39,18 @@ object Looks {
     /** Nothing moves by itself: chosen here, or because the phone's animations are off. */
     val still get() = calm || !movingState
 
+    /**
+     * Before anything is drawn. Each state here, and of who has which colour,
+     * has to be made by then: a page can't read one that another thread makes
+     * while it's being drawn.
+     */
     fun open(context: Context) {
         kept = context.getSharedPreferences("look", Context.MODE_PRIVATE).also {
             strungState = it.getBoolean(LINE, true)
             movingState = it.getBoolean(MOVEMENT, true)
         }
+        follow(context)
+        Hues.forget()
     }
 
     /** What the phone is set to, whenever Tether comes back on the screen. */

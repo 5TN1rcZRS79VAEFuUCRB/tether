@@ -391,6 +391,15 @@ class Tether(private val app: Application) {
         signedIn(recoverAccount(config, username.trim(), recoveryKey, deviceName, "android"))
     }
 
+    /** Another username for you. */
+    suspend fun rename(username: String) {
+        val client = clientState.value ?: return
+        client.changeUsername(username)
+        me.value = client.account()
+        // It has a colour of its own.
+        readChats()
+    }
+
     /** Delete the account, everywhere, and everything of it on this phone. */
     suspend fun deleteAccount(username: String) {
         clientState.value?.deleteAccount(username)
@@ -412,6 +421,7 @@ class Tether(private val app: Application) {
         chats.value = null
         mates = emptyList()
         me.value = null
+        Hues.forget()
         drafts.value = emptyMap()
         picks.values.forEach(Picks::clear)
         picks.clear()

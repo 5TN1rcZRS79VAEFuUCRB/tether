@@ -26,11 +26,14 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import kotlinx.coroutines.launch
@@ -75,22 +78,34 @@ fun Sheet(
     }
 }
 
-/** A window in the middle of the screen, over everything else. */
+/** Whom a sheet is about. */
 @Composable
-fun Panel(title: String, onDone: () -> Unit, buttons: @Composable RowScope.() -> Unit, content: @Composable ColumnScope.() -> Unit) = Dialog(onDone) {
-    CompositionLocalProvider(
-        LocalGround provides Ground.Window,
-        LocalContentColor provides Shade.ink,
-        LocalTextStyle provides panelWords,
-    ) {
-        Column(
-            Modifier.widthIn(max = 440.dp).fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(Shade.up)
-                .semantics { paneTitle = title }.padding(20.dp),
-            Arrangement.spacedBy(12.dp),
+fun SheetHead(name: String, picture: ImageBitmap?) {
+    Row(Modifier.padding(horizontal = 2.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+        Avatar(name, 40.dp, picture)
+        Text(name, Modifier.semantics { heading() }, style = title(19.0), maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+/** A window in the middle of the screen, over everything else but a call: it's there again after that. */
+@Composable
+fun Panel(title: String, onDone: () -> Unit, buttons: @Composable RowScope.() -> Unit, content: @Composable ColumnScope.() -> Unit) {
+    if (LocalCovered.current) return
+    Dialog(onDone) {
+        CompositionLocalProvider(
+            LocalGround provides Ground.Window,
+            LocalContentColor provides Shade.ink,
+            LocalTextStyle provides panelWords,
         ) {
-            Text(title, Modifier.semantics { heading() }, style = title(19.0))
-            Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()), Arrangement.spacedBy(10.dp), content = content)
-            Row(Modifier.fillMaxWidth().padding(top = 6.dp), Arrangement.spacedBy(10.dp), content = buttons)
+            Column(
+                Modifier.widthIn(max = 440.dp).fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(Shade.up)
+                    .semantics { paneTitle = title }.padding(20.dp),
+                Arrangement.spacedBy(12.dp),
+            ) {
+                Text(title, Modifier.semantics { heading() }, style = title(19.0))
+                Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()), Arrangement.spacedBy(10.dp), content = content)
+                Row(Modifier.fillMaxWidth().padding(top = 6.dp), Arrangement.spacedBy(10.dp), content = buttons)
+            }
         }
     }
 }

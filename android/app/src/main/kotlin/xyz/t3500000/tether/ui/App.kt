@@ -1,10 +1,7 @@
 package xyz.t3500000.tether.ui
 
 import android.Manifest
-import android.content.ClipData
-import android.content.Intent
 import android.os.Build
-import androidx.activity.compose.BackHandler
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -18,13 +15,14 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
@@ -32,42 +30,25 @@ import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilledIconButton
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.IconButtonDefaults
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -78,53 +59,42 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusDirection
-import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
-import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.InputMode
-import androidx.compose.ui.platform.ClipEntry
-import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalInputModeManager
-import androidx.compose.ui.platform.LocalUriHandler
-import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.input.KeyboardCapitalization
-import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
-import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import xyz.t3500000.tether.R
 import xyz.t3500000.tether.Tether
 import xyz.t3500000.tether.calls.Call
-import xyz.t3500000.tether.calls.Calls
+import xyz.t3500000.tether.core.ConversationKind
 import xyz.t3500000.tether.core.ConversationState
-import xyz.t3500000.tether.core.PendingLink
 import xyz.t3500000.tether.core.TetherClient
 import xyz.t3500000.tether.look.Ask
+import xyz.t3500000.tether.look.Ground
 import xyz.t3500000.tether.look.Hue
 import xyz.t3500000.tether.look.Hues
-import xyz.t3500000.tether.look.Icon
 import xyz.t3500000.tether.look.LocalCovered
+import xyz.t3500000.tether.look.LocalGround
+import xyz.t3500000.tether.look.MainButton
+import xyz.t3500000.tether.look.Middle
+import xyz.t3500000.tether.look.Nothing
+import xyz.t3500000.tether.look.QuietButton
+import xyz.t3500000.tether.look.Ringed
 import xyz.t3500000.tether.look.Shade
 import xyz.t3500000.tether.look.Sign
+import xyz.t3500000.tether.look.SignButton
 import xyz.t3500000.tether.look.TetherTheme
+import xyz.t3500000.tether.look.look
 
 @Composable
 fun App(tether: Tether) {
@@ -167,12 +137,12 @@ fun App(tether: Tether) {
         LaunchedEffect(covered) { if (covered) focus.clearFocus() }
         CompositionLocalProvider(LocalCovered provides covered) {
         Column(Modifier.fillMaxSize().then(if (covered) Modifier.clearAndSetSemantics {} else Modifier)) {
-            if (bar && current != null) CallBar(current, tether.calls, onReturn = { current.hidden.value = false })
+            if (bar && current != null) CallBar(tether, current, onReturn = { current.hidden.value = false })
             // The bar already keeps clear of the status bar.
             Box(Modifier.weight(1f).then(if (bar) Modifier.consumeWindowInsets(WindowInsets.statusBars) else Modifier)) {
                 when {
                     starting -> Starting()
-                    problem != null -> Message("Tether couldn't open your account on this phone.", problem!!)
+                    problem != null -> Message("Couldn't Open Your Account", Sign.TriangleAlert, problem!!)
                     signedIn == null -> Onboarding(tether)
                     signedOut -> SignedOut(tether, remember(signedIn) { signedIn.account().username })
                     else -> Signedin(
@@ -224,41 +194,34 @@ private fun Starting() {
     if (late) Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
 }
 
-/** The bar over the app while a call goes on behind it: back to it, or mute and hang up from here. */
+/** Over everything while a call goes on behind it: back to it, or mute and leave from here. */
 @Composable
-private fun CallBar(call: Call, calls: Calls, onReturn: () -> Unit) {
+private fun CallBar(tether: Tether, call: Call, onReturn: () -> Unit) {
     val microphone by call.microphone.collectAsStateWithLifecycle()
     val status by call.status.collectAsStateWithLifecycle()
-    Surface(
-        Modifier.fillMaxWidth().clickable(onClickLabel = "go back to the call", onClick = onReturn),
-        color = CallGreen,
-        contentColor = Color.White,
-        shadowElevation = 4.dp,
+    val chats by tether.chats.collectAsStateWithLifecycle()
+    val hue = Hues.of(call.title)
+    Row(
+        // Held sideways, the camera is at its end.
+        Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
+            .padding(start = 10.dp, end = 10.dp, top = 2.dp, bottom = 7.dp).clip(RoundedCornerShape(13.dp)).background(hue.middle)
+            .clickable(onClickLabel = "go back to the call", role = Role.Button, onClick = onReturn)
+            .heightIn(min = 48.dp).padding(start = 10.dp, end = 5.dp),
+        Arrangement.spacedBy(10.dp),
+        Alignment.CenterVertically,
     ) {
-        Row(
-            // Held sideways, the camera is at its end.
-            Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
-                .padding(start = 16.dp, end = 8.dp, top = 4.dp, bottom = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(Sign.Phone, null, Modifier.size(20.dp))
-            Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
-                Text(call.title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall)
-                Text(
-                    status ?: callClock(call) ?: "On a call",
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    style = MaterialTheme.typography.bodySmall,
-                )
-            }
-            IconButton({ calls.setMicrophone(!microphone) }) {
-                Icon(if (microphone) Sign.Mic else Sign.MicOff, if (microphone) "Mute" else "Unmute")
-            }
-            FilledIconButton(
-                { calls.hangUp() },
-                Modifier.size(40.dp),
-                colors = IconButtonDefaults.filledIconButtonColors(containerColor = Color(0xFFD93F3F), contentColor = Color.White),
-            ) { Icon(Sign.PhoneOff, "Hang Up", Modifier.size(20.dp)) }
+        val picture = rememberPicture(tether, chats?.firstOrNull { it.id == call.conversationId }?.let(::pictureId))
+        Ringed(call.title, 32.dp, picture, thick = 2.dp, gap = 1.5.dp)
+        Column(Modifier.weight(1f)) {
+            Text(call.title, style = look(14.0, FontWeight.Bold), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(
+                status ?: callClock(call) ?: "On a call", color = hue.line, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                style = look(12.5).copy(fontFeatureSettings = "tnum"),
+            )
+        }
+        Row {
+            SignButton(if (microphone) "Mute" else "Unmute", if (microphone) Sign.Mic else Sign.MicOff) { tether.calls.setMicrophone(!microphone) }
+            SignButton("Leave", Sign.PhoneOff, tint = Shade.bad) { tether.calls.hangUp() }
         }
     }
 }
@@ -350,18 +313,24 @@ private fun Signedin(
     val content: @Composable () -> Unit = {
         Pages(pages, ::back) { page ->
             when {
-                page == null && wide -> Message("Tether", "Choose a chat, or start a new one.")
+                page == null && wide -> {
+                    val chats by tether.chats.collectAsStateWithLifecycle()
+                    if (chats?.isEmpty() == true) Message("Your chats open here.", Sign.MessagesSquare)
+                    else Message("Pick Up Where You Left Off", Sign.MessagesSquare, "Choose a chat from the list, or start a new one.") {
+                        QuietButton("New Chat", sign = Sign.SquarePen) { pages = listOf(NEW_CHAT) }
+                    }
+                }
                 page == null -> list()
                 page == NEW_CHAT -> NewChatPage(tether, client, ::back, onGroup = { pages = pages + NEW_GROUP }, onOpen = { openChat(it) })
                 page == NEW_GROUP -> NewGroupPage(tether, client, ::back, onOpen = { openChat(it) })
                 page == ACCOUNT -> AccountPage(
                     tether, client, ::back,
                     onLink = { pages = pages + LINK },
-                    onNotifications = { pages = pages + NOTIFICATIONS },
                     onBlocked = { pages = pages + BLOCKED },
+                    onCredits = { pages = pages + CREDITS },
                 )
-                page == NOTIFICATIONS -> NotificationsPage(tether, client, ::back)
                 page == BLOCKED -> BlockedPage(tether, client, ::back)
+                page == CREDITS -> CreditsPage(::back)
                 page == LINK -> LinkDevicePage(client, ::back)
                 page == SHARE -> {
                     SharePage(tether, client, ::back) { chat ->
@@ -384,6 +353,7 @@ private fun Signedin(
                             onBack = ::back,
                             onDetails = { go(DETAILS) },
                             onForward = { go(FORWARD + it.joinToString(",")) },
+                            onReport = { user, message -> go("$REPORT$user:${message.orEmpty()}") },
                             onCall = { video -> onCall(conversation, video) },
                             onJoin = { call, video -> onJoin(conversation, call, video) },
                         )
@@ -397,8 +367,10 @@ private fun Signedin(
                                 onCall = { video -> onCall(conversation, video) },
                                 onSearch = { go(SEARCH) },
                                 onShared = { go(SHARED) },
+                                onSafety = { go(SAFETY) },
                                 onAddPeople = { go(ADD_PEOPLE) },
                                 onForward = { go(FORWARD + it.joinToString(",")) },
+                                onReport = { go("$REPORT$it:") },
                                 onGone = ::back,
                             )
                             top == SEARCH -> SearchChatPage(tether, client, conversation, ::overBack) { openChat(conversation, it) }
@@ -407,7 +379,16 @@ private fun Signedin(
                                 onShow = { openChat(conversation, it) },
                                 onForward = { go(FORWARD + it.joinToString(",")) },
                             )
+                            top == SAFETY -> SafetyPage(client, conversation, ::overBack)
                             top == ADD_PEOPLE -> AddPeoplePage(tether, client, conversation, ::overBack)
+                            top.startsWith(REPORT) -> {
+                                val (user, message) = top.removePrefix(REPORT).split(':', limit = 2)
+                                ReportPage(client, conversation, user, message.ifEmpty { null }, ::overBack) { blocked ->
+                                    // A chat with somebody who's blocked is gone.
+                                    val alone = runCatching { client.conversation(conversation).kind == ConversationKind.DM }.getOrDefault(false)
+                                    if (blocked && alone) back() else overBack()
+                                }
+                            }
                             else -> ForwardPage(tether, client, conversation, top.removePrefix(FORWARD).split(','), ::overBack)
                         }
                     }
@@ -416,43 +397,47 @@ private fun Signedin(
         }
     }
     if (wide) {
+        val edges = WindowInsets.safeDrawing
         Row(Modifier.fillMaxSize()) {
-            Box(Modifier.width(340.dp).fillMaxHeight()) { list() }
-            VerticalDivider()
-            Box(Modifier.weight(1f).fillMaxHeight()) { content() }
+            Box(Modifier.width(340.dp).fillMaxHeight().consumeWindowInsets(edges.only(WindowInsetsSides.End))) { list() }
+            Box(Modifier.weight(1f).fillMaxHeight().consumeWindowInsets(edges.only(WindowInsetsSides.Start))) {
+                CompositionLocalProvider(LocalGround provides Ground.Beside) { content() }
+            }
         }
     } else {
         content()
     }
 }
 
-/** Behind white text: a call that's going on. */
-internal val CallGreen = Color(0xFF1E7B4A)
-
 private const val CHAT = "chat:"
 private const val NEW_CHAT = "new chat"
 private const val NEW_GROUP = "new group"
 private const val ACCOUNT = "account"
 private const val LINK = "link"
-private const val NOTIFICATIONS = "notifications"
+private const val CREDITS = "credits"
 private const val BLOCKED = "blocked"
 private const val SHARE = "share"
 private const val DETAILS = "details"
 private const val SEARCH = "search"
 private const val SHARED = "shared"
+private const val SAFETY = "safety"
 private const val ADD_PEOPLE = "add people"
 private const val FORWARD = "forward:"
+private const val REPORT = "report:"
 
 /** A page, and how many are under it. */
-private data class Place(val page: String?, val depth: Int)
+private data class Place(val page: String?, val depth: Int) {
+    val key get() = "$depth $page"
+}
 
 /**
  * The page on top (null: none over the list). One comes in from the side and
  * goes back there; swiping back from the edge of the screen shows what's
- * underneath on the way.
+ * underneath on the way. That is as it was, until it's closed itself.
  */
 @Composable
-private fun Pages(pages: List<String>, onBack: () -> Unit, content: @Composable (String?) -> Unit) {
+internal fun Pages(pages: List<String>, onBack: () -> Unit, content: @Composable (String?) -> Unit) {
+    val places = rememberSaveableStateHolder()
     val top = Place(pages.lastOrNull(), pages.size)
     val moving = remember { SeekableTransitionState(top) }
     val transition = rememberTransition(moving, "pages")
@@ -491,7 +476,13 @@ private fun Pages(pages: List<String>, onBack: () -> Unit, content: @Composable 
             (fadeIn(tween(180)) + slideInHorizontally(tween(220)) { way * it / 8 }) togetherWith
                 (fadeOut(tween(120)) + slideOutHorizontally(tween(220)) { -way * it / 8 })
         },
-    ) { content(it.page) }
+    ) { place -> places.SaveableStateProvider(place.key) { content(place.page) } }
+    val open = pages.mapIndexed { at, page -> Place(page, at + 1).key }
+    var were by remember { mutableStateOf(open) }
+    LaunchedEffect(open) {
+        (were - open.toSet()).forEach(places::removeState)
+        were = open
+    }
 }
 
 /**
@@ -512,15 +503,11 @@ private fun Modifier.focusWhenAsked(): Modifier {
     }.focusGroup()
 }
 
+/** Nothing else to show but this. */
 @Composable
-private fun Message(title: String, detail: String) {
-    Column(
-        Modifier.fillMaxSize().safeDrawingPadding().padding(32.dp),
-        verticalArrangement = Arrangement.Center,
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Text(title, style = MaterialTheme.typography.titleLarge, textAlign = TextAlign.Center)
-        Text(detail, Modifier.padding(top = 12.dp), textAlign = TextAlign.Center)
+private fun Message(title: String, sign: Sign, text: String? = null, actions: (@Composable ColumnScope.() -> Unit)? = null) {
+    Box(Modifier.fillMaxSize().background(LocalGround.current.under).safeDrawingPadding()) {
+        Middle(PaddingValues()) { Nothing(title, sign, text, actions = actions) }
     }
 }
 
@@ -529,271 +516,14 @@ private fun Message(title: String, detail: String) {
 private fun SignedOut(tether: Tether, username: String) {
     val scope = rememberCoroutineScope()
     var erasing by remember { mutableStateOf(false) }
-    Column(
-        Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(32.dp),
-        verticalArrangement = Arrangement.Center,
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Icon(Sign.LogOut, null, Modifier.size(56.dp), tint = MaterialTheme.colorScheme.primary)
-        Text(
-            "Signed Out",
-            Modifier.padding(top = 16.dp).semantics { heading() },
-            style = MaterialTheme.typography.headlineMedium,
-            textAlign = TextAlign.Center,
-        )
-        Text(
-            "This phone isn't part of $username's account any more: it was removed on another device, or the account was " +
-                "restored somewhere else or deleted. Messages and calls don't come in here.",
-            Modifier.padding(top = 12.dp, bottom = 32.dp).widthIn(max = 420.dp),
-            textAlign = TextAlign.Center,
-        )
-        Button({ erasing = true }, Modifier.widthIn(max = 420.dp).fillMaxWidth()) { Text("Erase and Start Over") }
-    }
+    Message(
+        "Signed Out", Sign.LogOut,
+        "This phone isn't part of $username's account any more: it was removed on another device, or the account was restored somewhere " +
+            "else or deleted. Messages and calls don't come in here.",
+    ) { MainButton("Erase and Start Over") { erasing = true } }
     if (erasing) {
         Ask("Erase Tether on this phone?", "Erase", true, { erasing = false }, { scope.launch { tether.erase() } }, danger = true) {
             Text("The chats on it are erased. Any on your other devices stay there.")
-        }
-    }
-}
-
-private enum class Step { Welcome, SignUp, Link, Restore }
-
-@Composable
-private fun Onboarding(tether: Tether) {
-    var step by rememberSaveable { mutableStateOf(Step.Welcome) }
-    if (step != Step.Welcome) BackHandler { step = Step.Welcome }
-    Box(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) {
-        // In the middle, and scrolling where a small screen or the keyboard leaves too little room.
-        Column(
-            Modifier.align(Alignment.Center).widthIn(max = 468.dp).verticalScroll(rememberScrollState()).padding(24.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            if (step == Step.Welcome) {
-                Box(
-                    Modifier.padding(bottom = 16.dp).size(88.dp).clip(RoundedCornerShape(24.dp)).background(Color(0xFF2B4C7E)),
-                    contentAlignment = Alignment.Center,
-                ) { Image(painterResource(R.drawable.ic_launcher_foreground), null, Modifier.requiredSize(132.dp)) }
-                Text("Tether", style = MaterialTheme.typography.displaySmall)
-                Text(
-                    "Messages and calls only the people in them can read.",
-                    Modifier.padding(top = 8.dp, bottom = 32.dp),
-                    textAlign = TextAlign.Center,
-                    style = MaterialTheme.typography.bodyLarge,
-                )
-            } else {
-                Text(
-                    when (step) {
-                        Step.SignUp -> "Create an Account"
-                        Step.Link -> "Link This Phone"
-                        else -> "Restore Your Account"
-                    },
-                    Modifier.padding(bottom = 16.dp).semantics { heading() },
-                    textAlign = TextAlign.Center,
-                    style = MaterialTheme.typography.headlineMedium,
-                )
-            }
-            when (step) {
-                Step.Welcome -> {
-                    Button({ step = Step.SignUp }, Modifier.fillMaxWidth()) { Text("Create an Account") }
-                    OutlinedButton({ step = Step.Link }, Modifier.fillMaxWidth().padding(top = 8.dp)) {
-                        Text("I Already Have One")
-                    }
-                    TextButton({ step = Step.Restore }, Modifier.padding(top = 8.dp)) {
-                        Text("Restore with Recovery Key")
-                    }
-                }
-                Step.SignUp -> SignUp(tether)
-                Step.Link -> Link(tether)
-                Step.Restore -> Restore(tether)
-            }
-        }
-        if (step != Step.Welcome) {
-            IconButton({ step = Step.Welcome }, Modifier.align(Alignment.TopStart).padding(4.dp)) {
-                Icon(Sign.ArrowLeft, "Back")
-            }
-        }
-    }
-}
-
-@Composable
-private fun SignUp(tether: Tether) {
-    val scope = rememberCoroutineScope()
-    var username by rememberSaveable { mutableStateOf("") }
-    var busy by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
-    val ready = searchedUsername(username) == username
-    // Ready to type.
-    val focus = remember { FocusRequester() }
-    LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
-    val submit = {
-        if (!busy && ready) {
-            busy = true
-            error = null
-            scope.launch {
-                try {
-                    tether.signUp(username)
-                } catch (failure: Exception) {
-                    error = failure.message
-                    busy = false
-                }
-            }
-        }
-    }
-    OutlinedTextField(
-        value = username,
-        onValueChange = { username = it.lowercase().filter { char -> !char.isWhitespace() }.take(32); error = null },
-        label = { Text("Username") },
-        // What it may be, plainer once it's something else.
-        supportingText = { Text(error ?: "People find you by it. $USERNAMES") },
-        isError = error != null || (!ready && username.length >= 3),
-        singleLine = true,
-        enabled = !busy,
-        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
-        keyboardActions = KeyboardActions(onGo = { submit() }),
-        modifier = Modifier.fillMaxWidth().focusRequester(focus),
-    )
-    Text(
-        "By creating an account, you agree to the Terms of Use. There's no tolerance for abuse or " +
-            "objectionable content, and you can block and report anyone.",
-        style = MaterialTheme.typography.bodySmall,
-        modifier = Modifier.padding(top = 8.dp),
-    )
-    val links = LocalUriHandler.current
-    TextButton({ links.openUri(TERMS) }) { Text("Read the Terms of Use") }
-    Button({ submit() }, Modifier.fillMaxWidth(), enabled = !busy && ready) {
-        Text(if (busy) "Creating…" else "Agree and Create Account")
-    }
-}
-
-/** What a username may be. */
-const val USERNAMES = "3 to 32 letters, numbers, dots or underscores, starting with a letter."
-
-const val TERMS = "https://github.com/5TN1rcZRS79VAEFuUCRB/tether/blob/main/TERMS.md"
-
-@Composable
-private fun Restore(tether: Tether) {
-    val scope = rememberCoroutineScope()
-    var username by rememberSaveable { mutableStateOf("") }
-    var key by remember { mutableStateOf("") }
-    var shown by remember { mutableStateOf(false) }
-    var busy by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
-    val ready = !busy && username.isNotBlank() && key.isNotBlank()
-    val submit = {
-        if (ready) {
-            busy = true
-            error = null
-            scope.launch {
-                try {
-                    tether.restore(username, key)
-                } catch (failure: Exception) {
-                    error = failure.message
-                    busy = false
-                }
-            }
-        }
-    }
-    Text(
-        "For when you've lost every device with Tether on it. Your chats come back, and the people in them add this phone " +
-            "as they come online. Any other device of yours is signed out.",
-        textAlign = TextAlign.Center,
-        style = MaterialTheme.typography.bodyMedium,
-    )
-    OutlinedTextField(
-        value = username,
-        onValueChange = { username = it.lowercase().filter { char -> !char.isWhitespace() } },
-        label = { Text("Username") },
-        singleLine = true,
-        enabled = !busy,
-        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
-        modifier = Modifier.fillMaxWidth().padding(top = 16.dp),
-    )
-    OutlinedTextField(
-        value = key,
-        onValueChange = { key = it.uppercase() },
-        label = { Text("Recovery key") },
-        supportingText = error?.let { { Text(it) } },
-        isError = error != null,
-        singleLine = true,
-        enabled = !busy,
-        // Long, and typed off paper: you can look at what you have so far.
-        visualTransformation = if (shown) VisualTransformation.None else PasswordVisualTransformation(),
-        trailingIcon = {
-            IconButton({ shown = !shown }) {
-                if (shown) Icon(Sign.EyeOff, "Hide Key") else Icon(Sign.Eye, "Show Key")
-            }
-        },
-        keyboardOptions = KeyboardOptions(
-            capitalization = KeyboardCapitalization.Characters,
-            autoCorrectEnabled = false,
-            keyboardType = KeyboardType.Password,
-            imeAction = ImeAction.Go,
-        ),
-        keyboardActions = KeyboardActions(onGo = { submit() }),
-        modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-    )
-    Button({ submit() }, Modifier.fillMaxWidth().padding(top = 8.dp), enabled = ready) {
-        Text(if (busy) "Restoring…" else "Restore Account")
-    }
-}
-
-@Composable
-private fun Link(tether: Tether) {
-    val scope = rememberCoroutineScope()
-    val context = LocalContext.current
-    val clipboard = LocalClipboard.current
-    var pending by remember { mutableStateOf<PendingLink?>(null) }
-    var error by remember { mutableStateOf<String?>(null) }
-    /** How many codes were asked for: one that ran out makes way for the next. */
-    var tries by remember { mutableIntStateOf(0) }
-    LaunchedEffect(tries) {
-        pending = null
-        error = null
-        try {
-            val link = tether.startLinking()
-            pending = link
-            tether.finishLinking(link)
-        } catch (failure: CancellationException) {
-            throw failure
-        } catch (failure: Exception) {
-            error = failure.message ?: "That didn't work."
-        }
-    }
-    val code = pending?.code()
-    Text(
-        "On a device that's already signed in, choose Link a Device in Tether's settings and enter this code.",
-        textAlign = TextAlign.Center,
-    )
-    when {
-        error != null -> {
-            Text(error!!, Modifier.padding(vertical = 16.dp), color = MaterialTheme.colorScheme.error, textAlign = TextAlign.Center)
-            Button({ tries += 1 }, Modifier.fillMaxWidth()) { Text("Get a New Code") }
-        }
-        code == null -> CircularProgressIndicator(Modifier.padding(top = 24.dp))
-        else -> {
-            Surface(
-                Modifier.fillMaxWidth().padding(top = 16.dp).semantics { contentDescription = "Link code" },
-                color = MaterialTheme.colorScheme.surfaceVariant,
-                shape = MaterialTheme.shapes.medium,
-            ) {
-                SelectionContainer {
-                    Text(
-                        code,
-                        Modifier.fillMaxWidth().padding(16.dp),
-                        fontFamily = FontFamily.Monospace,
-                        style = MaterialTheme.typography.headlineMedium,
-                        textAlign = TextAlign.Center,
-                    )
-                }
-            }
-            TextButton({ scope.launch { clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("Tether link code", code))) } }) {
-                Text("Copy")
-            }
-            TextButton({
-                val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, code)
-                context.startActivity(Intent.createChooser(send, "Send the link code"))
-            }) { Text("Send to My Computer") }
-            Text("Waiting for the other device…", Modifier.padding(top = 8.dp), style = MaterialTheme.typography.bodySmall)
         }
     }
 }

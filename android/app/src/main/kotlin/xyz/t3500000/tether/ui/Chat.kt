@@ -69,6 +69,7 @@ import androidx.compose.ui.keepScreenOn
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontWeight
@@ -143,6 +144,7 @@ fun Chat(
     onBack: () -> Unit,
     onDetails: () -> Unit,
     onForward: (List<String>) -> Unit,
+    onReport: (userId: String, messageId: String?) -> Unit,
     onCall: (Boolean) -> Unit,
     onJoin: (String, Boolean) -> Unit,
 ) {
@@ -297,7 +299,7 @@ fun Chat(
         }
     }
     var opened by remember(conversationId) { mutableStateOf(false) }
-    val screen = context.resources.displayMetrics.heightPixels
+    val screen = LocalResources.current.displayMetrics.heightPixels
     val density = LocalDensity.current
     /** How high the list is that one sees. */
     fun room() = with(density) { (list.layoutInfo.viewportSize.height - HIDDEN.roundToPx()).takeIf { it > 0 } ?: screen }
@@ -434,6 +436,7 @@ fun Chat(
     val call by rememberUpdatedState(onCall)
     val join by rememberUpdatedState(onJoin)
     val forward by rememberUpdatedState(onForward)
+    val report by rememberUpdatedState(onReport)
     val keep by rememberUpdatedState(save)
     val actions = remember(conversationId) {
         fun each(ids: List<String>, act: suspend (String) -> Unit) = tether.finishing {
@@ -461,6 +464,7 @@ fun Chat(
             share = ::share,
             resend = { ids -> each(ids) { client.resend(conversationId, it) } },
             discard = { ids -> each(ids) { client.deleteMessage(conversationId, it) } },
+            report = { report(it.senderUserId, it.id) },
             join = { id, video -> join(id, video) },
             callBack = { call(it) },
         )
@@ -582,7 +586,7 @@ fun Chat(
         when (current?.state) {
             ConversationState.REQUEST -> RequestBar(tether, current, client, onAccepted = {
                 scope.launch { conversation = withContext(Dispatchers.IO) { client.conversation(conversationId) } }
-            }, onDeclined = onBack)
+            }, onDeclined = onBack, onReport = { report(it, null) })
             ConversationState.LEFT -> LeftBar(current, client, onDeleted = onBack)
             else -> Composer(
                 tether = tether,
@@ -592,6 +596,7 @@ fun Chat(
                 error = picks.error ?: error,
                 picks = picks,
                 onLook = { looking = it },
+                begun = messages.isNotEmpty(),
                 enabled = current != null,
                 to = current?.title,
                 people = if (group) current!!.members else emptyList(),
@@ -864,7 +869,10 @@ private fun LeftBar(conversation: Conversation, client: TetherClient, onDeleted:
 
 /** Someone new: let them in or not. */
 @Composable
-private fun RequestBar(tether: Tether, conversation: Conversation, client: TetherClient, onAccepted: () -> Unit, onDeclined: () -> Unit) {
+private fun RequestBar(
+    tether: Tether, conversation: Conversation, client: TetherClient,
+    onAccepted: () -> Unit, onDeclined: () -> Unit, onReport: (userId: String) -> Unit,
+) {
     val scope = rememberCoroutineScope()
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -905,6 +913,14 @@ private fun RequestBar(tether: Tether, conversation: Conversation, client: Tethe
                         .onFailure { error = it.message ?: "That didn't work." }
                 }
             }
+        }
+        if (!group) conversation.members.firstOrNull()?.let { person ->
+            Text(
+                "Report…",
+                Modifier.padding(top = 4.dp).clip(RoundedCornerShape(9.dp)).clickable(role = Role.Button) { onReport(person.userId) }
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                Shade.dim, style = look(14.0, FontWeight.SemiBold),
+            )
         }
     }
 }
