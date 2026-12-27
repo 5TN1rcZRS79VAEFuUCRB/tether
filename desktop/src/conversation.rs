@@ -21,7 +21,7 @@ use crate::{
     actions, choosing, clock,
     details::{Details, Page},
     dialogs, files, forward,
-    look::{self, Bead, Head, Hue, Thread},
+    look::{self, Bead, Flight, Head, Hue, Leaving, Thread},
     media::{self, Video},
     moving, people, pictures, rt,
     selection::{self, Piece, Selection, Spot},
@@ -473,7 +473,7 @@ impl ConversationView {
         dialogs::hush_while_open(&menu);
         let header = Head::new("chat-top");
         // Their picture and name: a click shows who's in it.
-        let face = pictures::tied(30, &conversation.title, None);
+        let face = pictures::tied(FACE, &conversation.title, None);
         let heading = gtk::Box::new(gtk::Orientation::Horizontal, px(15));
         heading.append(&face);
         let words = gtk::Box::builder().orientation(gtk::Orientation::Vertical).valign(gtk::Align::Center).build();
@@ -1462,16 +1462,16 @@ impl ConversationView {
         let widget = |id: &str| rows.iter().find(|row| row.shown.message.id == id).map(|row| row.widget.clone());
         let read_by = self.read_by.borrow();
         let readers = read_by.iter().filter(|(_, name, _)| !typing.contains(name)).filter_map(|(id, name, message)| {
-            Some(look::Reader { id: id.clone(), name: name.clone(), picture: ui.picture(id), row: widget(message)? })
+            let (id, name, message, picture) = (id.clone(), name.clone(), message.clone(), ui.picture(id));
+            let row = widget(&message)?;
+            Some(look::Reader { id, name, picture, message, row })
         });
-        self.thread.set_readers(readers.collect());
+        self.thread.set_readers(readers.collect(), widget);
     }
 
-    /// The line through what's drawn now. `messages` are those there are to
-    /// look at for who has read them.
-    fn show_line(self: &Rc<Self>, messages: &[Message]) {
+    /// The line through what's drawn now.
+    fn show_line(self: &Rc<Self>) {
         let Some(ui) = self.ui.upgrade() else { return };
-        self.note_readers(messages);
         let mut beads = Vec::new();
         for row in self.rows.borrow().iter() {
             for (at, (widget, hue)) in row.beads.iter().enumerate() {
@@ -1573,6 +1573,25 @@ impl ConversationView {
 
     pub fn title(&self) -> String {
         self.title.label().to_string()
+    }
+
+    /// Whoever was clicked on gets to the top of the chat with them, and the
+    /// line feels it.
+    pub fn flight(&self, from: Leaving) -> Option<Flight> {
+        let title = self.title();
+        let picture = self.face.custom_image().and_downcast::<gdk::Texture>();
+        let thread = self.thread.downgrade();
+        Some(Flight {
+            from,
+            to: self.face.clone().upcast(),
+            picture: picture.or_else(|| pictures::face(&title, None))?,
+            hue: look::hue_of(&title),
+            arrived: Box::new(move || {
+                if let Some(thread) = thread.upgrade() {
+                    thread.shake_from_above(5.0);
+                }
+            }),
+        })
     }
 
     pub fn focus_composer(&self) {
@@ -2100,7 +2119,8 @@ impl ConversationView {
             self.thread.shake(if mine { 8.0 } else { 6.0 });
         }
         *self.rows.borrow_mut() = rows;
-        self.show_line(&messages);
+        self.note_readers(&messages);
+        self.show_line();
         let gone = self.editing.borrow().as_ref().is_some_and(|editing| {
             !self.rows.borrow().iter().any(|row| row.shown.message.id == editing.id && editable(&row.shown.message))
         });
@@ -2197,10 +2217,10 @@ impl ConversationView {
         *self.rows.borrow_mut() = rows;
         // Whoever hasn't read any of the newer ones is up here.
         let known = self.read_by.take();
-        self.show_line(&older);
+        self.note_readers(&older);
         self.read_by.borrow_mut().retain(|(id, ..)| !known.iter().any(|(other, ..)| other == id));
         self.read_by.borrow_mut().extend(known);
-        self.show_readers();
+        self.show_line();
         // Not more until these have their places.
         self.loading.set(true);
         // Going up: on it goes, from where it was, over the new ones.
@@ -4471,7 +4491,9 @@ fn text_of(message: &Message) -> String {
 /// Messages further apart than this start a new run, with its own heading.
 const RUN_GAP_MS: i64 = 5 * 60 * 1000;
 
-/// The size of the pictures beside messages.
+/// The size of the picture on top.
+const FACE: i32 = 30;
+/// Of those beside messages.
 const AVATAR: i32 = 36;
 /// Of your own, where the line ends.
 const MINE: i32 = 38;

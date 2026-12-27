@@ -15,8 +15,10 @@ const THICK: f32 = 2.6;
 const WIDEST: i32 = 900;
 /// How big the pictures are of those who have read up to somewhere.
 const READER: i32 = 16;
-/// How long one of them takes to move on, in microseconds.
+/// How long one of them takes to move on, in microseconds, and how long nobody
+/// does after the chat was opened.
 const MOVING: i64 = 450_000;
+const SETTLES: i64 = 1_000_000;
 
 /// What the line runs through: somebody's picture, or a mark for a new day.
 #[derive(Debug, Clone)]
@@ -33,7 +35,8 @@ pub struct Reader {
     pub id: String,
     pub name: String,
     pub picture: Option<gdk::Texture>,
-    /// The last message they've read.
+    /// The last message they've read, and what shows it.
+    pub message: String,
     pub row: gtk::Widget,
 }
 
@@ -111,11 +114,13 @@ impl Thread {
         self.imp().beginning.borrow().is_some()
     }
 
-    /// Small pictures on the line, as far down as everybody has read.
-    pub fn set_readers(&self, readers: Vec<Reader>) {
+    /// Small pictures on the line, as far down as everybody has read. They move
+    /// there from the message they had read before, which `shows` finds.
+    pub fn set_readers(&self, readers: Vec<Reader>, shows: impl Fn(&str) -> Option<gtk::Widget>) {
         let imp = self.imp();
         let mut marks = imp.marks.borrow_mut();
-        let moves = self.is_mapped() && super::moves(self);
+        let settled = glib::monotonic_time() - imp.since.get() > SETTLES;
+        let moves = self.is_mapped() && settled && super::moves(self);
         marks.retain(|mark| {
             let stays = readers.iter().any(|reader| reader.id == mark.id);
             if !stays {
@@ -128,12 +133,12 @@ impl Thread {
             if let Some(known) = known {
                 let mark = &mut marks[known];
                 mark.face.set_custom_image(reader.picture.as_ref());
-                if mark.row.upgrade().as_ref() != Some(&reader.row) {
-                    mark.row = reader.row.downgrade();
-                    mark.asked = true;
-                    if !moves {
-                        mark.moving = None;
-                    }
+                // The same message may have been drawn anew.
+                mark.row = reader.row.downgrade();
+                if mark.message != reader.message {
+                    let from = shows(&mark.message).filter(|_| moves);
+                    mark.moving = from.map(|from| (None, from.downgrade()));
+                    mark.message = reader.message;
                 }
                 mark.order = at;
                 continue;
@@ -145,10 +150,9 @@ impl Thread {
             marks.push(imp::Mark {
                 id: reader.id,
                 face,
+                message: reader.message,
                 row: reader.row.downgrade(),
                 order: at,
-                at: None,
-                asked: false,
                 moving: None,
             });
         }
@@ -158,11 +162,20 @@ impl Thread {
 
     /// Something came or went at the lower end, and the line feels it.
     pub fn shake(&self, power: f64) {
+        self.wave(power, false);
+    }
+
+    /// The same at the upper end.
+    pub fn shake_from_above(&self, power: f64) {
+        self.wave(power, true);
+    }
+
+    fn wave(&self, power: f64, from_above: bool) {
         if !self.is_mapped() || !super::moves(self) || !super::has_lines() {
             return;
         }
         let Some(clock) = self.frame_clock() else { return };
-        self.imp().waves.borrow_mut().push((clock.frame_time(), power));
+        self.imp().waves.borrow_mut().push(imp::Wave { since: clock.frame_time(), power, from_above });
         self.run();
     }
 
@@ -207,16 +220,18 @@ impl Thread {
         let ticking = self.add_tick_callback(move |thread, clock| {
             let imp = thread.imp();
             let now = clock.frame_time();
-            if now - last.get() < STEP {
+            // Nobody moves on: only the line does, and not fast.
+            let calm = imp.marks.borrow().iter().all(|mark| mark.moving.is_none());
+            if calm && now - last.get() < STEP {
                 return glib::ControlFlow::Continue;
             }
             last.set(now);
             // As long as it takes to get from one end of a tall screen to
             // the other, and to fade.
-            imp.waves.borrow_mut().retain(|(since, _)| now - since < 2_600_000);
+            imp.waves.borrow_mut().retain(|wave| now - wave.since < 2_600_000);
             let mut moving = false;
             for mark in imp.marks.borrow_mut().iter_mut() {
-                if mark.moving.is_some_and(|(since, _)| now - since >= MOVING) {
+                if mark.moving.as_ref().is_some_and(|(since, _)| since.is_some_and(|since| now - since >= MOVING)) {
                     mark.moving = None;
                     thread.queue_allocate();
                 }
@@ -307,14 +322,21 @@ mod imp {
     pub struct Mark {
         pub id: String,
         pub face: adw::Avatar,
+        /// The message it's under, and what shows that.
+        pub message: String,
         pub row: glib::WeakRef<gtk::Widget>,
         pub order: usize,
-        /// Where it is.
-        pub at: Option<(f64, f64)>,
-        /// It belongs somewhere else now, and hasn't set off yet.
-        pub asked: bool,
-        /// When it set off, and from where.
-        pub moving: Option<(i64, (f64, f64))>,
+        /// When it set off from another message, if it has yet, and what shows
+        /// that one: it may be somewhere else by then, as older ones come in
+        /// on top.
+        pub moving: Option<(Option<i64>, glib::WeakRef<gtk::Widget>)>,
+    }
+
+    /// The line was shaken at one of its ends.
+    pub struct Wave {
+        pub since: i64,
+        pub power: f64,
+        pub from_above: bool,
     }
 
     /// Where the line passes something.
@@ -335,11 +357,12 @@ mod imp {
         pub sides: RefCell<HashMap<String, bool>>,
         pub ends: Cell<Option<(Hue, Hue)>>,
         pub view: RefCell<Option<gtk::Adjustment>>,
-        /// When each began, and how strong it was.
-        pub waves: RefCell<Vec<(i64, f64)>>,
+        pub waves: RefCell<Vec<Wave>>,
         pub ticking: RefCell<Option<gtk::TickCallbackId>>,
         pub trembling: RefCell<Option<glib::SourceId>>,
         pub marks: RefCell<Vec<Mark>>,
+        /// When it was last opened.
+        pub since: Cell<i64>,
         places: RefCell<Vec<Place>>,
         /// From where to where each of the beads is.
         spans: RefCell<Vec<(f64, f64)>>,
@@ -430,44 +453,51 @@ mod imp {
             if above > below { (above + below) / 2.0 } else { wanted.min(below).max(above) }
         }
 
+        /// Whether that height can be seen.
+        fn in_sight(&self, y: f64) -> bool {
+            let view = self.view.borrow();
+            view.as_ref().is_none_or(|view| (view.value()..view.value() + view.page_size()).contains(&y))
+        }
+
         fn place_marks(&self) {
             let obj = self.obj();
             let now = obj.frame_clock().map_or(0, |clock| clock.frame_time());
+            let half = f64::from(px(READER)) / 2.0;
+            // Right under what shows a message.
+            let under = |row: &glib::WeakRef<gtk::Widget>| {
+                let row = row.upgrade().filter(|row| row.parent().is_some())?;
+                let bounds = row.compute_bounds(&*obj)?;
+                Some((self.free_place(f64::from(bounds.y() + bounds.height()), half) - half, row))
+            };
             let mut on: HashMap<gtk::Widget, i32> = HashMap::new();
             let mut marks = self.marks.borrow_mut();
             marks.sort_by_key(|mark| mark.order);
             let mut sets_off = false;
             for mark in marks.iter_mut() {
-                let row = mark.row.upgrade().filter(|row| row.parent().is_some());
-                let bounds = row.as_ref().and_then(|row| row.compute_bounds(&*obj));
-                let (Some(row), Some(bounds)) = (row, bounds) else {
+                let Some((goal, row)) = under(&mark.row) else {
                     mark.face.set_child_visible(false);
-                    mark.at = None;
+                    mark.moving = None;
                     continue;
                 };
                 let before = on.entry(row).or_default();
                 let place = *before;
                 *before += 1;
-                let half = f64::from(px(READER)) / 2.0;
                 let x = f64::from(px(LINE)) - half + f64::from(place * px(11));
-                let goal = (x, self.free_place(f64::from(bounds.y() + bounds.height()), half) - half);
-                if std::mem::take(&mut mark.asked) && mark.at.is_some() {
-                    mark.moving = mark.at.map(|from| (now, from));
-                    sets_off = true;
+                let mut y = goal;
+                if let Some((since, from)) = mark.moving.take()
+                    && let Some((from_y, _)) = under(&from)
+                    && (since.is_some() || self.in_sight(from_y))
+                {
+                    sets_off |= since.is_none();
+                    let since = since.unwrap_or(now);
+                    let gone = ((now - since) as f64 / MOVING as f64).clamp(0.0, 1.0);
+                    y = goal - (goal - from_y) * (1.0 - gone).powi(3);
+                    mark.moving = Some((Some(since), from));
                 }
-                let at = match mark.moving {
-                    Some((since, from)) => {
-                        let gone = ((now - since) as f64 / MOVING as f64).clamp(0.0, 1.0);
-                        let eased = 1.0 - (1.0 - gone).powi(3);
-                        (from.0 + (goal.0 - from.0) * eased, from.1 + (goal.1 - from.1) * eased)
-                    }
-                    None => goal,
-                };
-                mark.at = Some(at);
                 // Beyond a few it would be over the words.
                 mark.face.set_child_visible(place < 8);
                 let _ = mark.face.measure(gtk::Orientation::Horizontal, -1);
-                let there = gsk::Transform::new().translate(&point(at.0 as f32, at.1 as f32));
+                let there = gsk::Transform::new().translate(&point(x as f32, y as f32));
                 mark.face.allocate(px(READER), px(READER), -1, Some(there));
             }
             if sets_off {
@@ -548,11 +578,12 @@ mod imp {
                 let mut aside = side * (long_here * 0.055).min(6.5) * f64::from(px(100)) / 100.0;
                 let middle = (from + to) / 2.0;
                 let mut still = true;
-                for (since, power) in waves.iter() {
-                    let since = (now - since) as f64 / 1e6 - (height - middle).abs() / 1700.0;
+                for wave in waves.iter() {
+                    let way = if wave.from_above { middle - top } else { height - middle };
+                    let since = (now - wave.since) as f64 / 1e6 - way.abs() / 1700.0;
                     if (0.0..1.6).contains(&since) {
                         let swing = (-since * 4.4).exp() * (since * 27.0).sin();
-                        aside += power * swing * side * (long_here / 60.0).min(1.0);
+                        aside += wave.power * swing * side * (long_here / 60.0).min(1.0);
                         still = false;
                     }
                 }
@@ -573,6 +604,11 @@ mod imp {
     }
 
     impl WidgetImpl for Thread {
+        fn map(&self) {
+            self.parent_map();
+            self.since.set(glib::monotonic_time());
+        }
+
         fn request_mode(&self) -> gtk::SizeRequestMode {
             gtk::SizeRequestMode::HeightForWidth
         }

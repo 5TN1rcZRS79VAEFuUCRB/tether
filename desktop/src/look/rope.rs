@@ -38,6 +38,16 @@ struct Shown {
     said: gtk::Label,
 }
 
+/// Where somebody is when they're clicked on.
+#[derive(Debug, Clone)]
+pub struct Leaving {
+    /// Their picture.
+    pub picture: graphene::Rect,
+    /// How thick the line round it is, and how far off.
+    pub thick: f64,
+    pub gap: f64,
+}
+
 /// What a click on somebody does, with who it was.
 type Clicked = Rc<dyn Fn(&str)>;
 
@@ -425,7 +435,7 @@ impl Rope {
     fn tick(&self, now: i64) -> glib::ControlFlow {
         let imp = self.imp();
         let last = imp.last.get();
-        if last != 0 && now - last < STEP {
+        if last != 0 && now - last < STEP && !imp.line.borrow().is_quick() {
             return glib::ControlFlow::Continue;
         }
         imp.last.set(now);
@@ -535,6 +545,19 @@ impl Rope {
     }
 
     /// Who's there.
+    /// Where somebody is, on `other`.
+    pub fn whereabouts(&self, id: &str, other: &impl IsA<gtk::Widget>) -> Option<Leaving> {
+        let imp = self.imp();
+        let shown = imp.shown.borrow();
+        let one = shown.iter().find(|shown| shown.mate.id == id && shown.button.is_child_visible())?;
+        let picture = one.button.compute_bounds(other)?;
+        let line = imp.line.borrow();
+        let place = line.place(id)?;
+        let thick = line.thick * place.scale;
+        let gap = (place.width * place.scale - f64::from(picture.width())) / 2.0 - thick;
+        Some(Leaving { picture, thick, gap: gap.max(0.0) })
+    }
+
     fn under(&self, x: f64, y: f64) -> Option<String> {
         let line = self.imp().line.borrow();
         self.imp().shown.borrow().iter().map(|shown| &shown.mate.id).find_map(|id| {

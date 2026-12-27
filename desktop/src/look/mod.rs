@@ -6,6 +6,7 @@ mod head;
 mod knot;
 mod line;
 mod name;
+mod pages;
 mod rope;
 mod settings;
 mod thread;
@@ -19,7 +20,8 @@ pub use colour::{Hue, Shade, hue_of, know};
 pub use head::Head;
 pub use line::{Line, Rows, Seat, Tied};
 pub use name::name;
-pub use rope::{Mate, Rope};
+pub use pages::{Flight, Pages, Turn};
+pub use rope::{Leaving, Mate, Rope};
 pub use settings::page as settings_page;
 pub use thread::{Bead, LINE, Piece, Reader, Thread};
 pub use wave::Wave;
@@ -32,8 +34,9 @@ const FAMILY: &str = "Bricolage Grotesque";
 /// In points. Whoever has larger text everywhere has it here, too.
 const TEXT: i32 = 11;
 
-/// The line moves this often at most, in microseconds: screens can be a lot
-/// faster than anybody sees, and Tether shouldn't take the computer from a game.
+/// While nothing moves fast, the line is drawn this often at most, in
+/// microseconds: nobody sees more than that then, and Tether shouldn't take the
+/// computer from a game.
 pub const STEP: i64 = 12_000;
 
 thread_local! {
@@ -86,8 +89,9 @@ pub fn has_lines() -> bool {
 
 /// This widget is somebody's (or a group's), and all in it.
 pub fn wear(widget: &impl IsA<gtk::Widget>, hue: Hue) {
-    for other in Hue::all().filter(|other| *other != hue) {
-        widget.remove_css_class(other.class());
+    let classes = widget.css_classes();
+    for other in classes.iter().filter(|class| class.starts_with(Hue::CLASS) && *class != hue.class()) {
+        widget.remove_css_class(other);
     }
     widget.add_css_class(hue.class());
 }

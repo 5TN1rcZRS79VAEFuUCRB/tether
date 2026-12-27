@@ -68,6 +68,8 @@ impl Home {
 
         let weak: Weak<Ui> = Rc::downgrade(ui);
         rope.connect_clicked(clone!(
+            #[weak]
+            rope,
             #[strong]
             weak,
             move |id| {
@@ -75,7 +77,7 @@ impl Home {
                 match id {
                     YOU => ui.act("account"),
                     INVITE => ui.act("new-dm"),
-                    id => ui.talk_to(id),
+                    id => ui.fly_to(id, |pages| rope.whereabouts(id, pages)),
                 }
             }
         ));
@@ -99,11 +101,12 @@ impl Home {
                     known.push(person.user_id.clone());
                     About { name: person.username.clone(), ..About::default() }
                 });
-                if calls.contains_key(&conversation.id) {
-                    one.said = if alone { "in a call".into() } else { format!("in {}", conversation.title) };
-                }
+                // Who of a group is in its call only those in it know.
                 if !alone {
                     continue;
+                }
+                if calls.contains_key(&conversation.id) {
+                    one.said = "in a call".into();
                 }
                 one.chat = Some(conversation.id.clone());
                 if !ui.client.typing(&conversation.id).is_empty() {

@@ -22,7 +22,7 @@ use crate::{
     default_server, dialogs, files,
     home::Home,
     keystore,
-    look::{self, Hue},
+    look::{self, Hue, Leaving, Pages, Turn},
     notify::{self, Notifications, Press},
     onboarding, people, pictures, rt, settings, tray,
     update::Updates,
@@ -210,7 +210,9 @@ pub struct Ui {
     pub drafts: RefCell<HashMap<String, Draft>>,
     content: adw::NavigationPage,
     /// What the content side shows: a conversation, the call, or nothing.
-    content_slot: adw::Bin,
+    pages: Pages,
+    /// Where whoever was just clicked on is on the first page.
+    leaving: RefCell<Option<Leaving>>,
     /// The page with everybody on the line, once it was needed, and whether
     /// it's there now.
     home: RefCell<Option<Home>>,
@@ -456,9 +458,8 @@ impl Ui {
         sidebar_toolbar.set_content(Some(&sidebar_content));
         let sidebar = adw::NavigationPage::builder().title("Tether").child(&sidebar_toolbar).build();
 
-        let content_slot =
-            adw::Bin::builder().vexpand(true).overflow(gtk::Overflow::Hidden).css_classes(["pane"]).build();
-        let content = adw::NavigationPage::builder().title("Tether").child(&content_slot).build();
+        let pages = Pages::default();
+        let content = adw::NavigationPage::builder().title("Tether").child(&pages).build();
 
         let split = adw::NavigationSplitView::builder()
             .sidebar(&sidebar)
@@ -503,7 +504,8 @@ impl Ui {
             rows: RefCell::default(),
             drafts: RefCell::new(Draft::kept(&client)),
             content,
-            content_slot,
+            pages,
+            leaving: RefCell::default(),
             home: RefCell::default(),
             at_home: Cell::new(false),
             call_bar: gtk::Revealer::new(),
@@ -886,6 +888,10 @@ impl Ui {
     /// Someone's or a group's picture is another one now.
     pub fn picture_changed(self: &Rc<Self>, id: &str) {
         self.pictures.forget(id);
+        // Their colour comes with it.
+        if let Ok(conversations) = self.client.conversations() {
+            self.give_out_colours(&conversations);
+        }
         if id == self.client.account().user_id {
             self.show_myself();
         }
@@ -1470,11 +1476,24 @@ impl Ui {
         self.taskbar.set_unread(unread);
     }
 
-    /// Everybody has a colour, and those who know each other different ones.
+    /// Everybody has a colour: their picture's, or one for their name.
     fn give_out_colours(&self, conversations: &[Conversation]) {
         let people = conversations.iter().flat_map(|conversation| &conversation.members);
-        let people = people.map(|person| (person.user_id.clone(), person.username.clone())).collect();
-        match self.client.hues(people) {
+        let people: HashMap<_, _> = people.map(|person| (person.user_id.clone(), person.username.clone())).collect();
+        let groups = conversations.iter().filter(|conversation| conversation.kind == ConversationKind::Group);
+        let groups: HashMap<_, _> = groups.map(|group| (group.id.clone(), group.title.clone())).collect();
+        let hues = || -> tether_core::Result<_> {
+            let hues = self.client.hues(people.clone(), groups.clone())?;
+            if hues.unseen.is_empty() {
+                return Ok(hues.of);
+            }
+            for id in &hues.unseen {
+                let picture = self.pictures.get(&self.client, id);
+                self.client.look_at_picture(id, &picture.as_ref().map(pictures::rgba).unwrap_or_default())?;
+            }
+            Ok(self.client.hues(people, groups)?.of)
+        };
+        match hues() {
             Ok(hues) => look::know(hues),
             Err(error) => tracing::info!("couldn't give out colours: {error}"),
         }
@@ -1613,8 +1632,14 @@ impl Ui {
             Ok(view) => view,
             Err(error) => return self.toast(&error.to_string()),
         };
+        let turn = match self.leaving.take().and_then(|from| view.flight(from)) {
+            Some(flight) => Turn::Flies(flight),
+            None if self.at_home.get() || self.showing_call.get() => Turn::Fades,
+            // From chat to chat there's nothing to wait for.
+            None => Turn::AtOnce,
+        };
         self.at_home.set(false);
-        self.show_page(view.root(), &view.title());
+        self.show_page(view.root(), &view.title(), turn);
         *self.current.borrow_mut() = Some(view.clone());
         self.keep_open(id);
         self.split.set_show_content(true);
@@ -1665,7 +1690,7 @@ impl Ui {
 
     fn show_empty(self: &Rc<Self>) {
         let page = self.home.borrow_mut().get_or_insert_with(|| Home::new(self)).root.clone();
-        self.show_page(&page, "Tether");
+        self.show_page(&page, "Tether", Turn::Fades);
         self.at_home.set(true);
         self.fill_home();
     }
@@ -1686,6 +1711,13 @@ impl Ui {
     /// Do what one of the menu's items does.
     pub fn act(&self, name: &str) {
         self.application.activate_action(name, None);
+    }
+
+    /// The same, and they fly there from where they were clicked on.
+    pub fn fly_to(self: &Rc<Self>, user_id: &str, from: impl FnOnce(&Pages) -> Option<Leaving>) {
+        self.leaving.replace(from(&self.pages));
+        self.talk_to(user_id);
+        self.leaving.take();
     }
 
     /// The chat with only this person, a new one if there's none.
@@ -1725,7 +1757,7 @@ impl Ui {
     }
 
     /// Put a conversation (or the empty page) on the content side.
-    fn show_page(&self, page: &adw::ToolbarView, title: &str) {
+    fn show_page(&self, page: &adw::ToolbarView, title: &str, turn: Turn) {
         // The call's bar comes along, under the page's own: over it, "Leave"
         // would be in the corner that closes the window.
         let before = self.call_bar.ancestor(adw::ToolbarView::static_type());
@@ -1733,7 +1765,7 @@ impl Ui {
             before.remove(&self.call_bar);
         }
         page.add_top_bar(&self.call_bar);
-        self.content_slot.set_child(Some(page));
+        self.pages.show_page(page, turn);
         self.content.set_title(title);
         self.showing_call.set(false);
         self.update_call_bar();
@@ -1763,7 +1795,7 @@ impl Ui {
     /// Show the running call.
     pub fn show_call(&self) {
         let Some(CallPage { root: page, title, .. }) = self.call.borrow().clone() else { return };
-        self.content_slot.set_child(Some(&page));
+        self.pages.show_page(&page, Turn::Fades);
         self.content.set_title(&format!("Call · {title}"));
         self.showing_call.set(true);
         self.at_home.set(false);
@@ -1776,7 +1808,7 @@ impl Ui {
         let current = self.current.borrow().clone();
         match current {
             Some(view) => {
-                self.show_page(view.root(), &view.title());
+                self.show_page(view.root(), &view.title(), Turn::Fades);
                 view.focus_composer();
             }
             None => self.show_empty(),
