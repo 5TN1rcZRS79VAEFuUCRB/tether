@@ -95,7 +95,7 @@ final class RowsView: UIScrollView {
     private var over: RowHost?
     private var under: RowHost?
     /// Holds all of these.
-    private let content = UIView()
+    private let content = AllRows()
     /// For this width they're as high as they are.
     private var wide: CGFloat = 0
     /// From the first of them to the last.
@@ -444,6 +444,12 @@ final class RowsView: UIScrollView {
             DispatchQueue.main.async(execute: older)
         }
     }
+}
+
+/// Holds the rows. They lie where the list puts them, whatever covers that part of the screen: beside the clock, what's in
+/// one that's less high than the clock's place would be pushed out of it.
+private final class AllRows: UIView {
+    override var safeAreaInsets: UIEdgeInsets { .zero }
 }
 
 /// What the list hears from its scrolling.
