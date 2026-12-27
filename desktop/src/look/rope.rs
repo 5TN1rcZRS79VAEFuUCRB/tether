@@ -20,6 +20,8 @@ const SWAY: f64 = 14.0;
 pub struct Mate {
     pub id: String,
     pub name: String,
+    /// Whose letters stand for a picture: not those of "You".
+    pub letters: String,
     /// Under the name; empty for nothing.
     pub said: String,
     pub picture: Option<gdk::Texture>,
@@ -582,7 +584,7 @@ fn room(width: i32, height: i32) -> (usize, usize) {
 impl Shown {
     fn new(rope: &Rope, mate: Mate) -> Self {
         let button = gtk::Button::builder().css_classes(["mate", "flat"]).overflow(gtk::Overflow::Hidden).build();
-        let avatar = (!mate.room).then(|| pictures::avatar(80, &mate.name, mate.picture.as_ref()));
+        let avatar = (!mate.room).then(|| pictures::avatar(80, &mate.letters, mate.picture.as_ref()));
         match &avatar {
             Some(avatar) => button.set_child(Some(avatar)),
             None => button.set_child(Some(&gtk::Image::from_icon_name("list-add-symbolic"))),
@@ -631,7 +633,7 @@ impl Shown {
         super::wear(&self.button, mate.hue);
         super::wear(&self.tag, mate.hue);
         if let Some(avatar) = &self.avatar {
-            avatar.set_text(Some(&mate.name));
+            avatar.set_text(Some(&mate.letters));
             avatar.set_custom_image(mate.picture.as_ref());
             super::wear(avatar, mate.hue);
         }

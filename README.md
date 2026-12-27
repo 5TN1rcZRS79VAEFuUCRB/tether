@@ -6,6 +6,8 @@ in between can read or listen along, the server included.
 
 Pick a username, and that's an account: no phone number, no email address.
 
+![Tether on a computer: a list of chats, and the people you talk to, all joined by one line](docs/pictures/people.png)
+
 ## Get Tether
 
 - **Windows** (10 or 11): [download the `setup.exe`](https://github.com/5TN1rcZRS79VAEFuUCRB/tether/releases/latest) and run it. If Windows says it doesn't know the app, choose More info, then Run anyway.

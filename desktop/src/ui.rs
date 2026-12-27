@@ -2236,6 +2236,24 @@ fn open_for_drops(ui: &Rc<Ui>, row: &gtk::ListBoxRow) {
     row.add_controller(over);
 }
 
+/// The sign for what the core's words about a message begin with, and the rest
+/// of them: the system's own emoji can be loud (Windows' telephone is pink).
+fn sign_of(text: &str) -> Option<(&'static str, &str)> {
+    let (emoji, words) = text.split_once(' ')?;
+    let sign = match emoji {
+        "📞" | "📹" if words.starts_with("Missed") => "call-missed-symbolic",
+        "📞" => "call-start-symbolic",
+        "📹" | "🎥" => "camera-web-symbolic",
+        "🎤" => "audio-input-microphone-symbolic",
+        "📷" => "camera-photo-symbolic",
+        "🎞️" => "image-x-generic-symbolic",
+        "🎵" => "audio-x-generic-symbolic",
+        "📎" => "mail-attachment-symbolic",
+        _ => return None,
+    };
+    Some((sign, words))
+}
+
 /// What a chat's row says.
 fn fill_row(ui: &Rc<Ui>, row: &gtk::ListBoxRow, shown: &Listed) {
     let Listed { conversation, hue, picture, time, draft, typing, mentioned, call } = shown;
@@ -2253,6 +2271,8 @@ fn fill_row(ui: &Rc<Ui>, row: &gtk::ListBoxRow, shown: &Listed) {
     let subtitle = one_line();
     subtitle.add_css_class("chat-preview");
     let last = conversation.last_message.as_deref().unwrap_or("");
+    let (sign, last) = sign_of(last).map_or((None, last), |(sign, words)| (Some(sign), words));
+    let mut signed = None;
     // What's said of it, in red.
     let before = gtk::Label::builder().css_classes(["chat-before"]).visible(false).build();
     let say = |what: &str, text: &str| {
@@ -2285,16 +2305,25 @@ fn fill_row(ui: &Rc<Ui>, row: &gtk::ListBoxRow, shown: &Listed) {
             subtitle.add_css_class("accent");
         }
         (_, Some(draft)) => say("Draft:", if draft.is_empty() { "Attachment" } else { draft }),
-        _ if conversation.last_unsent => say("Not sent:", last),
-        _ => match &conversation.last_sender {
-            Some(sender) if !last.is_empty() => subtitle.set_label(&format!("{sender}: {last}")),
-            _ if last.is_empty() => subtitle.set_label("No messages yet"),
-            _ => subtitle.set_label(last),
-        },
+        _ if conversation.last_unsent => {
+            signed = sign;
+            say("Not sent:", last);
+        }
+        _ => {
+            signed = sign;
+            subtitle.set_label(&match &conversation.last_sender {
+                Some(sender) if !last.is_empty() => format!("{sender}: {last}"),
+                _ if last.is_empty() => "No messages yet".to_owned(),
+                _ => last.to_owned(),
+            });
+        }
     }
     let bottom = gtk::Box::new(gtk::Orientation::Horizontal, px(8));
     let preview = gtk::Box::new(gtk::Orientation::Horizontal, px(4));
     preview.append(&before);
+    if let Some(sign) = signed {
+        preview.append(&gtk::Image::builder().icon_name(sign).pixel_size(px(15)).css_classes(["chat-preview"]).build());
+    }
     preview.append(&subtitle);
     bottom.append(&preview);
     let mark = |icon: &str, says: &str| {
@@ -2377,6 +2406,17 @@ fn fill_row(ui: &Rc<Ui>, row: &gtk::ListBoxRow, shown: &Listed) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_row_shows_our_own_signs() {
+        assert_eq!(sign_of("📞 Missed call"), Some(("call-missed-symbolic", "Missed call")));
+        assert_eq!(sign_of("📹 Video call · 0:12"), Some(("camera-web-symbolic", "Video call · 0:12")));
+        assert_eq!(sign_of("🎞️ GIF"), Some(("image-x-generic-symbolic", "GIF")));
+        assert_eq!(sign_of("📎 packing list.pdf"), Some(("mail-attachment-symbolic", "packing list.pdf")));
+        for text in ["", "📞", "see you at eight", "🎉 finally"] {
+            assert_eq!(sign_of(text), None);
+        }
+    }
 
     #[test]
     fn a_dragged_chat_goes_where_its_dropped() {

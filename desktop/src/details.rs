@@ -357,13 +357,9 @@ impl Details {
             people.set_header_suffix(Some(&add));
         }
         let me = ui.client.account();
-        let row = crate::people::row("You", None);
+        let row = crate::people::row(&me.username, ui.picture(&me.user_id).as_ref());
+        row.set_title("You");
         row.set_subtitle(&glib::markup_escape_text(&me.username));
-        // Their own picture and colour, rather than the one "You" would have.
-        if let Some(face) = find_avatar(row.upcast_ref()) {
-            face.set_text(Some(&me.username));
-            face.set_custom_image(ui.picture(&me.user_id).as_ref());
-        }
         people.add(&row);
         for person in &conversation.members {
             let row = crate::people::row(&person.username, ui.picture(&person.user_id).as_ref());
@@ -547,20 +543,6 @@ fn action_row(title: &str, icon: &str, action: &str, danger: bool) -> adw::Actio
         row.add_css_class("danger");
     }
     row
-}
-
-fn find_avatar(widget: &gtk::Widget) -> Option<adw::Avatar> {
-    if let Some(avatar) = widget.downcast_ref::<adw::Avatar>() {
-        return Some(avatar.clone());
-    }
-    let mut child = widget.first_child();
-    while let Some(current) = child {
-        if let Some(found) = find_avatar(&current) {
-            return Some(found);
-        }
-        child = current.next_sibling();
-    }
-    None
 }
 
 /// The mouse wheel moves a strip that only goes sideways.

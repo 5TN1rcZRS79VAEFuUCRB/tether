@@ -134,6 +134,7 @@ impl Home {
             .map(|id| Mate {
                 id: id.clone(),
                 name: about[id].name.clone(),
+                letters: about[id].name.clone(),
                 said: about[id].said.clone(),
                 picture: ui.picture(id),
                 hue: look::hue_of(&about[id].name),
@@ -146,6 +147,7 @@ impl Home {
         let you = |id: &str, name: &str, picture, room| Mate {
             id: id.into(),
             name: name.into(),
+            letters: username.to_string(),
             said: String::new(),
             picture,
             hue,
