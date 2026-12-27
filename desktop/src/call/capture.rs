@@ -190,7 +190,7 @@ fn square_pixels(pipeline: &gst::Pipeline) {
     }
 }
 
-/// Recover from size changes. When a shared window changes size, the
+/// Recover from a stream that stopped. When a shared window changes size, the
 /// portal switches the stream to the new size, and with
 /// xdg-desktop-portal-wlr before 0.9 no frame comes after that: it runs out
 /// of buffers. Capturing afresh (see [`Outputs::on_stall`]) picks up the new
@@ -199,26 +199,25 @@ fn square_pixels(pipeline: &gst::Pipeline) {
 /// forth), so restart only when frames really stopped after a change, and
 /// at most once a second; a portal that copes gets no restarts at all.
 ///
-/// On Plasma (6.8) a few frames do come at the new size, and then hardly any
-/// until the capture starts over. A window that's merely still looks the
-/// same, so there every change of size gets one restart (see
-/// [`Watch::starves`]).
-///
 /// Windows' capture throws away the frame that a new size comes with. A window
 /// that holds still after that would go on looking as it did before, so there
 /// `size` tells how big it is (see [`Watch::looks_old`]).
+///
+/// Whatever else may stop one shows where the source repeats itself: then even
+/// a window that holds still gives a frame now and again (see
+/// [`Watch::repeats`]).
 /// Only sources that need any of this are named "screen".
-fn watch_resizes(
+fn watch_stream(
     pipeline: &gst::Pipeline,
     trim: Option<gst::Element>,
     size: Option<WindowSize>,
 ) -> Option<Arc<Mutex<Watch>>> {
-    let source = pipeline.by_name("screen")?.static_pad("src")?;
+    let source = pipeline.by_name("screen")?;
+    let repeats =
+        source.has_property_with_type(REPEATS_ITSELF, i32::static_type()) && source.property::<i32>(REPEATS_ITSELF) > 0;
     // With a trim, what reaches it: by then it's in a format that can be measured.
-    let pad = trim.as_ref().and_then(|trim| trim.static_pad("sink")).unwrap_or(source);
-    let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
-    let starves = desktop.split(':').any(|name| name == "KDE");
-    let watch = Arc::new(Mutex::new(Watch { starves, size, ..Default::default() }));
+    let pad = trim.as_ref().and_then(|trim| trim.static_pad("sink")).or(source.static_pad("src"))?;
+    let watch = Arc::new(Mutex::new(Watch { repeats, size, ..Default::default() }));
     pad.add_probe(gst::PadProbeType::EVENT_DOWNSTREAM | gst::PadProbeType::BUFFER, {
         let watch = watch.clone();
         move |_, info| {
@@ -266,19 +265,22 @@ const TRIM_RECHECK_EVERY: u32 = 10;
 const TRIM_FORMATS: &str = "{BGRx,RGBx,xRGB,xBGR,BGRA,RGBA,ARGB,ABGR,RGB,BGR}";
 /// Frames stopped after a size change for this long: start over.
 const STALLED_AFTER: Duration = Duration::from_millis(400);
-/// A window that kept its size for this long is done changing it.
-const SETTLED_AFTER: Duration = Duration::from_millis(300);
+/// So do a source's repeats, which come every second.
+const SILENT_AFTER: Duration = Duration::from_secs(3);
 /// Never start over more often than this.
 const RESTART_AT_MOST_EVERY: Duration = Duration::from_secs(1);
+/// A stream that broke off is given up after so many without a frame.
+const RESTARTS_IN_VAIN: u32 = 5;
+/// After how many milliseconds without a new frame PipeWire's source sends the
+/// last one again.
+const REPEATS_ITSELF: &str = "keepalive-time";
 
 #[derive(Default)]
 struct Watch {
     info: Option<gst_video::VideoInfo>,
-    /// The desktop all but stops sending frames once the size changes, even
-    /// if the first few still come.
-    starves: bool,
-    /// The size changed then and hasn't been followed by frames yet (or, on
-    /// a desktop that starves, by a restart).
+    /// The source sends the last frame again and again while nothing changes.
+    repeats: bool,
+    /// The size changed then and hasn't been followed by frames yet.
     resized: Option<Instant>,
     since_resize: u32,
     /// Asks how big the window is, where a new size may come without a frame.
@@ -287,6 +289,10 @@ struct Watch {
     tried: Option<(u32, u32)>,
     last_frame: Option<Instant>,
     last_restart: Option<Instant>,
+    /// Restarts since the last frame.
+    in_vain: u32,
+    /// The stream broke off (see [`Watch::broke`]).
+    broken: bool,
     /// Frames since the stream started or changed size.
     measured: u32,
     /// The drawn area so far: left, top, right, bottom (exclusive).
@@ -303,32 +309,54 @@ impl Watch {
 
     fn frame_came(&mut self) {
         self.last_frame = Some(Instant::now());
+        self.in_vain = 0;
         if self.resized.is_some() {
             self.since_resize += 1;
             // Frames keep coming at the new size: no restart needed.
-            if self.since_resize >= 3 && !self.starves {
+            if self.since_resize >= 3 {
                 self.resized = None;
             }
         }
     }
 
-    /// Whether frames stopped after a size change and it's time to start over.
-    fn should_restart(&mut self) -> bool {
+    /// Why it's time to start over, if it is.
+    fn should_restart(&mut self) -> Option<&'static str> {
         if self.last_restart.is_some_and(|last| last.elapsed() < RESTART_AT_MOST_EVERY) {
-            return false;
+            return None;
         }
         let quiet = self.last_frame.is_none_or(|last| last.elapsed() >= STALLED_AFTER);
-        let changed = self.resized.is_some_and(|resized| {
-            quiet && resized.elapsed() >= STALLED_AFTER || self.starves && resized.elapsed() >= SETTLED_AFTER
-        });
-        if !changed && !(quiet && self.looks_old()) {
-            return false;
-        }
+        let changed = quiet && self.resized.is_some_and(|resized| resized.elapsed() >= STALLED_AFTER);
+        let why = if changed || quiet && self.looks_old() {
+            "the shared window changed size"
+        } else if self.broken {
+            "the shared window's stream broke off"
+        } else if self.is_silent() {
+            "nothing comes from the shared window"
+        } else {
+            return None;
+        };
         self.resized = None;
+        self.broken = false;
         // The restart negotiates afresh and reports the size again.
         self.info = None;
         self.last_restart = Some(Instant::now());
-        true
+        self.in_vain += 1;
+        Some(why)
+    }
+
+    /// The source gave up. Whether starting over may help.
+    fn broke(&mut self) -> bool {
+        self.broken = true;
+        self.in_vain < RESTARTS_IN_VAIN
+    }
+
+    /// Whether not even repeats come any more. When starting over didn't help,
+    /// it's given ever longer, up to 48 seconds.
+    fn is_silent(&self) -> bool {
+        let last = self.last_frame.max(self.last_restart);
+        self.repeats
+            && self.last_frame.is_some()
+            && last.is_some_and(|last| last.elapsed() >= SILENT_AFTER * (1 << self.in_vain.min(4)))
     }
 
     /// Whether the last frame has another size than the window. Starting over
@@ -462,6 +490,14 @@ fn bus_error(pipeline: &gst::Pipeline) -> Option<String> {
     })
 }
 
+/// Whether a source was asked for its next frame while its format was being
+/// changed. PipeWire's gives up then, as when anything makes the sound system
+/// start its streams over.
+fn is_unsettled(error: &gst::message::Error) -> bool {
+    let flow = error.details().and_then(|details| details.get::<i32>("flow-return").ok());
+    flow == Some(gst::ffi::GST_FLOW_NOT_NEGOTIATED)
+}
+
 impl Capture {
     pub fn camera(outputs: Outputs) -> anyhow::Result<Self> {
         gst::init()?;
@@ -585,7 +621,7 @@ impl Capture {
              appsink name=sink sync=false max-buffers=1 drop=true"
         ))?;
         square_pixels(&pipeline);
-        let watch = watch_resizes(&pipeline, pipeline.by_name("trim"), size);
+        let watch = watch_stream(&pipeline, pipeline.by_name("trim"), size);
         // A preview of your own screen is only a reminder; keep it cheap.
         Self::run(pipeline, outputs, 6, "screen", watch)
     }
@@ -676,6 +712,8 @@ impl Capture {
         // Notice when it stops by itself.
         let stopping = Arc::new(AtomicBool::new(false));
         let soon = if what == "screen" { REPEATS_SOON } else { 0 };
+        // What can start over in its place.
+        let mends = watch.clone().filter(|_| on_stall.is_none());
         std::thread::spawn({
             let stopping = stopping.clone();
             let pipeline = pipeline.downgrade();
@@ -684,11 +722,12 @@ impl Capture {
                 while !stopping.load(Ordering::Relaxed) {
                     std::thread::sleep(wait.clamp(REPEAT_SOON / 10, REPEAT_AFTER / 4));
                     wait = REPEAT_AFTER;
-                    if let Some(watch) = &watch
-                        && watch.lock().unwrap().should_restart()
+                    // Let go of before the pipeline stops: its frames want it too.
+                    let why = watch.as_ref().and_then(|watch| watch.lock().unwrap().should_restart());
+                    if let Some(why) = why
                         && let Some(pipeline) = pipeline.upgrade()
                     {
-                        tracing::info!("the shared window changed size; capturing it afresh");
+                        tracing::info!("{why}; capturing it afresh");
                         if let Some(on_stall) = &on_stall {
                             // Still connected, so the desktop sees a capture
                             // all along, but at rest: one that runs on can
@@ -728,6 +767,12 @@ impl Capture {
                         break;
                     }
                     if let gst::MessageView::Error(error) = message.view() {
+                        if is_unsettled(error)
+                            && let Some(watch) = &mends
+                            && watch.lock().unwrap().broke()
+                        {
+                            continue;
+                        }
                         tracing::warn!("{what} stopped: {}", error.error());
                     }
                     on_end();
@@ -746,8 +791,16 @@ impl Drop for Capture {
     }
 }
 
+/// The pipeline goes by the computer's own clock, not by one that comes with
+/// what's captured. PipeWire's source (1.6) offers one that jumps back whenever
+/// its stream stops for a moment, on Plasma by as long as the capture has run:
+/// that's each time a shared window changes its size. Every picture after that
+/// was held back for as long.
 fn parse(description: &str) -> anyhow::Result<gst::Pipeline> {
-    gst::parse::launch(description)?.downcast::<gst::Pipeline>().map_err(|_| anyhow!("not a pipeline"))
+    let pipeline =
+        gst::parse::launch(description)?.downcast::<gst::Pipeline>().map_err(|_| anyhow!("not a pipeline"))?;
+    pipeline.use_clock(Some(&gst::SystemClock::obtain()));
+    Ok(pipeline)
 }
 
 /// A frame as WebRTC wants it: a camera's as it is, a screen's (in one of
@@ -888,37 +941,173 @@ mod tests {
     use livekit::webrtc::{prelude::VideoResolution, video_source::native::NativeVideoSource};
 
     use super::{
-        Capture, Fit, Frame, FrameSlot, Latest, Outputs, SETTLED_AFTER, STALLED_AFTER, Watch, drawn_area, empty_edges,
+        Capture, Fit, Frame, FrameSlot, Latest, Outputs, RESTARTS_IN_VAIN, SILENT_AFTER, STALLED_AFTER, Watch,
+        drawn_area, empty_edges,
     };
 
-    /// Shared windows that keep moving while they change size: a desktop
-    /// that copes is left alone, and one that starves the capture isn't
-    /// believed just because a few frames came.
+    /// Shared windows that keep moving while they change size are left alone.
     #[test]
-    fn a_resized_window_is_captured_afresh_where_it_starves() {
-        for starves in [false, true] {
-            let mut watch = Watch { starves, ..Default::default() };
+    fn a_window_that_goes_on_when_resized_is_left_alone() {
+        let mut watch = Watch { repeats: true, ..Default::default() };
+        watch.frame_came();
+        assert_eq!(watch.should_restart(), None, "nothing changed");
+        watch.size_changed();
+        for _ in 0..3 {
             watch.frame_came();
-            assert!(!watch.should_restart(), "nothing changed");
-            watch.size_changed();
-            for _ in 0..5 {
-                watch.frame_came();
-            }
-            assert!(!watch.should_restart(), "it may still be changing");
-            std::thread::sleep(SETTLED_AFTER.max(STALLED_AFTER) + Duration::from_millis(20));
-            assert_eq!(watch.should_restart(), starves);
-            assert!(!watch.should_restart(), "once is enough");
         }
+        std::thread::sleep(STALLED_AFTER + Duration::from_millis(20));
+        assert_eq!(watch.should_restart(), None);
     }
 
-    /// No frames at all at the new size: start over anywhere.
+    /// No frames at all at the new size: start over, once.
     #[test]
     fn a_window_that_stops_when_resized_is_captured_afresh() {
         let mut watch = Watch::default();
         watch.frame_came();
         watch.size_changed();
         std::thread::sleep(STALLED_AFTER + Duration::from_millis(20));
-        assert!(watch.should_restart());
+        assert!(watch.should_restart().is_some());
+        assert_eq!(watch.should_restart(), None, "once is enough");
+    }
+
+    /// Where the last frame is sent again and again, nothing at all means that
+    /// something is wrong. Elsewhere the window may only hold still.
+    #[test]
+    fn a_stream_that_falls_silent_is_captured_afresh() {
+        let ago = |time| std::time::Instant::now().checked_sub(time);
+        for repeats in [true, false] {
+            let mut watch = Watch { repeats, ..Default::default() };
+            assert_eq!(watch.should_restart(), None, "it may be a while until the first");
+            watch.last_frame = ago(SILENT_AFTER / 2);
+            assert_eq!(watch.should_restart(), None);
+            watch.last_frame = ago(SILENT_AFTER);
+            assert_eq!(watch.should_restart().is_some(), repeats);
+        }
+        // It's given longer each time, until something comes.
+        let mut watch = Watch { repeats: true, last_frame: ago(SILENT_AFTER * 4), ..Default::default() };
+        for (after, restarts) in [(3, true), (3, false), (6, true), (6, false), (12, true)] {
+            watch.last_restart = ago(Duration::from_secs(after));
+            assert_eq!(watch.should_restart().is_some(), restarts, "after {after} s");
+        }
+        watch.frame_came();
+        watch.last_frame = ago(SILENT_AFTER);
+        watch.last_restart = watch.last_frame;
+        assert!(watch.should_restart().is_some());
+    }
+
+    /// A stream that broke off is started over at once, but not for ever.
+    #[test]
+    fn a_stream_that_broke_off_is_captured_afresh() {
+        let mut watch = Watch::default();
+        watch.frame_came();
+        for _ in 0..RESTARTS_IN_VAIN {
+            assert!(watch.broke());
+            assert!(watch.should_restart().is_some());
+            assert_eq!(watch.should_restart(), None, "once is enough");
+            watch.last_restart = None;
+        }
+        assert!(!watch.broke());
+        watch.frame_came();
+        assert!(watch.broke());
+    }
+
+    /// A clock like the one that PipeWire's source brings along, which jumps
+    /// back, and something that offers it to the pipeline.
+    mod jumps {
+        use std::sync::{
+            LazyLock,
+            atomic::{AtomicU64, Ordering},
+        };
+
+        use gst::{glib, prelude::*, subclass::prelude::*};
+
+        #[derive(Default)]
+        pub struct Clock {
+            started: AtomicU64,
+        }
+
+        #[glib::object_subclass]
+        impl ObjectSubclass for Clock {
+            const NAME: &'static str = "TetherJumpingClock";
+            type Type = super::JumpingClock;
+            type ParentType = gst::SystemClock;
+        }
+
+        impl ObjectImpl for Clock {}
+        impl GstObjectImpl for Clock {}
+        impl SystemClockImpl for Clock {}
+        impl ClockImpl for Clock {
+            fn internal_time(&self) -> gst::ClockTime {
+                let now = self.parent_internal_time();
+                let _ = self.started.compare_exchange(0, now.nseconds(), Ordering::Relaxed, Ordering::Relaxed);
+                let since = now.nseconds() - self.started.load(Ordering::Relaxed);
+                now - gst::ClockTime::from_seconds(if since < 500_000_000 { 0 } else { 60 })
+            }
+        }
+
+        #[derive(Default)]
+        pub struct Offers;
+
+        #[glib::object_subclass]
+        impl ObjectSubclass for Offers {
+            const NAME: &'static str = "TetherOffersClock";
+            type Type = super::OffersClock;
+            type ParentType = gst::Element;
+        }
+
+        impl ObjectImpl for Offers {
+            fn constructed(&self) {
+                self.parent_constructed();
+                self.obj().set_element_flags(gst::ElementFlags::PROVIDE_CLOCK);
+            }
+        }
+        impl GstObjectImpl for Offers {}
+        impl ElementImpl for Offers {
+            fn metadata() -> Option<&'static gst::subclass::ElementMetadata> {
+                static METADATA: LazyLock<gst::subclass::ElementMetadata> =
+                    LazyLock::new(|| gst::subclass::ElementMetadata::new("Clock", "Generic", "For a test", "Tether"));
+                Some(&METADATA)
+            }
+            fn provide_clock(&self) -> Option<gst::Clock> {
+                Some(glib::Object::new::<super::JumpingClock>().upcast())
+            }
+        }
+    }
+
+    gst::glib::wrapper! {
+        pub struct JumpingClock(ObjectSubclass<jumps::Clock>) @extends gst::SystemClock, gst::Clock, gst::Object;
+    }
+
+    gst::glib::wrapper! {
+        pub struct OffersClock(ObjectSubclass<jumps::Offers>) @extends gst::Element, gst::Object;
+    }
+
+    /// Pictures go on coming when a clock that comes with the source jumps back.
+    #[test]
+    fn a_sources_own_clock_holds_nothing_back() {
+        use gst::prelude::*;
+        gst::init().unwrap();
+        gst::Element::register(None, "offersclock", gst::Rank::NONE, OffersClock::static_type()).unwrap();
+        let _runtime = crate::rt::runtime().enter();
+        let latest = Latest::default();
+        let wanted = Arc::new(());
+        let outputs = Outputs {
+            video: NativeVideoSource::new(VideoResolution { width: 640, height: 480 }, true),
+            preview: FrameSlot::default(),
+            latest: latest.clone(),
+            on_preview: Box::new(|| ()),
+            on_end: Box::new(|| ()),
+            on_stall: None,
+            wanted: Arc::downgrade(&wanted),
+        };
+        let source = "offersclock videotestsrc is-live=true pattern=ball ! identity name=other";
+        let _capture = Capture::screen_from(source, false, None, outputs).unwrap();
+        let picture = || latest.lock().unwrap().as_ref().map(|newest| newest.picture.data().0.to_vec());
+        std::thread::sleep(Duration::from_secs(1));
+        let before = picture();
+        assert!(before.is_some());
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(picture() != before, "it stopped");
     }
 
     /// Where a new size comes without a frame, a window that holds still is
@@ -935,20 +1124,20 @@ mod tests {
             Watch { info: came(640, 480), size: Some(Box::new(move || *size.lock().unwrap())), ..Default::default() };
         watch.frame_came();
         std::thread::sleep(STALLED_AFTER + Duration::from_millis(20));
-        assert!(!watch.should_restart(), "it only holds still");
+        assert_eq!(watch.should_restart(), None, "it only holds still");
         *window.lock().unwrap() = None;
-        assert!(!watch.should_restart(), "it's minimised");
+        assert_eq!(watch.should_restart(), None, "it's minimised");
         *window.lock().unwrap() = Some((1280, 720));
-        assert!(watch.should_restart());
-        assert!(!watch.should_restart(), "it has just started over");
+        assert!(watch.should_restart().is_some());
+        assert_eq!(watch.should_restart(), None, "it has just started over");
         watch.last_restart = None;
         watch.info = came(1278, 718);
-        assert!(!watch.should_restart(), "that didn't help, so it wouldn't again");
+        assert_eq!(watch.should_restart(), None, "that didn't help, so it wouldn't again");
         *window.lock().unwrap() = Some((640, 480));
         watch.frame_came();
-        assert!(!watch.should_restart(), "frames still come");
+        assert_eq!(watch.should_restart(), None, "frames still come");
         watch.last_frame = None;
-        assert!(watch.should_restart(), "it's back to a size from before");
+        assert!(watch.should_restart().is_some(), "it's back to a size from before");
     }
 
     /// A window shared from `source`, as everyone sees it once it settles.
