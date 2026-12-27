@@ -13,8 +13,11 @@ trap 'kill "${pids[@]}" 2>/dev/null || true; echo "--- bob"; cat "$work/bob.log"
 
 device=$(xcrun simctl list devices available -j | KIND=$kind python3 -c '
 import json, os, sys
-found = [d for r, ds in sorted(json.load(sys.stdin)["devices"].items()) if "iOS" in r for d in ds if d["name"].startswith(os.environ["KIND"])]
-print(found[-1]["udid"])')
+all = sorted(json.load(sys.stdin)["devices"].items())
+print("there are", [(r.split(".")[-1], [d["name"] for d in ds]) for r, ds in all if ds], file=sys.stderr)
+found = [(r, d) for r, ds in all if "iOS" in r for d in ds if d["name"].startswith(os.environ["KIND"]) and (not os.environ.get("DEVICE") or d["name"] == os.environ["DEVICE"])]
+print("this one:", found[-1][0].split(".")[-1], found[-1][1]["name"], file=sys.stderr)
+print(found[-1][1]["udid"])')
 # One at a time. Starting takes minutes, so everything is built meanwhile.
 xcrun simctl shutdown all || true
 xcrun simctl bootstatus "$device" -b > /dev/null &
@@ -173,7 +176,18 @@ pids+=($!)
 test=(-project ios/Tether.xcodeproj -scheme Tether -destination "id=$device"
     -derivedDataPath ios/build/derived CODE_SIGN_IDENTITY=-)
 echo "$(date +%T) building the app"
-xcodebuild build-for-testing "${test[@]}" -quiet
+build() { xcodebuild build-for-testing "${test[@]}" -quiet 2>&1 | tee "$work/build.log"; }
+# On a fresh Mac, Xcode may not know the simulator before it has started.
+build || { grep -q "Unable to find a device" "$work/build.log"; xcrun simctl bootstatus "$device" > /dev/null; sleep 10; build; }
+# iOS goes by the SDK an app was built with: this one is to be taken for one of Xcode 26.
+if [ -n "${AS:-}" ]; then
+    app=ios/build/derived/Build/Products/Debug-iphonesimulator/Tether.app
+    vtool -show-build "$app/Tether" | grep -E "platform|minos|sdk"
+    vtool -set-build-version 7 17.0 "$AS" -replace -output "$app/Tether.new" "$app/Tether"
+    mv "$app/Tether.new" "$app/Tether"; chmod +x "$app/Tether"
+    codesign -f -s - --preserve-metadata=entitlements,identifier,flags "$app"
+    vtool -show-build "$app/Tether" | grep -E "platform|minos|sdk"
+fi
 # Fully started before the tests: on a busy machine the app wouldn't open.
 echo "$(date +%T) waiting for the simulator"
 wait "$booting"
