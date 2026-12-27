@@ -498,6 +498,7 @@ struct VoiceMessageView: View {
                         .monospacedDigit()
                         .foregroundStyle(failed ? .bad : .dim)
                         .fixedSize()
+                        .accessibilityLabel(failed ? "Couldn't play the voice message" : "Voice message, \(clock(length))")
                     if mine { SpeedButton(hue: hue) }
                 }
             }

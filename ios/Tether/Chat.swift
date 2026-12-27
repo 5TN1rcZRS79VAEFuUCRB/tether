@@ -1355,6 +1355,7 @@ private struct QuoteView: View {
             .contentShape(Rectangle().inset(by: -4))
         }
         .buttonStyle(.dims)
+        .accessibilityLabel((known ? "In reply to \(quote.senderUsername): " : "In reply to: ") + (Sign.of(quote.preview)?.rest ?? quote.preview))
         .accessibilityHint("Shows the message")
     }
 }
