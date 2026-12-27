@@ -14,7 +14,6 @@ import android.os.Build
 import android.os.IBinder
 import android.os.SystemClock
 import androidx.core.app.NotificationCompat
-import androidx.core.app.Person
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import xyz.t3500000.tether.MainActivity
@@ -30,7 +29,8 @@ class CallService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val calls = (application as TetherApp).tether.calls
+        val tether = (application as TetherApp).tether
+        val calls = tether.calls
         if (intent?.action == ACTION_HANG_UP) {
             calls.hangUp()
             return START_NOT_STICKY
@@ -67,11 +67,11 @@ class CallService : Service() {
             .setOngoing(true)
             .setContentIntent(open)
             .apply {
+                val person = tether.notifications.ongoing(this, call.title, calls.pictureId(call))
                 // Android keeps the status bar up for calls in this style, even in full screen.
                 if (call.fullScreen) {
                     addAction(0, "Hang Up", hangUp)
                 } else {
-                    val person = Person.Builder().setName(call.title).setImportant(true).build()
                     setStyle(NotificationCompat.CallStyle.forOngoingCall(person, hangUp))
                 }
                 val since = call.since.value ?: return@apply
@@ -121,6 +121,7 @@ class CallService : Service() {
             )
             return NotificationCompat.Builder(context, CHANNEL)
                 .setSmallIcon(R.drawable.ic_notification)
+                .setColor(Notifications.COLOR)
                 .setContentTitle("Sharing your screen")
                 .setContentText("With $title")
                 .setOngoing(true)

@@ -94,6 +94,11 @@ class Tether(private val app: Application) {
                 clientState.value?.picture(id)?.let { android.graphics.BitmapFactory.decodeByteArray(it, 0, it.size) }
             }.getOrNull()
         },
+        hue = { name ->
+            // Somebody new may write before their chat has been read.
+            if (!Hues.knows(name)) clientState.value?.let { runCatching { Hues.give(it, it.conversations()) } }
+            Hues.of(name)
+        },
         conversation = { id -> runCatching { clientState.value?.conversation(id) }.getOrNull() },
         photo = { announcement ->
             announcement.picture?.takeIf { it.size <= PHOTO_LIMIT }

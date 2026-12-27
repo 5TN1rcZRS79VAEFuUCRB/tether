@@ -1,0 +1,63 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Written by design/icons/phones.mjs: change it there. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <group
+        android:scaleX="0.576"
+        android:scaleY="0.576"
+        android:translateX="25.9"
+        android:translateY="25.2">
+        <group
+            android:translateX="0"
+            android:translateY="0">
+            <path
+                android:fillColor="#ffffff"
+                android:pathData="M35 15L55 9V23.6H35Z" />
+        </group>
+        <group
+            android:translateX="0"
+            android:translateY="0">
+            <path
+                android:fillColor="#ffffff"
+                android:pathData="M35 62.4H55V67.5A6 6 0 0 0 61 73.5H82V91H61A26 23.5 0 0 1 35 67.5Z" />
+        </group>
+        <group
+            android:translateX="45"
+            android:translateY="43">
+            <path
+                android:fillColor="#ffffff"
+                android:pathData="M-31 -5L-5.73 -5L-9.83 5L-31 5L-31 -5Z" />
+        </group>
+        <group
+            android:translateX="45"
+            android:translateY="43">
+            <path
+                android:fillColor="#ffffff"
+                android:pathData="M10.2 17.2L-2.1 17.2A14.2 14.2 0 0 0 3.44 10.58L4.83 7.2L10.2 7.2A3.2 3.2 0 0 1 13.4 10.4L13.4 14A3.2 3.2 0 0 1 10.2 17.2Z" />
+        </group>
+        <group
+            android:translateX="45"
+            android:translateY="43">
+            <path
+                android:fillColor="#ffffff"
+                android:pathData="M10.2 -17.2L9.7 -17.2A12 12 0 0 0 -1.41 -9.75L-7.85 5.96A2 2 0 0 1 -9.7 7.2L-10.2 7.2A3.2 3.2 0 0 0 -13.4 10.4L-13.4 14A3.2 3.2 0 0 0 -10.2 17.2L-9.7 17.2A12 12 0 0 0 1.41 9.75L7.85 -5.96A2 2 0 0 1 9.7 -7.2L10.2 -7.2A3.2 3.2 0 0 0 13.4 -10.4L13.4 -14A3.2 3.2 0 0 0 10.2 -17.2Z" />
+        </group>
+        <group
+            android:translateX="45"
+            android:translateY="43">
+            <path
+                android:fillColor="#ffffff"
+                android:pathData="M-10.2 -17.2L2.1 -17.2A14.2 14.2 0 0 0 -3.44 -10.58L-4.83 -7.2L-10.2 -7.2A3.2 3.2 0 0 1 -13.4 -10.4L-13.4 -14A3.2 3.2 0 0 1 -10.2 -17.2Z" />
+        </group>
+        <group
+            android:translateX="45"
+            android:translateY="43">
+            <path
+                android:fillColor="#ffffff"
+                android:pathData="M41 5L5.73 5L9.83 -5L41 -5L41 5Z" />
+        </group>
+    </group>
+</vector>

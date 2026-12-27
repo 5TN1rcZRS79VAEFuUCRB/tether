@@ -14,6 +14,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
 import android.util.Log
+import androidx.compose.ui.graphics.toArgb
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.Person
@@ -39,6 +40,7 @@ import xyz.t3500000.tether.core.AnnouncementKind
 import xyz.t3500000.tether.core.Conversation
 import xyz.t3500000.tether.core.ConversationKind
 import xyz.t3500000.tether.core.ConversationState
+import xyz.t3500000.tether.look.Hue
 
 /**
  * What Tether shows outside the app. Everything here is decrypted on the
@@ -53,12 +55,14 @@ class Notifications(
     private val context: Context,
     private val scope: CoroutineScope,
     picture: (String) -> Bitmap?,
+    /** Whose colour is which, by name. */
+    private val hue: (String) -> Hue,
     private val conversation: (String) -> Conversation?,
     /** A photo of a message, ready to show. */
     private val photo: suspend (Announcement) -> ByteArray?,
 ) {
     private val manager = NotificationManagerCompat.from(context)
-    private val faces = Faces(picture)
+    private val faces = Faces(context, picture, hue)
     private val work = Channel<() -> Unit>(Channel.UNLIMITED)
 
     /** The chats' notifications, by conversation. Only touched by the work. */
@@ -337,6 +341,7 @@ class Notifications(
         val notification = builder(if (request) REQUESTS else MESSAGES, alert)
             .setStyle(style)
             .setLargeIcon(face(true))
+            .setColor(hue(chat.title).line.toArgb())
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
             .setContentIntent(open(chat.key))
             .setWhen(last.at)
@@ -506,6 +511,7 @@ class Notifications(
             .setContentText(announcement.text)
             .setStyle(NotificationCompat.BigTextStyle().bigText(announcement.text))
             .setLargeIcon(faces.of(announcement.senderUserId, name))
+            .setColor(hue(name).line.toArgb())
             .setCategory(NotificationCompat.CATEGORY_SOCIAL)
             .setContentIntent(open(announcement.conversationId))
             .setWhen(announcement.at)
@@ -546,8 +552,7 @@ class Notifications(
 
     /** Ring with the screen off or Tether in the background. */
     fun incomingCall(ringing: Ringing, seconds: Long) {
-        val face = IconCompat.createWithBitmap(faces.of(ringing.callerUserId, ringing.name))
-        val caller = Person.Builder().setName(ringing.caller).setIcon(face).setImportant(true).build()
+        val caller = caller(ringing.caller, faces.of(ringing.callerUserId, ringing.name))
         val ringScreen = PendingIntent.getActivity(
             context, 2, Intent(context, MainActivity::class.java).setAction(ACTION_RINGING),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
@@ -570,7 +575,7 @@ class Notifications(
         )
         val notification = NotificationCompat.Builder(context, INCOMING)
             .setSmallIcon(R.drawable.ic_notification)
-            .setColor(COLOR)
+            .setColor(hue(ringing.name).line.toArgb())
             .setContentTitle(ringing.caller)
             .setContentText(if (ringing.video) "Incoming video call" else "Incoming call")
             .setStyle(NotificationCompat.CallStyle.forIncomingCall(caller, decline, answer).setIsVideo(ringing.video))
@@ -587,6 +592,15 @@ class Notifications(
 
     fun stopRinging() = manager.cancel(INCOMING_ID)
 
+    /** Who a call that's going on is with: that's what its notification shows. [id]: whose picture. */
+    fun ongoing(notification: NotificationCompat.Builder, title: String, id: String?): Person {
+        notification.setColor(hue(title).line.toArgb())
+        return caller(title, faces.of(id.orEmpty(), title))
+    }
+
+    private fun caller(name: String, face: Bitmap) =
+        Person.Builder().setName(name).setIcon(IconCompat.createWithBitmap(face)).setImportant(true).build()
+
     /** [who]: null when the settings say not to tell. */
     fun missedCall(conversationId: String, who: String?, text: String, video: Boolean, at: Long = System.currentTimeMillis()) = later {
         val conversation = conversation(conversationId)
@@ -602,7 +616,7 @@ class Notifications(
             .setNumber(times)
             .addExtras(Bundle().apply { putInt(EXTRA_TIMES, times) })
         if (who != null && conversation != null) {
-            notification.setLargeIcon(faces.of(conversation))
+            notification.setLargeIcon(faces.of(conversation)).setColor(hue(conversation.title).line.toArgb())
             if (!group) {
                 val call = Intent(context, MainActivity::class.java)
                     .setAction(ACTION_CALL)
@@ -667,7 +681,8 @@ class Notifications(
         private const val QUIET_MS = 3_000L
         /** How long the answer shows. Android needs some of it to take the update in. */
         private const val ANSWERED_MS = 1_000L
-        const val COLOR = 0xFF2B4C7E.toInt()
+        /** The icon's line: for what isn't about anybody. */
+        const val COLOR = 0xFFD9824F.toInt()
         /** What the core says of one without a caption. */
         private const val PHOTO = "📷 Photo"
         /** Stands for the chat when the settings say to show none. */

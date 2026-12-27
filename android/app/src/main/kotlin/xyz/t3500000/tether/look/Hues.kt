@@ -31,6 +31,9 @@ object Hues {
 
     fun of(name: String): Hue = known[name] ?: others.getOrPut(name) { Hue.of(hueOf(name).toInt()) }
 
+    /** Whether it has been given out, or asked for before. */
+    fun knows(name: String) = name in known || others.containsKey(name)
+
     /** Those of an account that was here before, too. */
     fun forget() {
         known = emptyMap()

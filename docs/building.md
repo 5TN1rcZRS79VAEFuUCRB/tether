@@ -131,17 +131,19 @@ Windows is kept from slowing the app down while its window is out of sight.
 
 One line ties everybody together: on the first page, through a chat, round the
 people in a call. `desktop/src/look/line.rs` moves it, `knot.rs` ties it round
-the pictures, and `ios/Tether/Look` has the same for the iPhone. Everybody has
-the main colour of their picture, or without one a colour that goes with their
-name (`core/src/hue.rs`); the rest is dark and the same for everyone, in
+the pictures, and `ios/Tether/Look` has the same for the iPhone, the folder
+`look` of the Android app for Android. Everybody has the main colour of their
+picture, or without one a colour that goes with their name
+(`core/src/hue.rs`); the rest is dark and the same for everyone, in
 `desktop/data/style.css`.
 
 The icon is a letter t whose bar is a line tied round it with a clove hitch.
 `design/icons/mark.mjs` draws it, `draw.mjs` writes it for Linux together with
-the name on the first page, and `ico.mjs` for Windows in all its sizes. The
-small signs are [Lucide](https://lucide.dev)'s: `make.mjs` turns them into
-shapes for GTK, and `signs.mjs` into symbols for the iPhone. The letters are
-[Bricolage Grotesque](https://ateliertriay.github.io/bricolage/); iPhones and
+the name on the first page, `ico.mjs` for Windows in all its sizes, and
+`phones.mjs` for phones. The small signs are [Lucide](https://lucide.dev)'s:
+`make.mjs` turns them into shapes for GTK, and `signs.mjs` into symbols for the
+iPhone and shapes for Android. The letters are
+[Bricolage Grotesque](https://ateliertriay.github.io/bricolage/); phones and
 Windows need it in fixed weights, which `design/fonts/cut.py` makes.
 
 ## The Android app
