@@ -616,73 +616,71 @@ final class ChatTests: XCTestCase {
         XCTAssert(row.waitForNonExistence(timeout: 10), "it's off the list")
     }
 
-    /// An experiment: what of a row's menu a test can read, in one way and another.
+    /// An experiment: what of the app's menus and rows a test can read, with their signs drawn in one way and another.
     func testMenus() {
         signUpAndChat()
         continueAfterFailure = true
         var report: [String] = []
-        let names = ["Mark as Unread", "Pin", "Unpin", "Mute", "Unmute"]
         let row = app.staticTexts["bob"].firstMatch
+        let back = app.buttons["BackButton"].firstMatch
 
-        func start(_ way: String) {
-            app.terminate()
-            app.launchEnvironment["TETHER_TEST_PEEK"] = way
-            app.launchArguments = way == "still" ? ["-movement", "NO"] : []
-            app.launch()
-            _ = row.waitForExistence(timeout: 30)
-            sleep(2)
+        /// What every button in the window is called, and what its pictures are.
+        func look(_ state: String) {
+            let tree = app.debugDescription
+            var names: [String] = []
+            for line in tree.components(separatedBy: "\n") where line.contains(" Button, ") {
+                let label = line.components(separatedBy: "label: '").dropFirst().first?.components(separatedBy: "'").first ?? "?"
+                names.append(label)
+            }
+            report.append("\(state): \(names.joined(separator: "; "))")
+            let attachment = XCTAttachment(string: tree)
+            attachment.name = "tree \(state)"
+            attachment.lifetime = .keepAlways
+            add(attachment)
+            shot(state)
         }
         func away() {
             app.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.9)).tap()
             sleep(2)
         }
-        func look(_ state: String, times: Int = 2) {
-            for time in 1...times {
-                row.press(forDuration: 1.2)
-                let pressed = Date.now
-                var seen: [String] = []
-                while seen.isEmpty, Date.now.timeIntervalSince(pressed) < 6 {
-                    seen = names.filter { app.buttons[$0].exists }
-                }
-                let took = Date.now.timeIntervalSince(pressed)
-                if seen.isEmpty, !newChat.exists, app.buttons["BackButton"].firstMatch.exists {
-                    report.append("\(state) \(time): the press was a tap")
-                    tapTop(app.buttons["BackButton"].firstMatch)
-                    continue
-                }
-                let tree = app.debugDescription
-                let cells = tree.components(separatedBy: "\n").filter { $0.contains(" Cell, ") }.count
-                report.append("\(state) \(time): \(seen) after \(String(format: "%.1f", took)) s, \(cells) cells")
-                let attachment = XCTAttachment(string: tree)
-                attachment.name = "tree \(state) \(time)"
-                attachment.lifetime = .keepAlways
-                add(attachment)
-                shot("\(state) \(time)")
-                away()
-            }
-        }
 
-        start("")
-        look("fresh")
-        // As pinAndMute does it.
-        row.press(forDuration: 1.2)
-        if app.buttons["Mute"].waitForExistence(timeout: 8) {
-            app.buttons["Mute"].tap()
-            wait(app.buttons["Until You Turn It Back On"], 10)
-            app.buttons["Until You Turn It Back On"].tap()
-            wait(app.images["Muted"], 10)
-        } else {
-            report.append("couldn't mute")
+        for way in ["", "named", "empty", "titled", "label"] {
+            app.terminate()
+            app.launchEnvironment["TETHER_TEST_SIGN"] = way
+            app.launch()
+            _ = row.waitForExistence(timeout: 30)
+            sleep(2)
+            row.press(forDuration: 1.2)
+            sleep(2)
+            look("\(way) row's menu")
             away()
-        }
-        look("muted")
-        app.cells.containing(.staticText, identifier: "bob").firstMatch.swipeRight(velocity: .slow)
-        if app.buttons["Pin"].waitForExistence(timeout: 5) { app.buttons["Pin"].tap() }
-        wait(app.images["Pinned"], 10)
-        look("pinned", times: 3)
-        for way in ["", "still", "none", "text", "box", "system"] {
-            start(way)
-            look("way \(way)")
+            app.cells.containing(.staticText, identifier: "bob").firstMatch.swipeRight(velocity: .slow)
+            sleep(1)
+            look("\(way) row's swipe")
+            app.cells.containing(.staticText, identifier: "bob").firstMatch.swipeLeft(velocity: .slow)
+            sleep(1)
+            tapTop(newChat)
+            sleep(2)
+            look("\(way) new chat")
+            app.buttons["Cancel"].tap()
+            sleep(2)
+            row.tap()
+            sleep(3)
+            let said = app.scrollViews.staticTexts["answering you"].firstMatch
+            if said.exists {
+                said.press(forDuration: 1.2)
+                sleep(2)
+                look("\(way) message's menu")
+                away()
+            } else {
+                report.append("\(way): no message to hold")
+            }
+            app.buttons["Send a File"].firstMatch.tap()
+            sleep(2)
+            look("\(way) file menu")
+            away()
+            tapTop(back)
+            sleep(2)
         }
         XCTFail("REPORT " + report.joined(separator: " | "))
     }

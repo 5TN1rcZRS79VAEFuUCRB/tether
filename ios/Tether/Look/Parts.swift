@@ -16,11 +16,37 @@ extension Image {
     }
 }
 
+extension Sign {
+    /// An experiment: what the picture beside a title says by itself.
+    static let way = ProcessInfo.processInfo.environment["TETHER_TEST_SIGN"] ?? ""
+
+    func beside(_ title: Text) -> Image {
+        switch Self.way {
+        case "named": Image("sign/\(rawValue)")
+        case "empty": Image("sign/\(rawValue)", label: Text(verbatim: ""))
+        case "titled": Image("sign/\(rawValue)", label: title)
+        default: Image(sign: self)
+        }
+    }
+}
+
 extension Label where Title == Text, Icon == Image {
-    init(_ title: LocalizedStringKey, sign: Sign) { self.init { Text(title) } icon: { Image(sign: sign) } }
+    init(_ title: LocalizedStringKey, sign: Sign) {
+        if Sign.way == "label" {
+            self.init(title, image: "sign/\(sign.rawValue)")
+        } else {
+            self.init { Text(title) } icon: { sign.beside(Text(title)) }
+        }
+    }
 
     @_disfavoredOverload
-    init(_ title: some StringProtocol, sign: Sign) { self.init { Text(title) } icon: { Image(sign: sign) } }
+    init(_ title: some StringProtocol, sign: Sign) {
+        if Sign.way == "label" {
+            self.init(title, image: "sign/\(sign.rawValue)")
+        } else {
+            self.init { Text(title) } icon: { sign.beside(Text(title)) }
+        }
+    }
 }
 
 extension Button where Label == SwiftUI.Label<Text, Image> {
