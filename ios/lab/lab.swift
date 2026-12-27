@@ -340,7 +340,7 @@ final class Driver {
                         await wait(50...300)
                     }
                     await wait(300...300)
-                    if far { stayed.add(eyes.letGo()) }
+                    if far, let far = eyes.letGo() { stayed.add(far) }
                 }
                 if Bool.random() {
                     sent += 1
@@ -650,6 +650,7 @@ struct Row: View {
         .task(id: message.outgoing) {
             slow = false
             guard message.outgoing, (try? await Task.sleep(for: .seconds(1.5))) != nil else { return }
+            Eyes.shared.excuse(message.id)
             withAnimation { slow = true }
         }
         .padding(.top, message.heading ? 14 : 0)

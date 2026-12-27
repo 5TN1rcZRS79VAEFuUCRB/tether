@@ -59,11 +59,18 @@ final class ListPlace {
     /// Its end shows, or will in a moment.
     fileprivate(set) var atEnd = true
     @ObservationIgnored fileprivate weak var list: RowsView?
+    /// Where it's wanted, until it's on its way there.
+    @ObservationIgnored fileprivate var wish: Scrolling.Spot?
 
-    func goToEnd() { list?.go(to: .end) }
+    func goToEnd() { go(to: .end) }
 
     /// One that isn't there yet is gone to when it comes.
-    func show(_ row: String) { list?.go(to: .middle(row)) }
+    func show(_ row: String) { go(to: .middle(row)) }
+
+    fileprivate func go(to spot: Scrolling.Spot) {
+        wish = spot
+        list?.setNeedsLayout()
+    }
 }
 
 /// The list itself. Whatever happens, it only asks for a layout, and that puts everything where it belongs.
@@ -77,7 +84,7 @@ final class RowsView: UIScrollView {
         var eased: Bool
     }
 
-    fileprivate weak var place: ListPlace?
+    fileprivate var place: ListPlace?
     fileprivate var make: (ListPart) -> RowHost = { _ in RowHost(UIView()) }
     fileprivate var renew: (RowHost, ListPart, Bool) -> Bool = { _, _, _ in false }
     private var scrolling = Scrolling()
@@ -93,7 +100,6 @@ final class RowsView: UIScrollView {
 
     /// What has come since the last layout.
     private var news: News?
-    private var wish: Scrolling.Spot?
     private var changed = false
     private var easesChange = false
     private var passed: CFTimeInterval = 0
@@ -136,11 +142,6 @@ final class RowsView: UIScrollView {
         setNeedsLayout()
     }
 
-    fileprivate func go(to spot: Scrolling.Spot) {
-        wish = spot
-        setNeedsLayout()
-    }
-
     /// A row has become higher or lower by itself.
     fileprivate func rowChanged(eased: Bool) {
         easesChange = changed ? easesChange && eased : eased
@@ -152,7 +153,7 @@ final class RowsView: UIScrollView {
 
     /// A finger begins to scroll.
     fileprivate func grab() {
-        wish = nil
+        place?.wish = nil
         grabbed = true
         scrolling.grabbed()
         run()
@@ -219,7 +220,7 @@ final class RowsView: UIScrollView {
         let high: Scrolling.Measure = { [unowned self] in self.high(of: $0) }
         let news = news
         self.news = nil
-        let quiet = news == nil && !changed && wish == nil
+        let quiet = news == nil && !changed && place?.wish == nil
         let was = scrolling.top
         var eased = news?.eased ?? true
 
@@ -244,9 +245,7 @@ final class RowsView: UIScrollView {
             if let under { under.stale = renew(under, .end, eased) || under.stale }
             if opens {
                 makeRoom()
-                let spot = wish.flatMap { wish in ids.contains { wish == .middle($0) } ? wish : nil }
-                if spot != nil { wish = nil }
-                scrolling.take(ids, opensAt: spot ?? news.opensAt, high)
+                scrolling.take(ids, opensAt: news.opensAt, high)
                 scrolling.straighten()
             } else {
                 scrolling.take(ids, mine: news.mine, high)
@@ -259,7 +258,7 @@ final class RowsView: UIScrollView {
         }
         if changed { eased = eased && easesChange }
         changed = false
-        if let wish, scrolling.go(to: wish, high) { self.wish = nil }
+        if let wish = place?.wish, scrolling.go(to: wish, high) { place?.wish = nil }
 
         // On its way, if it is. It doesn't run on from a finger then.
         if scrolling.going != nil, isDecelerating { setContentOffset(contentOffset, animated: false) }
@@ -437,7 +436,7 @@ private final class Touches: NSObject, UIScrollViewDelegate {
 
     /// A tap on the clock. Going there is up to the list, which has yet to make the rows up there.
     func scrollViewShouldScrollToTop(_ scrollView: UIScrollView) -> Bool {
-        (scrollView as? RowsView)?.go(to: .top)
+        (scrollView as? RowsView)?.place?.go(to: .top)
         return false
     }
 }
@@ -465,6 +464,8 @@ class RowHost: UIView {
     private var known: (wide: CGFloat, high: CGFloat)?
     private let born = CACurrentMediaTime()
     private var changedAt: CFTimeInterval = 0
+    /// When something else was put in it, and whether that eases in.
+    fileprivate var filled: (at: CFTimeInterval, eased: Bool) = (0, false)
 
     fileprivate init(_ inside: UIView) {
         self.inside = inside
@@ -501,9 +502,9 @@ class RowHost: UIView {
     fileprivate func told(_ size: CGSize) {
         guard let known, abs(known.wide - size.width) < 0.5, abs(known.high - whole(size.height)) > 0.1 else { return }
         self.known = (known.wide, whole(size.height))
-        // One step of a movement of its own isn't eased again.
         let now = CACurrentMediaTime()
-        list?.rowChanged(eased: now - born > 0.3 && now - changedAt > 0.1)
+        // The rows beside it move as what's in it does. One step of a movement of its own isn't eased again.
+        list?.rowChanged(eased: now - filled.at < 0.1 ? filled.eased : now - born > 0.3 && now - changedAt > 0.1)
         changedAt = now
     }
 
@@ -529,6 +530,7 @@ private final class Host<Input: Equatable, Row: View>: RowHost {
     /// Whether that's something else than before.
     func take(_ input: Input, eased: Bool) -> Bool {
         guard input != held.input else { return false }
+        filled = (CACurrentMediaTime(), eased)
         withAnimation(eased ? .snappy(duration: 0.25) : nil) { held.input = input }
         return true
     }

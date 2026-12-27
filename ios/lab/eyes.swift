@@ -43,6 +43,7 @@ final class Eyes: NSObject {
     private var holeSince: CFTimeInterval?
     private var examples: [String: Int] = [:]
     private var backwards = (frames: 0, highest: CGFloat(0))
+    private var overlaps = (frames: 0, highest: CGFloat(0))
     private var before: [String: CGFloat] = [:]
     /// Where rows are to stay, and how far they went from there.
     private var held: [String: CGFloat]?
@@ -133,6 +134,10 @@ final class Eyes: NSObject {
             holes.longest = max(holes.longest, now - since)
             holeSince = nil
         }
+        if expects {
+            let over = zip(seen.rows, seen.rows.dropFirst()).map { $0.end - $1.top }.max() ?? 0
+            if over > 2 { overlaps = (overlaps.frames + 1, max(overlaps.highest, over)) }
+        }
         let places = Dictionary(seen.rows.map { ($0.id, $0.top) }) { $1 }
         if onlyUp {
             for (id, top) in places {
@@ -156,10 +161,14 @@ final class Eyes: NSObject {
         strayed = 0
     }
 
-    func letGo() -> CGFloat {
-        held = nil
-        return strayed
+    /// Nil if something that shows has grown by itself meanwhile.
+    func letGo() -> CGFloat? {
+        defer { (held, excused) = (nil, false) }
+        return excused ? nil : strayed
     }
+
+    private var excused = false
+    func excuse(_ id: String) { if let held, held[id] != nil { excused = true } }
 
     /// From now on its end is to stay at the window's lower edge.
     func holdEnd() { (atEnd, slipped) = (true, 0) }
@@ -178,7 +187,8 @@ final class Eyes: NSObject {
         let hole = String(format: "holes %d (%d pictures, highest %.0f, longest %.2f s)", holes.times, holes.frames, holes.highest, holes.longest)
         let back = String(format: "backwards %d (most %.0f)", backwards.frames, backwards.highest)
         let late = String(format: "stalls %d over 50 ms, %d over 100, longest %.0f ms, of %d pictures", stalls.short, stalls.long, stalls.longest * 1000, frames)
-        return "\(hole); \(back); \(late)"
+        let over = String(format: "overlaps %d pictures (highest %.0f)", overlaps.frames, overlaps.highest)
+        return "\(hole); \(over); \(back); \(late)"
     }
 
     func says() { for (example, times) in examples.sorted(by: { $0.value > $1.value }).prefix(12) { Try.say("  \(times)x \(example)") } }
