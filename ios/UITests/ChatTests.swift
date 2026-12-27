@@ -742,6 +742,93 @@ final class ChatTests: XCTestCase {
         largestTextInTheDark()
     }
 
+    /// A chat opens with its newest message right over where you write, however you get there. Now and then it was a message too
+    /// high, and only a hard tug brought the rest.
+    func testWhereItOpens() {
+        // Each time it's looked at says something.
+        continueAfterFailure = true
+        app.launch()
+        if app.buttons["Create an Account"].waitForExistence(timeout: 20) {
+            app.buttons["Create an Account"].tap()
+            let username = app.textFields["Username"]
+            wait(username)
+            username.tap()
+            username.type("dana")
+            app.buttons["Agree and Create Account"].tap()
+        }
+        wait(app.buttons["New Chat"])
+        tapTop(newChat)
+        let them = app.textFields["Their Username"]
+        wait(them)
+        them.tap()
+        them.type("erin")
+        app.buttons["Start"].tap()
+        let message = app.textViews["message"], said = app.scrollViews.staticTexts
+        func write(_ text: String) {
+            wait(message)
+            message.tap()
+            message.type(text)
+            app.buttons["Send"].tap()
+            wait(said[text].firstMatch, 10)
+        }
+        write("talk to me")
+        wait(said["that's all for now"], 240)
+
+        var newest = "that's all for now", came = 0, gaps: [String] = []
+        /// How far the newest message is over the message box, a moment after it opened and once it had the time to settle.
+        func look(_ how: String) {
+            for seconds in [1.0, 3.0] {
+                Thread.sleep(forTimeInterval: seconds)
+                let last = said[newest].firstMatch
+                let gap = last.exists ? message.frame.minY - last.frame.maxY : -999
+                gaps.append("\(how): \(Int(gap.rounded()))")
+                if gap < 0 || gap > 90 {
+                    shot("13-\(how)")
+                    XCTFail("\(how): the newest message is \(gap) over the message box")
+                }
+            }
+        }
+        func open() {
+            let erin = app.staticTexts["erin"].firstMatch
+            wait(erin)
+            erin.tap()
+            wait(message)
+        }
+        for round in 1...6 {
+            // Something of yours last, then some of hers, which come while you're looking or away.
+            if round % 2 == 0 {
+                write("\(round)th of mine")
+                newest = "\(round)th of mine"
+            } else {
+                write("\(round) more")
+                came += round
+                newest = "answer \(came)"
+                if round % 3 == 0 { wait(said[newest], 30) }
+            }
+            if UIDevice.current.userInterfaceIdiom == .phone {
+                for again in 1...2 {
+                    tapTop(app.buttons["BackButton"].firstMatch)
+                    wait(newChat, 10)
+                    open()
+                    look("in again \(round).\(again)")
+                }
+            }
+            app.terminate()
+            app.launch()
+            open()
+            look("started \(round)")
+            XCUIDevice.shared.press(.home)
+            sleep(round % 2 == 0 ? 12 : 2)
+            app.activate()
+            wait(message)
+            look("back \(round)")
+        }
+        let all = XCTAttachment(string: gaps.joined(separator: "\n"))
+        all.name = "13-gaps"
+        all.lifetime = .keepAlways
+        add(all)
+    }
+
     /// Slid up it goes on without the finger, slid to the left nothing goes
     /// out, and let go of it's sent.
     private func recordByHolding() {

@@ -9,7 +9,7 @@ kind=${1:-iPhone}
 cd "$(dirname "$0")/.."
 work=$(mktemp -d)
 pids=()
-trap 'kill "${pids[@]}" 2>/dev/null || true; echo "--- bob"; cat "$work/bob.log" || true; mkdir -p ios/build/screenshots; for log in server livekit; do cp "$work/$log.log" "ios/build/screenshots/$kind-$log.log" || true; done; rm -rf "$work"' EXIT
+trap 'kill "${pids[@]}" 2>/dev/null || true; echo "--- bob"; cat "$work/bob.log" || true; echo "--- erin"; tail -20 "$work/erin.log" || true; mkdir -p ios/build/screenshots; for log in server livekit; do cp "$work/$log.log" "ios/build/screenshots/$kind-$log.log" || true; done; rm -rf "$work"' EXIT
 
 device=$(xcrun simctl list devices available -j | KIND=$kind python3 -c '
 import json, os, sys
@@ -146,6 +146,28 @@ bob() {
     laptop
 }
 bob > "$work/bob.log" 2>&1 &
+pids+=($!)
+
+# Somebody who talks a lot, with whoever writes to her (ChatTests.testWhereItOpens).
+erin() {
+    export TETHER_DATA="$work/erin"
+    "$cli" register erin
+    until you=$(for name in dana alice carol; do "$cli" accept "$name" > /dev/null 2>&1 && echo "$name" && break; done) && [ -n "$you" ]; do sleep 2; done
+    until "$cli" read "$you" | grep -q "talk to me"; do sleep 1; done
+    words=(ok "see you there" "I'll bring the tent and the big lamp, can you take the stove and something to eat for the first evening?"
+        "no" "that one was fun" "wait, is it this Saturday or the one after? I have to work until six on the first" "haha")
+    for n in $(seq 1 150); do "$cli" send "$you" "${words[$((n * n % 7))]}"; done
+    "$cli" send "$you" "that's all for now"
+    answered=0 said=0
+    while sleep 1; do
+        "$cli" read --limit 1000 "$you" | grep -oE '[0-9]+ more$' | tail -n +$((answered + 1)) > "$work/asked.txt" || true
+        while read -r n _; do
+            for _ in $(seq "$n"); do said=$((said + 1)); "$cli" send "$you" "answer $said" < /dev/null; done
+            answered=$((answered + 1))
+        done < "$work/asked.txt"
+    done
+}
+erin > "$work/erin.log" 2>&1 &
 pids+=($!)
 
 test=(-project ios/Tether.xcodeproj -scheme Tether -destination "id=$device"
