@@ -94,9 +94,12 @@ final class RowsView: UIScrollView {
     private var hosts: [String: RowHost] = [:]
     private var over: RowHost?
     private var under: RowHost?
+    /// Holds all of these.
     private let content = AllRows()
     /// For this width they're as high as they are.
     private var wide: CGFloat = 0
+    /// From the first of them to the last.
+    private var around = CGRect.zero
 
     /// What has come since the last layout.
     private var news: News?
@@ -229,7 +232,7 @@ final class RowsView: UIScrollView {
             scrolling.window(top: contentOffset.y, high: bounds.height, held: isDragging, coasting: isDecelerating)
         } else {
             wide = bounds.width
-            scrolling.turn(high: bounds.height, high)
+            scrolling.turn(high: bounds.height, head: over?.high(wide) ?? 0, foot: under?.high(wide) ?? 0, high)
             eased = false
         }
         let before = scrolling.top
@@ -245,7 +248,13 @@ final class RowsView: UIScrollView {
             if let under { under.stale = renew(under, .end, eased) || under.stale }
             if opens {
                 makeRoom()
-                scrolling.take(ids, opensAt: news.opensAt, high)
+                var spot = news.opensAt
+                if let wish = place?.wish, wish.row.map({ numbers[$0] != nil }) ?? !ids.isEmpty {
+                    // Nothing shows yet that would have to be left first.
+                    spot = wish
+                    place?.wish = nil
+                }
+                scrolling.take(ids, opensAt: spot, high)
                 scrolling.straighten()
             } else {
                 scrolling.take(ids, mine: news.mine, high)
@@ -328,33 +337,38 @@ final class RowsView: UIScrollView {
 
     /// Put everything where it is now.
     private func show(eased: Bool) {
-        let rows = scrolling.rows
+        let rows = scrolling.leaving + scrolling.rows.made
         var gone = hosts
         var shown: [RowHost] = []
         var moves: [(RowHost, CGRect)] = []
+        var all = CGRect.null
         func put(_ host: RowHost, _ top: CGFloat, _ high: CGFloat) {
             let frame = CGRect(x: 0, y: top, width: wide, height: high)
             if host.frame != frame { moves.append((host, frame)) }
             shown.append(host)
+            all = all.union(frame)
         }
+        // These two go with the first of all rows and the last one, also when that's sliding out.
         if let over {
-            if let first = rows.made.first, rows.topKnown { put(over, first.top - rows.head, rows.head) }
-            over.isHidden = !rows.topKnown && scrolling.leaving.isEmpty
+            let first = rows.first { $0.id == ids.first }
+            if let first { put(over, first.top - scrolling.rows.head, scrolling.rows.head) }
+            over.isHidden = first == nil
         }
-        for row in scrolling.leaving + rows.made { if let host = gone.removeValue(forKey: row.id) { put(host, row.top, row.high) } }
+        for row in rows { if let host = gone.removeValue(forKey: row.id) { put(host, row.top, row.high) } }
         if let under {
-            // Without any rows there's nothing for it to be under.
-            if let last = rows.made.last, rows.endKnown { put(under, last.end, rows.foot) }
-            under.isHidden = !rows.endKnown && scrolling.leaving.isEmpty || rows.made.isEmpty
+            let last = rows.last { $0.id == ids.last }
+            if let last { put(under, last.end, scrolling.rows.foot) }
+            under.isHidden = last == nil
         }
+        let around = all.isNull ? .zero : all
         for (id, host) in gone {
-            if id == scrolling.kept, rows.number(of: id) != nil {
+            if id == scrolling.kept, scrolling.rows.number(of: id) != nil {
                 // Somebody's writing in it.
                 put(host, scrolling.limits.lowerBound - 100_000, host.frame.height)
                 continue
             }
             hosts[id] = nil
-            host.leave(fading: eased && rows.number(of: id) == nil && host.placed)
+            host.leave(fading: eased && scrolling.rows.number(of: id) == nil && host.placed)
         }
 
         // Later ones lie over earlier ones, as the line does that goes from one to the next.
@@ -366,6 +380,13 @@ final class RowsView: UIScrollView {
 
         let easing = eased ? moves.filter { host, frame in host.placed && (shows(host.frame) || shows(frame)) } : []
         UIView.performWithoutAnimation {
+            if around != self.around {
+                // As large as what's in it, and places in there count as in the list. What lies outside of the view that
+                // holds it, UIKit takes for out of sight: VoiceOver wouldn't know of a single message.
+                self.around = around
+                content.bounds = around
+                content.frame = around
+            }
             let slow = Set(easing.map { ObjectIdentifier($0.0) })
             for (host, frame) in moves where !slow.contains(ObjectIdentifier(host)) { host.frame = frame }
         }
@@ -425,9 +446,10 @@ final class RowsView: UIScrollView {
     }
 }
 
-/// Holds the rows, wherever they are.
+/// Holds the rows. They lie where the list puts them, whatever covers that part of the screen: beside the clock, what's in
+/// one that's less high than the clock's place would be pushed out of it.
 private final class AllRows: UIView {
-    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool { true }
+    override var safeAreaInsets: UIEdgeInsets { .zero }
 }
 
 /// What the list hears from its scrolling.

@@ -30,6 +30,14 @@ struct RowPlaces {
         case middle(String)
         /// This row near its top, with the end of what's before it over it.
         case upper(String)
+
+        /// The row it's at, if it isn't one of the list's ends.
+        var row: String? {
+            switch self {
+            case .top, .end: nil
+            case .middle(let id), .upper(let id): id
+            }
+        }
     }
 
     /// How high a row is, by its number. It's made for that, if it isn't yet.
@@ -308,8 +316,9 @@ struct Scrolling {
         comeBack(measure)
     }
 
-    /// The window is this high now, and every row may be higher or lower than before, as it's not as wide as it was.
-    mutating func turn(high tall: CGFloat, _ measure: Measure) {
+    /// The window is this high now, and every row may be higher or lower than before, as it's not as wide as it was. So may
+    /// be what's over the first one and under the last.
+    mutating func turn(high tall: CGFloat, head: CGFloat, foot: CGFloat, _ measure: Measure) {
         if !leaving.isEmpty {
             top = going.flatMap { rows.edge(for: $0, high) } ?? top
             arrive()
@@ -318,6 +327,7 @@ struct Scrolling {
         // All of them have to be made anew, so only those that show.
         rows.forget(above: top, below: top + high)
         high = tall
+        (rows.head, rows.foot) = (head, foot)
         guard !rows.made.isEmpty else { return }
         settle(follows: follows, new: false, measure)
         guard resting else { return }

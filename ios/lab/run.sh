@@ -9,7 +9,7 @@ device=$(xcrun simctl list devices available -j | KIND=$kind python3 -c '
 import json, os, sys
 all = sorted(json.load(sys.stdin)["devices"].items())
 print("there are", [r.split(".")[-1] for r, ds in all if ds], file=sys.stderr)
-found = [d for r, ds in all if os.environ.get("IOS", "iOS") in r for d in ds if d["name"].startswith(os.environ["KIND"])]
+found = [d for r, ds in all if os.environ.get("IOS", "iOS") in r for d in ds if d["name"].startswith(os.environ["KIND"]) and (not os.environ.get("DEVICE") or d["name"] == os.environ["DEVICE"])]
 print(found[-1]["name"], file=sys.stderr)
 print(found[-1]["udid"])')
 [ -n "$device" ] || exit 1
@@ -38,6 +38,11 @@ P
 xcrun --sdk iphonesimulator swiftc -parse-as-library -swift-version 5 -Onone -g -target arm64-apple-ios18.0-simulator \
     -module-name Lab -o build/Lab.app/Lab ./*.swift 2>&1 | grep -E "error|warning: var" | head -40
 [ -x build/Lab.app/Lab ] || exit 1
+# iOS goes by the SDK an app was built with: this one is to be taken for one of Xcode 26.
+if [ -n "${AS:-}" ]; then
+    vtool -set-build-version 7 18.0 "$AS" -replace -output build/Lab build/Lab.app/Lab && mv build/Lab build/Lab.app/Lab && chmod +x build/Lab.app/Lab
+fi
+vtool -show-build build/Lab.app/Lab | grep -E "platform|minos|sdk"
 codesign -s - --force build/Lab.app
 echo "$(date +%T) waiting for the simulator"
 wait "$booting"

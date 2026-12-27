@@ -23,9 +23,13 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v5
+      - if: matrix.mac.xcode
+        run: sudo xcode-select -s /Applications/Xcode_${{ matrix.mac.xcode }}.app && xcodebuild -version
       - run: ios/lab/run.sh "${{ matrix.mac.kind }}" "${{ inputs.ways }}" "${{ inputs.seconds }}" "${{ inputs.minutes }}" "${{ matrix.mac.hogs }}"
         env:
           IOS: ${{ matrix.mac.ios || 'iOS' }}
+          DEVICE: ${{ matrix.mac.device }}
+          AS: ${{ matrix.mac.as }}
       - if: always()
         uses: actions/upload-artifact@v5
         with:
