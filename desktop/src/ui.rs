@@ -12,7 +12,9 @@ use gtk::{
     gdk, gio,
     glib::{self, clone},
 };
-use tether_core::{Client, ClientConfig, Conversation, ConversationKind, ConversationState, Event, Hit, Person};
+use tether_core::{
+    Client, ClientConfig, Conversation, ConversationKind, ConversationState, Event, Hit, Message, Person,
+};
 
 use crate::{
     actions,
@@ -23,6 +25,7 @@ use crate::{
     home::Home,
     keystore,
     look::{self, Hue, Leaving, Pages, Turn},
+    memory,
     notify::{self, Notifications, Press},
     onboarding, people, pictures, rt, settings, tray,
     update::Updates,
@@ -250,6 +253,8 @@ pub struct Ui {
     pub notifications: Notifications,
     /// When someone last moved or typed in the window (or came to it).
     touched: Rc<Cell<Instant>>,
+    /// When someone last came back to it (`clock::now_ms`).
+    back: Cell<i64>,
     /// "Signed Out" is there instead of the chats.
     signed_out: Cell<bool>,
 }
@@ -529,6 +534,7 @@ impl Ui {
             taskbar: crate::taskbar::Taskbar::new(window),
             notifications,
             touched: Rc::new(Cell::new(Instant::now())),
+            back: Cell::new(clock::now_ms()),
             signed_out: Cell::new(false),
             pictures: pictures::Pictures::default(),
         });
@@ -591,11 +597,8 @@ impl Ui {
             #[weak]
             ui,
             move |window| {
-                if window.is_active()
-                    && let Some(id) = ui.current_id()
-                {
-                    ui.read(&id);
-                    ui.queue_refresh();
+                if window.is_active() {
+                    ui.come_back();
                 }
             }
         ));
@@ -926,14 +929,38 @@ impl Ui {
         let open = self.window.is_visible();
         let left = self.touched.get().elapsed() >= if open { LEFT_OPEN } else { CLOSED };
         let still = left && !(open && (self.window.visible_dialog().is_some() || somebody_there()));
-        let picked = || self.drafts.borrow().values().any(Draft::has_files);
-        let busy = || self.current.borrow().as_ref().is_some_and(|view| view.busy());
-        still && !self.calls.busy() && !picked() && !busy()
+        still && !self.busy()
+    }
+
+    /// A restart would cut something off: a call, a recording, files that were
+    /// picked and not sent yet. (What's been written is kept.)
+    pub fn busy(&self) -> bool {
+        self.calls.busy()
+            || self.drafts.borrow().values().any(Draft::has_files)
+            || self.current.borrow().as_ref().is_some_and(|view| view.busy())
     }
 
     /// Someone's looking at this conversation, and no call covers it.
     fn on_screen(&self, id: &str) -> bool {
         self.present() && !self.showing_call.get() && self.current.borrow().as_ref().is_some_and(|view| view.id == id)
+    }
+
+    /// Nobody saw this message come: it's from while nobody was here, also
+    /// when it only gets here after them (the computer slept, say).
+    pub fn missed(&self, message: &Message) -> bool {
+        !self.on_screen(&message.conversation_id) || message.received_at < self.back.get()
+    }
+
+    /// Someone's back at the window, or no call covers the conversation any
+    /// more: what came meanwhile is seen now.
+    fn come_back(self: &Rc<Self>) {
+        self.back.set(clock::now_ms());
+        if !self.showing_call.get()
+            && let Some(id) = self.current_id()
+        {
+            self.read(&id);
+            self.queue_refresh();
+        }
     }
 
     /// The conversation is on screen: nothing in it is unread any more, and
@@ -1002,8 +1029,6 @@ impl Ui {
         self.current.borrow().as_ref().map(|view| view.id.clone())
     }
 
-    /// Warn while the clock is wrong: soon after starting, then every
-    /// half minute, judged by the server's newest answer.
     /// Tell the server while someone is at this window, a minute after they
     /// leave it (a quick switch to another app), or in a call, so their other
     /// devices don't notify them too.
@@ -1017,6 +1042,7 @@ impl Ui {
         let touched = self.touched.clone();
         // The computer is going to sleep: nobody's here, whatever the clock says.
         let sleeping = Rc::new(Cell::new(false));
+        let in_use = Rc::new(Cell::new(true));
         let check = clone!(
             #[weak(rename_to = ui)]
             self,
@@ -1028,7 +1054,11 @@ impl Ui {
                 // Leaving the window counts as touching it (see below).
                 let limit = if ui.window.is_active() { IDLE } else { AFTER };
                 let here = touched.get().elapsed() < limit && !sleeping.get();
-                ui.client.set_in_use(here || ui.calls.in_call());
+                let used = here || ui.calls.in_call();
+                ui.client.set_in_use(used);
+                if in_use.replace(used) && !used {
+                    memory::give_back();
+                }
             }
         );
         #[cfg(target_os = "linux")]
@@ -1049,13 +1079,8 @@ impl Ui {
                 if away >= IDLE {
                     check();
                 }
-                // Back at the window: what came meanwhile is seen now.
-                if away >= PRESENT
-                    && !ui.showing_call.get()
-                    && let Some(id) = ui.current_id()
-                {
-                    ui.read(&id);
-                    ui.queue_refresh();
+                if away >= PRESENT {
+                    ui.come_back();
                 }
                 glib::Propagation::Proceed
             }
@@ -1110,6 +1135,9 @@ impl Ui {
         std::mem::forget(watch);
     }
 
+    /// Warn while the clock is wrong: soon after starting, then every
+    /// half minute, judged by the server's newest answer. And notice when a
+    /// new day begins.
     fn watch_clock(self: &Rc<Self>) {
         glib::timeout_add_seconds_local_once(
             5,
@@ -1818,6 +1846,9 @@ impl Ui {
             Some(view) => {
                 self.show_page(view.root(), &view.title(), Turn::Fades);
                 view.focus_composer();
+                if self.present() {
+                    self.come_back();
+                }
             }
             None => self.show_empty(),
         }

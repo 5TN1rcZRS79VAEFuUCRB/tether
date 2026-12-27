@@ -758,16 +758,18 @@ mod tests {
         let (left, right) = (one(100.0, 100.0), one(300.0, 120.0));
         let gap = f64::from(px(6));
         // A hundred between them: that's enough for the first of these.
-        assert_eq!(under_names([left, right], &[], (100.0 - gap * 2.0, 30.0)), None);
         let low = Some(200.0 + gap);
-        assert_eq!(under_names([left, right], &[], (101.0 - gap * 2.0, 30.0)), low);
-        assert_eq!(under_names([right, left], &[], (150.0, 30.0)), low);
+        for pair in [[left, right], [right, left]] {
+            assert_eq!(under_names(pair, &[], (100.0 - gap * 2.0, 30.0)), None);
+            assert_eq!(under_names(pair, &[], (101.0 - gap * 2.0, 30.0)), low);
+        }
         // Somebody in the next row is under it: only that far away it's fine.
-        let below = |y: f64| [one(200.0, y)];
-        assert_eq!(under_names([left, right], &below(270.0), (150.0, 30.0)), None);
-        assert_eq!(under_names([left, right], &below(320.0), (150.0, 30.0)), low);
-        // Beside it, they don't matter; nor do those above.
-        assert_eq!(under_names([left, right], &[one(400.0, 270.0), one(200.0, 0.0)], (150.0, 30.0)), low);
+        let next = 200.0 + gap + 30.0 + gap + 50.0;
+        assert_eq!(under_names([left, right], &[one(200.0, next - 1.0)], (150.0, 30.0)), None);
+        assert_eq!(under_names([left, right], &[one(200.0, next)], (150.0, 30.0)), low);
+        // To its sides they don't matter; nor do those above.
+        let around = [one(0.0, 270.0), one(400.0, 270.0), one(200.0, 0.0)];
+        assert_eq!(under_names([left, right], &around, (150.0, 30.0)), low);
         // Where the line turns to the next row, there are no names beside it.
         assert_eq!(under_names([left, one(100.0, 340.0)], &[], (150.0, 30.0)), None);
     }

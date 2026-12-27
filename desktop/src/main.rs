@@ -27,6 +27,7 @@ mod icon;
 mod keystore;
 mod look;
 mod media;
+mod memory;
 #[cfg(windows)]
 mod messages;
 mod microphone;

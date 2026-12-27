@@ -21,7 +21,10 @@ use livekit::webrtc::{
     video_source::native::NativeVideoSource,
 };
 
-use super::engine::{Frame, FrameSlot};
+use super::{
+    engine::{Frame, FrameSlot},
+    pixels::Spare,
+};
 
 pub const CAMERA_WIDTH: u32 = 1280;
 pub const CAMERA_HEIGHT: u32 = 720;
@@ -714,7 +717,7 @@ impl Capture {
             .by_name("sink")
             .and_then(|sink| sink.downcast::<gst_app::AppSink>().ok())
             .ok_or_else(|| anyhow!("no appsink"))?;
-        let mut count = 0u64;
+        let (mut count, spare, mut full) = (0u64, Spare::default(), None);
         let pictures = Arc::new(AtomicU32::new(0));
         sink.set_callbacks(
             gst_app::AppSinkCallbacks::builder()
@@ -725,7 +728,7 @@ impl Capture {
                         if shows.as_mut().is_some_and(|shows| !shows()) {
                             return Ok(gst::FlowSuccess::Ok);
                         }
-                        let Some(i420) = sample_to_i420(&sample) else { return Ok(gst::FlowSuccess::Ok) };
+                        let Some(i420) = sample_to_i420(&sample, &mut full) else { return Ok(gst::FlowSuccess::Ok) };
                         // Windows gives a screen that holds still as often as any other.
                         if latest.lock().unwrap().as_ref().is_some_and(|newest| newest.is(&i420)) {
                             return Ok(gst::FlowSuccess::Ok);
@@ -734,7 +737,7 @@ impl Capture {
                         count += 1;
                         if count == 1 || count.is_multiple_of(preview_every) {
                             let (width, height) = (i420.width(), i420.height());
-                            let mut rgba = vec![0u8; (width * height * 4) as usize];
+                            let mut rgba = spare.pixels((width * height * 4) as usize);
                             (&i420 as &dyn VideoBuffer).to_argb(
                                 VideoFormatType::ABGR,
                                 &mut rgba,
@@ -962,13 +965,14 @@ fn parse(description: &str) -> anyhow::Result<gst::Pipeline> {
 }
 
 /// A frame as WebRTC wants it: a camera's as it is, a screen's (in one of
-/// [`SCREEN_FORMATS`]) in the size it's sent in.
-fn sample_to_i420(sample: &gst::Sample) -> Option<I420Buffer> {
+/// [`SCREEN_FORMATS`]) in the size it's sent in. `full` is for the next one
+/// what this one leaves behind.
+fn sample_to_i420(sample: &gst::Sample, full: &mut Option<I420Buffer>) -> Option<I420Buffer> {
     let (buffer, caps) = (sample.buffer()?, sample.caps()?);
     let info = gst_video::VideoInfo::from_caps(caps).ok()?;
     let frame = gst_video::VideoFrameRef::from_buffer_ref_readable(buffer, &info).ok()?;
     if frame.format() != gst_video::VideoFormat::I420 {
-        return screen_to_i420(&frame);
+        return screen_to_i420(&frame, full);
     }
     let mut i420 = I420Buffer::new(frame.width(), frame.height());
     let to = planes(&mut i420);
@@ -1011,7 +1015,12 @@ fn send(video: &NativeVideoSource, buffer: &I420Buffer) {
     });
 }
 
-fn screen_to_i420(frame: &gst_video::VideoFrameRef<&gst::BufferRef>) -> Option<I420Buffer> {
+/// A screen that's sent smaller is first converted in its own size, 12 MB at
+/// 4K: each one into `full`, where the one before was.
+fn screen_to_i420(
+    frame: &gst_video::VideoFrameRef<&gst::BufferRef>,
+    full: &mut Option<I420Buffer>,
+) -> Option<I420Buffer> {
     use gst_video::VideoFormat::{Bgra, Bgrx, Rgba, Rgbx};
     // libyuv names formats by word order: its "ARGB" is B, G, R, A in memory.
     let convert = match frame.format() {
@@ -1023,13 +1032,15 @@ fn screen_to_i420(frame: &gst_video::VideoFrameRef<&gst::BufferRef>) -> Option<I
     // Up to three pixels at the edge are left out rather than blurring it all.
     let as_it_is = (frame.width() & !3, frame.height() & !3) == picture;
     let (width, height) = if as_it_is { picture } else { (frame.width(), frame.height()) };
-    let mut i420 = I420Buffer::new(width, height);
+    let before = full.take().filter(|full| (full.width(), full.height()) == (width, height));
+    let mut i420 = before.unwrap_or_else(|| I420Buffer::new(width, height));
     let (stride_y, stride_u, stride_v) = i420.strides();
     let (y, u, v) = i420.data_mut();
     let (from, stride) = (frame.plane_data(0).ok()?, frame.plane_stride()[0] as u32);
     convert(from, stride, y, stride_y, u, stride_u, v, stride_v, width as i32, height as i32);
     if !as_it_is {
-        i420 = i420.scale(picture.0 as i32, picture.1 as i32);
+        let smaller = i420.scale(picture.0 as i32, picture.1 as i32);
+        *full = Some(std::mem::replace(&mut i420, smaller));
     }
     Some(if whole == picture { i420 } else { on_black(&i420, whole) })
 }
@@ -1125,7 +1136,7 @@ mod tests {
 
     use super::{
         Capture, Care, Fit, Frame, FrameSlot, Going, Latest, Lookout, Outputs, RESTARTS_IN_VAIN, SILENT_AFTER,
-        STALLED_AFTER, STOPS_WITHIN, Watch, drawn_area, empty_edges,
+        STALLED_AFTER, STOPS_WITHIN, Watch, drawn_area, empty_edges, screen_to_i420,
     };
 
     /// Shared windows that keep moving while they change size are left alone.
@@ -1337,7 +1348,7 @@ mod tests {
             replace: Box::new(move || tell.send(()).unwrap()),
         };
         let outputs = Outputs { preview: preview.clone(), ..nowhere(&latest, &wanted) };
-        let picture = Frame { width: 640, height: 480, rgba: [200, 90, 40, 255].repeat(640 * 480) };
+        let picture = Frame { width: 640, height: 480, rgba: [200, 90, 40, 255].repeat(640 * 480).into() };
         let _capture = Capture::nothing(Some(picture), lookout, outputs).unwrap();
         assert!(looks(&preview.take().expect("a preview"), 0.5, 0.5, [200, 90, 40]));
         let sent = || latest.lock().unwrap().as_ref().map(|newest| (newest.picture.width(), newest.again)).unwrap();
@@ -1518,6 +1529,32 @@ mod tests {
                 assert!(looks(&frame, across, down, [color; 3]), "{across}");
             }
         }
+    }
+
+    /// The place of the picture before is taken, and nothing of that one is
+    /// left in it.
+    #[test]
+    fn a_big_screen_is_made_smaller_in_the_same_place_every_time() {
+        use livekit::webrtc::prelude::VideoBuffer as _;
+        gst::init().unwrap();
+        let mut full = None;
+        let mut small = |bright: u8, width: u32, height: u32| {
+            let info = gst_video::VideoInfo::builder(gst_video::VideoFormat::Bgrx, width, height).build().unwrap();
+            let buffer = gst::Buffer::from_mut_slice(vec![bright; info.size()]);
+            let frame = gst_video::VideoFrameRef::from_buffer_ref_readable(&buffer, &info).unwrap();
+            let i420 = screen_to_i420(&frame, &mut full).unwrap();
+            let (from, to) = i420.data().0.iter().fold((255, 0), |(from, to), y| (from.min(*y), to.max(*y)));
+            ((i420.width(), i420.height()), from..=to, full.as_ref().map(|full| full.data().0.as_ptr()))
+        };
+        let (size, white, place) = small(255, 2560, 1440);
+        assert_eq!((size, white), ((1920, 1080), 235..=235));
+        assert!(place.is_some());
+        let (_, black, same) = small(0, 2560, 1440);
+        assert_eq!((black, same), (16..=16, place));
+        // The screen changed its size.
+        assert_eq!(small(255, 2560, 1600).0, (1728, 1080));
+        // What's sent as it is goes out itself, so there's none to keep.
+        assert_eq!(small(0, 1280, 720), ((1280, 720), 16..=16, None));
     }
 
     /// What a real window under a real desktop gives, for a rig to run:

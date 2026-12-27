@@ -9,6 +9,7 @@ pub mod engine;
 pub mod hearing;
 pub mod keys;
 pub mod loud;
+pub mod pixels;
 pub mod priority;
 pub mod ring;
 mod screen;
@@ -37,7 +38,7 @@ use self::{
     ring::{Ringer, Sound},
     view::{CallWindow, ME},
 };
-use crate::{dialogs, rt, ui::Ui};
+use crate::{dialogs, memory, rt, ui::Ui};
 
 /// How long an incoming call rings, and how long an outgoing one waits for an answer.
 const RING_SECONDS: u32 = 45;
@@ -412,6 +413,7 @@ impl Calls {
             calls.watch_sizes(&active);
             Self::watch_microphone(&active);
             Self::watch_voices(&active);
+            Self::watch_memory(&active);
             if video {
                 active.window.camera.set_active(true);
             }
@@ -707,6 +709,27 @@ impl Calls {
         );
     }
 
+    /// What pictures needed goes back to the computer every minute. With a
+    /// shared screen that's more than the call itself takes.
+    fn watch_memory(active: &Rc<Active>) {
+        glib::timeout_add_seconds_local(
+            60,
+            clone!(
+                #[weak]
+                active,
+                #[upgrade_or]
+                glib::ControlFlow::Break,
+                move || {
+                    if active.over.get() {
+                        return glib::ControlFlow::Break;
+                    }
+                    memory::give_back();
+                    glib::ControlFlow::Continue
+                }
+            ),
+        );
+    }
+
     /// Tell someone whose microphone is silent. They'd wonder why nobody
     /// answers.
     fn watch_microphone(active: &Rc<Active>) {
@@ -977,6 +1000,8 @@ impl Calls {
         if active.dm || alone {
             self.send_end(&active);
         }
+        // By then it has let go of everything.
+        glib::timeout_add_seconds_local_once(10, memory::give_back);
     }
 
     fn send_end(&self, active: &Active) {

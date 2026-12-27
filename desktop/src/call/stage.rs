@@ -70,6 +70,14 @@ impl Place {
         x >= self.x && x < self.x + self.width && y >= self.y && y < self.y + self.height
     }
 
+    /// Nothing of one is over the other.
+    fn off(&self, other: &Place) -> bool {
+        self.x + self.width <= other.x
+            || other.x + other.width <= self.x
+            || self.y + self.height <= other.y
+            || other.y + other.height <= self.y
+    }
+
     fn times(&self, zoom: f64) -> Place {
         Place::new(self.x * zoom, self.y * zoom, self.width * zoom, self.height * zoom)
     }
@@ -106,6 +114,8 @@ pub enum Corner {
 }
 
 impl Corner {
+    const ALL: [Self; 4] = [Self::BottomRight, Self::BottomLeft, Self::TopRight, Self::TopLeft];
+
     fn beside(self) -> Self {
         match self {
             Self::TopLeft => Self::TopRight,
@@ -184,6 +194,13 @@ impl Spot {
         Self { tied: Some((seat.into, seat.out)), ..Self::alone(place) }
     }
 
+    /// With the name that's over or under a picture.
+    fn with_name(&self) -> Place {
+        let name = if self.round { NAME } else { 0.0 };
+        let y = self.place.y - if self.above { name } else { 0.0 };
+        Place { y, height: self.place.height + name, ..self.place }
+    }
+
     /// How thick the ring round them is, and how far their picture is from
     /// its outside.
     fn edges(&self) -> (f64, f64) {
@@ -198,13 +215,14 @@ impl Spot {
 }
 
 /// Where each of them goes; `None` for those out of sight. The corners are
-/// for the small one of two, and for the screen that's shared from here.
+/// for the small one of two, and for the screen that's shared from here: as
+/// long as nobody put that in one, it's where it covers nobody.
 pub fn spots(
     width: f64,
     height: f64,
     kinds: &[Kind],
     layout: Layout,
-    (corner, screens): (Corner, Corner),
+    (corner, screens): (Corner, Option<Corner>),
 ) -> Vec<Option<Spot>> {
     let large = match layout {
         Layout::Only(only) => {
@@ -226,13 +244,34 @@ pub fn spots(
     let inner = Place::new(0.0, 0.0, (width - 2.0 * SHINE).max(1.0), (height - 2.0 * SHINE).max(1.0));
     let mut spots = within(inner.width, inner.height, &videos, others, corner);
     if let Some(mine) = mine {
-        let taken = spots.iter().flatten().any(|spot| spot.floating) && screens == corner;
-        let screens = if taken { screens.beside() } else { screens };
         // In a corner of what's large, not over the line.
         let over = large.and_then(|large| spots[among(large)]).filter(|spot| !spot.round);
         let over = over.map_or(inner, |spot| spot.place);
-        let place = in_corner(over.width, over.height, screens, kinds[mine].shape());
-        let place = Place { x: place.x + over.x, y: place.y + over.y, ..place };
+        let place = |corner| {
+            let place = in_corner(over.width, over.height, corner, kinds[mine].shape());
+            Place { x: place.x + over.x, y: place.y + over.y, ..place }
+        };
+        let floating = || spots.iter().flatten().any(|spot| spot.floating);
+        let free = |corner: &Corner| {
+            let people = spots.iter().flatten().filter(|spot| spot.round || spot.floating);
+            people.map(Spot::with_name).all(|person| place(*corner).off(&person))
+        };
+        let screens = match screens {
+            Some(chosen) if chosen == corner && floating() => Some(chosen.beside()),
+            Some(chosen) => Some(chosen),
+            None => Corner::ALL.into_iter().find(free),
+        };
+        let place = place(screens.unwrap_or_default());
+        if screens.is_none() {
+            // They make room, beside it or above it.
+            let (wide, high) = (inner.width - place.width - 2.0 * MARGIN, inner.height - place.height - 2.0 * MARGIN);
+            let least = |spots: &[Option<Spot>]| {
+                spots.iter().flatten().map(|spot| spot.place.width).fold(f64::INFINITY, f64::min)
+            };
+            let beside = within(wide.max(1.0), inner.height, &videos, others, corner);
+            let below = within(inner.width, high.max(1.0), &videos, others, corner);
+            spots = if least(&beside) > least(&below) { beside } else { below };
+        }
         spots.insert(mine, Some(Spot { small: true, floating: true, ..Spot::alone(place) }));
     }
     for spot in spots.iter_mut().flatten() {
@@ -500,7 +539,7 @@ mod imp {
         pub spots: RefCell<Vec<Option<Spot>>>,
         pub layout: Cell<Layout>,
         /// For the small one of two, and for the screen shared from here.
-        pub corners: Cell<(Corner, Corner)>,
+        pub corners: Cell<(Corner, Option<Corner>)>,
         /// How far something has been dragged from its corner.
         pub dragged: RefCell<Option<(String, (f64, f64))>>,
         /// Where each is, and where it was when the layout changed.
@@ -1116,7 +1155,7 @@ impl Stage {
                         .iter()
                         .any(|member| member.key == key && matches!(member.kind, Kind::Mine(_)));
                     let (small, screens) = imp.corners.get();
-                    imp.corners.set(if screen { (small, corner) } else { (corner, screens) });
+                    imp.corners.set(if screen { (small, Some(corner)) } else { (corner, screens) });
                 }
                 imp.dragged.take();
                 self.seat();
@@ -1172,11 +1211,7 @@ mod tests {
             && place.y + place.height <= height + 0.01
     }
 
-    fn apart(a: &Place, b: &Place) -> bool {
-        a.x + a.width <= b.x || b.x + b.width <= a.x || a.y + a.height <= b.y || b.y + b.height <= a.y
-    }
-
-    const HERE: (Corner, Corner) = (Corner::BottomRight, Corner::BottomRight);
+    const HERE: (Corner, Option<Corner>) = (Corner::BottomRight, None);
 
     fn kinds(cameras: &[bool]) -> Vec<Kind> {
         cameras.iter().map(|camera| if *camera { Kind::Video(WIDE) } else { Kind::Picture }).collect()
@@ -1196,7 +1231,7 @@ mod tests {
                         for (index, place) in places.iter().enumerate() {
                             let what = format!("{layout:?} {cameras:?} in {width}x{height}: {place:?}");
                             assert!(inside(place, width, height), "{what}");
-                            assert!(places[index + 1..].iter().all(|other| apart(place, other)), "{what}");
+                            assert!(places[index + 1..].iter().all(|other| place.off(other)), "{what}");
                         }
                     }
                 }
@@ -1213,7 +1248,7 @@ mod tests {
                     let below = spot.place.y + spot.place.height + 26.0;
                     assert!(below <= height, "{count} in {width}x{height}: {below}");
                     let under = Place { y: spot.place.y + spot.place.height, height: 24.0, ..spot.place };
-                    let free = spots.iter().flatten().all(|other| apart(&under, &other.place));
+                    let free = spots.iter().flatten().all(|other| under.off(&other.place));
                     assert!(free, "{count} in {width}x{height}");
                 }
             }
@@ -1265,7 +1300,7 @@ mod tests {
     #[test]
     fn or_in_its_corner_where_there_is_little_room() {
         let duo = Layout::Duo { large: 0, small: 1 };
-        let spots = spots(420.0, 300.0, &[Kind::Video(WIDE); 2], duo, (Corner::TopLeft, Corner::TopLeft));
+        let spots = spots(420.0, 300.0, &[Kind::Video(WIDE); 2], duo, (Corner::TopLeft, None));
         assert_eq!(spots[0].unwrap().place.width, 420.0 - 2.0 * SHINE);
         let small = spots[1].unwrap();
         assert!(small.floating);
@@ -1273,22 +1308,55 @@ mod tests {
     }
 
     #[test]
-    fn what_is_shared_from_here_changes_nothing_for_the_others() {
-        let all = [Kind::Picture, Kind::Mine(WIDE), Kind::Picture];
-        let duo = Layout::Duo { large: 0, small: 2 };
+    fn what_is_shared_from_here_covers_nobody() {
         for (width, height) in SIZES {
-            let with = spots(width, height, &all, duo, HERE);
-            let two = Layout::Duo { large: 0, small: 1 };
-            let without = spots(width, height, &[Kind::Picture; 2], two, HERE);
-            assert_eq!([with[0], with[2]], [without[0], without[1]]);
-            let mine = with[1].unwrap();
-            assert!(mine.floating && !mine.round && inside(&mine.place, width, height));
+            for count in 1..=12 {
+                let mut kinds = vec![Kind::Picture; count];
+                let without = spots(width, height, &kinds, Layout::Grid, HERE);
+                kinds.insert(count / 2, Kind::Mine(WIDE));
+                let mut people = spots(width, height, &kinds, Layout::Grid, HERE);
+                let mine = people.remove(count / 2).unwrap();
+                assert!(mine.floating && !mine.round && inside(&mine.place, width, height));
+                for spot in people.iter().flatten() {
+                    let what = format!("{count} in {width}x{height}: {:?} and {:?}", mine.place, spot.place);
+                    assert!(mine.place.off(&spot.with_name()) && inside(&spot.place, width, height), "{what}");
+                }
+                // They only make room for it where no corner is free.
+                let corner = |corner| {
+                    let place = in_corner(width - 2.0 * SHINE, height - 2.0 * SHINE, corner, Some(WIDE));
+                    let place = Place { x: place.x + SHINE, y: place.y + SHINE, ..place };
+                    without.iter().flatten().all(|spot| place.off(&spot.with_name()))
+                };
+                assert_eq!(people == without, Corner::ALL.into_iter().any(corner), "{count} in {width}x{height}");
+            }
         }
-        // Not over the small one of two, which is in that corner already.
+        // Room beside it in a low window, above it in a narrow one.
+        for (width, height) in [(700.0, 300.0), (360.0, 600.0)] {
+            let kinds = [Kind::Picture, Kind::Picture, Kind::Mine(WIDE)];
+            let spots = spots(width, height, &kinds, Layout::Grid, HERE);
+            assert!(spots[0].unwrap().place.width > 140.0, "{width}x{height}: {:?}", spots[0]);
+        }
+        // Not over the small one of two either, whoever put it there.
+        let duo = Layout::Duo { large: 0, small: 2 };
         let videos = [Kind::Video(WIDE), Kind::Mine(WIDE), Kind::Video(WIDE)];
-        let spots = spots(420.0, 300.0, &videos, duo, HERE);
-        assert!(spots[2].unwrap().floating);
-        assert!(apart(&spots[1].unwrap().place, &spots[2].unwrap().place));
+        for screens in [None, Some(Corner::BottomRight)] {
+            let spots = spots(420.0, 300.0, &videos, duo, (Corner::BottomRight, screens));
+            assert!(spots[2].unwrap().floating);
+            assert!(spots[1].unwrap().place.off(&spots[2].unwrap().place));
+        }
+    }
+
+    #[test]
+    fn it_stays_where_it_was_put() {
+        let mut kinds = vec![Kind::Picture; 3];
+        kinds.push(Kind::Mine(WIDE));
+        for corner in Corner::ALL {
+            let spots = spots(700.0, 500.0, &kinds, Layout::Grid, (Corner::BottomRight, Some(corner)));
+            let (x, y) = spots[3].unwrap().place.middle();
+            let left = matches!(corner, Corner::TopLeft | Corner::BottomLeft);
+            let top = matches!(corner, Corner::TopLeft | Corner::TopRight);
+            assert_eq!((x < 350.0, y < 250.0), (left, top));
+        }
     }
 
     #[test]

@@ -18,7 +18,10 @@ use gtk::{
 };
 
 use crate::{
-    call::engine::{Frame, FrameSlot},
+    call::{
+        engine::{Frame, FrameSlot},
+        pixels::Spare,
+    },
     zoom::px,
 };
 
@@ -256,9 +259,9 @@ fn video_sink(on_frame: Box<dyn Fn(gdk::Texture)>) -> anyhow::Result<gst::Elemen
     let slot = FrameSlot::default();
     let (tell, told) = async_channel::bounded::<()>(1);
     let put = {
-        let slot = slot.clone();
+        let (slot, spare) = (slot.clone(), Spare::default());
         Arc::new(move |sample: Option<gst::Sample>| {
-            if let Some(frame) = sample.as_ref().and_then(frame) {
+            if let Some(frame) = sample.as_ref().and_then(|sample| frame(sample, &spare)) {
                 slot.put(frame);
                 let _ = tell.try_send(());
             }
@@ -290,13 +293,14 @@ fn video_sink(on_frame: Box<dyn Fn(gdk::Texture)>) -> anyhow::Result<gst::Elemen
     Ok(bin.upcast())
 }
 
-fn frame(sample: &gst::Sample) -> Option<Frame> {
+fn frame(sample: &gst::Sample, spare: &Spare) -> Option<Frame> {
     let info = gst_video::VideoInfo::from_caps(sample.caps()?).ok()?;
     let frame = gst_video::VideoFrameRef::from_buffer_ref_readable(sample.buffer()?, &info).ok()?;
     let (row, stride) = (info.width() as usize * 4, frame.plane_stride()[0] as usize);
-    let mut rgba = Vec::with_capacity(row * info.height() as usize);
-    for line in frame.plane_data(0).ok()?.chunks(stride).take(info.height() as usize) {
-        rgba.extend_from_slice(line.get(..row)?);
+    let mut rgba = spare.pixels(row * info.height() as usize);
+    let mut lines = frame.plane_data(0).ok()?.chunks(stride);
+    for to in rgba.chunks_exact_mut(row) {
+        to.copy_from_slice(lines.next()?.get(..row)?);
     }
     Some(Frame { width: info.width(), height: info.height(), rgba })
 }

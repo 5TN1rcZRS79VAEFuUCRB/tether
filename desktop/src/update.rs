@@ -1,9 +1,9 @@
 //! A newer Tether. It's looked for when this one starts, every hour and once
 //! the computer wakes up, comes quietly, and takes this one's place when
 //! nobody's using it: never in a call, but soon after it. A banner offers to
-//! do that right away. So it goes on Windows, and on Linux where Tether is in
-//! the user's own folders; one that came some other way gets the release's
-//! page.
+//! do that right away, or as soon as the call is over. So it goes on Windows,
+//! and on Linux where Tether is in the user's own folders; one that came some
+//! other way gets the release's page.
 
 use std::{
     cell::{Cell, RefCell},
@@ -46,6 +46,8 @@ pub struct Updates {
     getting: RefCell<Option<AbortHandle>>,
     here_since: Cell<Option<Instant>>,
     installing: Cell<bool>,
+    /// Asked for in a call, for when that's over.
+    after_call: Cell<bool>,
     button_since: Cell<Option<Instant>>,
     /// When to look next, by the clock on the wall: that one goes on while
     /// the computer sleeps.
@@ -107,6 +109,7 @@ impl Updates {
             getting: RefCell::default(),
             here_since: Cell::default(),
             installing: Cell::default(),
+            after_call: Cell::default(),
             button_since: Cell::default(),
             next: Cell::new(SystemTime::now() + Duration::from_secs(10)),
         }
@@ -127,7 +130,9 @@ impl Updates {
     }
 
     fn say_ready(&self, release: &Release) {
-        if failed(&release.version) {
+        if self.after_call.get() {
+            self.say("Updating after this call.", "Cancel");
+        } else if failed(&release.version) {
             self.say(&not_installed(&release.version), "Try Again");
         } else {
             self.say(&format!("Tether {} is ready.", release.version), "Restart to Update");
@@ -245,9 +250,20 @@ async fn go(ui: Rc<Ui>) {
         return getting.abort();
     }
     let Some(release) = updates.found.borrow().clone() else { return };
+    // Cancelled.
+    if updates.after_call.take() {
+        return updates.say_ready(&release);
+    }
     if updates.installer.borrow().is_some() {
-        if ui.calls.in_call() {
-            return ui.toast("Updating restarts Tether. Hang up first.");
+        if ui.calls.busy() {
+            updates.after_call.set(true);
+            updates.say_ready(&release);
+            while ui.busy() {
+                glib::timeout_future_seconds(1).await;
+            }
+            if !updates.after_call.take() {
+                return;
+            }
         }
         return install(ui, true).await;
     }

@@ -347,6 +347,18 @@ enum Part {
     Follows,
 }
 
+impl Part {
+    /// Whether the message with this id is shown here: it's `message`, or in
+    /// its album.
+    fn has(&self, message: &Message, id: Option<&str>) -> bool {
+        id.is_some_and(|id| match self {
+            Self::Leads(members) => members.iter().any(|member| member.id == id),
+            Self::Follows => false,
+            Self::Alone | Self::Gone(_) => message.id == id,
+        })
+    }
+}
+
 /// Of messages deleted right after another by the same person: the first
 /// of them, by where it is, with how many there are, and the rest with 0.
 /// The line over what's new (at `new_from`) stays where it is.
@@ -2103,8 +2115,8 @@ impl ConversationView {
         let parts = parts(&messages, self.new_from.borrow().as_deref());
         for (index, message) in messages.iter().enumerate() {
             slow |= message.status == MessageStatus::Sending && !sending_slowly(message);
-            let mut shown = shown(&ui, message, previous, parts[index].clone());
-            shown.new = self.new_from.borrow().as_ref() == Some(&message.id);
+            let new = parts[index].has(message, self.new_from.borrow().as_deref());
+            let shown = shown(&ui, message, previous, parts[index].clone(), new);
             let row = match old.remove(&message.id) {
                 Some(row) if row.shown == shown && !row.stale => row,
                 // Its menu would close: once that's done.
@@ -2214,8 +2226,8 @@ impl ConversationView {
         let mut previous: Option<&Message> = None;
         let parts = parts(&older, self.new_from.borrow().as_deref());
         for (index, message) in older.iter().enumerate() {
-            let mut shown = shown(&ui, message, previous, parts[index].clone());
-            shown.new = self.new_from.borrow().as_ref() == Some(&message.id);
+            let new = parts[index].has(message, self.new_from.borrow().as_deref());
+            let shown = shown(&ui, message, previous, parts[index].clone(), new);
             let Drawn { widget, label, notes, beads } = self.message_widget(&ui, &shown, false);
             block.append(&widget);
             rows.push(Row { shown, widget, label, notes, beads, received_at: message.received_at, stale: false });
@@ -2224,7 +2236,7 @@ impl ConversationView {
         // What was first may now carry on from the one before it.
         let joined = self.rows.borrow().first().and_then(|first| {
             let previous = older.last()?;
-            let joins = first.shown.heading && continues(previous, &first.shown.message);
+            let joins = first.shown.heading && !first.shown.new && continues(previous, &first.shown.message);
             let day = first.shown.day.clone().filter(|_| !same_day(previous.sent_at, first.shown.message.sent_at));
             (joins || day != first.shown.day).then(|| Shown {
                 message: first.shown.message.clone(),
@@ -3417,8 +3429,15 @@ impl ConversationView {
     }
 
     /// A new message came. Far back in the conversation it isn't drawn, only
-    /// counted on the way down.
+    /// counted on the way down. If nobody saw it come, the line over what's
+    /// new goes to the first one of those.
     pub fn arrived(self: &Rc<Self>, message: &Message) {
+        if let Some(ui) = self.ui.upgrade()
+            && ui.missed(message)
+            && let Ok(Some(first)) = ui.client.first_unread(&self.id)
+        {
+            self.new_from.replace(Some(first));
+        }
         if self.until.get().is_none() {
             return self.reload();
         }
@@ -4569,10 +4588,11 @@ fn continues(previous: &Message, message: &Message) -> bool {
         && same_day(previous.sent_at, message.sent_at)
 }
 
-/// How a message looks, coming after the one before it.
-fn shown(ui: &Ui, message: &Message, previous: Option<&Message>, part: Part) -> Shown {
+/// How a message looks, coming after the one before it. `new`: the line over
+/// what's new is between the two.
+fn shown(ui: &Ui, message: &Message, previous: Option<&Message>, part: Part, new: bool) -> Shown {
     // A call says itself who called.
-    let continues = is_event(message) || previous.is_some_and(|previous| continues(previous, message));
+    let continues = is_event(message) || !new && previous.is_some_and(|previous| continues(previous, message));
     // Leaving out what changes without looking any different, other than in
     // the notes.
     let looks = |message: &Message| Message {
@@ -4592,7 +4612,7 @@ fn shown(ui: &Ui, message: &Message, previous: Option<&Message>, part: Part) -> 
         day: previous
             .is_none_or(|previous| !same_day(previous.sent_at, message.sent_at))
             .then(|| day_name(message.sent_at)),
-        new: false,
+        new,
         heading: !continues,
         notes: match &part {
             Part::Leads(_) if message.status != MessageStatus::Failed && !unsent(message, &part).is_empty() => {
@@ -4747,6 +4767,70 @@ mod tests {
         for text in ["", "Name\tPrice", "https://example.org is down", "http"] {
             assert!(!is_address(text), "{text}");
         }
+    }
+
+    fn message(id: &str, body: MessageBody) -> Message {
+        Message {
+            id: id.into(),
+            conversation_id: "chat".into(),
+            sender_user_id: "robin".into(),
+            sender_username: "robin".into(),
+            outgoing: false,
+            sent_at: 0,
+            received_at: 0,
+            body,
+            status: MessageStatus::Received,
+            edited: false,
+            reactions: Vec::new(),
+            seen_by: 0,
+            readers: Vec::new(),
+            reply: None,
+            uploaded: None,
+        }
+    }
+
+    fn picture(id: &str, album: &str, index: u32) -> Message {
+        let attachment = Attachment {
+            blob_id: id.into(),
+            key: Vec::new(),
+            sha256: Vec::new(),
+            size: 1,
+            mime: "image/png".into(),
+            name: "a.png".into(),
+            caption: None,
+            voice: false,
+            duration_ms: None,
+            width: None,
+            height: None,
+            album: Some(tether_core::Album { id: album.into(), index, count: 3 }),
+            reply_to: None,
+        };
+        message(id, MessageBody::Attachment(attachment))
+    }
+
+    #[test]
+    fn the_line_over_whats_new_is_there_once() {
+        let gone = |id| message(id, MessageBody::Deleted);
+        let messages = [
+            gone("1"),
+            gone("2"),
+            gone("3"),
+            picture("4", "a", 0),
+            picture("5", "a", 1),
+            picture("6", "a", 2),
+            gone("7"),
+        ];
+        let over = |new: Option<&str>| -> Vec<&str> {
+            let parts = parts(&messages, new);
+            let marked = messages.iter().zip(&parts).filter(|(message, part)| part.has(message, new));
+            marked.map(|(message, _)| message.id.as_str()).collect()
+        };
+        assert_eq!(over(Some("1")), ["1"]);
+        assert_eq!(over(Some("2")), ["2"], "those deleted are counted from there on");
+        assert_eq!(over(Some("4")), ["4"]);
+        assert_eq!(over(Some("5")), ["4"], "over the whole album");
+        assert_eq!(over(Some("7")), ["7"]);
+        assert!(over(None).is_empty() && over(Some("8")).is_empty());
     }
 
     #[test]

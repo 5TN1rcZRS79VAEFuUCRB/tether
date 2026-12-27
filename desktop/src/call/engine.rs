@@ -51,6 +51,7 @@ use livekit::options::{AudioEncoding, DegradationPreference, VideoCodec, VideoEn
 use super::{
     capture::{self, Capture, Latest, Outputs},
     loud,
+    pixels::{Pixels, Spare},
     priority::{self, FullSpeed},
     screen::{self, SOUND_CHUNK, SOUND_RATE},
 };
@@ -186,7 +187,7 @@ impl ScreenShare {
 pub struct Frame {
     pub width: u32,
     pub height: u32,
-    pub rgba: Vec<u8>,
+    pub rgba: Pixels,
 }
 
 /// The newest frame of each video, waiting for the window to draw it. Frames
@@ -1664,6 +1665,7 @@ async fn receive_video(
     sender: async_channel::Sender<Update>,
 ) {
     let mut stream = NativeVideoStream::new(track.rtc_track());
+    let spare = Spare::default();
     let mut size = (0, 0);
     while let Some(frame) = stream.next().await {
         let buffer = &frame.buffer;
@@ -1678,7 +1680,7 @@ async fn receive_video(
                 asked.arrives(width.min(height) as i32, Instant::now());
             }
         }
-        let mut rgba = vec![0u8; (width * height * 4) as usize];
+        let mut rgba = spare.pixels((width * height * 4) as usize);
         // libyuv names formats by word order: its "ABGR" is R, G, B, A in memory.
         buffer.to_argb(VideoFormatType::ABGR, &mut rgba, width * 4, width as i32, height as i32);
         if slot.put(Frame { width, height, rgba })

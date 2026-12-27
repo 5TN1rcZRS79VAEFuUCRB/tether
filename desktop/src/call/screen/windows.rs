@@ -248,7 +248,7 @@ fn is_alone(window: u64, screen: u64) -> bool {
 /// What everyone sees instead of a game that nothing can capture.
 fn excuse() -> Option<Frame> {
     let picture = image::load_from_memory(include_bytes!("../../../data/hidden-game.webp")).ok()?.into_rgba8();
-    Some(Frame { width: picture.width(), height: picture.height(), rgba: picture.into_raw() })
+    Some(Frame { width: picture.width(), height: picture.height(), rgba: picture.into_raw().into() })
 }
 
 pub async fn start(choice: Choice, mut outputs: Outputs) -> anyhow::Result<(Capture, Session)> {
