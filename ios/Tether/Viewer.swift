@@ -106,6 +106,11 @@ struct Viewer: View {
         .saying($said)
     }
 
+    /// Behind words on a picture, from the screen's edge on. It's still dark enough where the words end.
+    private static let dark: [Gradient.Stop] = [
+        .init(color: .black.opacity(0.75), location: 0), .init(color: .black.opacity(0.55), location: 0.6), .init(color: .clear, location: 1),
+    ]
+
     private var top: some View {
         HStack(spacing: 6) {
             SignButton("Done", .x, action: onDone)
@@ -140,7 +145,7 @@ struct Viewer: View {
         .padding(.horizontal, 10)
         .padding(.top, 6)
         .padding(.bottom, 24)
-        .background(LinearGradient(colors: [.black.opacity(0.7), .clear], startPoint: .top, endPoint: .bottom).ignoresSafeArea())
+        .background(LinearGradient(stops: Self.dark, startPoint: .top, endPoint: .bottom).ignoresSafeArea())
     }
 
     private func words(_ caption: String) -> some View {
@@ -152,7 +157,7 @@ struct Viewer: View {
             .padding(.horizontal, 20)
             .padding(.top, 32)
             .padding(.bottom, 12)
-            .background(LinearGradient(colors: [.clear, .black.opacity(0.7)], startPoint: .top, endPoint: .bottom).ignoresSafeArea())
+            .background(LinearGradient(stops: Self.dark, startPoint: .bottom, endPoint: .top).ignoresSafeArea())
             .allowsHitTesting(false)
             .transition(.opacity)
     }
