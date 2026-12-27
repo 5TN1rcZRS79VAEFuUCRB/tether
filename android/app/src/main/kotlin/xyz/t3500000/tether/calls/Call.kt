@@ -5,9 +5,11 @@ import io.livekit.android.audio.ScreenAudioCapturer
 import io.livekit.android.room.Room
 import io.livekit.android.room.participant.ConnectionQuality
 import io.livekit.android.room.participant.Participant
+import io.livekit.android.room.track.AudioTrack
 import io.livekit.android.room.track.Track
 import io.livekit.android.room.track.VideoTrack
 import kotlinx.coroutines.flow.MutableStateFlow
+import xyz.t3500000.tether.look.Heard
 
 /** One square in the call: a person, or the screen they're sharing. */
 data class Tile(
@@ -26,7 +28,15 @@ data class Tile(
     /** What's wrong with their connection to the call, if anything. */
     val trouble: String? = null,
     val speaking: Boolean = false,
-)
+) {
+    /** Whose it is: which device of whom. */
+    val identity get() = key.removeSuffix(SCREEN)
+    val userId get() = key.substringBefore(':')
+
+    companion object {
+        const val SCREEN = "/screen"
+    }
+}
 
 /** A call this phone is in. */
 class Call(
@@ -133,11 +143,36 @@ class Call(
             val screenSound = participant.getTrackPublication(Track.Source.SCREEN_SHARE_AUDIO)?.track != null
             (screen?.track as? VideoTrack)?.let { track ->
                 val label = if (local) "Your screen" else "$name's screen"
-                tiles += Tile("$identity/screen", label, local, true, track, false, broken, sound = screenSound)
+                tiles += Tile(identity + Tile.SCREEN, label, local, true, track, false, broken, sound = screenSound)
             }
         }
         room.remoteParticipants.values.forEach { add(it, local = false) }
         add(room.localParticipant, local = true)
         this.tiles.value = tiles
+        listen(room)
+    }
+
+    /** Whoever can be heard, and what listens to them. */
+    private var voices = emptyMap<String, Pair<AudioTrack, Listening>>()
+
+    /** To everybody who's there now, and to you, as the microphone hears you. */
+    private fun listen(room: Room) {
+        val before = voices
+        voices = buildMap {
+            for (participant in room.remoteParticipants.values + room.localParticipant) {
+                val identity = participant.identity?.value ?: continue
+                val track = participant.getTrackPublication(Track.Source.MICROPHONE)?.track as? AudioTrack ?: continue
+                val known = before[identity]?.takeIf { (theirs) -> theirs === track }
+                put(identity, known ?: (track to Listening().also(track::addSink)))
+            }
+        }
+    }
+
+    /** How loud somebody is just now, from 0 to 1. If there's no sound to go by, what the server says. */
+    fun loudness(tile: Tile): Float {
+        if (if (tile.local) !microphone.value else tile.muted) return 0f
+        voices[tile.identity]?.let { (_, listening) -> listening.loudness }?.let { return it }
+        val participant = room?.getParticipantByIdentity(Participant.Identity(tile.identity)) ?: return 0f
+        return Heard.said(participant.audioLevel)
     }
 }

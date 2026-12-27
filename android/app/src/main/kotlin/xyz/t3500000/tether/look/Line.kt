@@ -38,6 +38,7 @@ class Line(
 
         /** The line comes from above and goes on below. */
         fun upright() = copy(into = Offset(0f, -1f), out = Offset(0f, 1f))
+        val stands get() = into.y != 0f
     }
 
     /** Who's on the line. */
@@ -179,6 +180,9 @@ class Line(
     fun hold(id: String, at: Offset?) {
         knot(id)?.held = at
     }
+
+    /** Somebody is held. */
+    val held get() = knots.any { it.held != null }
 
     /** Give the line a push where somebody is. */
     fun pluck(id: String, power: Float) {

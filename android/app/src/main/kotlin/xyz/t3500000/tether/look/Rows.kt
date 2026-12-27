@@ -305,11 +305,11 @@ fun RowSwitch(title: String, on: Boolean, sign: Sign? = null, detail: String? = 
 
 /** One of a few, with a tick at the one that's chosen. */
 @Composable
-fun Choice(title: String, on: Boolean, detail: String? = null, onChoose: () -> Unit) {
+fun Choice(title: String, on: Boolean, detail: String? = null, sign: Sign? = null, onChoose: () -> Unit) {
     Row(
         Modifier.selectable(on, role = Role.RadioButton, onClick = onChoose).row(), verticalAlignment = Alignment.CenterVertically,
     ) {
-        RowWords(title, detail = detail)
+        RowWords(title, sign, detail)
         Box(Modifier.padding(start = 12.dp).size(20.dp)) { if (on) Icon(Sign.Check, null, tint = LocalMine.current.line, across = 20.dp) }
     }
 }

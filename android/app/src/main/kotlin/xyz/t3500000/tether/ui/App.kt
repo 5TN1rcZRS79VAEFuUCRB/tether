@@ -120,7 +120,7 @@ fun App(tether: Tether) {
     }
     // Calls cover everything, and leave the chat as it was underneath.
     // "Back to Chat" tucks the call into a bar above the app, and the bar
-    // brings it back.
+    // brings it back. Writing to them opens their chat, too.
     val current = call
     val incoming = ringing
     val callHidden = current?.hidden?.collectAsStateWithLifecycle()?.value ?: false
@@ -172,10 +172,13 @@ fun App(tether: Tether) {
         }
         }
         if (current != null && !callHidden) {
-            CallScreen(current, tether.calls, onHide = {
-                tether.openRequest.value = current.conversationId
-                current.hidden.value = true
-            })
+            CallScreen(
+                current, tether.calls, onHide = { current.hidden.value = true },
+                onMessage = {
+                    tether.openRequest.value = current.conversationId
+                    current.hidden.value = true
+                },
+            )
         } else if (incoming != null) {
             IncomingCall(incoming, tether.calls) { video -> askForCall(video) { tether.calls.answer(video) } }
         }

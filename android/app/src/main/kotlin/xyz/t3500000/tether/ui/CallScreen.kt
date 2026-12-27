@@ -1,90 +1,60 @@
 package xyz.t3500000.tether.ui
 
 import android.app.Activity
-import android.app.PictureInPictureParams
-import android.content.Context
-import android.content.ContextWrapper
-import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.media.projection.MediaProjectionManager
-import android.os.Build
 import android.os.SystemClock
-import android.util.Rational
-import android.view.View
-import android.view.accessibility.AccessibilityManager
-import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.animateOffsetAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
+import androidx.compose.foundation.indication
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
-import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledIconButton
-import androidx.compose.material3.FilledTonalIconButton
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.IconButtonDefaults
-import androidx.compose.material3.ListItem
-import androidx.compose.material3.ListItemDefaults
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.Slider
-import androidx.compose.material3.Surface
+import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -92,172 +62,86 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.RectangleShape
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.platform.LocalView
-import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
-import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
-import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.coerceAtLeast
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.viewinterop.AndroidView
-import androidx.core.app.PictureInPictureModeChangedInfo
-import androidx.core.util.Consumer
-import androidx.core.view.WindowCompat
-import androidx.core.view.WindowInsetsCompat
-import androidx.core.view.WindowInsetsControllerCompat
-import androidx.lifecycle.compose.LifecycleResumeEffect
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.twilio.audioswitch.AudioDevice
-import io.livekit.android.renderer.TextureViewRenderer
 import io.livekit.android.room.Room
-import io.livekit.android.room.track.VideoTrack
-import kotlin.math.ceil
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
-import livekit.org.webrtc.RendererCommon
-import livekit.org.webrtc.VideoSink
 import xyz.t3500000.tether.Tether
 import xyz.t3500000.tether.calls.Call
 import xyz.t3500000.tether.calls.Calls
 import xyz.t3500000.tether.calls.Ringing
-import xyz.t3500000.tether.calls.Shown
 import xyz.t3500000.tether.calls.Tile
 import xyz.t3500000.tether.calls.Volumes
 import xyz.t3500000.tether.calls.clock
 import xyz.t3500000.tether.calls.isHeadset
-import xyz.t3500000.tether.calls.shapeOf
 import xyz.t3500000.tether.look.Avatar
+import xyz.t3500000.tether.look.Bunch
+import xyz.t3500000.tether.look.Choice
+import xyz.t3500000.tether.look.Ground
+import xyz.t3500000.tether.look.Hues
 import xyz.t3500000.tether.look.Icon
+import xyz.t3500000.tether.look.LocalGround
+import xyz.t3500000.tether.look.LocalMine
+import xyz.t3500000.tether.look.QuietButton
+import xyz.t3500000.tether.look.Shade
+import xyz.t3500000.tether.look.Sheet
 import xyz.t3500000.tether.look.Sign
+import xyz.t3500000.tether.look.SignButton
+import xyz.t3500000.tether.look.Slide
+import xyz.t3500000.tether.look.look
+import xyz.t3500000.tether.look.title
 
-private val CallBackground = Color(0xFF101114)
-private val CallGradient = Brush.verticalGradient(listOf(Color(0xFF1D2B45), CallBackground, CallBackground))
-private val Speaking = Color(0xFF33D17A)
-private val HangUpRed = Color(0xFFD93F3F)
-/** Nobody hears you, or you hear nobody: not to be missed. */
-private val Off = Color(0xFFF66151)
-/** Room for the title above, and for the buttons below. */
-private val HeaderHeight = 72.dp
-private val ControlsHeight = 116.dp
-private val NoteHeight = 40.dp
-/** Behind white text over a picture, which may be white too. */
-private val Shade = arrayOf(0f to Color.Black.copy(alpha = 0.7f), 0.7f to Color.Black.copy(alpha = 0.55f), 1f to Color.Transparent)
-
-/** For the tiles' pictures. */
-private val LocalTether = staticCompositionLocalOf<Tether?> { null }
-private val TileBackground = Color(0xFF24262C)
-
-/** A tap beside the buttons isn't one on the chat underneath. */
+/** A tap beside the buttons isn't one on the chat underneath. And however large the phone's letters are set, there's room for the pictures. */
 @Composable
-private fun CallTheme(content: @Composable () -> Unit) {
-    Box(Modifier.fillMaxSize().pointerInput(Unit) {}) { content() }
+private fun OverEverything(ground: Color, name: String, content: @Composable () -> Unit) {
+    Box(Modifier.fillMaxSize().background(ground).pointerInput(Unit) {}.semantics { paneTitle = name }) { UpTo(1.6f, content) }
 }
 
-/** `onAnswer` with whether to turn the camera on. */
+/** Letters that much larger than usual at most. */
 @Composable
-fun IncomingCall(ringing: Ringing, calls: Calls, onAnswer: (Boolean) -> Unit) = CallTheme {
-    BackHandler { calls.decline() }
-    val caller: @Composable (Modifier) -> Unit = { modifier ->
-        Column(modifier, verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
-            val picture = rememberPicture(calls.tether, ringing.callerUserId.ifEmpty { null })
-            Pulsing { Avatar(ringing.caller, if (sideways()) 96.dp else 128.dp, picture) }
-            Name(ringing.caller, if (ringing.video) "Incoming video call" else "Incoming call", Modifier.padding(top = if (sideways()) 24.dp else 32.dp))
-        }
-    }
-    val buttons: @Composable (Modifier) -> Unit = { modifier ->
-        Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
-            if (ringing.video) {
-                TextButton({ onAnswer(false) }, Modifier.padding(bottom = 24.dp)) { Text("Answer Without Camera", color = Color.White) }
-            }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                RoundButton("Decline", Sign.PhoneOff, HangUpRed) { calls.decline() }
-                RoundButton("Answer", if (ringing.video) Sign.Video else Sign.Phone, Color(0xFF2E9E5B)) { onAnswer(ringing.video) }
-            }
-        }
-    }
-    val whole = Modifier.fillMaxSize().background(CallGradient).safeDrawingPadding()
-    if (sideways()) {
-        Row(whole.padding(horizontal = 32.dp), verticalAlignment = Alignment.CenterVertically) {
-            caller(Modifier.weight(1f))
-            buttons(Modifier.weight(1f))
-        }
-    } else {
-        Column(whole.padding(32.dp)) {
-            caller(Modifier.weight(1f).fillMaxWidth())
-            buttons(Modifier.fillMaxWidth())
-        }
-    }
-}
-
-/** A phone held sideways, or half a display: too low for a picture above a name above the buttons. */
-@Composable
-private fun sideways(): Boolean = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.height.toDp() } < 480.dp
-
-/** Someone's name, and how it's going. */
-@Composable
-private fun Name(name: String, detail: String?, modifier: Modifier, align: TextAlign = TextAlign.Center) {
-    Column(modifier, horizontalAlignment = if (align == TextAlign.Center) Alignment.CenterHorizontally else Alignment.Start) {
-        Text(
-            name, color = Color.White, style = MaterialTheme.typography.headlineMedium, textAlign = align,
-            maxLines = if (sideways()) 1 else 3, overflow = TextOverflow.Ellipsis,
-        )
-        if (detail != null) Text(detail, Modifier.padding(top = 8.dp), color = Color.White.copy(alpha = 0.7f), textAlign = align)
-    }
-}
-
-/** The one person (or group) there is to look at: a picture and a name, side by side where it's low. */
-@Composable
-private fun Portrait(name: String, detail: String?, modifier: Modifier, picture: @Composable (Dp) -> Unit) {
-    if (sideways()) {
-        Row(modifier.padding(horizontal = 32.dp), verticalAlignment = Alignment.CenterVertically) {
-            picture(88.dp)
-            Name(name, detail, Modifier.padding(start = 28.dp).weight(1f, fill = false), TextAlign.Start)
-        }
-    } else {
-        Column(modifier.padding(horizontal = 32.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            picture(136.dp)
-            Name(name, detail, Modifier.padding(top = 28.dp))
-        }
-    }
-}
-
-/** Rings going out from what's inside: it's ringing. */
-@Composable
-private fun Pulsing(content: @Composable () -> Unit) {
-    val part by rememberInfiniteTransition(label = "ringing").animateFloat(
-        0f, 1f, infiniteRepeatable(tween(2000, easing = LinearEasing)), label = "ringing",
-    )
-    Box(
-        Modifier.drawBehind {
-            for (ring in listOf(part, (part + 0.5f) % 1f)) {
-                drawCircle(Speaking.copy(alpha = 0.35f * (1 - ring)), size.minDimension / 2 * (1 + 0.55f * ring))
-            }
-        },
-    ) { content() }
+private fun UpTo(most: Float, content: @Composable () -> Unit) {
+    val now = LocalDensity.current
+    if (now.fontScale <= most) content()
+    else CompositionLocalProvider(LocalDensity provides Density(now.density, most), content = content)
 }
 
 /** How long the call has been going, counting along; `null` until someone is there. */
@@ -274,495 +158,546 @@ fun callClock(call: Call): String? {
     return clock((now - start).coerceAtLeast(0))
 }
 
+// It rings.
+
+/** Somebody pulls at the line, and you're at its other end. `onAnswer` with whether to turn the camera on. */
 @Composable
-private fun RoundButton(label: String, icon: Sign, color: Color, onClick: () -> Unit) {
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        FilledIconButton(
-            onClick,
-            Modifier.size(72.dp),
-            colors = IconButtonDefaults.filledIconButtonColors(containerColor = color, contentColor = Color.White),
-        ) { Icon(icon, label, Modifier.size(32.dp)) }
-        Text(label, Modifier.padding(top = 8.dp), color = Color.White)
+fun IncomingCall(ringing: Ringing, calls: Calls, onAnswer: (Boolean) -> Unit) = OverEverything(Shade.ground, "Incoming call") {
+    BackHandler { calls.decline() }
+    val me by calls.tether.me.collectAsStateWithLifecycle()
+    val hue = Hues.of(ringing.name)
+    // "Mara in Weekend trip", in a group.
+    val group = ringing.caller.removePrefix("${ringing.name} in ").takeIf { it != ringing.caller }
+    val what = (if (group != null) "is calling in $group" else "is calling you") + if (ringing.video) " with video" else ""
+    val head: @Composable (Modifier) -> Unit = { modifier ->
+        Column(modifier.semantics(true) { heading() }, Arrangement.spacedBy(3.dp), Alignment.CenterHorizontally) {
+            Text(
+                ringing.name, color = hue.name, style = title(27.0), textAlign = TextAlign.Center,
+                maxLines = if (sideways()) 1 else 2, overflow = TextOverflow.Ellipsis,
+            )
+            Text(what, color = Shade.dim, style = look(16.0), textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        }
+    }
+    val line: @Composable (Modifier) -> Unit = { modifier ->
+        CallLine(
+            calls.tether, rememberCallLine(ringing.callId),
+            listOf(
+                CallMate("caller", ringing.name, hue, ringing.callerUserId.ifEmpty { null }),
+                CallMate("you", "You", LocalMine.current, me?.userId, me?.username ?: "You", you = true, away = true),
+            ),
+            modifier, named = false, rings = "caller",
+        )
+    }
+    val buttons: @Composable (Modifier) -> Unit = { modifier ->
+        Column(modifier, Arrangement.spacedBy(12.dp), Alignment.CenterHorizontally) {
+            if (ringing.video) QuietButton("Answer Without Camera") { onAnswer(false) }
+            Row(Modifier.widthIn(max = 460.dp).fillMaxWidth(), Arrangement.spacedBy(12.dp)) {
+                AnswerButton("Decline", Sign.PhoneOff, Shade.leave) { calls.decline() }
+                AnswerButton("Answer", if (ringing.video) Sign.Video else Sign.Phone, Shade.good) { onAnswer(ringing.video) }
+            }
+        }
+    }
+    val whole = Modifier.fillMaxSize().safeDrawingPadding()
+    if (sideways()) {
+        Row(whole.padding(horizontal = 24.dp, vertical = 16.dp), Arrangement.spacedBy(24.dp), Alignment.CenterVertically) {
+            line(Modifier.weight(1f).fillMaxHeight())
+            Column(Modifier.weight(1f), Arrangement.spacedBy(28.dp)) {
+                head(Modifier.fillMaxWidth())
+                buttons(Modifier.fillMaxWidth())
+            }
+        }
+    } else {
+        Column(whole) {
+            head(Modifier.fillMaxWidth().padding(start = 28.dp, end = 28.dp, top = 52.dp))
+            line(Modifier.weight(1f).fillMaxWidth())
+            buttons(Modifier.fillMaxWidth().padding(start = 18.dp, end = 18.dp, bottom = 26.dp))
+        }
     }
 }
 
 @Composable
-fun CallScreen(call: Call, calls: Calls, onHide: () -> Unit) {
-    CallTheme { CompositionLocalProvider(LocalTether provides calls.tether) { CallContent(call, calls, onHide) } }
-}
-
-/** Keep the screen on while this is shown: someone's video or screen
- * being watched doesn't count as using the phone. */
-@Composable
-private fun KeepScreenOn(on: Boolean) {
-    val view = LocalView.current
-    DisposableEffect(view, on) {
-        view.keepScreenOn = on
-        onDispose { view.keepScreenOn = false }
+private fun RowScope.AnswerButton(title: String, sign: Sign, ground: Color, onClick: () -> Unit) {
+    Row(
+        Modifier.weight(1f).clip(RoundedCornerShape(15.dp)).background(ground).clickable(role = Role.Button, onClick = onClick)
+            .heightIn(min = 56.dp).padding(horizontal = 12.dp),
+        Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
+        Alignment.CenterVertically,
+    ) {
+        Icon(sign, null, tint = Color.White, across = 22.dp)
+        Text(title, color = Color.White, style = look(16.5, FontWeight.SemiBold), maxLines = 1)
     }
 }
 
+// The call.
+
+/** Whose volume is being set, and where they are on the screen. */
+private class Setting(val key: String, val beside: Rect)
+
+/** Everybody on one line that ends with you, or the screen somebody shares with the line under it. */
 @Composable
-private fun CallContent(call: Call, calls: Calls, onHide: () -> Unit) {
-    val everything by call.tiles.collectAsStateWithLifecycle()
-    // Your own screen is what you're looking at already.
-    val tiles = everything.filter { !it.local || !it.screen }
-    val status by call.status.collectAsStateWithLifecycle()
+fun CallScreen(call: Call, calls: Calls, onHide: () -> Unit, onMessage: () -> Unit) {
+    val tether = calls.tether
+    val tiles by call.tiles.collectAsStateWithLifecycle()
     val sharing by call.sharing.collectAsStateWithLifecycle()
-    var controls by rememberSaveable { mutableStateOf(true) }
-    var more by rememberSaveable { mutableStateOf(false) }
-    var choosingOutput by rememberSaveable { mutableStateOf(false) }
-    // In a call of two with both cameras on: you large, them in the corner.
-    var swapped by rememberSaveable { mutableStateOf(false) }
-    // The corner of the small picture. Kept here, as it comes and goes.
-    val right = rememberSaveable { mutableStateOf(true) }
-    val low = rememberSaveable { mutableStateOf(false) }
     val room = call.room
     val others = tiles.filter { !it.local }
     val screen = others.firstOrNull { it.screen }
-    val me = tiles.firstOrNull { it.local && !it.screen }
-    // Watching a shared screen (or someone's camera) on the whole phone,
-    // turned to suit it.
-    var fullKey by rememberSaveable { mutableStateOf<String?>(null) }
-    val full = tiles.firstOrNull { it.key == fullKey }
-    val fullScreen = full != null
+    // Whose picture or screen has the whole display, turned to suit it.
+    var fullKey by rememberSaveable(call) { mutableStateOf<String?>(null) }
+    val full = others.firstOrNull { it.key == fullKey }?.takeIf { room != null }
     val fullShape = videoShape(room, full?.video)
+    var controls by rememberSaveable(call) { mutableStateOf(true) }
+    val show = { tile: Tile? ->
+        fullKey = tile?.key
+        controls = true
+    }
+    // Whoever was on the whole display left, or stopped sharing.
+    LaunchedEffect(fullKey != null && full == null) { if (full == null) fullKey = null }
     // Leaving for another app shrinks what's being watched into a corner of the display.
     val watched = full ?: screen ?: others.firstOrNull { it.video != null && it.speaking } ?: others.firstOrNull { it.video != null }
     val shrunk = pictureInPicture(room, watched?.takeIf { !sharing }?.video)
-    // Whoever was on the whole display left, or stopped sharing.
-    LaunchedEffect(fullKey != null && full == null) { if (fullKey != null && full == null) fullKey = null }
-    FullScreenMode(fullScreen && !shrunk, landscape = (fullShape ?: if (full?.screen != false) 1.6f else 0.75f) >= 1f)
-    DisposableEffect(call, fullScreen && !shrunk) {
-        calls.setFullScreen(call, fullScreen && !shrunk)
+    FullScreenMode(full != null && !shrunk, landscape = (fullShape ?: if (full?.screen != false) 1.6f else 0.75f) >= 1f)
+    DisposableEffect(call, full != null && !shrunk) {
+        calls.setFullScreen(call, full != null && !shrunk)
         onDispose { calls.setFullScreen(call, false) }
     }
-    BackHandler(fullScreen) { fullKey = null }
-    // Back goes to the chat; the call carries on.
-    BackHandler(!fullScreen) { onHide() }
-    KeepScreenOn(tiles.any { !it.local && it.video != null })
-    val duo = others.singleOrNull()
-    val duoVideo = duo?.video != null
-    // With a picture to look at, the buttons get out of the way after a
-    // moment; not for someone who has them read out.
-    val hideable = (fullScreen || duoVideo) && !more && !choosingOutput && !readAloud()
-    val microphone by call.microphone.collectAsStateWithLifecycle()
-    val camera by call.camera.collectAsStateWithLifecycle()
-    val speaker by call.speaker.collectAsStateWithLifecycle()
-    // Using one of them starts the moment over.
-    LaunchedEffect(hideable, controls, microphone, camera, speaker) {
-        if (hideable && controls) {
-            delay(if (fullScreen) 3000 else 5000)
-            controls = false
-        }
-    }
-    val shown = controls || !hideable
-
+    KeepScreenOn(others.any { it.video != null })
     if (shrunk) {
         Box(Modifier.fillMaxSize().background(Color.Black)) {
-            if (room != null && watched != null) TileView(room, watched, Modifier.fillMaxSize(), fit = watched.screen, bare = true)
+            if (room != null && watched != null) TileView(tether, room, watched, Modifier.fillMaxSize(), fit = watched.screen, face = 44.dp)
         }
         return
     }
-    if (full != null && room != null) {
-        Box(Modifier.fillMaxSize().background(Color.Black)) {
-            SharedScreen(
-                room, full, Modifier.fillMaxSize(),
-                fullScreen = true,
-                showButtons = shown,
-                onTap = { controls = !controls },
-                onFullScreen = { fullKey = null },
-            )
-            AnimatedVisibility(shown, Modifier.align(Alignment.BottomCenter), enter = fadeIn(), exit = fadeOut()) {
-                Controls(call, calls, labels = false, shade = true, onOutputs = { choosingOutput = true }, onMore = { more = true })
-            }
-        }
-        if (more) MoreSheet(call, calls, others) { more = false }
-        if (choosingOutput) OutputSheet(call, calls) { choosingOutput = false }
-        return
-    }
-    val showFull = { tile: Tile -> fullKey = tile.key; controls = true }
 
-    // Grows with the notes under the title.
-    var headerHeight by remember { mutableStateOf(HeaderHeight) }
-    val density = LocalDensity.current
-    Box(Modifier.fillMaxSize().background(CallGradient)) {
-        // Clear of the title and the buttons, where the whole display leaves no room for both.
-        val between = if (sideways()) Modifier.safeDrawingPadding().padding(top = headerHeight, bottom = ControlsHeight) else Modifier
-        when {
-            duo == null && others.isEmpty() -> Alone(call, status, between.align(Alignment.Center))
-            duo != null && !duo.screen -> {
-                val large = if (swapped && duoVideo && me?.video != null) me else duo
-                if (large.video != null && room != null) {
-                    TileView(
-                        room, large,
-                        Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { controls = !controls } },
-                        fit = true, bare = true,
-                    )
-                } else {
-                    OnePerson(duo, between.align(Alignment.Center))
+    var choosing by rememberSaveable { mutableStateOf(false) }
+    var setting by remember(call) { mutableStateOf<Setting?>(null) }
+    val volume = { tile: Tile, beside: Rect -> setting = Setting(tile.key, beside) }
+    // Where everybody is, also once there's something else to see for a while.
+    val large = rememberCallLine(call)
+    val small = rememberCallLine(call, thick = 3.2f)
+    // Back goes to the chat; the call carries on.
+    BackHandler { if (full != null) show(null) else onHide() }
+    OverEverything(if (full != null) Color.Black else Shade.ground, "Call") {
+        val buttons: @Composable (Boolean) -> Unit = { captions -> UpTo(1.35f) { Buttons(call, calls, captions) { choosing = true } } }
+        if (full != null && room != null) {
+            // With a picture to look at, the buttons get out of the way after a moment; not for someone who has them read out.
+            val hides = !choosing && setting == null && !readAloud()
+            val used = listOf(call.microphone, call.camera, call.speaker, call.sharing, Volumes.deafened).map { it.collectAsStateWithLifecycle().value }
+            LaunchedEffect(hides, controls, used) {
+                if (hides && controls) {
+                    delay(3000)
+                    controls = false
                 }
             }
-            room != null -> Column(
-                Modifier.fillMaxSize().safeDrawingPadding().padding(top = headerHeight, bottom = ControlsHeight).padding(horizontal = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                if (screen != null) {
-                    // Someone's sharing their screen: it gets the room.
-                    SharedScreen(
-                        room, screen, Modifier.weight(1f).fillMaxWidth(),
-                        fullScreen = false,
-                        showButtons = true,
-                        onTap = {},
-                        onFullScreen = { showFull(screen) },
-                    )
-                    LazyRow(Modifier.fillMaxWidth().height(104.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(tiles.filter { it.key != screen.key }, key = { it.key }) { tile ->
-                            Box(Modifier.width(140.dp).fillMaxSize()) {
-                                TileView(room, tile, Modifier.fillMaxSize())
-                                // Someone's camera can have the whole display too.
-                                if (!tile.local && tile.video != null) {
-                                    FullScreenButton(tile, Modifier.align(Alignment.TopEnd)) { showFull(tile) }
-                                }
-                            }
-                        }
+            FullDisplay(tether, call, room, full, tiles, controls || !hides, { controls = !controls }, volume, { buttons(false) }) { show(null) }
+        } else {
+            val mates = matesOf(call, calls)
+            Column(Modifier.fillMaxSize().safeDrawingPadding()) {
+                Head(call, calls, onHide, onMessage)
+                Notes(call, calls, tiles)
+                val rest = Modifier.weight(1f).fillMaxWidth()
+                val line: @Composable (Modifier, Boolean) -> Unit = { modifier, strip ->
+                    UpTo(1.35f) {
+                        CallLine(
+                            tether, if (strip) small else large, mates, modifier, room, strip,
+                            loudness = call::loudness, onVolume = volume, onFull = show,
+                        )
                     }
-                } else {
-                    Grid(room, tiles, showFull)
                 }
+                if (screen != null && room != null) {
+                    // It gets the room. On a phone held sideways there's none left for anything else.
+                    val owner = tiles.firstOrNull { it.key == screen.identity }?.name ?: screen.name
+                    UpTo(1.35f) { SharedScreen(tether, room, screen, owner, rest, volume) { show(screen) } }
+                    if (!sideways()) line(Modifier.fillMaxWidth().height(122.dp), true)
+                } else {
+                    line(rest, false)
+                }
+                buttons(!sideways())
             }
         }
-        // You, in a corner, once there's a picture of you.
-        val alone = others.isEmpty()
-        val small = if (swapped && duoVideo && me?.video != null) duo else me
-        if (room != null && small?.video != null && (alone || (duo != null && !duo.screen))) {
-            Floating(
-                right, low,
-                top = if (shown) headerHeight else 0.dp,
-                bottom = if (shown) ControlsHeight else 0.dp,
-                label = if (duoVideo) "Swap Pictures" else null,
-                onTap = { swapped = !swapped },
-            ) { TileView(room, small, Modifier.fillMaxSize(), small = true) }
+        setting?.let { now ->
+            val tile = tiles.firstOrNull { it.key == now.key }
+            // They've left, or don't share their screen any more.
+            if (tile == null || room == null) LaunchedEffect(Unit) { setting = null }
+            else VolumeCard(room, tile, now.beside) { setting = null }
         }
-        AnimatedVisibility(shown, Modifier.align(Alignment.TopCenter), enter = fadeIn(), exit = fadeOut()) {
-            Header(call, calls, status.takeIf { others.isNotEmpty() }, duo, shade = duoVideo, onHeight = { headerHeight = with(density) { it.toDp() } }, onHide)
-        }
-        AnimatedVisibility(shown, Modifier.align(Alignment.BottomCenter), enter = fadeIn(), exit = fadeOut()) {
-            Controls(call, calls, labels = true, shade = duoVideo, onOutputs = { choosingOutput = true }, onMore = { more = true })
-        }
-    }
-    if (more) MoreSheet(call, calls, others) { more = false }
-    if (choosingOutput) OutputSheet(call, calls) { choosingOutput = false }
-}
-
-/** Nobody else is there yet: who's being called, and how that's going. */
-@Composable
-private fun Alone(call: Call, status: String?, modifier: Modifier) {
-    val tether = LocalTether.current
-    val picture = tether?.let { rememberPicture(it, remember(call) { it.calls.pictureId(call) }) }
-    Portrait(call.title, status ?: "", modifier) { size -> Pulsing { Avatar(call.title, size, picture) } }
-}
-
-/** The other person, without a picture from their camera. */
-@Composable
-private fun OnePerson(tile: Tile, modifier: Modifier) {
-    val picture = LocalTether.current?.let { rememberPicture(it, tile.key.substringBefore(':')) }
-    val ring by animateColorAsState(if (tile.speaking) Speaking else Color.Transparent, label = "speaking")
-    Portrait(tile.name, null, modifier) { size ->
-        Box(Modifier.border(4.dp, ring, CircleShape).padding(10.dp)) { Avatar(tile.name, size, picture) }
+        if (choosing) OutputSheet(call, calls) { choosing = false }
     }
 }
 
+/** Whom it's with, and how long it's been. */
 @Composable
-private fun Header(call: Call, calls: Calls, status: String?, duo: Tile?, shade: Boolean, onHeight: (Int) -> Unit, onHide: () -> Unit) {
+private fun Head(call: Call, calls: Calls, onHide: () -> Unit, onMessage: () -> Unit) {
     val camera by call.camera.collectAsStateWithLifecycle()
-    val sharing by call.sharing.collectAsStateWithLifecycle()
-    val deafened by Volumes.deafened.collectAsStateWithLifecycle()
-    val microphone by call.microphone.collectAsStateWithLifecycle()
-    val silenced by call.silenced.collectAsStateWithLifecycle()
-    val tooSlow by call.tooSlow.collectAsStateWithLifecycle()
     val tiles by call.tiles.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val twoCameras = remember {
         listOf(PackageManager.FEATURE_CAMERA, PackageManager.FEATURE_CAMERA_FRONT).all(context.packageManager::hasSystemFeature)
     }
-    Column(
-        Modifier.fillMaxWidth()
-            .background(if (shade) Brush.verticalGradient(*Shade) else SolidColor(Color.Transparent))
-            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
-            .padding(bottom = if (shade) 32.dp else 0.dp)
-            .onSizeChanged { onHeight(it.height) }
-            .padding(bottom = 6.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 60.dp).padding(start = 6.dp, end = 10.dp), Arrangement.spacedBy(6.dp),
+        Alignment.CenterVertically,
     ) {
-        Box(Modifier.fillMaxWidth().heightIn(min = HeaderHeight).padding(horizontal = 8.dp)) {
-            IconButton(onHide, Modifier.align(Alignment.CenterStart)) {
-                Icon(Sign.ChevronDown, "Back to Chat", Modifier.size(32.dp), tint = Color.White)
-            }
-            Column(
-                Modifier.align(Alignment.Center).padding(horizontal = 56.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                Text(call.title, color = Color.White, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Sign.LockKeyhole, "End-to-end encrypted", Modifier.size(12.dp), tint = Color.White.copy(alpha = 0.7f))
-                    val people = tiles.count { !it.screen }.takeIf { it > 2 }?.let { "$it people" }
-                    Text(
-                        listOfNotNull(callClock(call), people).joinToString(" · ").ifEmpty { "Encrypted" },
-                        Modifier.padding(start = 4.dp),
-                        color = Color.White.copy(alpha = 0.7f),
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                }
-            }
-            if (camera && twoCameras) {
-                IconButton({ calls.switchCamera() }, Modifier.align(Alignment.CenterEnd)) {
-                    Icon(Sign.SwitchCamera, "Switch Camera", tint = Color.White)
-                }
+        SignButton("Back to Chat", Sign.ArrowLeft, tint = Shade.dim, onClick = onHide)
+        Column(Modifier.weight(1f)) {
+            Text(
+                call.title, Modifier.semantics { heading() }, style = look(16.5, FontWeight.Bold), maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
+                Icon(Sign.LockKeyhole, "End-to-end encrypted", tint = Shade.dim, across = 13.dp)
+                val people = tiles.count { !it.screen }.takeIf { it > 2 }?.let { "$it people" }
+                Text(
+                    listOfNotNull(callClock(call) ?: "Encrypted", people).joinToString(" · "), color = Shade.dim,
+                    style = look(13.0).copy(fontFeatureSettings = "tnum"), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
             }
         }
-        // What's worth knowing right now.
-        status?.let { Note(it, Color(0xFFF5C451)) }
-        if (microphone && silenced) Note("Your microphone is switched off, or another app uses it", Off)
-        when {
-            status != null -> {}
-            tooSlow -> Note("Your connection is too slow for video right now", Color(0xFFF5C451))
-            tiles.any { it.local && it.trouble != null } -> Note("Your connection is weak", Color(0xFFF5C451))
-        }
-        if (duo?.undecryptable == true) Note("Can't decrypt ${duo.name}", Off)
-        duo?.trouble?.let { Note("${duo.name}: $it", Color(0xFFF5C451)) }
-        if (duo?.muted == true) Note("${duo.name} is muted", Color.White)
-        if (sharing) Note("You're sharing your screen", Color.White, "Stop") { calls.stopScreenShare() }
-        if (deafened) Note("You can't hear anyone", Off, "Undeafen") { calls.setDeafened(false) }
+        if (camera && twoCameras) HeadButton("Switch Camera", Sign.SwitchCamera) { calls.switchCamera() }
+        HeadButton("Message ${call.title}", Sign.MessageSquare, onMessage)
     }
 }
 
 @Composable
-private fun Note(text: String, color: Color, action: String? = null, onAction: () -> Unit = {}) {
-    Surface(color = Color(0xF0343842), shape = CircleShape) {
-        Row(Modifier.heightIn(min = NoteHeight).padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(text, Modifier.weight(1f, fill = false), color = color, style = MaterialTheme.typography.labelLarge)
-            if (action != null) TextButton(onAction) { Text(action) }
-        }
-    }
+private fun HeadButton(title: String, sign: Sign, onClick: () -> Unit) {
+    Box(
+        Modifier.size(44.dp, 40.dp).clip(RoundedCornerShape(11.dp)).background(Shade.up).clickable(role = Role.Button, onClick = onClick),
+        Alignment.Center,
+    ) { Icon(sign, title) }
 }
 
+/** What's worth knowing right now, and isn't said beside anybody's name. */
 @Composable
-private fun Controls(call: Call, calls: Calls, labels: Boolean, shade: Boolean, onOutputs: () -> Unit, onMore: () -> Unit) {
+private fun Notes(call: Call, calls: Calls, tiles: List<Tile>) {
+    val status by call.status.collectAsStateWithLifecycle()
+    val tooSlow by call.tooSlow.collectAsStateWithLifecycle()
     val microphone by call.microphone.collectAsStateWithLifecycle()
+    val silenced by call.silenced.collectAsStateWithLifecycle()
+    val sharing by call.sharing.collectAsStateWithLifecycle()
+    val deafened by Volumes.deafened.collectAsStateWithLifecycle()
+    Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp), Arrangement.spacedBy(6.dp), Alignment.CenterHorizontally) {
+        when {
+            // Beside whom it's about, while nobody else is there.
+            status != null -> if (tiles.any { !it.local }) Told(status!!, Shade.warned)
+            tooSlow -> Told("Your connection is too slow for video right now", Shade.warned)
+            tiles.any { it.local && it.trouble != null } -> Told("Your connection is weak", Shade.warned)
+        }
+        if (microphone && silenced) Told("Your microphone is switched off, or another app uses it", Shade.bad)
+        if (deafened) Told("You can't hear anyone", Shade.bad)
+        if (sharing) Told("You're sharing your screen", Shade.ink, "Stop") { calls.stopScreenShare() }
+    }
+}
+
+@Composable
+private fun Told(text: String, colour: Color, action: String? = null, onAction: () -> Unit = {}) {
+    Row(
+        Modifier.clip(RoundedCornerShape(11.dp)).background(Shade.up).heightIn(min = 32.dp)
+            .padding(start = 14.dp, end = if (action == null) 14.dp else 5.dp, top = 5.dp, bottom = 5.dp),
+        Arrangement.spacedBy(12.dp),
+        Alignment.CenterVertically,
+    ) {
+        Text(
+            text, Modifier.weight(1f, fill = false).semantics { liveRegion = LiveRegionMode.Polite }, colour,
+            style = look(13.5, FontWeight.SemiBold), textAlign = TextAlign.Center,
+        )
+        if (action != null) QuietButton(action, small = true, onClick = onAction)
+    }
+}
+
+// Buttons.
+
+@Composable
+private fun Buttons(call: Call, calls: Calls, captions: Boolean, onOutputs: () -> Unit) {
+    val microphone by call.microphone.collectAsStateWithLifecycle()
+    val deafened by Volumes.deafened.collectAsStateWithLifecycle()
     val camera by call.camera.collectAsStateWithLifecycle()
     val speaker by call.speaker.collectAsStateWithLifecycle()
     val outputs by call.outputs.collectAsStateWithLifecycle()
     val output by call.output.collectAsStateWithLifecycle()
-    Box(
-        Modifier.fillMaxWidth()
-            .background(if (shade) Brush.verticalGradient(*Shade.map { (at, color) -> 1 - at to color }.reversed().toTypedArray()) else SolidColor(Color.Transparent))
-            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
-            .padding(top = if (shade) 32.dp else 0.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Row(
-            Modifier.widthIn(max = 480.dp).fillMaxWidth().padding(horizontal = 12.dp, vertical = 12.dp),
-            horizontalArrangement = Arrangement.SpaceEvenly,
-        ) {
-            Control(
-                if (microphone) "Mute" else "Unmute", if (microphone) Sign.Mic else Sign.MicOff,
-                if (microphone) null else Off, labels,
-            ) { calls.setMicrophone(!microphone) }
-            Control(
-                "Camera", if (camera) Sign.Video else Sign.VideoOff, if (camera) Color.White else null, labels,
-                description = if (camera) "Turn Camera Off" else "Turn Camera On",
+    val sharing by call.sharing.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    // Android asks first, and lets people pick one app or the whole screen.
+    val share = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val permission = result.data
+        if (result.resultCode == Activity.RESULT_OK && permission != null) calls.startScreenShare(permission)
+    }
+    Box(Modifier.fillMaxWidth(), Alignment.Center) {
+        Row(Modifier.widthIn(max = 500.dp).padding(start = 8.dp, end = 8.dp, top = 6.dp, bottom = if (captions) 14.dp else 10.dp)) {
+            CallButton(if (microphone) "Mute" else "Unmute", if (microphone) Sign.Mic else Sign.MicOff, captions, on = !microphone) {
+                calls.setMicrophone(!microphone)
+            }
+            CallButton(if (deafened) "Undeafen" else "Deafen", if (deafened) Sign.HeadphoneOff else Sign.Headphones, captions, on = deafened) {
+                calls.setDeafened(!deafened)
+            }
+            CallButton(
+                if (camera) "Turn Camera Off" else "Turn Camera On", if (camera) Sign.Video else Sign.VideoOff, captions, "Camera", camera,
             ) { calls.setCamera(!camera) }
             val now = output
             if (now != null && outputs.any { it.isHeadset }) {
-                Control(
-                    "Sound", iconOf(now), if (now is AudioDevice.Speakerphone) Color.White else null, labels,
-                    description = "Sound on: ${nameOf(now)}", onClick = onOutputs,
-                )
+                CallButton("Sound on: ${now.called}", now.sign, captions, "Audio", onClick = onOutputs)
             } else if (outputs.size != 1) { // A tablet has nothing but its speakers.
-                Control(
-                    "Speaker", if (speaker) Sign.Volume2 else Sign.Smartphone, if (speaker) Color.White else null, labels,
-                    description = if (speaker) "Use Earpiece" else "Use Speaker",
+                CallButton(
+                    if (speaker) "Use Earpiece" else "Use Speaker", if (speaker) Sign.Volume2 else Sign.Volume1, captions, "Speaker", speaker,
                 ) { calls.setSpeaker(!speaker) }
             }
-            Control("More", Sign.Ellipsis, null, labels, onClick = onMore)
-            Control("Hang Up", Sign.PhoneOff, HangUpRed, labels) { calls.hangUp() }
+            CallButton(if (sharing) "Stop Sharing Your Screen" else "Share Your Screen", Sign.MonitorUp, captions, "Share", sharing) {
+                if (sharing) calls.stopScreenShare()
+                else share.launch(context.getSystemService(MediaProjectionManager::class.java).createScreenCaptureIntent())
+            }
+            CallButton("Leave", Sign.PhoneOff, captions, ground = Shade.leave) { calls.hangUp() }
         }
     }
 }
 
-/** A round button with a word under it; `color` when it stands out. */
+/** [on] when it isn't as usual. */
 @Composable
-private fun Control(
-    label: String,
-    icon: Sign,
-    color: Color?,
-    labels: Boolean,
-    description: String = label,
+private fun RowScope.CallButton(
+    title: String,
+    sign: Sign,
+    captions: Boolean,
+    /** What stands under it, whatever it does just now. */
+    caption: String = title,
+    on: Boolean = false,
+    ground: Color = if (on) Shade.ink else Shade.higher,
     onClick: () -> Unit,
 ) {
     val touch = LocalHapticFeedback.current
-    val fill by animateColorAsState(color ?: Color(0xFF3A3D46), label = "control")
-    // However large the phone's letters are set, the word fits under it.
-    val size = with(LocalDensity.current) { minOf(MaterialTheme.typography.labelMedium.fontSize.toPx(), 14.dp.toPx()).toSp() }
-    Column(Modifier.width(64.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-        FilledIconButton(
-            {
-                touch.performHapticFeedback(HapticFeedbackType.ContextClick)
-                onClick()
-            },
-            Modifier.size(58.dp),
-            colors = IconButtonDefaults.filledIconButtonColors(
-                containerColor = fill,
-                contentColor = if (color == null || color == HangUpRed) Color.White else Color(0xFF17181B),
-            ),
-        ) { Icon(icon, description, Modifier.size(26.dp)) }
-        if (labels) {
+    val source = remember { MutableInteractionSource() }
+    Column(
+        Modifier.weight(1f).clickable(source, null, role = Role.Button) {
+            touch.performHapticFeedback(HapticFeedbackType.ContextClick)
+            onClick()
+        }.padding(horizontal = 2.dp),
+        Arrangement.spacedBy(5.dp),
+        Alignment.CenterHorizontally,
+    ) {
+        Box(
+            Modifier.widthIn(max = 54.dp).fillMaxWidth().height(46.dp).clip(RoundedCornerShape(13.dp)).background(ground)
+                .indication(source, LocalIndication.current),
+            Alignment.Center,
+        ) { Icon(sign, title, tint = if (on) Shade.ground else if (ground == Shade.leave) Color.White else Shade.ink, across = 22.dp) }
+        if (captions) {
+            // The button says it already.
             Text(
-                label,
-                // The button says it already.
-                Modifier.padding(top = 6.dp).clearAndSetSemantics {},
-                color = Color.White.copy(alpha = 0.8f),
-                style = MaterialTheme.typography.labelMedium,
-                fontSize = size,
-                maxLines = 1,
+                caption, Modifier.clearAndSetSemantics {}, Shade.dim, autoSize = TextAutoSize.StepBased(9.sp, 12.5.sp, 0.5.sp),
+                style = look(12.5), maxLines = 1, softWrap = false,
             )
         }
     }
 }
 
-private fun iconOf(output: AudioDevice) = when (output) {
-    is AudioDevice.BluetoothHeadset -> Sign.Bluetooth
-    is AudioDevice.WiredHeadset -> Sign.Headset
-    is AudioDevice.Speakerphone -> Sign.Volume2
-    is AudioDevice.Earpiece -> Sign.Smartphone
-}
+private val AudioDevice.sign
+    get() = when (this) {
+        is AudioDevice.BluetoothHeadset -> Sign.Bluetooth
+        is AudioDevice.WiredHeadset -> Sign.Headset
+        is AudioDevice.Speakerphone -> Sign.Volume2
+        is AudioDevice.Earpiece -> Sign.Smartphone
+    }
 
-private fun nameOf(output: AudioDevice) = when (output) {
-    // Its own name.
-    is AudioDevice.BluetoothHeadset -> output.name
-    is AudioDevice.WiredHeadset -> "Headset"
-    is AudioDevice.Speakerphone -> "Speaker"
-    is AudioDevice.Earpiece -> "Phone"
-}
+private val AudioDevice.called
+    get() = when (this) {
+        // Its own name.
+        is AudioDevice.BluetoothHeadset -> name
+        is AudioDevice.WiredHeadset -> "Headset"
+        is AudioDevice.Speakerphone -> "Speaker"
+        is AudioDevice.Earpiece -> "Phone"
+    }
 
 /** Where the sound comes from, when there's a headset to choose as well. */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun OutputSheet(call: Call, calls: Calls, onClose: () -> Unit) {
+private fun OutputSheet(call: Call, calls: Calls, onDone: () -> Unit) {
     val outputs by call.outputs.collectAsStateWithLifecycle()
     val output by call.output.collectAsStateWithLifecycle()
-    ModalBottomSheet(onClose, containerColor = TileBackground, contentColor = Color.White) {
-        Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 16.dp).selectableGroup()) {
-            for (one in outputs) {
-                ListItem(
-                    headlineContent = { Text(nameOf(one)) },
-                    leadingContent = { Icon(iconOf(one), null) },
-                    trailingContent = if (one == output) ({ Icon(Sign.Check, null, tint = MaterialTheme.colorScheme.primary) }) else null,
-                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                    modifier = Modifier.selectable(one == output, role = Role.RadioButton) {
-                        calls.setOutput(one)
-                        onClose()
-                    },
-                )
-            }
+    Sheet(onDone) { close ->
+        Column(Modifier.selectableGroup()) {
+            Bunch("Sound") { for (one in outputs) Choice(one.called, one == output, sign = one.sign) { close { calls.setOutput(one) } } }
         }
     }
 }
 
-/** What's needed less often: sharing the screen, deafening, and how loud each person is. */
-@OptIn(ExperimentalMaterial3Api::class)
+// Pictures.
+
+/** Somebody's shared screen, as large as there's room, and whose it is. */
 @Composable
-private fun MoreSheet(call: Call, calls: Calls, others: List<Tile>, onClose: () -> Unit) {
-    val sharing by call.sharing.collectAsStateWithLifecycle()
-    val deafened by Volumes.deafened.collectAsStateWithLifecycle()
-    val levels by Volumes.levels.collectAsStateWithLifecycle()
-    val context = LocalContext.current
-    // Android asks the person first (and lets them pick one app or the whole screen).
-    val askToShare = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-        val permission = result.data
-        if (result.resultCode == Activity.RESULT_OK && permission != null) calls.startScreenShare(permission)
-        onClose()
-    }
-    ModalBottomSheet(onClose, containerColor = TileBackground, contentColor = Color.White) {
-        Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 16.dp)) {
-            CallSheetRow(
-                if (sharing) "Stop Sharing Your Screen" else "Share Your Screen",
-                if (sharing) Sign.MonitorUp else Sign.MonitorUp,
-            ) {
-                if (sharing) {
-                    calls.stopScreenShare()
-                    onClose()
-                } else {
-                    askToShare.launch(context.getSystemService(MediaProjectionManager::class.java).createScreenCaptureIntent())
-                }
-            }
-            CallSheetRow(
-                if (deafened) "Undeafen" else "Deafen",
-                if (deafened) Sign.HeadphoneOff else Sign.Headphones,
-                "Hear nobody, and be muted too".takeIf { !deafened },
-            ) {
-                calls.setDeafened(!deafened)
-                onClose()
-            }
-            val room = call.room ?: return@Column
-            for (tile in others.filter { !it.screen || it.sound }) {
-                val identity = tile.key.removeSuffix("/screen")
+private fun SharedScreen(
+    tether: Tether, room: Room, tile: Tile, owner: String, modifier: Modifier, onVolume: (Tile, Rect) -> Unit, onFull: () -> Unit,
+) {
+    val low = sideways()
+    val zoom = remember(tile.key) { Zoom() }
+    val shape = videoShape(room, tile.video) ?: (16 / 9f)
+    Column(modifier.padding(horizontal = 8.dp), Arrangement.spacedBy(9.dp, Alignment.CenterVertically), Alignment.CenterHorizontally) {
+        Box(Modifier.weight(1f, fill = false).aspectRatio(shape).clip(RoundedCornerShape(14.dp)).background(Color.Black)) {
+            TileView(tether, room, tile, Modifier.fillMaxSize().zooms(zoom, onFull), zoom = { zoom.scale })
+            if (low) FullButton(Modifier.align(Alignment.BottomEnd).padding(8.dp), onFull)
+        }
+        if (!low) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), Arrangement.spacedBy(9.dp), Alignment.CenterVertically) {
+                Avatar(owner, 24.dp, rememberPicture(tether, tile.userId))
                 Text(
-                    tile.name,
-                    Modifier.padding(start = 24.dp, top = 16.dp),
-                    style = MaterialTheme.typography.labelLarge,
-                    color = Color.White.copy(alpha = 0.7f),
+                    "$owner is sharing", Modifier.weight(1f), style = look(14.0, FontWeight.SemiBold), maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
-                VolumeSlider(room, identity, tile, Volumes.get(levels, identity, tile.screen), Modifier.padding(horizontal = 24.dp))
+                VolumeButton(tile, onVolume)
+                FullButton(onClick = onFull)
             }
         }
     }
 }
 
 @Composable
-private fun CallSheetRow(text: String, icon: Sign, detail: String? = null, onClick: () -> Unit) {
-    ListItem(
-        headlineContent = { Text(text) },
-        supportingContent = detail?.let { { Text(it) } },
-        leadingContent = { Icon(icon, null) },
-        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-        modifier = Modifier.clickable(onClick = onClick),
+private fun FullButton(modifier: Modifier = Modifier, onClick: () -> Unit) =
+    Chip(Sign.Maximize2, modifier.clickable(role = Role.Button, onClick = onClick), "Full Screen")
+
+/** How loud somebody's voice plays, or their shared screen, if it has a sound of its own. */
+@Composable
+private fun VolumeButton(tile: Tile, onVolume: (Tile, Rect) -> Unit) {
+    if (tile.screen && !tile.sound) return
+    val levels by Volumes.levels.collectAsStateWithLifecycle()
+    var place by remember { mutableStateOf(Rect.Zero) }
+    Chip(
+        loudSign(Volumes.get(levels, tile.identity, tile.screen)),
+        Modifier.onGloballyPositioned { place = it.boundsInRoot() }.clickable(role = Role.Button) { onVolume(tile, place) },
+        "${if (tile.screen) "Stream Volume" else "Volume"} for ${tile.name}",
     )
 }
 
-/** A small tile over the rest, which can be dragged to any corner. */
+private fun loudSign(level: Float) = if (level == 0f) Sign.VolumeX else if (level <= Volumes.NORMAL) Sign.Volume1 else Sign.Volume2
+
+/** Somebody's screen or camera on the whole display. */
+@Composable
+private fun FullDisplay(
+    tether: Tether,
+    call: Call,
+    room: Room,
+    tile: Tile,
+    tiles: List<Tile>,
+    shown: Boolean,
+    onTap: () -> Unit,
+    onVolume: (Tile, Rect) -> Unit,
+    buttons: @Composable () -> Unit,
+    onDone: () -> Unit,
+) {
+    val microphone by call.microphone.collectAsStateWithLifecycle()
+    val density = LocalDensity.current
+    // Just the two of you: you're there as well, and can change places.
+    var swapped by rememberSaveable(tile.key) { mutableStateOf(false) }
+    val you = tiles.firstOrNull { it.local && !it.screen && it.video != null }?.takeIf { !tile.screen && tiles.count { one -> !one.local } == 1 }
+    val large = if (swapped && you != null) you else tile
+    // The corner of the small one.
+    val right = rememberSaveable { mutableStateOf(true) }
+    val low = rememberSaveable { mutableStateOf(false) }
+    var above by remember { mutableStateOf(0.dp) }
+    var below by remember { mutableStateOf(0.dp) }
+    val zoom = remember(large.key) { Zoom() }
+    /** How far it's been pulled up or down, on its way out. */
+    var pull by remember { mutableFloatStateOf(0f) }
+    val far = with(density) { 96.dp.toPx() }
+    Box(
+        Modifier.fillMaxSize().draggable(
+            rememberDraggableState { pull += it }, Orientation.Vertical, enabled = !zoom.zoomed,
+            onDragStopped = { if (abs(pull) > far) onDone() else animate(pull, 0f) { at, _ -> pull = at } },
+        ),
+    ) {
+        TileView(
+            tether, room, large,
+            Modifier.fillMaxSize().graphicsLayer {
+                translationY = pull
+                alpha = 1 - (abs(pull) / (far * 4)).coerceIn(0f, 0.6f)
+            }.zooms(zoom, onTap),
+            zoom = { zoom.scale },
+        )
+        if (you != null) {
+            // Never under the way out.
+            Floating(right, low, if (shown || right.value) above else 0.dp, if (shown) below else 0.dp, "Swap Pictures", { swapped = !swapped }) {
+                Small(tether, room, if (swapped) tile else you)
+            }
+        }
+        UpTo(1.35f) {
+            Row(
+                Modifier.fillMaxWidth().onSizeChanged { above = with(density) { it.height.toDp() } }.safeDrawingPadding()
+                    .padding(start = 16.dp, end = 16.dp, top = 12.dp),
+                Arrangement.spacedBy(8.dp),
+                Alignment.CenterVertically,
+            ) {
+                Box(Modifier.weight(1f)) {
+                    Appearing(shown) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            VolumeButton(tile, onVolume)
+                            if (!tile.screen) {
+                                Box(Modifier.onPicture().heightIn(min = 34.dp).padding(horizontal = 12.dp, vertical = 5.dp), Alignment.Center) {
+                                    Text(
+                                        tile.name, color = Hues.of(tile.name).name, style = look(14.0, FontWeight.SemiBold), maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                // The way out is always there; it only gets out of the way a little.
+                Row(
+                    Modifier.alpha(if (shown) 1f else 0.5f).onPicture(12).clickable(role = Role.Button, onClick = onDone)
+                        .heightIn(min = 46.dp).padding(horizontal = 14.dp),
+                    Arrangement.spacedBy(8.dp),
+                    Alignment.CenterVertically,
+                ) {
+                    Icon(Sign.Minimize2, null, across = 18.dp)
+                    Text("Exit Full Screen", style = look(14.5, FontWeight.SemiBold), maxLines = 1)
+                }
+            }
+        }
+        Appearing(shown, Modifier.align(Alignment.BottomCenter)) {
+            Box(Modifier.onSizeChanged { below = with(density) { it.height.toDp() } }.safeDrawingPadding()) { buttons() }
+        }
+        // With the buttons out of the way, nothing else says so.
+        Appearing(!shown && !microphone, Modifier.align(Alignment.BottomStart)) {
+            Chip(Sign.MicOff, Modifier.safeDrawingPadding().padding(16.dp), "You're muted")
+        }
+    }
+}
+
+@Composable
+private fun Appearing(shown: Boolean, modifier: Modifier = Modifier, content: @Composable () -> Unit) =
+    AnimatedVisibility(shown, modifier, enter = fadeIn(), exit = fadeOut()) { content() }
+
+/** Somebody over somebody else's picture, with an edge in their colour. */
+@Composable
+private fun Small(tether: Tether, room: Room, tile: Tile) {
+    val hue = if (tile.local) LocalMine.current else Hues.of(tile.name)
+    val shape = RoundedCornerShape(14.dp)
+    TileView(tether, room, tile, Modifier.fillMaxSize().clip(shape).background(Shade.up).border(2.5.dp, hue.line, shape), fit = false, face = 40.dp)
+}
+
+/** A small picture over the rest, which can be dragged to any corner. */
 @Composable
 private fun Floating(
     right: MutableState<Boolean>,
     low: MutableState<Boolean>,
+    /** Room for what's up there, and down there. */
     top: Dp,
     bottom: Dp,
-    label: String?,
+    label: String,
     onTap: () -> Unit,
     content: @Composable () -> Unit,
 ) {
     var right by right
     var low by low
     var drag by remember { mutableStateOf<Offset?>(null) }
-    BoxWithConstraints(Modifier.fillMaxSize().safeDrawingPadding().padding(12.dp)) {
+    BoxWithConstraints(Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 12.dp)) {
         val (width, height) = if (maxWidth > maxHeight) 160.dp to 108.dp else 108.dp to 156.dp
-        val density = LocalDensity.current
-        val home = with(density) {
+        val home = with(LocalDensity.current) {
             Offset(
                 if (right) (maxWidth - width).toPx() else 0f,
                 if (low) (maxHeight - height - bottom).toPx() else top.toPx(),
             )
         }
-        val middle = with(density) { Offset((maxWidth - width).toPx() / 2, (maxHeight - height).toPx() / 2) }
+        val middle = with(LocalDensity.current) { Offset((maxWidth - width).toPx() / 2, (maxHeight - height).toPx() / 2) }
         val from by rememberUpdatedState(home)
         val centre by rememberUpdatedState(middle)
         val at by animateOffsetAsState(home + (drag ?: Offset.Zero), if (drag != null) snap() else spring(stiffness = 500f), label = "corner")
         Box(
-            Modifier.offset { IntOffset(at.x.roundToInt(), at.y.roundToInt()) }
-                .size(width, height)
-                .shadow(8.dp, RoundedCornerShape(16.dp))
+            Modifier.offset { IntOffset(at.x.roundToInt(), at.y.roundToInt()) }.size(width, height)
+                .shadow(8.dp, RoundedCornerShape(14.dp))
                 .pointerInput(Unit) {
                     fun drop() {
                         val place = from + (drag ?: return)
@@ -770,405 +705,66 @@ private fun Floating(
                         low = place.y > centre.y
                         drag = null
                     }
-                    detectDragGestures(
-                        onDragStart = { drag = Offset.Zero },
-                        onDragEnd = ::drop,
-                        onDragCancel = ::drop,
-                    ) { change, amount ->
+                    detectDragGestures(onDragStart = { drag = Offset.Zero }, onDragEnd = ::drop, onDragCancel = ::drop) { change, amount ->
                         change.consume()
                         drag = (drag ?: Offset.Zero) + amount
                     }
                 }
-                .clickable(enabled = label != null, onClickLabel = label, onClick = onTap),
+                .clickable(null, null, role = Role.Button, onClickLabel = label, onClick = onTap),
         ) { content() }
     }
 }
 
-/** Someone has the screen read out, and can't find buttons that hide. */
-@Composable
-private fun readAloud(): Boolean {
-    val context = LocalContext.current
-    return remember { context.getSystemService(AccessibilityManager::class.java)?.isTouchExplorationEnabled == true }
-}
+// How loud somebody is.
 
-/**
- * Lets Android shrink the call into a small window when the person goes to
- * another app while `video` is there to watch. True while it's shrunk.
- */
+/** Beside who it's about; a tap anywhere else puts it away. */
 @Composable
-private fun pictureInPicture(room: Room?, video: VideoTrack?): Boolean {
-    val activity = LocalContext.current.findActivity() as? ComponentActivity ?: return false
-    var shrunk by remember { mutableStateOf(activity.isInPictureInPictureMode) }
-    DisposableEffect(activity) {
-        val listener = Consumer<PictureInPictureModeChangedInfo> { shrunk = it.isInPictureInPictureMode }
-        activity.addOnPictureInPictureModeChangedListener(listener)
-        onDispose { activity.removeOnPictureInPictureModeChangedListener(listener) }
-    }
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-        val shape = videoShape(room, video)
-        DisposableEffect(activity, video != null, shape) {
-            // Android takes no shapes narrower or wider than these.
-            val ratio = Rational(((shape ?: 0.75f).coerceIn(0.45f, 2.3f) * 1000).roundToInt(), 1000)
-            fun set(on: Boolean) = runCatching {
-                activity.setPictureInPictureParams(PictureInPictureParams.Builder().setAspectRatio(ratio).setAutoEnterEnabled(on).build())
-            }
-            set(video != null)
-            onDispose { set(false) }
-        }
-    }
-    return shrunk
-}
-
-/** Everyone the same size, in as many columns as make them largest; a short last row fills up. */
-@Composable
-private fun Grid(room: Room, tiles: List<Tile>, onFullScreen: (Tile) -> Unit) {
-    BoxWithConstraints(Modifier.fillMaxSize()) {
-        val count = tiles.size.coerceAtLeast(1)
-        val columns = (1..count).maxBy { columns -> minOf(maxWidth / columns, maxHeight / ceil(count / columns.toFloat())) }
-        Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            tiles.chunked(columns).forEach { row ->
-                Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    row.forEach { tile ->
-                        key(tile.key) {
-                            Box(Modifier.weight(1f).fillMaxSize()) {
-                                TileView(room, tile, Modifier.fillMaxSize())
-                                if (!tile.local && tile.video != null) {
-                                    FullScreenButton(tile, Modifier.align(Alignment.TopEnd)) { onFullScreen(tile) }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-/** `bare`: only the picture, edge to edge; what else there is to say is said elsewhere. */
-@Composable
-private fun TileView(room: Room, tile: Tile, modifier: Modifier, fit: Boolean = tile.screen, small: Boolean = false, bare: Boolean = false) {
-    // Identities are "<user>:<device>".
-    val picture = LocalTether.current?.let { rememberPicture(it, tile.key.substringBefore(':')) }
-    val shape = if (bare) RectangleShape else RoundedCornerShape(16.dp)
-    val ring by animateColorAsState(if (tile.speaking && !bare) Speaking else Color.Transparent, label = "speaking")
-    Surface(
-        modifier.semantics { contentDescription = tile.name },
-        color = if (bare) Color.Black else TileBackground,
-        shape = shape,
-        border = BorderStroke(3.dp, ring).takeIf { !bare },
-    ) {
-        Box(Modifier.fillMaxSize().clip(shape)) {
-            val video = tile.video
-            if (video != null && !tile.undecryptable) {
-                VideoView(room, video, mirror = tile.mirrored, fit = fit, Modifier.fillMaxSize())
-            } else {
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Avatar(tile.name, if (small) 40.dp else 64.dp, picture)
-                }
-            }
-            if (bare) return@Box
-            Row(
-                Modifier.align(Alignment.BottomStart).padding(8.dp)
-                    .background(Color.Black.copy(alpha = 0.5f), RoundedCornerShape(6.dp))
-                    .padding(horizontal = 6.dp, vertical = 2.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                if (tile.muted && !tile.screen) Icon(Sign.MicOff, "Muted", Modifier.size(14.dp), tint = Color.White)
-                Text(
-                    tile.name, Modifier.padding(start = 4.dp).weight(1f, fill = false), color = Color.White,
-                    style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                )
-                if (tile.trouble != null && !small) {
-                    Text(tile.trouble, Modifier.padding(start = 6.dp), color = Color(0xFFF5C451), style = MaterialTheme.typography.labelMedium)
-                }
-            }
-            if (!small) VolumeButton(room, tile, Modifier.align(Alignment.TopStart).padding(4.dp))
-            if (tile.undecryptable) {
-                Text(
-                    "Can't decrypt",
-                    Modifier.align(Alignment.TopCenter).padding(8.dp)
-                        .background(Color(0xFFD93F3F), RoundedCornerShape(6.dp)).padding(horizontal = 6.dp, vertical = 2.dp),
-                    color = Color.White,
-                    style = MaterialTheme.typography.labelMedium,
-                )
-            }
-        }
-    }
-}
-
-/**
- * How loud someone's voice plays, on their tile; on their shared screen's
- * tile, how loud its sound plays (only when it has its own).
- */
-@Composable
-private fun VolumeButton(room: Room, tile: Tile, modifier: Modifier) {
-    if (tile.local || (tile.screen && !tile.sound)) return
-    val identity = tile.key.removeSuffix("/screen")
+private fun VolumeCard(room: Room, tile: Tile, beside: Rect, onDone: () -> Unit) {
+    BackHandler(onBack = onDone)
     val levels by Volumes.levels.collectAsStateWithLifecycle()
-    val level = Volumes.get(levels, identity, tile.screen)
-    var open by rememberSaveable { mutableStateOf(false) }
-    val title = if (tile.screen) "Stream Volume" else "Volume"
-    FilledTonalIconButton(
-        { open = true },
-        modifier.size(36.dp),
-        colors = IconButtonDefaults.filledTonalIconButtonColors(
-            containerColor = Color.Black.copy(alpha = 0.55f),
-            contentColor = Color.White,
-        ),
-    ) {
-        Icon(
-            when {
-                level <= 0f -> Sign.VolumeX
-                level < 0.5f -> Sign.Volume
-                level <= Volumes.NORMAL -> Sign.Volume1
-                else -> Sign.Volume2
-            },
-            "$title for ${tile.name}",
-            Modifier.size(20.dp),
-        )
-    }
-    if (open) {
-        AlertDialog(
-            onDismissRequest = { open = false },
-            title = { Text(title) },
-            text = {
-                Column {
-                    Text(tile.name, style = MaterialTheme.typography.bodyMedium)
-                    VolumeSlider(room, identity, tile, level)
-                }
-            },
-            confirmButton = { TextButton({ open = false }) { Text("Done") } },
-            dismissButton = { TextButton({ Volumes.set(room, identity, tile.screen, Volumes.NORMAL) }) { Text("Reset") } },
-        )
-    }
-}
-
-@Composable
-private fun VolumeSlider(room: Room, identity: String, tile: Tile, level: Float, modifier: Modifier = Modifier) {
-    val title = if (tile.screen) "Stream Volume" else "Volume"
-    Row(modifier, verticalAlignment = Alignment.CenterVertically) {
-        Slider(
-            value = level,
-            onValueChange = { Volumes.set(room, identity, tile.screen, (it * 20).roundToInt() / 20f) },
-            valueRange = 0f..Volumes.LOUDEST,
-            modifier = Modifier.weight(1f).semantics { contentDescription = "$title for ${tile.name}" },
-        )
-        Text(
-            "${(level * 100).roundToInt()}%",
-            Modifier.width(56.dp),
-            textAlign = TextAlign.End,
-            style = MaterialTheme.typography.labelLarge,
-        )
-    }
-}
-
-/** Puts someone's camera on the whole display. */
-@Composable
-private fun FullScreenButton(tile: Tile, modifier: Modifier, onClick: () -> Unit) {
-    FilledTonalIconButton(
-        onClick,
-        modifier.padding(4.dp).size(40.dp),
-        colors = IconButtonDefaults.filledTonalIconButtonColors(
-            containerColor = Color.Black.copy(alpha = 0.55f),
-            contentColor = Color.White,
-        ),
-    ) { Icon(Sign.Maximize2, if (tile.screen) "Full Screen" else "Full Screen for ${tile.name}") }
-}
-
-/**
- * Someone's shared screen: pinch (or double-tap) to zoom in on part of it,
- * drag to look around, tap to show or hide the buttons.
- */
-@Composable
-private fun SharedScreen(
-    room: Room,
-    tile: Tile,
-    modifier: Modifier,
-    fullScreen: Boolean,
-    showButtons: Boolean,
-    onTap: () -> Unit,
-    onFullScreen: () -> Unit,
-) {
-    val shape = if (fullScreen) RectangleShape else RoundedCornerShape(12.dp)
-    Box(modifier.clip(shape).background(if (fullScreen) Color.Black else TileBackground).semantics { contentDescription = tile.name }) {
-        val video = tile.video
-        Zoomable(tile.key, onTap, Modifier.fillMaxSize()) { zoom ->
-            if (video != null && !tile.undecryptable) {
-                VideoView(room, video, mirror = false, fit = true, Modifier.fillMaxSize(), zoom)
-            } else {
-                Avatar(tile.name, 64.dp)
-            }
-        }
-        if (showButtons) {
-            Text(
-                tile.name,
-                Modifier.align(Alignment.BottomStart).padding(8.dp)
-                    .background(Color.Black.copy(alpha = 0.5f), RoundedCornerShape(6.dp))
-                    .padding(horizontal = 8.dp, vertical = 2.dp),
-                color = Color.White,
-                style = MaterialTheme.typography.labelMedium,
-            )
-            VolumeButton(room, tile, Modifier.align(Alignment.TopStart).safeDrawingPadding().padding(8.dp))
-            FilledTonalIconButton(
-                onFullScreen,
-                Modifier.align(Alignment.TopEnd).safeDrawingPadding().padding(8.dp),
-                colors = IconButtonDefaults.filledTonalIconButtonColors(
-                    containerColor = Color.Black.copy(alpha = 0.55f),
-                    contentColor = Color.White,
-                ),
+    val level = Volumes.get(levels, tile.identity, tile.screen)
+    fun set(to: Float) = Volumes.set(room, tile.identity, tile.screen, to)
+    // Whose it is, where it's about their screen.
+    val hue = Hues.of(if (tile.screen) tile.name.removeSuffix("'s screen") else tile.name)
+    val clear = WindowInsets.safeDrawing
+    val direction = LocalLayoutDirection.current
+    Box(Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { onDone() } }) {
+        CompositionLocalProvider(LocalGround provides Ground.Window) {
+            Column(
+                Modifier.layout { measurable, room ->
+                    val card = measurable.measure(room.copy(minWidth = 0, minHeight = 0))
+                    val edge = 12.dp.roundToPx()
+                    val gap = 8.dp.roundToPx()
+                    val left = clear.getLeft(this, direction) + edge
+                    val most = room.maxWidth - clear.getRight(this, direction) - edge - card.width
+                    val highest = clear.getTop(this) + edge
+                    val lowest = room.maxHeight - clear.getBottom(this) - edge - card.height
+                    val under = beside.bottom.roundToInt() + gap
+                    val over = beside.top.roundToInt() - gap - card.height
+                    layout(room.maxWidth, room.maxHeight) {
+                        card.place(
+                            min((beside.center.x - card.width / 2).roundToInt(), most).coerceAtLeast(left),
+                            if (under <= lowest) under else if (over >= highest) over else max(lowest, highest),
+                        )
+                    }
+                }.shadow(12.dp, RoundedCornerShape(16.dp)).width(268.dp).background(Shade.up, RoundedCornerShape(16.dp))
+                    .pointerInput(Unit) { detectTapGestures {} }.semantics { paneTitle = "Volume" }.padding(16.dp),
+                Arrangement.spacedBy(6.dp),
             ) {
-                Icon(
-                    if (fullScreen) Sign.Minimize2 else Sign.Maximize2,
-                    if (fullScreen) "Exit Full Screen" else "Full Screen",
-                )
-            }
-        }
-        if (tile.undecryptable) {
-            Text(
-                "Can't decrypt",
-                Modifier.align(Alignment.TopCenter).padding(8.dp)
-                    .background(Color(0xFFD93F3F), RoundedCornerShape(6.dp)).padding(horizontal = 6.dp, vertical = 2.dp),
-                color = Color.White,
-                style = MaterialTheme.typography.labelMedium,
-            )
-        }
-    }
-}
-
-/** Zooming and panning what's inside, kept within its edges; `key` starts it over. */
-@Composable
-private fun Zoomable(key: Any, onTap: () -> Unit, modifier: Modifier, content: @Composable (zoom: () -> Float) -> Unit) {
-    var scale by remember(key) { mutableFloatStateOf(1f) }
-    var offset by remember(key) { mutableStateOf(Offset.Zero) }
-    var size by remember { mutableStateOf(IntSize.Zero) }
-    fun within(offset: Offset, scale: Float): Offset {
-        val x = size.width * (scale - 1) / 2
-        val y = size.height * (scale - 1) / 2
-        return Offset(offset.x.coerceIn(-x, x), offset.y.coerceIn(-y, y))
-    }
-    // Zoom to `next`, keeping the point under `at` (from the middle) where it is.
-    fun zoom(next: Float, at: Offset, pan: Offset = Offset.Zero) {
-        val clamped = next.coerceIn(1f, 8f)
-        offset = within(at + pan - (at - offset) * (clamped / scale), clamped)
-        scale = clamped
-    }
-    Box(
-        modifier
-            .clipToBounds()
-            .onSizeChanged { size = it }
-            .pointerInput(key) {
-                detectTapGestures(
-                    onTap = { onTap() },
-                    onDoubleTap = { point ->
-                        val middle = Offset(size.width / 2f, size.height / 2f)
-                        if (scale > 1f) zoom(1f, point - middle) else zoom(2.5f, point - middle)
-                    },
-                )
-            }
-            .pointerInput(key) {
-                detectTransformGestures { centroid, pan, gestureZoom, _ ->
-                    val middle = Offset(size.width / 2f, size.height / 2f)
-                    zoom(scale * gestureZoom, centroid - middle, pan)
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    val words = look(15.5, FontWeight.SemiBold)
+                    Text(tile.name, Modifier.weight(1f), hue.line, style = words, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text("${(level * 100).roundToInt()}%", color = Shade.dim, style = words.copy(fontFeatureSettings = "tnum"))
                 }
-            }
-            .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-                translationX = offset.x
-                translationY = offset.y
-            },
-        contentAlignment = Alignment.Center,
-    ) { content { scale } }
-}
-
-/** The video's width over its height, once that's known. */
-@Composable
-private fun videoShape(room: Room?, track: VideoTrack?): Float? {
-    var aspect by remember(track) { mutableStateOf(track?.let { room?.shapeOf(it) }) }
-    if (track != null) {
-        DisposableEffect(track) {
-            val sink = VideoSink { frame ->
-                val shape = frame.rotatedWidth.toFloat() / frame.rotatedHeight.coerceAtLeast(1)
-                if (shape != aspect) aspect = shape
-            }
-            track.addRenderer(sink)
-            onDispose { track.removeRenderer(sink) }
-        }
-    }
-    return aspect
-}
-
-/** Hide the phone's bars and turn the screen to suit what's shown, while `on`. */
-@Composable
-private fun FullScreenMode(on: Boolean, landscape: Boolean) {
-    val activity = LocalContext.current.findActivity() ?: return
-    // By itself: turning the screen mustn't bring the bars back.
-    DisposableEffect(on) {
-        val bars = WindowCompat.getInsetsController(activity.window, activity.window.decorView)
-        if (on) {
-            bars.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-            bars.hide(WindowInsetsCompat.Type.systemBars())
-        }
-        onDispose { if (on) bars.show(WindowInsetsCompat.Type.systemBars()) }
-    }
-    DisposableEffect(on, landscape) {
-        if (on) {
-            activity.requestedOrientation = if (landscape) {
-                ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-            } else {
-                ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(loudSign(level), null, tint = Shade.dim, across = 20.dp)
+                    Slide(
+                        level, 0f..Volumes.LOUDEST, "${if (tile.screen) "Stream Volume" else "Volume"} for ${tile.name}", Modifier.weight(1f), hue,
+                        "${(level * 100).roundToInt()}%",
+                    ) { set((it * 20).roundToInt() / 20f) }
+                }
+                if (level != Volumes.NORMAL) QuietButton("Reset", Modifier.fillMaxWidth(), small = true) { set(Volumes.NORMAL) }
             }
         }
-        onDispose { if (on) activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED }
     }
-}
-
-private tailrec fun Context.findActivity(): Activity? = when (this) {
-    is Activity -> this
-    is ContextWrapper -> baseContext.findActivity()
-    else -> null
-}
-
-/** `zoom`: how much what's shown in here is enlarged. */
-@Composable
-private fun VideoView(room: Room, track: VideoTrack, mirror: Boolean, fit: Boolean, modifier: Modifier, zoom: () -> Float = { 1f }) {
-    var renderer by remember { mutableStateOf<TextureViewRenderer?>(null) }
-    val shape = videoShape(room, track)
-    Box(modifier, contentAlignment = Alignment.Center) {
-        AndroidView(
-            factory = { context -> TextureViewRenderer(context).also { room.initVideoRenderer(it); renderer = it } },
-            update = { view ->
-                view.setMirror(mirror)
-                view.setScalingType(
-                    if (fit) RendererCommon.ScalingType.SCALE_ASPECT_FIT else RendererCommon.ScalingType.SCALE_ASPECT_FILL,
-                )
-            },
-            onRelease = { it.release() },
-            // Shared screens are shown whole, so the view takes the video's shape.
-            modifier = if (fit && shape != null) Modifier.aspectRatio(shape) else Modifier.fillMaxSize(),
-        )
-    }
-    val view = renderer ?: return
-    val side by rememberUpdatedState { (shorterSide(view, shape, fit) * zoom()).roundToInt() }
-    DisposableEffect(track, view) {
-        track.addRenderer(view)
-        val gone = Shown.add(track, view) { side() }
-        onDispose {
-            gone()
-            track.removeRenderer(view)
-        }
-    }
-    // Behind another app it isn't in sight, though still here.
-    LifecycleResumeEffect(view) {
-        Shown.changed()
-        onPauseOrDispose {}
-    }
-}
-
-/** How long the shorter side of a picture of this shape is in there, with what's cut off. */
-private fun shorterSide(view: View, shape: Float?, fit: Boolean): Float {
-    val (width, height) = view.width.toFloat() to view.height.toFloat()
-    if (shape == null || width == 0f || height == 0f) return minOf(width, height)
-    val asWide = (shape >= width / height) == fit
-    return if (asWide) minOf(width, width / shape) else minOf(height * shape, height)
 }

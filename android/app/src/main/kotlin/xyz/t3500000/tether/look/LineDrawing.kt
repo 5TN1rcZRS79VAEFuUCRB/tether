@@ -165,6 +165,13 @@ class Motion(
     private var last = 0L
     private val woken = Channel<Unit>(Channel.CONFLATED)
 
+    /** Asked before each picture, where voices make it tremble. Whether there are any. */
+    var hears: (() -> Boolean)? = null
+
+    /** Nothing on it moves. */
+    var rests = true
+        private set
+
     /** Another one with each picture there is: what shows the line reads it, and is drawn again. */
     var picture by mutableLongStateOf(0)
         private set
@@ -176,20 +183,24 @@ class Motion(
         woken.trySend(Unit)
     }
 
-    /** Somebody still has something to do with it. */
-    fun stay() {
-        alone = 0f
-    }
-
     /** For as long as it's shown and may move. */
     suspend fun move() {
-        while (true) {
-            last = 0
-            do {
-                val moves = withFrameNanos(::step)
-                picture++
-            } while (moves)
-            woken.receive()
+        try {
+            while (true) {
+                last = 0
+                rests = false
+                while (!rests) {
+                    withFrameNanos { now ->
+                        // More of them than this would only keep the phone busy, unless a finger is on it.
+                        if (now - last < SHORTEST && !line.held) return@withFrameNanos
+                        rests = !step(now)
+                        picture++
+                    }
+                }
+                woken.receive()
+            }
+        } finally {
+            rests = true
         }
     }
 
@@ -197,6 +208,7 @@ class Motion(
     private fun step(now: Long): Boolean {
         val passed = if (last == 0L) 1 / 60f else ((now - last) / 1e9f).coerceIn(0f, 0.1f)
         last = now
+        if (hears?.invoke() == true) alone = 0f
         alone += passed
         // The last seconds of it, less and less.
         val left = ((lasts - alone) / 5).coerceIn(0f, 1f)
@@ -205,5 +217,10 @@ class Motion(
         var busy = false
         repeat(steps) { busy = line.step(passed / steps, sways * left * left * (3 - 2 * left)) }
         return busy
+    }
+
+    private companion object {
+        /** From one picture to the next, in nanoseconds. */
+        const val SHORTEST = 10_000_000L
     }
 }

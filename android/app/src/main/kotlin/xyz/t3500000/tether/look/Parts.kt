@@ -5,6 +5,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.indication
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -29,7 +30,10 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.appendInlineContent
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.LocalContentColor
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -42,8 +46,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
@@ -59,6 +67,7 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.error
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.Placeholder
 import androidx.compose.ui.text.PlaceholderVerticalAlign
@@ -71,6 +80,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import xyz.t3500000.tether.core.faceOf
@@ -228,6 +238,44 @@ private fun Filled(
 private val smallWords = look(14.0, FontWeight.SemiBold)
 private val buttonWords = look(15.5, FontWeight.SemiBold)
 private fun words() = buttonWords
+
+/** How much of something there is: a thumb to pull along a line. [says] is for screen readers. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun Slide(
+    value: Float,
+    range: ClosedFloatingPointRange<Float>,
+    says: String,
+    modifier: Modifier = Modifier,
+    hue: Hue = LocalMine.current,
+    /** What it's set to, where that isn't so much of a hundred. */
+    now: String? = null,
+    onValue: (Float) -> Unit,
+) {
+    val source = remember { MutableInteractionSource() }
+    val state = remember(range) { SliderState(value, trackRange = range) }
+    state.value = value
+    Slider(
+        state, onValue,
+        modifier.semantics {
+            contentDescription = says
+            if (now != null) stateDescription = now
+        },
+        interactionSource = source,
+        thumb = { Box(Modifier.size(20.dp).clip(CircleShape).background(hue.line).indication(source, Pressed)) },
+        track = {
+            Box(
+                Modifier.fillMaxWidth().height(4.dp).drawBehind {
+                    val round = CornerRadius(size.height / 2)
+                    drawRoundRect(Shade.highest, cornerRadius = round)
+                    val until = Size(size.width * state.coercedValueAsFraction, size.height)
+                    val from = if (layoutDirection == LayoutDirection.Rtl) size.width - until.width else 0f
+                    drawRoundRect(hue.line, Offset(from, 0f), until, round)
+                },
+            )
+        },
+    )
+}
 
 // Pictures.
 
