@@ -330,7 +330,11 @@ struct ConversationsView: View {
 
     private func reload() async {
         let client = client
-        if let read = try? await offMain({ try client.conversations() }) {
+        if let (read, hues) = try? await offMain({
+            let read = try client.conversations()
+            return (read, Hues.given(read, client))
+        }) {
+            Hues.shared.know(hues)
             learn(read)
             // A chat that moved, as when it's pinned, is seen to move.
             withAnimation(loaded ? .snappy(duration: 0.25) : nil) { conversations = read }
@@ -338,12 +342,11 @@ struct ConversationsView: View {
         loaded = true
     }
 
-    /// Everybody's colour, and who's on the line.
+    /// Who's on the line.
     private func learn(_ chats: [Conversation]) {
         let account = client.account()
         var names = [account.userId: account.username]
         for person in chats.flatMap(\.members) { names[person.userId] = person.username }
-        Hues.shared.learn(names, client)
         model.ids = Dictionary(names.map { ($0.value, $0.key) }) { one, _ in one }
         var there = Set<String>()
         let now = chats.filter { $0.state == .active }.flatMap(\.members)

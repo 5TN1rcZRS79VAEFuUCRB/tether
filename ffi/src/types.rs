@@ -1,5 +1,7 @@
 //! The core's types, in shapes UniFFI can carry to Kotlin and Swift.
 
+use std::collections::HashMap;
+
 use tether_core as core;
 
 /// Errors reach Kotlin and Swift as their message, ready to show to people.
@@ -72,6 +74,43 @@ pub struct Face {
 impl From<core::Face> for Face {
     fn from(face: core::Face) -> Self {
         Self { initials: face.initials, top: face.top, bottom: face.bottom, letters: face.letters }
+    }
+}
+
+/// What somebody's colour looks like, as eyes see it (OKLCH): how light, from 0
+/// to 1, how strong, from grey at 0 to about 0.3, and which kind, as an angle.
+#[derive(uniffi::Record)]
+pub struct HueTone {
+    /// Lines and names.
+    pub light: f64,
+    pub strong: f64,
+    pub angle: f64,
+    /// Dark grounds with a touch of it: their angle, and how much of a touch,
+    /// 1 being usual.
+    pub ground: f64,
+    pub touch: f64,
+}
+
+impl From<core::Tone> for HueTone {
+    fn from(tone: core::Tone) -> Self {
+        let core::Tone { light, strong, angle, ground, touch } = tone;
+        Self { light, strong, angle, ground, touch }
+    }
+}
+
+/// Who has which colour.
+#[derive(uniffi::Record)]
+pub struct GivenHues {
+    /// By name.
+    pub of: HashMap<String, u8>,
+    /// Whose picture hasn't been looked at yet, by id: `look_at_picture`, and
+    /// ask again.
+    pub unseen: Vec<String>,
+}
+
+impl From<core::Hues> for GivenHues {
+    fn from(hues: core::Hues) -> Self {
+        Self { of: hues.of, unseen: hues.unseen }
     }
 }
 

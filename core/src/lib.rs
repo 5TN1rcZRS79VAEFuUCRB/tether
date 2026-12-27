@@ -42,7 +42,7 @@ pub use drafts::Draft;
 pub use error::{Error, Result};
 pub use face::{Face, face};
 pub use groups::{MAX_FILE_SIZE, MAX_TEXT_SIZE};
-pub use hue::{HUES, hue};
+pub use hue::{HUES, Hues, Tone, hue, hue_of_picture, tone};
 pub use link::links;
 pub use payload::{Album, Attachment, LinkPreview};
 pub use tether_proto::Release;

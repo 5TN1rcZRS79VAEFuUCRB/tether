@@ -171,8 +171,10 @@ final class LookTests: XCTestCase {
         XCTAssertEqual(hex(Tone(0.62796, 0.25768, 29.234)), "ff0000")
         XCTAssertEqual(hex(Tone(0.207, 0.01, 273)), "16171c")
         XCTAssertEqual(hex(Tone(0.94, 0.024, 84)), "f3eada")
+        // The orange that also stands in the icon.
+        XCTAssertEqual(hex(Hue(1).itself), "efad85")
         XCTAssertEqual(Hue(200), Hue(0))
-        XCTAssertEqual(Hue.all.count, 9)
+        XCTAssertGreaterThanOrEqual(Hue.all.count, 9)
     }
 
     /// Where one row's piece of the line through a chat ends, the next one's begins, and goes the same way.

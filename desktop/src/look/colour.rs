@@ -1,9 +1,10 @@
 //! The colours. They're given as eyes see them (OKLCH): how light, how strong
 //! and of which kind, so everybody's stands out as much as anybody else's.
 
-use std::{cell::RefCell, collections::HashMap};
+use std::{cell::RefCell, collections::HashMap, sync::LazyLock};
 
 use gtk::gdk;
+use tether_core::Tone;
 
 /// `light` goes from 0 to 1, `strong` from grey at 0 to about 0.3, and `hue`
 /// is an angle.
@@ -82,54 +83,54 @@ impl Shade {
 }
 
 /// Somebody's colour: their name, their piece of the line and whatever else
-/// is theirs wear it.
+/// is theirs wear it. The core knows what each looks like.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Hue(u8);
 
-/// Red, orange, gold, green, teal, cyan, blue, violet and pink.
-const ANGLES: [f64; 9] = [18.0, 52.0, 88.0, 126.0, 172.0, 212.0, 246.0, 300.0, 345.0];
-
 impl Hue {
-    pub const COUNT: usize = ANGLES.len();
-
     pub fn all() -> impl Iterator<Item = Self> {
-        (0..Self::COUNT as u8).map(Self)
-    }
-
-    fn angle(self) -> f64 {
-        ANGLES[usize::from(self.0)]
+        (0..tether_core::HUES).map(Self)
     }
 
     /// The class for a widget that is somebody's: all in it can say
     /// `var(--c)` and so on.
     pub fn class(self) -> &'static str {
-        const CLASSES: [&str; ANGLES.len()] =
-            ["hue-0", "hue-1", "hue-2", "hue-3", "hue-4", "hue-5", "hue-6", "hue-7", "hue-8"];
-        CLASSES[usize::from(self.0)]
+        static CLASSES: LazyLock<Vec<String>> =
+            LazyLock::new(|| Hue::all().map(|hue| format!("{}{}", Hue::CLASS, hue.0)).collect());
+        &CLASSES[usize::from(self.0)]
     }
+
+    /// What those classes begin with.
+    pub const CLASS: &str = "hue-";
 
     /// The colour itself, for lines and names.
     pub fn line(self) -> gdk::RGBA {
-        oklch(0.8, 0.095, self.angle())
+        let Tone { light, strong, angle, .. } = tether_core::tone(self.0);
+        oklch(light, strong, angle)
     }
 
     /// Under letters in that colour.
     pub fn ground(self) -> gdk::RGBA {
-        oklch(0.36, 0.046, self.angle())
+        self.touch(0.36, 0.046)
+    }
+
+    /// A touch of it, on something this light.
+    fn touch(self, light: f64, strong: f64) -> gdk::RGBA {
+        let Tone { ground, touch, .. } = tether_core::tone(self.0);
+        oklch(light, strong * touch, ground)
     }
 
     /// The names of its shades in the stylesheet, and what they are: itself,
     /// words on it, and three dark grounds with a touch of it.
     pub fn shades(self) -> [(&'static str, gdk::RGBA); 6] {
-        let angle = self.angle();
         [
             ("c", self.line()),
-            ("on", oklch(0.215, 0.035, angle)),
-            ("t1", oklch(0.238, 0.02, angle)),
-            ("t2", oklch(0.3, 0.034, angle)),
+            ("on", self.touch(0.215, 0.035)),
+            ("t1", self.touch(0.238, 0.02)),
+            ("t2", self.touch(0.3, 0.034)),
             ("t3", self.ground()),
             // Smaller words on one of those.
-            ("soft", oklch(0.82, 0.027, angle)),
+            ("soft", self.touch(0.82, 0.027)),
         ]
     }
 }
@@ -146,7 +147,7 @@ pub fn hue_of(name: &str) -> Hue {
 
 /// Who has which, by name: from now on `hue_of` goes by that.
 pub fn know(hues: HashMap<String, u8>) {
-    let hues = hues.into_iter().filter(|(_, hue)| usize::from(*hue) < Hue::COUNT);
+    let hues = hues.into_iter().filter(|(_, hue)| *hue < tether_core::HUES);
     KNOWN.set(hues.map(|(name, hue)| (name, Hue(hue))).collect());
 }
 
@@ -167,6 +168,8 @@ mod tests {
         assert_eq!(hex(oklch(0.627_96, 0.257_68, 29.234)), "#ff0000");
         assert_eq!(hex(Shade::Ground.rgba()), "#16171c");
         assert_eq!(hex(Shade::Ink.rgba()), "#f3eada");
+        // Somebody's orange: oklch(0.80226 0.09536 52).
+        assert_eq!(hex(Hue(1).line()), "#f0ad85");
     }
 
     #[test]
@@ -176,6 +179,7 @@ mod tests {
         assert_eq!(hue_of("noa"), Hue(3));
         // One that doesn't exist (yet).
         assert_eq!(hue_of("teo"), Hue(tether_core::hue("teo")));
-        assert_eq!(Hue::all().count(), usize::from(tether_core::HUES));
+        assert_eq!(Hue(12).class(), "hue-12");
+        assert_eq!(Hue::all().last().map(Hue::class), Some("hue-80"));
     }
 }

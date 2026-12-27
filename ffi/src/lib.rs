@@ -86,11 +86,17 @@ pub fn face_of(name: String) -> Face {
     tether_core::face(&name).into()
 }
 
-/// The number of the colour that goes with a name (below 9), the same on all
-/// devices. It's for groups and strangers: whom one knows, `hues` has.
+/// The number of the colour that goes with a name, the same on all devices.
+/// It's for groups and strangers: whom one knows, `hues` has.
 #[uniffi::export]
 pub fn hue_of(name: String) -> u8 {
     tether_core::hue(&name)
+}
+
+/// What all the colours look like, by number.
+#[uniffi::export]
+pub fn hue_tones() -> Vec<HueTone> {
+    (0..tether_core::HUES).map(|hue| tether_core::tone(hue).into()).collect()
 }
 
 /// A new account, with this device as its first.
@@ -452,10 +458,20 @@ impl TetherClient {
         Ok(self.client.person(&user_id)?.into())
     }
 
-    /// The colours of you and these people (names by user id), by name: each
-    /// has another one, while there are enough, and keeps it.
-    pub fn hues(&self, people: HashMap<String, String>) -> Result<HashMap<String, u8>, TetherError> {
-        Ok(self.client.hues(people)?)
+    /// The colours of you and these people, and of those of the groups that
+    /// have one of their own (names by id, both).
+    pub fn hues(
+        &self,
+        people: HashMap<String, String>,
+        groups: HashMap<String, String>,
+    ) -> Result<GivenHues, TetherError> {
+        Ok(self.client.hues(people, groups)?.into())
+    }
+
+    /// Somebody's picture, or a group's, as the RGBA bytes of a square: from
+    /// now on they have its colour. Empty if it can't be read.
+    pub fn look_at_picture(&self, id: String, rgba: Vec<u8>) -> Result<(), TetherError> {
+        Ok(self.client.look_at_picture(&id, &rgba)?)
     }
 
     pub async fn find_user(&self, username: String) -> Result<Person, TetherError> {

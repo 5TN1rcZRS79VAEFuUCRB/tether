@@ -1,7 +1,9 @@
 mod common;
 
+use std::collections::HashMap;
+
 use common::{server, sync_all};
-use tether_core::Event;
+use tether_core::{Event, Hues, hue_of_picture};
 
 /// Profile pictures reach the people you talk to (and your other devices),
 /// end to end encrypted, and the server keeps them past the attachment expiry.
@@ -59,6 +61,52 @@ async fn profile_pictures_reach_everyone() {
     sync_all(&[&bob, &carol]).await;
     assert_eq!(bob.picture(&alice_id).unwrap(), None);
     assert_eq!(carol.picture(&alice_id).unwrap(), None);
+}
+
+/// Whoever has a picture has its colour, and everybody else one for their name.
+#[tokio::test(flavor = "multi_thread")]
+async fn people_wear_their_pictures_colours() {
+    let server = server("").await;
+    let alice = server.register("alice", "laptop").await;
+    let bob = server.register("bob", "phone").await;
+    let alice_id = alice.account().user_id.clone();
+    let dm = alice.start_dm("bob").await.unwrap();
+    alice.send_text(&dm, "hi").await.unwrap();
+    bob.sync().await.unwrap();
+    bob.accept_request(&dm).unwrap();
+
+    let people = HashMap::from([(alice_id.clone(), "alice".to_owned())]);
+    let hues = || bob.hues(people.clone(), HashMap::new()).unwrap();
+    // As an app would draw them.
+    let plain = |colour: [u8; 4]| colour.repeat(64 * 64);
+    let named = hues();
+    assert!(named.unseen.is_empty() && named.of["alice"] != named.of["bob"], "{named:?}");
+
+    alice.set_picture(Some(b"something green"), "image/png").await.unwrap();
+    bob.sync().await.unwrap();
+    let waiting = hues();
+    assert_eq!(waiting, Hues { unseen: vec![alice_id.clone()], ..named.clone() });
+    let green = plain([40, 160, 70, 255]);
+    bob.look_at_picture(&alice_id, &green).unwrap();
+    let green = hue_of_picture(&green).unwrap();
+    assert_eq!(hues(), Hues { of: [("alice".into(), green), ("bob".into(), named.of["bob"])].into(), unseen: vec![] });
+
+    // The next one is looked at too, and until then she keeps her colour.
+    alice.set_picture(Some(b"something black and white"), "image/png").await.unwrap();
+    bob.sync().await.unwrap();
+    let waiting = hues();
+    assert_eq!((waiting.of["alice"], &waiting.unseen[..]), (green, &[alice_id.clone()][..]));
+    bob.look_at_picture(&alice_id, &plain([90, 90, 90, 255])).unwrap();
+    assert_eq!(hues(), named, "without a clear colour it's the one for her name");
+
+    // One that can't be read isn't looked at again and again.
+    alice.set_picture(Some(b"something broken"), "image/png").await.unwrap();
+    bob.sync().await.unwrap();
+    bob.look_at_picture(&alice_id, &[]).unwrap();
+    assert_eq!(hues(), named);
+    alice.set_picture(None, "").await.unwrap();
+    bob.sync().await.unwrap();
+    assert_eq!(hues(), named);
 }
 
 /// A group's picture reaches its members, including ones who join later, and

@@ -243,11 +243,25 @@ pub async fn choose(window: &impl IsA<gtk::Window>) -> Option<Result<glib::Bytes
 
 /// The middle square of an image, shrunk to at most `SIZE` across, as PNG.
 pub fn square_png(texture: &gdk::Texture) -> glib::Bytes {
+    let format = gdk::MemoryFormat::R8g8b8a8;
+    let square = square(texture, format);
+    let side = (square.len() / 4).isqrt();
+    gdk::MemoryTexture::new(side as i32, side as i32, format, &glib::Bytes::from_owned(square), side * 4)
+        .save_to_png_bytes()
+}
+
+/// The same as `Client::look_at_picture` takes it.
+pub fn rgba(texture: &gdk::Texture) -> Vec<u8> {
+    square(texture, gdk::MemoryFormat::R8g8b8a8Premultiplied)
+}
+
+/// `format` has four bytes for each pixel.
+fn square(texture: &gdk::Texture, format: gdk::MemoryFormat) -> Vec<u8> {
     let (width, height) = (texture.width().max(1) as usize, texture.height().max(1) as usize);
     let side = width.min(height);
     let (left, top) = ((width - side) / 2, (height - side) / 2);
     let mut downloader = gdk::TextureDownloader::new(texture);
-    downloader.set_format(gdk::MemoryFormat::R8g8b8a8);
+    downloader.set_format(format);
     let (pixels, stride) = downloader.download_bytes();
     let out = SIZE.min(side);
     let mut square = vec![0u8; out * out * 4];
@@ -271,14 +285,7 @@ pub fn square_png(texture: &gdk::Texture) -> glib::Bytes {
             }
         }
     }
-    gdk::MemoryTexture::new(
-        out as i32,
-        out as i32,
-        gdk::MemoryFormat::R8g8b8a8,
-        &glib::Bytes::from_owned(square),
-        out * 4,
-    )
-    .save_to_png_bytes()
+    square
 }
 
 /// What conversations show of pictures and videos, by blob id, so one that's

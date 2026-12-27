@@ -72,10 +72,10 @@ extension Hue {
 
     private static let shades: [Shades] = all.map { hue in
         Shades(
-            line: hue.tone(0.8, 0.095).color, on: hue.tone(0.215, 0.035).color,
-            faint: hue.tone(0.9, 0.05).color, soft: hue.tone(0.82, 0.027).color,
-            low: hue.tone(0.238, 0.02).color, middle: hue.tone(0.3, 0.034).color, high: hue.tone(0.36, 0.046).color,
-            mine: hue.tone(0.285, 0.038).color, count: hue.tone(0.85, 0.08).color
+            line: hue.itself.color, on: hue.touch(0.215, 0.035).color,
+            faint: hue.paler(0.9, 0.53).color, soft: hue.touch(0.82, 0.027).color,
+            low: hue.touch(0.238, 0.02).color, middle: hue.touch(0.3, 0.034).color, high: hue.touch(0.36, 0.046).color,
+            mine: hue.touch(0.285, 0.038).color, count: hue.paler(0.85, 0.84).color
         )
     }
 
@@ -96,22 +96,53 @@ extension Hue {
     var count: Color { Self.shades[number].count }
 }
 
-/// Who has which colour, by name: letter pictures and names only know that. People who know each other have different
-/// ones, and keep them (the core sees to that).
+/// Who has which colour, by name: letter pictures and names only know that. It's their picture's, or one for their name
+/// that nobody else has whom one knows (the core sees to that).
 @MainActor @Observable
 final class Hues {
     static let shared = Hues()
     private var known: [String: Hue] = [:]
-    @ObservationIgnored private var asked: [String: String] = [:]
 
     static func of(_ name: String) -> Hue { shared.known[name] ?? Hue(Int(hueOf(name: name))) }
 
-    /// Everybody there is, by id.
-    func learn(_ people: [String: String], _ client: TetherClient) {
-        guard people != asked, let hues = try? client.hues(people: people) else { return }
-        asked = people
-        let now = Dictionary(hues.map { ($0.key, Hue(Int($0.value))) }) { one, _ in one }
-        if now != known { known = now }
+    func know(_ hues: [String: Hue]?) {
+        if let hues, hues != known { known = hues }
+    }
+
+    /// The colours of everybody in these chats, and of the groups. New pictures are looked at here, so it can take a
+    /// moment.
+    nonisolated static func given(_ chats: [Conversation], _ client: TetherClient) -> [String: Hue]? {
+        var people: [String: String] = [:], groups: [String: String] = [:]
+        for chat in chats {
+            for person in chat.members { people[person.userId] = person.username }
+            if chat.kind == .group { groups[chat.id] = chat.title }
+        }
+        guard var hues = try? client.hues(people: people, groups: groups) else { return nil }
+        if !hues.unseen.isEmpty {
+            for id in hues.unseen {
+                let picture = (try? client.picture(id: id)).flatMap { $0 }.flatMap(UIImage.init(data:))
+                try? client.lookAtPicture(id: id, rgba: picture.flatMap(square) ?? Data())
+            }
+            guard let now = try? client.hues(people: people, groups: groups) else { return nil }
+            hues = now
+        }
+        return hues.of.mapValues { Hue(Int($0)) }
+    }
+
+    /// The middle square of a picture, small, as RGBA bytes.
+    nonisolated static func square(_ picture: UIImage) -> Data? {
+        let side = 96
+        guard let image = picture.cgImage, let space = CGColorSpace(name: CGColorSpace.sRGB),
+            let context = CGContext(
+                data: nil, width: side, height: side, bitsPerComponent: 8, bytesPerRow: side * 4, space: space,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            )
+        else { return nil }
+        let scale = Double(side) / Double(max(min(image.width, image.height), 1))
+        let (width, height) = (Double(image.width) * scale, Double(image.height) * scale)
+        context.interpolationQuality = .high
+        context.draw(image, in: CGRect(x: (Double(side) - width) / 2, y: (Double(side) - height) / 2, width: width, height: height))
+        return context.data.map { Data(bytes: UnsafeRawPointer($0), count: side * side * 4) }
     }
 }
 

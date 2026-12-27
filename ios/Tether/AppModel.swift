@@ -258,6 +258,8 @@ final class AppModel {
         })
         Drafts.open(client)
         signedOut = client.signedOut()
+        // Whatever comes first already has its colours.
+        if let chats = try? client.conversations() { Hues.shared.know(Hues.given(chats, client)) }
         self.client = client
         useChanged()
         if active || calls.busy { client.connect() }

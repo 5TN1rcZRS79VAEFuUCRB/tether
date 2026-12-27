@@ -31,16 +31,24 @@ struct Tone: Equatable {
 }
 
 /// Somebody's colour: their name, the ring round their picture, their piece of the line and whatever else is theirs
-/// wear it. Which one is whose, the core says (core/src/hue.rs).
+/// wear it. Which one is whose, and what they look like, the core says (core/src/hue.rs).
 struct Hue: Hashable {
-    /// Red, orange, gold, green, teal, cyan, blue, violet and pink.
-    static let kinds: [Double] = [18, 52, 88, 126, 172, 212, 246, 300, 345]
+    private static let looks = hueTones()
 
     let number: Int
 
-    init(_ number: Int) { self.number = Self.kinds.indices.contains(number) ? number : 0 }
+    init(_ number: Int) { self.number = Self.looks.indices.contains(number) ? number : 0 }
 
-    static var all: [Hue] { kinds.indices.map { Hue($0) } }
+    static var all: [Hue] { looks.indices.map { Hue($0) } }
 
-    func tone(_ light: Double, _ strong: Double) -> Tone { Tone(light, strong, Self.kinds[number]) }
+    /// The colour itself, for lines and names.
+    var itself: Tone { Tone(Self.looks[number].light, Self.looks[number].strong, Self.looks[number].angle) }
+
+    /// The same, only this light, and with this much of its strength.
+    func paler(_ light: Double, _ part: Double) -> Tone { Tone(light, itself.strong * part, itself.kind) }
+
+    /// A touch of it, on something this light.
+    func touch(_ light: Double, _ strong: Double) -> Tone {
+        Tone(light, strong * Self.looks[number].touch, Self.looks[number].ground)
+    }
 }
