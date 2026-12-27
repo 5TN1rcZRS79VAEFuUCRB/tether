@@ -137,7 +137,7 @@ final class ChatTests: XCTestCase {
         let message = app.textViews["message"]
         wait(message)
         message.tap()
-        message.typeText("send pictures")
+        message.type("send pictures")
         app.buttons["Send"].tap()
         wait(app.scrollViews.staticTexts["end of the pictures"], 180)
         app.terminate()
@@ -214,7 +214,7 @@ final class ChatTests: XCTestCase {
         XCTAssertEqual(picked.count, count)
         let caption = app.textViews["message"]
         caption.tap()
-        caption.typeText("our photos")
+        caption.type("our photos")
         shot("5-before-sending")
         app.buttons["Send"].tap()
         let verdict = app.scrollViews.staticTexts
@@ -269,7 +269,7 @@ final class ChatTests: XCTestCase {
         let atTheEnd = { long.frame.maxY <= message.frame.minY + 2 && long.frame.maxY >= message.frame.minY - 120 }
         // It comes while you're away with the chat open, as on a phone.
         message.tap()
-        message.typeText("back in a minute")
+        message.type("back in a minute")
         app.buttons["Send"].tap()
         wait(app.scrollViews.staticTexts["back in a minute"], 10)
         sleep(2)
@@ -306,7 +306,7 @@ final class ChatTests: XCTestCase {
         let before = plays.count
         let message = app.textViews["message"]
         message.tap()
-        message.typeText("play it")
+        message.type("play it")
         app.buttons["Send"].tap()
         let arrived = expectation(for: NSPredicate(format: "count > %d", before + 1), evaluatedWith: plays)
         wait(for: [arrived], timeout: 60)
@@ -314,7 +314,7 @@ final class ChatTests: XCTestCase {
         plays.element(boundBy: plays.count - 2).tap()
         wait(app.buttons["Pause"], 30)
         message.tap()
-        message.typeText("it's playing")
+        message.type("it's playing")
         app.buttons["Send"].tap()
         wait(app.scrollViews.staticTexts["after the voice 25"], 90)
         sleep(2)
@@ -338,7 +338,7 @@ final class ChatTests: XCTestCase {
     private func olderMessagesLoad() {
         let message = app.textViews["message"]
         message.tap()
-        message.typeText("send lots")
+        message.type("send lots")
         app.buttons["Send"].tap()
         wait(app.scrollViews.staticTexts["end of the filler"], 400)
         let first = app.scrollViews.staticTexts["hello from the iPhone"]
@@ -355,7 +355,7 @@ final class ChatTests: XCTestCase {
     private func gifMoves() {
         let message = app.textViews["message"]
         message.tap()
-        message.typeText("send a gif")
+        message.type("send a gif")
         app.buttons["Send"].tap()
         let gif = app.buttons["moving.gif"]
         wait(gif, 60)
@@ -371,7 +371,7 @@ final class ChatTests: XCTestCase {
         wait(app.buttons["Cancel Reply"], 10)
         sleep(1)
         shot("8-answering-a-gif")
-        message.typeText("that counts")
+        message.type("that counts")
         app.buttons["Send"].tap()
         wait(app.scrollViews.staticTexts["that counts"])
         XCTAssertFalse(app.buttons["Cancel Reply"].exists, "the next one is no answer")
@@ -421,7 +421,7 @@ final class ChatTests: XCTestCase {
         let said = app.scrollViews.staticTexts
         func leave(saying text: String, until last: String) {
             message.tap()
-            message.typeText(text)
+            message.type(text)
             app.buttons["Send"].tap()
             wait(said[text], 10)
             sleep(2)
@@ -456,7 +456,7 @@ final class ChatTests: XCTestCase {
     private func draftStays() {
         let message = app.textViews["message"]
         message.tap()
-        message.typeText("not done yet")
+        message.type("not done yet")
         sleep(1)
         app.terminate()
         app.launch()
@@ -508,7 +508,7 @@ final class ChatTests: XCTestCase {
         let search = field("Search or type a username")
         wait(search, 10)
         search.tap()
-        search.typeText("answering")
+        search.type("answering")
         let hit = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'answering you'")).firstMatch
         let row = app.buttons.matching(NSPredicate(format: "label CONTAINS 'answering you'")).firstMatch
         wait(app.staticTexts["Messages"], 10)
@@ -526,7 +526,7 @@ final class ChatTests: XCTestCase {
         let words = field("Words in a message")
         wait(words, 10)
         words.tap()
-        words.typeText("bob")
+        words.type("bob")
         let said = app.buttons.matching(NSPredicate(format: "label CONTAINS 'hi from bob'")).firstMatch
         wait(said, 10)
         shot("9-search-chat")
@@ -569,7 +569,7 @@ final class ChatTests: XCTestCase {
         let name = app.textFields["Group Name"]
         wait(name, 10)
         name.tap()
-        name.typeText("Lake trip")
+        name.type("Lake trip")
         // Not the one on the line over the list, behind this window.
         let bob = app.scrollViews.buttons.matching(NSPredicate(format: "label == 'bob'")).firstMatch
         wait(bob, 10)
@@ -582,13 +582,13 @@ final class ChatTests: XCTestCase {
         let header = head.buttons.matching(NSPredicate(format: "label CONTAINS 'Lake trip'")).firstMatch
         wait(header, 30)
         message.tap()
-        message.typeText("hey @b")
+        message.type("hey @b")
         let mention = app.buttons["Mention bob"]
         wait(mention, 10)
         shot("10-mention")
         mention.tap()
         XCTAssertEqual(message.value as? String, "hey @bob ")
-        message.typeText("are you coming?")
+        message.type("are you coming?")
         app.buttons["Send"].tap()
         wait(app.scrollViews.staticTexts["hey @bob are you coming?"], 10)
         sleep(1)
@@ -640,7 +640,7 @@ final class ChatTests: XCTestCase {
         let message = app.textViews["message"]
         wait(message)
         message.tap()
-        message.typeText("take this phone off")
+        message.type("take this phone off")
         app.buttons["Send"].tap()
         wait(app.staticTexts["Signed Out"], 60)
         sleep(1)
@@ -664,14 +664,14 @@ final class ChatTests: XCTestCase {
             let username = app.textFields["Username"]
             wait(username)
             username.tap()
-            username.typeText("carol")
+            username.type("carol")
             app.buttons["Agree and Create Account"].tap()
             wait(app.buttons["New Chat"])
             tapTop(newChat)
             let them = app.textFields["Their Username"]
             wait(them)
             them.tap()
-            them.typeText("bob")
+            them.type("bob")
             app.buttons["Start"].tap()
         } else {
             app.staticTexts["bob"].firstMatch.tap()
@@ -679,7 +679,7 @@ final class ChatTests: XCTestCase {
         let message = app.textViews["message"]
         wait(message)
         message.tap()
-        message.typeText("look at https://example.org please")
+        message.type("look at https://example.org please")
         let mine = app.scrollViews.staticTexts["look at https://example.org please"].firstMatch
         // A test has no keyboard of its own on an iPhone.
         if UIDevice.current.userInterfaceIdiom == .pad {
@@ -811,7 +811,7 @@ final class ChatTests: XCTestCase {
         let message = app.textViews["message"]
         wait(message)
         message.tap()
-        message.typeText("link my laptop")
+        message.type("link my laptop")
         app.buttons["Send"].tap()
         let said = app.scrollViews.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'the code is'")).firstMatch
         wait(said, 60)
@@ -829,7 +829,7 @@ final class ChatTests: XCTestCase {
         let field = app.textFields["1234-5678-9012"]
         wait(field, 10)
         field.tap()
-        field.typeText(code)
+        field.type(code)
         shot("11-link")
         app.buttons["Link"].tap()
         wait(app.buttons["Remove Laptop"], 60)
@@ -846,7 +846,7 @@ final class ChatTests: XCTestCase {
         let username = app.textFields["Username"]
         wait(username)
         username.tap()
-        username.typeText("alice")
+        username.type("alice")
         app.buttons["Agree and Create Account"].tap()
 
         wait(app.buttons["New Chat"])
@@ -855,13 +855,13 @@ final class ChatTests: XCTestCase {
         let them = app.textFields["Their Username"]
         wait(them)
         them.tap()
-        them.typeText("bob")
+        them.type("bob")
         app.buttons["Start"].tap()
 
         let message = app.textViews["message"]
         wait(message)
         message.tap()
-        message.typeText("hello from the iPhone")
+        message.type("hello from the iPhone")
         app.buttons["Send"].tap()
         waitTillEmpty(message, "sending empties the box")
         // Bob accepts, then sends a text, a reply, a reaction, a picture and a voice message.
@@ -883,7 +883,7 @@ final class ChatTests: XCTestCase {
         answerAndReact()
         // Change a message, then delete it.
         message.tap()
-        message.typeText("my message")
+        message.type("my message")
         app.buttons["Send"].tap()
         let mine = app.scrollViews.staticTexts["my message"]
         wait(mine)
@@ -899,7 +899,7 @@ final class ChatTests: XCTestCase {
         shot("3-editing")
         XCTAssertEqual(editor.value as? String, "my message")
         XCTAssertEqual(message.value as? String ?? "", "", "the message box stays as it was")
-        editor.typeText(" fixed")
+        editor.type(" fixed")
         app.buttons["Save"].tap()
         wait(app.scrollViews.staticTexts["my message fixed"])
         XCTAssertFalse(editor.exists)
@@ -1063,7 +1063,7 @@ final class ChatTests: XCTestCase {
         let confirm = app.textFields["Your Username"]
         wait(confirm)
         confirm.tap()
-        confirm.typeText("alice")
+        confirm.type("alice")
         shot("7-delete")
         app.buttons["Delete Account"].tap()
         wait(app.buttons["Create an Account"])

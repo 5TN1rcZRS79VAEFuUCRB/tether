@@ -40,7 +40,7 @@ final class StoreScreenshots: XCTestCase {
         let message = app.textViews["message"]
         wait(message)
         message.tap()
-        message.typeText(text)
+        message.type(text)
         app.buttons["Send"].tap()
     }
 
@@ -51,7 +51,7 @@ final class StoreScreenshots: XCTestCase {
         let username = app.textFields["Username"]
         wait(username)
         username.tap()
-        username.typeText("jordan")
+        username.type("jordan")
         app.buttons["Agree and Create Account"].tap()
         wait(app.staticTexts["maya"], 180)
 
