@@ -27,7 +27,7 @@ use livekit::{
         audio_stream::native::NativeAudioStream,
         native::frame_cryptor::EncryptionState,
         prelude::{AudioFrame, AudioSourceOptions, RtcAudioSource, RtcVideoSource, VideoFormatType, VideoResolution},
-        stats::{InboundRtpStats, OutboundRtpStats, RtcStats},
+        stats::{CandidatePairStats, InboundRtpStats, OutboundRtpStats, RtcStats},
         video_source::native::NativeVideoSource,
         video_stream::native::NativeVideoStream,
     },
@@ -1555,6 +1555,11 @@ impl Engine {
             for stat in all.publisher_stats.iter().chain(&all.subscriber_stats) {
                 note(&mut look, stat);
             }
+            if let Some(pair) = path(&all.subscriber_stats).or_else(|| path(&all.publisher_stats)) {
+                look.path.clone_from(&pair.rtc.id);
+                let pair = &pair.candidate_pair;
+                look.answer = (pair.responses_received, pair.current_round_trip_time * 1e3);
+            }
             {
                 let asked = self.asked.lock().unwrap();
                 look.videos.extend(videos.iter().map(|video| {
@@ -1711,12 +1716,22 @@ fn note(look: &mut Look, stat: &RtcStats) {
             let took = report.rtc.timestamp as f64 * 1e-3 - report.remote_outbound.remote_timestamp;
             stream.report = Some((report.remote_outbound.reports_sent, took));
         }
-        RtcStats::CandidatePair(pair) if pair.candidate_pair.nominated => {
-            let pair = &pair.candidate_pair;
-            look.answer = (pair.responses_received, pair.current_round_trip_time * 1e3);
-        }
         _ => {}
     }
+}
+
+/// The way to the call server that's in use. Others can be nominated as well,
+/// as with a VPN beside the Wi-Fi, but are only tried now and then: going by
+/// one of them, the server would seem to answer no more.
+fn path(stats: &[RtcStats]) -> Option<&CandidatePairStats> {
+    let used = stats.iter().find_map(|stat| match stat {
+        RtcStats::Transport(transport) => Some(&transport.transport.selected_candidate_pair_id),
+        _ => None,
+    })?;
+    stats.iter().find_map(|stat| match stat {
+        RtcStats::CandidatePair(pair) if pair.rtc.id == *used => Some(pair),
+        _ => None,
+    })
 }
 
 /// What it is that someone sends.
@@ -1865,6 +1880,7 @@ async fn measure_audio(track: RemoteAudioTrack, identity: String, source: String
 #[cfg(test)]
 mod tests {
     use super::*;
+    use livekit::webrtc::stats::TransportStats;
 
     #[test]
     fn how_sound_arrived_is_told_for_the_time_since() {
@@ -1883,6 +1899,26 @@ mod tests {
         now.inbound.jitter_buffer_delay += 2_880_000.0 * 0.06;
         let told = arrived(&before, &now);
         assert_eq!(told.as_deref(), Some("1.0% lost, 0.5% made up, 60 ms held back, jitter 4 ms"));
+    }
+
+    #[test]
+    fn the_way_to_the_server_is_the_one_in_use() {
+        let pair = |id: &str, answers| {
+            let mut pair = CandidatePairStats::default();
+            pair.rtc.id = id.into();
+            (pair.candidate_pair.nominated, pair.candidate_pair.responses_received) = (true, answers);
+            RtcStats::CandidatePair(pair)
+        };
+        let transport = |id: &str| {
+            let mut transport = TransportStats::default();
+            transport.transport.selected_candidate_pair_id = id.into();
+            RtcStats::Transport(transport)
+        };
+        let answers = |stats: &[RtcStats]| path(stats).map(|pair| pair.candidate_pair.responses_received);
+        let all = [pair("one", 3), pair("two", 50), transport("two"), pair("three", 1)];
+        assert_eq!(answers(&all), Some(50));
+        assert_eq!(answers(&[pair("one", 3), transport("")]), None, "none works yet");
+        assert_eq!(answers(&[]), None);
     }
 
     #[test]

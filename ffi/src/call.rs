@@ -82,7 +82,10 @@ pub struct CallConnection {
     pub connected: bool,
     /// The person wants to save data.
     pub saving: bool,
-    /// From the `candidate-pair` in use, the time in seconds.
+    /// The `id` of the `candidate-pair` in use, which the `transport` knows:
+    /// more of them can be `nominated`, as with mobile data beside the Wi-Fi.
+    pub pair: String,
+    /// From that one, the time in seconds.
     pub responses_received: u64,
     pub current_round_trip_time: f64,
 }
@@ -247,6 +250,7 @@ impl State {
         }
 
         let mut look = Look {
+            path: connection.pair.clone(),
             answer: (connection.responses_received, connection.current_round_trip_time * 1e3),
             ..Look::default()
         };

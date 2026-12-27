@@ -145,7 +145,7 @@ class Incoming(
         val all = report.statsMap.values
         val inbound = all.filter { it.type == "inbound-rtp" }.associateBy { it.members["trackIdentifier"] }
         val reports = all.filter { it.type == "remote-outbound-rtp" }.associateBy { it.members["ssrc"] }
-        val pair = all.firstOrNull { it.type == "candidate-pair" && it.members["nominated"] == true }
+        val pair = all.firstOrNull { it.type == "transport" }?.let { report.statsMap[it.members["selectedCandidatePairId"] as? String] }
         val publications = publications()
         val tracks = publications.mapNotNull { (someone, publication) ->
             // WebRTC's track may be gone already.
@@ -157,6 +157,7 @@ class Incoming(
             connected = room.state == Room.State.CONNECTED,
             saving = network.isActiveNetworkMetered &&
                 network.restrictBackgroundStatus != ConnectivityManager.RESTRICT_BACKGROUND_STATUS_DISABLED,
+            pair = pair?.id.orEmpty(),
             responsesReceived = pair.whole("responsesReceived").toULong(),
             currentRoundTripTime = pair.number("currentRoundTripTime"),
         )

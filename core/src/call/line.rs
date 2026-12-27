@@ -80,8 +80,11 @@ pub struct Video {
 pub struct Look {
     /// By their number (SSRC).
     pub streams: HashMap<u32, Stream>,
-    /// How often the server has answered whether it's still there, and how
-    /// long the last answer took, in milliseconds.
+    /// Which way to the server is in use, in whatever words: another one takes
+    /// another time.
+    pub path: String,
+    /// How often the server has answered on it whether it's still there, and
+    /// how long the last answer took, in milliseconds.
     pub answer: (u64, f64),
     pub videos: Vec<Video>,
 }
@@ -253,6 +256,11 @@ impl Delay {
         (self.late, self.at, self.on_time) = (Trail::default(), now, now);
     }
 
+    /// The same for how long it takes at least.
+    fn begin_anew(&mut self, now: Instant) {
+        *self = Self { count: self.count, ..Self::new(now) };
+    }
+
     fn well(&mut self, now: Instant) {
         if self.at == now {
             // A line that fills up slowly isn't what's usual.
@@ -338,6 +346,7 @@ impl std::fmt::Display for State {
 /// Reads the counters.
 struct Gauge {
     looked: Instant,
+    path: String,
     streams: HashMap<u32, Stream>,
     bits: VecDeque<Bit>,
     reports: HashMap<u32, Delay>,
@@ -350,6 +359,7 @@ impl Gauge {
     fn new(now: Instant) -> Self {
         Self {
             looked: now,
+            path: String::new(),
             streams: HashMap::new(),
             bits: VecDeque::new(),
             reports: HashMap::new(),
@@ -402,6 +412,11 @@ impl Gauge {
         self.reports.retain(|number, _| look.streams.contains_key(number));
         self.voices.retain(|number, _| look.streams.contains_key(number));
         self.streams.clone_from(&look.streams);
+        if look.path != self.path {
+            self.path.clone_from(&look.path);
+            self.answers.begin_anew(now);
+            self.reports.values_mut().for_each(|report| report.begin_anew(now));
+        }
         self.answers.come(look.answer, now);
 
         let usual = self.rate(|bit| bit.sound + bit.video) / 8.0 * bit.seconds;
@@ -865,6 +880,7 @@ mod tests {
         line: Line,
         now: Instant,
         most: Most,
+        path: &'static str,
         /// What comes: the server may hold back bigger pictures until then.
         comes: Most,
         held_back: Option<Instant>,
@@ -901,6 +917,7 @@ mod tests {
                 line: Line::new(None, now),
                 now,
                 most: Most::Whole,
+                path: "",
                 comes: Most::Whole,
                 held_back: None,
                 room,
@@ -969,7 +986,7 @@ mod tests {
                 held: if sound { self.held } else { (0, 0.0) },
             };
             let streams = HashMap::from([(1, stream(self.voice, true)), (2, stream(self.video, false))]);
-            let look = Look { streams, answer: self.answer, videos };
+            let look = Look { streams, path: self.path.into(), answer: self.answer, videos };
             if let Some((most, _)) = self.line.look(&look, self.now) {
                 self.most = most;
             }
@@ -997,6 +1014,24 @@ mod tests {
                 let asked = net.run(600);
                 assert!(share(&asked, fits) > 0.85, "{room} {queue}: {asked:?}");
             }
+        }
+    }
+
+    /// As from the Wi-Fi to mobile data. The numbers go on from before, or
+    /// from whatever they were on that one.
+    #[test]
+    fn another_way_to_the_server_may_take_longer() {
+        for answers in [0, 40, 1_000] {
+            let mut net = Net::new(50e6, 5e6);
+            net.path = "one";
+            net.run(60);
+            (net.path, net.others, net.answer.0) = ("another", 250.0, answers);
+            assert_eq!(share(&net.run(60), Most::Whole), 1.0, "{answers}");
+            // It's looked after like the one before.
+            net.room = 1.6e6;
+            assert_eq!(net.run(30).last(), Some(&Most::Quarter), "{answers}");
+            net.room = 50e6;
+            assert_eq!(net.run(180).last(), Some(&Most::Whole), "{answers}");
         }
     }
 

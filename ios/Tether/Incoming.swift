@@ -130,14 +130,14 @@ final class Incoming {
                 guard let track = callTrack(publication, of: person, counters: counters) else { continue }
                 publications[track.id] = publication
                 tracks.append(track)
-                pair = statistics?.iceCandidatePair.first { $0.nominated == true } ?? pair
+                pair = statistics?.iceCandidatePair.first { $0.id == statistics?.transportStats?.selectedCandidatePairId } ?? pair
             }
         }
         let path = network.currentPath
         let care = watch.look(
             connection: CallConnection(
                 network: path.availableInterfaces.first?.name ?? "", connected: room.connectionState == .connected, saving: path.isConstrained,
-                responsesReceived: pair?.responsesReceived ?? 0, currentRoundTripTime: pair?.currentRoundTripTime ?? 0
+                pair: pair?.id ?? "", responsesReceived: pair?.responsesReceived ?? 0, currentRoundTripTime: pair?.currentRoundTripTime ?? 0
             ),
             tracks: tracks
         )
