@@ -106,6 +106,13 @@ sound of everything on the computer except Tether goes along with it. HDR
 screens are shared at the brightness Windows shows ordinary windows at
 (needs Direct3D 12; without it they come out too bright).
 
+Windows has no pictures of a game's window while the game has the screen to
+itself. Tether captures the screen then, and shows nothing of it as soon as
+anything else can be seen there. Games that do that through OpenGL can't be
+captured by any program since Windows 11 24H2: the others see a card that says
+so (`design/cards/hidden-game.py` draws it), and whoever shares is told that a
+borderless window helps.
+
 The window has Windows' own frame around Tether's title bar, so it snaps to
 halves and quarters of the screen, shows the layouts over its maximise button
 and opens where it was last time (`desktop/src/frame.rs`).

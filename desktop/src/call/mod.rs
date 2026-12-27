@@ -129,6 +129,8 @@ struct Active {
     mic_before_deafen: Cell<bool>,
     /// Says why others can't hear you, for as long as they can't.
     unheard: RefCell<Option<adw::Toast>>,
+    /// Says that others can't see the game you share, until you stop.
+    hidden: RefCell<Option<adw::Toast>>,
 }
 
 impl Active {
@@ -145,6 +147,26 @@ impl Active {
         });
         if let Some(before) = self.unheard.replace(toast) {
             before.dismiss();
+        }
+    }
+
+    /// Said once a share, and it stays: they're in the game just then.
+    fn say_hidden(&self, ui: Option<Rc<Ui>>) {
+        let mut hidden = self.hidden.borrow_mut();
+        match ui {
+            Some(ui) if hidden.is_none() => {
+                let toast = dialogs::toast("Others can't see your game in full screen. Set it to borderless window.");
+                toast.set_timeout(0);
+                toast.set_priority(adw::ToastPriority::High);
+                ui.add_toast(toast.clone());
+                *hidden = Some(toast);
+            }
+            Some(_) => {}
+            None => {
+                if let Some(toast) = hidden.take() {
+                    toast.dismiss();
+                }
+            }
         }
     }
 }
@@ -247,6 +269,7 @@ impl Calls {
             ringback: RefCell::default(),
             mic_before_deafen: Cell::new(false),
             unheard: RefCell::default(),
+            hidden: RefCell::default(),
         });
         active.window.set_status(Some(if call_id.is_some() { "Joining…" } else { "Calling…" }));
         // The chat with who's in the call, whichever was open when it rang.
@@ -781,9 +804,11 @@ impl Calls {
         };
         let calls = self.clone();
         let active = active.clone();
+        // On Windows it's asked here what to share, on Linux by the system
+        // when the capture starts.
+        active.window.set_asking_what_to_share(on);
         glib::spawn_future_local(async move {
             let choice = if on {
-                // Windows asks here; Linux's picker comes from the system.
                 match screen::pick(&active.window.root).await {
                     Some(choice) => Some(choice),
                     None => {
@@ -795,6 +820,7 @@ impl Calls {
                 None
             };
             let result = rt::run(async move { engine.set_screen(choice).await }).await;
+            active.window.set_asking_what_to_share(false);
             let Some(ui) = calls.ui() else { return };
             match result {
                 Ok(false) if on => {
@@ -875,7 +901,11 @@ impl Calls {
             }
             Update::VideoFrame { identity, screen } => window.video_frame(&Self::key_for(active, &identity), screen),
             Update::VideoStopped { identity, screen } => {
-                window.video_stopped(&Self::key_for(active, &identity), screen)
+                let whose = Self::key_for(active, &identity);
+                window.video_stopped(&whose, screen);
+                if screen && whose == ME {
+                    active.say_hidden(None);
+                }
             }
             Update::ScreenSound { identity, present } => window.set_screen_sound(&identity, present),
             Update::VideoPaused { identity, screen, paused } => {
@@ -892,6 +922,7 @@ impl Calls {
                     window.camera.set_active(false);
                 }
             }
+            Update::ScreenHidden => active.say_hidden(self.ui()),
             Update::TooSlow(too_slow) => window.set_too_slow(too_slow),
             Update::Microphone { trouble } => {
                 active.say_unheard(trouble.and_then(|trouble| Some((self.ui()?, trouble))));
@@ -932,6 +963,7 @@ impl Calls {
         active.hung_up.notify_one();
         active.ringback.borrow_mut().take();
         active.say_unheard(None);
+        active.say_hidden(None);
         self.let_go_of_keys();
         // By what's on screen: while reconnecting, the room itself is empty.
         // Who never got into someone else's call can't tell who's there.

@@ -240,7 +240,7 @@ impl CallWindow {
         settings.add_css_class("flat");
         settings.add_css_class("call-more");
         let sound = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-        sound.append(&captioned(&microphone, microphone_words));
+        sound.append(&captioned(&microphone));
         sound.append(&settings);
         let controls = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
@@ -251,9 +251,9 @@ impl CallWindow {
             .build();
         controls.add_css_class("call-controls");
         controls.append(&sound);
-        controls.append(&captioned(&deafen, deafen_words));
-        controls.append(&captioned(&camera, camera_words));
-        controls.append(&captioned(&screen, screen_words));
+        controls.append(&captioned(&deafen));
+        controls.append(&captioned(&camera));
+        controls.append(&captioned(&screen));
         let leave = gtk::Box::new(gtk::Orientation::Vertical, px(4));
         leave.append(&hang_up);
         leave.append(&caption("Leave"));
@@ -364,8 +364,8 @@ impl CallWindow {
             (&view.camera, camera_words),
             (&view.screen, screen_words),
         ] {
-            describe(button, words);
-            button.connect_toggled(move |button| describe(button, words));
+            describe(button, words, button.is_active());
+            button.connect_toggled(move |button| describe(button, words, button.is_active()));
         }
         glib::timeout_add_seconds_local(
             1,
@@ -1120,6 +1120,18 @@ impl CallWindow {
         }
     }
 
+    /// The button to share looks as if it hadn't been pressed while it's still
+    /// being asked what to share.
+    pub fn set_asking_what_to_share(&self, asking: bool) {
+        let shares = self.screen.is_active() && !asking;
+        describe(&self.screen, screen_words, shares);
+        if shares {
+            self.screen.set_state_flags(gtk::StateFlags::CHECKED, false);
+        } else {
+            self.screen.unset_state_flags(gtk::StateFlags::CHECKED);
+        }
+    }
+
     pub fn video_stopped(&self, key: &str, screen: bool) {
         if screen {
             self.remove_tile(&format!("{key}#screen"));
@@ -1176,12 +1188,15 @@ fn screen_words(on: bool) -> (&'static str, &'static str, &'static str) {
     }
 }
 
-fn describe(button: &gtk::ToggleButton, words: Words) {
-    let (icon, _, tooltip) = words(button.is_active());
+fn describe(button: &gtk::ToggleButton, words: Words, on: bool) {
+    let (icon, word, tooltip) = words(on);
     button.set_icon_name(icon);
     button.set_tooltip_text(Some(tooltip));
     let label = tooltip.split_once(" (").map_or(tooltip, |(label, _)| label);
     button.update_property(&[gtk::accessible::Property::Label(label)]);
+    if let Some(caption) = button.next_sibling().and_downcast::<gtk::Label>() {
+        caption.set_label(word);
+    }
 }
 
 fn caption(text: &str) -> gtk::Label {
@@ -1190,17 +1205,11 @@ fn caption(text: &str) -> gtk::Label {
     caption
 }
 
-/// A control with a word under it that says what pressing it does.
-fn captioned(button: &gtk::ToggleButton, words: Words) -> gtk::Box {
-    let caption = caption(words(button.is_active()).1);
-    button.connect_toggled(clone!(
-        #[weak]
-        caption,
-        move |button| caption.set_label(words(button.is_active()).1)
-    ));
+/// A control with room under it for the word that says what pressing it does.
+fn captioned(button: &gtk::ToggleButton) -> gtk::Box {
     let both = gtk::Box::new(gtk::Orientation::Vertical, px(4));
     both.append(button);
-    both.append(&caption);
+    both.append(&caption(""));
     both
 }
 
@@ -1269,8 +1278,8 @@ fn call_bar(
     mute.add_css_class("flat");
     microphone.bind_property("active", &mute, "active").bidirectional().sync_create().build();
     microphone.bind_property("sensitive", &mute, "sensitive").sync_create().build();
-    describe(&mute, microphone_words);
-    mute.connect_toggled(|button| describe(button, microphone_words));
+    describe(&mute, microphone_words, mute.is_active());
+    mute.connect_toggled(|button| describe(button, microphone_words, button.is_active()));
     let leave =
         gtk::Button::builder().icon_name("call-stop-symbolic").tooltip_text("Leave Call (Ctrl+Shift+H)").build();
     leave.add_css_class("circular");

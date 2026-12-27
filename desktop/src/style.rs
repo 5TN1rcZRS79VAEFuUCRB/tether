@@ -120,6 +120,13 @@ fn window_buttons(display: &gdk::Display) {
 /// Windows 10 has no round corners.
 #[cfg(windows)]
 fn windows_11() -> bool {
+    windows_build() >= 22000
+}
+
+/// Which Windows this is: 22000 and up are Windows 11, 26100 is its 24H2.
+/// 0 if it won't say.
+#[cfg(windows)]
+pub fn windows_build() -> u32 {
     use windows_sys::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW};
 
     let wide = |text: &str| -> Vec<u16> { text.encode_utf16().chain([0]).collect() };
@@ -138,7 +145,7 @@ fn windows_11() -> bool {
         )
     };
     let build = String::from_utf16_lossy(&build);
-    status == 0 && build.trim_end_matches('\0').parse().is_ok_and(|build: u32| build >= 22000)
+    if status == 0 { build.trim_end_matches('\0').parse().unwrap_or_default() } else { 0 }
 }
 
 /// What else is drawn, kept in the program and written out where GTK looks

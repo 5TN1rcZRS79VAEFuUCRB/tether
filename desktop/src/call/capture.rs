@@ -7,7 +7,7 @@ use std::os::fd::RawFd;
 use std::{
     sync::{
         Arc, Mutex, Weak,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU32, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -46,16 +46,59 @@ const REPEAT_AFTER: Duration = Duration::from_secs(1);
 const REPEAT_SOON: Duration = Duration::from_millis(130);
 const REPEATS_SOON: u32 = 12;
 
-/// The newest frame, when it was last sent, and how often again.
+/// The newest frame, when it came, when it was last sent, and how often again.
 pub struct Newest {
     picture: I420Buffer,
+    came: Instant,
     sent: Instant,
     again: u32,
 }
+
+impl Newest {
+    fn new(picture: I420Buffer) -> Self {
+        Self { picture, came: Instant::now(), sent: Instant::now(), again: 0 }
+    }
+
+    /// Whether this other one looks the same.
+    fn is(&self, other: &I420Buffer) -> bool {
+        (self.picture.width(), self.picture.height()) == (other.width(), other.height())
+            && self.picture.data() == other.data()
+    }
+}
+
 pub type Latest = Arc<Mutex<Option<Newest>>>;
 
 /// Asks how big the shared window is now; `None` while it can't be seen.
 pub type WindowSize = Box<dyn Fn() -> Option<(u32, u32)> + Send>;
+
+/// What the capture has to see to itself where the desktop doesn't: on Windows.
+#[derive(Default)]
+pub struct Care {
+    /// How big the window is.
+    pub size: Option<WindowSize>,
+    /// Asked when a picture comes: whether it may be shown to the others.
+    pub shows: Option<Box<dyn FnMut() -> bool + Send>>,
+    pub lookout: Option<Lookout>,
+}
+
+/// Sees when what's shared has to be captured in another way.
+pub struct Lookout {
+    /// Asked several times a second.
+    pub wrong: Box<dyn FnMut(Going) -> bool + Send>,
+    /// Told once that it is, when this capture has stopped. Another takes its
+    /// place.
+    pub replace: Box<dyn Fn() + Send + Sync>,
+}
+
+/// How a capture goes.
+#[derive(Clone, Copy)]
+#[cfg_attr(not(any(windows, test)), expect(dead_code, reason = "nobody looks out for anything on Linux"))]
+pub struct Going {
+    /// The picture hasn't changed for this long.
+    pub still: Duration,
+    /// How many different pictures there were.
+    pub pictures: u32,
+}
 
 /// Where frames go.
 pub struct Outputs {
@@ -77,6 +120,10 @@ pub struct Outputs {
     /// with a frame still on order it orders another, and the compositor
     /// throws it out ("session already has a frame object").
     pub on_stall: Option<Box<dyn Fn() + Send + Sync>>,
+    /// What's shared is a game that nothing can capture as it is now. The
+    /// others are told so instead.
+    #[cfg_attr(not(windows), expect(dead_code, reason = "Linux desktops show every game"))]
+    pub on_hidden: Box<dyn Fn() + Send + Sync>,
     /// Gone when the capture isn't wanted any more, even before it started:
     /// a window that isn't changing can keep a start waiting for seconds.
     pub wanted: Weak<()>,
@@ -525,7 +572,7 @@ impl Capture {
             match Self::try_camera(&pipeline, &outputs.wanted) {
                 Ok(()) => {
                     tracing::info!(camera = name, "starting the camera");
-                    return Self::run(pipeline, outputs, 2, "camera", None);
+                    return Self::run(pipeline, outputs, 2, "camera", None, Care::default());
                 }
                 Err(error) => {
                     let _ = pipeline.set_state(gst::State::Null);
@@ -584,18 +631,13 @@ impl Capture {
                  capsfilter caps=\"video/x-raw,framerate=0/1,max-framerate=30/1;video/x-raw\""
             ),
             window,
-            None,
+            Care::default(),
             outputs,
         )
     }
 
     /// A screen from any GStreamer source `description`.
-    pub fn screen_from(
-        description: &str,
-        window: bool,
-        size: Option<WindowSize>,
-        outputs: Outputs,
-    ) -> anyhow::Result<Self> {
+    pub fn screen_from(description: &str, window: bool, mut care: Care, outputs: Outputs) -> anyhow::Result<Self> {
         gst::init()?;
         // Windows captures into GPU memory; bring it back for converting.
         let download = if !cfg!(windows) {
@@ -621,9 +663,41 @@ impl Capture {
              appsink name=sink sync=false max-buffers=1 drop=true"
         ))?;
         square_pixels(&pipeline);
-        let watch = watch_stream(&pipeline, pipeline.by_name("trim"), size);
+        let watch = watch_stream(&pipeline, pipeline.by_name("trim"), care.size.take());
         // A preview of your own screen is only a reminder; keep it cheap.
-        Self::run(pipeline, outputs, 6, "screen", watch)
+        Self::run(pipeline, outputs, 6, "screen", watch, care)
+    }
+
+    /// Nothing is captured for now. What came last stays, or `picture` takes
+    /// its place, until the `lookout` says that there's something.
+    #[cfg(any(windows, test))]
+    pub fn nothing(picture: Option<Frame>, lookout: Lookout, outputs: Outputs) -> anyhow::Result<Self> {
+        gst::init()?;
+        let Outputs { video, preview, latest, on_preview, .. } = outputs;
+        if let Some(picture) = picture {
+            let i420 = rgba_to_i420(&picture);
+            if preview.put(picture) {
+                on_preview();
+            }
+            let mut latest = latest.lock().unwrap();
+            send(&video, &i420);
+            *latest = Some(Newest::new(i420));
+        }
+        let (pipeline, stopping) = (gst::Pipeline::new(), Arc::new(AtomicBool::new(false)));
+        let keeper = Keeper {
+            pipeline: pipeline.downgrade(),
+            video,
+            latest,
+            pictures: Arc::default(),
+            started: Instant::now(),
+            soon: REPEATS_SOON,
+            watch: None,
+            on_stall: None,
+            lookout: Some(lookout),
+            stopping: stopping.clone(),
+        };
+        std::thread::spawn(move || keeper.run());
+        Ok(Self { pipeline, stopping })
     }
 
     fn run(
@@ -632,20 +706,31 @@ impl Capture {
         preview_every: u64,
         what: &str,
         watch: Option<Arc<Mutex<Watch>>>,
+        care: Care,
     ) -> anyhow::Result<Self> {
-        let Outputs { video, preview, latest, on_preview, on_end, on_stall, wanted } = outputs;
+        let Outputs { video, preview, latest, on_preview, on_end, on_stall, wanted, .. } = outputs;
+        let Care { mut shows, lookout, .. } = care;
         let sink = pipeline
             .by_name("sink")
             .and_then(|sink| sink.downcast::<gst_app::AppSink>().ok())
             .ok_or_else(|| anyhow!("no appsink"))?;
         let mut count = 0u64;
+        let pictures = Arc::new(AtomicU32::new(0));
         sink.set_callbacks(
             gst_app::AppSinkCallbacks::builder()
                 .new_sample({
-                    let (video, latest) = (video.clone(), latest.clone());
+                    let (video, latest, pictures) = (video.clone(), latest.clone(), pictures.clone());
                     move |sink| {
                         let sample = sink.pull_sample().map_err(|_| gst::FlowError::Eos)?;
+                        if shows.as_mut().is_some_and(|shows| !shows()) {
+                            return Ok(gst::FlowSuccess::Ok);
+                        }
                         let Some(i420) = sample_to_i420(&sample) else { return Ok(gst::FlowSuccess::Ok) };
+                        // Windows gives a screen that holds still as often as any other.
+                        if latest.lock().unwrap().as_ref().is_some_and(|newest| newest.is(&i420)) {
+                            return Ok(gst::FlowSuccess::Ok);
+                        }
+                        pictures.fetch_add(1, Ordering::Relaxed);
                         count += 1;
                         if count == 1 || count.is_multiple_of(preview_every) {
                             let (width, height) = (i420.width(), i420.height());
@@ -665,7 +750,7 @@ impl Capture {
                         // after this one.
                         let mut latest = latest.lock().unwrap();
                         send(&video, &i420);
-                        *latest = Some(Newest { picture: i420, sent: Instant::now(), again: 0 });
+                        *latest = Some(Newest::new(i420));
                         Ok(gst::FlowSuccess::Ok)
                     }
                 })
@@ -714,44 +799,19 @@ impl Capture {
         let soon = if what == "screen" { REPEATS_SOON } else { 0 };
         // What can start over in its place.
         let mends = watch.clone().filter(|_| on_stall.is_none());
-        std::thread::spawn({
-            let stopping = stopping.clone();
-            let pipeline = pipeline.downgrade();
-            move || {
-                let mut wait = Duration::ZERO;
-                while !stopping.load(Ordering::Relaxed) {
-                    std::thread::sleep(wait.clamp(REPEAT_SOON / 10, REPEAT_AFTER / 4));
-                    wait = REPEAT_AFTER;
-                    // Let go of before the pipeline stops: its frames want it too.
-                    let why = watch.as_ref().and_then(|watch| watch.lock().unwrap().should_restart());
-                    if let Some(why) = why
-                        && let Some(pipeline) = pipeline.upgrade()
-                    {
-                        tracing::info!("{why}; capturing it afresh");
-                        if let Some(on_stall) = &on_stall {
-                            // Still connected, so the desktop sees a capture
-                            // all along, but at rest: one that runs on can
-                            // crash the portal at the next size change.
-                            let _ = pipeline.set_state(gst::State::Paused);
-                            on_stall();
-                        } else {
-                            let _ = pipeline.set_state(gst::State::Null);
-                            let _ = pipeline.set_state(gst::State::Playing);
-                        }
-                    }
-                    let mut latest = latest.lock().unwrap();
-                    let Some(newest) = latest.as_mut() else { continue };
-                    let after = if newest.again < soon { REPEAT_SOON } else { REPEAT_AFTER };
-                    wait = after.saturating_sub(newest.sent.elapsed());
-                    if !wait.is_zero() {
-                        continue;
-                    }
-                    newest.sent = Instant::now();
-                    newest.again += 1;
-                    send(&video, &newest.picture);
-                }
-            }
-        });
+        let keeper = Keeper {
+            pipeline: pipeline.downgrade(),
+            video,
+            latest,
+            pictures,
+            started: Instant::now(),
+            soon,
+            watch,
+            on_stall,
+            lookout,
+            stopping: stopping.clone(),
+        };
+        std::thread::spawn(move || keeper.run());
         std::thread::spawn({
             let stopping = stopping.clone();
             let what = what.to_owned();
@@ -787,7 +847,105 @@ impl Capture {
 impl Drop for Capture {
     fn drop(&mut self) {
         self.stopping.store(true, Ordering::Relaxed);
-        let _ = self.pipeline.set_state(gst::State::Null);
+        stop(&self.pipeline);
+    }
+}
+
+/// How long to wait for a capture to stop.
+const STOPS_WITHIN: Duration = Duration::from_secs(2);
+
+/// Stops one for good. When a game that had the screen to itself crashes,
+/// Windows holds on to whoever copies the screen for up to 20 seconds, for
+/// which it stands still itself. Nobody waits for that.
+fn stop(pipeline: &gst::Pipeline) {
+    let (tell, stopped) = std::sync::mpsc::channel();
+    let pipeline = pipeline.clone();
+    std::thread::spawn(move || {
+        let _ = pipeline.set_state(gst::State::Null);
+        let _ = tell.send(());
+    });
+    if stopped.recv_timeout(STOPS_WITHIN).is_err() {
+        tracing::warn!("the system holds on to a capture; not waiting for it");
+    }
+}
+
+/// Sees to it that pictures go on coming: the newest is sent again while it
+/// holds still, and a capture that stopped is started over or replaced.
+struct Keeper {
+    pipeline: gst::glib::WeakRef<gst::Pipeline>,
+    video: NativeVideoSource,
+    latest: Latest,
+    /// How many different ones came.
+    pictures: Arc<AtomicU32>,
+    started: Instant,
+    /// How many times each is sent again soon.
+    soon: u32,
+    watch: Option<Arc<Mutex<Watch>>>,
+    on_stall: Option<Box<dyn Fn() + Send + Sync>>,
+    lookout: Option<Lookout>,
+    stopping: Arc<AtomicBool>,
+}
+
+impl Keeper {
+    fn run(mut self) {
+        let mut wait = Duration::ZERO;
+        while !self.stopping.load(Ordering::Relaxed) {
+            std::thread::sleep(wait.clamp(REPEAT_SOON / 10, REPEAT_AFTER / 4));
+            self.mend();
+            wait = self.repeat();
+        }
+    }
+
+    fn mend(&mut self) {
+        if self.is_wrong() {
+            let (Some(lookout), Some(pipeline)) = (self.lookout.take(), self.pipeline.upgrade()) else { return };
+            tracing::info!("what's shared needs another way of capturing it");
+            // Now, not when the next one is there: some of what it may be
+            // can't be captured twice.
+            stop(&pipeline);
+            self.watch = None;
+            (lookout.replace)();
+            return;
+        }
+        // Let go of before the pipeline stops: its frames want it too.
+        let why = self.watch.as_ref().and_then(|watch| watch.lock().unwrap().should_restart());
+        if let Some(why) = why
+            && let Some(pipeline) = self.pipeline.upgrade()
+        {
+            tracing::info!("{why}; capturing it afresh");
+            if let Some(on_stall) = &self.on_stall {
+                // Still connected, so the desktop sees a capture
+                // all along, but at rest: one that runs on can
+                // crash the portal at the next size change.
+                let _ = pipeline.set_state(gst::State::Paused);
+                on_stall();
+            } else {
+                let _ = pipeline.set_state(gst::State::Null);
+                let _ = pipeline.set_state(gst::State::Playing);
+            }
+        }
+    }
+
+    fn is_wrong(&mut self) -> bool {
+        let Some(lookout) = &mut self.lookout else { return false };
+        // The newest may be from the capture before this one.
+        let came = self.latest.lock().unwrap().as_ref().map(|newest| newest.came);
+        let still = came.map_or(self.started, |came| came.max(self.started)).elapsed();
+        (lookout.wrong)(Going { still, pictures: self.pictures.load(Ordering::Relaxed) })
+    }
+
+    /// Sends the newest again when it's time, and tells how long until it is.
+    fn repeat(&self) -> Duration {
+        let mut latest = self.latest.lock().unwrap();
+        let Some(newest) = latest.as_mut() else { return REPEAT_AFTER };
+        let after = if newest.again < self.soon { REPEAT_SOON } else { REPEAT_AFTER };
+        let wait = after.saturating_sub(newest.sent.elapsed());
+        if wait.is_zero() {
+            newest.sent = Instant::now();
+            newest.again += 1;
+            send(&self.video, &newest.picture);
+        }
+        wait
     }
 }
 
@@ -818,6 +976,28 @@ fn sample_to_i420(sample: &gst::Sample) -> Option<I420Buffer> {
         to.put(frame.plane_data(plane as u32).ok()?, frame.plane_stride()[plane] as usize);
     }
     Some(i420)
+}
+
+/// A picture of Tether's own.
+#[cfg(any(windows, test))]
+fn rgba_to_i420(picture: &Frame) -> I420Buffer {
+    let (width, height) = (picture.width, picture.height);
+    let mut i420 = I420Buffer::new(width, height);
+    let (stride_y, stride_u, stride_v) = i420.strides();
+    let (y, u, v) = i420.data_mut();
+    yuv_helper::abgr_to_i420(
+        &picture.rgba,
+        width * 4,
+        y,
+        stride_y,
+        u,
+        stride_u,
+        v,
+        stride_v,
+        width as i32,
+        height as i32,
+    );
+    i420
 }
 
 /// Hand a frame to WebRTC, stamped now: it's a live picture, even when it's
@@ -934,15 +1114,18 @@ fn planes(i420: &mut I420Buffer) -> [Plane<'_>; 3] {
 #[cfg(test)]
 mod tests {
     use std::{
-        sync::{Arc, Mutex},
-        time::Duration,
+        sync::{
+            Arc, Mutex,
+            atomic::{AtomicBool, Ordering},
+        },
+        time::{Duration, Instant},
     };
 
     use livekit::webrtc::{prelude::VideoResolution, video_source::native::NativeVideoSource};
 
     use super::{
-        Capture, Fit, Frame, FrameSlot, Latest, Outputs, RESTARTS_IN_VAIN, SILENT_AFTER, STALLED_AFTER, Watch,
-        drawn_area, empty_edges,
+        Capture, Care, Fit, Frame, FrameSlot, Going, Latest, Lookout, Outputs, RESTARTS_IN_VAIN, SILENT_AFTER,
+        STALLED_AFTER, STOPS_WITHIN, Watch, drawn_area, empty_edges,
     };
 
     /// Shared windows that keep moving while they change size are left alone.
@@ -974,7 +1157,7 @@ mod tests {
     /// something is wrong. Elsewhere the window may only hold still.
     #[test]
     fn a_stream_that_falls_silent_is_captured_afresh() {
-        let ago = |time| std::time::Instant::now().checked_sub(time);
+        let ago = |time| Instant::now().checked_sub(time);
         for repeats in [true, false] {
             let mut watch = Watch { repeats, ..Default::default() };
             assert_eq!(watch.should_restart(), None, "it may be a while until the first");
@@ -1088,26 +1271,135 @@ mod tests {
         use gst::prelude::*;
         gst::init().unwrap();
         gst::Element::register(None, "offersclock", gst::Rank::NONE, OffersClock::static_type()).unwrap();
-        let _runtime = crate::rt::runtime().enter();
         let latest = Latest::default();
         let wanted = Arc::new(());
-        let outputs = Outputs {
-            video: NativeVideoSource::new(VideoResolution { width: 640, height: 480 }, true),
-            preview: FrameSlot::default(),
-            latest: latest.clone(),
-            on_preview: Box::new(|| ()),
-            on_end: Box::new(|| ()),
-            on_stall: None,
-            wanted: Arc::downgrade(&wanted),
-        };
+        let outputs = nowhere(&latest, &wanted);
         let source = "offersclock videotestsrc is-live=true pattern=ball ! identity name=other";
-        let _capture = Capture::screen_from(source, false, None, outputs).unwrap();
+        let _capture = Capture::screen_from(source, false, Care::default(), outputs).unwrap();
         let picture = || latest.lock().unwrap().as_ref().map(|newest| newest.picture.data().0.to_vec());
         std::thread::sleep(Duration::from_secs(1));
         let before = picture();
         assert!(before.is_some());
         std::thread::sleep(Duration::from_millis(300));
         assert!(picture() != before, "it stopped");
+    }
+
+    /// Windows gives a screen that holds still again and again. That's no news,
+    /// or the picture would never get sharp.
+    #[test]
+    fn the_same_picture_again_is_not_a_new_one() {
+        let (latest, wanted) = (Latest::default(), Arc::new(()));
+        let going = Arc::new(Mutex::new(None::<Going>));
+        let told = going.clone();
+        let wrong = move |going| {
+            told.lock().unwrap().replace(going);
+            false
+        };
+        let lookout = Some(Lookout { wrong: Box::new(wrong), replace: Box::new(|| ()) });
+        let source = "videotestsrc is-live=true pattern=red ! identity name=other";
+        let care = Care { lookout, ..Default::default() };
+        let _capture = Capture::screen_from(source, false, care, nowhere(&latest, &wanted)).unwrap();
+        std::thread::sleep(Duration::from_millis(1500));
+        let latest = latest.lock().unwrap();
+        let newest = latest.as_ref().expect("a picture");
+        assert!(newest.came.elapsed() > Duration::from_secs(1));
+        assert!(newest.again > 3, "sent again {} times", newest.again);
+        let going = going.lock().unwrap().expect("asked");
+        assert_eq!(going.pictures, 1);
+        assert!(going.still > Duration::from_secs(1));
+    }
+
+    /// Something else may be on the screen that a game has just let go of.
+    #[test]
+    fn what_may_not_be_seen_is_not_sent() {
+        let (latest, wanted, preview) = (Latest::default(), Arc::new(()), FrameSlot::default());
+        let allowed = Arc::new(AtomicBool::new(false));
+        let shows = allowed.clone();
+        let care = Care { shows: Some(Box::new(move || shows.load(Ordering::Relaxed))), ..Default::default() };
+        let outputs = Outputs { preview: preview.clone(), ..nowhere(&latest, &wanted) };
+        let source = "videotestsrc is-live=true pattern=ball ! identity name=other";
+        let _capture = Capture::screen_from(source, false, care, outputs).unwrap();
+        std::thread::sleep(Duration::from_millis(700));
+        assert!(latest.lock().unwrap().is_none() && preview.take().is_none());
+        allowed.store(true, Ordering::Relaxed);
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(latest.lock().unwrap().is_some() && preview.take().is_some());
+    }
+
+    /// Where nothing can be captured, a picture says so until something can.
+    #[test]
+    fn a_picture_stands_in_for_what_is_hidden() {
+        use livekit::webrtc::prelude::VideoBuffer as _;
+        let (latest, wanted, preview) = (Latest::default(), Arc::new(()), FrameSlot::default());
+        let (tell, told) = std::sync::mpsc::channel();
+        let lookout = Lookout {
+            wrong: Box::new(|going| going.still >= Duration::from_millis(500)),
+            replace: Box::new(move || tell.send(()).unwrap()),
+        };
+        let outputs = Outputs { preview: preview.clone(), ..nowhere(&latest, &wanted) };
+        let picture = Frame { width: 640, height: 480, rgba: [200, 90, 40, 255].repeat(640 * 480) };
+        let _capture = Capture::nothing(Some(picture), lookout, outputs).unwrap();
+        assert!(looks(&preview.take().expect("a preview"), 0.5, 0.5, [200, 90, 40]));
+        let sent = || latest.lock().unwrap().as_ref().map(|newest| (newest.picture.width(), newest.again)).unwrap();
+        assert_eq!(sent(), (640, 0));
+        told.recv_timeout(Duration::from_secs(2)).expect("something can be captured");
+        let before = sent();
+        std::thread::sleep(Duration::from_millis(700));
+        assert!(told.try_recv().is_err(), "once is enough");
+        assert!(sent().1 > before.1, "it stays until there's something else");
+    }
+
+    /// An element that takes long to stop, as Windows' do after a game crashed.
+    mod slow {
+        use std::{sync::LazyLock, time::Duration};
+
+        use gst::{glib, subclass::prelude::*};
+
+        #[derive(Default)]
+        pub struct Stops;
+
+        #[glib::object_subclass]
+        impl ObjectSubclass for Stops {
+            const NAME: &'static str = "TetherStopsSlowly";
+            type Type = super::StopsSlowly;
+            type ParentType = gst::Element;
+        }
+
+        impl ObjectImpl for Stops {}
+        impl GstObjectImpl for Stops {}
+        impl ElementImpl for Stops {
+            fn metadata() -> Option<&'static gst::subclass::ElementMetadata> {
+                static METADATA: LazyLock<gst::subclass::ElementMetadata> =
+                    LazyLock::new(|| gst::subclass::ElementMetadata::new("Slow", "Generic", "For a test", "Tether"));
+                Some(&METADATA)
+            }
+            fn change_state(
+                &self,
+                transition: gst::StateChange,
+            ) -> Result<gst::StateChangeSuccess, gst::StateChangeError> {
+                if transition == gst::StateChange::ReadyToNull {
+                    std::thread::sleep(Duration::from_secs(20));
+                }
+                self.parent_change_state(transition)
+            }
+        }
+    }
+
+    gst::glib::wrapper! {
+        pub struct StopsSlowly(ObjectSubclass<slow::Stops>) @extends gst::Element, gst::Object;
+    }
+
+    #[test]
+    fn nobody_waits_for_a_capture_that_will_not_stop() {
+        use gst::prelude::*;
+        gst::init().unwrap();
+        gst::Element::register(None, "stopsslowly", gst::Rank::NONE, StopsSlowly::static_type()).unwrap();
+        let (latest, wanted) = (Latest::default(), Arc::new(()));
+        let source = "stopsslowly videotestsrc is-live=true ! identity name=other";
+        let capture = Capture::screen_from(source, false, Care::default(), nowhere(&latest, &wanted)).unwrap();
+        let asked = Instant::now();
+        drop(capture);
+        assert!((STOPS_WITHIN..STOPS_WITHIN * 2).contains(&asked.elapsed()));
     }
 
     /// Where a new size comes without a frame, a window that holds still is
@@ -1140,22 +1432,27 @@ mod tests {
         assert!(watch.should_restart().is_some(), "it's back to a size from before");
     }
 
-    /// A window shared from `source`, as everyone sees it once it settles.
-    fn shared(source: &str) -> Frame {
+    /// Outputs that only keep the newest picture.
+    fn nowhere(latest: &Latest, wanted: &Arc<()>) -> Outputs {
         let _runtime = crate::rt::runtime().enter();
-        let preview = FrameSlot::default();
-        let video = NativeVideoSource::new(VideoResolution { width: 640, height: 480 }, true);
-        let wanted = Arc::new(());
-        let outputs = Outputs {
-            video,
-            preview: preview.clone(),
-            latest: Latest::default(),
+        Outputs {
+            video: NativeVideoSource::new(VideoResolution { width: 640, height: 480 }, true),
+            preview: FrameSlot::default(),
+            latest: latest.clone(),
             on_preview: Box::new(|| ()),
             on_end: Box::new(|| ()),
             on_stall: None,
-            wanted: Arc::downgrade(&wanted),
-        };
-        let _capture = Capture::screen_from(source, true, None, outputs).unwrap();
+            on_hidden: Box::new(|| ()),
+            wanted: Arc::downgrade(wanted),
+        }
+    }
+
+    /// A window shared from `source`, as everyone sees it once it settles.
+    fn shared(source: &str) -> Frame {
+        let preview = FrameSlot::default();
+        let wanted = Arc::new(());
+        let outputs = Outputs { preview: preview.clone(), ..nowhere(&Latest::default(), &wanted) };
+        let _capture = Capture::screen_from(source, true, Care::default(), outputs).unwrap();
         std::thread::sleep(Duration::from_millis(1500));
         preview.take().expect("a frame")
     }
@@ -1239,22 +1536,13 @@ mod tests {
         tracing_subscriber::fmt().init();
         let runtime = std::env::var("XDG_RUNTIME_DIR").unwrap();
         let remote = UnixStream::connect(format!("{runtime}/pipewire-0")).unwrap();
-        let _runtime = crate::rt::runtime().enter();
         let latest = Latest::default();
         let wanted = Arc::new(());
-        let outputs = Outputs {
-            video: NativeVideoSource::new(VideoResolution { width: 640, height: 480 }, true),
-            preview: FrameSlot::default(),
-            latest: latest.clone(),
-            on_preview: Box::new(|| ()),
-            on_end: Box::new(|| println!("ENDED")),
-            on_stall: None,
-            wanted: Arc::downgrade(&wanted),
-        };
+        let outputs = Outputs { on_end: Box::new(|| println!("ENDED")), ..nowhere(&latest, &wanted) };
         let number = |name: &str| std::env::var(name).unwrap().parse::<u32>().unwrap();
         let _capture = Capture::screen(remote.as_raw_fd(), number("NODE"), true, outputs).unwrap();
         for _ in 0..number("SECONDS") {
-            let (second, mut last, mut pictures, mut size) = (std::time::Instant::now(), 0, 0, None);
+            let (second, mut last, mut pictures, mut size) = (Instant::now(), 0, 0, None);
             while second.elapsed() < Duration::from_secs(1) {
                 std::thread::sleep(Duration::from_millis(8));
                 let latest = latest.lock().unwrap();
@@ -1267,6 +1555,100 @@ mod tests {
                 size = Some((newest.picture.width(), newest.picture.height()));
             }
             println!("PICTURES {pictures} {size:?}");
+        }
+    }
+
+    /// What sharing a real window or the main screen gives on Windows, for a
+    /// rig to run: shares `WINDOW` (its handle; 0 for the screen) for `SECONDS`,
+    /// with captures replaced as in a call, and tells what came in each half:
+    /// how many different pictures, their numbers (which the rig's window draws
+    /// as sixteen bars, on green), and how much of them wasn't that window at
+    /// worst.
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "needs a window that draws the numbers"]
+    fn rig_shares() {
+        use crate::call::{
+            engine::Cancelled,
+            screen::{self, Choice},
+        };
+        use livekit::webrtc::prelude::VideoBuffer as _;
+        use windows_sys::Win32::{Foundation::POINT, Graphics::Gdi::MonitorFromPoint};
+        let _ = tracing_subscriber::fmt().with_ansi(false).try_init();
+        let number = |name: &str| std::env::var(name).unwrap().parse::<u64>().unwrap();
+        let mut choice = match number("WINDOW") {
+            // SAFETY: a plain query.
+            0 => Choice::monitor(unsafe { MonitorFromPoint(POINT { x: 0, y: 0 }, 1) } as u64),
+            window => Choice::window(window),
+        };
+        let latest = Latest::default();
+        std::thread::spawn({
+            let latest = latest.clone();
+            move || {
+                let wanted = Arc::new(());
+                let (events, came) = std::sync::mpsc::channel();
+                let mut sharing = None;
+                loop {
+                    let (stalls, ends) = (events.clone(), events.clone());
+                    let outputs = Outputs {
+                        on_stall: Some(Box::new(move || stalls.send("stalled").unwrap_or_default())),
+                        on_end: Box::new(move || ends.send("ended").unwrap_or_default()),
+                        on_hidden: Box::new(|| println!("HIDDEN")),
+                        ..nowhere(&latest, &wanted)
+                    };
+                    match crate::rt::runtime().block_on(screen::start(choice.clone(), outputs)) {
+                        Ok(started) => drop(sharing.replace(started)),
+                        Err(error) if error.is::<Cancelled>() => return println!("GONE"),
+                        Err(error) => {
+                            println!("FAILED: {error:#}");
+                            std::thread::sleep(Duration::from_millis(500));
+                            continue;
+                        }
+                    }
+                    let event = came.recv().unwrap();
+                    println!("{event}");
+                    choice = sharing.as_ref().and_then(|(_, session)| session.again()).unwrap();
+                    if event == "ended" {
+                        drop(sharing.take());
+                    }
+                }
+            }
+        });
+        let start = Instant::now();
+        for half in 1..=number("SECONDS") * 2 {
+            let (mut last, mut numbers, mut size, mut other) = (None, Vec::new(), None, 0.0f64);
+            while start.elapsed() < Duration::from_millis(500) * half as u32 {
+                std::thread::sleep(Duration::from_millis(4));
+                let latest = latest.lock().unwrap();
+                let Some(newest) = latest.as_ref().filter(|newest| last != Some(newest.came)) else { continue };
+                last = Some(newest.came);
+                let picture = &newest.picture;
+                let (width, height) = (picture.width() as usize, picture.height() as usize);
+                let (y, stride) = (picture.data().0, picture.strides().0 as usize);
+                let at = |x: usize, row: usize| y[row * stride + x];
+                let bits = (0..16).filter(|bit| at(width * (bit * 4 + 3) / 68, height / 2) > 128);
+                let drawn = bits.map(|bit| 1u32 << bit).sum::<u32>();
+                if numbers.last() == Some(&drawn) {
+                    continue;
+                }
+                numbers.push(drawn);
+                size = Some((width, height));
+                // Around the bars it's green, with little blue and red.
+                let (_, u, v) = picture.data();
+                let rows = (2..height / 2 - 2).step_by(4);
+                let rows = rows.filter(|row| !(height / 6 - 2..height / 3 + 2).contains(row));
+                let seen: Vec<_> = rows.flat_map(|row| (2..width / 2 - 2).step_by(4).map(move |x| (x, row))).collect();
+                let color = |x: usize, row: usize| u[row * stride / 2 + x].max(v[row * stride / 2 + x]);
+                let not = seen.iter().filter(|(x, row)| color(*x, *row) > 105).count();
+                other = other.max(not as f64 / seen.len() as f64);
+            }
+            let (first, last) = (numbers.first(), numbers.last());
+            println!(
+                "{:4.1} {:3} pictures {first:?}-{last:?} {size:?} other {:.1} %",
+                half as f64 / 2.0,
+                numbers.len(),
+                other * 100.0
+            );
         }
     }
 

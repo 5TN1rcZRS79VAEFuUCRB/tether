@@ -275,6 +275,11 @@ banner > revealer > widget > button {
 .pane headerbar {
     background-color: transparent;
 }
+/* What's at the bottom is for writing and for calls, and those go on while
+   another window is in front. */
+toolbarview > .bottom-bar:backdrop > windowhandle {
+    filter: none;
+}
 /* The line goes on right under what's on top. */
 .pane toolbarview > .top-bar .collapse-spacing {
     padding-top: 0;

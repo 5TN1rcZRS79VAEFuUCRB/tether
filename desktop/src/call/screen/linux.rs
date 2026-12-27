@@ -66,7 +66,8 @@ pub async fn start(choice: Choice, mut outputs: Outputs) -> anyhow::Result<(Capt
         let source = std::fs::read_to_string(file)?;
         outputs.on_stall = None;
         let capture =
-            tokio::task::spawn_blocking(move || Capture::screen_from(source.trim(), true, None, outputs)).await??;
+            tokio::task::spawn_blocking(move || Capture::screen_from(source.trim(), true, Default::default(), outputs))
+                .await??;
         return Ok((capture, Session { portal: None, picked: None, app: None }));
     }
     if let Err(error) = ready_picker().await {

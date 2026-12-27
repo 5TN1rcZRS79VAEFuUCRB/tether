@@ -266,6 +266,8 @@ pub enum Update {
         /// What to tell the person, if it isn't obvious to them.
         why: Option<&'static str>,
     },
+    /// The game you share can't be shown to anyone the way it is now.
+    ScreenHidden,
     /// No video is sent for now, because the connection is too slow for it, or
     /// that it is again.
     TooSlow(bool),
@@ -906,6 +908,7 @@ impl Engine {
                 let _ = ended.try_send(Update::CaptureEnded { screen, why: None });
             }),
             on_stall: None,
+            on_hidden: Box::new(|| ()),
             wanted: Arc::downgrade(wanted),
         }
     }
@@ -930,13 +933,19 @@ impl Engine {
                 }
             }
         };
-        let shown = home.clone();
+        let (shown, hidden) = (home.clone(), home.clone());
         Outputs {
             on_preview: Box::new(move || {
                 let engine = shown.lock().unwrap().upgrade();
                 if let Some(engine) = engine {
                     let identity = engine.room.local_participant().identity().to_string();
                     let _ = engine.updates.try_send(Update::VideoFrame { identity, screen: true });
+                }
+            }),
+            on_hidden: Box::new(move || {
+                let engine = hidden.lock().unwrap().upgrade();
+                if let Some(engine) = engine {
+                    let _ = engine.updates.try_send(Update::ScreenHidden);
                 }
             }),
             on_end: Box::new(lost(true)),
