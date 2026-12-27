@@ -93,7 +93,7 @@ struct DetailsView: View {
         } message: { _ in
             Text("""
             They can't message or call you, and you won't see what they write in groups. They aren't told. \
-            You can unblock them in Account, under Blocked People.
+            You can unblock them in Settings, under Blocked People.
             """)
         }
         .alert("Rename Group", isPresented: $renaming) {
@@ -280,7 +280,7 @@ struct DetailsView: View {
                         .confirmationDialog("Block \(person.username)?", isPresented: $blocking, titleVisibility: .visible) {
                             Button("Block", role: .destructive) { act(then: gone) { try await client.block(userId: person.userId) } }
                         } message: {
-                            Text("They can't message or call you, and they aren't told. You can unblock them in Account, under Blocked People.")
+                            Text("They can't message or call you, and they aren't told. You can unblock them in Settings, under Blocked People.")
                         }
                 }
                 Button("Report…", sign: .messageSquareWarning, role: .destructive) {

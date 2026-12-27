@@ -23,9 +23,10 @@ final class CallTests: XCTestCase {
 
     func testAVideoIsNoBiggerThanItsShown() async throws {
         let video = try await callFrom(friendsKey: Self.key)
-        show(video, width: 100)
+        show(video, across: 300)
         try await waitFor("the smallest pictures", video) { $0.frameHeight == 180 }
-        show(video, width: 380)
+        // Even stretched as far as it may be, the middle one isn't enough for that.
+        show(video, across: 1140)
         // A busy Mac looks like a bad line to the server: then the bigger ones wait a while.
         try await waitFor("the biggest pictures", within: 90, video) { $0.frameHeight == 720 }
 
@@ -36,7 +37,7 @@ final class CallTests: XCTestCase {
         try await Task.sleep(for: .seconds(3))
         XCTAssertEqual(pictures(video), before)
         // It's back faster than anybody looks.
-        show(video, width: 100)
+        show(video, across: 300)
         let start = Date.now
         try await waitFor("pictures again", video) { UInt64($0.framesDecoded ?? 0) > before }
         XCTAssertLessThan(Date.now.timeIntervalSince(start), 3)
@@ -48,7 +49,7 @@ final class CallTests: XCTestCase {
 
     func testMediaWithAnotherKeyShows() async throws {
         let video = try await callFrom(friendsKey: Data(repeating: 8, count: 32))
-        show(video, width: 100)
+        show(video, across: 300)
         try await waitFor("the warning", within: 40) { self.said.last { !$0.decryption.isEmpty }?.decryption.first?.works == false }
     }
 
@@ -193,8 +194,9 @@ final class CallTests: XCTestCase {
 
     // MARK: What's seen
 
-    /// The video in a window, `width` points wide, or nothing.
-    private func show(_ video: RemoteVideoTrack?, width: CGFloat = 0) {
+    /// The video in a window, that many of the display's pixels wide, or nothing. An iPad has fewer of them to a point.
+    private func show(_ video: RemoteVideoTrack?, across: CGFloat = 0) {
+        let width = across / window.traitCollection.displayScale
         window.rootViewController = if let video {
             UIHostingController(rootView: SwiftUIVideoView(video, layoutMode: .fit).shows(video, fit: true).frame(width: width, height: width * 9 / 16))
         } else {

@@ -15,6 +15,8 @@ final class SignTests: XCTestCase {
         XCTAssertEqual(about("🎤 Voice message (0:03)"), ["mic", "Voice message (0:03)"])
         XCTAssertEqual(about("📎 packing list.pdf"), ["file-text", "packing list.pdf"])
         XCTAssertEqual(about("📞 Missed call"), ["phone-missed", "Missed call"])
+        XCTAssertEqual(about("📹 Missed video call"), ["phone-missed", "Missed video call"])
+        XCTAssertEqual(about("📞 Call · 2:03"), ["phone", "Call · 2:03"])
         XCTAssertEqual(about("📹 Video call · 12:30"), ["video", "Video call · 12:30"])
         // Somebody's own words stay as they are.
         XCTAssertNil(about("see you at 8"))

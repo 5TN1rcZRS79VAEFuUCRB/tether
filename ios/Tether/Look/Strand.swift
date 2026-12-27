@@ -12,7 +12,7 @@ enum Strand {
     static let face = 36.0
     static let sign = 30.0
     /// How far the middle of those is under the upper edge of their row, and that of a new day's mark.
-    static let faceAt = 35.0
+    static let faceAt = 37.0
     static let signAt = 30.0
     static let dayAt = 28.0
     /// How much room there is under the newest message.

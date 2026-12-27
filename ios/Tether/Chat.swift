@@ -336,7 +336,7 @@ struct ChatView: View {
         case .left:
             if let conversation { LeftBar(client: client, conversation: conversation, onDeleted: onClose) }
         default:
-            Composer(client: client, id: id, to: conversation?.title, people: conversation?.kind == .group ? conversation?.members ?? [] : [], replyingTo: $replyingTo, error: $error) {
+            Composer(client: client, id: id, to: conversation?.title, people: conversation?.kind == .group ? conversation?.members ?? [] : [], begun: !messages.isEmpty, replyingTo: $replyingTo, error: $error) {
                 if let last = messages.last(where: \.editable) {
                     replyingTo = nil
                     editing = last
@@ -1964,6 +1964,8 @@ private struct Composer: View {
     let to: String?
     /// Who can be mentioned.
     let people: [Person]
+    /// There's something in the chat already: then the line comes down to you.
+    let begun: Bool
     @Binding var replyingTo: Message?
     @Binding var error: String?
     /// Up on a keyboard, in an empty box: change your last message.
@@ -2012,10 +2014,12 @@ private struct Composer: View {
         .padding(.top, 4)
         .padding(.bottom, 8)
         .background(alignment: .topLeading) {
-            Rectangle().fill(mine.line)
-                .frame(width: Strand.thick)
-                .padding(.leading, Strand.x - Strand.thick / 2)
-                .padding(.bottom, 13 + Self.you / 2)
+            if begun {
+                Rectangle().fill(mine.line)
+                    .frame(width: Strand.thick)
+                    .padding(.leading, Strand.x - Strand.thick / 2)
+                    .padding(.bottom, 13 + Self.you / 2)
+            }
         }
         .onChange(of: replyingTo?.id) {
             keepDraft()

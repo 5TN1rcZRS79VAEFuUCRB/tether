@@ -25,7 +25,8 @@ extension Sign {
         guard let gap = words.firstIndex(of: " ") else { return nil }
         let rest = String(words[words.index(after: gap)...])
         let sign: Sign? = switch words[..<gap] {
-        case "📞", "📹" where rest.hasPrefix("Missed"): .phoneMissed
+        // Said for each: after a list, it would be about the last one only.
+        case "📞" where rest.hasPrefix("Missed"), "📹" where rest.hasPrefix("Missed"): .phoneMissed
         case "📞": .phone
         case "📹", "🎥": .video
         case "🎤": .mic
@@ -173,17 +174,16 @@ struct Avatar: View {
     let picture: UIImage?
 
     var body: some View {
-        Group {
+        let hue = Hues.of(name)
+        // Under a picture too: it may be see-through, and there's a line behind it.
+        hue.high.overlay {
             if let picture {
                 Image(uiImage: picture).resizable().scaledToFill()
             } else {
-                let hue = Hues.of(name)
-                hue.high.overlay {
-                    Text(faceOf(name: name).initials)
-                        .font(.fixed(size * 0.42, .semibold))
-                        .foregroundStyle(hue.line)
-                        .fixedSize()
-                }
+                Text(faceOf(name: name).initials)
+                    .font(.fixed(size * 0.42, .semibold))
+                    .foregroundStyle(hue.line)
+                    .fixedSize()
             }
         }
         .frame(width: size, height: size)
@@ -258,6 +258,7 @@ struct SearchField: View {
                 .submitLabel(.search)
                 .frame(maxHeight: .infinity)
                 .accessibilityAddTraits(.isSearchField)
+                .padding(.trailing, text.isEmpty ? 12 : 0)
             if !text.isEmpty {
                 SignButton("Clear", .x, across: 18, room: 40) { text = "" }.foregroundStyle(.dim)
             }

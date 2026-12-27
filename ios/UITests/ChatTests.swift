@@ -25,6 +25,13 @@ final class ChatTests: XCTestCase {
         }
     }
 
+    /// Nothing is in the message box any more. A busy Mac is behind with the keys that were pressed.
+    private func waitTillEmpty(_ message: XCUIElement, _ why: String = "", line: UInt = #line) {
+        let until = Date.now + 10
+        while !(message.value as? String ?? "").isEmpty, Date.now < until { usleep(200_000) }
+        XCTAssertEqual(message.value as? String ?? "", "", why, line: line)
+    }
+
     /// A tap near the top of the screen, where the system's own notices slide
     /// in over the app and take it ("Ready for Apple Intelligence").
     private func tapTop(_ button: XCUIElement) {
@@ -461,7 +468,7 @@ final class ChatTests: XCTestCase {
         XCTAssertEqual(message.value as? String, "not done yet")
         message.tap()
         message.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 12))
-        XCTAssertEqual(message.value as? String ?? "", "")
+        waitTillEmpty(message)
         sleep(1)
         app.terminate()
         app.launch()
@@ -856,7 +863,7 @@ final class ChatTests: XCTestCase {
         message.tap()
         message.typeText("hello from the iPhone")
         app.buttons["Send"].tap()
-        XCTAssertEqual(message.value as? String ?? "", "", "sending empties the box")
+        waitTillEmpty(message, "sending empties the box")
         // Bob accepts, then sends a text, a reply, a reaction, a picture and a voice message.
         wait(app.staticTexts["hi from bob"], 60)
         wait(app.staticTexts["answering you"], 60)
