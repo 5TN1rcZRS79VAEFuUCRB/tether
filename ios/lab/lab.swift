@@ -28,7 +28,7 @@ enum Try {
     }
 
     @MainActor
-    static func toEnd(_ animated: Bool, _ go: () -> Void) {
+    static func toEnd(_ animated: Bool, _ go: @escaping () -> Void) {
         count(animated ? "glides" : "jumps")
         if way == "G", animated {
             // Once what's new has its place.
@@ -125,7 +125,7 @@ func made(_ count: Int) -> [Message] {
 @main
 struct LabApp: App {
     init() {
-        Try.say("starts on \(UIDevice.current.systemName) \(UIDevice.current.systemVersion)")
+        Try.say("starts on iOS \(UIDevice.current.systemVersion)")
         Try.watch()
     }
 
@@ -448,7 +448,7 @@ struct Row: View {
     private var said: some View {
         HStack(alignment: .top, spacing: 0) {
             Group {
-                if message.heading { Circle().fill(.teal).frame(width: 36, height: 36).padding(.top, 3) } else { Color.clear.frame(height: 1) }
+                if message.heading { Circle().fill(.orange).frame(width: 36, height: 36).padding(.top, 3) } else { Color.clear.frame(height: 1) }
             }
             .frame(width: 56)
             VStack(alignment: .leading, spacing: 2) {
@@ -473,7 +473,7 @@ struct Row: View {
                 if timed || slow { Text("Sending…").font(.caption).transition(.opacity) }
             }
             .frame(maxWidth: 680, alignment: .leading)
-            .background { RoundedRectangle(cornerRadius: 9).fill(.teal).padding(.horizontal, -7).padding(.vertical, -3).opacity(0) }
+            .background { RoundedRectangle(cornerRadius: 9).fill(.orange).padding(.horizontal, -7).padding(.vertical, -3).opacity(0) }
             .offset(x: -pulled)
             Spacer(minLength: 0)
         }
