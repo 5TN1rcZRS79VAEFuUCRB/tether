@@ -53,6 +53,17 @@ final class CallTests: XCTestCase {
         try await waitFor("the warning", within: 40) { self.said.last { !$0.decryption.isEmpty }?.decryption.first?.works == false }
     }
 
+    /// Under somebody's moving picture there's only so much room, and in a drawing nothing else says so.
+    func testLongNamesAreCut() {
+        func wide(_ name: String) -> Double {
+            let tag = AtMost(width: 80) { Text(name).lineLimit(1) }.fixedSize()
+            return UIHostingController(rootView: tag).sizeThatFits(in: CGSize(width: 1000, height: 100)).width
+        }
+        XCTAssertLessThan(wide("al"), 40)
+        XCTAssertLessThanOrEqual(wide("somebody with a very long name"), 80)
+        XCTAssertGreaterThan(wide("somebody with a very long name"), 50)
+    }
+
     /// The line trembles with what's heard, and not with what the server says about it now and then.
     func testVoicesAreHeardAsTheyCome() async throws {
         // Without a microphone and a loudspeaker: this Mac has none. The app waits for CallKit otherwise.
