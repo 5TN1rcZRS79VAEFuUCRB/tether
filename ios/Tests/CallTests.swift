@@ -97,17 +97,18 @@ final class CallTests: XCTestCase {
         try await waitFor("silence again") { own.loudness == 0 && theirs.loudness == 0 }
     }
 
-    /// Out of the house: from Wi-Fi to mobile data. But not whenever something about the networks changes.
-    func testLeavingANetworkShows() {
-        var networks = Networks()
-        XCTAssertFalse(networks.became(["en0", "pdp_ip0"]), "the first")
-        XCTAssertFalse(networks.became(["en0"]), "mobile data rests")
-        XCTAssertFalse(networks.became([]), "none for a moment")
-        XCTAssertFalse(networks.became(["en0", "pdp_ip0"]), "the same as before")
-        XCTAssertTrue(networks.became(["pdp_ip0"]), "out of the house")
-        XCTAssertFalse(networks.became(["en0", "pdp_ip0"]), "home again, with mobile data still there")
-        XCTAssertFalse(networks.became([]), "none for a moment")
-        XCTAssertTrue(networks.became(["pdp_ip0"]), "out of the house after that")
+    /// Out of the house, from Wi-Fi to mobile data, and home again.
+    func testAnotherNetworkShows() {
+        var network = NetworkInUse()
+        XCTAssertFalse(network.became("en0"), "the first")
+        XCTAssertFalse(network.became("en0"), "the same")
+        XCTAssertFalse(network.became(nil), "none for a moment")
+        XCTAssertFalse(network.became("en0"), "the same as before")
+        XCTAssertTrue(network.became("pdp_ip0"), "out of the house")
+        XCTAssertFalse(network.became("pdp_ip0"), "just once")
+        XCTAssertTrue(network.became("en0"), "home again")
+        XCTAssertFalse(network.became(nil), "none for a moment")
+        XCTAssertTrue(network.became("pdp_ip0"), "out of the house after that")
     }
 
     func testTheCallGoesOnInAnotherNetwork() async throws {

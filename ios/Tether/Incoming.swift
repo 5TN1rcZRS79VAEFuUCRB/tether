@@ -73,16 +73,16 @@ extension EnvironmentValues {
     @Entry var enlarged = 1.0
 }
 
-/// The iPhone's networks, by their names.
-struct Networks {
-    private var last: [String] = []
+/// The network the iPhone uses, by its name.
+struct NetworkInUse {
+    private var name: String?
 
-    /// There are these now, the one that's used first. Says whether the one
-    /// that was used is gone and there's another.
-    mutating func became(_ now: [String]) -> Bool {
-        if now.isEmpty { return false }
-        defer { last = now }
-        return last.first.map { !now.contains($0) } ?? false
+    /// It's this one now, or none for the moment. Says whether it was another
+    /// one before.
+    mutating func became(_ now: String?) -> Bool {
+        guard let now else { return false }
+        defer { name = now }
+        return name != nil && name != now
     }
 }
 
@@ -94,8 +94,8 @@ final class Incoming {
     private static let log = Logger(subsystem: "xyz.t3500000.tether", category: "calls")
     private let room: Room
     private let watch = CallWatch()
-    private let network = NWPathMonitor()
-    private var networks = Networks()
+    private let networks = NWPathMonitor()
+    private var network = NetworkInUse()
     /// LiveKit takes one wish after the other.
     private var asking: Task<Void, Never>?
 
@@ -104,22 +104,27 @@ final class Incoming {
 
     init(_ room: Room) {
         self.room = room
-        network.pathUpdateHandler = { [weak self] path in
+        networks.pathUpdateHandler = { [weak self] path in
             MainActor.assumeIsolated {
-                guard let self, self.networks.became(path.status == .satisfied ? path.availableInterfaces.map(\.name) : []) else { return }
-                Self.log.info("another network")
+                // The one that's used comes first. A VPN goes over one of them.
+                let real = path.availableInterfaces.first { $0.type != .other && $0.type != .loopback }
+                guard let self, self.network.became(path.status == .satisfied ? real?.name : nil) else { return }
+                Self.log.info("in another network")
                 self.connectAgain()
             }
         }
-        network.start(queue: .main)
+        networks.start(queue: .main)
         Shown.changed = { [weak self] in self?.askForWhatIsShown() }
     }
 
-    deinit { network.cancel() }
+    deinit { networks.cancel() }
 
-    /// On the way out the iPhone goes from Wi-Fi to mobile data. The server
-    /// would go on sending to where it was for up to 12 seconds, so it's told
-    /// at once. (After a moment without any network LiveKit does that itself.)
+    /// On the way out the iPhone goes from Wi-Fi to mobile data, and the server
+    /// would go on sending to where it was for up to 12 seconds. On the way in
+    /// it's the other way round, and the server may go on over mobile data,
+    /// which goes to sleep after a while: 11 seconds of silence then. So the
+    /// server is told at once. (After a moment without any network LiveKit does
+    /// that itself.)
     func connectAgain() {
         guard room.connectionState == .connected else { return }
         Task { [room] in try? await room.debug_simulate(scenario: .quickReconnect) }
@@ -162,7 +167,7 @@ final class Incoming {
                 pair = statistics?.iceCandidatePair.first { $0.id == statistics?.transportStats?.selectedCandidatePairId } ?? pair
             }
         }
-        let path = network.currentPath
+        let path = networks.currentPath
         let care = watch.look(
             connection: CallConnection(
                 network: path.availableInterfaces.first?.name ?? "", connected: room.connectionState == .connected, saving: path.isConstrained,
