@@ -1,7 +1,6 @@
 package xyz.t3500000.tether.calls
 
 import com.twilio.audioswitch.AudioDevice
-import io.livekit.android.audio.ScreenAudioCapturer
 import io.livekit.android.room.Room
 import io.livekit.android.room.participant.ConnectionQuality
 import io.livekit.android.room.participant.Participant
@@ -102,7 +101,9 @@ class Call(
     val sharing = MutableStateFlow(false)
     var screen: SharedScreen? = null
     /** The sound of the phone's apps, while sharing. */
-    var screenSound: ScreenAudioCapturer? = null
+    var screenSound: AutoCloseable? = null
+    /** Sets how loud this phone's voice goes out. */
+    var volume: AutomaticVolume? = null
     /** This phone's connection can't take any video just now. */
     val tooSlow = MutableStateFlow(false)
     /** Identities whose media won't decrypt. */
@@ -132,7 +133,8 @@ class Call(
                 local = local,
                 screen = false,
                 video = (camera?.track as? VideoTrack)?.takeIf { camera.muted.not() },
-                muted = microphone == null || microphone.muted,
+                // Your own is also on while you're muted, for a shared screen's sound.
+                muted = if (local) !this.microphone.value else microphone == null || microphone.muted,
                 undecryptable = broken,
                 mirrored = local && frontCamera.value,
                 trouble = when (participant.connectionQuality) {

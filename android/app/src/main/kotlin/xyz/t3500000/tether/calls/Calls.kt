@@ -22,15 +22,14 @@ import android.os.Vibrator
 import android.os.VibratorManager
 import android.util.Log
 import android.widget.Toast
-import androidx.annotation.RequiresApi
 import androidx.core.content.ContextCompat
 import com.twilio.audioswitch.AudioDevice
+import io.livekit.android.AudioOptions
 import io.livekit.android.ConnectOptions
 import io.livekit.android.LiveKit
+import io.livekit.android.LiveKitOverrides
 import io.livekit.android.RoomOptions
-import io.livekit.android.audio.AudioBufferCallback
 import io.livekit.android.audio.AudioSwitchHandler
-import io.livekit.android.audio.ScreenAudioCapturer
 import io.livekit.android.e2ee.E2EEOptions
 import io.livekit.android.e2ee.E2EEState
 import io.livekit.android.events.DisconnectReason
@@ -41,14 +40,13 @@ import io.livekit.android.room.participant.AudioTrackPublishDefaults
 import io.livekit.android.room.participant.VideoTrackPublishDefaults
 import io.livekit.android.room.track.CameraPosition
 import io.livekit.android.room.track.CustomVideoPreset
-import io.livekit.android.room.track.LocalAudioTrack
+import io.livekit.android.room.track.LocalAudioTrackOptions
 import io.livekit.android.room.track.LocalVideoTrack
 import io.livekit.android.room.track.RemoteTrackPublication
 import io.livekit.android.room.track.Track
 import io.livekit.android.room.track.VideoCaptureParameter
 import io.livekit.android.room.track.VideoEncoding
 import io.livekit.android.room.track.screencapture.ScreenCaptureParams
-import java.nio.ByteBuffer
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -60,6 +58,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import livekit.org.webrtc.PeerConnection
 import livekit.org.webrtc.PeerConnectionFactory
+import livekit.org.webrtc.ScreenCapturerAndroid
 import xyz.t3500000.tether.Tether
 import xyz.t3500000.tether.core.CallJoin
 import xyz.t3500000.tether.core.ConversationKind
@@ -83,27 +82,10 @@ private const val REJOIN_SECONDS = 90L
 private const val REJOIN_TRY_SECONDS = 20L
 /** Getting in the first time: no more tries after this. */
 private const val JOIN_SECONDS = 20L
+/** Between muting and switching the microphone off. */
+private const val FADES_OUT_MILLISECONDS = 200L
 /** The notification Android shows while the screen is shared. */
 private const val SCREEN_NOTIFICATION = 2
-
-/**
- * Mixes the phone's app sound into what the microphone hears; while the
- * microphone is muted, only the app sound goes out.
- */
-@RequiresApi(Build.VERSION_CODES.Q)
-private class ScreenSound(private val screen: ScreenAudioCapturer, private val voice: () -> Boolean) : AudioBufferCallback {
-    override fun onBuffer(
-        buffer: ByteBuffer,
-        audioFormat: Int,
-        channelCount: Int,
-        sampleRate: Int,
-        bytesRead: Int,
-        captureTimeNs: Long,
-    ): Long {
-        if (!voice()) for (i in 0 until bytesRead) buffer.put(i, 0)
-        return screen.onBuffer(buffer, audioFormat, channelCount, sampleRate, bytesRead, captureTimeNs)
-    }
-}
 
 /** 1:05, or 1:02:05. */
 fun clock(milliseconds: Long): String {
@@ -332,6 +314,7 @@ class Calls(private val app: Application, val tether: Tether, private val scope:
         LiveKit.init(app)
         setSwitches()
         val keys = CallKeys(join.key, join.keyIndex.toInt())
+        val volume = AutomaticVolume { !call.microphone.value }
         val room = LiveKit.create(
             app,
             RoomOptions(
@@ -340,6 +323,8 @@ class Calls(private val app: Application, val tether: Tether, private val scope:
                 adaptiveStream = false,
                 dynacast = true,
                 e2eeOptions = E2EEOptions(keys), // AES-GCM, as on the desktop
+                // Ours instead of WebRTC's (AutomaticVolume).
+                audioTrackCaptureDefaults = LocalAudioTrackOptions(autoGainControl = false, highPassFilter = false),
                 // Fuller than the default (48 kbit/s), and without DTX, which
                 // thins quiet speech into comfort noise.
                 audioTrackPublishDefaults = AudioTrackPublishDefaults(audioBitrate = 64_000, dtx = false),
@@ -353,11 +338,13 @@ class Calls(private val app: Application, val tether: Tether, private val scope:
                     ),
                 ),
             ),
+            LiveKitOverrides(audioOptions = AudioOptions(audioProcessorOptions = volume.processors)),
         )
         call.keys = keys
         call.room = room
         val connection = connection()
         call.incoming = Incoming(app, scope, call, room, connection)
+        call.volume = volume
         if (call.over) {
             room.release()
             return
@@ -495,7 +482,7 @@ class Calls(private val app: Application, val tether: Tether, private val scope:
 
     private fun leaveRoom(call: Call) {
         val room = call.room ?: return
-        letGoOfScreen(call, room)
+        letGoOfScreen(call)
         call.room = null
         call.refresh()
         room.disconnect()
@@ -614,15 +601,17 @@ class Calls(private val app: Application, val tether: Tether, private val scope:
         call.microphone.value = on
         // Between two connections: joining again goes by this.
         if (room == null) return
-        if (call.screenSound != null) {
-            // The microphone track carries the screen's sound too, so it
-            // stays on; ScreenSound leaves the voice out while muted.
-            call.refresh()
-            return
-        }
+        call.refresh()
         scope.launch {
-            room.localParticipant.setMicrophoneEnabled(on)
-            call.keys?.encryptWithCurrentKey(room)
+            // AutomaticVolume leaves the voice out at once. If WebRTC stopped
+            // before that has gone out, the others would hear the rest of a
+            // word once the microphone is on again.
+            if (!on) delay(FADES_OUT_MILLISECONDS)
+            // The microphone track carries a shared screen's sound too, then it stays on.
+            if (call.microphone.value == on && call.screenSound == null) {
+                room.localParticipant.setMicrophoneEnabled(on)
+                call.keys?.encryptWithCurrentKey(room)
+            }
             call.refresh()
         }
     }
@@ -688,20 +677,14 @@ class Calls(private val app: Application, val tether: Tether, private val scope:
             toast("Allow the microphone in Settings to share your screen's sound too.")
             return
         }
-        val screen = room.localParticipant.getTrackPublication(Track.Source.SCREEN_SHARE)?.track ?: return
-        val capturer = runCatching { ScreenAudioCapturer.createFromScreenShareTrack(screen) }
-            .onFailure { Log.w("Tether", "couldn't capture the screen's sound", it) }
-            .getOrNull() ?: return
+        val screen = room.localParticipant.getTrackPublication(Track.Source.SCREEN_SHARE)?.track as? LocalVideoTrack
+        val permission = (screen?.capturer as? ScreenCapturerAndroid)?.mediaProjection ?: return
+        val sound = ScreenSound(permission)
+        call.volume?.beside = sound::next
+        call.screenSound = sound
         // The sound goes out mixed into the microphone track, so that has to
         // be on even if muted (muting then only leaves the voice out).
         room.localParticipant.setMicrophoneEnabled(true)
-        val microphone = room.localParticipant.getTrackPublication(Track.Source.MICROPHONE)?.track as? LocalAudioTrack
-        if (microphone == null) {
-            capturer.releaseAudioResources()
-            return
-        }
-        microphone.setAudioBufferCallback(ScreenSound(capturer) { call.microphone.value })
-        call.screenSound = capturer
     }
 
     fun stopScreenShare() {
@@ -710,7 +693,7 @@ class Calls(private val app: Application, val tether: Tether, private val scope:
         call.sharing.value = false
         val room = call.room ?: return
         scope.launch {
-            letGoOfScreen(call, room)
+            letGoOfScreen(call)
             runCatching { room.localParticipant.setScreenShareEnabled(false) }
             if (!call.microphone.value) room.localParticipant.setMicrophoneEnabled(false)
             call.refresh()
@@ -718,14 +701,12 @@ class Calls(private val app: Application, val tether: Tether, private val scope:
     }
 
     /** What there is besides its video while a screen is shared. */
-    private fun letGoOfScreen(call: Call, room: Room?) {
+    private fun letGoOfScreen(call: Call) {
         call.screen?.close()
         call.screen = null
-        val capturer = call.screenSound ?: return
+        call.volume?.beside = null
+        call.screenSound?.close()
         call.screenSound = null
-        (room?.localParticipant?.getTrackPublication(Track.Source.MICROPHONE)?.track as? LocalAudioTrack)
-            ?.setAudioBufferCallback(null)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) capturer.releaseAudioResources()
     }
 
     /** The speaker or the earpiece; with a headset, for when it's gone or isn't used. */
@@ -767,6 +748,8 @@ class Calls(private val app: Application, val tether: Tether, private val scope:
             scope.launch {
                 if (call.over || call.room !== room) return@launch
                 val before = call.outputs.value
+                // It has a microphone of its own, or the phone's sounds different with it.
+                if (call.output.value?.let { it.javaClass != device?.javaClass } == true) call.volume?.forget()
                 call.outputs.value = devices
                 call.output.value = device
                 darkenAtEar(device is AudioDevice.Earpiece)
@@ -836,7 +819,7 @@ class Calls(private val app: Application, val tether: Tether, private val scope:
         micBeforeDeafen = false
         CallService.stop(app)
         val room = call.room
-        letGoOfScreen(call, room)
+        letGoOfScreen(call)
         room?.disconnect()
         room?.release()
         val callId = call.callId

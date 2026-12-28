@@ -178,6 +178,14 @@ on the way. The database key is sealed by a key in the Android Keystore, so
 it never leaves the phone. Nor does the rest, then
 (`res/xml/data_extraction_rules.xml`): it would be of no use elsewhere.
 
+In calls, the phone itself or LiveKit's WebRTC takes echo and noise out of what
+the microphone hears. How loud a voice goes out is up to Tether
+(`calls/AutomaticVolume.kt`): WebRTC's own way for phones leaves quiet voices
+quiet, squeezes the others and makes deep ones thin. The sound of a shared
+screen (`calls/ScreenSound.kt`) comes after that, so that a game doesn't change
+the voice. Both go out in one track, which stays on while somebody who shares
+their screen is muted, only without the voice.
+
 It also changes one call inside LiveKit as it's packed into the app, for the
 order of a camera's sizes (`OrderSizes` in `app/build.gradle.kts`). If a new
 version of LiveKit does it another way, the build stops and says so.
