@@ -82,7 +82,7 @@ final class SmallWindow: NSObject {
             // The picture is back in Tether. If they came by tapping the
             // window, iOS closes it by itself.
             center.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.stop(after: .milliseconds(1500)) }
+                MainActor.assumeIsolated { self?.stop(after: .milliseconds(400)) }
             },
         ]
     }
@@ -107,7 +107,20 @@ final class SmallWindow: NSObject {
     func close() {
         tiles = []
         tile = nil
-        if open { stop() } else { controller = nil }
+        let way = ProcessInfo.processInfo.environment["TETHER_TEST_CLOSES"] ?? "stop"
+        NSLog("SMALLWIN close by \(way), open \(open) app \(UIApplication.shared.applicationState.rawValue)")
+        guard open else { return controller = nil }
+        switch way {
+        case "source": controller?.contentSource = nil
+        case "gone":
+            suspended = nil
+            controller = nil
+        case "both":
+            controller?.contentSource = nil
+            suspended = nil
+            controller = nil
+        default: stop()
+        }
     }
 
     private func prepare() {

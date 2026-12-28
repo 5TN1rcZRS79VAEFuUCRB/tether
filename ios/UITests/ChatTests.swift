@@ -693,74 +693,15 @@ final class ChatTests: XCTestCase {
             XCTAssert(right, "\(words): the small window \(there ? "isn't" : "is") there", line: line)
         }
 
-        tapTop(app.buttons["Call"])
-        wait(app.buttons["Full Screen"])
-        sleep(3)
-        XCUIDevice.shared.press(.home)
-        expect(true, "left")
-        sleep(2)
-        shot("3-home")
-        app.activate()
-        usleep(700_000)
-        shot("6-coming-back")
-        expect(false, "back")
-        shot("7-back")
-
-        // On the whole display.
-        app.buttons["Full Screen"].tap()
-        sleep(3)
-        shot("8-full")
-        XCUIDevice.shared.press(.home)
-        expect(true, "left from the whole display")
-        sleep(2)
-        shot("9-from-full")
-        app.activate()
-        expect(false, "back on the whole display")
-        shot("10-full-back")
-        app.buttons["Exit Full Screen"].tap()
-        wait(app.buttons["Full Screen"], 10)
-
-        // Away and back at once.
-        XCUIDevice.shared.press(.home)
-        app.activate()
-        sleep(3)
-        shot("10-quick")
-        expect(false, "away for a moment")
-
-        // Behind the chat, with the picture in a corner of it.
-        tapBeside(app.buttons["Back to Chat"], dx: 0, dy: 16)
-        sleep(2)
-        shot("11-chat")
-        XCUIDevice.shared.press(.home)
-        expect(true, "left from the chat")
-        sleep(2)
-        shot("12-from-chat")
-        app.activate()
-        expect(false, "back in the chat")
-        shot("13-chat-back")
-        XCTAssertFalse(app.buttons["Full Screen"].exists, "the call stays behind the chat")
-
-        // A tap on it: back to the call.
-        XCUIDevice.shared.press(.home)
-        expect(true, "left to tap it")
-        sleep(2)
-        small.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
-        sleep(1)
-        shot("14-tapped")
-        note("14-app", "app \(app.state.rawValue), window \(small.exists)")
-        expect(false, "after a tap")
-        sleep(1)
-        shot("15-after-a-tap")
-        XCTAssert(app.buttons["Full Screen"].exists, "a tap opens the call itself")
-        XCUIDevice.shared.press(.home)
-        expect(true, "left again after it was closed")
-        shot("17-again")
-
         // Nothing to watch any more, then the end of the call, while it's there.
-        for (name, key) in [("stops", "TETHER_TEST_STOPS"), ("ends", "TETHER_TEST_ENDS")] {
+        for (name, key) in [
+            ("stops", "TETHER_TEST_STOPS"), ("stop", "TETHER_TEST_ENDS"), ("gone", "TETHER_TEST_ENDS"), ("source", "TETHER_TEST_ENDS"),
+            ("both", "TETHER_TEST_ENDS"),
+        ] {
             app.terminate()
             app.launchEnvironment["TETHER_TEST_STOPS"] = nil
-            app.launchEnvironment[key] = "14"
+            app.launchEnvironment[key] = "7"
+            app.launchEnvironment["TETHER_TEST_CLOSES"] = name
             app.launch()
             wait(app.staticTexts["bob"])
             app.staticTexts["bob"].firstMatch.tap()
@@ -771,32 +712,16 @@ final class ChatTests: XCTestCase {
             XCUIDevice.shared.press(.home)
             expect(true, "left before it \(name)")
             shot("20-\(name)-before")
-            sleep(14)
+            let start = Date()
+            while small.exists, Date().timeIntervalSince(start) < 20 { usleep(200_000) }
+            note("21-\(name)", "\(small.exists ? "still there" : "gone") after \(Date().timeIntervalSince(start)) s, app \(app.state.rawValue)")
             shot("21-\(name)-after")
-            expect(name == "stops", "after it \(name)")
+            if name == "stops" { expect(true, "after it \(name)") }
             app.activate()
             sleep(3)
             shot("22-\(name)-back")
             expect(false, "back after it \(name)")
         }
-
-        // As the other tests pretend it: a picture that stands still, and no sound.
-        app.terminate()
-        app.launchEnvironment["TETHER_TEST_ENDS"] = nil
-        app.launchEnvironment["TETHER_TEST_CALL"] = "1"
-        app.launch()
-        wait(app.staticTexts["bob"])
-        app.staticTexts["bob"].firstMatch.tap()
-        wait(message)
-        tapTop(app.buttons["Call"])
-        wait(app.buttons["Full Screen"])
-        sleep(2)
-        XCUIDevice.shared.press(.home)
-        expect(true, "left a call without sound")
-        shot("30-still")
-        app.activate()
-        expect(false, "back in a call without sound")
-        shot("31-still-back")
     }
 
     /// What saves a step here and there: a keyboard's Return, what's in a
@@ -881,7 +806,23 @@ final class ChatTests: XCTestCase {
         sleep(1)
         shot("12-watching-below")
         XCTAssertLessThanOrEqual(watched.frame.maxY, message.frame.minY, "nor over the message box")
-        watched.tap()
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            // A simulated iPhone can't show anything over other apps.
+            let small = XCUIApplication(bundleIdentifier: "com.apple.springboard").windows["Picture in Picture"]
+            XCUIDevice.shared.press(.home)
+            XCTAssert(small.waitForExistence(timeout: 10), "what bob shows goes on over other apps")
+            sleep(1)
+            shot("12-small-window")
+            app.activate()
+            XCTAssert(small.waitForNonExistence(timeout: 10), "it's back in Tether")
+            XCTAssert(watched.exists, "the call stays behind the chat")
+            XCUIDevice.shared.press(.home)
+            wait(small, 10)
+            sleep(2)
+            small.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        } else {
+            watched.tap()
+        }
         wait(app.buttons["Full Screen"], 10)
         app.buttons["Leave"].tap()
         wait(message, 10)

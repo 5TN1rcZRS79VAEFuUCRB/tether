@@ -319,20 +319,24 @@ final class Calls: NSObject {
             if scene == "film" {
                 let session = AVAudioSession.sharedInstance()
                 do { try session.setCategory(.playAndRecord, mode: .videoChat); try session.setActive(true); NSLog("SMALLWIN sound on") } catch { NSLog("SMALLWIN no sound: \(error)") }
-                if let after = Double(ProcessInfo.processInfo.environment["TETHER_TEST_STOPS"] ?? "") {
-                    Task {
+                /// Some seconds after Tether is left.
+                func away(_ key: String, _ happens: @escaping @MainActor () -> Void) {
+                    guard let after = Double(ProcessInfo.processInfo.environment[key] ?? "") else { return }
+                    Task { @MainActor in
+                        while UIApplication.shared.applicationState != .background { try? await Task.sleep(for: .milliseconds(50)) }
+                        NSLog("SMALLWIN away, waiting for \(key)")
                         try? await Task.sleep(for: .seconds(after))
-                        NSLog("SMALLWIN the film stops")
-                        call.tiles = call.tiles.filter { !$0.screen }
-                        call.small.show(call.tiles)
+                        happens()
                     }
                 }
-                if let after = Double(ProcessInfo.processInfo.environment["TETHER_TEST_ENDS"] ?? "") {
-                    Task {
-                        try? await Task.sleep(for: .seconds(after))
-                        NSLog("SMALLWIN the call ends")
-                        finish(call, reason: nil, sendEnd: false)
-                    }
+                away("TETHER_TEST_STOPS") {
+                    NSLog("SMALLWIN the film stops")
+                    call.tiles = call.tiles.filter { !$0.screen }
+                    call.small.show(call.tiles)
+                }
+                away("TETHER_TEST_ENDS") { [self] in
+                    NSLog("SMALLWIN the call ends")
+                    finish(call, reason: nil, sendEnd: false)
                 }
             }
             return
