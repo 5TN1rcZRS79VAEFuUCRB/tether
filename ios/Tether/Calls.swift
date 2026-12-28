@@ -246,8 +246,8 @@ final class Calls: NSObject {
     private(set) var active: Call?
     /// Something to tell the person, such as "No answer."
     var notice: String?
-    /// How loud people's voices and shared screens play, by account. Kept
-    /// only while the app runs: written down, it would say whom you talk to.
+    /// How loud people's voices and shared screens play, by account: set since
+    /// the app started, or in earlier calls.
     private var volumes: [String: Double] = [:]
 
     @ObservationIgnored private unowned let model: AppModel
@@ -451,6 +451,8 @@ final class Calls: NSObject {
         call.room = room
         call.incoming = Incoming(room)
         call.listenToYou()
+        // Whatever was set since the app started stays: not all of it is remembered.
+        volumes.merge((try? model.client?.volumes()) ?? [:]) { set, _ in set }
         try await room.connect(url: join.url, token: join.token)
         if call.over {
             await room.disconnect()
@@ -671,9 +673,17 @@ final class Calls: NSObject {
         volumes[tile.userId + (tile.screen ? "/screen" : "")] ?? 1
     }
 
+    /// Play somebody, or the sound of the screen they share, this loud, also in the next calls.
     func setVolume(_ tile: Tile, _ volume: Double) {
-        volumes[tile.userId + (tile.screen ? "/screen" : "")] = volume
+        let whose = tile.userId + (tile.screen ? "/screen" : "")
+        volumes[whose] = volume
         applyVolumes()
+        guard let client = model.client else { return }
+        Task {
+            try? await Task.sleep(for: .milliseconds(500))
+            // Unless it's still on its way.
+            if volumes[whose] == volume { try? await offMain { try client.rememberVolume(whose: whose, volume: volume) } }
+        }
     }
 
     private func applyVolumes() {

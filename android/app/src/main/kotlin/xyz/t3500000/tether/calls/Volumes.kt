@@ -9,8 +9,7 @@ import kotlinx.coroutines.flow.update
 /**
  * How loud each person's voice and each person's shared screen play, as
  * set on their call tiles. Kept by account, so all of someone's devices
- * follow it, for as long as the app runs. It isn't written anywhere: a list
- * of whom you turned up or down would say whom you talk to.
+ * follow it, and remembered for the next calls.
  */
 object Volumes {
     /** As sent. */
@@ -21,19 +20,19 @@ object Volumes {
     /** Hearing nobody in the call (until it's over). */
     val deafened = MutableStateFlow(false)
 
-    /** (account, shared screen) to volume. */
-    val levels = MutableStateFlow<Map<Pair<String, Boolean>, Float>>(emptyMap())
+    /** What's been set since the app started, or was in earlier calls, by whose it is. */
+    val levels = MutableStateFlow<Map<String, Float>>(emptyMap())
 
-    /** Identities are "<user>:<device>". */
-    private fun person(identity: String) = identity.substringBefore(':')
+    /** Somebody's voice, or the sound of the screen they share. Identities are "<user>:<device>". */
+    fun whose(identity: String, screen: Boolean) = identity.substringBefore(':') + if (screen) "/screen" else ""
 
-    fun get(levels: Map<Pair<String, Boolean>, Float>, identity: String, screen: Boolean) =
-        levels[person(identity) to screen] ?: NORMAL
+    fun get(levels: Map<String, Float>, identity: String, screen: Boolean) = levels[whose(identity, screen)] ?: NORMAL
 
-    fun set(room: Room, identity: String, screen: Boolean, level: Float) {
-        levels.update { it + ((person(identity) to screen) to level.coerceIn(0f, LOUDEST)) }
-        apply(room)
-    }
+    fun set(identity: String, screen: Boolean, level: Float) =
+        levels.update { it + (whose(identity, screen) to level.coerceIn(0f, LOUDEST)) }
+
+    /** As in earlier calls. Whatever was set since the app started stays: not all of it is remembered. */
+    fun recall(earlier: Map<String, Double>) = levels.update { set -> earlier.mapValues { it.value.toFloat() } + set }
 
     /** Play everything in the room at the volumes set. */
     fun apply(room: Room) {

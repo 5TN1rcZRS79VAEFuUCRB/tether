@@ -852,6 +852,22 @@ impl Client {
         Ok(())
     }
 
+    pub(crate) fn drop_kept(&self, name: &str) -> Result<()> {
+        self.db().execute("DELETE FROM preferences WHERE name = ?1", [format!("app/{name}")])?;
+        Ok(())
+    }
+
+    /// All that's kept under a name that begins like this, by the rest of it.
+    pub(crate) fn all_kept(&self, name: &str) -> Result<Vec<(String, String)>> {
+        let name = format!("app/{name}");
+        let connection = self.db();
+        let mut statement = connection.prepare(
+            "SELECT substr(name, length(?1) + 1), value FROM preferences WHERE substr(name, 1, length(?1)) = ?1",
+        )?;
+        let kept = statement.query_map([name], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(kept.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// Say whether someone is using Tether on this device right now. While
     /// they are, the account's other devices don't notify them of messages.
     pub fn set_in_use(&self, in_use: bool) {

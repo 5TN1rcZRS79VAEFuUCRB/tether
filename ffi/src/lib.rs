@@ -474,6 +474,17 @@ impl TetherClient {
         Ok(self.client.look_at_picture(&id, &rgba)?)
     }
 
+    /// How loud to play those who aren't played as they're sent (1): 0 to 2,
+    /// by their account's id, and by "ID/screen" the screen they share.
+    pub fn volumes(&self) -> Result<HashMap<String, f64>, TetherError> {
+        Ok(self.client.volumes()?)
+    }
+
+    /// Play them this loud in the next calls. Nobody stays silent, though.
+    pub fn remember_volume(&self, whose: String, volume: f64) -> Result<(), TetherError> {
+        Ok(self.client.remember_volume(&whose, volume)?)
+    }
+
     pub async fn find_user(&self, username: String) -> Result<Person, TetherError> {
         Ok(call!(self, |client| client.find_user(&username))?.into())
     }

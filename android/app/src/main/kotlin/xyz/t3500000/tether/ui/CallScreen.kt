@@ -322,7 +322,7 @@ fun CallScreen(call: Call, calls: Calls, onHide: () -> Unit, onMessage: () -> Un
             val tile = tiles.firstOrNull { it.key == now.key }
             // They've left, or don't share their screen any more.
             if (tile == null || room == null) LaunchedEffect(Unit) { setting = null }
-            else VolumeCard(room, tile, now.beside) { setting = null }
+            else VolumeCard(calls, tile, now.beside) { setting = null }
         }
         if (choosing) OutputSheet(call, calls) { choosing = false }
     }
@@ -726,11 +726,11 @@ private fun Floating(
 
 /** Beside who it's about; a tap anywhere else puts it away. */
 @Composable
-private fun VolumeCard(room: Room, tile: Tile, beside: Rect, onDone: () -> Unit) {
+private fun VolumeCard(calls: Calls, tile: Tile, beside: Rect, onDone: () -> Unit) {
     BackHandler(onBack = onDone)
     val levels by Volumes.levels.collectAsStateWithLifecycle()
     val level = Volumes.get(levels, tile.identity, tile.screen)
-    fun set(to: Float) = Volumes.set(room, tile.identity, tile.screen, to)
+    fun set(to: Float) = calls.setVolume(tile, to)
     // Whose it is, where it's about their screen.
     val hue = Hues.of(if (tile.screen) tile.name.removeSuffix("'s screen") else tile.name)
     val clear = WindowInsets.safeDrawing

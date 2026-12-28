@@ -1,7 +1,7 @@
 mod common;
 
 use common::{fake_livekit, notices, server, sync_all, texts};
-use tether_core::{Client, ConversationKind, ConversationState, Error, Event, MessageBody};
+use tether_core::{Client, ConversationKind, ConversationState, Error, Event, MessageBody, volume_of};
 
 #[tokio::test(flavor = "multi_thread")]
 async fn direct_messages_reach_offline_devices() {
@@ -1021,6 +1021,28 @@ async fn pinned_chats_come_first_and_muting_is_remembered() {
     assert_eq!(alice.kept("open").unwrap(), None);
     alice.keep("open", &bob).unwrap();
     alice.keep("open", &carol).unwrap();
+    assert_eq!(alice.kept("open").unwrap(), Some(carol.clone()));
+
+    // Whoever was made louder or quieter in a call is so in the next one, too.
+    let volumes = || {
+        let mut volumes: Vec<_> = alice.volumes().unwrap().into_iter().collect();
+        volumes.sort_by(|a, b| a.0.cmp(&b.0));
+        volumes
+    };
+    let (bobs, screen) = (volume_of("bob", false), volume_of("bob", true));
+    alice.keep("volumes", "7").unwrap(); // something else
+    assert!(volumes().is_empty());
+    alice.remember_volume(&bobs, 0.95).unwrap();
+    alice.remember_volume(&bobs, 1.55).unwrap();
+    alice.remember_volume(&screen, 0.05f32.into()).unwrap();
+    alice.remember_volume("100%_", 9.0).unwrap();
+    assert_eq!(volumes(), [("100%_".to_owned(), 2.0), (bobs.clone(), 1.55), (screen.clone(), 0.05)]);
+    // Those who are heard as they're sent need no note, and nobody stays silent.
+    alice.remember_volume(&bobs, 1.0).unwrap();
+    assert_eq!(volumes(), [("100%_".to_owned(), 2.0), (screen.clone(), 0.05)]);
+    alice.remember_volume(&screen, 0.0).unwrap();
+    alice.remember_volume("100%_", f64::NAN).unwrap();
+    assert!(volumes().is_empty());
     assert_eq!(alice.kept("open").unwrap(), Some(carol.clone()));
 
     // Marked as unread, a chat stands out until it's read, without a number.

@@ -243,6 +243,7 @@ impl Calls {
             Ok(conversation) => conversation,
             Err(error) => return ui.toast(&error.to_string()),
         };
+        volume::recall(&ui.client);
         let me = ui.client.account();
         let window = CallWindow::new(
             &conversation.title,
@@ -291,10 +292,20 @@ impl Calls {
         active.window.connect_volume(clone!(
             #[weak]
             active,
+            #[weak]
+            ui,
             move |identity, screen, level| {
+                volume::set(identity, screen, level);
                 if let Some(engine) = active.engine.borrow().as_ref() {
-                    engine.set_volume(identity, screen, level);
+                    engine.volume_changed(identity, screen);
                 }
+                // For the next calls, once it stays like this.
+                let identity = identity.to_owned();
+                glib::timeout_add_local_once(Duration::from_millis(500), move || {
+                    if volume::get(&identity, screen) == level {
+                        volume::remember(&ui.client, &identity, screen);
+                    }
+                });
             }
         ));
         active.window.hang_up.connect_clicked(clone!(

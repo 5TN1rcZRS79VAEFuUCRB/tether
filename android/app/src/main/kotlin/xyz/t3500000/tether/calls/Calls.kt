@@ -50,11 +50,13 @@ import io.livekit.android.room.track.VideoEncoding
 import io.livekit.android.room.track.screencapture.ScreenCaptureParams
 import java.nio.ByteBuffer
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import livekit.org.webrtc.PeerConnection
 import livekit.org.webrtc.PeerConnectionFactory
@@ -361,6 +363,10 @@ class Calls(private val app: Application, val tether: Tether, private val scope:
             return
         }
         prepareSound(call, room)
+        client?.let { client ->
+            withContext(Dispatchers.IO) { runCatching { Volumes.recall(client.volumes()) } }
+                .onFailure { Log.w("Tether", "couldn't read the volumes of earlier calls", it) }
+        }
         scope.launch { room.events.collect { event -> onRoomEvent(call, event) } }
         room.connect(join.url, join.token, ConnectOptions(rtcConfig = connection))
         call.connected = true
@@ -559,6 +565,20 @@ class Calls(private val app: Application, val tether: Tether, private val scope:
             else -> Unit
         }
         call.refresh()
+    }
+
+    /** Play somebody, or the sound of the screen they share, this loud, also in the next calls. */
+    fun setVolume(tile: Tile, level: Float) {
+        Volumes.set(tile.identity, tile.screen, level)
+        activeState.value?.room?.let { Volumes.apply(it) }
+        val client = client ?: return
+        scope.launch {
+            delay(500)
+            // It's still on its way.
+            if (Volumes.get(Volumes.levels.value, tile.identity, tile.screen) != level) return@launch
+            withContext(Dispatchers.IO) { runCatching { client.rememberVolume(Volumes.whose(tile.identity, tile.screen), level.toDouble()) } }
+                .onFailure { Log.w("Tether", "couldn't remember a volume", it) }
+        }
     }
 
     /** The microphone was on when deafening muted it: undeafening turns it back on. */

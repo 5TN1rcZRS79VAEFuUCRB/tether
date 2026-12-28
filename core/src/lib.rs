@@ -36,6 +36,7 @@ mod sync;
 mod todo;
 mod update;
 mod views;
+mod volumes;
 
 pub use client::{Client, ClientConfig, PendingLink};
 pub use drafts::Draft;
@@ -47,6 +48,7 @@ pub use link::links;
 pub use payload::{Album, Attachment, LinkPreview};
 pub use tether_proto::Release;
 pub use views::*;
+pub use volumes::{LOUDEST_VOLUME, NORMAL_VOLUME, volume_of};
 
 /// Milliseconds since the Unix epoch.
 pub(crate) fn now_ms() -> i64 {

@@ -1243,10 +1243,9 @@ impl Engine {
         Ok(())
     }
 
-    /// How loud someone's voice (or their shared screen's sound) plays,
-    /// from 0 to [`volume::LOUDEST`]; all their devices follow it.
-    pub fn set_volume(&self, identity: &str, screen: bool, level: f64) {
-        volume::set(identity, screen, level);
+    /// Play someone's voice (or their shared screen's sound) as loud as it's
+    /// set now; all their devices follow it.
+    pub fn volume_changed(&self, identity: &str, screen: bool) {
         let level = self.level(identity, screen);
         for sound in self.sounds.lock().unwrap().iter() {
             if sound.screen == screen && volume::person(&sound.identity) == volume::person(identity) {

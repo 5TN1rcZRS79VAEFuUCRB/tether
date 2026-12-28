@@ -44,10 +44,11 @@
   gets into another network, the call goes on there within a second or two.
   During a call, Tether goes before games on Windows.
   Everybody hangs on one line, which moves with the voice of whoever is
-  talking. A shared screen gets the room by itself, and on a computer, what
-  you show sits in a corner you can drag it to. There, keys of your choice mute
-  and deafen you while a game has the keyboard. On Android, someone's picture
-  stays in a small window when you go to another app.
+  talking. You can turn each of them up or down for yourself, and they stay
+  like that in the next calls. A shared screen gets the room by itself, and on
+  a computer, what you show sits in a corner you can drag it to. There, keys of
+  your choice mute and deafen you while a game has the keyboard. On Android,
+  someone's picture stays in a small window when you go to another app.
 - **On the device**, everything is kept in a SQLCipher database whose key lives
   in the platform's key store.
 - **Notifications** say what a message says, show its photo and who it's from,
