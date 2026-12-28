@@ -14,7 +14,7 @@ settings:
 packages:
   LiveKit:
     url: https://github.com/livekit/client-sdk-swift.git
-    exactVersion: 2.20.1
+    exactVersion: 2.21.0
 targets:
   Tether:
     type: application

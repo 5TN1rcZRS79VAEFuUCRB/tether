@@ -433,7 +433,12 @@ final class Calls: NSObject {
             defaultAudioPublishOptions: AudioPublishOptions(encoding: AudioEncoding(maxBitrate: 64_000), dtx: false),
             adaptiveStream: false, dynacast: true,
             encryptionOptions: EncryptionOptions(keyProvider: keys, encryptionType: .gcm),
-            reportRemoteTrackStatistics: true
+            reportRemoteTrackStatistics: true,
+            // One connection for both directions, as on the desktop: so the
+            // iPhone chooses the way for both. With two, the server chose it
+            // for what you hear, sometimes mobile data although there was
+            // Wi-Fi, and kept to it when mobile data had gone: silence.
+            singlePeerConnection: true
         )
     }
 

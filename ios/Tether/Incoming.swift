@@ -73,6 +73,19 @@ extension EnvironmentValues {
     @Entry var enlarged = 1.0
 }
 
+/// The iPhone's networks, by their names.
+struct Networks {
+    private var last: [String] = []
+
+    /// There are these now, the one that's used first. Says whether the one
+    /// that was used is gone and there's another.
+    mutating func became(_ now: [String]) -> Bool {
+        if now.isEmpty { return false }
+        defer { last = now }
+        return last.first.map { !now.contains($0) } ?? false
+    }
+}
+
 /// Looks after what comes in during a call, as the core says: videos no bigger
 /// than they're shown and than the connection can take, so that the voices come
 /// through; and anew what has stopped for good.
@@ -82,6 +95,7 @@ final class Incoming {
     private let room: Room
     private let watch = CallWatch()
     private let network = NWPathMonitor()
+    private var networks = Networks()
     /// LiveKit takes one wish after the other.
     private var asking: Task<Void, Never>?
 
@@ -90,11 +104,26 @@ final class Incoming {
 
     init(_ room: Room) {
         self.room = room
+        network.pathUpdateHandler = { [weak self] path in
+            MainActor.assumeIsolated {
+                guard let self, self.networks.became(path.status == .satisfied ? path.availableInterfaces.map(\.name) : []) else { return }
+                Self.log.info("another network")
+                self.connectAgain()
+            }
+        }
         network.start(queue: .main)
         Shown.changed = { [weak self] in self?.askForWhatIsShown() }
     }
 
     deinit { network.cancel() }
+
+    /// On the way out the iPhone goes from Wi-Fi to mobile data. The server
+    /// would go on sending to where it was for up to 12 seconds, so it's told
+    /// at once. (After a moment without any network LiveKit does that itself.)
+    func connectAgain() {
+        guard room.connectionState == .connected else { return }
+        Task { [room] in try? await room.debug_simulate(scenario: .quickReconnect) }
+    }
 
     /// LiveKit has it now, for the first time or once more.
     func subscribed(_ publication: RemoteTrackPublication, of person: RemoteParticipant) {

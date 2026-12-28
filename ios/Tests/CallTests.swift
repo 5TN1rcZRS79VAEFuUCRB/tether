@@ -20,6 +20,7 @@ final class CallTests: XCTestCase {
     private var window: UIWindow!
     /// What `Incoming` has said so far.
     private var said: [CallCare] = []
+    private var reconnected = 0
 
     func testAVideoIsNoBiggerThanItsShown() async throws {
         let video = try await callFrom(friendsKey: Self.key)
@@ -94,6 +95,32 @@ final class CallTests: XCTestCase {
         try await waitFor("a hum") { own.loudness ?? 0 > 0.6 && theirs.loudness ?? 0 > 0.6 }
         filming?.cancel()
         try await waitFor("silence again") { own.loudness == 0 && theirs.loudness == 0 }
+    }
+
+    /// Out of the house: from Wi-Fi to mobile data. But not whenever something about the networks changes.
+    func testLeavingANetworkShows() {
+        var networks = Networks()
+        XCTAssertFalse(networks.became(["en0", "pdp_ip0"]), "the first")
+        XCTAssertFalse(networks.became(["en0"]), "mobile data rests")
+        XCTAssertFalse(networks.became([]), "none for a moment")
+        XCTAssertFalse(networks.became(["en0", "pdp_ip0"]), "the same as before")
+        XCTAssertTrue(networks.became(["pdp_ip0"]), "out of the house")
+        XCTAssertFalse(networks.became(["en0", "pdp_ip0"]), "home again, with mobile data still there")
+        XCTAssertFalse(networks.became([]), "none for a moment")
+        XCTAssertTrue(networks.became(["pdp_ip0"]), "out of the house after that")
+    }
+
+    func testTheCallGoesOnInAnotherNetwork() async throws {
+        let video = try await callFrom(friendsKey: Self.key)
+        show(video, across: 300)
+        try await waitFor("pictures", video) { $0.framesDecoded ?? 0 > 0 }
+        for time in 1...3 {
+            incoming.connectAgain()
+            try await waitFor("the call, time \(time)") { self.reconnected == time }
+            let before = pictures(video)
+            try await waitFor("pictures again, time \(time)", video) { UInt64($0.framesDecoded ?? 0) > before + 10 }
+        }
+        XCTAssertEqual(said.flatMap(\.stopped), [], "nothing had to be asked for anew")
     }
 
     func testWebRTCHasOurSwitchesToo() async throws {
@@ -242,6 +269,10 @@ final class CallTests: XCTestCase {
 }
 
 extension CallTests: RoomDelegate {
+    nonisolated func roomDidReconnect(_ room: Room) {
+        Task { @MainActor in reconnected += 1 }
+    }
+
     nonisolated func room(_ room: Room, participant: RemoteParticipant, didSubscribeTrack publication: RemoteTrackPublication) {
         Task { @MainActor in incoming.subscribed(publication, of: participant) }
     }
