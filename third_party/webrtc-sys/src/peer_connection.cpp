@@ -62,6 +62,17 @@ webrtc::PeerConnectionInterface::RTCConfiguration to_native_rtc_configuration(
   // often than this isn't possible.
   rtc_config.stable_writable_connection_ping_interval_ms = 480;
 
+  // Tether: when the computer or the phone got into another network, WebRTC
+  // went on sending over the path that was gone for three more seconds. While
+  // it looks for its way anew, a path that leaves two pings unanswered and
+  // has been silent for 0.4 seconds is given up. Not all the time: over a full
+  // connection answers take long, too, and nothing is sent over a path that
+  // was given up.
+  if (config.impatient) {
+    rtc_config.ice_unwritable_timeout = 400;
+    rtc_config.ice_unwritable_min_checks = 2;
+  }
+
   return rtc_config;
 }
 

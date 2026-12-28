@@ -456,6 +456,9 @@ struct SessionInner {
     /// resume settles (see [`RtcSession::finish_resume`]).
     resume_seen_identities: Mutex<Option<HashSet<ParticipantIdentity>>>,
 
+    /// Tether: the connection's settings while nothing is being resumed.
+    usual_rtc_config: Mutex<Option<RtcConfiguration>>,
+
     /// Test-only: drop incoming DISCONNECTED participant entries, simulating
     /// an SFU that fails to (re)deliver disconnect updates. Lets tests
     /// exercise the resume-time participant reconciliation deterministically.
@@ -728,6 +731,7 @@ impl RtcSession {
             packet_rx_state: Mutex::new(TtlMap::new(RELIABLE_RECEIVED_STATE_TTL)),
             participant_info,
             resume_seen_identities: Mutex::new(None),
+            usual_rtc_config: Mutex::new(None),
             #[cfg(feature = "__lk-e2e-test")]
             drop_disconnected_updates: Default::default(),
             dc_emitter,
@@ -1085,7 +1089,9 @@ impl RtcSession {
         snapshot: PcGenerationSnapshot,
         settle_delay: Duration,
     ) -> EngineResult<()> {
-        self.inner.wait_pc_reconnected_with_snapshot(snapshot, settle_delay).await
+        let result = self.inner.wait_pc_reconnected_with_snapshot(snapshot, settle_delay).await;
+        self.inner.configure_as_usual();
+        result
     }
 
     /// Ensure the publisher peer connection is connected and the data channel is open.
@@ -2600,10 +2606,12 @@ impl SessionInner {
 
         let rtc_config =
             make_rtc_config_reconnect(reconnect_response.clone(), self.options.rtc_config.clone());
-        self.publisher_pc.peer_connection().set_configuration(rtc_config.clone())?;
-        if let Some(ref sub_pc) = self.subscriber_pc {
-            sub_pc.peer_connection().set_configuration(rtc_config)?;
-        }
+        // Tether: until it's connected again, a path that doesn't answer is
+        // given up quickly.
+        let mut impatient = rtc_config.clone();
+        impatient.impatient = true;
+        self.configure(impatient)?;
+        *self.usual_rtc_config.lock() = Some(rtc_config);
 
         let ev = DataChannelEvent {
             kind: DataPacketKind::Reliable,
@@ -2614,6 +2622,22 @@ impl SessionInner {
         }
 
         Ok(reconnect_response)
+    }
+
+    fn configure(&self, rtc_config: RtcConfiguration) -> EngineResult<()> {
+        if let Some(ref sub_pc) = self.subscriber_pc {
+            sub_pc.peer_connection().set_configuration(rtc_config.clone())?;
+        }
+        self.publisher_pc.peer_connection().set_configuration(rtc_config)?;
+        Ok(())
+    }
+
+    /// Tether: back to how it was before [`Self::restart`].
+    fn configure_as_usual(&self) {
+        let Some(rtc_config) = self.usual_rtc_config.lock().take() else { return };
+        if let Err(error) = self.configure(rtc_config) {
+            log::warn!("couldn't put the connection's settings back: {error}");
+        }
     }
 
     fn pc_generation_snapshot(&self) -> PcGenerationSnapshot {

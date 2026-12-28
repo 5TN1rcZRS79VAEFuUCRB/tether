@@ -114,6 +114,12 @@ Each change is marked with a `Tether:` comment.
   whether it's still there (`to_native_rtc_configuration` in
   `src/peer_connection.cpp`): how long the answers take tells the app when the
   connection gets full.
+- `webrtc-sys`, `libwebrtc`, `livekit`: while a call is connected anew, a path
+  that doesn't answer is given up after 0.4 seconds
+  (`RtcConfiguration::impatient`; `src/peer_connection.{cpp,rs}`,
+  `libwebrtc/src/peer_connection_factory.rs`, `restart` and
+  `wait_pc_reconnected` in `livekit/src/rtc_engine/rtc_session.rs`). WebRTC
+  went on sending over a network that was gone for more than three seconds.
 - `webrtc-sys`: how much video is sent is decided by `VoicesFirst`
   (`include/livekit/voices_first.h`, `src/voices_first.cpp`,
   `src/peer_connection_factory.cpp`) on top of WebRTC's own control, so that

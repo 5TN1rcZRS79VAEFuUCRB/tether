@@ -60,6 +60,9 @@ pub struct RtcConfiguration {
     /// `enable_sctp_snap` RTCConfiguration field, so it must be set the same at
     /// PeerConnection creation and every set_configuration.
     pub enable_sctp_snap: bool,
+    /// Tether: give up a path that doesn't answer after 0.4 seconds, not after
+    /// five. For the moments in which the connection looks for its way anew.
+    pub impatient: bool,
 }
 
 impl Default for RtcConfiguration {
@@ -69,6 +72,7 @@ impl Default for RtcConfiguration {
             continual_gathering_policy: ContinualGatheringPolicy::GatherContinually,
             ice_transport_type: IceTransportsType::All,
             enable_sctp_snap: false,
+            impatient: false,
         }
     }
 }
