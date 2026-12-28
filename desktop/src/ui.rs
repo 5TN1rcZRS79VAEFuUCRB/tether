@@ -46,6 +46,7 @@ pub fn activate(application: &adw::Application, profile: Option<String>, backgro
     let window = adw::ApplicationWindow::builder().application(application).title("Tether").build();
     keep_focus_in_dialogs(&window);
     remember_size(&window, profile.as_deref());
+    notice_what_is_under_the_pointer(&window);
     let spinner = adw::Spinner::builder().width_request(px(32)).height_request(px(32)).build();
     let page = gtk::Overlay::builder().child(&spinner).build();
     window.set_content(Some(&page));
@@ -128,6 +129,22 @@ fn keep_focus_in_dialogs(window: &adw::ApplicationWindow) {
                 });
             }
         });
+    });
+}
+
+/// When something moves under a pointer that rests, GTK wants to look anew at
+/// what's there. But only Wayland makes it do so at once: elsewhere it waits
+/// for the mouse's next event. That can be a click, and the click went to what
+/// had been there before: the first one on a call that was just coming in did
+/// nothing.
+fn notice_what_is_under_the_pointer(window: &adw::ApplicationWindow) {
+    window.connect_realize(|window| {
+        if gtk::prelude::WidgetExt::display(window).backend().is_wayland() {
+            return;
+        }
+        if let Some(clock) = window.frame_clock() {
+            clock.connect_layout(|clock| clock.request_phase(gdk::FrameClockPhase::FLUSH_EVENTS));
+        }
     });
 }
 
