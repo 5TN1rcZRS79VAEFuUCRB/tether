@@ -139,10 +139,13 @@ picture, or without one a colour that goes with their name
 (`core/src/hue.rs`); the rest is dark and the same for everyone, in
 `desktop/data/style.css`.
 
-On computers, whatever moves is painted with `look::moving_line`. GTK keeps the
+On computers, `desktop/src/look/moving.rs` paints whatever moves. GTK keeps the
 shape of every path it has drawn for half a minute and longer, so a line that
-sways would fill gigabytes. Clippy allows GTK's own way only where it's the very
-same path each time (`desktop/clippy.toml`).
+sways would fill gigabytes. A `Moving` paints its lines anew for each frame,
+several times as fast as GTK does. What only turns or goes elsewhere, as the
+knots do, is a `Still`: painted once, and then moved by the graphics card. Clippy
+allows GTK's own way only where it's the very same path each time
+(`desktop/clippy.toml`).
 
 The icon is a letter t whose bar is a line tied round it with a clove hitch.
 `design/icons/mark.mjs` draws it, `draw.mjs` writes it for Linux together with

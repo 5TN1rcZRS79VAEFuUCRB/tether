@@ -8,8 +8,7 @@ use super::{
     Hue, STEP, Shade,
     line::{Line, Point, Rows, Seat, Tied},
     moves,
-    moving::{Ink, moving_line, ring},
-    stroke,
+    moving::{Ink, Moving, around, ring},
 };
 use crate::{pictures, zoom::px};
 
@@ -205,11 +204,12 @@ mod imp {
             let obj = self.obj();
             let shown = self.shown.borrow();
             let there = || shown.iter().filter(|shown| shown.button.is_child_visible());
+            let mut moving = Moving::default();
             for shown in there() {
-                self.draw_ring(snapshot, &shown.mate);
+                self.draw_ring(snapshot, &mut moving, &shown.mate);
                 obj.snapshot_child(&shown.button, snapshot);
             }
-            self.line.borrow_mut().draw(snapshot);
+            self.line.borrow_mut().draw(&*obj, snapshot, moving);
             for shown in there() {
                 obj.snapshot_child(&shown.tag, snapshot);
             }
@@ -219,11 +219,11 @@ mod imp {
             {
                 let line = self.line.borrow();
                 let (thick, colour) = (line.thick, hue.line());
-                let (_, area) = (0, hanging.compute_bounds(&*obj).unwrap_or(graphene::Rect::zero()));
-                let builder = gsk::PathBuilder::new();
-                builder.move_to(from.0 as f32, from.1 as f32);
-                builder.line_to(area.x() + area.width() / 2.0, area.y() + 4.0);
-                moving_line(snapshot, &builder.to_path(), &stroke((thick * 0.7) as f32), Ink::One(colour));
+                let area = hanging.compute_bounds(&*obj).unwrap_or(graphene::Rect::zero());
+                let to = (f64::from(area.x() + area.width() / 2.0), f64::from(area.y() + 4.0));
+                let mut moving = Moving::default();
+                moving.line(vec![from, to], thick * 0.7, Ink::One(colour));
+                moving.show(&*obj, snapshot);
                 let round = (thick * 0.95) as f32;
                 let dot = graphene::Rect::new(from.0 as f32 - round, from.1 as f32 - round, round * 2.0, round * 2.0);
                 snapshot.push_rounded_clip(&gsk::RoundedRect::from_rect(dot, round));
@@ -328,17 +328,16 @@ mod imp {
             }
         }
 
-        fn draw_ring(&self, snapshot: &gtk::Snapshot, mate: &Mate) {
+        fn draw_ring(&self, snapshot: &gtk::Snapshot, moving: &mut Moving, mate: &Mate) {
             let line = self.line.borrow();
             let Some(place) = line.place(&mate.id) else { return };
             let across = place.width * place.scale;
             if mate.room {
-                let stroke = stroke(px(2) as f32);
-                stroke.set_dash(&[px(6) as f32, px(5) as f32]);
-                let builder = gsk::PathBuilder::new();
-                let middle = graphene::Point::new(place.at.0 as f32, place.at.1 as f32);
-                builder.add_circle(&middle, (across / 2.0 - 1.0).max(0.0) as f32);
-                moving_line(snapshot, &builder.to_path(), &stroke, Ink::One(Shade::Faint.rgba()));
+                let (thick, half) = (f64::from(px(2)), (across / 2.0 - 1.0).max(0.0));
+                let circle = around((place.at.0 - half, place.at.1 - half), (half * 2.0, half * 2.0), half);
+                // As many at every size it has on its way.
+                let dashes = ((f64::from(px(6)) - thick) * place.scale, (f64::from(px(5)) + thick) * place.scale);
+                moving.dashes(&circle, dashes, thick, Ink::One(Shade::Faint.rgba()));
                 return;
             }
             // Whoever talks has a shine around them.

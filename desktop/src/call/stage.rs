@@ -13,7 +13,7 @@ use adw::{prelude::*, subclass::prelude::*};
 use gtk::{glib, graphene, gsk};
 
 use crate::{
-    look::{self, Hue, Line, Rows, STEP, Seat, Shade, Tied},
+    look::{self, Hue, Ink, Line, Moving, Rows, STEP, Seat, Shade, Tied},
     zoom::{px, zoom},
 };
 
@@ -645,18 +645,23 @@ mod imp {
             let spots = self.spots.borrow();
             let there = || members.iter().zip(spots.iter()).filter_map(|(member, spot)| Some((member, (*spot)?)));
             let on_line = there().any(|(_, spot)| spot.tied.is_some());
+            let mut moving = Moving::default();
             for (member, spot) in there().filter(|(_, spot)| !spot.floating) {
-                self.draw_ring(snapshot, member, &spot);
+                self.draw_ring(snapshot, &mut moving, member, &spot);
                 stage.snapshot_child(&member.tile, snapshot);
             }
             if on_line {
-                self.line.borrow_mut().draw(snapshot);
+                self.line.borrow_mut().draw(&*stage, snapshot, moving);
+            } else {
+                moving.show(&*stage, snapshot);
             }
             for (member, _) in there().filter(|(_, spot)| !spot.floating) {
                 member.widgets().skip(1).for_each(|widget| stage.snapshot_child(widget, snapshot));
             }
             for (member, spot) in there().filter(|(_, spot)| spot.floating) {
-                self.draw_ring(snapshot, member, &spot);
+                let mut moving = Moving::default();
+                self.draw_ring(snapshot, &mut moving, member, &spot);
+                moving.show(&*stage, snapshot);
                 member.widgets().for_each(|widget| stage.snapshot_child(widget, snapshot));
             }
         }
@@ -727,7 +732,7 @@ mod imp {
             self.now.replace(now);
         }
 
-        fn draw_ring(&self, snapshot: &gtk::Snapshot, member: &Member, spot: &Spot) {
+        fn draw_ring(&self, snapshot: &gtk::Snapshot, moving: &mut Moving, member: &Member, spot: &Spot) {
             let zoom = zoom();
             let thick = spot.edges().0 * zoom;
             if thick <= 0.0 {
@@ -747,15 +752,15 @@ mod imp {
                 border(place.within(-wide), wide + 1.0, colour.with_alpha(0.28));
             }
             if member.away {
-                let builder = gsk::PathBuilder::new();
-                builder.add_rounded_rect(&gsk::RoundedRect::from_rect(
-                    place.within(thick / 2.0).rect(),
-                    (place.height / 2.0) as f32,
-                ));
-                let stroke = look::stroke(thick as f32 * 0.8);
-                stroke.set_line_cap(gsk::LineCap::Round);
-                stroke.set_dash(&[0.1, thick as f32 * 2.2]);
-                look::moving_line(snapshot, &builder.to_path(), &stroke, look::Ink::One(colour.with_alpha(0.6)));
+                // None while there's only room for one.
+                if place.width <= thick {
+                    return;
+                }
+                // As many dots at every size it has on its way.
+                let gap = thick * 2.2 * place.width / spot.place.width.max(1.0);
+                let edge = place.within(thick / 2.0);
+                let edge = look::around((edge.x, edge.y), (edge.width, edge.height), place.height / 2.0);
+                moving.dashes(&edge, (0.0, gap), thick * 0.8, Ink::One(colour.with_alpha(0.6)));
                 return;
             }
             border(place, thick, colour);

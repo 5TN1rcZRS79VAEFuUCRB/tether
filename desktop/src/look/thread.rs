@@ -6,7 +6,8 @@ use gtk::{gdk, glib, graphene, gsk, prelude::*};
 
 use super::{
     Hue, STEP, Shade,
-    moving::{Ink, lasting_line, moving_line},
+    line::Point,
+    moving::{Ink, Moving, along, lasting_line},
 };
 use crate::{pictures, zoom::px};
 
@@ -318,7 +319,8 @@ mod imp {
     };
 
     use super::{
-        Bead, Hue, Ink, LINE, MOVING, READER, Shade, Shape, THICK, WIDEST, lasting_line, moving_line, point, px, stroke,
+        Bead, Hue, Ink, LINE, MOVING, Moving, Point, READER, Shade, Shape, THICK, WIDEST, along, lasting_line, point,
+        px, stroke,
     };
     use adw::subclass::prelude::*;
     use gtk::{glib, graphene, gsk, prelude::*};
@@ -522,25 +524,15 @@ mod imp {
             (from, to): (f64, f64),
             aside: f64,
             trembles: Option<f64>,
-        ) -> (gsk::Path, Ink) {
+        ) -> ([Point; 4], Ink) {
             let x = f64::from(px(LINE));
             let long = to - from;
-            let builder = gsk::PathBuilder::new();
-            builder.move_to(x as f32, from as f32);
             let (upper, lower) = match trembles {
                 Some(aside) => (aside, -aside * 0.6),
                 None => (aside * 1.33, aside * 1.33),
             };
-            builder.cubic_to(
-                (x + upper) as f32,
-                (from + long * 0.3) as f32,
-                (x + lower) as f32,
-                (to - long * 0.3) as f32,
-                x as f32,
-                to as f32,
-            );
-            let ink = Ink::between(((x, a.y), a.hue.line()), ((x, b.y), b.hue.line()));
-            (builder.to_path(), ink)
+            let curve = [(x, from), (x + upper, from + long * 0.3), (x + lower, to - long * 0.3), (x, to)];
+            (curve, Ink::between(((x, a.y), a.hue.line()), ((x, b.y), b.hue.line())))
         }
 
         fn draw_line(&self, snapshot: &gtk::Snapshot) {
@@ -558,7 +550,8 @@ mod imp {
             let now = obj.frame_clock().map_or(0, |clock| clock.frame_time());
             let waves = self.waves.borrow();
             let trembling = self.trembling.borrow().is_some();
-            let stroke = stroke(THICK * px(100) as f32 / 100.0);
+            let thick = f64::from(THICK * px(100) as f32 / 100.0);
+            let mut moving = Moving::default();
             for (at, pair) in places.windows(2).enumerate() {
                 let (a, b) = (pair[0], pair[1]);
                 if b.y < top - 20.0 || a.y > bottom + 20.0 || b.y - a.y < 1.0 {
@@ -587,15 +580,16 @@ mod imp {
                 let trembles = (trembling && last).then(|| aside + (now as f64 / 90_000.0).sin() * 2.6);
                 if still && trembles.is_none() && long_here == long {
                     let node = drawn[at].get_or_insert_with(|| {
-                        let (path, ink) = Self::piece((a, b), (a.y, b.y), aside, None);
-                        lasting_line(&path, &stroke, ink).unwrap_or_else(|| gsk::ContainerNode::new(&[]).upcast())
+                        let (curve, ink) = Self::piece((a, b), (a.y, b.y), aside, None);
+                        lasting_line(curve, thick, ink).unwrap_or_else(|| gsk::ContainerNode::new(&[]).upcast())
                     });
                     snapshot.append_node(&*node);
                 } else {
-                    let (path, ink) = Self::piece((a, b), (from, to), aside, trembles);
-                    moving_line(snapshot, &path, &stroke, ink);
+                    let (curve, ink) = Self::piece((a, b), (from, to), aside, trembles);
+                    moving.line(along(curve), thick, ink);
                 }
             }
+            moving.show(&*obj, snapshot);
         }
     }
 

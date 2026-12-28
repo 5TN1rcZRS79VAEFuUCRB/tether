@@ -4,14 +4,17 @@
 //! the widgets with the pictures (`rope.rs`, and the stage of a call) say
 //! where everybody belongs.
 
-use std::time::{Duration, Instant};
+use std::{
+    collections::HashMap,
+    time::{Duration, Instant},
+};
 
-use gtk::{gdk, graphene, gsk, prelude::*};
+use gtk::{cairo, gdk, graphene, prelude::*};
 
 use super::{
     Hue,
-    knot::{Hitch, hitch},
-    moving::{Ink, moving, moving_line},
+    knot::hitch,
+    moving::{Ink, Moving, Still, along, scale_of},
 };
 
 pub type Point = (f64, f64);
@@ -114,8 +117,10 @@ pub struct Line {
     pub thick: f64,
     pub slack: f64,
     /// Behind it, for the gaps in the knots.
-    pub ground: gdk::RGBA,
-    hitch: Option<(f64, Hitch)>,
+    ground: gdk::RGBA,
+    /// The knot in everybody's colour, for a line that's this thick, on a
+    /// screen of that scale.
+    painted: (f64, f64, HashMap<Hue, Option<Still>>),
     time: f64,
     size: Point,
 }
@@ -123,11 +128,11 @@ pub struct Line {
 const START: &str = "\u{1}";
 const END: &str = "\u{2}";
 
-fn length((x, y): Point) -> f64 {
+pub(super) fn length((x, y): Point) -> f64 {
     x.hypot(y)
 }
 
-fn mix(a: f64, b: f64, part: f64) -> f64 {
+pub(super) fn mix(a: f64, b: f64, part: f64) -> f64 {
     a + (b - a) * part
 }
 
@@ -137,7 +142,16 @@ pub(super) fn point((x, y): Point) -> graphene::Point {
 
 impl Line {
     pub fn new(thick: f64, slack: f64, ground: gdk::RGBA) -> Self {
-        Self { knots: Vec::new(), links: Vec::new(), thick, slack, ground, hitch: None, time: 0.0, size: (0.0, 0.0) }
+        Self {
+            knots: Vec::new(),
+            links: Vec::new(),
+            thick,
+            slack,
+            ground,
+            painted: Default::default(),
+            time: 0.0,
+            size: (0.0, 0.0),
+        }
     }
 
     fn find(&self, id: &str) -> Option<&Knot> {
@@ -526,92 +540,103 @@ impl Line {
         hue.map_or(gdk::RGBA::WHITE, Hue::line)
     }
 
-    /// The pieces of the line, and round what they're tied to, the knots.
-    pub fn draw(&mut self, snapshot: &gtk::Snapshot) {
-        if self.hitch.as_ref().is_none_or(|(thick, _)| *thick != self.thick) {
-            self.hitch = Some((self.thick, hitch(self.thick, self.thick)));
-        }
+    /// The pieces of the line, with whatever else moves, and round what they're
+    /// tied to, the knots.
+    pub fn draw(&mut self, widget: &impl IsA<gtk::Widget>, snapshot: &gtk::Snapshot, mut moving: Moving) {
         for at in 0..self.links.len() {
-            self.draw_piece(snapshot, at);
+            self.draw_piece(&mut moving, at);
         }
-        for at in 0..self.links.len() {
-            self.draw_knot(snapshot, at, at);
-            self.draw_knot(snapshot, at, at + 1);
+        moving.show(widget, snapshot);
+        let (thick, scale) = (self.thick, scale_of(widget));
+        if (self.painted.0, self.painted.1) != (thick, scale) {
+            self.painted = (thick, scale, HashMap::new());
+        }
+        for (link, who) in (0..self.links.len()).flat_map(|link| [(link, link), (link, link + 1)]) {
+            let Some((hue, at, angle, size)) = self.tied(link, who) else { continue };
+            let ground = self.ground;
+            let knot = self.painted.2.entry(hue).or_insert_with(|| {
+                let painted = paint_knot(thick, hue.line(), ground, scale);
+                painted.inspect_err(|error| tracing::debug!("can't paint a knot: {error}")).ok()
+            });
+            if let Some(knot) = knot {
+                knot.show(snapshot, at, angle, size);
+            }
         }
     }
 
-    fn draw_piece(&self, snapshot: &gtk::Snapshot, at: usize) {
+    fn draw_piece(&self, moving: &mut Moving, at: usize) {
         let (a, b) = (&self.knots[at], &self.knots[at + 1]);
         let there = if b.end { a.grown } else { b.grown + 0.1 }.clamp(0.0, 1.0);
+        if there == 0.0 {
+            return;
+        }
         let (from, to) = self.tips(at, false);
-        let builder = gsk::PathBuilder::new();
-        builder.move_to(from.0 as f32, from.1 as f32);
-        let loud = a.loud.max(b.loud) > 0.02;
-        if loud || there < 1.0 {
+        let mut points = if a.loud.max(b.loud) > 0.02 {
             let far = length((to.0 - from.0, to.1 - from.1));
-            let count = if loud { (far / 3.0).clamp(48.0, 170.0) } else { 36.0 };
-            let points = self.points(at, count as usize);
-            let until = (count * there).round() as usize;
-            if until < 1 {
-                return;
-            }
-            for point in &points[1..=until.min(points.len() - 1)] {
-                builder.line_to(point.0 as f32, point.1 as f32);
-            }
+            self.points(at, (far / 3.0).clamp(48.0, 170.0) as usize)
         } else {
             let (one, two) = self.bends(at, from, to);
-            builder.cubic_to(one.0 as f32, one.1 as f32, two.0 as f32, two.1 as f32, to.0 as f32, to.1 as f32);
-        }
-        let stroke = super::stroke(self.thick as f32);
-        stroke.set_line_cap(gsk::LineCap::Round);
-        stroke.set_line_join(gsk::LineJoin::Round);
-        let (mut one, mut other) = (self.colour(at, at + 1), self.colour(at + 1, at));
-        if a.who.away || b.who.away {
-            stroke.set_dash(&[0.1, self.thick as f32 * 2.6]);
-            (one, other) = (one.with_alpha(one.alpha() * 0.5), other.with_alpha(other.alpha() * 0.5));
+            along([from, one, two, to])
+        };
+        // It comes from one of them and grows towards the other.
+        let until = there * (points.len() - 1) as f64;
+        if let [one, two, ..] = points[until as usize..] {
+            points.truncate(until as usize + 1);
+            points.push((mix(one.0, two.0, until.fract()), mix(one.1, two.1, until.fract())));
         }
         // Near each of them it's all in their colour.
         let on = |part: f64| (mix(from.0, to.0, part), mix(from.1, to.1, part));
-        moving_line(snapshot, &builder.to_path(), &stroke, Ink::between((on(0.12), one), (on(0.88), other)));
+        let ink = |alpha: f32| {
+            let of = |at: usize, other: usize| {
+                let colour = self.colour(at, other);
+                colour.with_alpha(colour.alpha() * alpha)
+            };
+            Ink::between((on(0.12), of(at, at + 1)), (on(0.88), of(at + 1, at)))
+        };
+        if a.who.away || b.who.away {
+            moving.dashes(&points, (0.0, self.thick * 2.6), self.thick, ink(0.5));
+        } else {
+            moving.line(points, self.thick, ink(1.0));
+        }
     }
 
-    /// Where a piece meets somebody, it's tied to the ring round them.
-    fn draw_knot(&self, snapshot: &gtk::Snapshot, link: usize, who: usize) {
+    /// Where a piece meets somebody, it's tied to the ring round them: in
+    /// their colour, where, which way it's turned, and how large it is.
+    fn tied(&self, link: usize, who: usize) -> Option<(Hue, Point, f64, f64)> {
         let knot = &self.knots[who];
-        let Some((_, hitch)) = &self.hitch else { return };
-        if knot.end || knot.who.away || knot.grown <= 0.75 || knot.who.hue.is_none() {
-            return;
+        if knot.end || knot.who.away || knot.grown <= 0.75 {
+            return None;
         }
         let (from, to) = self.tips(link, false);
         let (at, side) = if link == who { (from, knot.seat.out) } else { (to, knot.seat.into) };
         let angle =
             if knot.seat.height.is_none() { (at.1 - knot.at.1).atan2(at.0 - knot.at.0) } else { side.1.atan2(side.0) };
-        let scale = ((knot.grown - 0.75) * 4.0).min(1.0);
         let half = self.thick / 2.0;
         let middle = (at.0 - angle.cos() * half, at.1 - angle.sin() * half);
-        let (wide, high) = (self.thick + 1.2, f64::from(hitch.half));
-        // Whichever way it's turned, with the gap around it.
-        let reach = high.hypot(self.thick * 1.05 + f64::from(hitch.gap)) * scale;
-        let (corner, side) = ((middle.0 - reach, middle.1 - reach), (reach * 2.0) as f32);
-        let area = graphene::Rect::new(corner.0 as f32, corner.1 as f32, side, side);
-        moving(snapshot, &area, |cairo| {
-            cairo.translate(middle.0, middle.1);
-            cairo.rotate(angle);
-            cairo.scale(scale, scale);
-            cairo.set_source_color(&self.ground);
-            cairo.rectangle(-wide / 2.0, -high, wide, high * 2.0);
-            cairo.fill()?;
-            super::stroke(hitch.gap * 2.0).to_cairo(cairo);
-            for piece in &hitch.pieces {
-                piece.to_cairo(cairo);
-                cairo.set_source_color(&self.ground);
-                cairo.stroke_preserve()?;
-                cairo.set_source_color(&self.colour(who, who));
-                cairo.fill()?;
-            }
-            Ok(())
-        });
+        Some((knot.who.hue?, middle, angle, ((knot.grown - 0.75) * 4.0).min(1.0)))
     }
+}
+
+/// The knot, with gaps around all its parts.
+fn paint_knot(thick: f64, colour: gdk::RGBA, ground: gdk::RGBA, scale: f64) -> Result<Still, cairo::Error> {
+    let hitch = hitch(thick, thick);
+    let (wide, high) = (thick + 1.2, f64::from(hitch.half));
+    let area = (thick * 1.05 + f64::from(hitch.gap), high);
+    let area = graphene::Rect::new(-area.0 as f32, -area.1 as f32, area.0 as f32 * 2.0, area.1 as f32 * 2.0);
+    Still::new(&area, scale, |cairo| {
+        cairo.set_source_color(&ground);
+        cairo.rectangle(-wide / 2.0, -high, wide, high * 2.0);
+        cairo.fill()?;
+        super::stroke(hitch.gap * 2.0).to_cairo(cairo);
+        for piece in &hitch.pieces {
+            piece.to_cairo(cairo);
+            cairo.set_source_color(&ground);
+            cairo.stroke_preserve()?;
+            cairo.set_source_color(&colour);
+            cairo.fill()?;
+        }
+        Ok(())
+    })
 }
 
 impl Knot {
