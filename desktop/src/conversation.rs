@@ -349,13 +349,18 @@ enum Part {
 }
 
 impl Part {
-    /// Whether the message with this id is shown here: it's `message`, or in
-    /// its album.
+    /// Whether the line over what's new, from the message with this id on, is
+    /// over this one: it's `message`, or in its album. A call that you joined
+    /// or turned down isn't news any more.
     fn has(&self, message: &Message, id: Option<&str>) -> bool {
         id.is_some_and(|id| match self {
             Self::Leads(members) => members.iter().any(|member| member.id == id),
             Self::Follows => false,
-            Self::Alone | Self::Gone(_) => message.id == id,
+            Self::Alone | Self::Gone(_) => {
+                let heard =
+                    matches!(message.body, MessageBody::Call { record, .. } if record.joined || record.declined);
+                message.id == id && !heard
+            }
         })
     }
 }
@@ -4787,6 +4792,8 @@ fn album_page(sizes: impl Iterator<Item = Option<(u32, u32)>>, widest: i32) -> (
 
 #[cfg(test)]
 mod tests {
+    use tether_core::CallRecord;
+
     use super::*;
 
     #[test]
@@ -4861,6 +4868,19 @@ mod tests {
         assert_eq!(over(Some("5")), ["4"], "over the whole album");
         assert_eq!(over(Some("7")), ["7"]);
         assert!(over(None).is_empty() && over(Some("8")).is_empty());
+    }
+
+    #[test]
+    fn a_call_is_only_new_until_you_take_it() {
+        let over = |ended, record| {
+            let call = [message("1", MessageBody::Call { call_id: "a".into(), video: false, ended, record })];
+            parts(&call, Some("1"))[0].has(&call[0], Some("1"))
+        };
+        let never = CallRecord::default();
+        assert!(over(true, never), "you missed it");
+        assert!(over(false, never), "it still goes on, without you");
+        assert!(!over(false, CallRecord { joined: true, ..never }));
+        assert!(!over(true, CallRecord { declined: true, ..never }));
     }
 
     #[test]
