@@ -12,7 +12,7 @@ use adw::{prelude::*, subclass::prelude::*};
 use gtk::{
     gdk, gio,
     glib::{self, clone},
-    graphene, gsk,
+    graphene,
 };
 use tether_core::{Attachment, Message, MessageBody, SharedKind};
 
@@ -560,7 +560,9 @@ mod imp {
 
         fn snapshot(&self, snapshot: &gtk::Snapshot) {
             if let (Some(texture), Some(area)) = (self.texture.borrow().as_ref(), self.obj().area()) {
-                snapshot.append_scaled_texture(texture, gsk::ScalingFilter::Trilinear, &area);
+                // Not `append_scaled_texture`: that one draws it as if the
+                // screen were at 100 %, and makes that larger.
+                snapshot.append_texture(texture, &area);
             }
         }
     }

@@ -132,7 +132,7 @@ impl Thread {
             let known = marks.iter().position(|mark| mark.id == reader.id);
             if let Some(known) = known {
                 let mark = &mut marks[known];
-                mark.face.set_custom_image(reader.picture.as_ref());
+                crate::pictures::show(&mark.face, reader.picture.as_ref());
                 // The same message may have been drawn anew.
                 mark.row = reader.row.downgrade();
                 if mark.message != reader.message {

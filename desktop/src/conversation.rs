@@ -1705,7 +1705,7 @@ impl ConversationView {
         self.mine.set_child(Some(&mine));
         self.title.set_label(&conversation.title);
         self.face.set_text(Some(&conversation.title));
-        self.face.set_custom_image(picture.as_ref());
+        pictures::show(&self.face, picture.as_ref());
         self.hint.set_label(&format!("Message {}", conversation.title));
         let group = conversation.kind == ConversationKind::Group;
         let names: Vec<&str> = conversation.members.iter().map(|member| member.username.as_str()).collect();

@@ -3,7 +3,7 @@
 
 use std::{cell::RefCell, collections::HashMap};
 
-use gtk::{gdk, gio, glib, graphene, gsk, pango, prelude::*};
+use gtk::{gdk, gio, glib, graphene, gsk, pango, prelude::*, subclass::prelude::*};
 use tether_core::Client;
 
 use crate::{choosing, look, zoom::px};
@@ -49,10 +49,82 @@ fn shared(bytes: &glib::Bytes) -> Option<gdk::Texture> {
 /// initials in their colour.
 pub fn avatar(size: i32, name: &str, picture: Option<&gdk::Texture>) -> adw::Avatar {
     let avatar = adw::Avatar::new(px(size), Some(name), true);
-    avatar.set_custom_image(picture);
+    show(&avatar, picture);
     avatar.add_css_class("lettered");
     look::wear(&avatar, look::hue_of(name));
     avatar
+}
+
+/// Have an avatar show this picture, or the letters again.
+pub fn show(avatar: &adw::Avatar, picture: Option<&gdk::Texture>) {
+    let shown = avatar.custom_image().and_downcast::<Portrait>().and_then(|portrait| portrait.imp().picture());
+    if shown.as_ref() != picture {
+        avatar.set_custom_image(picture.map(Portrait::new).as_ref());
+    }
+}
+
+mod imp {
+    use super::*;
+
+    #[derive(Default)]
+    pub struct Portrait(std::cell::OnceCell<gdk::Texture>);
+
+    impl Portrait {
+        pub fn set(&self, picture: gdk::Texture) {
+            let _ = self.0.set(picture);
+        }
+
+        pub fn picture(&self) -> Option<gdk::Texture> {
+            self.0.get().cloned()
+        }
+    }
+
+    #[glib::object_subclass]
+    impl ObjectSubclass for Portrait {
+        const NAME: &'static str = "TetherPortrait";
+        type Type = super::Portrait;
+        type Interfaces = (gdk::Paintable,);
+    }
+
+    impl ObjectImpl for Portrait {}
+
+    impl PaintableImpl for Portrait {
+        fn flags(&self) -> gdk::PaintableFlags {
+            gdk::PaintableFlags::STATIC_SIZE | gdk::PaintableFlags::STATIC_CONTENTS
+        }
+
+        fn intrinsic_width(&self) -> i32 {
+            self.0.get().map_or(0, |picture| picture.width())
+        }
+
+        fn intrinsic_height(&self) -> i32 {
+            self.0.get().map_or(0, |picture| picture.height())
+        }
+
+        fn snapshot(&self, snapshot: &gdk::Snapshot, width: f64, height: f64) {
+            let (Some(snapshot), Some(picture)) = (snapshot.downcast_ref::<gtk::Snapshot>(), self.0.get()) else {
+                return;
+            };
+            snapshot.append_texture(picture, &graphene::Rect::new(0.0, 0.0, width as f32, height as f32));
+        }
+    }
+}
+
+glib::wrapper! {
+    /// A picture as avatars draw it. By itself a texture is drawn beside the
+    /// window first and then into it, for every frame in which something near
+    /// it moves. That takes memory from the graphics card each time, which
+    /// NVIDIA's driver needs milliseconds for. And one that's shown larger than
+    /// it is got steps instead of smooth edges.
+    pub struct Portrait(ObjectSubclass<imp::Portrait>) @implements gdk::Paintable;
+}
+
+impl Portrait {
+    fn new(picture: &gdk::Texture) -> Self {
+        let portrait: Self = glib::Object::new();
+        portrait.imp().set(picture.clone());
+        portrait
+    }
 }
 
 /// The same with the line around it, for whoever a chat or a call is with.

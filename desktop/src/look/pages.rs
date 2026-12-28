@@ -249,7 +249,7 @@ mod imp {
             let half = across / 2.0;
             let picture = graphene::Rect::new(x as f32 - half, y as f32 - half, across, across);
             snapshot.push_rounded_clip(&gsk::RoundedRect::from_rect(picture, half));
-            snapshot.append_scaled_texture(&flight.picture, gsk::ScalingFilter::Trilinear, &picture);
+            snapshot.append_texture(&flight.picture, &picture);
             snapshot.pop();
             let zoom = f64::from(px(100)) / 100.0;
             let thick = mix(flight.from.thick, THICK * zoom, part) as f32;

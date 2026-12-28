@@ -708,7 +708,7 @@ impl Shown {
         super::wear(&self.tag, mate.hue);
         if let Some(avatar) = &self.avatar {
             avatar.set_text(Some(&mate.letters));
-            avatar.set_custom_image(mate.picture.as_ref());
+            crate::pictures::show(avatar, mate.picture.as_ref());
             super::wear(avatar, mate.hue);
         }
         self.name.set_label(&mate.name);

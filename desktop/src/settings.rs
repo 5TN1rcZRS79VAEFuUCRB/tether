@@ -543,7 +543,7 @@ fn portrait(ui: &Rc<Ui>, dialog: &adw::Dialog, me: &str, username: &str) -> gtk:
                     Ok(()) => {
                         ui.picture_changed(&me);
                         let picture = ui.picture(&me);
-                        avatar.set_custom_image(picture.as_ref());
+                        pictures::show(&avatar, picture.as_ref());
                         remove.set_visible(picture.is_some());
                     }
                     Err(error) => say(&dialog, &format!("Couldn't change your picture: {error}")),
