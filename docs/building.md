@@ -200,14 +200,14 @@ an iPhone simulator. Before a release, `gh workflow run ios.yml -f full=true`
 runs every test on an iPhone and an iPad and builds the app for real devices
 (unsigned); `ios/testflight.py RUN_ID --upload` signs that build and sends it
 to TestFlight, with keys that stay off GitHub, and
-`ios/appstore.py VERSION NOTES.md` sends it on to App Store review. Calls ring
-through CallKit, and notifications come through Apple's push service, which
-carries ids only. A notification service extension (`ios/NotificationService`)
-fetches and decrypts each message as its push arrives, even when Tether was
-swiped away, and shows it with the sender's picture. It shares the account with
-the app through the App Group `group.xyz.t3500000.tether`, so signing needs a
-second profile, `notifications.mobileprovision`, for
-`xyz.t3500000.tether.notifications`.
+`ios/appstore.py VERSION NOTES.md` sends it on to App Store review, with new
+pictures if they're given. Calls ring through CallKit, and notifications come
+through Apple's push service, which carries ids only. A notification service
+extension (`ios/NotificationService`) fetches and decrypts each message as its
+push arrives, even when Tether was swiped away, and shows it with the sender's
+picture. It shares the account with the app through the App Group
+`group.xyz.t3500000.tether`, so signing needs a second profile,
+`notifications.mobileprovision`, for `xyz.t3500000.tether.notifications`.
 
 ## Tests
 

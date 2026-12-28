@@ -56,6 +56,17 @@ def api(method, path, kind=None, attributes=None, id=None, **related):
         sys.exit(f"{method} {path}: {error.code} " + "; ".join(e.get("detail") or e["title"] for e in errors))
 
 
+def put(file, content):
+    """Send a file's content the way Apple asked for when it was announced."""
+    for part in file["attributes"]["uploadOperations"]:
+        headers = {header["name"]: header["value"] for header in part["requestHeaders"]}
+        chunk = content[part["offset"]:part["offset"] + part["length"]]
+        with urllib.request.urlopen(urllib.request.Request(
+            part["url"], method=part["method"], data=chunk, headers=headers,
+        ), timeout=600):
+            pass
+
+
 def sign(run_id, work):
     """The CI build, signed, as an .ipa."""
     run("gh", "run", "download", run_id, "-n", "ios-unsigned", "-D", work)
@@ -100,13 +111,7 @@ def upload(ipa, info):
     file = api("POST", "/v1/buildUploadFiles", "buildUploadFiles", {
         "assetType": "ASSET", "fileName": ipa.name, "fileSize": len(content), "uti": "com.apple.ipa",
     }, buildUpload=("buildUploads", made["id"]))
-    for part in file["attributes"]["uploadOperations"]:
-        headers = {header["name"]: header["value"] for header in part["requestHeaders"]}
-        chunk = content[part["offset"]:part["offset"] + part["length"]]
-        with urllib.request.urlopen(urllib.request.Request(
-            part["url"], method=part["method"], data=chunk, headers=headers,
-        ), timeout=600):
-            pass
+    put(file, content)
     api("PATCH", f"/v1/buildUploadFiles/{file['id']}", "buildUploadFiles", {"uploaded": True}, id=file["id"])
     print("uploaded; Apple is checking it", flush=True)
     while True:
