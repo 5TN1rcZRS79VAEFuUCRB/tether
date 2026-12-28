@@ -7,7 +7,7 @@ final class ChatTests: XCTestCase {
 
     override func setUp() {
         continueAfterFailure = false
-        app.launchEnvironment["TETHER_SERVER"] = "http://127.0.0.1:18095"
+        app.launchEnvironment["TETHER_SERVER"] = ProcessInfo.processInfo.environment["TETHER_SERVER"] ?? "http://127.0.0.1:18095"
         app.launchEnvironment["TETHER_TEST_CALL"] = "1"
     }
 

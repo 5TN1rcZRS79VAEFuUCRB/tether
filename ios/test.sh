@@ -4,25 +4,38 @@
 # if there's a livekit-server.
 #   ios/test.sh [iPhone|iPad]
 #   ONLY=TetherUITests/ChatTests/testQuickly ios/test.sh
+#   IOS=26 DEVICE="iPhone 17" ios/test.sh     (else the newest)
+# ios/everywhere.sh runs several of it at once: each with a PORT, a NAME and a
+# simulator of its own, all with the tests it has BUILT.
 set -euo pipefail
-kind=${1:-iPhone}
+kind=${1:-iPhone} label=${NAME:-${1:-iPhone}} port=${PORT:-18095}
 cd "$(dirname "$0")/.."
 work=$(mktemp -d)
 pids=()
-trap 'kill "${pids[@]}" 2>/dev/null || true; echo "--- bob"; cat "$work/bob.log" || true; echo "--- erin"; tail -20 "$work/erin.log" || true; mkdir -p ios/build/screenshots; for log in server livekit; do cp "$work/$log.log" "ios/build/screenshots/$kind-$log.log" || true; done; rm -rf "$work"' EXIT
+trap 'kill "${pids[@]}" 2>/dev/null || true; echo "--- bob"; cat "$work/bob.log" || true; echo "--- erin"; tail -20 "$work/erin.log" || true; [ -z "${BUILT:-}" ] || xcrun simctl shutdown "${device:-}" || true; mkdir -p ios/build/screenshots; for log in server livekit; do cp "$work/$log.log" "ios/build/screenshots/$label-$log.log" || true; done; rm -rf "$work"' EXIT
 
 device=$(xcrun simctl list devices available -j | KIND=$kind python3 -c '
 import json, os, sys
-found = [d for r, ds in sorted(json.load(sys.stdin)["devices"].items()) if "iOS" in r for d in ds if d["name"].startswith(os.environ["KIND"])]
-print(found[-1]["udid"])')
-# One at a time. Starting takes minutes, so everything is built meanwhile.
-xcrun simctl shutdown all || true
+version = lambda runtime: [int(part) for part in runtime.split("iOS-")[1].split("-")]
+all = [(version(r), d) for r, ds in json.load(sys.stdin)["devices"].items() if "iOS-" in r for d in ds]
+found = [(v, d) for v, d in sorted(all, key=lambda one: one[0]) if d["name"].startswith(os.environ["KIND"])
+         and str(v[0]) == (os.environ.get("IOS") or str(v[0])) and d["name"] == (os.environ.get("DEVICE") or d["name"])]
+print(*found[-1][0], found[-1][1]["name"], file=sys.stderr)
+print(found[-1][1]["udid"])')
+if [ -n "${BUILT:-}" ]; then
+    # As new: nobody is signed in from the last time.
+    xcrun simctl shutdown "$device" 2> /dev/null || true
+    xcrun simctl erase "$device"
+else
+    xcrun simctl shutdown all || true
+fi
+# Starting takes minutes, so everything is built meanwhile.
 xcrun simctl bootstatus "$device" -b > /dev/null &
 booting=$!
 
 cargo build --locked -p tether-server -p tether-cli
 cat > "$work/tether.toml" <<TOML
-listen = "127.0.0.1:18095"
+listen = "127.0.0.1:$port"
 data_dir = "$work/server"
 [signup]
 per_ip_per_day = 100
@@ -32,12 +45,15 @@ pids+=($!)
 
 # For the calls between two pretend people (ios/Tests/CallTests.swift).
 if command -v livekit-server > /dev/null; then
-    livekit-server --dev > "$work/livekit.log" 2>&1 &
+    calls=$((port - 10215))
+    livekit-server --dev --config-body "port: $calls
+rtc: {tcp_port: $((calls + 1)), udp_port: $((calls + 2)), use_external_ip: false}" > "$work/livekit.log" 2>&1 &
     pids+=($!)
-    export TEST_RUNNER_TETHER_TEST_LIVEKIT=ws://127.0.0.1:7880
+    export TEST_RUNNER_TETHER_TEST_LIVEKIT=ws://127.0.0.1:$calls
 fi
 
-export TETHER_SERVER=http://127.0.0.1:18095 TETHER_DATA="$work/bob"
+export TETHER_SERVER=http://127.0.0.1:$port TETHER_DATA="$work/bob"
+export TEST_RUNNER_TETHER_SERVER=$TETHER_SERVER
 cli=target/debug/tether-cli
 for _ in $(seq 30); do "$cli" register bob && break; sleep 1; done
 
@@ -170,12 +186,16 @@ erin() {
 erin > "$work/erin.log" 2>&1 &
 pids+=($!)
 
-test=(-project ios/Tether.xcodeproj -scheme Tether -destination "id=$device"
-    -derivedDataPath ios/build/derived CODE_SIGN_IDENTITY=-)
-echo "$(date +%T) building the app"
-build() { xcodebuild build-for-testing "${test[@]}" -quiet 2>&1 | tee "$work/build.log"; }
-# On a fresh Mac, Xcode may not know the simulator before it has started.
-build || { grep -q "Unable to find a device" "$work/build.log"; xcrun simctl bootstatus "$device" > /dev/null; sleep 10; build; }
+if [ -n "${BUILT:-}" ]; then
+    test=(-xctestrun "$BUILT" -destination "id=$device" -derivedDataPath "$work/derived")
+else
+    test=(-project ios/Tether.xcodeproj -scheme Tether -destination "id=$device"
+        -derivedDataPath ios/build/derived CODE_SIGN_IDENTITY=-)
+    echo "$(date +%T) building the app"
+    build() { xcodebuild build-for-testing "${test[@]}" -quiet 2>&1 | tee "$work/build.log"; }
+    # On a fresh Mac, Xcode may not know the simulator before it has started.
+    build || { grep -q "Unable to find a device" "$work/build.log"; xcrun simctl bootstatus "$device" > /dev/null; sleep 10; build; }
+fi
 # Fully started before the tests: on a busy machine the app wouldn't open.
 echo "$(date +%T) waiting for the simulator"
 wait "$booting"
@@ -194,29 +214,30 @@ exif = b"Exif\0\0" + tiff
 open(sys.argv[2], "wb").write(data[:2] + b"\xff\xe1" + (len(exif) + 2).to_bytes(2, "big") + exif + data[2:])
 PY
 xcrun simctl addmedia "$device" "$work/sideways.jpg"
-rm -rf "ios/build/$kind.xcresult"
+rm -rf "ios/build/$label.xcresult"
 
 # If the app freezes, keep what it was doing next to the screenshots.
 frozen() {
     mkdir -p ios/build/screenshots
     busy=0
     while sleep 5; do
-        pid=$(pgrep -x Tether | head -1) || { busy=0; continue; }
+        pid=$(pgrep -f "$device/.*/Tether.app/Tether" | head -1) || { busy=0; continue; }
         cpu=$(ps -o %cpu= -p "$pid" | cut -d. -f1 | tr -d ' ') || true
         if [ "${cpu:-0}" -ge 80 ]; then busy=$((busy + 1)); else busy=0; fi
-        if [ "$busy" = 4 ]; then sudo -n sample "$pid" 2 -file "ios/build/screenshots/$kind-frozen.txt" || true; fi
+        if [ "$busy" = 4 ]; then sudo -n sample "$pid" 2 -file "ios/build/screenshots/$label-frozen.txt" || true; fi
     done
 }
 frozen > /dev/null 2>&1 &
 pids+=($!)
 # Everything, unless told which (then as many as named).
 which=(-skip-testing:TetherUITests/StoreScreenshots -skip-testing:TetherUITests/ChatTests/testQuickly)
+for name in ${SKIP:-}; do which+=("-skip-testing:$name"); done
 if [ -n "${ONLY:-}" ]; then which=(); for name in $ONLY; do which+=("-only-testing:$name"); done; fi
-xcodebuild test-without-building "${test[@]}" -resultBundlePath "ios/build/$kind.xcresult" \
+xcodebuild test-without-building "${test[@]}" -resultBundlePath "ios/build/$label.xcresult" \
     "${which[@]}" -parallel-testing-enabled NO -quiet || {
     status=$?
     # With -quiet it names the tests that failed, but not what went wrong.
-    xcrun xcresulttool get test-results summary --path "ios/build/$kind.xcresult" | python3 -c '
+    xcrun xcresulttool get test-results summary --path "ios/build/$label.xcresult" | python3 -c '
 import json, sys
 for failure in json.load(sys.stdin).get("testFailures", []):
     print("failed:", failure.get("testName"), "-", failure.get("failureText"))' || true
