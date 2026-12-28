@@ -735,7 +735,23 @@ final class ChatTests: XCTestCase {
         sleep(1)
         shot("12-watching-below")
         XCTAssertLessThanOrEqual(watched.frame.maxY, message.frame.minY, "nor over the message box")
-        watched.tap()
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            // A simulated iPhone can't show anything over other apps.
+            let small = XCUIApplication(bundleIdentifier: "com.apple.springboard").windows["Picture in Picture"]
+            XCUIDevice.shared.press(.home)
+            XCTAssert(small.waitForExistence(timeout: 10), "what bob shows goes on over other apps")
+            sleep(1)
+            shot("12-small-window")
+            app.activate()
+            XCTAssert(small.waitForNonExistence(timeout: 10), "it's back in Tether")
+            XCTAssert(watched.exists, "the call stays behind the chat")
+            XCUIDevice.shared.press(.home)
+            wait(small, 10)
+            sleep(2)
+            small.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        } else {
+            watched.tap()
+        }
         wait(app.buttons["Full Screen"], 10)
         app.buttons["Leave"].tap()
         wait(message, 10)

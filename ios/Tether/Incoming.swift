@@ -11,6 +11,8 @@ enum Shown {
         /// In the display's pixels.
         let size: CGSize
         let fit: Bool
+        /// There while Tether isn't.
+        var overOthers = false
     }
 
     fileprivate static var places: [UUID: Place] = [:] {
@@ -26,11 +28,19 @@ enum Shown {
         didSet { if returning { changed?() } }
     }
 
+    private static let small = UUID()
+
+    /// What the small window over other apps shows, if it's there.
+    static func inSmallWindow(_ video: (any VideoTrack)?, _ size: CGSize) {
+        let place = video.map { Place(video: ObjectIdentifier($0), size: size, fit: true, overOthers: true) }
+        if places[small] != place { places[small] = place }
+    }
+
     /// How big it's shown at most, in pixels on the picture's shorter side,
     /// with what's cut off; 0 if nobody sees it.
     static func side(_ video: any VideoTrack) -> CGFloat {
-        guard returning || UIApplication.shared.applicationState != .background else { return 0 }
-        let sides = places.values.filter { $0.video == ObjectIdentifier(video) }.map { place in
+        let away = !returning && UIApplication.shared.applicationState == .background
+        let sides = places.values.filter { $0.video == ObjectIdentifier(video) && (!away || $0.overOthers) }.map { place in
             let view = place.size
             guard let picture = video.dimensions, picture.width > 0, picture.height > 0 else { return min(view.width, view.height) }
             let across = view.width / CGFloat(picture.width), down = view.height / CGFloat(picture.height)

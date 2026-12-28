@@ -382,6 +382,7 @@ struct CallView: View {
     /// the iPhone to suit the picture even with rotation locked.
     private func setFullScreen(_ tile: Tile?) {
         fullID = tile?.id
+        call.small.large = tile?.id
         controls = true
         swapped = false
         // An iPad shows it well either way up.

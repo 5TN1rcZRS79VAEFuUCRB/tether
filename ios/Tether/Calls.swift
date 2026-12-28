@@ -70,6 +70,8 @@ final class Call {
     fileprivate(set) var callId: String?
     /// This iPhone's connection can't take any video just now.
     fileprivate(set) var tooSlow = false
+    /// What there's to watch, once Tether is left.
+    @ObservationIgnored let small = SmallWindow()
     @ObservationIgnored fileprivate var room: Room?
     /// Looks after what comes in from `room`.
     @ObservationIgnored fileprivate var incoming: Incoming?
@@ -105,6 +107,7 @@ final class Call {
         joined = callId != nil
         speaker = video || UIDevice.current.userInterfaceIdiom == .pad
         status = callId == nil ? "Calling…" : "Joining…"
+        small.onBack = { [weak self] in self?.hidden = false }
     }
 
     /// Nobody else is here. While reconnecting the room itself is empty, so
@@ -126,6 +129,7 @@ final class Call {
                 tile.loud = 0
                 return tile
             }
+            small.show(tiles)
             return
         }
         guard let room else { return }
@@ -169,6 +173,7 @@ final class Call {
             .forEach { add($0, local: false) }
         add(room.localParticipant, local: true)
         self.tiles = tiles
+        small.show(tiles)
         listen(room)
     }
 
@@ -741,6 +746,7 @@ final class Calls: NSObject {
         let alone = call.alone && (call.started || call.connected)
         call.over = true
         call.stopListening()
+        call.small.close()
         if active === call { active = nil }
         watchEar()
         if let reason { provider.reportCall(with: call.uuid, endedAt: nil, reason: reason) }
@@ -1128,6 +1134,7 @@ extension Call {
             if shares { call.tiles.insert(tile(true, still("screen", 1280, 720)), at: 0) }
             call.tiles.insert(tile(false, films ? still(person.username, 720, at % 2 == 0 ? 960 : 405) : nil), at: 0)
         }
+        call.small.show(call.tiles)
         return call
     }
 
