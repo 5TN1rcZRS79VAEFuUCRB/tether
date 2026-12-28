@@ -1,3 +1,19 @@
 [[disallowed-methods]]
 path = "gsk4::Stroke::new"
 reason = "GTK 4.18 ends the program for a line without any thickness: use look::stroke"
+
+[[disallowed-methods]]
+path = "gtk4::prelude::SnapshotExt::append_stroke"
+reason = "GTK keeps the shape of every path it has drawn for half a minute and longer. What moves: look::moving_line. The very same path every time is fine"
+
+[[disallowed-methods]]
+path = "gtk4::prelude::SnapshotExt::push_stroke"
+reason = "as append_stroke"
+
+[[disallowed-methods]]
+path = "gtk4::prelude::SnapshotExt::append_fill"
+reason = "as append_stroke"
+
+[[disallowed-methods]]
+path = "gtk4::prelude::SnapshotExt::push_fill"
+reason = "as append_stroke"

@@ -63,6 +63,7 @@ mod imp {
             for (colour, at, path) in self.shapes.borrow().iter() {
                 snapshot.save();
                 snapshot.translate(at);
+                #[expect(clippy::disallowed_methods)]
                 snapshot.append_fill(path, gsk::FillRule::EvenOdd, colour);
                 snapshot.restore();
             }

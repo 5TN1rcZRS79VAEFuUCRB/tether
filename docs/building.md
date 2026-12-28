@@ -139,6 +139,11 @@ picture, or without one a colour that goes with their name
 (`core/src/hue.rs`); the rest is dark and the same for everyone, in
 `desktop/data/style.css`.
 
+On computers, whatever moves is painted with `look::moving_line`. GTK keeps the
+shape of every path it has drawn for half a minute and longer, so a line that
+sways would fill gigabytes. Clippy allows GTK's own way only where it's the very
+same path each time (`desktop/clippy.toml`).
+
 The icon is a letter t whose bar is a line tied round it with a clove hitch.
 `design/icons/mark.mjs` draws it, `draw.mjs` writes it for Linux together with
 the name on the first page, `ico.mjs` for Windows in all its sizes, and

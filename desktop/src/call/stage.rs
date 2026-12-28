@@ -755,7 +755,7 @@ mod imp {
                 let stroke = look::stroke(thick as f32 * 0.8);
                 stroke.set_line_cap(gsk::LineCap::Round);
                 stroke.set_dash(&[0.1, thick as f32 * 2.2]);
-                snapshot.append_stroke(&builder.to_path(), &stroke, &colour.with_alpha(0.6));
+                look::moving_line(snapshot, &builder.to_path(), &stroke, look::Ink::One(colour.with_alpha(0.6)));
                 return;
             }
             border(place, thick, colour);

@@ -4,7 +4,7 @@
 
 use gtk::{gdk, glib, graphene, gsk, prelude::*, subclass::prelude::*};
 
-use super::{Hue, moves, rope::Leaving};
+use super::{Hue, moves, moving::ring, rope::Leaving};
 use crate::zoom::px;
 
 /// How long the page before takes to go, and somebody to get there, in
@@ -252,11 +252,9 @@ mod imp {
             snapshot.append_texture(&flight.picture, &picture);
             snapshot.pop();
             let zoom = f64::from(px(100)) / 100.0;
-            let thick = mix(flight.from.thick, THICK * zoom, part) as f32;
-            let gap = mix(flight.from.gap, GAP * zoom, part) as f32;
-            let ring = gsk::PathBuilder::new();
-            ring.add_circle(&picture.center(), half + gap + thick / 2.0);
-            snapshot.append_stroke(&ring.to_path(), &crate::look::stroke(thick), &flight.hue.line());
+            let thick = mix(flight.from.thick, THICK * zoom, part);
+            let gap = mix(flight.from.gap, GAP * zoom, part);
+            ring(snapshot, (x, y), f64::from(across) + (gap + thick) * 2.0, thick, flight.hue.line());
         }
     }
 }

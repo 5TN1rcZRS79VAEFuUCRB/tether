@@ -120,6 +120,7 @@ mod imp {
             for (left, right, colour) in [(-thick, played, colour), (played, width + thick, rest)] {
                 if right > left {
                     snapshot.push_clip(&graphene::Rect::new(left, -height / 2.0, right - left, height));
+                    #[expect(clippy::disallowed_methods)]
                     snapshot.append_stroke(&path, &stroke, &colour);
                     snapshot.pop();
                 }

@@ -4,7 +4,10 @@
 use adw::subclass::prelude::*;
 use gtk::{gdk, glib, graphene, gsk, prelude::*};
 
-use super::{Hue, STEP, Shade};
+use super::{
+    Hue, STEP, Shade,
+    moving::{Ink, lasting_line, moving_line},
+};
 use crate::{pictures, zoom::px};
 
 /// How far from the left the line is: the middle of the pictures on it.
@@ -314,7 +317,9 @@ mod imp {
         collections::HashMap,
     };
 
-    use super::{Bead, Hue, LINE, MOVING, READER, Shade, Shape, THICK, WIDEST, point, px, stroke};
+    use super::{
+        Bead, Hue, Ink, LINE, MOVING, READER, Shade, Shape, THICK, WIDEST, lasting_line, moving_line, point, px, stroke,
+    };
     use adw::subclass::prelude::*;
     use gtk::{glib, graphene, gsk, prelude::*};
 
@@ -512,13 +517,12 @@ mod imp {
 
         /// The piece from one place to the next, as far as it's between
         /// `from` and `to`. It bends `aside` that far in its middle.
-        fn draw_piece(
-            snapshot: &gtk::Snapshot,
+        fn piece(
             (a, b): (Place, Place),
             (from, to): (f64, f64),
             aside: f64,
             trembles: Option<f64>,
-        ) {
+        ) -> (gsk::Path, Ink) {
             let x = f64::from(px(LINE));
             let long = to - from;
             let builder = gsk::PathBuilder::new();
@@ -535,17 +539,8 @@ mod imp {
                 x as f32,
                 to as f32,
             );
-            let path = builder.to_path();
-            let stroke = stroke(THICK * px(100) as f32 / 100.0);
-            let Some(area) = path.stroke_bounds(&stroke) else { return };
-            snapshot.push_stroke(&path, &stroke);
-            if a.hue == b.hue {
-                snapshot.append_color(&a.hue.line(), &area);
-            } else {
-                let stops = [gsk::ColorStop::new(0.0, a.hue.line()), gsk::ColorStop::new(1.0, b.hue.line())];
-                snapshot.append_linear_gradient(&area, &point(0.0, a.y as f32), &point(0.0, b.y as f32), &stops);
-            }
-            snapshot.pop();
+            let ink = Ink::between(((x, a.y), a.hue.line()), ((x, b.y), b.hue.line()));
+            (builder.to_path(), ink)
         }
 
         fn draw_line(&self, snapshot: &gtk::Snapshot) {
@@ -563,6 +558,7 @@ mod imp {
             let now = obj.frame_clock().map_or(0, |clock| clock.frame_time());
             let waves = self.waves.borrow();
             let trembling = self.trembling.borrow().is_some();
+            let stroke = stroke(THICK * px(100) as f32 / 100.0);
             for (at, pair) in places.windows(2).enumerate() {
                 let (a, b) = (pair[0], pair[1]);
                 if b.y < top - 20.0 || a.y > bottom + 20.0 || b.y - a.y < 1.0 {
@@ -591,13 +587,13 @@ mod imp {
                 let trembles = (trembling && last).then(|| aside + (now as f64 / 90_000.0).sin() * 2.6);
                 if still && trembles.is_none() && long_here == long {
                     let node = drawn[at].get_or_insert_with(|| {
-                        let piece = gtk::Snapshot::new();
-                        Self::draw_piece(&piece, (a, b), (a.y, b.y), aside, None);
-                        piece.to_node().unwrap_or_else(|| gsk::ContainerNode::new(&[]).upcast())
+                        let (path, ink) = Self::piece((a, b), (a.y, b.y), aside, None);
+                        lasting_line(&path, &stroke, ink).unwrap_or_else(|| gsk::ContainerNode::new(&[]).upcast())
                     });
                     snapshot.append_node(&*node);
                 } else {
-                    Self::draw_piece(snapshot, (a, b), (from, to), aside, trembles);
+                    let (path, ink) = Self::piece((a, b), (from, to), aside, trembles);
+                    moving_line(snapshot, &path, &stroke, ink);
                 }
             }
         }
@@ -657,6 +653,18 @@ mod imp {
         }
     }
 
+    thread_local! {
+        /// Three turns of the line round itself.
+        static WRAPS: gsk::Path = {
+            let wraps = gsk::PathBuilder::new();
+            for y in [-5.5, 0.0, 5.5] {
+                wraps.move_to(-3.4, y + 0.8);
+                wraps.line_to(3.4, y - 0.8);
+            }
+            wraps.to_path()
+        };
+    }
+
     #[derive(Default)]
     pub struct Piece {
         pub(super) shape: Cell<Shape>,
@@ -691,12 +699,10 @@ mod imp {
                     snapshot.translate(&point(width / 2.0, height / 2.0));
                     snapshot.scale(zoom, zoom);
                     snapshot.append_color(&Shade::Ground.rgba(), &graphene::Rect::new(-2.5, -9.5, 5.0, 19.0));
-                    let wraps = gsk::PathBuilder::new();
-                    for y in [-5.5, 0.0, 5.5] {
-                        wraps.move_to(-3.4, y + 0.8);
-                        wraps.line_to(3.4, y - 0.8);
-                    }
-                    snapshot.append_stroke(&wraps.to_path(), &stroke(4.3), &colour);
+                    WRAPS.with(|wraps| {
+                        #[expect(clippy::disallowed_methods)]
+                        snapshot.append_stroke(wraps, &stroke(4.3), &colour);
+                    });
                     snapshot.restore();
                 }
                 Shape::Dot => {

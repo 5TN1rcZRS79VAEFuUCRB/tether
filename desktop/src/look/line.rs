@@ -11,6 +11,7 @@ use gtk::{gdk, graphene, gsk, prelude::*};
 use super::{
     Hue,
     knot::{Hitch, hitch},
+    moving::{Ink, moving, moving_line},
 };
 
 pub type Point = (f64, f64);
@@ -130,7 +131,7 @@ fn mix(a: f64, b: f64, part: f64) -> f64 {
     a + (b - a) * part
 }
 
-fn point((x, y): Point) -> graphene::Point {
+pub(super) fn point((x, y): Point) -> graphene::Point {
     graphene::Point::new(x as f32, y as f32)
 }
 
@@ -561,58 +562,55 @@ impl Line {
             let (one, two) = self.bends(at, from, to);
             builder.cubic_to(one.0 as f32, one.1 as f32, two.0 as f32, two.1 as f32, to.0 as f32, to.1 as f32);
         }
-        let path = builder.to_path();
-        let stroke = crate::look::stroke(self.thick as f32);
+        let stroke = super::stroke(self.thick as f32);
         stroke.set_line_cap(gsk::LineCap::Round);
         stroke.set_line_join(gsk::LineJoin::Round);
-        let away = a.who.away || b.who.away;
-        if away {
+        let (mut one, mut other) = (self.colour(at, at + 1), self.colour(at + 1, at));
+        if a.who.away || b.who.away {
             stroke.set_dash(&[0.1, self.thick as f32 * 2.6]);
-            snapshot.push_opacity(0.5);
+            (one, other) = (one.with_alpha(one.alpha() * 0.5), other.with_alpha(other.alpha() * 0.5));
         }
-        if let Some(area) = path.stroke_bounds(&stroke) {
-            let (one, other) = (self.colour(at, at + 1), self.colour(at + 1, at));
-            snapshot.push_stroke(&path, &stroke);
-            if one == other {
-                snapshot.append_color(&one, &area);
-            } else {
-                let stops = [gsk::ColorStop::new(0.12, one), gsk::ColorStop::new(0.88, other)];
-                snapshot.append_linear_gradient(&area, &point(from), &point(to), &stops);
-            }
-            snapshot.pop();
-        }
-        if away {
-            snapshot.pop();
-        }
+        // Near each of them it's all in their colour.
+        let on = |part: f64| (mix(from.0, to.0, part), mix(from.1, to.1, part));
+        moving_line(snapshot, &builder.to_path(), &stroke, Ink::between((on(0.12), one), (on(0.88), other)));
     }
 
     /// Where a piece meets somebody, it's tied to the ring round them.
     fn draw_knot(&self, snapshot: &gtk::Snapshot, link: usize, who: usize) {
         let knot = &self.knots[who];
         let Some((_, hitch)) = &self.hitch else { return };
-        if knot.end || knot.who.away || knot.grown < 0.75 || knot.who.hue.is_none() {
+        if knot.end || knot.who.away || knot.grown <= 0.75 || knot.who.hue.is_none() {
             return;
         }
         let (from, to) = self.tips(link, false);
         let (at, side) = if link == who { (from, knot.seat.out) } else { (to, knot.seat.into) };
         let angle =
             if knot.seat.height.is_none() { (at.1 - knot.at.1).atan2(at.0 - knot.at.0) } else { side.1.atan2(side.0) };
-        let scale = ((knot.grown - 0.75) * 4.0).min(1.0) as f32;
+        let scale = ((knot.grown - 0.75) * 4.0).min(1.0);
         let half = self.thick / 2.0;
-        snapshot.save();
-        snapshot.translate(&point((at.0 - angle.cos() * half, at.1 - angle.sin() * half)));
-        snapshot.rotate(angle.to_degrees() as f32);
-        snapshot.scale(scale, scale);
-        let wide = self.thick as f32 + 1.2;
-        let area = graphene::Rect::new(-wide / 2.0, -hitch.half, wide, hitch.half * 2.0);
-        snapshot.append_color(&self.ground, &area);
-        let gap = crate::look::stroke(hitch.gap * 2.0);
-        let colour = self.colour(who, who);
-        for piece in &hitch.pieces {
-            snapshot.append_stroke(piece, &gap, &self.ground);
-            snapshot.append_fill(piece, gsk::FillRule::Winding, &colour);
-        }
-        snapshot.restore();
+        let middle = (at.0 - angle.cos() * half, at.1 - angle.sin() * half);
+        let (wide, high) = (self.thick + 1.2, f64::from(hitch.half));
+        // Whichever way it's turned, with the gap around it.
+        let reach = high.hypot(self.thick * 1.05 + f64::from(hitch.gap)) * scale;
+        let (corner, side) = ((middle.0 - reach, middle.1 - reach), (reach * 2.0) as f32);
+        let area = graphene::Rect::new(corner.0 as f32, corner.1 as f32, side, side);
+        moving(snapshot, &area, |cairo| {
+            cairo.translate(middle.0, middle.1);
+            cairo.rotate(angle);
+            cairo.scale(scale, scale);
+            cairo.set_source_color(&self.ground);
+            cairo.rectangle(-wide / 2.0, -high, wide, high * 2.0);
+            cairo.fill()?;
+            super::stroke(hitch.gap * 2.0).to_cairo(cairo);
+            for piece in &hitch.pieces {
+                piece.to_cairo(cairo);
+                cairo.set_source_color(&self.ground);
+                cairo.stroke_preserve()?;
+                cairo.set_source_color(&self.colour(who, who));
+                cairo.fill()?;
+            }
+            Ok(())
+        });
     }
 }
 

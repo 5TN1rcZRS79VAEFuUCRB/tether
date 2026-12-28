@@ -8,6 +8,8 @@ use super::{
     Hue, STEP, Shade,
     line::{Line, Point, Rows, Seat, Tied},
     moves,
+    moving::{Ink, moving_line, ring},
+    stroke,
 };
 use crate::{pictures, zoom::px};
 
@@ -221,7 +223,7 @@ mod imp {
                 let builder = gsk::PathBuilder::new();
                 builder.move_to(from.0 as f32, from.1 as f32);
                 builder.line_to(area.x() + area.width() / 2.0, area.y() + 4.0);
-                snapshot.append_stroke(&builder.to_path(), &crate::look::stroke((thick * 0.7) as f32), &colour);
+                moving_line(snapshot, &builder.to_path(), &stroke((thick * 0.7) as f32), Ink::One(colour));
                 let round = (thick * 0.95) as f32;
                 let dot = graphene::Rect::new(from.0 as f32 - round, from.1 as f32 - round, round * 2.0, round * 2.0);
                 snapshot.push_rounded_clip(&gsk::RoundedRect::from_rect(dot, round));
@@ -329,27 +331,22 @@ mod imp {
         fn draw_ring(&self, snapshot: &gtk::Snapshot, mate: &Mate) {
             let line = self.line.borrow();
             let Some(place) = line.place(&mate.id) else { return };
-            let ring = |across: f64| {
-                let builder = gsk::PathBuilder::new();
-                let middle = graphene::Point::new(place.at.0 as f32, place.at.1 as f32);
-                builder.add_circle(&middle, (across / 2.0).max(0.0) as f32);
-                builder.to_path()
-            };
             let across = place.width * place.scale;
             if mate.room {
-                let stroke = crate::look::stroke(px(2) as f32);
+                let stroke = stroke(px(2) as f32);
                 stroke.set_dash(&[px(6) as f32, px(5) as f32]);
-                snapshot.append_stroke(&ring(across - 2.0), &stroke, &Shade::Faint.rgba());
+                let builder = gsk::PathBuilder::new();
+                let middle = graphene::Point::new(place.at.0 as f32, place.at.1 as f32);
+                builder.add_circle(&middle, (across / 2.0 - 1.0).max(0.0) as f32);
+                moving_line(snapshot, &builder.to_path(), &stroke, Ink::One(Shade::Faint.rgba()));
                 return;
             }
             // Whoever talks has a shine around them.
             if place.loud > 0.01 {
                 let wide = place.loud * f64::from(px(9));
-                let shine = mate.hue.line().with_alpha(0.28);
-                snapshot.append_stroke(&ring(across + wide), &crate::look::stroke(wide as f32), &shine);
+                ring(snapshot, place.at, across + wide * 2.0, wide, mate.hue.line().with_alpha(0.28));
             }
-            let thick = line.thick * place.scale;
-            snapshot.append_stroke(&ring(across - thick), &crate::look::stroke(thick as f32), &mate.hue.line());
+            ring(snapshot, place.at, across, line.thick * place.scale, mate.hue.line());
         }
     }
 }
