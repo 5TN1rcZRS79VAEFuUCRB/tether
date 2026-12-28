@@ -21,9 +21,19 @@ for part in want:
         print(match[-1]["udid"]); break')
 xcrun simctl shutdown all || true
 xcrun simctl bootstatus "$device" -b > /dev/null
+if [ "$kind" = iPad ]; then
+    # Settings > Multitasking & Gestures > Full Screen Apps. With windows every
+    # picture has a mark in its corner, for pulling the window smaller.
+    for windows in SBChamoisWindowingEnabled SBMedusaMultitaskingEnabled; do
+        xcrun simctl spawn "$device" defaults write com.apple.springboard "$windows" -bool false
+    done
+    xcrun simctl shutdown "$device"
+    xcrun simctl bootstatus "$device" -b > /dev/null
+fi
 xcrun simctl ui "$device" appearance dark
+# Not "charged": that battery is green, with a flash on it.
 xcrun simctl status_bar "$device" override --time 9:41 --dataNetwork wifi --wifiMode active --wifiBars 3 \
-    --cellularMode active --cellularBars 4 --batteryState charged --batteryLevel 100
+    --cellularMode active --cellularBars 4 --batteryState discharging --batteryLevel 100
 test=(-project ios/Tether.xcodeproj -scheme Tether -destination "id=$device" -derivedDataPath ios/build/derived)
 xcodebuild build-for-testing "${test[@]}" CODE_SIGN_IDENTITY=- -quiet
 
