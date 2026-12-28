@@ -18,8 +18,14 @@ import javax.crypto.spec.GCMParameterSpec
 object DbKey {
     private const val ALIAS = "tether-database"
 
+    private fun file(context: Context) = File(context.noBackupFilesDir, "database.key")
+
+    /** Without it nobody can ever open the database again. */
+    fun exists(context: Context) = file(context).exists()
+
+    /** Made the first time. */
     fun get(context: Context): ByteArray {
-        val file = File(context.noBackupFilesDir, "database.key")
+        val file = file(context)
         val sealing = sealingKey()
         if (file.exists()) {
             val sealed = file.readBytes()
@@ -31,14 +37,18 @@ object DbKey {
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE, sealing)
         val temporary = File(file.path + ".new")
-        temporary.writeBytes(cipher.iv + cipher.doFinal(key))
+        temporary.outputStream().use {
+            it.write(cipher.iv + cipher.doFinal(key))
+            // On the disk for certain before there's anything it opens.
+            it.fd.sync()
+        }
         check(temporary.renameTo(file)) { "Couldn't save the database key." }
         return key
     }
 
     /** With its database gone too: a new account gets a new key. */
     fun delete(context: Context) {
-        File(context.noBackupFilesDir, "database.key").delete()
+        file(context).delete()
     }
 
     private fun sealingKey(): SecretKey {

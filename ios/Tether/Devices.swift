@@ -111,21 +111,44 @@ struct SignOutButton: View {
 /// In place of the chats, which whoever has this device now shouldn't get to read.
 struct SignedOutView: View {
     let username: String
-    @Environment(AppModel.self) private var model
-    @State private var asking = false
 
     var body: some View {
         Nothing("Signed Out", .logOut, """
         This \(UIDevice.current.model) isn't part of \(username)'s account any more: it was removed on another device, \
         or the account was restored somewhere else or deleted. Messages and calls don't come in here.
         """) {
-            Button("Erase and Start Over") { asking = true }
-                .buttonStyle(.tinted())
-                .confirmationDialog("Erase Tether on this \(UIDevice.current.model)?", isPresented: $asking, titleVisibility: .visible) {
-                    Button("Erase", role: .destructive) { model.erase() }
-                } message: {
-                    Text("The chats on it are erased. Any on your other devices stay there.")
-                }
+            EraseButton(style: .tinted())
         }
+    }
+}
+
+/// The account on this device can't be opened: why, and the ways on.
+struct NotOpenedView: View {
+    let problem: String
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        Nothing("Couldn't Open Your Account", .triangleAlert, "\(problem)") {
+            VStack(spacing: 10) {
+                Button("Try Again") { Task { await model.tryAgain() } }.buttonStyle(.tinted())
+                EraseButton(style: .quiet())
+            }
+        }
+    }
+}
+
+private struct EraseButton: View {
+    let style: Filled
+    @Environment(AppModel.self) private var model
+    @State private var asking = false
+
+    var body: some View {
+        Button("Erase and Start Over") { asking = true }
+            .buttonStyle(style)
+            .confirmationDialog("Erase Tether on this \(UIDevice.current.model)?", isPresented: $asking, titleVisibility: .visible) {
+                Button("Erase", role: .destructive) { model.erase() }
+            } message: {
+                Text("The chats on it are erased. Any on your other devices stay there.")
+            }
     }
 }

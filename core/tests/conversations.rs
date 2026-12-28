@@ -457,7 +457,7 @@ async fn reopening_keeps_everything() {
 
     let mut wrong = config;
     wrong.db_key = [9; 32];
-    assert!(matches!(tether_core::Client::open(wrong).await, Err(Error::Storage(_))));
+    assert!(matches!(tether_core::Client::open(wrong).await, Err(Error::Unreadable)));
 }
 
 #[tokio::test(flavor = "multi_thread")]

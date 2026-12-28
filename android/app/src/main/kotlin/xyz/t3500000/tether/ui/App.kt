@@ -144,7 +144,7 @@ fun App(tether: Tether) {
             Box(Modifier.weight(1f).then(if (bar) Modifier.consumeWindowInsets(WindowInsets.statusBars) else Modifier)) {
                 when {
                     starting -> Starting()
-                    problem != null -> Message("Couldn't Open Your Account", Sign.TriangleAlert, problem!!)
+                    problem != null -> NotOpened(tether, problem!!)
                     signedIn == null -> Onboarding(tether)
                     signedOut -> SignedOut(tether, remember(signedIn) { signedIn.account().username })
                     else -> Signedin(
@@ -525,19 +525,33 @@ private fun Message(title: String, sign: Sign, text: String? = null, actions: (@
     }
 }
 
+/** The account on this phone can't be opened: why, and the ways on. */
+@Composable
+private fun NotOpened(tether: Tether, problem: String) {
+    var erasing by remember { mutableStateOf(false) }
+    Message("Couldn't Open Your Account", Sign.TriangleAlert, problem) {
+        MainButton("Try Again", onClick = tether::open)
+        QuietButton("Erase and Start Over") { erasing = true }
+    }
+    if (erasing) AskToErase(tether) { erasing = false }
+}
+
 /** In place of the chats, which whoever has this phone now shouldn't get to read. */
 @Composable
 private fun SignedOut(tether: Tether, username: String) {
-    val scope = rememberCoroutineScope()
     var erasing by remember { mutableStateOf(false) }
     Message(
         "Signed Out", Sign.LogOut,
         "This phone isn't part of $username's account any more: it was removed on another device, or the account was restored somewhere " +
             "else or deleted. Messages and calls don't come in here.",
     ) { MainButton("Erase and Start Over") { erasing = true } }
-    if (erasing) {
-        Ask("Erase Tether on this phone?", "Erase", true, { erasing = false }, { scope.launch { tether.erase() } }, danger = true) {
-            Text("The chats on it are erased. Any on your other devices stay there.")
-        }
+    if (erasing) AskToErase(tether) { erasing = false }
+}
+
+@Composable
+private fun AskToErase(tether: Tether, onDone: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    Ask("Erase Tether on this phone?", "Erase", true, onDone, { scope.launch { tether.erase() } }, danger = true) {
+        Text("The chats on it are erased. Any on your other devices stay there.")
     }
 }

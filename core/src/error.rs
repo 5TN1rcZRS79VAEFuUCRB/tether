@@ -13,6 +13,12 @@ pub enum Error {
     /// say. Nothing is wrong with what was to be stored.
     #[error("Local storage isn't available: {0}")]
     StorageUnavailable(String),
+    /// There's a database, but this key doesn't open it.
+    #[error(
+        "The messages stored here can't be opened. They were copied from another device, whose key stayed there, \
+         or the file is damaged."
+    )]
+    Unreadable,
     #[error("Encryption failed: {0}")]
     Crypto(String),
     #[error("{0}")]

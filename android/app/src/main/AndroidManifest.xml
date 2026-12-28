@@ -30,6 +30,7 @@
     <application
         android:name=".TetherApp"
         android:allowBackup="false"
+        android:dataExtractionRules="@xml/data_extraction_rules"
         android:icon="@mipmap/ic_launcher"
         android:label="Tether"
         android:supportsRtl="true"

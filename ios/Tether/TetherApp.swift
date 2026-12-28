@@ -95,7 +95,7 @@ struct RootView: View {
         } else if let client = model.client {
             ConversationsView(client: client)
         } else if let problem = model.problem {
-            Nothing("Tether couldn't open your account on this \(UIDevice.current.model).", .triangleAlert, "\(problem)")
+            NotOpenedView(problem: problem)
         } else if model.starting {
             ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {

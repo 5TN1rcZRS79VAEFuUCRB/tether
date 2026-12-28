@@ -189,16 +189,24 @@ class Tether(private val app: Application) {
     val foreground: Boolean
         get() = ProcessLifecycleOwner.get().lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
 
-    init {
+    /** Open the account on this phone, if there is one: at the start, and again after it couldn't be. */
+    fun open() {
+        startingState.value = true
+        problemState.value = null
         scope.launch {
             try {
                 val config = withContext(Dispatchers.IO) { config() }
                 if (accountExists(config)) signedIn(openAccount(config))
             } catch (error: Exception) {
+                Log.w("Tether", "couldn't open the account", error)
                 problemState.value = error.message ?: error.toString()
             }
             startingState.value = false
         }
+    }
+
+    init {
+        open()
         app.getSystemService(ConnectivityManager::class.java).let { connectivity ->
             online.value = connectivity.activeNetwork != null
             connectivity.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
@@ -390,7 +398,12 @@ class Tether(private val app: Application) {
         }
     }
 
-    private fun config() = ClientConfig(serverUrl, File(app.filesDir, "account").path, DbKey.get(app))
+    private fun config(): ClientConfig {
+        val account = File(app.filesDir, "account")
+        // Copied here from another phone, where the key stayed.
+        if (account.exists() && !DbKey.exists(app)) account.deleteRecursively()
+        return ClientConfig(serverUrl, account.path, DbKey.get(app))
+    }
 
     private val deviceName: String
         get() = listOf(Build.MANUFACTURER.replaceFirstChar { it.uppercase() }, Build.MODEL)
@@ -456,6 +469,7 @@ class Tether(private val app: Application) {
             Files.clear(app)
             Picked.clear(app)
         }
+        problemState.value = null
     }
 
     private suspend fun signedIn(client: TetherClient) {

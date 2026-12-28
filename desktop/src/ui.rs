@@ -53,39 +53,49 @@ pub fn activate(application: &adw::Application, profile: Option<String>, backgro
     keep_focus_in_dialogs(&window);
     remember_size(&window, profile.as_deref());
     notice_what_is_under_the_pointer(&window);
-    let spinner = adw::Spinner::builder().width_request(px(32)).height_request(px(32)).build();
-    let page = gtk::Overlay::builder().child(&spinner).build();
-    window.set_content(Some(&page));
+    begin(application, &window, profile, background);
     if !background {
         window.present();
     }
+}
 
+/// Open the account that's on this computer, or ask who's there.
+fn begin(application: &adw::Application, window: &adw::ApplicationWindow, profile: Option<String>, background: bool) {
+    let spinner = adw::Spinner::builder().width_request(px(32)).height_request(px(32)).build();
+    let page = gtk::Overlay::builder().child(&spinner).build();
+    window.set_content(Some(&page));
     glib::spawn_future_local(clone!(
         #[weak]
         window,
         #[weak]
         application,
         async move {
-            let key = match rt::run(keystore::db_key(profile.clone())).await {
-                Ok(key) => key,
-                Err(error) => {
-                    return show_error(&window, "Couldn't open your keyring", &format!("{error:#}"));
-                }
-            };
-            let config = ClientConfig {
+            let mut config = ClientConfig {
                 // Another one can be chosen when signing up, too.
                 server_url: default_server(),
                 data_dir: keystore::data_dir(profile.as_deref()),
-                db_key: key,
+                db_key: [0; 32],
             };
+            let failed =
+                |title: &str, detail: &str| couldnt_begin(&application, &window, profile.clone(), title, detail);
             // Deleted before Tether started over. The files were in use then.
             let deleted = config.data_dir.join(DELETED);
             if deleted.exists()
                 && let Err(error) = Client::erase(&config).and_then(|()| std::fs::remove_file(&deleted))
             {
-                return show_error(&window, "Couldn't erase your old account", &error.to_string());
+                return failed("Couldn't Erase Your Old Account", &error.to_string());
             }
-            if Client::exists(&config) {
+            let there = Client::exists(&config);
+            config.db_key = match rt::run(keystore::db_key(profile.clone(), !there)).await {
+                Ok(key) => key,
+                Err(error) => {
+                    tracing::warn!("no database key: {error:#}");
+                    let title = if there { "Couldn't Open Your Account" } else { "Couldn't Start Tether" };
+                    let plain = error.to_string() == keystore::NO_KEY;
+                    return failed(title, &if plain { error.to_string() } else { format!("{error:#}") });
+                }
+            };
+            if there {
                 match rt::run(Client::open(config)).await {
                     Ok(client) => {
                         if update::first(&client, &window, &page, background).await {
@@ -93,7 +103,8 @@ pub fn activate(application: &adw::Application, profile: Option<String>, backgro
                         }
                         Ui::start(&application, &window, client);
                     }
-                    Err(error) => show_error(&window, "Couldn't open Tether", &error.to_string()),
+                    Err(tether_core::Error::Unreadable) => failed("Couldn't Open Your Account", keystore::NO_KEY),
+                    Err(error) => failed("Couldn't Open Your Account", &error.to_string()),
                 }
             } else {
                 window.present();
@@ -113,6 +124,76 @@ pub fn activate(application: &adw::Application, profile: Option<String>, backgro
             }
         }
     ));
+}
+
+/// Why the account couldn't be opened, and the ways on: trying again, once
+/// the keyring is unlocked, say, or doing without what's on this computer.
+fn couldnt_begin(
+    application: &adw::Application,
+    window: &adw::ApplicationWindow,
+    profile: Option<String>,
+    title: &str,
+    detail: &str,
+) {
+    let again = gtk::Button::builder().label("Try Again").css_classes(["pill", "suggested-action"]).build();
+    let erase = gtk::Button::builder().label("Erase and Start Over…").css_classes(["pill"]).build();
+    let buttons = gtk::Box::new(gtk::Orientation::Vertical, px(10));
+    buttons.set_halign(gtk::Align::Center);
+    buttons.append(&again);
+    buttons.append(&erase);
+    let page = adw::StatusPage::builder()
+        .icon_name("dialog-error-symbolic")
+        .title(title)
+        .description(glib::markup_escape_text(detail).as_str())
+        .child(&buttons)
+        .build();
+    let toolbar = adw::ToolbarView::new();
+    toolbar.add_top_bar(&adw::HeaderBar::new());
+    toolbar.set_content(Some(&page));
+    window.set_content(Some(&toolbar));
+    window.present();
+    again.grab_focus();
+    again.connect_clicked(clone!(
+        #[weak]
+        application,
+        #[weak]
+        window,
+        #[strong]
+        profile,
+        move |_| begin(&application, &window, profile.clone(), false)
+    ));
+    let config = ClientConfig {
+        server_url: default_server(),
+        data_dir: keystore::data_dir(profile.as_deref()),
+        db_key: [0; 32],
+    };
+    erase.set_visible(Client::exists(&config));
+    erase.connect_clicked(clone!(
+        #[weak]
+        application,
+        #[weak]
+        window,
+        move |_| {
+            let (config, profile) = (config.clone(), profile.clone());
+            glib::spawn_future_local(async move {
+                if !confirm_erasing(&window).await {
+                    return;
+                }
+                match Client::erase(&config).and_then(|()| keystore::forget(profile.as_deref())) {
+                    Ok(()) => begin(&application, &window, profile, false),
+                    Err(error) => {
+                        let title = "Couldn't Erase Your Old Account";
+                        couldnt_begin(&application, &window, profile, title, &error.to_string());
+                    }
+                }
+            });
+        }
+    ));
+}
+
+async fn confirm_erasing(window: &adw::ApplicationWindow) -> bool {
+    let what = "The chats on it are erased. Any on your other devices stay there.";
+    dialogs::confirm(window, "Erase Tether on This Computer?", what, "Erase").await
 }
 
 /// What had the keyboard in a dialog can go (someone's row, once they're
@@ -2098,16 +2179,10 @@ impl Ui {
             self,
             move |_| {
                 glib::spawn_future_local(async move {
-                    let sure = dialogs::confirm(
-                        &ui.window,
-                        "Erase Tether on This Computer?",
-                        "The chats on it are erased. Any on your other devices stay there.",
-                        "Erase",
-                    );
-                    if sure.await
+                    if confirm_erasing(&ui.window).await
                         && let Err(error) = ui.erase()
                     {
-                        show_error(&ui.window, "Couldn't erase your old account", &error.to_string());
+                        show_error(&ui.window, "Couldn't Erase Your Old Account", &error.to_string());
                     }
                 });
             }

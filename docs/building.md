@@ -32,7 +32,8 @@ Ubuntu 25.04, Fedora 42, Arch and anything newer. Installed either way, Tether
 then updates itself. `desktop/linux/bundle.sh` makes that archive, with Docker.
 
 The local database key is kept in the system keyring (GNOME Keyring, KWallet
-or any Secret Service). To try several accounts on one machine, give each a
+or any Secret Service). It's only made while there's no database: one that
+isn't found later is in another keyring. To try several accounts on one machine, give each a
 profile: `TETHER_PROFILE=second cargo run -p tether-desktop`. To use a server
 of your own, start it with `TETHER_SERVER=http://127.0.0.1:8095`.
 
@@ -174,7 +175,8 @@ cd android
 
 Gradle builds the Rust core for the phone and generates its Kotlin bindings
 on the way. The database key is sealed by a key in the Android Keystore, so
-it never leaves the phone.
+it never leaves the phone. Nor does the rest, then
+(`res/xml/data_extraction_rules.xml`): it would be of no use elsewhere.
 
 It also changes one call inside LiveKit as it's packed into the app, for the
 order of a camera's sizes (`OrderSizes` in `app/build.gradle.kts`). If a new

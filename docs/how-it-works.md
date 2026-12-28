@@ -13,6 +13,11 @@
   conversations go on without it. You can sign out a device itself too, which
   erases what's on it. Compare safety
   numbers to be sure you're talking to the right person.
+- **A new phone or computer** gets your messages by being linked, not by
+  copying: what a device stores can only be opened with a key that never
+  leaves it. So link the new one before you give the old one away. Android's
+  own move to a new phone leaves Tether out, and where messages turn up
+  without their key all the same, Tether says so and offers to start over.
 - **Group changes** are signed but not encrypted, so the server can check them
   and keep one order: the first change for each epoch wins, and the other
   device catches up and tries again. A device that missed a change can't read

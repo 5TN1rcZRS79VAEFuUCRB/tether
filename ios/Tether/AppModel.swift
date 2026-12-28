@@ -94,6 +94,13 @@ final class AppModel {
         opening = nil
     }
 
+    /// It couldn't be opened, and somebody would like it to be.
+    func tryAgain() async {
+        starting = true
+        problem = nil
+        await start()
+    }
+
     /// A push arrived: fetch what's waiting.
     @discardableResult
     func wake(connect: Bool) async -> Bool {
@@ -245,7 +252,7 @@ final class AppModel {
         calls.hangUp()
         client?.disconnect()
         client = nil
-        signedOut = false
+        (signedOut, problem) = (false, nil)
         Drafts.open(nil)
         picked.values.forEach { $0.clear() }
         picked = [:]

@@ -287,7 +287,7 @@ fn connect(path: &Path, key: &[u8; 32], journal: &str) -> Result<Connection> {
         match Error::from(error) {
             // That says nothing about the key.
             unavailable @ Error::StorageUnavailable(_) => unavailable,
-            _ => Error::Storage("the database key is wrong or the file is damaged".into()),
+            _ => Error::Unreadable,
         }
     })?;
     connection.execute_batch(&format!("PRAGMA journal_mode = {journal}; PRAGMA foreign_keys = ON;"))?;
@@ -408,6 +408,19 @@ mod tests {
             });
             assert_eq!(versions, vec![Ok(MIGRATIONS.len()); 3], "{journal}, {tables} tables");
         }
+    }
+
+    /// Of a phone's messages copied to a new one, whose key can't come along.
+    #[test]
+    fn another_key_doesnt_open_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tether.db");
+        drop(open(&path, &KEY).unwrap());
+        assert!(matches!(open(&path, &[2; 32]), Err(Error::Unreadable)));
+        // Nor did that do any harm.
+        drop(open(&path, &KEY).unwrap());
+        // It isn't the key's fault when the file can't be had.
+        assert!(matches!(open(dir.path(), &KEY), Err(Error::StorageUnavailable(_))));
     }
 
     #[test]
