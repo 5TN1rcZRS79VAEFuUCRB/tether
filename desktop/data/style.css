@@ -547,8 +547,16 @@ rope > button.knot:hover {
 .chat-top button.title-button {
     margin-left: 18px;
 }
+.chat-top button.title-button > box {
+    border-spacing: 15px;
+}
+/* The name has little room there. */
 .chat-top.narrow button.title-button {
     margin-left: 0;
+    padding-right: 4px;
+}
+.chat-top.narrow button.title-button > box {
+    border-spacing: 10px;
 }
 .chat-top .tied {
     --under: var(--t1);
@@ -571,6 +579,9 @@ rope > button.knot:hover {
     padding: 0 13px;
     background-color: var(--t2);
     color: var(--c);
+}
+.chat-top.narrow button.call-them {
+    padding: 0 9px;
 }
 .chat-top button.call-them:hover {
     background-color: var(--t3);

@@ -43,7 +43,13 @@ pub fn activate(application: &adw::Application, profile: Option<String>, backgro
         window.present();
         return;
     }
-    let window = adw::ApplicationWindow::builder().application(application).title("Tether").build();
+    let window = adw::ApplicationWindow::builder()
+        .application(application)
+        .title("Tether")
+        // All there is in a call fits in that.
+        .width_request(px(360))
+        .height_request(px(290))
+        .build();
     keep_focus_in_dialogs(&window);
     remember_size(&window, profile.as_deref());
     notice_what_is_under_the_pointer(&window);
@@ -155,7 +161,7 @@ fn remember_size(window: &adw::ApplicationWindow, profile: Option<&str>) {
     let path = glib::user_data_dir().join("tether").join(name);
     let saved = glib::KeyFile::new();
     let _ = saved.load_from_file(&path, glib::KeyFileFlags::NONE);
-    let size = |key: &str, usual: i32| saved.integer("window", key).ok().filter(|size| *size >= 300).unwrap_or(usual);
+    let size = |key: &str, usual: i32| saved.integer("window", key).ok().filter(|size| *size >= 200).unwrap_or(usual);
     window.set_default_size(size("width", px(980)), size("height", px(700)));
     window.set_maximized(saved.boolean("window", "maximized").unwrap_or(false));
     #[cfg(windows)]

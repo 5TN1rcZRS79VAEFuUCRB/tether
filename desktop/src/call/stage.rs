@@ -614,8 +614,8 @@ mod imp {
     }
 
     impl WidgetImpl for Stage {
-        fn measure(&self, _: gtk::Orientation, _: i32) -> (i32, i32, i32, i32) {
-            (px(200), px(320), -1, -1)
+        fn measure(&self, orientation: gtk::Orientation, _: i32) -> (i32, i32, i32, i32) {
+            (px(if orientation == gtk::Orientation::Horizontal { 200 } else { 120 }), px(320), -1, -1)
         }
 
         fn size_allocate(&self, width: i32, height: i32, _: i32) {
@@ -1220,6 +1220,13 @@ mod tests {
 
     const SIZES: [(f64, f64); 6] =
         [(1100.0, 700.0), (360.0, 600.0), (1920.0, 1080.0), (700.0, 300.0), (796.0, 560.0), (420.0, 260.0)];
+    /// In the smallest window: there's room for four.
+    const LEAST: (f64, f64) = (332.0, 120.0);
+
+    /// With how many people it's tried in which size.
+    fn sizes() -> impl Iterator<Item = ((f64, f64), usize)> {
+        SIZES.into_iter().map(|size| (size, 12)).chain([(LEAST, 4)])
+    }
 
     fn inside(place: &Place, width: f64, height: f64) -> bool {
         place.x >= -0.01
@@ -1236,8 +1243,8 @@ mod tests {
 
     #[test]
     fn they_fit_and_keep_off_each_other() {
-        for (width, height) in SIZES {
-            for count in 1..=12usize {
+        for ((width, height), most) in sizes() {
+            for count in 1..=most {
                 // Nobody has a camera, all have, or some.
                 for cameras in [0usize, 0b1111_1111_1111, 0b0101_1010_0110, 0b0000_0000_0001] {
                     let cameras: Vec<bool> = (0..count).map(|at| cameras >> at & 1 == 1).collect();
@@ -1326,8 +1333,8 @@ mod tests {
 
     #[test]
     fn what_is_shared_from_here_covers_nobody() {
-        for (width, height) in SIZES {
-            for count in 1..=12 {
+        for ((width, height), most) in sizes() {
+            for count in 1..=most {
                 let mut kinds = vec![Kind::Picture; count];
                 let without = spots(width, height, &kinds, Layout::Grid, HERE);
                 kinds.insert(count / 2, Kind::Mine(WIDE));

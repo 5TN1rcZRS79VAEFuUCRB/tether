@@ -177,7 +177,7 @@ mod imp {
             if let Some((hanging, ..)) = self.hanging.borrow().as_ref() {
                 hanging.measure(orientation, -1);
             }
-            let least = px(if orientation == gtk::Orientation::Horizontal { 280 } else { 200 });
+            let least = px(if orientation == gtk::Orientation::Horizontal { 280 } else { 150 });
             (least, least, -1, -1)
         }
 

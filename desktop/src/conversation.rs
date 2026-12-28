@@ -489,7 +489,7 @@ impl ConversationView {
         let header = Head::new("chat-top");
         // Their picture and name: a click shows who's in it.
         let face = pictures::tied(FACE, &conversation.title, None);
-        let heading = gtk::Box::new(gtk::Orientation::Horizontal, px(15));
+        let heading = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         heading.append(&face);
         let words = gtk::Box::builder().orientation(gtk::Orientation::Vertical).valign(gtk::Align::Center).build();
         words.append(&title);
@@ -1681,7 +1681,8 @@ impl ConversationView {
             Some(Call::Joined) => ("Return", "Return to the Call"),
         };
         self.call.set_visible(active);
-        self.call.set_tooltip_text(Some(what));
+        // It says so already, but in a narrow window.
+        self.call.set_tooltip_text((narrow || what != word).then_some(what));
         if matches!(going, Some(Call::ToJoin(_))) {
             self.call.add_css_class("join");
         } else {
