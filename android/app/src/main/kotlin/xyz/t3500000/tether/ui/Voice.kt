@@ -104,6 +104,9 @@ class VoiceRecorder(context: Context) {
     val mime: String = if (Build.VERSION.SDK_INT >= 29) "audio/ogg" else "audio/mp4"
     val startedAt: Long = SystemClock.elapsedRealtime()
 
+    /** How loud it was whenever that was asked, as amplitudes of 1. */
+    private val moments = mutableListOf<Float>()
+
     init {
         // It's quiet while you talk.
         Playback.pauseAll()
@@ -135,16 +138,17 @@ class VoiceRecorder(context: Context) {
 
     /** How loud it got since this was last asked, of 1: quiet talk is well above 0, as ears have it. */
     fun loudness(): Float {
-        val most = runCatching { recorder.maxAmplitude }.getOrDefault(0)
-        return if (most <= 0) 0f else (1f + 20f * log10(most / 32767f) / 50f).coerceIn(0f, 1f)
+        val most = runCatching { recorder.maxAmplitude }.getOrDefault(0) / 32767f
+        moments += most
+        return if (most <= 0) 0f else (1f + 20f * log10(most) / 50f).coerceIn(0f, 1f)
     }
 
-    /** Stop and hand back the recording and how long it lasts; null if it was too short. */
-    fun finish(): Pair<ByteArray, Long>? {
+    /** Stop and hand back the recording; null if it was too short. */
+    fun finish(): Recording? {
         val duration = elapsedMs()
         return try {
             recorder.stop()
-            if (duration < SHORTEST_RECORDING_MS) null else file.readBytes() to duration
+            if (duration < SHORTEST_RECORDING_MS) null else Recording(file.readBytes(), duration, moments.toList())
         } catch (failure: RuntimeException) {
             null // Stopped before anything was recorded.
         } finally {
@@ -161,6 +165,9 @@ class VoiceRecorder(context: Context) {
         file.delete()
     }
 }
+
+/** What was recorded, how long it lasts and how loud all its moments are, as amplitudes of 1. */
+class Recording(val bytes: ByteArray, val milliseconds: Long, val moments: List<Float>)
 
 /**
  * Asks other apps to be quiet while something plays or is recorded, and lets
@@ -560,9 +567,11 @@ fun VoiceMessage(client: TetherClient, attachment: Attachment) {
             val to = (part * length).toInt()
             if (mine) Playback.seekVoice(to) else Playback.playVoice(context, client, attachment, to)
         }
+        // The longer it takes, the longer the line, as far as there's room.
+        val wide = (110 + 3 * (attachment.durationMs?.toLong() ?: 0) / 1000).coerceAtMost(190).toInt().dp
         Wave(
-            part(at), hue,
-            Modifier.weight(1f, fill = false).widthIn(max = 190.dp).fillMaxWidth()
+            part(at), hue, attachment.loudness,
+            Modifier.weight(1f, fill = false).widthIn(max = wide).fillMaxWidth()
                 .saysWhere(part(at), playing, { "${formatDuration((it * length).toLong())} of $whole" }) { move(it) },
             onMove = { dragging = it * length }, onEnd = { move(it) },
         )

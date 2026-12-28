@@ -2033,13 +2033,15 @@ private struct Composer: View {
         self.recorder = nil
         Task {
             do {
-                guard let (sound, length) = try recorder.finish() else {
+                guard let (sound, length, moments) = try recorder.finish() else {
                     error = "Too short to send."
                     return
                 }
                 let reply = answeredNow()
                 keepDraft()
-                _ = try await client.sendVoice(conversationId: id, bytes: sound, mime: "audio/ogg", durationMs: length, replyTo: reply)
+                _ = try await client.sendVoice(
+                    conversationId: id, bytes: sound, mime: "audio/ogg", durationMs: length, moments: moments, replyTo: reply
+                )
             } catch {
                 self.error = error.text
             }

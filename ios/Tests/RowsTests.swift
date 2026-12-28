@@ -42,7 +42,7 @@ final class RowsTests: XCTestCase {
     private func picture(_ place: Int) -> Attachment {
         Attachment(
             blobId: "", key: Data(), sha256: Data(), size: 1, mime: "image/jpeg", name: "Photo.jpg", caption: nil, voice: false,
-            durationMs: nil, width: 4, height: 3, album: Album(id: "trip", index: UInt32(place), count: 4)
+            durationMs: nil, loudness: Data(), width: 4, height: 3, album: Album(id: "trip", index: UInt32(place), count: 4)
         )
     }
 }

@@ -99,6 +99,13 @@ pub fn hue_tones() -> Vec<HueTone> {
     (0..tether_core::HUES).map(|hue| tether_core::tone(hue).into()).collect()
 }
 
+/// How far the line of a voice message is from its middle at each turn, up to 1
+/// and down to -1: one more than `pieces`, which are equally long.
+#[uniffi::export]
+pub fn swings(loudness: Vec<u8>, pieces: u32) -> Vec<f32> {
+    tether_core::swings(&loudness, pieces as usize)
+}
+
 /// A new account, with this device as its first.
 #[uniffi::export]
 pub async fn register(
@@ -660,17 +667,21 @@ impl TetherClient {
         call!(self, |client| client.send_files(&conversation_id, files, caption.as_deref(), reply_to.as_deref()))
     }
 
-    /// Send a voice message: an Ogg Opus (or MP4 AAC) recording.
+    /// Send a voice message: an Ogg Opus (or MP4 AAC) recording, with how loud
+    /// it was in all its `moments` as amplitudes of 1.
     pub async fn send_voice(
         &self,
         conversation_id: String,
         bytes: Vec<u8>,
         mime: String,
         duration_ms: u64,
+        moments: Vec<f32>,
         reply_to: Option<String>,
     ) -> Result<Message, TetherError> {
-        Ok(call!(self, |client| client.send_voice(&conversation_id, &bytes, &mime, duration_ms, reply_to.as_deref()))?
-            .into())
+        Ok(call!(self, |client| {
+            client.send_voice(&conversation_id, &bytes, &mime, duration_ms, &moments, reply_to.as_deref())
+        })?
+        .into())
     }
 
     /// A new recovery key, to show once; any earlier one stops working.

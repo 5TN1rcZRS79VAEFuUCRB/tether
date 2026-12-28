@@ -26,7 +26,7 @@ pub use pages::{Flight, Pages, Turn};
 pub use rope::{Leaving, Mate, Rope};
 pub use settings::page as settings_page;
 pub use thread::{Bead, LINE, Piece, Reader, Thread};
-pub use wave::Wave;
+pub use wave::{Levels, Wave};
 
 /// Bricolage Grotesque, by Mathieu Triay and others (SIL Open Font License,
 /// `data/fonts/OFL.txt`), as Google Fonts has it: all weights in one file.

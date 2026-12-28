@@ -22,7 +22,8 @@
 //! - `add` / `remove {conversation_id, username}`, `rename {conversation_id, name}`, `leave {conversation_id}`
 //! - `messages {conversation_id, limit?}` → the newest ones, like `message` notifications
 //! - `edit {conversation_id, message_id, text}`, `delete {conversation_id, message_id}`
-//! - `send_voice {conversation_id, path, ms}` → `{message_id, status}`
+//! - `send_voice {conversation_id, path, ms, loudness?}` → `{message_id, status}`; how loud it is in all its
+//!   moments, as amplitudes of 1
 //! - `picture {path?}`, or a group's with `conversation_id`; no path removes it
 //! - `call {conversation_id, video?}` → `{call_id}`, `end_call {conversation_id, call_id, declined?}`
 //!
@@ -221,6 +222,8 @@ struct SendVoiceParams {
     conversation_id: String,
     path: PathBuf,
     ms: u64,
+    #[serde(default)]
+    loudness: Vec<f32>,
 }
 
 #[derive(Deserialize)]
@@ -391,10 +394,10 @@ async fn handle(client: &Client, watching: &AtomicBool, method: &str, params: Va
             Ok(json!({"ok": true}))
         }
         "send_voice" => {
-            let SendVoiceParams { conversation_id, path, ms } = parse(params)?;
+            let SendVoiceParams { conversation_id, path, ms, loudness } = parse(params)?;
             known(client, &conversation_id)?;
             let bytes = tokio::fs::read(&path).await.with_context(|| format!("reading {}", path.display()))?;
-            let message = client.send_voice(&conversation_id, &bytes, "audio/ogg", ms, None).await?;
+            let message = client.send_voice(&conversation_id, &bytes, "audio/ogg", ms, &loudness, None).await?;
             Ok(json!({"message_id": message.id, "status": message.status}))
         }
         "picture" => {

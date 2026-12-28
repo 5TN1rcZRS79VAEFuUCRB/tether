@@ -171,6 +171,10 @@ pub struct Attachment {
     /// How long a recording lasts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duration_ms: Option<u64>,
+    /// How loud a recording is from its start to its end, each of 255. Apps
+    /// from before that don't say it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty", with = "serde_bytes_compat")]
+    pub loudness: Vec<u8>,
     /// How big a picture or video is in pixels, the right way up.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub width: Option<u32>,
@@ -216,6 +220,7 @@ impl Attachment {
             caption: None,
             voice: false,
             duration_ms: None,
+            loudness: Vec::new(),
             width: None,
             height: None,
             album: None,
@@ -348,6 +353,7 @@ mod tests {
                 caption: None,
                 voice: false,
                 duration_ms: None,
+                loudness: Vec::new(),
                 width: Some(640),
                 height: Some(480),
                 album: Some(Album { id: "x1".into(), index: 1, count: 3 }),
@@ -363,6 +369,7 @@ mod tests {
                 caption: None,
                 voice: true,
                 duration_ms: Some(3200),
+                loudness: vec![0, 23, 24, 200, 255],
                 width: None,
                 height: None,
                 album: None,
@@ -398,6 +405,30 @@ mod tests {
         let old: Old = ciborium::from_reader(envelope.encode().as_slice()).unwrap();
         assert_eq!(old.id, envelope.id);
         assert_eq!(old.body, envelope.body);
+    }
+
+    #[test]
+    fn old_apps_skip_how_loud_it_is() {
+        #[derive(Deserialize)]
+        struct Old {
+            blob_id: String,
+            voice: bool,
+            duration_ms: Option<u64>,
+        }
+        let mut voice = Attachment::file("v".into(), vec![1; 32], vec![2; 32], 9, "audio/ogg", "a.ogg");
+        (voice.voice, voice.duration_ms, voice.loudness) = (true, Some(3), vec![0, 255, 7]);
+        let mut bytes = Vec::new();
+        ciborium::into_writer(&voice, &mut bytes).unwrap();
+        let old: Old = ciborium::from_reader(bytes.as_slice()).unwrap();
+        assert_eq!((old.blob_id.as_str(), old.voice, old.duration_ms), ("v", true, Some(3)));
+        // In the database it's text.
+        let text = serde_json::to_string(&voice).unwrap();
+        assert_eq!(serde_json::from_str::<Attachment>(&text).unwrap(), voice);
+        // One they've sent says nothing about it.
+        voice.loudness.clear();
+        let text = serde_json::to_string(&voice).unwrap();
+        assert!(!text.contains("loudness"));
+        assert_eq!(serde_json::from_str::<Attachment>(&text).unwrap(), voice);
     }
 
     #[test]

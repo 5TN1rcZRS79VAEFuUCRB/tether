@@ -162,6 +162,7 @@ pub struct ConversationView {
     mic: gtk::Button,
     recording: gtk::Box,
     record_label: gtk::Label,
+    record_levels: look::Levels,
     recorder: RefCell<Option<voice::Recorder>>,
     playing: RefCell<Option<Rc<Playing>>>,
     /// The play button of each voice message on screen, to go on with the next.
@@ -630,12 +631,17 @@ impl ConversationView {
         cancel_recording.add_css_class("flat");
         let dot = gtk::Label::new(Some("●"));
         dot.add_css_class("recording-dot");
-        let record_label = gtk::Label::builder().label("Recording 0:00").xalign(0.0).hexpand(true).build();
+        let record_label = gtk::Label::builder().label("Recording 0:00").xalign(0.0).build();
         record_label.add_css_class("numeric");
+        // Whether it hears you.
+        let record_levels = look::Levels::new();
+        record_levels.set_hexpand(true);
+        record_levels.set_margin_end(px(6));
         let recording = gtk::Box::builder().spacing(px(8)).hexpand(true).visible(false).build();
         recording.append(&cancel_recording);
         recording.append(&dot);
         recording.append(&record_label);
+        recording.append(&record_levels);
         // In the microphone's place once there's something to send.
         let send = round("send-message-symbolic", "Send");
         send.add_css_class("send");
@@ -851,6 +857,7 @@ impl ConversationView {
             mic,
             recording,
             record_label,
+            record_levels,
             recorder: RefCell::default(),
             playing: RefCell::default(),
             voices: RefCell::default(),
@@ -1154,24 +1161,26 @@ impl ConversationView {
         };
         *self.recorder.borrow_mut() = Some(recorder);
         self.show_recording(true);
-        self.record_label.set_label("Recording 0:00");
-        glib::timeout_add_local(
-            Duration::from_millis(250),
-            clone!(
-                #[weak(rename_to = view)]
-                self,
-                #[upgrade_or]
-                glib::ControlFlow::Break,
-                move || {
-                    let Some(recorder) = view.recorder.borrow().as_ref().map(|recorder| recorder.elapsed()) else {
-                        return glib::ControlFlow::Break;
-                    };
-                    view.record_label
-                        .set_label(&format!("Recording {}", tether_core::format_duration(recorder.as_millis() as u64)));
-                    glib::ControlFlow::Continue
-                }
-            ),
+        let show = clone!(
+            #[weak(rename_to = view)]
+            self,
+            #[weak]
+            ui,
+            #[upgrade_or]
+            glib::ControlFlow::Break,
+            move || {
+                let recorder = view.recorder.borrow();
+                let Some(recorder) = recorder.as_ref() else { return glib::ControlFlow::Break };
+                let elapsed = tether_core::format_duration(recorder.elapsed().as_millis() as u64);
+                // Where there's little room, the line needs it more than the word.
+                let word = if ui.narrow() { "" } else { "Recording " };
+                view.record_label.set_label(&format!("{word}{elapsed}"));
+                view.record_levels.show(recorder.levels(view.record_levels.most()));
+                glib::ControlFlow::Continue
+            }
         );
+        let _ = show();
+        glib::timeout_add_local(Duration::from_millis(50), show);
     }
 
     /// Stop recording and throw it away (or hand it back).
@@ -1198,11 +1207,12 @@ impl ConversationView {
         let (client, id) = (ui.client.clone(), self.id.clone());
         glib::spawn_future_local(async move {
             let result = rt::run(async move {
-                let (bytes, duration) = tokio::task::spawn_blocking(move || recorder.finish())
+                let (bytes, duration, moments) = tokio::task::spawn_blocking(move || recorder.finish())
                     .await
                     .map_err(|error| tether_core::Error::Invalid(error.to_string()))?
                     .map_err(|error| tether_core::Error::Invalid(error.to_string()))?;
-                client.send_voice(&id, &bytes, "audio/ogg", duration.as_millis() as u64, reply_to.as_deref()).await
+                let long = duration.as_millis() as u64;
+                client.send_voice(&id, &bytes, "audio/ogg", long, &moments, reply_to.as_deref()).await
             })
             .await;
             if let Err(error) = result {
@@ -1224,7 +1234,9 @@ impl ConversationView {
         let length = attachment.duration_ms.filter(|ms| *ms > 0).unwrap_or(1000) as f64;
         let slider = gtk::Scale::with_range(gtk::Orientation::Horizontal, 0.0, length, 100.0);
         slider.set_draw_value(false);
-        slider.set_width_request(px(if ui.narrow() { 180 } else { 220 }));
+        // The longer it takes, the longer the line, as far as there's room.
+        let most = if ui.narrow() { 180 } else { 220 };
+        slider.set_width_request(px((120 + (length / 1000.0 * 3.0) as i32).min(most)));
         slider.set_tooltip_text(Some("Move Through It"));
         slider.update_property(&[gtk::accessible::Property::Label("Where it's at")]);
         let speed = gtk::Button::builder().tooltip_text("Speed").visible(false).valign(gtk::Align::Center).build();
@@ -1237,7 +1249,7 @@ impl ConversationView {
         drop(voices);
         let line = gtk::Box::builder().css_classes(["voice"]).halign(gtk::Align::Start).build();
         line.append(&button);
-        line.append(&look::Wave::new(&slider));
+        line.append(&look::Wave::new(&slider, &attachment.loudness));
         line.append(&controls.label);
         line.append(&controls.speed);
         // Redrawn while playing: take over the new controls.
@@ -4817,6 +4829,7 @@ mod tests {
             caption: None,
             voice: false,
             duration_ms: None,
+            loudness: Vec::new(),
             width: None,
             height: None,
             album: Some(tether_core::Album { id: album.into(), index, count: 3 }),

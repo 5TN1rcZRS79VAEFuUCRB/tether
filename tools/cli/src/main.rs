@@ -134,6 +134,9 @@ enum Command {
         /// How long it lasts.
         #[arg(long)]
         ms: u64,
+        /// How loud it is in all its moments, as amplitudes of 1: 0.2,0.01,...
+        #[arg(long, value_delimiter = ',')]
+        loudness: Vec<f32>,
     },
     /// Send a file; several are sent together, as an album.
     SendFile {
@@ -469,12 +472,12 @@ async fn main() -> Result<()> {
             }
             client.set_typing(&id, false).await?;
         }
-        Command::Voice { conversation, path, ms } => {
+        Command::Voice { conversation, path, ms, loudness } => {
             let id = resolve(&client, &conversation)?;
             let bytes = std::fs::read(&path)?;
             let mime =
                 if path.extension().is_some_and(|extension| extension == "m4a") { "audio/mp4" } else { "audio/ogg" };
-            note_waiting(&client.send_voice(&id, &bytes, mime, ms, None).await?);
+            note_waiting(&client.send_voice(&id, &bytes, mime, ms, &loudness, None).await?);
         }
         Command::SendFile { conversation, paths, caption } => {
             let id = resolve(&client, &conversation)?;

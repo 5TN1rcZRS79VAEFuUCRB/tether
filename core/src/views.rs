@@ -87,6 +87,8 @@ pub struct Conversation {
     pub muted_until: Option<i64>,
 }
 
+// Only the messages of the open chat are there at a time.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum MessageBody {

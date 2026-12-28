@@ -68,7 +68,7 @@ async fn messages_say_all_there_is() {
     bob.send_attachment(&dm, b"not really", "image/jpeg", "IMG_1.jpg", Some("the lake")).await.unwrap();
     bob.send_attachment(&dm, b"not really", "video/mp4", "clip.mp4", None).await.unwrap();
     bob.send_attachment(&dm, b"not really", "application/pdf", "plan.pdf", None).await.unwrap();
-    bob.send_voice(&dm, b"not really", "audio/ogg", 7000, None).await.unwrap();
+    bob.send_voice(&dm, b"not really", "audio/ogg", 7000, &[], None).await.unwrap();
     let news = news(&alice).await;
     assert_eq!(texts(&news), ["Two lines\nof it", "📷 the lake", "🎥 Video", "📎 plan.pdf", "🎤 Voice message (0:07)"]);
     let one = &news.announced[0];

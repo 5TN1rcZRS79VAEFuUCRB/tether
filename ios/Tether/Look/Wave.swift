@@ -1,18 +1,23 @@
 import SwiftUI
 
-/// A voice message: the line, swinging for as long as somebody talks. How far it has played, a finger can change.
+/// A voice message: the line, which swings as far as somebody talked loudly. How far it has played, a finger can change.
 struct Wave: View {
     /// Where it's at, from 0 to 1.
     let at: Double
     let hue: Hue
+    /// How loud it is from its start to its end, if anybody knows.
+    let loudness: Data
     /// The finger is there now, and where it was let go.
     let onMove: (Double) -> Void
     let onEnd: (Double) -> Void
     private static let thick = 2.2
+    /// How far it swings to each side at most, and how long it is from one turn to the next.
+    private static let swing = 10.0
+    private static let piece = 5.0
 
     var body: some View {
         Canvas { context, size in
-            let line = Self.swinging(size.width - Self.thick)
+            let line = Self.swinging(size.width - Self.thick, loudness)
             let style = StrokeStyle(lineWidth: Self.thick, lineCap: .round, lineJoin: .round)
             context.translateBy(x: Self.thick / 2, y: size.height / 2)
             let gone = (size.width - Self.thick) * min(max(at, 0), 1)
@@ -27,20 +32,18 @@ struct Wave: View {
         .overlay { WaveSlider(at: at, onMove: onMove, onEnd: onEnd) }
     }
 
-    /// From (0, 0) to the right, straight at both ends.
-    private static func swinging(_ wide: Double) -> Path {
-        let (swing, long) = (5.0, 13.0)
-        let calm = min(long, wide / 3)
-        let steps = max((wide / 1.5).rounded(.up), 1)
+    /// From (0, 0) to the right.
+    private static func swinging(_ wide: Double, _ loudness: Data) -> Path {
+        let turns = swings(loudness: loudness, pieces: UInt32(max((wide / piece).rounded(), 2))).map { -swing * Double($0) }
+        let long = wide / Double(turns.count - 1)
         return Path { path in
             path.move(to: .zero)
-            for step in 1...Int(steps) {
-                let x = wide * Double(step) / steps
-                let still = min(max((min(x, wide - x) - calm * 0.4) / calm, 0), 1)
-                // Every third swing is a big one: a line that's shaken, not a drawing of what is said, which nobody
-                // knows before it has been played.
-                let turn = x / long * 2 * .pi
-                path.addLine(to: CGPoint(x: x, y: -sin(turn) * swing * (0.72 + 0.28 * cos(turn / 3)) * still))
+            for at in 1..<turns.count {
+                let half = (Double(at) - 0.5) * long
+                path.addCurve(
+                    to: CGPoint(x: Double(at) * long, y: turns[at]),
+                    control1: CGPoint(x: half, y: turns[at - 1]), control2: CGPoint(x: half, y: turns[at])
+                )
             }
         }
     }

@@ -1007,6 +1007,10 @@ button.reaction.mine,
 .recording-dot {
     color: var(--bad);
 }
+levels {
+    min-height: 28px;
+    color: var(--me);
+}
 /* Over the chat while a call goes on. */
 .call-bar {
     margin: 0 14px 10px 14px;

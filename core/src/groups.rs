@@ -1486,18 +1486,21 @@ impl Client {
 
     /// Send a voice message: a recording (Ogg Opus, or MP4 AAC from older
     /// phones) lasting `duration_ms`, answering message `reply_to` when given.
+    /// How loud it was in all its `moments`, as amplitudes of 1, is seen on it.
     pub async fn send_voice(
         &self,
         conversation_id: &str,
         bytes: &[u8],
         mime: &str,
         duration_ms: u64,
+        moments: &[f32],
         reply_to: Option<&str>,
     ) -> Result<Message> {
         let extension = if mime.contains("mp4") { "m4a" } else { "ogg" };
         let mut attachment = self.prepare_attachment(bytes, mime, &format!("Voice message.{extension}")).await?;
         attachment.voice = true;
         attachment.duration_ms = Some(duration_ms);
+        attachment.loudness = crate::loudness::outline(moments);
         attachment.reply_to = reply_to.map(str::to_owned);
         self.send_attached(conversation_id, attachment).await
     }

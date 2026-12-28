@@ -12,6 +12,10 @@ use gtk::glib;
 /// Recordings shorter than this are taken as a slip and dropped.
 pub const SHORTEST: Duration = Duration::from_millis(700);
 
+/// How loud it was is known for each moment of a recording, so many a second.
+const MOMENTS: usize = 20;
+const RATE: usize = 48_000;
+
 /// How fast voice messages play: the last one chosen, for the next ones too.
 const SPEEDS: [f64; 3] = [1.0, 1.5, 2.0];
 
@@ -40,16 +44,47 @@ pub fn next_speed(speed: f64) -> f64 {
 pub struct Recorder {
     pipeline: gst::Pipeline,
     bytes: Arc<Mutex<Vec<u8>>>,
+    moments: Arc<Mutex<Moments>>,
     started: Instant,
+}
+
+/// How loud a recording is.
+#[derive(Default)]
+struct Moments {
+    /// All that are over, as amplitudes of 1.
+    done: Vec<f32>,
+    /// What has been heard of the one that's on: how much, and its power.
+    heard: usize,
+    power: f32,
+}
+
+impl Moments {
+    fn hear(&mut self, samples: &[[u8; 2]]) {
+        for sample in samples {
+            let sample = f32::from(i16::from_le_bytes(*sample)) / 32768.0;
+            self.power += sample * sample;
+            self.heard += 1;
+            if self.heard == RATE / MOMENTS {
+                self.done.push((self.power / self.heard as f32).sqrt());
+                (self.heard, self.power) = (0, 0.0);
+            }
+        }
+    }
+
+    /// The last ones, two by two, from 0 to 1 as ears have it: `most` at most.
+    fn lately(&self, most: usize) -> Vec<f64> {
+        let (pairs, _) = self.done.as_chunks::<2>();
+        pairs[pairs.len().saturating_sub(most)..].iter().map(|[one, two]| level(one.max(*two))).collect()
+    }
 }
 
 impl Recorder {
     /// Start recording from the chosen microphone.
     pub fn start() -> anyhow::Result<Self> {
-        let pipeline = crate::microphone::pipeline(
-            "audioconvert ! audioresample ! audio/x-raw,rate=48000,channels=1 ! \
-             opusenc bitrate=32000 ! oggmux ! appsink name=sink sync=false",
-        )?;
+        let pipeline = crate::microphone::pipeline(&format!(
+            "audioconvert ! audioresample ! audio/x-raw,format=S16LE,rate={RATE},channels=1 ! \
+             opusenc name=encoder bitrate=32000 ! oggmux ! appsink name=sink sync=false"
+        ))?;
         let sink = pipeline
             .by_name("sink")
             .and_then(|sink| sink.downcast::<gst_app::AppSink>().ok())
@@ -69,17 +104,33 @@ impl Recorder {
                 })
                 .build(),
         );
+        let moments = Arc::new(Mutex::new(Moments::default()));
+        let heard = moments.clone();
+        let raw = pipeline.by_name("encoder").and_then(|encoder| encoder.static_pad("sink"));
+        raw.ok_or_else(|| anyhow::anyhow!("no encoder"))?.add_probe(gst::PadProbeType::BUFFER, move |_, info| {
+            if let Some(map) = info.buffer().and_then(|buffer| buffer.map_readable().ok()) {
+                heard.lock().unwrap().hear(map.as_chunks().0);
+            }
+            gst::PadProbeReturn::Ok
+        });
         pipeline.set_state(gst::State::Playing)?;
-        Ok(Self { pipeline, bytes, started: Instant::now() })
+        Ok(Self { pipeline, bytes, moments, started: Instant::now() })
+    }
+
+    /// How loud it lately was, from 0 to 1, ten times a second: `most` of them
+    /// at most, with the newest at the end.
+    pub fn levels(&self, most: usize) -> Vec<f64> {
+        self.moments.lock().unwrap().lately(most)
     }
 
     pub fn elapsed(&self) -> Duration {
         self.started.elapsed()
     }
 
-    /// Stop and hand back the Ogg Opus bytes and how long they last. Waits
-    /// briefly for the encoder to finish, so call it off the main thread.
-    pub fn finish(self) -> anyhow::Result<(Vec<u8>, Duration)> {
+    /// Stop and hand back the Ogg Opus bytes, how long they last and how loud
+    /// all moments were. Waits briefly for the encoder to finish, so call it
+    /// off the main thread.
+    pub fn finish(self) -> anyhow::Result<(Vec<u8>, Duration, Vec<f32>)> {
         let duration = self.elapsed();
         self.pipeline.send_event(gst::event::Eos::new());
         if let Some(bus) = self.pipeline.bus() {
@@ -96,12 +147,53 @@ impl Recorder {
         if bytes.is_empty() {
             anyhow::bail!("nothing was recorded; is there a microphone?");
         }
-        Ok((bytes, duration))
+        let moments = std::mem::take(&mut self.moments.lock().unwrap().done);
+        Ok((bytes, duration, moments))
     }
 }
 
 impl Drop for Recorder {
     fn drop(&mut self) {
         let _ = self.pipeline.set_state(gst::State::Null);
+    }
+}
+
+/// A quiet room is around -50 decibels, and somebody who talks at -30 to -10.
+fn level(amplitude: f32) -> f64 {
+    ((20.0 * f64::from(amplitude.max(1e-5)).log10() + 50.0) / 45.0).clamp(0.0, 1.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn moments_are_equally_long() {
+        let loud: Vec<[u8; 2]> = [16384i16, -16384].map(i16::to_le_bytes).repeat(RATE / 2);
+        let mut moments = Moments::default();
+        // A second of it comes in pieces of any size, and then half a moment of nothing.
+        loud.chunks(777).for_each(|part| moments.hear(part));
+        moments.hear(&vec![[0; 2]; RATE / MOMENTS / 2]);
+        assert_eq!(moments.done, [0.5; MOMENTS]);
+        moments.hear(&loud[..RATE / MOMENTS / 2]);
+        assert_eq!((moments.done.len(), moments.done[MOMENTS]), (MOMENTS + 1, 0.125f32.sqrt()));
+    }
+
+    #[test]
+    fn the_last_ones_stay_the_same() {
+        // While the second of two is still to come, nothing changes.
+        let mut moments = Moments { done: vec![0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 1.0], ..Moments::default() };
+        assert_eq!(moments.lately(2), [0.0, 1.0]);
+        assert_eq!(moments.lately(9), [1.0, 0.0, 1.0]);
+        moments.done.push(0.0);
+        assert_eq!(moments.lately(2), [1.0, 1.0]);
+        assert!(Moments::default().lately(5).is_empty());
+    }
+
+    #[test]
+    fn levels_are_as_ears_have_them() {
+        assert_eq!([0.0, 0.003, 1.0].map(level), [0.0, 0.0, 1.0]);
+        assert!((level(0.1) - 0.667).abs() < 0.001);
+        assert!((level(0.05) - 0.533).abs() < 0.001);
     }
 }

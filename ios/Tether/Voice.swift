@@ -21,6 +21,8 @@ final class VoiceRecorder {
     let startedAt = Date.now
     /// How loud it was lately, of 1, ten times a second: to see that it hears you.
     private(set) var levels: [Double] = []
+    /// All of that, as amplitudes of 1.
+    @ObservationIgnored private var moments: [Float] = []
     @ObservationIgnored private var listening: Task<Void, Never>?
 
     init() throws {
@@ -43,19 +45,20 @@ final class VoiceRecorder {
 
     private func listen() {
         recorder.updateMeters()
+        let power = recorder.averagePower(forChannel: 0)
+        moments.append(pow(10, power / 20))
         // Quiet rooms are around -50 dB, talking at -30 to -10.
-        let level = (Double(recorder.averagePower(forChannel: 0)) + 50) / 45
-        levels = levels.suffix(39) + [min(max(level, 0), 1)]
+        levels = levels.suffix(39) + [min(max((Double(power) + 50) / 45, 0), 1)]
     }
 
-    /// Stop and hand back the recording as Ogg Opus and how long it lasts;
-    /// nil if it was too short to be meant.
-    func finish() throws -> (Data, UInt64)? {
+    /// Stop and hand back the recording as Ogg Opus, how long it lasts and how
+    /// loud all its moments are; nil if it was too short to be meant.
+    func finish() throws -> (Data, UInt64, [Float])? {
         let length = recorder.currentTime
         recorder.stop()
         defer { cleanUp() }
         guard length >= 0.7 else { return nil }
-        return (try voiceFromCaf(caf: Data(contentsOf: file)), UInt64(length * 1000))
+        return (try voiceFromCaf(caf: Data(contentsOf: file)), UInt64(length * 1000), moments)
     }
 
     func cancel() {
@@ -488,11 +491,12 @@ struct VoiceMessageView: View {
                 let length = max((mine ? voice.length : nil) ?? attachment.durationMs.map { Double($0) / 1000 } ?? 1, 0.1)
                 let at = min(dragging ?? (mine ? voice.position ?? 0 : 0), length)
                 HStack(spacing: 12) {
-                    Wave(at: at / length, hue: hue) { dragging = $0 * length } onEnd: {
+                    Wave(at: at / length, hue: hue, loudness: attachment.loudness) { dragging = $0 * length } onEnd: {
                         voice.seek(client, attachment, to: $0 * length)
                         dragging = nil
                     }
-                    .frame(maxWidth: 190)
+                    // The longer it takes, the longer the line, as far as there's room.
+                    .frame(maxWidth: min(110 + 3 * Double(attachment.durationMs ?? 0) / 1000, 190))
                     Text(failed ? "Couldn't play it" : mine || dragging != nil ? "\(clock(at)) / \(clock(length))" : clock(length))
                         .font(.look(13, like: .footnote))
                         .monospacedDigit()

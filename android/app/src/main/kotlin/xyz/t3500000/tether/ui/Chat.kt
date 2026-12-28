@@ -657,7 +657,8 @@ fun Chat(
                         val reply = answered()
                         keepDraft()
                         try {
-                            client.sendVoice(conversationId, recording.first, finished!!.mime, recording.second.toULong(), reply)
+                            val long = recording.milliseconds.toULong()
+                            client.sendVoice(conversationId, recording.bytes, finished!!.mime, long, recording.moments, reply)
                         } catch (failure: Exception) {
                             error = failure.message
                         }

@@ -175,7 +175,7 @@ async fn pictures_and_recordings_answer_messages_too() {
     assert!(quote.picture.is_none() && second.reply.is_none());
 
     // Of a picture, there's a small one beside the answer.
-    ana.send_voice(&dm, b"wow", "audio/ogg", 900, Some(&first.id)).await.unwrap();
+    ana.send_voice(&dm, b"wow", "audio/ogg", 900, &[], Some(&first.id)).await.unwrap();
     ben.sync().await.unwrap();
     let quote = ben.messages(&dm, None, 1).unwrap().pop().unwrap().reply.expect("a reply");
     let MessageBody::Attachment(file) = &first.body else { panic!("not a picture") };

@@ -31,25 +31,28 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
-import kotlin.math.PI
 import kotlin.math.abs
-import kotlin.math.ceil
-import kotlin.math.cos
-import kotlin.math.max
 import kotlin.math.min
-import kotlin.math.sin
+import kotlin.math.roundToInt
+import xyz.t3500000.tether.core.swings
 
 private const val THICK = 2.2f
 private val voiceLine = Stroke(THICK, cap = StrokeCap.Round, join = StrokeJoin.Round)
 
+/** How far it swings to each side at most, and how long it is from one turn to the next. */
+private const val SWING = 10f
+private const val PIECE = 5f
+
 /**
- * A voice message: the line, swinging for as long as somebody talks. How far
- * it has played, from 0 to 1, a finger can change.
+ * A voice message: the line, which swings as far as somebody talked loudly.
+ * How far it has played, from 0 to 1, a finger can change.
  */
 @Composable
 fun Wave(
     at: Float,
     hue: Hue,
+    /** From its start to its end, if anybody knows. */
+    loudness: ByteArray,
     modifier: Modifier = Modifier,
     /** The finger is there now, */
     onMove: (Float) -> Unit,
@@ -74,7 +77,7 @@ fun Wave(
             .drawWithCache {
                 val wide = size.width / density - THICK
                 val high = size.height / density
-                val line = swinging(wide)
+                val line = swinging(wide, loudness)
                 onDrawBehind {
                     val gone = wide * now.coerceIn(0f, 1f)
                     alongside {
@@ -108,20 +111,14 @@ fun Modifier.saysWhere(at: Float, playing: Boolean, words: (Float) -> String, on
 internal fun stepped(to: Float, said: Float, now: Float): Float =
     (if (abs(abs(to - said) - 0.05f) < 0.0001f) now + to - said else to).coerceIn(0f, 1f)
 
-/** From (0, 0) to the right, straight at both ends. */
-private fun swinging(wide: Float) = Path().apply {
-    val swing = 5f
-    val long = 13f
-    val calm = min(long, wide / 3)
-    val steps = max(ceil(wide / 1.5f).toInt(), 1)
+/** From (0, 0) to the right. */
+private fun swinging(wide: Float, loudness: ByteArray) = Path().apply {
+    val turns = swings(loudness, (wide / PIECE).roundToInt().coerceAtLeast(2).toUInt()).map { -SWING * it }
+    val piece = wide / turns.lastIndex
     moveTo(0f, 0f)
-    for (step in 1..steps) {
-        val x = wide * step / steps
-        val still = ((min(x, wide - x) - calm * 0.4f) / calm).coerceIn(0f, 1f)
-        // Every third swing is a big one: a line that's shaken, not a drawing of what's
-        // said, which nobody knows before it has been played.
-        val turn = x / long * 2 * PI.toFloat()
-        lineTo(x, -sin(turn) * swing * (0.72f + 0.28f * cos(turn / 3)) * still)
+    for (at in 1..turns.lastIndex) {
+        val half = (at - 0.5f) * piece
+        cubicTo(half, turns[at - 1], half, turns[at], at * piece, turns[at])
     }
 }
 

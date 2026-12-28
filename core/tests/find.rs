@@ -31,7 +31,7 @@ async fn messages_are_found_by_their_words() {
     alice.send_text(&group, "Lake or pool? https://example.com/pool and https://example.com/lake").await.unwrap();
     alice.send_attachment(&group, b"route", "application/gpx+xml", "lake-loop.gpx", None).await.unwrap();
     alice.send_attachment(&group, b"picture", "image/jpeg", "IMG_1.jpg", Some("Sunset at the lake")).await.unwrap();
-    alice.send_voice(&group, b"voice", "audio/ogg", 2000, None).await.unwrap();
+    alice.send_voice(&group, b"voice", "audio/ogg", 2000, &[], None).await.unwrap();
     sync_all(&[&bob, &carol]).await;
 
     let found = bob.search("LAKE", None, 100).unwrap();
@@ -113,7 +113,8 @@ async fn messages_are_sent_on() {
         alice.send_attachment(&from, b"first", "image/png", "1.png", None).await.unwrap(),
         alice.send_attachment(&from, b"second", "image/png", "2.png", Some("Both")).await.unwrap(),
     ];
-    let voice = alice.send_voice(&from, b"voice", "audio/ogg", 2000, Some(&photos[0].id)).await.unwrap();
+    let voice =
+        alice.send_voice(&from, b"voice", "audio/ogg", 2000, &[0.1, 0.0, 0.1], Some(&photos[0].id)).await.unwrap();
     assert!(voice.reply.is_some());
     bob.sync().await.unwrap();
 
@@ -135,6 +136,7 @@ async fn messages_are_sent_on() {
                 file.caption,
                 file.voice,
                 file.duration_ms,
+                file.loudness,
             ));
             albums.extend(file.album.map(|album| (album.id, album.index, album.count)));
         }
@@ -142,9 +144,9 @@ async fn messages_are_sent_on() {
     assert_eq!(
         contents,
         [
-            (b"first".to_vec(), "1.png".into(), None, false, None),
-            (b"second".to_vec(), "2.png".into(), Some("Both".into()), false, None),
-            (b"voice".to_vec(), "Voice message.ogg".into(), None, true, Some(2000)),
+            (b"first".to_vec(), "1.png".into(), None, false, None, vec![]),
+            (b"second".to_vec(), "2.png".into(), Some("Both".into()), false, None, vec![]),
+            (b"voice".to_vec(), "Voice message.ogg".into(), None, true, Some(2000), vec![255, 0, 255]),
         ]
     );
     assert_eq!(albums.len(), 2, "sent together again");

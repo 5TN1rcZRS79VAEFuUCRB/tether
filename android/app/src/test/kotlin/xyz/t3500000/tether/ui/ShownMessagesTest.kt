@@ -38,7 +38,7 @@ class ShownMessagesTest {
     private fun file(album: String?, index: Int = 0, voice: Boolean = false) = MessageBody.Attachment(
         Attachment(
             blobId = "", key = ByteArray(0), sha256 = ByteArray(0), size = 1u, mime = "image/webp", name = "a.webp", caption = null,
-            voice = voice, durationMs = null, width = null, height = null,
+            voice = voice, durationMs = null, loudness = ByteArray(0), width = null, height = null,
             album = album?.let { Album(id = it, index = index.toUInt(), count = 3u) },
         ),
     )

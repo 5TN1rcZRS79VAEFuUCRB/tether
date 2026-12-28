@@ -93,7 +93,9 @@
   pictures, files or a voice message. On the phones, hold the microphone to
   record one and let go to send it: slide away to cancel, or up to let go without
   sending yet, as a tap does. On an iPhone, held to the ear, a voice message
-  plays there. Voice messages in a row play one after
+  plays there. The line of a voice message swings as far as somebody talked loudly,
+  while it's recorded and afterwards; how loud it is goes along with the message, and in
+  one from an older version the line swings evenly. Voice messages in a row play one after
   the other, up to twice as fast. What you pin, mute or mark
   as unread is kept on that device alone. Other Android apps can share
   pictures, files and text into a chat; the first few are in the share sheet itself.

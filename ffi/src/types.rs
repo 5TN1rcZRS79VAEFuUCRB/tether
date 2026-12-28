@@ -311,6 +311,8 @@ pub struct Attachment {
     /// A voice message, to play in the app.
     pub voice: bool,
     pub duration_ms: Option<u64>,
+    /// How loud a voice message is, for `swings`.
+    pub loudness: Vec<u8>,
     /// How big a picture or video is in pixels, when known.
     pub width: Option<u32>,
     pub height: Option<u32>,
@@ -353,6 +355,7 @@ impl From<core::Attachment> for Attachment {
             caption: attachment.caption,
             voice: attachment.voice,
             duration_ms: attachment.duration_ms,
+            loudness: attachment.loudness,
             width: attachment.width,
             height: attachment.height,
             album: attachment.album.map(Into::into),
@@ -372,6 +375,7 @@ impl From<Attachment> for core::Attachment {
             caption: attachment.caption,
             voice: attachment.voice,
             duration_ms: attachment.duration_ms,
+            loudness: attachment.loudness,
             width: attachment.width,
             height: attachment.height,
             album: attachment.album.map(Into::into),
