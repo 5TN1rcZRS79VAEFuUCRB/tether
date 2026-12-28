@@ -164,7 +164,9 @@ LogSink::LogSink(
   webrtc::LogMessage::SetLogToStderr(false);
   webrtc::LogMessage::LogToDebug(webrtc::LoggingSeverity::LS_NONE);
 
-  webrtc::LogMessage::AddLogToStream(this, webrtc::LoggingSeverity::LS_VERBOSE);
+  // Tether: not LS_VERBOSE. That's 400 lines a second in a call, each put
+  // together only to be dropped. (Upstream does the same since 0.4.1.)
+  webrtc::LogMessage::AddLogToStream(this, webrtc::LoggingSeverity::LS_INFO);
 }
 
 LogSink::~LogSink() {

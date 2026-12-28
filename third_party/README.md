@@ -96,6 +96,9 @@ Each change is marked with a `Tether:` comment.
 - `webrtc-sys`: while the microphone is muted, `MicrophoneProcessing` only
   keeps listening for an echo; and the audio device that stands in for real
   ones (`src/synthetic_audio_device.cpp`) sleeps while there are some.
+- `webrtc-sys`: what WebRTC says at its lowest level isn't put together any
+  more (`LogSink` in `src/webrtc.cpp`): 400 lines a second in a call that
+  nobody reads. Upstream has this since 0.4.1.
 - `webrtc-sys`: some of WebRTC's switches are set (`TetherFieldTrials` in
   `src/peer_connection_factory.cpp`). Each packet of sound carries two spare
   copies of the ones before it, not one; the sizes of the video are chosen by
