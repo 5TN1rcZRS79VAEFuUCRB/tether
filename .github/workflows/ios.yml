@@ -89,14 +89,18 @@ jobs:
           name: ios-unsigned
           path: ios/build/Tether-unsigned.tgz
       # The packages (LiveKit), built once. Not for the full tests: those
-      # build everything afresh.
+      # build everything afresh. What was built with another LiveKit is no use:
+      # the build fails with it.
+      - id: livekit
+        run: |
+          echo "version=$(sed -n 's/^ *exactVersion: *//p' ios/project.yml)" >> "$GITHUB_OUTPUT"
       - uses: actions/cache/restore@v4
         id: packages
         if: matrix.part == 'quick'
         with:
           path: ios/build/derived
-          key: ios-packages-${{ hashFiles('ios/project.yml') }}
-          restore-keys: ios-packages-
+          key: ios-livekit-${{ steps.livekit.outputs.version }}-${{ hashFiles('ios/project.yml') }}
+          restore-keys: ios-livekit-${{ steps.livekit.outputs.version }}-
       - name: Test on a simulator
         if: matrix.part != 'release'
         run: bash ios/test.sh ${{ matrix.part == 'iPad' && 'iPad' || 'iPhone' }}
