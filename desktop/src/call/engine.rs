@@ -579,6 +579,7 @@ impl Engine {
         engine.tasks.lock().unwrap().push(handle);
         let handle = tokio::spawn(engine.clone().follow_the_network(join.url.clone()));
         engine.tasks.lock().unwrap().push(handle);
+        engine.tasks.lock().unwrap().push(tokio::spawn(tell_voice()));
         if missing {
             let handle = tokio::spawn(engine.clone().wait_for_microphone());
             engine.tasks.lock().unwrap().push(handle);
@@ -1278,6 +1279,12 @@ impl Engine {
         heard.and_then(|sound| sound.voice.as_ref()?.loudness()).unwrap_or_else(|| self.said(identity))
     }
 
+    /// What the voice of a track was like since this was asked last.
+    fn voice_lately(&self, track: &TrackSid) -> Option<loud::Voice> {
+        let sounds = self.sounds.lock().unwrap();
+        sounds.iter().find(|sound| sound.track.sid() == *track)?.voice.as_ref()?.lately()
+    }
+
     /// How loud you do.
     pub fn my_loudness(&self) -> f64 {
         loud::mine().unwrap_or_else(|| self.said(self.room.local_participant().identity().as_str()))
@@ -1416,7 +1423,8 @@ impl Engine {
             let now = Instant::now();
             if now >= tell {
                 if audio && let Some(arrived) = arrived(&told, &inbound) {
-                    tracing::info!(%identity, "sound arriving: {arrived}");
+                    let voice = self.voice_lately(&track.sid()).map_or(String::new(), |voice| format!("; {voice}"));
+                    tracing::info!(%identity, "sound arriving: {arrived}{voice}");
                 }
                 if !audio && let Some(seen) = seen(&told, &inbound, told_at.elapsed()) {
                     tracing::info!(%identity, "video arriving: {seen}");
@@ -1813,6 +1821,19 @@ fn seen(before: &InboundRtpStats, now: &InboundRtpStats, time: Duration) -> Opti
         now.freeze_count.saturating_sub(before.freeze_count),
         now.pli_count.saturating_sub(before.pli_count),
     ))
+}
+
+/// What your own voice is like, every so often, for the log.
+async fn tell_voice() {
+    // That was the last call's.
+    loud::mine_lately();
+    let mut interval = tokio::time::interval(tell_every());
+    loop {
+        interval.tick().await;
+        if let Some(voice) = loud::mine_lately() {
+            tracing::info!("the microphone: {voice}");
+        }
+    }
 }
 
 /// How a video of ours went out, every so often, for the log: whether it's
