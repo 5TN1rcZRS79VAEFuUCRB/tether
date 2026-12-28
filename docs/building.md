@@ -148,6 +148,11 @@ iPhone and shapes for Android. The letters are
 [Bricolage Grotesque](https://ateliertriay.github.io/bricolage/); phones and
 Windows need it in fixed weights, which `design/fonts/cut.py` makes.
 
+The people in the README's and the App Store's pictures are in `design/people`:
+`draw.mjs` draws them, and `week.py` has them write to each other for a week, on
+a server of its own. `ios/screenshots.sh` links the iPhone app to one of them and
+takes the App Store's pictures (`gh workflow run ios-screenshots.yml`).
+
 ## The Android app
 
 It needs JDK 21, the Android SDK with NDK 28.2.13676358 and the

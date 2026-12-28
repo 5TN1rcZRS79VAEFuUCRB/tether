@@ -1,17 +1,30 @@
 import XCTest
 
-/// The App Store's screenshots (see ios/screenshots.sh, which plays Jordan's
-/// friends). Not part of the usual tests.
+/// The App Store's screenshots, for ios/screenshots.sh, which has the app
+/// linked to the account that design/people/week.py made. Not part of the
+/// usual tests.
 final class StoreScreenshots: XCTestCase {
     private let app = XCUIApplication()
 
     override func setUp() {
         continueAfterFailure = false
         app.launchEnvironment["TETHER_SERVER"] = "http://127.0.0.1:18095"
-        app.launchEnvironment["TETHER_TEST_CALL"] = "1"
+        app.launchEnvironment["TETHER_TEST_PICTURES"] = ProcessInfo.processInfo.environment["TETHER_CAMERAS"]
+    }
+
+    /// Anew, somewhere where it's 9:41 in the morning, as the status bar says.
+    private func launch(call: String = "talk") {
+        app.terminate()
+        let now = Int(Date.now.timeIntervalSince1970) / 60 % 1440
+        let ahead = (9 * 60 + 41 - now + 2160) % 1440 - 720
+        app.launchEnvironment["TZ"] = String(format: "GMT\(ahead < 0 ? "-" : "+")%02d%02d", abs(ahead) / 60, abs(ahead) % 60)
+        app.launchEnvironment["TETHER_TEST_CALL"] = call
+        app.launch()
     }
 
     private func shot(_ name: String) {
+        // Until its pictures are there and the line has come to rest.
+        sleep(5)
         let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
         attachment.name = name
         attachment.lifetime = .keepAlways
@@ -25,61 +38,42 @@ final class StoreScreenshots: XCTestCase {
         }
     }
 
-    /// Open a conversation from the list, accepting it if it's a request.
     private func open(_ name: String) {
-        app.terminate()
-        app.launch()
         let row = app.staticTexts[name].firstMatch
         wait(row)
         row.tap()
-        let accept = app.buttons["Accept"]
-        if accept.waitForExistence(timeout: 5) { accept.tap() }
+        wait(app.textViews["message"])
     }
 
-    private func say(_ text: String) {
-        let message = app.textViews["message"]
-        wait(message)
-        message.tap()
-        message.type(text)
-        app.buttons["Send"].tap()
-    }
+    func testStoreScreenshots() throws {
+        launch()
+        wait(app.buttons["I Already Have One"])
+        app.buttons["I Already Have One"].tap()
+        let code = app.staticTexts["link-code"]
+        wait(code)
+        // Another of the account's devices approves it there.
+        let file = try XCTUnwrap(ProcessInfo.processInfo.environment["TETHER_CODE"])
+        try code.label.write(toFile: file, atomically: true, encoding: .utf8)
+        wait(app.staticTexts["Cabin trip"], 180)
 
-    func testStoreScreenshots() {
-        app.launch()
-        wait(app.buttons["Create an Account"])
-        app.buttons["Create an Account"].tap()
-        let username = app.textFields["Username"]
-        wait(username)
-        username.tap()
-        username.type("jordan")
-        app.buttons["Agree and Create Account"].tap()
-        wait(app.staticTexts["maya"], 180)
+        launch()
+        wait(app.staticTexts["Cabin trip"])
+        shot("1-people")
+        open("Cabin trip")
+        shot("2-group")
 
-        open("Weekend trip")
-        say("I've got the speaker and snacks")
-        wait(app.staticTexts["Legend 🙌"])
-        open("sam")
-        open("maya")
-        say("Yes! 10 at the usual place?")
-        wait(app.staticTexts["Perfect, see you there ☕"])
-        wait(app.buttons.matching(NSPredicate(format: "label BEGINSWITH '👍 from'")).firstMatch)
-        say("on my way soon")
-        // Again, without the keyboard.
-        open("maya")
-        wait(app.staticTexts["Perfect, see you there ☕"])
-        sleep(3)
-        shot("2-chat")
+        launch()
+        open("mira")
+        shot("3-chat")
 
-        open("Weekend trip")
-        wait(app.buttons["The view from the deck 😍"])
-        sleep(3)
-        shot("3-group")
+        launch(call: "talk")
+        open("Cabin trip")
+        app.buttons["Call"].tap()
+        shot("4-call")
 
-        app.terminate()
-        app.launch()
-        wait(app.staticTexts["Did it work?"])
-        sleep(3)
-        shot("1-list")
-
+        launch(call: "cameras")
+        open("Cabin trip")
+        app.buttons["Video Call"].tap()
+        shot("5-video")
     }
 }
