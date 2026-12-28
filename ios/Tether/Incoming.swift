@@ -75,7 +75,7 @@ extension EnvironmentValues {
 
 /// The network the iPhone uses, by its name.
 struct NetworkInUse {
-    private var name: String?
+    private(set) var name: String?
 
     /// It's this one now, or none for the moment. Says whether it was another
     /// one before.
@@ -96,6 +96,8 @@ final class Incoming {
     private let watch = CallWatch()
     private let networks = NWPathMonitor()
     private var network = NetworkInUse()
+    /// Until the call can go on in another one.
+    private var moving: Task<Void, Never>?
     /// LiveKit takes one wish after the other.
     private var asking: Task<Void, Never>?
 
@@ -110,21 +112,58 @@ final class Incoming {
                 let real = path.availableInterfaces.first { $0.type != .other && $0.type != .loopback }
                 guard let self, self.network.became(path.status == .satisfied ? real?.name : nil) else { return }
                 Self.log.info("in another network")
-                self.connectAgain()
+                self.goOn(atOnce: real?.type == .cellular)
             }
         }
         networks.start(queue: .main)
         Shown.changed = { [weak self] in self?.askForWhatIsShown() }
     }
 
-    deinit { networks.cancel() }
+    deinit {
+        networks.cancel()
+        moving?.cancel()
+    }
 
     /// On the way out the iPhone goes from Wi-Fi to mobile data, and the server
     /// would go on sending to where it was for up to 12 seconds. On the way in
     /// it's the other way round, and the server may go on over mobile data,
     /// which goes to sleep after a while: 11 seconds of silence then. So the
-    /// server is told at once. (After a moment without any network LiveKit does
-    /// that itself.)
+    /// server is told. (After a moment without any network LiveKit does that
+    /// itself.)
+    ///
+    /// Mobile data is only used when there's nothing better, so that can't
+    /// wait. But at the front door, Wi-Fi may still be too weak: until the
+    /// server answers there, the call stays where it is.
+    private func goOn(atOnce: Bool) {
+        moving?.cancel()
+        if atOnce { return connectAgain() }
+        guard let server = room.connectedUrl.flatMap(URL.init(string:)) else { return connectAgain() }
+        let name = network.name
+        moving = Task { [weak self] in
+            while !Task.isCancelled, self?.network.name == name {
+                if await Self.answers(server) {
+                    if !Task.isCancelled { self?.connectAgain() }
+                    return
+                }
+                try? await Task.sleep(for: .seconds(1))
+            }
+        }
+    }
+
+    /// Whether the server can be reached the way the iPhone goes now. What it
+    /// says doesn't matter.
+    nonisolated static func answers(_ server: URL) async -> Bool {
+        guard var address = URLComponents(url: server, resolvingAgainstBaseURL: false) else { return false }
+        address.scheme = address.scheme == "ws" || address.scheme == "http" ? "http" : "https"
+        address.path = "/"
+        address.query = nil
+        guard let url = address.url else { return false }
+        // A connection from before would still go the old way.
+        let session = URLSession(configuration: .ephemeral)
+        defer { session.invalidateAndCancel() }
+        return await (try? session.data(for: URLRequest(url: url, timeoutInterval: 2))) != nil
+    }
+
     func connectAgain() {
         guard room.connectionState == .connected else { return }
         Task { [room] in try? await room.debug_simulate(scenario: .quickReconnect) }

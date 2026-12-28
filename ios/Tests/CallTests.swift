@@ -20,7 +20,7 @@ final class CallTests: XCTestCase {
     private var window: UIWindow!
     /// What `Incoming` has said so far.
     private var said: [CallCare] = []
-    private var reconnected = 0
+    private var reconnected: [ReconnectMode] = []
 
     func testAVideoIsNoBiggerThanItsShown() async throws {
         let video = try await callFrom(friendsKey: Self.key)
@@ -115,13 +115,25 @@ final class CallTests: XCTestCase {
         let video = try await callFrom(friendsKey: Self.key)
         show(video, across: 300)
         try await waitFor("pictures", video) { $0.framesDecoded ?? 0 > 0 }
+        let hurried = WebRTC.hurried
         for time in 1...3 {
             incoming.connectAgain()
-            try await waitFor("the call, time \(time)") { self.reconnected == time }
+            try await waitFor("the call, time \(time)") { self.reconnected.count == time }
+            XCTAssertEqual(WebRTC.hurried, hurried + time, "it doesn't wait for a path that's gone")
             let before = pictures(video)
             try await waitFor("pictures again, time \(time)", video) { UInt64($0.framesDecoded ?? 0) > before + 10 }
         }
+        XCTAssertEqual(reconnected, [.quick, .quick, .quick], "nobody had to be connected from the start")
         XCTAssertEqual(said.flatMap(\.stopped), [], "nothing had to be asked for anew")
+    }
+
+    func testTheServerAnswers() async throws {
+        let there = try XCTUnwrap(URL(string: server))
+        let answers = await Incoming.answers(there)
+        XCTAssertTrue(answers)
+        // Nobody's there.
+        let nowhere = await Incoming.answers(try XCTUnwrap(URL(string: "ws://127.0.0.1:9")))
+        XCTAssertFalse(nowhere)
     }
 
     func testWebRTCHasOurSwitchesToo() async throws {
@@ -270,8 +282,8 @@ final class CallTests: XCTestCase {
 }
 
 extension CallTests: RoomDelegate {
-    nonisolated func roomDidReconnect(_ room: Room) {
-        Task { @MainActor in reconnected += 1 }
+    nonisolated func room(_ room: Room, didCompleteReconnectWithMode mode: ReconnectMode) {
+        Task { @MainActor in reconnected.append(mode) }
     }
 
     nonisolated func room(_ room: Room, participant: RemoteParticipant, didSubscribeTrack publication: RemoteTrackPublication) {
