@@ -16,6 +16,7 @@ use std::{
 use anyhow::Context as _;
 use futures_util::StreamExt;
 use livekit::{
+    SimulateScenario,
     e2ee::{
         E2eeOptions, EncryptionType,
         key_provider::{KeyProvider, KeyProviderOptions},
@@ -51,6 +52,7 @@ use livekit::options::{AudioEncoding, DegradationPreference, VideoCodec, VideoEn
 use super::{
     capture::{self, Capture, Latest, Outputs},
     loud,
+    network::{self, Here},
     pixels::{Pixels, Spare},
     priority::{self, FullSpeed},
     screen::{self, SOUND_CHUNK, SOUND_RATE},
@@ -565,6 +567,8 @@ impl Engine {
         let handle = tokio::spawn(engine.clone().run(events, sender));
         engine.tasks.lock().unwrap().push(handle);
         let handle = tokio::spawn(engine.clone().leave_room_for_voices(line));
+        engine.tasks.lock().unwrap().push(handle);
+        let handle = tokio::spawn(engine.clone().follow_the_network(join.url.clone()));
         engine.tasks.lock().unwrap().push(handle);
         if missing {
             let handle = tokio::spawn(engine.clone().wait_for_microphone());
@@ -1464,6 +1468,24 @@ impl Engine {
         };
         if let Some(before) = before {
             before.abort();
+        }
+    }
+
+    /// Tell the server at once when this computer is in another network.
+    async fn follow_the_network(self: Arc<Self>, url: String) {
+        let server = network::server(&url).await;
+        let mut here = Here::default();
+        loop {
+            tokio::time::sleep(network::LOOK_EVERY).await;
+            if self.room.connection_state() != ConnectionState::Connected {
+                // Already at it, and it'll be connected from wherever it is then.
+                here = Here::default();
+            } else if here.moved(&server) {
+                tracing::info!("in another network");
+                if let Err(error) = self.room.simulate_scenario(SimulateScenario::SignalReconnect).await {
+                    tracing::warn!("couldn't connect anew: {error}");
+                }
+            }
         }
     }
 
