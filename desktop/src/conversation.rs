@@ -2132,7 +2132,8 @@ impl ConversationView {
                     let noted = before.as_ref().is_some_and(|row| row.shown.notes.is_empty());
                     let Drawn { widget, label, notes, beads } = self.message_widget(&ui, &shown, noted);
                     if before.is_none() && !first && !self.older.get() {
-                        widget.add_css_class("arriving");
+                        once(&widget, "arriving");
+                        self.thread.arrives();
                     }
                     self.place_row(&widget, above.as_ref());
                     if let Some(before) = before {
@@ -2933,7 +2934,7 @@ impl ConversationView {
                 let meta = gtk::Label::builder().label(notes).xalign(0.0).build();
                 meta.add_css_class("meta");
                 if noted {
-                    meta.add_css_class("appearing");
+                    once(&meta, "appearing");
                 }
                 if message.status == MessageStatus::Failed {
                     meta.add_css_class("error");
@@ -4487,6 +4488,19 @@ impl ConversationView {
 }
 
 const TOO_LONG: &str = "That's too long for one message. Send it in parts, or as a file.";
+
+/// Come in with the style sheet's animation of that name, but only this once:
+/// when something is put in before a widget, GTK begins its animations again.
+/// All that had come lately went dark and glided in anew with every message.
+fn once(widget: &impl IsA<gtk::Widget>, animation: &'static str) {
+    widget.add_css_class(animation);
+    let widget = widget.downgrade();
+    glib::timeout_add_local_once(Duration::from_millis(600), move || {
+        if let Some(widget) = widget.upgrade() {
+            widget.remove_css_class(animation);
+        }
+    });
+}
 
 /// Sending usually takes a moment; only say so when it takes longer.
 const SLOW_SEND: Duration = Duration::from_millis(1500);

@@ -23,6 +23,8 @@ const READER: i32 = 16;
 /// does after the chat was opened.
 const MOVING: i64 = 450_000;
 const SETTLES: i64 = 1_000_000;
+/// By then a new message is where it belongs (`arriving` in style.css).
+const ARRIVING: i64 = 350_000;
 
 /// What the line runs through: somebody's picture, or a mark for a new day.
 #[derive(Debug, Clone)]
@@ -164,6 +166,16 @@ impl Thread {
         self.queue_allocate();
     }
 
+    /// A new message glides to its place, and what's on the line goes along.
+    pub fn arrives(&self) {
+        if !self.is_mapped() || !super::moves(self) {
+            return;
+        }
+        let Some(clock) = self.frame_clock() else { return };
+        self.imp().arriving.set(clock.frame_time() + ARRIVING);
+        self.run();
+    }
+
     /// Something came or went at the lower end, and the line feels it.
     pub fn shake(&self, power: f64) {
         self.wave(power, false);
@@ -224,8 +236,9 @@ impl Thread {
         let ticking = self.add_tick_callback(move |thread, clock| {
             let imp = thread.imp();
             let now = clock.frame_time();
+            let mut moving = now < imp.arriving.get();
             // Nobody moves on: only the line does, and not fast.
-            let calm = imp.marks.borrow().iter().all(|mark| mark.moving.is_none());
+            let calm = !moving && imp.marks.borrow().iter().all(|mark| mark.moving.is_none());
             if calm && now - last.get() < STEP {
                 return glib::ControlFlow::Continue;
             }
@@ -233,7 +246,6 @@ impl Thread {
             // As long as it takes to get from one end of a tall screen to
             // the other, and to fade.
             imp.waves.borrow_mut().retain(|wave| now - wave.since < 2_600_000);
-            let mut moving = false;
             for mark in imp.marks.borrow_mut().iter_mut() {
                 if mark.moving.as_ref().is_some_and(|(since, _)| since.is_some_and(|since| now - since >= MOVING)) {
                     mark.moving = None;
@@ -370,6 +382,8 @@ mod imp {
         pub marks: RefCell<Vec<Mark>>,
         /// When it was last opened.
         pub since: Cell<i64>,
+        /// Until when a new message may still be on its way.
+        pub arriving: Cell<i64>,
         places: RefCell<Vec<Place>>,
         /// From where to where each of the beads is.
         spans: RefCell<Vec<(f64, f64)>>,
