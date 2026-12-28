@@ -740,29 +740,18 @@ final class ChatTests: XCTestCase {
         shot("13-chat-back")
         XCTAssertFalse(app.buttons["Full Screen"].exists, "the call stays behind the chat")
 
-        // Its own buttons: back to the call, and away with it.
-        for (name, last) in [("back", true), ("close", false)] {
-            XCUIDevice.shared.press(.home)
-            expect(true, "left for its buttons")
-            sleep(2)
-            small.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
-            usleep(700_000)
-            shot("14-\(name)-buttons")
-            note("buttons-\(name)", board.debugDescription)
-            let buttons = small.buttons.allElementsBoundByIndex.sorted { $0.frame.minX < $1.frame.minX }
-            note("found-\(name)", buttons.map { "\($0.label) \($0.identifier) \($0.frame)" }.joined(separator: "\n"))
-            if let button = last ? buttons.last : buttons.first {
-                button.tap()
-            } else {
-                small.coordinate(withNormalizedOffset: CGVector(dx: last ? 0.9 : 0.1, dy: 0.15)).tap()
-            }
-            expect(false, "after its button (\(name))")
-            sleep(2)
-            shot("15-\(name)-after")
-            app.activate()
-            sleep(2)
-            shot("16-\(name)-app")
-        }
+        // A tap on it: back to the call.
+        XCUIDevice.shared.press(.home)
+        expect(true, "left to tap it")
+        sleep(2)
+        small.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        sleep(1)
+        shot("14-tapped")
+        note("14-app", "app \(app.state.rawValue), window \(small.exists)")
+        expect(false, "after a tap")
+        sleep(1)
+        shot("15-after-a-tap")
+        XCTAssert(app.buttons["Full Screen"].exists, "a tap opens the call itself")
         XCUIDevice.shared.press(.home)
         expect(true, "left again after it was closed")
         shot("17-again")

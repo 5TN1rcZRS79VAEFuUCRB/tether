@@ -48,10 +48,12 @@ final class SmallWindow: NSObject {
     private var tile: Tile?
     private var suspended: NSKeyValueObservation?
     private var observers: [NSObjectProtocol] = []
-    /// Tether closes it, rather than somebody who wants the call back.
     private var closing: Task<Void, Never>? {
         didSet { oldValue?.cancel() }
     }
+
+    /// Tether closes it, rather than somebody who tapped it.
+    private var ours = false
 
     /// It's there.
     private(set) var open = false
@@ -64,7 +66,7 @@ final class SmallWindow: NSObject {
 
     /// Somebody's own picture.
     var face: (String) -> UIImage? = { _ in nil }
-    /// The window's own button: back to the call.
+    /// Somebody tapped the window: back to the call.
     var onBack: () -> Void = {}
 
     override init() {
@@ -77,12 +79,10 @@ final class SmallWindow: NSObject {
             center.addObserver(forName: UIApplication.willResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated { self?.leaving() }
             },
-            // The picture is back in Tether.
-            center.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.stop() }
-            },
+            // The picture is back in Tether. If they came by tapping the
+            // window, iOS closes it by itself.
             center.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.stop() }
+                MainActor.assumeIsolated { self?.stop(after: .milliseconds(1500)) }
             },
         ]
     }
@@ -139,7 +139,10 @@ final class SmallWindow: NSObject {
     private func leaving() {
         NSLog("SMALLWIN leaving open \(open) closing \(closing != nil) app \(UIApplication.shared.applicationState.rawValue)")
         // Away again before it was closed.
-        if tile != nil { closing = nil }
+        if tile != nil {
+            closing = nil
+            ours = false
+        }
         findPicture()
     }
 
@@ -155,13 +158,15 @@ final class SmallWindow: NSObject {
         if let found = find(window) { place.frame = under.convert(found.bounds, from: found) }
     }
 
-    /// While Tether is still on its way to the front iOS doesn't listen, and
-    /// doesn't say so either: it's told until the window is gone.
-    private func stop() {
+    /// While Tether isn't in front, or still on its way there, iOS doesn't
+    /// listen, and doesn't say so either: it's told until the window is gone.
+    private func stop(after wait: Duration = .zero) {
         NSLog("SMALLWIN stop open \(open) closing \(closing != nil) app \(UIApplication.shared.applicationState.rawValue)")
         guard open, closing == nil else { return }
         closing = Task { [weak self] in
+            try? await Task.sleep(for: wait)
             for time in 1...100 where !Task.isCancelled {
+                self?.ours = true
                 NSLog("SMALLWIN stopping \(time) app \(UIApplication.shared.applicationState.rawValue) active \(self?.controller?.isPictureInPictureActive as Any)")
                 self?.controller?.stopPictureInPicture()
                 try? await Task.sleep(for: .milliseconds(50))
@@ -178,6 +183,7 @@ final class SmallWindow: NSObject {
     fileprivate func opened(_ open: Bool) {
         NSLog("SMALLWIN open \(open) app \(UIApplication.shared.applicationState.rawValue)")
         self.open = open
+        ours = false
         picture.seen = open
         if open { return }
         closing = nil
@@ -203,8 +209,8 @@ extension SmallWindow: AVPictureInPictureControllerDelegate {
     func pictureInPictureController(
         _: AVPictureInPictureController, restoreUserInterfaceForPictureInPictureStopWithCompletionHandler done: @escaping (Bool) -> Void
     ) {
-        NSLog("SMALLWIN back, closing \(closing != nil) app \(UIApplication.shared.applicationState.rawValue)")
-        if closing == nil { onBack() }
+        NSLog("SMALLWIN back, ours \(ours) closing \(closing != nil) app \(UIApplication.shared.applicationState.rawValue)")
+        if !ours { onBack() }
         done(true)
     }
 }
