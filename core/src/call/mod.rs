@@ -1,7 +1,8 @@
 //! What comes in during a call, and what to ask LiveKit's server for: the same
 //! on computers and phones. A connection that can't take everything gets
-//! smaller pictures, so that the voices come through; what has stopped for
-//! good is asked for anew; and it's noticed when nothing can be decrypted.
+//! smaller pictures, so that the voices come through, and then smaller voices;
+//! what has stopped for good is asked for anew; and it's noticed when nothing
+//! can be decrypted.
 
 use std::time::Duration;
 
@@ -10,6 +11,7 @@ pub mod panes;
 pub mod readable;
 pub mod sizes;
 pub mod stuck;
+pub mod voices;
 
 /// What someone sends, and for a video whether it's from a computer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

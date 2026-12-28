@@ -16,6 +16,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+use super::voices::Sent;
+
 /// The most that's asked for of every video.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Most {
@@ -52,6 +54,8 @@ impl Most {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Stream {
     pub sound: bool,
+    /// When this was counted, by WebRTC's clock, in milliseconds.
+    pub at: f64,
     pub bytes: u64,
     pub packets: u64,
     pub lost: i64,
@@ -87,6 +91,7 @@ pub struct Look {
     /// how long the last answer took, in milliseconds.
     pub answer: (u64, f64),
     pub videos: Vec<Video>,
+    pub sent: Sent,
 }
 
 /// This often to look.
