@@ -653,6 +653,163 @@ final class ChatTests: XCTestCase {
         wait(app.buttons["Create an Account"])
     }
 
+    private func note(_ name: String, _ text: String) {
+        let attachment = XCTAttachment(string: text)
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+
+    /// Leaving Tether while somebody shares their screen.
+    func testSmallWindow() {
+        continueAfterFailure = true
+        app.launchEnvironment["TETHER_TEST_CALL"] = "film"
+        app.launch()
+        wait(app.buttons["Create an Account"])
+        app.buttons["Create an Account"].tap()
+        let username = app.textFields["Username"]
+        wait(username)
+        username.tap()
+        username.type("carol")
+        app.buttons["Agree and Create Account"].tap()
+        wait(app.buttons["New Chat"])
+        tapTop(newChat)
+        let them = app.textFields["Their Username"]
+        wait(them)
+        them.tap()
+        them.type("bob")
+        app.buttons["Start"].tap()
+        let message = app.textViews["message"]
+        wait(message)
+        message.tap()
+        message.type("hello")
+        app.buttons["Send"].tap()
+        sleep(1)
+        let board = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        let small = board.windows["Picture in Picture"]
+        /// Whether it's there after some seconds.
+        func expect(_ there: Bool, _ words: String, line: UInt = #line) {
+            let right = there ? small.waitForExistence(timeout: 8) : small.waitForNonExistence(timeout: 8)
+            XCTAssert(right, "\(words): the small window \(there ? "isn't" : "is") there", line: line)
+        }
+
+        tapTop(app.buttons["Call"])
+        wait(app.buttons["Full Screen"])
+        sleep(3)
+        XCUIDevice.shared.press(.home)
+        expect(true, "left")
+        sleep(2)
+        shot("3-home")
+        app.activate()
+        usleep(700_000)
+        shot("6-coming-back")
+        expect(false, "back")
+        shot("7-back")
+
+        // On the whole display.
+        app.buttons["Full Screen"].tap()
+        sleep(3)
+        shot("8-full")
+        XCUIDevice.shared.press(.home)
+        expect(true, "left from the whole display")
+        sleep(2)
+        shot("9-from-full")
+        app.activate()
+        expect(false, "back on the whole display")
+        shot("10-full-back")
+        app.buttons["Exit Full Screen"].tap()
+        wait(app.buttons["Full Screen"], 10)
+
+        // Away and back at once.
+        XCUIDevice.shared.press(.home)
+        app.activate()
+        sleep(3)
+        shot("10-quick")
+        expect(false, "away for a moment")
+
+        // Behind the chat, with the picture in a corner of it.
+        tapBeside(app.buttons["Back to Chat"], dx: 0, dy: 16)
+        sleep(2)
+        shot("11-chat")
+        XCUIDevice.shared.press(.home)
+        expect(true, "left from the chat")
+        sleep(2)
+        shot("12-from-chat")
+        app.activate()
+        expect(false, "back in the chat")
+        shot("13-chat-back")
+        XCTAssertFalse(app.buttons["Full Screen"].exists, "the call stays behind the chat")
+
+        // Its own buttons: back to the call, and away with it.
+        for (name, last) in [("back", true), ("close", false)] {
+            XCUIDevice.shared.press(.home)
+            expect(true, "left for its buttons")
+            sleep(2)
+            small.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+            usleep(700_000)
+            shot("14-\(name)-buttons")
+            note("buttons-\(name)", board.debugDescription)
+            let buttons = small.buttons.allElementsBoundByIndex.sorted { $0.frame.minX < $1.frame.minX }
+            note("found-\(name)", buttons.map { "\($0.label) \($0.identifier) \($0.frame)" }.joined(separator: "\n"))
+            if let button = last ? buttons.last : buttons.first {
+                button.tap()
+            } else {
+                small.coordinate(withNormalizedOffset: CGVector(dx: last ? 0.9 : 0.1, dy: 0.15)).tap()
+            }
+            expect(false, "after its button (\(name))")
+            sleep(2)
+            shot("15-\(name)-after")
+            app.activate()
+            sleep(2)
+            shot("16-\(name)-app")
+        }
+        XCUIDevice.shared.press(.home)
+        expect(true, "left again after it was closed")
+        shot("17-again")
+
+        // Nothing to watch any more, then the end of the call, while it's there.
+        for (name, key) in [("stops", "TETHER_TEST_STOPS"), ("ends", "TETHER_TEST_ENDS")] {
+            app.terminate()
+            app.launchEnvironment["TETHER_TEST_STOPS"] = nil
+            app.launchEnvironment[key] = "14"
+            app.launch()
+            wait(app.staticTexts["bob"])
+            app.staticTexts["bob"].firstMatch.tap()
+            wait(message)
+            tapTop(app.buttons["Call"])
+            wait(app.buttons["Full Screen"])
+            sleep(2)
+            XCUIDevice.shared.press(.home)
+            expect(true, "left before it \(name)")
+            shot("20-\(name)-before")
+            sleep(14)
+            shot("21-\(name)-after")
+            expect(name == "stops", "after it \(name)")
+            app.activate()
+            sleep(3)
+            shot("22-\(name)-back")
+            expect(false, "back after it \(name)")
+        }
+
+        // As the other tests pretend it: a picture that stands still, and no sound.
+        app.terminate()
+        app.launchEnvironment["TETHER_TEST_ENDS"] = nil
+        app.launchEnvironment["TETHER_TEST_CALL"] = "1"
+        app.launch()
+        wait(app.staticTexts["bob"])
+        app.staticTexts["bob"].firstMatch.tap()
+        wait(message)
+        tapTop(app.buttons["Call"])
+        wait(app.buttons["Full Screen"])
+        sleep(2)
+        XCUIDevice.shared.press(.home)
+        expect(true, "left a call without sound")
+        shot("30-still")
+        app.activate()
+        expect(false, "back in a call without sound")
+        shot("31-still-back")
+    }
+
     /// What saves a step here and there: a keyboard's Return, what's in a
     /// message's menu, looking into a chat from the list, and a shared screen
     /// that stays while you're in the chat.

@@ -42,7 +42,7 @@ jobs:
       # One run then tells about them all.
       fail-fast: false
       matrix:
-        part: ${{ fromJSON(inputs.full && '["iPhone", "iPad", "release"]' || '["quick"]') }}
+        part: ${{ fromJSON(inputs.full && '["iPhone", "iPad", "release"]' || '["iPad", "iPhone"]') }}
     name: ${{ matrix.part }}
     runs-on: macos-latest
     timeout-minutes: 90
@@ -96,7 +96,6 @@ jobs:
           echo "version=$(sed -n 's/^ *exactVersion: *//p' ios/project.yml)" >> "$GITHUB_OUTPUT"
       - uses: actions/cache/restore@v4
         id: packages
-        if: matrix.part == 'quick'
         with:
           path: ios/build/derived
           key: ios-livekit-${{ steps.livekit.outputs.version }}-${{ hashFiles('ios/project.yml') }}
@@ -105,7 +104,7 @@ jobs:
         if: matrix.part != 'release'
         run: bash ios/test.sh ${{ matrix.part == 'iPad' && 'iPad' || 'iPhone' }}
         env:
-          ONLY: ${{ inputs.only || matrix.part == 'quick' && 'TetherTests TetherUITests/ChatTests/testQuickly' || '' }}
+          ONLY: ${{ inputs.only }}
       - uses: actions/cache/save@v4
         if: ${{ !cancelled() && matrix.part == 'quick' && steps.packages.outputs.cache-hit != 'true' }}
         with:

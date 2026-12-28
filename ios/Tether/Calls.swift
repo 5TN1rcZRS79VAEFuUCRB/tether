@@ -70,6 +70,8 @@ final class Call {
     fileprivate(set) var callId: String?
     /// This iPhone's connection can't take any video just now.
     fileprivate(set) var tooSlow = false
+    /// What there's to watch, once Tether is left.
+    @ObservationIgnored let small = SmallWindow()
     @ObservationIgnored fileprivate var room: Room?
     /// Looks after what comes in from `room`.
     @ObservationIgnored fileprivate var incoming: Incoming?
@@ -105,6 +107,7 @@ final class Call {
         joined = callId != nil
         speaker = video || UIDevice.current.userInterfaceIdiom == .pad
         status = callId == nil ? "Calling…" : "Joining…"
+        small.onBack = { [weak self] in self?.hidden = false }
     }
 
     /// Nobody else is here. While reconnecting the room itself is empty, so
@@ -126,6 +129,7 @@ final class Call {
                 tile.loud = 0
                 return tile
             }
+            small.show(tiles)
             return
         }
         guard let room else { return }
@@ -169,6 +173,7 @@ final class Call {
             .forEach { add($0, local: false) }
         add(room.localParticipant, local: true)
         self.tiles = tiles
+        small.show(tiles)
         listen(room)
     }
 
@@ -309,7 +314,27 @@ final class Calls: NSObject {
         #if DEBUG
         // UI tests and pictures: the call's screen, with nothing behind it.
         if let scene = ProcessInfo.processInfo.environment["TETHER_TEST_CALL"] {
-            active = .pretended(scene, conversation, video: video)
+            let call = Call.pretended(scene, conversation, video: video)
+            active = call
+            if scene == "film" {
+                let session = AVAudioSession.sharedInstance()
+                do { try session.setCategory(.playAndRecord, mode: .videoChat); try session.setActive(true); NSLog("SMALLWIN sound on") } catch { NSLog("SMALLWIN no sound: \(error)") }
+                if let after = Double(ProcessInfo.processInfo.environment["TETHER_TEST_STOPS"] ?? "") {
+                    Task {
+                        try? await Task.sleep(for: .seconds(after))
+                        NSLog("SMALLWIN the film stops")
+                        call.tiles = call.tiles.filter { !$0.screen }
+                        call.small.show(call.tiles)
+                    }
+                }
+                if let after = Double(ProcessInfo.processInfo.environment["TETHER_TEST_ENDS"] ?? "") {
+                    Task {
+                        try? await Task.sleep(for: .seconds(after))
+                        NSLog("SMALLWIN the call ends")
+                        finish(call, reason: nil, sendEnd: false)
+                    }
+                }
+            }
             return
         }
         #endif
@@ -741,6 +766,7 @@ final class Calls: NSObject {
         let alone = call.alone && (call.started || call.connected)
         call.over = true
         call.stopListening()
+        call.small.close()
         if active === call { active = nil }
         watchEar()
         if let reason { provider.reportCall(with: call.uuid, endedAt: nil, reason: reason) }
@@ -1126,8 +1152,15 @@ extension Call {
             let films = scene == "1" || scene == "cameras" && at % 3 != 2
             let shares = at == 0 && (scene == "1" && !video || scene == "share")
             if shares { call.tiles.insert(tile(true, still("screen", 1280, 720)), at: 0) }
+            if scene == "film", at == 0 {
+                var screen = tile(true, nil)
+                screen.video = Reel.shared.track
+                screen.size = CGSize(width: 1280, height: 720)
+                call.tiles.insert(screen, at: 0)
+            }
             call.tiles.insert(tile(false, films ? still(person.username, 720, at % 2 == 0 ? 960 : 405) : nil), at: 0)
         }
+        call.small.show(call.tiles)
         return call
     }
 
@@ -1138,6 +1171,55 @@ extension Call {
         return UIGraphicsImageRenderer(size: CGSize(width: wide, height: high)).image { context in
             UIColor(red: 0.35, green: 0.5, blue: 0.48, alpha: 1).setFill()
             context.fill(CGRect(x: 0, y: 0, width: wide, height: high))
+        }
+    }
+}
+#endif
+
+#if DEBUG
+/// Numbers that count up, 15 times a second.
+@MainActor
+final class Reel {
+    static let shared = Reel()
+    let track: LocalVideoTrack
+    private var filming: Task<Void, Never>?
+
+    init() {
+        track = LocalVideoTrack.createBufferTrack(source: .screenShareVideo, options: BufferCaptureOptions(dimensions: .h720_169, fps: 15))
+        let capturer = track.capturer as! BufferCapturer
+        filming = Task { [track] in
+            try? await track.start()
+            let began = Date.now
+            while !Task.isCancelled {
+                var buffer: CVPixelBuffer?
+                CVPixelBufferCreate(
+                    nil, 1280, 720, kCVPixelFormatType_32BGRA,
+                    [kCVPixelBufferIOSurfacePropertiesKey: [:] as CFDictionary, kCVPixelBufferCGBitmapContextCompatibilityKey: true] as CFDictionary, &buffer
+                )
+                if let buffer {
+                    CVPixelBufferLockBaseAddress(buffer, [])
+                    if let context = CGContext(
+                        data: CVPixelBufferGetBaseAddress(buffer), width: 1280, height: 720, bitsPerComponent: 8,
+                        bytesPerRow: CVPixelBufferGetBytesPerRow(buffer), space: CGColorSpaceCreateDeviceRGB(),
+                        bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+                    ) {
+                        context.setFillColor(CGColor(red: 0.2, green: 0.35, blue: 0.4, alpha: 1))
+                        context.fill(CGRect(x: 0, y: 0, width: 1280, height: 720))
+                        context.setStrokeColor(CGColor(red: 1, green: 0.6, blue: 0.2, alpha: 1))
+                        context.setLineWidth(24)
+                        context.stroke(CGRect(x: 12, y: 12, width: 1256, height: 696))
+                        context.translateBy(x: 0, y: 720)
+                        context.scaleBy(x: 1, y: -1)
+                        UIGraphicsPushContext(context)
+                        let words = String(format: "%.1f", Date.now.timeIntervalSince(began)) as NSString
+                        words.draw(at: CGPoint(x: 330, y: 180), withAttributes: [.font: UIFont.monospacedDigitSystemFont(ofSize: 300, weight: .bold), .foregroundColor: UIColor.white])
+                        UIGraphicsPopContext()
+                    }
+                    CVPixelBufferUnlockBaseAddress(buffer, [])
+                    capturer.capture(buffer)
+                }
+                try? await Task.sleep(for: .milliseconds(66))
+            }
         }
     }
 }

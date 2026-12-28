@@ -59,6 +59,8 @@ struct RootView: View {
         @Bindable var calls = model.calls
         let call = model.calls.active
         ZStack {
+            // What somebody shows goes on in a small window over other apps.
+            if let call { ShrinksFrom(window: call.small).ignoresSafeArea().accessibilityHidden(true).id(call.uuid) }
             // Above the app, not over it: navigation bars ignore insets and
             // would end up, back button and all, behind the bar.
             VStack(spacing: 0) {

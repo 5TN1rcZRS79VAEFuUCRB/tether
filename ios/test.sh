@@ -12,7 +12,8 @@ kind=${1:-iPhone} label=${NAME:-${1:-iPhone}} port=${PORT:-18095}
 cd "$(dirname "$0")/.."
 work=$(mktemp -d)
 pids=()
-trap 'kill "${pids[@]}" 2>/dev/null || true; echo "--- bob"; cat "$work/bob.log" || true; echo "--- erin"; tail -20 "$work/erin.log" || true; [ -z "${BUILT:-}" ] || xcrun simctl shutdown "${device:-}" || true; mkdir -p ios/build/screenshots; for log in server livekit; do cp "$work/$log.log" "ios/build/screenshots/$label-$log.log" || true; done; rm -rf "$work"' EXIT
+told() { xcrun simctl spawn "${device:-booted}" log show --last 40m --style compact --predicate 'eventMessage CONTAINS "SMALLWIN"' > "ios/build/screenshots/$label-small.log" 2>&1 || true; }
+trap 'kill "${pids[@]}" 2>/dev/null || true; echo "--- bob"; cat "$work/bob.log" || true; echo "--- erin"; tail -20 "$work/erin.log" || true; [ -z "${BUILT:-}" ] || xcrun simctl shutdown "${device:-}" || true; mkdir -p ios/build/screenshots; told; for log in server livekit; do cp "$work/$log.log" "ios/build/screenshots/$label-$log.log" || true; done; rm -rf "$work"' EXIT
 
 device=$(xcrun simctl list devices available -j | KIND=$kind python3 -c '
 import json, os, sys
