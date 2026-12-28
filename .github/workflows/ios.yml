@@ -11,8 +11,9 @@ on:
       - '*.md'
       - docs/**
       - LICENSE
+      - design/**
       - ios/screenshots.sh
-      - ios/Tests/store/**
+      - ios/UITests/StoreScreenshots.swift
       - .github/workflows/ios-screenshots.yml
   pull_request:
   workflow_dispatch:
