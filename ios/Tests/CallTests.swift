@@ -129,6 +129,8 @@ final class CallTests: XCTestCase {
         )
         filming = film(try XCTUnwrap(camera.capturer as? BufferCapturer))
         try await friend.localParticipant.publish(videoTrack: camera)
+        // LiveKit's server may never pass its largest size on to somebody who comes in the moment that starts.
+        try await Task.sleep(for: .seconds(3))
 
         room = Room(delegate: self, roomOptions: Calls.options(Calls.keys(Self.key, slot: 3)))
         incoming = Incoming(room)
