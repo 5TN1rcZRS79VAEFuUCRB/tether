@@ -323,6 +323,7 @@ impl CallWindow {
             }
         ));
         view.root.add_controller(motion);
+        view.catch_second_clicks();
         let actions = gio::SimpleActionGroup::new();
         let full_screen = gio::SimpleAction::new("full-screen", Some(glib::VariantTy::STRING));
         full_screen.connect_activate(clone!(
@@ -711,15 +712,42 @@ impl CallWindow {
             move |_, _, x, y| {
                 let point = tile.compute_point(&view.stage, &graphene::Point::new(x as f32, y as f32));
                 let place = point.map_or((0.0, 0.0), |point| (point.x(), point.y()));
-                view.released(&key, place);
+                view.released(Some(&key), place);
             }
         ));
         tile.add_controller(click);
     }
 
+    /// The first click of two often takes its tile away from under the pointer,
+    /// and the second meets none.
+    fn catch_second_clicks(self: &Rc<Self>) {
+        let click = gtk::GestureClick::new();
+        let beside = Rc::new(Cell::new(false));
+        click.connect_pressed(clone!(
+            #[weak(rename_to = view)]
+            self,
+            #[strong]
+            beside,
+            move |_, _, x, y| {
+                let met = view.stage.pick(x, y, gtk::PickFlags::DEFAULT);
+                beside.set(met.as_ref() == Some(view.stage.upcast_ref()));
+            }
+        ));
+        click.connect_released(clone!(
+            #[weak(rename_to = view)]
+            self,
+            move |_, _, x, y| {
+                if beside.get() {
+                    view.released(None, (x as f32, y as f32));
+                }
+            }
+        ));
+        self.stage.add_controller(click);
+    }
+
     /// The tiles move with the first click, so the second of two can be on
-    /// another one: what counts is where on the stage they were.
-    fn released(&self, key: &str, place: (f32, f32)) {
+    /// another one, or on none: what counts is where on the stage they were.
+    fn released(&self, key: Option<&str>, place: (f32, f32)) {
         let first = self.last_click.take().filter(|first| {
             let soon = Duration::from_millis(self.root.settings().gtk_double_click_time().max(0) as u64);
             first.when.elapsed() <= soon && (first.place.0 - place.0).hypot(first.place.1 - place.1) < 8.0
@@ -731,6 +759,7 @@ impl CallWindow {
             self.relayout();
             return self.toggle_full(&first.key);
         }
+        let Some(key) = key else { return };
         self.last_click.replace(Some(Click {
             key: key.to_owned(),
             when: Instant::now(),
