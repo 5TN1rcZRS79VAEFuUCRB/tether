@@ -463,6 +463,7 @@ impl Engine {
         join: &CallJoin,
         switches: Arc<Switches>,
     ) -> anyhow::Result<(Arc<Self>, async_channel::Receiver<Update>)> {
+        let began = Instant::now();
         let full_speed = FullSpeed::keep();
         priority::put_sound_first();
         // The microphone and speakers go through WebRTC's own audio device
@@ -488,6 +489,7 @@ impl Engine {
                 }
             }
         };
+        let sound = began.elapsed();
         let mut key = join.key.clone();
         if std::env::var_os("TETHER_TEST_WRONG_KEY").is_some() {
             // Test rigs: prove others can't decode media sent with another key.
@@ -508,6 +510,7 @@ impl Engine {
         options.encryption =
             Some(E2eeOptions { encryption_type: EncryptionType::Gcm, key_provider: key_provider.clone() });
         let (room, events) = Room::connect(&join.url, &join.token, options).await?;
+        let connected = began.elapsed();
         let mut joining = Joining(Some(room));
         let (sender, receiver) = async_channel::unbounded();
 
@@ -528,6 +531,12 @@ impl Engine {
             room.local_participant().publish_track(LocalTrack::Audio(track), voice(in_stereo)).await?;
         }
         let room = joining.0.take().context("no room")?;
+        tracing::info!(
+            "sound devices after {} ms, connected after {}, microphone sent after {}",
+            sound.as_millis(),
+            connected.as_millis(),
+            began.elapsed().as_millis()
+        );
 
         let line = Line::new(*KNOWN.lock().unwrap(), Instant::now());
         let engine = Arc::new(Self {

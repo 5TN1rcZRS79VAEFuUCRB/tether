@@ -372,6 +372,7 @@ impl Calls {
         }
 
         let calls = self.clone();
+        let pressed = Instant::now();
         glib::spawn_future_local(async move {
             let mut started = None;
             if call_id.is_none() {
@@ -412,6 +413,7 @@ impl Calls {
                 rt::run(async move { engine.leave().await }).await;
                 return;
             }
+            tracing::info!("in the call after {} ms", pressed.elapsed().as_millis());
             *active.engine.borrow_mut() = Some(engine.clone());
             // Pressed just as it connected.
             engine.deafened();
