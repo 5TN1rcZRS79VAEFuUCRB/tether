@@ -520,7 +520,7 @@ fn quick(text: &str, icon: &str) -> gtk::Button {
 
 fn quick_content(text: &str, icon: &str) -> gtk::Box {
     let content =
-        gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(px(6)).width_request(px(64)).build();
+        gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(px(6)).width_request(px(60)).build();
     content.append(&gtk::Image::from_icon_name(icon));
     content.append(&gtk::Label::builder().label(text).css_classes(["caption-heading"]).build());
     content

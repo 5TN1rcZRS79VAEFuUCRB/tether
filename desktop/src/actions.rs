@@ -273,7 +273,8 @@ pub fn menu(conversation: &Conversation, from: From) -> gio::Menu {
     match from {
         From::Header { narrow } => {
             if narrow {
-                section(&[("Video Call", "video"), ("Search in This Chat", "find")]);
+                let call = (conversation.state == ConversationState::Active).then_some(("Video Call", "video"));
+                section(&call.into_iter().chain([("Search in This Chat", "find")]).collect::<Vec<_>>());
             }
             section(&[("Details", "details"), ("Photos, Files and Links", "shared")]);
         }

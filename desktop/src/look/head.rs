@@ -16,6 +16,8 @@ const BUTTON: i32 = 34;
 
 pub struct Head {
     pub root: gtk::WindowHandle,
+    /// The way back, only to be seen in a narrow window.
+    pub back: gtk::Button,
     /// What's on the left, after the way back.
     pub start: gtk::Box,
     /// What's on the right, before the window's buttons.
@@ -84,7 +86,7 @@ impl Head {
                 }
             }
         ));
-        Self { root, start, end }
+        Self { root, back, start, end }
     }
 }
 

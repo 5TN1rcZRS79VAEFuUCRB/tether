@@ -95,7 +95,7 @@ pub fn show(ui: &Rc<Ui>, open: Page) {
         pages.add_named(&content, Some(page.name()));
         let inside = gtk::Box::new(gtk::Orientation::Horizontal, px(10));
         inside.append(&gtk::Image::from_icon_name(icon));
-        inside.append(&gtk::Label::new(Some(name)));
+        inside.append(&gtk::Label::builder().label(name).ellipsize(gtk::pango::EllipsizeMode::End).build());
         let tab = gtk::ToggleButton::builder().child(&inside).css_classes(["flat"]).build();
         tab.set_group(tabs.first());
         tab.connect_active_notify(clone!(

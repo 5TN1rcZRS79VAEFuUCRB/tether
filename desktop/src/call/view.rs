@@ -179,6 +179,7 @@ impl CallWindow {
         let titles = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .valign(gtk::Align::Center)
+            .margin_end(px(8))
             .css_classes(["title-button"])
             .build();
         titles.append(&title);
@@ -188,6 +189,10 @@ impl CallWindow {
         let chat_content = adw::ButtonContent::builder().icon_name("mail-unread-symbolic").label("Chat").build();
         let chat = gtk::Button::builder().child(&chat_content).tooltip_text("Show the Chat; the Call Goes On").build();
         chat.set_valign(gtk::Align::Center);
+        chat.update_property(&[gtk::accessible::Property::Label("Chat")]);
+        // In a narrow window the name needs the room of its word.
+        let word = |_: &glib::Binding, narrow: bool| Some(if narrow { "" } else { "Chat" });
+        header.back.bind_property("visible", &chat_content, "label").transform_to(word).sync_create().build();
         header.end.append(&chat);
 
         let hue = look::hue_of(conversation);
@@ -244,7 +249,6 @@ impl CallWindow {
         sound.append(&settings);
         let controls = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
-            .spacing(px(22))
             .halign(gtk::Align::Center)
             .margin_top(px(10))
             .margin_bottom(px(14))
