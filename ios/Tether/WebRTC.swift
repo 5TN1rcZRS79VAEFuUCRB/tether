@@ -47,10 +47,11 @@ enum WebRTC {
     /// When the iPhone got into another network, WebRTC went on sending over
     /// the one that was gone for three more seconds: nobody heard you for that
     /// long. LiveKit sets a connection's settings whenever it connects anew;
-    /// for the five seconds after that, a path that leaves two pings
-    /// unanswered and has been silent for 0.4 seconds is given up. Not all the
-    /// time: over a full connection answers take long, too, and nothing is
-    /// sent over a path that was given up.
+    /// for the five seconds after that, a path is given up as soon as a single
+    /// ping stays without its answer for a quarter of a second. One must do:
+    /// WebRTC only pings the path in use every 2.5 seconds here, and has no
+    /// setting for that. Not all the time: over a full connection answers take
+    /// long, too, and nothing is sent over a path that was given up.
     private static let hurrying: Void = {
         let selector = NSSelectorFromString("setConfiguration:")
         let (wait, tries) = ("iceUnwritableTimeout", "iceUnwritableMinChecks")
@@ -67,8 +68,8 @@ enum WebRTC {
             guard let state = connection.value(forKey: "connectionState") as? Int, state > 1 else {
                 return set(connection, selector, settings)
             }
-            settings.setValue(400, forKey: wait)
-            settings.setValue(2, forKey: tries)
+            settings.setValue(250, forKey: wait)
+            settings.setValue(1, forKey: tries)
             let done = set(connection, selector, settings)
             settings.setValue(nil, forKey: wait)
             settings.setValue(nil, forKey: tries)
