@@ -2,19 +2,15 @@
 
 Copies of other people's crates, under their own licenses and not Tether's.
 
-Three are by LiveKit, Inc. from crates.io, used through `[patch.crates-io]` in
+They are by LiveKit, Inc. from crates.io, used through `[patch.crates-io]` in
 the workspace `Cargo.toml`, under the Apache License 2.0
 (`LICENSE-Apache-2.0.txt`; their own notices are in `webrtc-sys/NOTICE.md`).
-`deep_filter`, with the DeepFilterNet3 model in it, is by Hendrik Schröter,
-under the MIT license or the Apache License 2.0 (`deep_filter/LICENSE-MIT`,
-`deep_filter/LICENSE-APACHE`).
 
 | Crate | Version | Source |
 | --- | --- | --- |
 | `webrtc-sys` | 0.3.55 | https://crates.io/crates/webrtc-sys |
 | `libwebrtc` | 0.4.2 | https://crates.io/crates/libwebrtc |
 | `livekit` | 0.12.1 | https://crates.io/crates/livekit |
-| `deep_filter` | commit `7b14b89` | https://github.com/Rikorose/DeepFilterNet |
 
 ## Changes
 
@@ -195,9 +191,6 @@ Each change is marked with a `Tether:` comment.
   for none, also if the video has only one size. LiveKit's `set_enabled` makes
   the picture black and forgets the size. Requests go out one at a time, so that
   the server stays with the newest.
-- `deep_filter`: only what's needed to run DeepFilterNet3 is here. The model
-  is read once and shared by every stream (`DfPlans` in `src/tract.rs`), and
-  a stream can forget the sound that's still inside (`forget`).
 
 Tether uses these for its microphone settings, noise removal, sound that
 survives lost packets, video that suits each viewer's connection, and each

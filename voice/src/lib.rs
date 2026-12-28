@@ -1,30 +1,27 @@
 //! Takes everything but the voice out of what a microphone hears: fans,
 //! typing, traffic, a television in the next room.
 //!
-//! A small neural network (DeepFilterNet 3, in `third_party/deep_filter`)
-//! does the work, on this device's processor. It hears the full range of a
-//! voice (48 kHz) and puts it 30 ms behind.
+//! A small neural network (DeepFilterNet 3, in `model`) does the work, on this
+//! device's processor. It hears the full range of a voice (48 kHz) and puts it
+//! 30 ms behind.
 //!
 //! `EchoFinder` tells whether the microphone hears the speakers.
 
 mod echo;
+mod model;
 mod pace;
 mod resample;
 
 pub use echo::{Echo, EchoFinder};
 
-use std::sync::{OnceLock, mpsc};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use df::tract::{DfParams, DfPlans, DfTract, RuntimeParams};
-use ndarray::{ArrayView2, ArrayViewMut2};
+use model::{FRAME, Model};
 use pace::{Pace, SLOW};
 use resample::Resampler;
 
-static MODEL: &[u8] = include_bytes!("../../third_party/deep_filter/model/DeepFilterNet3_onnx.tar.gz");
 const RATE: usize = 48_000;
-/// 10 ms, which is how WebRTC hands out sound too.
-const FRAME: usize = RATE / 100;
 
 /// How many frames behind its input the model's output is.
 const LAG: usize = 3;
@@ -45,43 +42,24 @@ const GAIN_STEP: f32 = 1.007;
 /// second to find out what's noise.
 const SETTLING: u32 = 100;
 
-/// Always run all of the model. By default it skips parts for frames it finds
-/// clean or hopeless, and the voice jumps in loudness.
-fn how() -> RuntimeParams {
-    RuntimeParams::default_with_ch(1).with_thresholds(-100., 100., 100.)
-}
-
-/// Read once: it takes a while.
-fn model() -> anyhow::Result<DfTract> {
-    static READ: OnceLock<Result<DfPlans, String>> = OnceLock::new();
-    let read = || DfParams::from_bytes(MODEL).and_then(|params| DfPlans::new(params, &how()));
-    let plans = READ.get_or_init(|| read().map_err(|error| format!("{error:#}")));
-    DfTract::new(plans.as_ref().map_err(|error| anyhow::anyhow!("reading the model: {error}"))?, &how())
-}
-
 /// Whether the model keeps up on this device, as busy as it is just now.
 fn fast_enough() -> bool {
-    let Ok(mut model) = model() else { return false };
+    let mut model = Model::new();
     let mut random = 1u32;
     let mut frame = || {
-        let noise = (0..FRAME).map(|_| {
+        let noise = std::array::from_fn(|_| {
             random = random.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
             ((random >> 8) as f32 / (1 << 23) as f32 - 1.) * 0.01
         });
-        let input = ArrayView2::from_shape((1, FRAME), &noise.collect::<Vec<f32>>()).expect("a frame").to_owned();
-        let mut output = input.clone();
         let start = Instant::now();
-        model.process(input.view(), output.view_mut()).map(|_| start.elapsed())
+        model.process(&noise, &mut [0.; FRAME]);
+        start.elapsed()
     };
     // What most of them take: the first are slow, and any may have to wait
     // for something else.
     let (mut fast, mut slow) = (0, 0);
     while fast.max(slow) < 25 {
-        match frame() {
-            Ok(time) if time < SLOW => fast += 1,
-            Ok(_) => slow += 1,
-            Err(_) => return false,
-        }
+        if frame() < SLOW { fast += 1 } else { slow += 1 }
     }
     fast > slow
 }
@@ -100,12 +78,12 @@ enum Doing {
 
 /// Cleans one microphone's sound, a 10 ms frame at a time.
 pub struct Cleaner {
-    model: DfTract,
+    model: Model,
     rate: usize,
     /// To the model's rate and back, when the microphone's is another.
     resamplers: Option<(Resampler, Resampler)>,
-    input: Vec<f32>,
-    output: Vec<f32>,
+    input: [f32; FRAME],
+    output: [f32; FRAME],
     /// The loudest moment of each of the last seconds, the newest last.
     peaks: [f32; 10],
     /// Frames in the newest of those.
@@ -122,23 +100,17 @@ pub struct Cleaner {
     pace: Pace,
 }
 
-// SAFETY: the model's state counts its references to its own buffers without
-// atomics, which is all that keeps it to one thread. Every one of those
-// references is inside this struct, so they move together.
-unsafe impl Send for Cleaner {}
-
 impl Cleaner {
-    /// The first takes a moment (it reads the model), so not on a thread
-    /// that carries sound. `rate` is 8, 16, 32 or 48 kHz.
+    /// `rate` is 8, 16, 32 or 48 kHz.
     pub fn new(rate: u32) -> anyhow::Result<Self> {
         let rate = rate as usize;
         anyhow::ensure!(matches!(rate, 8_000 | 16_000 | 32_000 | 48_000), "sound at {rate} Hz");
         Ok(Self {
-            model: model()?,
+            model: Model::new(),
             rate,
             resamplers: resamplers(rate),
-            input: vec![0.; FRAME],
-            output: vec![0.; FRAME],
+            input: [0.; _],
+            output: [0.; _],
             peaks: [0.; 10],
             listened: 0,
             gains: [1.; LAG + 2],
@@ -161,9 +133,9 @@ impl Cleaner {
         self.rate as u32
     }
 
-    /// Clean 10 ms of mono sound (from -1 to 1) in place. False when it
-    /// couldn't, or while this device is too slow for it; the frame then still
-    /// has the noise in it, but goes on from the last one all the same.
+    /// Clean 10 ms of mono sound (from -1 to 1) in place. False while this
+    /// device is too slow for it; the frame then still has the noise in it, but
+    /// goes on from the last one all the same.
     pub fn clean(&mut self, frame: &mut [f32]) -> bool {
         if frame.len() != self.rate / 100 {
             return false;
@@ -190,10 +162,9 @@ impl Cleaner {
             },
             Doing::Cleaning | Doing::Settling(_) => {
                 let start = Instant::now();
-                let done = self.run(frame);
-                let keeps_up = done && self.pace.took(start.elapsed());
+                self.run(frame);
+                let keeps_up = self.pace.took(start.elapsed());
                 match self.doing {
-                    _ if !done => self.give_up(),
                     Doing::Settling(_) if !keeps_up => self.doing = Doing::Resting,
                     Doing::Settling(0) => {
                         go_over(&mut untouched, frame);
@@ -220,33 +191,26 @@ impl Cleaner {
         self.doing = Doing::Resting;
     }
 
-    /// The model's work on a frame. Whether that went well.
-    fn run(&mut self, frame: &mut [f32]) -> bool {
+    /// The model's work on a frame.
+    fn run(&mut self, frame: &mut [f32]) {
         match &mut self.resamplers {
             Some((up, _)) => up.process(frame, &mut self.input),
             None => self.input.copy_from_slice(frame),
         }
         self.make_louder();
-        let input = ArrayView2::from_shape((1, FRAME), &self.input).expect("a frame");
-        let output = ArrayViewMut2::from_shape((1, FRAME), &mut self.output).expect("a frame");
-        if self.model.process(input, output).is_err() {
-            return false;
-        }
+        self.model.process(&self.input, &mut self.output);
         self.make_as_loud_as_it_was();
         match &mut self.resamplers {
             Some((_, down)) => down.process(&self.output, frame),
             None => frame.copy_from_slice(&self.output),
         }
-        true
     }
 
     /// Nothing that came before is heard any more.
     fn empty(&mut self) {
         self.untouched.iter_mut().for_each(|frame| frame.fill(0.));
         self.resamplers = resamplers(self.rate);
-        if self.model.forget().is_err() {
-            self.give_up();
-        }
+        self.model.forget();
     }
 
     fn make_louder(&mut self) {

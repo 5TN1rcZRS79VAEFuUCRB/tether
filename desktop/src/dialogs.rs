@@ -457,6 +457,12 @@ pub fn about(parent: &impl IsA<gtk::Widget>) {
         gtk::License::Custom,
         Some("<a href=\"https://lucide.dev/license\">ISC License, and MIT for those from Feather</a>"),
     );
+    dialog.add_legal_section(
+        "DeepFilterNet, the noise removal",
+        Some("© 2021 Hendrik Schröter"),
+        gtk::License::MitX11,
+        None,
+    );
     dialog.present(Some(parent));
 }
 

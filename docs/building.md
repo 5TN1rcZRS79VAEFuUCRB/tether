@@ -57,14 +57,16 @@ Ctrl+M to mute, are listed under Keyboard Shortcuts.
 The microphone is cleaned of echo and noise, and brought to an even level, on
 the computer itself. The noise is removed by
 [DeepFilterNet](https://github.com/Rikorose/DeepFilterNet), a small neural
-network built into the app; a computer too slow for it falls back to WebRTC's
-simpler noise suppression. It takes music for noise too, so what comes through
-a virtual cable (VB-Cable, Voicemeeter, Voicemod and others, by their names in
-`desktop/src/cable.rs`) is sent as it is, in stereo; Settings, Calls has
-switches of its own for that. Taking out the echo costs some of the voice while
-others talk, so it's only done where the microphone really hears the speakers;
-with headphones on, the voice is left as it is. Every packet of sound also
-carries copies of the two before it, so a poor connection is heard much less.
+network built into the app: `voice/model` has it as its author published it, the
+build turns that into tables, and `voice/src/model` works with them. A computer
+too slow for it falls back to WebRTC's simpler noise suppression. It takes music
+for noise too, so what comes through a virtual cable (VB-Cable, Voicemeeter,
+Voicemod and others, by their names in `desktop/src/cable.rs`) is sent as it is,
+in stereo; Settings, Calls has switches of its own for that. Taking out the echo
+costs some of the voice while others talk, so it's only done where the
+microphone really hears the speakers; with headphones on, the voice is left as
+it is. Every packet of sound also carries copies of the two before it, so a poor
+connection is heard much less.
 
 Screen sharing goes through the desktop's screen-cast portal, so the system
 asks which screen or window to share. The sound of every app on the computer
