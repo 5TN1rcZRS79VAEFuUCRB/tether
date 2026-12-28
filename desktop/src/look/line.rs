@@ -100,6 +100,13 @@ struct Link {
     between: (String, String),
 }
 
+impl Link {
+    /// How far its middle can be from the straight way.
+    fn most(&self, from: Point, to: Point) -> f64 {
+        40.0 + 0.75 * self.rest.max(length((to.0 - from.0, to.1 - from.1)))
+    }
+}
+
 /// How everybody is at a moment, for the widget that shows them.
 pub struct Place {
     pub at: Point,
@@ -414,10 +421,20 @@ impl Line {
                 link.off.1 -= (middle.1 - before.1).clamp(-30.0, 30.0) * 0.5;
             }
             link.middle = Some(middle);
-            let stiff = 90.0 + pull * 9.0;
+            // The more it's pulled the quicker it swings, but not quicker than
+            // frames come: that would never end.
+            let stiff = (90.0 + pull * 9.0).min(1.0 / (passed * passed).max(1e-6));
             link.speed.0 += ((wanted.0 - link.off.0) * stiff - link.speed.0 * 4.6) * passed;
             link.speed.1 += ((wanted.1 - link.off.1) * stiff - link.speed.1 * 4.6) * passed;
             link.off = (link.off.0 + link.speed.0 * passed, link.off.1 + link.speed.1 * passed);
+            // Nor further out than it's long.
+            let (out, most) = (length(link.off), link.most(from, to));
+            if out > most {
+                let way = (link.off.0 / out, link.off.1 / out);
+                link.off = (way.0 * most, way.1 * most);
+                let on = (link.speed.0 * way.0 + link.speed.1 * way.1).max(0.0);
+                link.speed = (link.speed.0 - way.0 * on, link.speed.1 - way.1 * on);
+            }
             busy |= link.speed.0.abs() + link.speed.1.abs() > 1.0;
         }
         busy
@@ -822,6 +839,53 @@ mod tests {
             let place = line.place(&at.to_string()).expect("on the line");
             assert!((0.0..900.0).contains(&place.at.0) && (0.0..500.0).contains(&place.at.1), "{:?}", place.at);
         }
+    }
+
+    #[test]
+    fn stays_in_reach_however_wildly_somebody_is_pulled() {
+        let (wide, high) = (3600.0, 1900.0);
+        for passed in [0.004, 1.0 / 60.0, 0.03] {
+            let mut line = Line::new(5.0, 1.1, gdk::RGBA::BLACK);
+            let (_, seats) = Rows { per: 6, ..Rows::default() }.seats(6, (wide, high));
+            let tied = |at: usize| Tied { id: at.to_string(), hue: None, away: false };
+            let people: Vec<_> =
+                seats.into_iter().enumerate().map(|(at, seat)| (tied(at), Seat { width: 100.0, ..seat })).collect();
+            line.set((wide, high), &people, None, None, true);
+            let corners = [(60.0, 60.0), (wide - 60.0, high - 60.0), (60.0, high - 60.0), (wide - 60.0, 60.0)];
+            for step in 0..(6.0 / passed) as usize {
+                line.hold("2", Some(corners[(step as f64 * passed * 5.0) as usize % 4]));
+                line.step(passed, 1.0);
+                for (x, y) in (0..line.links.len()).flat_map(|at| line.points(at, 20)) {
+                    let near = (-wide..wide * 2.0).contains(&x) && (-wide..wide * 2.0).contains(&y);
+                    assert!(near, "at {x} {y} with frames of {passed}");
+                }
+            }
+            // Pulled hard, but nobody moves any more.
+            line.hold("2", Some(corners[1]));
+            for _ in 0..(4.0 / passed) as usize {
+                line.step(passed, 0.0);
+            }
+            let points = |line: &Line| (0..line.links.len()).map(|at| line.points(at, 20)[10]).collect::<Vec<_>>();
+            let before = points(&line);
+            line.step(passed, 0.0);
+            for (now, before) in points(&line).into_iter().zip(before) {
+                let moved = length((now.0 - before.0, now.1 - before.1));
+                assert!(moved < 0.1, "it still swings by {moved} with frames of {passed}");
+            }
+        }
+    }
+
+    #[test]
+    fn swings_back_from_as_far_out_as_it_can_be() {
+        let mut line = on_a_line(2);
+        run(&mut line, 8.0);
+        line.links[0].speed = (0.0, 60_000.0);
+        run(&mut line, 0.05);
+        let out = line.links[0].off.1;
+        assert!((150.0..300.0).contains(&out), "{out}");
+        run(&mut line, 0.15);
+        let back = line.links[0].off.1;
+        assert!(back < out / 2.0, "{back} of {out}");
     }
 
     #[test]
