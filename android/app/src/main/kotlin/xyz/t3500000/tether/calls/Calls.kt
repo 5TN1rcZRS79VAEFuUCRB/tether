@@ -354,14 +354,15 @@ class Calls(private val app: Application, val tether: Tether, private val scope:
         )
         call.keys = keys
         call.room = room
-        call.incoming = Incoming(app, scope, call, room)
+        val connection = connection()
+        call.incoming = Incoming(app, scope, call, room, connection)
         if (call.over) {
             room.release()
             return
         }
         prepareSound(call, room)
         scope.launch { room.events.collect { event -> onRoomEvent(call, event) } }
-        room.connect(join.url, join.token, ConnectOptions(rtcConfig = connection()))
+        room.connect(join.url, join.token, ConnectOptions(rtcConfig = connection))
         call.connected = true
         if (call.over) return
         val microphone = call.microphone.value && granted(Manifest.permission.RECORD_AUDIO)

@@ -3,6 +3,8 @@ package xyz.t3500000.tether.calls
 import android.app.Application
 import android.content.pm.ApplicationInfo
 import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.util.Log
 import android.view.View
 import io.livekit.android.room.Room
@@ -21,6 +23,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import livekit.org.webrtc.PeerConnection
 import livekit.org.webrtc.RTCStats
 import livekit.org.webrtc.RTCStatsReport
 import xyz.t3500000.tether.core.CallAsk
@@ -63,21 +66,45 @@ object Shown {
     fun side(track: VideoTrack): Int = places[track].orEmpty().filter { it.view.isShown }.maxOfOrNull { it.side() } ?: 0
 }
 
+/** What WebRTC calls the network the phone uses. A VPN is one of its own there. */
+fun kindOfNetwork(has: (Int) -> Boolean): PeerConnection.AdapterType = when {
+    has(NetworkCapabilities.TRANSPORT_VPN) -> PeerConnection.AdapterType.VPN
+    has(NetworkCapabilities.TRANSPORT_WIFI) -> PeerConnection.AdapterType.WIFI
+    has(NetworkCapabilities.TRANSPORT_ETHERNET) -> PeerConnection.AdapterType.ETHERNET
+    has(NetworkCapabilities.TRANSPORT_CELLULAR) -> PeerConnection.AdapterType.CELLULAR
+    // No preference. It can't take null.
+    else -> PeerConnection.AdapterType.UNKNOWN
+}
+
 /**
  * Looks after what comes in during a call, as the core says: videos no bigger
  * than they're shown and than the connection can take, so that the voices
  * come through; anew what has stopped for good; and a word about what can't
- * be decrypted.
+ * be decrypted. And after [connection], which way it goes.
  */
 class Incoming(
     private val app: Application,
     private val scope: CoroutineScope,
     private val call: Call,
     private val room: Room,
+    private val connection: PeerConnection.RTCConfiguration,
 ) {
     private val watch = CallWatch()
     private val network = app.getSystemService(ConnectivityManager::class.java)
     private val debug = app.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
+
+    /**
+     * When the phone gets into another network, Android closes what went over
+     * the old one, and LiveKit connects anew at once. But WebRTC held on to a
+     * Wi-Fi that was gone for three more seconds, as it costs less than mobile
+     * data: nobody heard you for that long. So it's told which one the phone
+     * uses. LiveKit hands that on whenever it connects anew.
+     */
+    private val inUse = object : ConnectivityManager.NetworkCallback() {
+        override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
+            connection.networkPreference = kindOfNetwork(capabilities::hasTransport)
+        }
+    }
 
     /** LiveKit has it now, for the first time or once more. */
     fun subscribed(someone: RemoteParticipant, publication: RemoteTrackPublication) {
@@ -85,7 +112,17 @@ class Incoming(
         Shown.changed()
     }
 
+    /** For as long as the call goes on. */
     suspend fun look() {
+        network.registerDefaultNetworkCallback(inUse)
+        try {
+            lookUntilItsOver()
+        } finally {
+            network.unregisterNetworkCallback(inUse)
+        }
+    }
+
+    private suspend fun lookUntilItsOver() {
         while (!call.over && call.room === room) {
             val videos = publications().any { (_, publication) -> publication.track is VideoTrack && !publication.muted }
             // Without videos it's enough to learn how the connection usually is.
