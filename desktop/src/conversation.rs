@@ -1701,6 +1701,8 @@ impl ConversationView {
         look::wear(&self.face, hue);
         self.above.set_hue(hue);
         let username = ui.client.username();
+        // What's sent is yours.
+        look::wear(&self.send, look::hue_of(&username));
         self.thread.set_ends(hue, look::hue_of(&username));
         let mine = pictures::avatar(MINE, &username, ui.picture(&ui.client.account().user_id).as_ref());
         self.mine.set_child(Some(&mine));
