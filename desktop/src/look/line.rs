@@ -314,10 +314,14 @@ impl Line {
         before.is_some() != knot.heard.is_some()
     }
 
-    pub fn set_over(&mut self, id: Option<&str>) {
+    /// Who's under the pointer. Returns whether it's somebody else than before.
+    pub fn set_over(&mut self, id: Option<&str>) -> bool {
+        let mut other = false;
         for knot in &mut self.knots {
-            knot.over = Some(knot.who.id.as_str()) == id;
+            let over = Some(knot.who.id.as_str()) == id;
+            other |= std::mem::replace(&mut knot.over, over) != over;
         }
+        other
     }
 
     /// Hold somebody there, or let go.

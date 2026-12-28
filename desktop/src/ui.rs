@@ -272,6 +272,18 @@ const OPEN: &str = "open";
 /// Older than this when it arrives, a message piled up while Tether was away.
 const PILED_UP_MS: i64 = 60_000;
 
+/// Somebody did this. When something moves under a pointer that only lies
+/// there, GTK makes up a movement, which has no time: a message that came in
+/// must not count as somebody who reads it. Nor must another window that
+/// comes and goes over this one.
+fn by_somebody(event: &gdk::Event) -> bool {
+    match event.event_type() {
+        gdk::EventType::MotionNotify => event.time() != gdk::CURRENT_TIME,
+        gdk::EventType::EnterNotify | gdk::EventType::LeaveNotify => false,
+        _ => true,
+    }
+}
+
 /// Someone's using this computer, or watching something on the whole screen.
 #[cfg(windows)]
 fn somebody_there() -> bool {
@@ -1078,7 +1090,10 @@ impl Ui {
             self,
             #[upgrade_or]
             glib::Propagation::Proceed,
-            move |_, _| {
+            move |_, event| {
+                if !by_somebody(event) {
+                    return glib::Propagation::Proceed;
+                }
                 let away = touched.replace(Instant::now()).elapsed();
                 if away >= IDLE {
                     check();

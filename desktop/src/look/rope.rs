@@ -479,10 +479,15 @@ impl Rope {
         imp.line.borrow_mut().set(size, &people, from, None, !moves(self));
     }
 
-    /// Move, as long as there's something that does.
+    /// Something happened: sway again for a while.
     fn start(&self) {
+        self.imp().alone.set(0.0);
+        self.go_on();
+    }
+
+    /// Move, as long as there's something that does.
+    fn go_on(&self) {
         let imp = self.imp();
-        imp.alone.set(0.0);
         if !self.is_mapped() || imp.ticking.borrow().is_some() {
             return;
         }
@@ -535,17 +540,21 @@ impl Rope {
             move |_, x, y| {
                 let imp = rope.imp();
                 let before = imp.pointer.replace(Some((x, y)));
-                imp.alone.set(0.0);
                 let under = rope.under(x, y);
                 let mut line = imp.line.borrow_mut();
-                line.set_over(under.as_deref());
+                let other = line.set_over(under.as_deref());
                 if let Some(before) = before
                     && under.is_none()
                 {
                     line.crossed(before, (x, y));
                 }
                 drop(line);
-                rope.start();
+                // GTK also says so when something moved under a still pointer.
+                if before != Some((x, y)) {
+                    rope.start();
+                } else if other {
+                    rope.go_on();
+                }
             }
         ));
         motion.connect_leave(glib::clone!(

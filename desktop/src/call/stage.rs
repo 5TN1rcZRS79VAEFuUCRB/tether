@@ -1008,10 +1008,15 @@ impl Stage {
         imp.twitching.replace(Some(twitching));
     }
 
-    /// Move, as long as there's something that does.
+    /// Something happened: sway again for a while.
     fn start(&self) {
+        self.imp().alone.set(0.0);
+        self.go_on();
+    }
+
+    /// Move, as long as there's something that does.
+    fn go_on(&self) {
         let imp = self.imp();
-        imp.alone.set(0.0);
         if !self.is_mapped() || imp.ticking.borrow().is_some() {
             return;
         }
@@ -1183,13 +1188,20 @@ impl Stage {
         }
         let round = under.as_ref().filter(|(_, spot)| spot.round && spot.tied.is_some());
         let mut line = imp.line.borrow_mut();
-        line.set_over(round.map(|(key, _)| key.as_str()));
+        let other = line.set_over(round.map(|(key, _)| key.as_str()));
         if let (Some(before), Some(now), None) = (before, at, &under) {
             line.crossed(before, now);
         }
         drop(line);
-        if imp.spots.borrow().iter().flatten().any(|spot| spot.tied.is_some()) {
+        if !imp.spots.borrow().iter().flatten().any(|spot| spot.tied.is_some()) {
+            return;
+        }
+        // GTK also says so whenever something was laid out under a still
+        // pointer, as each step of the line does: it would never rest.
+        if before != at {
             self.start();
+        } else if other {
+            self.go_on();
         }
     }
 }
