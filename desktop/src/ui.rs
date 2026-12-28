@@ -28,7 +28,7 @@ use crate::{
     memory,
     notify::{self, Notifications, Press},
     onboarding, people, pictures, rt, settings, tray,
-    update::Updates,
+    update::{self, Updates},
     zoom::px,
 };
 
@@ -47,7 +47,8 @@ pub fn activate(application: &adw::Application, profile: Option<String>, backgro
     keep_focus_in_dialogs(&window);
     remember_size(&window, profile.as_deref());
     let spinner = adw::Spinner::builder().width_request(px(32)).height_request(px(32)).build();
-    window.set_content(Some(&spinner));
+    let page = gtk::Overlay::builder().child(&spinner).build();
+    window.set_content(Some(&page));
     if !background {
         window.present();
     }
@@ -80,6 +81,9 @@ pub fn activate(application: &adw::Application, profile: Option<String>, backgro
             if Client::exists(&config) {
                 match rt::run(Client::open(config)).await {
                     Ok(client) => {
+                        if update::first(&client, &window, &page, background).await {
+                            return application.quit();
+                        }
                         Ui::start(&application, &window, client);
                     }
                     Err(error) => show_error(&window, "Couldn't open Tether", &error.to_string()),
@@ -622,7 +626,7 @@ impl Ui {
         ui.show_quiet();
         ui.watch_clock();
         ui.watch_use();
-        crate::update::watch(&ui);
+        update::watch(&ui);
         if ui.client.signed_out() {
             ui.show_signed_out();
         }

@@ -189,6 +189,7 @@ const
 
 var
   Began, Replaced: Boolean;
+  Said: Integer;
 
 function CreateFile(Name: String; Access, Share: DWORD; Security: LongWord; How, Flags: DWORD; Like: THandle): THandle;
   external 'CreateFileW@kernel32.dll stdcall';
@@ -365,6 +366,23 @@ var
   Version, Rest: Cardinal;
 begin
   Result := GetVersionNumbers(ExpandConstant('{app}\bin\tether.exe'), Version, Rest) and (Version < 3);
+end;
+
+// How far it is, for the Tether that's updating itself.
+procedure CurInstallProgressChanged(CurProgress, MaxProgress: Integer);
+var
+  Ready: String;
+  Percent: Integer;
+begin
+  Ready := ExpandConstant('{param:ready}');
+  if (Ready = '') or (MaxProgress <= 0) then
+    exit;
+  Percent := Round(100.0 * CurProgress / MaxProgress);
+  if Percent <> Said then
+  begin
+    Said := Percent;
+    SaveStringToFile(Ready + '.percent', IntToStr(Percent), False);
+  end;
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);

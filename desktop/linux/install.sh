@@ -18,8 +18,9 @@ here=$(cd "$(dirname "$0")" && pwd)
 if [ -x "$here/tether" ]; then
     programs=$here data=$here
     if ! "$here/tether" --version > /dev/null; then
-        echo "This Tether doesn't run here. It needs GTK 4.14, libadwaita 1.7, GStreamer, PipeWire" >&2
-        echo "and glibc 2.41 or newer: a recent version of your Linux, or build it from the source code." >&2
+        echo "Tether can't be installed here:" >&2
+        # In one line: Tether shows the last one when it can't update itself.
+        echo "it needs GTK 4.14, libadwaita 1.7, GStreamer, PipeWire and glibc 2.41 or newer: a newer version of your Linux, or build it from the source code" >&2
         exit 1
     fi
 else

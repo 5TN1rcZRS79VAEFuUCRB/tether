@@ -40,6 +40,13 @@ fn signature_of(path: &Path) -> PathBuf {
     name.into()
 }
 
+/// The name of what's at this address, if it can be a file's here, too.
+fn name_of(url: &str) -> Option<&str> {
+    let name = url.rsplit('/').next()?;
+    let fine = !name.is_empty() && !name.starts_with('.');
+    (fine && name.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))).then_some(name)
+}
+
 /// Whether what's there is still what was signed.
 async fn intact(key: &[u8; 32], version: &str, path: &Path) -> bool {
     let name = path.file_name().and_then(|name| name.to_str()).unwrap_or_default();
@@ -47,13 +54,15 @@ async fn intact(key: &[u8; 32], version: &str, path: &Path) -> bool {
     bytes.is_ok_and(|bytes| signature.is_ok_and(|signature| signed(key, &signature, version, name, &bytes)))
 }
 
+/// Where `fetch` put it, if all of it is still there.
+async fn kept(key: &[u8; 32], version: &str, url: &str, folder: &Path) -> Option<PathBuf> {
+    let path = folder.join(name_of(url)?);
+    intact(key, version, &path).await.then_some(path)
+}
+
 async fn fetch(key: &[u8; 32], version: &str, url: &str, folder: &Path, progress: impl Fn(u8)) -> Result<PathBuf> {
     let storage = |error: std::io::Error| Error::Storage(error.to_string());
-    let name = url.rsplit('/').next().unwrap_or_default();
-    // It becomes a file's name here.
-    if name.starts_with('.') || !name.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c)) {
-        return Err(Error::Invalid("That isn't a Tether release.".into()));
-    }
+    let name = name_of(url).ok_or_else(|| Error::Invalid("That isn't a Tether release.".into()))?;
     // Not the server's: it goes elsewhere, without saying who's asking.
     let api = Api::new("")?;
     let signature = api.download(&format!("{url}.sig")).await?;
@@ -104,6 +113,12 @@ impl Client {
         progress(0);
         let _over = Over(self);
         fetch(&KEY, &release.version, url, folder, progress).await
+    }
+
+    /// Where `download_release` put it, if all of it is here from the last
+    /// time.
+    pub async fn release_here(&self, release: &Release, url: &str, folder: &Path) -> Option<PathBuf> {
+        kept(&KEY, &release.version, url, folder).await
     }
 
     /// Whether what `download_release` got is still what was signed.
@@ -158,11 +173,25 @@ mod tests {
         assert_eq!(std::fs::read(&path).unwrap(), b"new");
         assert!(intact(&key, "0.3.0", &path).await);
         assert!(!intact(&key, "0.3.1", &path).await);
+        // The next time it's there without asking for it.
+        let url = |name: &str| format!("{base}/{name}");
+        assert_eq!(kept(&key, "0.3.0", &url("good.exe"), &folder).await, Some(path.clone()));
+        assert_eq!(kept(&key, "0.3.1", &url("good.exe"), &folder).await, None);
+        assert_eq!(kept(&key, "0.3.0", &url("old.exe"), &folder).await, None);
         // Damaged since: again.
         std::fs::write(&path, b"nw").unwrap();
         assert!(!intact(&key, "0.3.0", &path).await);
+        assert_eq!(kept(&key, "0.3.0", &url("good.exe"), &folder).await, None);
         assert_eq!(std::fs::read(get("good.exe").await.unwrap()).unwrap(), b"new");
         served.abort();
+    }
+
+    #[test]
+    fn only_a_plain_name_becomes_a_file() {
+        assert_eq!(name_of("https://example.com/v1/Tether-0.3.0-setup.exe"), Some("Tether-0.3.0-setup.exe"));
+        for url in ["https://example.com/", "a/..", "a/.hidden", "a/b?c", "a/b\\c", "a/C:evil", "a/%2e%2e", ""] {
+            assert_eq!(name_of(url), None, "{url}");
+        }
     }
 
     #[test]
