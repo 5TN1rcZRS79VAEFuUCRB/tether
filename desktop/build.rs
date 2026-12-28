@@ -1,10 +1,17 @@
 //! On Windows, give tether.exe its icon and the name Windows shows for it
-//! (notifications, the taskbar, Task Manager).
+//! (notifications, the taskbar, Task Manager). On Linux, let GTK find the
+//! functions in src/video_memory.rs.
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=windows/tether.ico");
-    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
+    let system = std::env::var("CARGO_CFG_TARGET_OS").unwrap();
+    if system == "linux" {
+        for name in ["vkAllocateMemory", "vkFreeMemory", "vkDestroyDevice"] {
+            println!("cargo:rustc-link-arg-bin=tether=-Wl,--export-dynamic-symbol={name}");
+        }
+    }
+    if system != "windows" {
         return;
     }
     let version = std::env::var("CARGO_PKG_VERSION").unwrap();

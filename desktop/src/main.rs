@@ -52,6 +52,8 @@ mod tray;
 mod typed;
 mod ui;
 mod update;
+#[cfg(target_os = "linux")]
+mod video_memory;
 mod viewer;
 mod voice;
 mod words;
