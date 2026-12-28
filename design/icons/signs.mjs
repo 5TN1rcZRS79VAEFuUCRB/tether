@@ -216,4 +216,22 @@ ${shapes.map(([paint, x, y, d]) => `    <group
     </group>`).join("\n")}
 </vector>
 `);
+// Android itself draws the buttons in a call's small window.
+for (const name of ["mic", "mic-off", "phone-off"]) {
+  fs.writeFileSync(new URL(`res/drawable/sign_${name.replaceAll("-", "_")}.xml`, app), `<?xml version="1.0" encoding="utf-8"?>
+<!-- Written by design/icons/signs.mjs: change it there. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:pathData="${lines(name)}"
+        android:strokeWidth="2"
+        android:strokeColor="#ffffff"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+</vector>
+`);
+}
 console.log(`${signs.length} signs for iPhones, ${ANDROID.length} for Android, and the name`);

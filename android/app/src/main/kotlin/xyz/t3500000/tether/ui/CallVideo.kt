@@ -1,15 +1,20 @@
 package xyz.t3500000.tether.ui
 
 import android.app.Activity
+import android.app.PendingIntent
 import android.app.PictureInPictureParams
+import android.app.RemoteAction
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.pm.ActivityInfo
+import android.graphics.drawable.Icon
 import android.os.Build
 import android.util.Rational
 import android.view.View
 import android.view.accessibility.AccessibilityManager
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,13 +23,20 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.toAndroidRect
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
@@ -33,6 +45,9 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntRect
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.coerceAtLeast
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -41,16 +56,25 @@ import androidx.core.util.Consumer
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleResumeEffect
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import io.livekit.android.renderer.TextureViewRenderer
 import io.livekit.android.room.Room
 import io.livekit.android.room.track.VideoTrack
 import kotlin.math.roundToInt
+import kotlinx.coroutines.delay
 import livekit.org.webrtc.RendererCommon
 import livekit.org.webrtc.VideoSink
+import xyz.t3500000.tether.R
 import xyz.t3500000.tether.Tether
+import xyz.t3500000.tether.calls.Call
+import xyz.t3500000.tether.calls.CallService
 import xyz.t3500000.tether.calls.Shown
 import xyz.t3500000.tether.calls.Tile
+import xyz.t3500000.tether.calls.Watching
 import xyz.t3500000.tether.calls.shapeOf
 import xyz.t3500000.tether.look.Avatar
 import xyz.t3500000.tether.look.Shade
@@ -99,6 +123,10 @@ internal fun VideoView(
     zoom: () -> Float = { 1f },
 ) {
     var renderer by remember { mutableStateOf<TextureViewRenderer?>(null) }
+    // It's black until the next picture comes: so here's the last one from where it was shown till now.
+    var last by remember(track) { mutableStateOf(Shown.picture(track)?.asImageBitmap()) }
+    // Shared screens are shown whole, so the view takes the video's shape.
+    val filled = if (fit && shape != null) Modifier.aspectRatio(shape) else Modifier.fillMaxSize()
     Box(modifier, contentAlignment = Alignment.Center) {
         AndroidView(
             factory = { context -> TextureViewRenderer(context).also { room.initVideoRenderer(it); renderer = it } },
@@ -109,15 +137,26 @@ internal fun VideoView(
                 )
             },
             onRelease = { it.release() },
-            // Shared screens are shown whole, so the view takes the video's shape.
-            modifier = if (fit && shape != null) Modifier.aspectRatio(shape) else Modifier.fillMaxSize(),
+            modifier = filled,
         )
+        last?.let {
+            Canvas(filled.clipToBounds()) {
+                val part = partOf(it.width / it.height.toFloat(), shape, size, fit)
+                drawImage(
+                    it, dstOffset = IntOffset(((size.width - part.width) / 2).roundToInt(), ((size.height - part.height) / 2).roundToInt()),
+                    dstSize = IntSize(part.width.roundToInt(), part.height.roundToInt()),
+                )
+            }
+        }
     }
     val view = renderer ?: return
+    val known by rememberUpdatedState(shape)
     val side by rememberUpdatedState { (shorterSide(view, shape, fit) * zoom()).roundToInt() }
     DisposableEffect(track, view) {
+        // Told once, on a thread of its own; a moment later it's on the display.
+        if (last != null) view.addFrameListener({ view.postDelayed({ last = null }, 50) }, 0f)
         track.addRenderer(view)
-        val gone = Shown.add(track, view) { side() }
+        val gone = Shown.add(track, view, { known }) { side() }
         onDispose {
             gone()
             track.removeRenderer(view)
@@ -128,6 +167,16 @@ internal fun VideoView(
         Shown.changed()
         onPauseOrDispose {}
     }
+}
+
+/**
+ * How large that part of a video of this shape is in a view of this size, of
+ * which a view of the shape `seen` showed as much as filled it.
+ */
+internal fun partOf(seen: Float, shape: Float?, view: Size, fit: Boolean): Size {
+    val whole = shape ?: seen
+    val high = if (fit) minOf(view.width / whole, view.height) else maxOf(view.width / whole, view.height)
+    return if (seen < whole) Size(high * seen, high) else Size(high * whole, high * whole / seen)
 }
 
 /** How long the shorter side of a picture of this shape is in there, with what's cut off. */
@@ -141,7 +190,7 @@ private fun shorterSide(view: View, shape: Float?, fit: Boolean): Float {
 /** The video's width over its height, once that's known. */
 @Composable
 internal fun videoShape(room: Room?, track: VideoTrack?): Float? {
-    var aspect by remember(track) { mutableStateOf(track?.let { room?.shapeOf(it) }) }
+    var aspect by remember(track) { mutableStateOf(track?.let { Shown.shape(it) ?: room?.shapeOf(it) }) }
     if (track != null) {
         DisposableEffect(track) {
             val sink = VideoSink { frame ->
@@ -173,12 +222,9 @@ internal fun readAloud(): Boolean {
     return remember { context.getSystemService(AccessibilityManager::class.java)?.isTouchExplorationEnabled == true }
 }
 
-/**
- * Lets Android shrink the call into a small window when the person goes to
- * another app while `video` is there to watch. True while it's shrunk.
- */
+/** Tether itself is that small window over other apps just now: there's only room for a picture. */
 @Composable
-internal fun pictureInPicture(room: Room?, video: VideoTrack?): Boolean {
+internal fun shrunk(): Boolean {
     val activity = LocalContext.current.findActivity() as? ComponentActivity ?: return false
     var shrunk by remember { mutableStateOf(activity.isInPictureInPictureMode) }
     DisposableEffect(activity) {
@@ -186,19 +232,96 @@ internal fun pictureInPicture(room: Room?, video: VideoTrack?): Boolean {
         activity.addOnPictureInPictureModeChangedListener(listener)
         onDispose { activity.removeOnPictureInPictureModeChangedListener(listener) }
     }
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-        val shape = videoShape(room, video)
-        DisposableEffect(activity, video != null, shape) {
-            // Android takes no shapes narrower or wider than these.
-            val ratio = Rational(((shape ?: 0.75f).coerceIn(0.45f, 2.3f) * 1000).roundToInt(), 1000)
-            fun set(on: Boolean) = runCatching {
-                activity.setPictureInPictureParams(PictureInPictureParams.Builder().setAspectRatio(ratio).setAutoEnterEnabled(on).build())
+    return shrunk
+}
+
+/**
+ * Lets Android shrink Tether into a small window when the person goes to
+ * another app while there's something to watch in the call, and shows it there.
+ */
+@Composable
+internal fun SmallWindow(tether: Tether, call: Call?, shrunk: Boolean) {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
+    val activity = LocalContext.current.findActivity() ?: return
+    if (call == null) {
+        // The call is over, and nothing else belongs in there.
+        if (shrunk) {
+            Box(Modifier.fillMaxSize().background(Shade.side))
+            LaunchedEffect(Unit) { activity.moveTaskToBack(true) }
+        }
+        return
+    }
+    val tiles by call.tiles.collectAsStateWithLifecycle()
+    val full by call.full.collectAsStateWithLifecycle()
+    val sharing by call.sharing.collectAsStateWithLifecycle()
+    val microphone by call.microphone.collectAsStateWithLifecycle()
+    val room = call.room
+    val watching = remember(call) { Watching() }
+    val watched = remember(watching, tiles, full) { watching.choose(tiles, full) }
+    // Not while your own screen is shared: they'd see it on there.
+    val video = watched?.video?.takeIf { !sharing && !watched.undecryptable }
+
+    // Without a picture the window keeps its shape. Android takes no narrower or wider ones than these.
+    val shape = remember(call) { mutableFloatStateOf(0.75f) }
+    val known = videoShape(room, video)?.coerceIn(0.45f, 2.3f)
+    LaunchedEffect(known) { if (known != null) shape.floatValue = known }
+    // It's their picture that shrinks, from where it is: people move about on their line.
+    var place by remember(call) { mutableStateOf<IntRect?>(null) }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val window = LocalWindowInfo.current.containerSize
+    if (!shrunk) {
+        LaunchedEffect(video, lifecycle, window) {
+            lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                do {
+                    place = video?.let(Shown::place)?.let { cutOut(it, shape.floatValue, window) }
+                    delay(400)
+                } while (video != null)
             }
-            set(video != null)
-            onDispose { set(false) }
         }
     }
-    return shrunk
+    fun set(on: Boolean) = runCatching {
+        val ratio = Rational((shape.floatValue * 1000).roundToInt(), 1000)
+        val (sign, does) = if (microphone) R.drawable.sign_mic to "Mute" else R.drawable.sign_mic_off to "Unmute"
+        fun button(sign: Int, does: String, asks: PendingIntent) = RemoteAction(Icon.createWithResource(activity, sign), does, does, asks)
+        activity.setPictureInPictureParams(
+            PictureInPictureParams.Builder().setAspectRatio(ratio).setSourceRectHint(place?.toAndroidRect())
+                .setActions(listOf(button(sign, does, CallService.mute(activity)), button(R.drawable.sign_phone_off, "Leave", CallService.hangUp(activity))))
+                .setAutoEnterEnabled(on).build(),
+        )
+    }
+    LaunchedEffect(activity, video != null, shape.floatValue, place, microphone) { set(video != null) }
+    DisposableEffect(activity, call) { onDispose { set(false) } }
+
+    if (shrunk) {
+        KeepScreenOn(video != null)
+        Box(Modifier.fillMaxSize().background(if (video != null) Color.Black else Shade.side), Alignment.Center) {
+            if (watched == null) return@Box
+            if (room != null) TileView(tether, room, watched, Modifier.fillMaxSize(), fit = watched.screen, face = 44.dp)
+            else Avatar(watched.name, 44.dp, rememberPicture(tether, watched.userId))
+        }
+    }
+}
+
+/**
+ * What of Tether's window turns into the small one of this shape (its width
+ * over its height): as much of the picture as has it, out of the middle. That
+ * has to be larger than the small window, or Android shows Tether's icon
+ * meanwhile: so it's a small picture with what's around it.
+ */
+internal fun cutOut(picture: IntRect, shape: Float, window: IntSize): IntRect {
+    val (wide, high) = picture.width.toFloat() to picture.height * shape
+    val least = 0.6f * minOf(window.width, window.height) * minOf(shape, 1f)
+    var width = minOf(wide, high)
+    if (width < least) width = maxOf(wide, high, least).coerceAtMost(minOf(window.width.toFloat(), window.height * shape))
+    val size = IntSize(width.roundToInt(), (width / shape).roundToInt())
+    val middle = picture.center
+    return IntRect(
+        IntOffset(
+            (middle.x - size.width / 2).coerceIn(0, maxOf(window.width - size.width, 0)),
+            (middle.y - size.height / 2).coerceIn(0, maxOf(window.height - size.height, 0)),
+        ),
+        size,
+    )
 }
 
 /** Hide the phone's bars and turn the screen to suit what's shown, while `on`. */

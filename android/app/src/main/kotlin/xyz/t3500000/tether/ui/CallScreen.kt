@@ -246,31 +246,22 @@ fun CallScreen(call: Call, calls: Calls, onHide: () -> Unit, onMessage: () -> Un
     val others = tiles.filter { !it.local }
     val screen = others.firstOrNull { it.screen }
     // Whose picture or screen has the whole display, turned to suit it.
-    var fullKey by rememberSaveable(call) { mutableStateOf<String?>(null) }
+    val fullKey by call.full.collectAsStateWithLifecycle()
     val full = others.firstOrNull { it.key == fullKey }?.takeIf { room != null }
     val fullShape = videoShape(room, full?.video)
     var controls by rememberSaveable(call) { mutableStateOf(true) }
     val show = { tile: Tile? ->
-        fullKey = tile?.key
+        call.full.value = tile?.key
         controls = true
     }
     // Whoever was on the whole display left, or stopped sharing.
-    LaunchedEffect(fullKey != null && full == null) { if (full == null) fullKey = null }
-    // Leaving for another app shrinks what's being watched into a corner of the display.
-    val watched = full ?: screen ?: others.firstOrNull { it.video != null && it.speaking } ?: others.firstOrNull { it.video != null }
-    val shrunk = pictureInPicture(room, watched?.takeIf { !sharing }?.video)
-    FullScreenMode(full != null && !shrunk, landscape = (fullShape ?: if (full?.screen != false) 1.6f else 0.75f) >= 1f)
-    DisposableEffect(call, full != null && !shrunk) {
-        calls.setFullScreen(call, full != null && !shrunk)
+    LaunchedEffect(fullKey != null && full == null) { if (full == null) call.full.value = null }
+    FullScreenMode(full != null, landscape = (fullShape ?: if (full?.screen != false) 1.6f else 0.75f) >= 1f)
+    DisposableEffect(call, full != null) {
+        calls.setFullScreen(call, full != null)
         onDispose { calls.setFullScreen(call, false) }
     }
     KeepScreenOn(others.any { it.video != null })
-    if (shrunk) {
-        Box(Modifier.fillMaxSize().background(Color.Black)) {
-            if (room != null && watched != null) TileView(tether, room, watched, Modifier.fillMaxSize(), fit = watched.screen, face = 44.dp)
-        }
-        return
-    }
 
     var choosing by rememberSaveable { mutableStateOf(false) }
     var setting by remember(call) { mutableStateOf<Setting?>(null) }

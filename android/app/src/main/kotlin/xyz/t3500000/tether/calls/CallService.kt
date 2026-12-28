@@ -35,6 +35,10 @@ class CallService : Service() {
             calls.hangUp()
             return START_NOT_STICKY
         }
+        if (intent?.action == ACTION_MUTE) {
+            calls.active.value?.let { calls.setMicrophone(!it.microphone.value) }
+            return START_NOT_STICKY
+        }
         if (intent?.action == ACTION_STOP_SHARING) {
             calls.stopScreenShare()
             return START_NOT_STICKY
@@ -51,9 +55,7 @@ class CallService : Service() {
         val open = PendingIntent.getActivity(
             this, 0, MainActivity.opened(this, Notifications.ACTION_SHOW_CALL), PendingIntent.FLAG_IMMUTABLE,
         )
-        val hangUp = PendingIntent.getService(
-            this, 1, Intent(this, CallService::class.java).setAction(ACTION_HANG_UP), PendingIntent.FLAG_IMMUTABLE,
-        )
+        val hangUp = hangUp(this)
         val notification = NotificationCompat.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle(call.title)
@@ -99,16 +101,23 @@ class CallService : Service() {
         private const val NOTIFICATION = 1
         private const val ACTION_HANG_UP = "xyz.t3500000.tether.HANG_UP"
         private const val ACTION_STOP_SHARING = "xyz.t3500000.tether.STOP_SHARING"
+        private const val ACTION_MUTE = "xyz.t3500000.tether.MUTE"
+
+        private fun asked(context: Context, code: Int, action: String) = PendingIntent.getService(
+            context, code, Intent(context, CallService::class.java).setAction(action), PendingIntent.FLAG_IMMUTABLE,
+        )
+
+        fun hangUp(context: Context): PendingIntent = asked(context, 1, ACTION_HANG_UP)
+
+        /** Mutes yourself, or lets them hear you again. */
+        fun mute(context: Context): PendingIntent = asked(context, 3, ACTION_MUTE)
 
         /** Shown while the screen is shared (Android insists on one). */
         fun sharingNotification(context: Context, title: String): Notification {
             val open = PendingIntent.getActivity(
                 context, 0, MainActivity.opened(context, Notifications.ACTION_SHOW_CALL), PendingIntent.FLAG_IMMUTABLE,
             )
-            val stop = PendingIntent.getService(
-                context, 2, Intent(context, CallService::class.java).setAction(ACTION_STOP_SHARING),
-                PendingIntent.FLAG_IMMUTABLE,
-            )
+            val stop = asked(context, 2, ACTION_STOP_SHARING)
             return NotificationCompat.Builder(context, CHANNEL)
                 .setSmallIcon(R.drawable.ic_notification)
                 .setColor(Notifications.COLOR)

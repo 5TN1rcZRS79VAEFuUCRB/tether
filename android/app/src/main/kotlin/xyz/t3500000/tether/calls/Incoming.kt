@@ -2,11 +2,16 @@ package xyz.t3500000.tether.calls
 
 import android.app.Application
 import android.content.pm.ApplicationInfo
+import android.graphics.Bitmap
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.util.Log
+import android.view.TextureView
 import android.view.View
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntRect
+import androidx.compose.ui.unit.IntSize
 import io.livekit.android.room.Room
 import io.livekit.android.room.participant.ConnectionQuality
 import io.livekit.android.room.participant.RemoteParticipant
@@ -36,8 +41,8 @@ import xyz.t3500000.tether.core.CallWatch
 
 /** Where the videos of a call are on screen, and how big. For the main thread. */
 object Shown {
-    /** Tells how long the picture's shorter side is in there. */
-    private class Place(val view: View, val side: () -> Int)
+    /** Tells the video's shape, once it's known, and how long the picture's shorter side is in there. */
+    private class Place(val view: View, val shape: () -> Float?, val side: () -> Int)
 
     private val places = mutableMapOf<VideoTrack, List<Place>>()
 
@@ -49,8 +54,8 @@ object Shown {
     }
 
     /** Until what it returns is called. */
-    fun add(track: VideoTrack, view: View, side: () -> Int): () -> Unit {
-        val place = Place(view, side)
+    fun add(track: VideoTrack, view: View, shape: () -> Float?, side: () -> Int): () -> Unit {
+        val place = Place(view, shape, side)
         places[track] = places[track].orEmpty() + place
         val resized = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> changed() }
         view.addOnLayoutChangeListener(resized)
@@ -60,6 +65,26 @@ object Shown {
             val left = places[track].orEmpty() - place
             if (left.isEmpty()) places.remove(track) else places[track] = left
         }
+    }
+
+    private fun view(track: VideoTrack) = places[track]?.lastOrNull { it.view.isShown }?.view
+
+    /** Its width over its height, as far as it's known where it's shown. */
+    fun shape(track: VideoTrack): Float? = places[track]?.firstNotNullOfOrNull { it.shape() }
+
+    /** Where it's shown in Tether's window. */
+    fun place(track: VideoTrack): IntRect? {
+        val view = view(track) ?: return null
+        val at = IntArray(2).also(view::getLocationInWindow)
+        return IntRect(IntOffset(at[0], at[1]), IntSize(view.width, view.height))
+    }
+
+    /** What's to be seen of it just now, not larger than this. */
+    fun picture(track: VideoTrack, most: Int = 960): Bitmap? {
+        val view = view(track) as? TextureView ?: return null
+        val part = minOf(1f, most / maxOf(view.width, view.height, 1).toFloat())
+        val (width, height) = (view.width * part).toInt() to (view.height * part).toInt()
+        return if (view.isAvailable && width > 0 && height > 0) view.getBitmap(width, height) else null
     }
 
     /** How big it's shown at most, in pixels on its shorter side; 0 if nobody sees it. */

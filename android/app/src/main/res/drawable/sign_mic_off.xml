@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Written by design/icons/signs.mjs: change it there. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:pathData="M12 19L12 22M15 9.34L15 5A3 3 0 0 0 9.32 3.67M16.95 16.95A7 7 0 0 1 5 12L5 10M18.89 13.23A7 7 0 0 0 19 12L19 10M2 2L22 22M9 9L9 12A3 3 0 0 0 14.12 14.12"
+        android:strokeWidth="2"
+        android:strokeColor="#ffffff"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+</vector>

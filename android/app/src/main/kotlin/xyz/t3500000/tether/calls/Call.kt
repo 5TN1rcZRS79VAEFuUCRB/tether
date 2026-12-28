@@ -82,6 +82,8 @@ class Call(
     var fullScreen = false
     /** Tucked away behind the chat ("Back to Chat"), still going. */
     val hidden = MutableStateFlow(false)
+    /** Whose picture or screen has the whole display, by their tile. */
+    val full = MutableStateFlow<String?>(null)
     val microphone = MutableStateFlow(true)
     val camera = MutableStateFlow(false)
     /** The speaker rather than the earpiece, where there's no headset. */

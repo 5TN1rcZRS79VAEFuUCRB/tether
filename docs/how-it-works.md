@@ -52,8 +52,9 @@
   talking. You can turn each of them up or down for yourself, and they stay
   like that in the next calls. A shared screen gets the room by itself, and on
   a computer, what you show sits in a corner you can drag it to. There, keys of
-  your choice mute and deafen you while a game has the keyboard. On Android,
-  someone's picture stays in a small window when you go to another app.
+  your choice mute and deafen you while a game has the keyboard. On Android, a
+  shared screen, or else the picture of whoever talked last, goes on in a small
+  window when you go to another app, with buttons to mute yourself and to leave.
 - **On the device**, everything is kept in a SQLCipher database whose key lives
   in the platform's key store.
 - **Notifications** say what a message says, show its photo and who it's from,

@@ -1,6 +1,7 @@
 package xyz.t3500000.tether.ui
 
 import android.Manifest
+import android.content.res.Configuration
 import android.os.Build
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -60,6 +61,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.input.InputMode
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalInputModeManager
@@ -69,6 +71,7 @@ import androidx.compose.ui.semantics.text
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.Dispatchers
@@ -127,6 +130,7 @@ fun App(tether: Tether) {
     val incoming = ringing
     val callHidden = current?.hidden?.collectAsStateWithLifecycle()?.value ?: false
     val bar = current != null && callHidden && incoming == null
+    val shrunk = shrunk()
     val me by tether.me.collectAsStateWithLifecycle()
     // Tether's own colour, until there's somebody.
     TetherTheme(me?.let { Hues.of(it.username) } ?: Hue.of(1)) {
@@ -137,7 +141,8 @@ fun App(tether: Tether) {
         // Nor does its keyboard stay over the call.
         val focus = LocalFocusManager.current
         LaunchedEffect(covered) { if (covered) focus.clearFocus() }
-        CompositionLocalProvider(LocalCovered provides covered) {
+        CompositionLocalProvider(LocalCovered provides (covered || shrunk)) {
+        AsItWas(shrunk) {
         Column(Modifier.fillMaxSize().then(if (covered) Modifier.clearAndSetSemantics {} else Modifier)) {
             if (bar && current != null) CallBar(tether, current, onReturn = { current.hidden.value = false })
             // The bar already keeps clear of the status bar.
@@ -173,7 +178,10 @@ fun App(tether: Tether) {
             }
         }
         }
-        if (current != null && !callHidden) {
+        }
+        if (shrunk) {
+            // There's no room for these.
+        } else if (current != null && !callHidden) {
             CallScreen(
                 current, tether.calls, onHide = { current.hidden.value = true },
                 onMessage = {
@@ -187,9 +195,32 @@ fun App(tether: Tether) {
                 askForCall(video) { tether.calls.answer(video) }
             }
         }
+        SmallWindow(tether, current, shrunk)
     }
     }
 }
+
+/**
+ * While Tether is only the small window, everything else stays as it was, at
+ * its size: beside the list on a tablet, a chat would lose its place.
+ */
+@Composable
+private fun AsItWas(shrunk: Boolean, content: @Composable () -> Unit) {
+    val now = LocalConfiguration.current
+    val was = remember { Was(now) }
+    if (!shrunk) was.looks = now
+    CompositionLocalProvider(LocalConfiguration provides was.looks) {
+        Box(
+            Modifier.layout { measurable, room ->
+                if (!shrunk) was.room = room
+                val all = measurable.measure(was.room ?: room)
+                layout(room.maxWidth, room.maxHeight) { if (!shrunk) all.place(0, 0) }
+            },
+        ) { content() }
+    }
+}
+
+private class Was(var looks: Configuration, var room: Constraints? = null)
 
 /** Most often it's a blink, and then the chats are there: only say so when it isn't. */
 @Composable
