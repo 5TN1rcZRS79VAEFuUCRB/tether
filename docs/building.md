@@ -185,6 +185,9 @@ bash ios/test.sh iPhone             # UI tests against a local server
 With a `livekit-server` installed (`brew install livekit`), the tests also hold
 calls, between two pretend people.
 
+A Mac with memory to spare can run them all at once, on an iPhone and an iPad and
+on each version of iOS it has simulators for: `ios/everywhere.sh`.
+
 CI builds it on every push to main and checks signing up, chatting and calls on
 an iPhone simulator. Before a release, `gh workflow run ios.yml -f full=true`
 runs every test on an iPhone and an iPad and builds the app for real devices
