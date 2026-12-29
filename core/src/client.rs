@@ -1,7 +1,7 @@
 //! The client: one signed-in device.
 
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
@@ -94,6 +94,10 @@ pub(crate) struct Inner {
     pub backup: tokio::sync::Mutex<Option<std::time::Instant>>,
     /// Someone is using Tether on this device right now.
     pub in_use: tokio::sync::watch::Sender<bool>,
+    /// Who's in the calls of groups, by conversation, as far as asked.
+    pub in_calls: Mutex<BTreeMap<String, crate::ongoing::Known>>,
+    /// Somebody joined or left one of them.
+    pub calls_changed: tokio::sync::Notify,
     /// This device's copies of files.
     pub kept: crate::attachments::Kept,
     /// How far this process knows the inbox was applied. Another (the
@@ -446,6 +450,8 @@ impl Client {
                 typing: Mutex::default(),
                 backup: tokio::sync::Mutex::default(),
                 in_use: tokio::sync::watch::Sender::new(false),
+                in_calls: Mutex::default(),
+                calls_changed: tokio::sync::Notify::new(),
             }),
         })
     }

@@ -13,10 +13,10 @@ use axum::{
     http::{HeaderMap, StatusCode},
     routing::post,
 };
-use common::{TestServer, fake_livekit, server};
+use common::{TestServer, fake_livekit, server, with_calls};
 use p256::pkcs8::{EncodePrivateKey, LineEnding};
 use serde_json::{Value, json};
-use tether_core::{Client, Event};
+use tether_core::{Client, ConversationKind, Event};
 use tokio::{net::TcpListener, sync::mpsc, time::timeout};
 
 #[derive(Debug)]
@@ -81,6 +81,16 @@ async fn alice_and_bob(server: &TestServer) -> (Client, Client, String) {
 
 async fn next(pushes: &mut mpsc::UnboundedReceiver<Push>) -> Push {
     timeout(Duration::from_secs(5), pushes.recv()).await.expect("a push").unwrap()
+}
+
+/// The next that the phone does something for, besides fetching what's there.
+async fn shown(pushes: &mut mpsc::UnboundedReceiver<Push>) -> Push {
+    loop {
+        let push = next(pushes).await;
+        if push.kind != "background" {
+            break push;
+        }
+    }
 }
 
 async fn none(pushes: &mut mpsc::UnboundedReceiver<Push>) {
@@ -500,8 +510,6 @@ async fn blocked_people_cant_make_a_phone_ring() {
     assert_eq!(next(&mut pushes).await.kind, "voip");
 }
 
-/// A message kept quiet for a moment, and then the server is killed: the
-/// phone is told once it's back, and only once.
 /// Somebody new can call, but until that's been accepted it's only told of.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_phone_rings_only_for_people_its_owner_has_dealt_with() {
@@ -516,22 +524,26 @@ async fn a_phone_rings_only_for_people_its_owner_has_dealt_with() {
     let [bob, carol] = [server.register("bob", "laptop").await, server.register("carol", "laptop").await];
     alice.register_push("apns", Some("aa".into()), None).await.unwrap();
     alice.register_push("apns", None, Some("bb".into())).await.unwrap();
-    // What the phone is sent for a call, besides that there's something to fetch.
+    // What the phone is sent when she's called, besides that there's something
+    // to fetch. A call in a group rings only whoever is wanted there.
     let mut a_call_is = async |expected: &str, from: &Client, chat: &str| {
-        if expected == "alert" {
-            // Not together with what it was told of before.
-            tokio::time::sleep(Duration::from_millis(4100)).await;
+        from.sync().await.unwrap();
+        let group = from.conversation(chat).unwrap().kind == ConversationKind::Group;
+        // One is told of a lot at once only once.
+        let not_together = tokio::time::sleep(Duration::from_millis(4100));
+        if group || expected == "alert" {
+            not_together.await;
         }
         while pushes.try_recv().is_ok() {}
-        from.sync().await.unwrap();
         let call = from.start_call(chat, false).await.unwrap();
-        let kind = loop {
-            let push = next(&mut pushes).await;
-            if push.kind != "background" {
-                break push.kind;
+        if group {
+            assert_eq!(shown(&mut pushes).await.kind, "alert", "that it began");
+            if expected == "alert" {
+                tokio::time::sleep(Duration::from_millis(4100)).await;
             }
-        };
-        assert_eq!(kind, expected);
+            from.ring(chat, &call.call_id, &alice.account().user_id, false).await.unwrap();
+        }
+        assert_eq!(shown(&mut pushes).await.kind, expected);
         from.end_call(chat, &call.call_id, false).await.unwrap();
     };
 
@@ -556,6 +568,42 @@ async fn a_phone_rings_only_for_people_its_owner_has_dealt_with() {
     a_call_is("voip", &carol, &theirs).await;
 }
 
+/// Everybody in a group hears that a call began. Whoever is in it rings one of
+/// the others, and that one's phone only.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_in_a_group_rings_only_who_is_wanted() {
+    let (apns, mut pushes) = fake_apns().await;
+    let server = apns_server(&apns, "", &with_calls(&fake_livekit().await)).await;
+    let [alice, bob, carol] = [
+        server.register("alice", "phone").await,
+        server.register("bob", "phone").await,
+        server.register("carol", "laptop").await,
+    ];
+    let group = carol.create_group("Trip", &["alice".into(), "bob".into()]).await.unwrap();
+    for (client, alerts, calls) in [(&alice, "aa", "ab"), (&bob, "ba", "bb")] {
+        client.sync().await.unwrap();
+        client.accept_request(&group).unwrap();
+        client.sync().await.unwrap();
+        client.register_push("apns", Some(alerts.into()), Some(calls.into())).await.unwrap();
+    }
+    carol.sync().await.unwrap();
+    while pushes.try_recv().is_ok() {}
+
+    let call = carol.start_call(&group, false).await.unwrap();
+    let mut told = [shown(&mut pushes).await, shown(&mut pushes).await].map(|push| (push.kind, push.token));
+    told.sort();
+    assert_eq!(told, [("alert", "aa"), ("alert", "ba")].map(|(kind, token)| (kind.to_owned(), token.to_owned())));
+
+    carol.ring(&group, &call.call_id, &bob.account().user_id, false).await.unwrap();
+    let push = shown(&mut pushes).await;
+    assert_eq!((push.kind.as_str(), push.token.as_str()), ("voip", "bb"));
+    while let Ok(push) = timeout(Duration::from_millis(600), pushes.recv()).await {
+        assert_eq!(push.unwrap().kind, "background");
+    }
+}
+
+/// A message kept quiet for a moment, and then the server is killed: the
+/// phone is told once it's back, and only once.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_message_is_announced_also_when_the_server_stops_before_that() {
     let (apns, mut pushes) = fake_apns().await;

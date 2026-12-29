@@ -199,6 +199,14 @@ enum Command {
         conversation: String,
         call_id: String,
     },
+    /// Ring somebody who isn't in a group's call yet.
+    Ring {
+        conversation: String,
+        call_id: String,
+        username: String,
+        #[arg(long)]
+        video: bool,
+    },
 }
 
 fn config(cli: &Cli) -> Result<ClientConfig> {
@@ -600,6 +608,11 @@ async fn main() -> Result<()> {
         Command::Join { conversation, call_id } => {
             let id = resolve(&client, &conversation)?;
             print_call(&client.join_call(&id, &call_id).await?);
+        }
+        Command::Ring { conversation, call_id, username, video } => {
+            let id = resolve(&client, &conversation)?;
+            let person = client.find_user(&username).await?;
+            client.ring(&id, &call_id, &person.user_id, video).await?;
         }
     }
     Ok(())

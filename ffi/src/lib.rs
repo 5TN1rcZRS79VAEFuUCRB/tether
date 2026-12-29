@@ -21,11 +21,13 @@ use tokio::{
 
 uniffi::setup_scaffolding!();
 
+mod absent;
 mod call;
 mod panes;
 mod types;
 mod voice;
 
+pub use absent::*;
 pub use call::*;
 pub use panes::*;
 pub use types::*;
@@ -297,6 +299,7 @@ impl TetherClient {
         let mut events = self.client.events();
         let result = call!(self, |client| client.sync());
         let mut news = News { announced: Vec::new(), changed: Vec::new(), gone: Vec::new() };
+        let mut rings = Vec::new();
         loop {
             match events.try_recv() {
                 Ok(tether_core::Event::Announced { announcement }) => news.announced.push(announcement.into()),
@@ -304,9 +307,15 @@ impl TetherClient {
                 Ok(tether_core::Event::AnnouncementGone { conversation_id, id }) => {
                     news.gone.push(GoneAnnouncement { conversation_id, id });
                 }
+                Ok(tether_core::Event::Ring { conversation_id, call_id, .. }) => rings.push((conversation_id, call_id)),
                 Ok(_) | Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_)) => {}
                 Err(_) => break,
             }
+        }
+        // Nothing rings here. If the phone does, the app takes this back.
+        for (conversation_id, call_id) in rings {
+            let instead = self.client.instead_of_ringing(&conversation_id, &call_id);
+            news.announced.extend(instead.map(Into::into));
         }
         if news.announced.is_empty() {
             result?;
@@ -786,6 +795,29 @@ impl TetherClient {
 
     pub async fn end_call(&self, conversation_id: String, call_id: String, declined: bool) -> Result<(), TetherError> {
         call!(self, |client| client.end_call(&conversation_id, &call_id, declined))
+    }
+
+    /// This device left a group's call that others may still be in.
+    pub fn left_call(&self, conversation_id: String) {
+        self.client.left_call(&conversation_id);
+    }
+
+    /// The call that's ringing now, if one is, as an `Event.ring`: for a phone
+    /// that's woken to ring when `sync_for_notifications` has fetched the call
+    /// already.
+    pub fn ringing(&self) -> Result<Option<Event>, TetherError> {
+        Ok(self.client.ringing()?.map(Into::into))
+    }
+
+    /// Ring somebody who isn't in a group's call yet.
+    pub async fn ring(
+        &self,
+        conversation_id: String,
+        call_id: String,
+        user_id: String,
+        video: bool,
+    ) -> Result<(), TetherError> {
+        call!(self, |client| client.ring(&conversation_id, &call_id, &user_id, video))
     }
 }
 

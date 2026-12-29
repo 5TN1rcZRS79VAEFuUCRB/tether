@@ -358,7 +358,8 @@ async fn calls_ring_and_share_a_key() {
     }
     assert!(rang, "bob's device rang");
 
-    let ongoing = |client: &tether_core::Client| client.ongoing_calls().unwrap().get(&dm).cloned();
+    let ongoing =
+        |client: &tether_core::Client| client.ongoing_calls().unwrap().get(&dm).map(|call| call.call_id.clone());
     assert_eq!((ongoing(&alice), ongoing(&bob)), (Some(call.call_id.clone()), Some(call.call_id.clone())));
 
     let joined = bob.join_call(&dm, &call.call_id).await.unwrap();
@@ -836,7 +837,9 @@ async fn calling_each_other_at_once_makes_one_call() {
             assert!(here.contains(&(one.call_id.clone(), false)), "round {round}: {here:?}");
         }
         let heard: Vec<Event> = std::iter::from_fn(|| events.try_recv().ok()).collect();
-        assert_eq!(heard.iter().filter(|event| matches!(event, Event::Ring { .. })).count(), 1);
+        let told = |event: &&Event| matches!(event, Event::Announced { .. });
+        assert_eq!(heard.iter().filter(told).count(), 1, "of one call: {heard:?}");
+        assert!(!heard.iter().any(|event| matches!(event, Event::Ring { .. })));
         raced += heard.iter().any(|event| matches!(event, Event::CallEnded { .. })) as usize;
         alice.end_call(&group, &one.call_id, false).await.unwrap();
         sync_all(&[&bob, &carol]).await;

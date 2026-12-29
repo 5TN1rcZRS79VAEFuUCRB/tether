@@ -369,6 +369,8 @@ fn both_calls(here: &str, over: bool, there: CallRecord) -> Option<String> {
         ended_at: first(record.ended_at, there.ended_at),
         joined: record.joined || there.joined,
         declined: record.declined || there.declined,
+        waits: record.waits || there.waits,
+        rang_at: record.rang_at.max(there.rang_at),
     };
     if (ended || over, both) == (ended, record) {
         return None;

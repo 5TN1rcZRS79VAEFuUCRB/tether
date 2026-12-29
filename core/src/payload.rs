@@ -93,6 +93,15 @@ pub enum Body {
     Answered {
         call_id: String,
     },
+    /// Somebody in a group's call wants these people in it: it rings where
+    /// they are, and only there.
+    Ring {
+        call_id: String,
+        /// User ids.
+        to: Vec<String>,
+        #[serde(default)]
+        video: bool,
+    },
     /// The sender changed their profile (it's in `Envelope::profile`). Sent
     /// quietly; nothing is shown in the conversation.
     Profile,
@@ -126,7 +135,13 @@ pub enum ConversationKind {
 #[serde(rename_all = "snake_case")]
 pub enum CallAction {
     /// Starts the call and rings everyone else.
-    Start { video: bool },
+    Start {
+        video: bool,
+        /// Except that it doesn't: whoever wants to comes in. That's how it is
+        /// in groups. Apps from before that ring.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        waits: bool,
+    },
     /// Everyone left, or the caller gave up.
     End,
     /// This person won't join.
@@ -361,7 +376,10 @@ mod tests {
                 named_at: Some(1),
                 picture: None,
             }),
-            Envelope::new(Body::Call { call_id: "ab".repeat(16), action: CallAction::Start { video: true } }),
+            Envelope::new(Body::Call {
+                call_id: "ab".repeat(16),
+                action: CallAction::Start { video: true, waits: false },
+            }),
             Envelope::new(Body::Attachment(Attachment {
                 blob_id: "b".into(),
                 key: vec![1; 32],

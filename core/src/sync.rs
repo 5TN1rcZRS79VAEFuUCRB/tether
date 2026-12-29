@@ -665,6 +665,22 @@ impl Client {
         }
     }
 
+    /// Whether something that was meant to ring at `server_time` still does here.
+    fn may_ring(&self, connection: &Connection, conversation_id: &str, server_time: i64) -> Result<bool> {
+        let state: Option<String> = connection
+            .query_row("SELECT state FROM conversations WHERE group_id = ?1", params![conversation_id], |row| {
+                row.get(0)
+            })
+            .optional()?;
+        Ok(self.still_rings(server_time) && state.as_deref() == Some("active"))
+    }
+
+    /// By the server's clock: this device's can be minutes off.
+    pub(crate) fn still_rings(&self, server_time: i64) -> bool {
+        let now = crate::now_ms() - self.api().clock_skew().unwrap_or_default() * 1000;
+        now - server_time < RING_WINDOW_MS
+    }
+
     fn apply_envelope(
         &self,
         connection: &Connection,
@@ -908,7 +924,7 @@ impl Client {
                 }
             }
             Body::Call { call_id, action } => match action {
-                CallAction::Start { video } => {
+                CallAction::Start { video, waits } => {
                     // Who started the later of two joins the first (`start_call`).
                     if blocked || first_call(connection, conversation_id, call_id, sender, server_time)?.is_some() {
                         return Ok(());
@@ -917,24 +933,15 @@ impl Client {
                         call_id: call_id.clone(),
                         video: *video,
                         ended: false,
-                        record: Default::default(),
+                        record: CallRecord { waits: *waits, ..Default::default() },
                     });
                     // Sent again as its answer got lost: it rang already.
                     if !store_message(connection, &message)? {
                         return Ok(());
                     }
+                    self.inner.calls_changed.notify_one();
                     events.push(Event::Message { message, silent: false });
-                    let state: Option<String> = connection
-                        .query_row(
-                            "SELECT state FROM conversations WHERE group_id = ?1",
-                            params![conversation_id],
-                            |row| row.get(0),
-                        )
-                        .optional()?;
-                    // By the server's clock: this device's can be minutes off.
-                    let now = crate::now_ms() - self.api().clock_skew().unwrap_or_default() * 1000;
-                    let fresh = now - server_time < RING_WINDOW_MS;
-                    if !outgoing && fresh && state.as_deref() == Some("active") {
+                    if !outgoing && !waits && self.may_ring(connection, conversation_id, server_time)? {
                         events.push(Event::Ring {
                             conversation_id: conversation_id.to_owned(),
                             call_id: call_id.clone(),
@@ -944,7 +951,7 @@ impl Client {
                     }
                 }
                 CallAction::End => {
-                    update_call(connection, conversation_id, call_id, events, |call| call.end(server_time))?;
+                    update_call(connection, &me, conversation_id, call_id, events, |call| call.end(server_time))?;
                     events.push(Event::CallEnded {
                         conversation_id: conversation_id.to_owned(),
                         call_id: call_id.clone(),
@@ -963,7 +970,7 @@ impl Client {
                     // Declining on one of your devices stops the others ringing;
                     // in a DM it also tells the caller.
                     if dm || outgoing {
-                        update_call(connection, conversation_id, call_id, events, |call| {
+                        update_call(connection, &me, conversation_id, call_id, events, |call| {
                             call.record.declined = true;
                             if dm {
                                 call.end(server_time);
@@ -981,13 +988,53 @@ impl Client {
                             call_id: call_id.clone(),
                             declined: true,
                         });
+                    } else {
+                        events.push(Event::TurnedDown {
+                            conversation_id: conversation_id.to_owned(),
+                            call_id: call_id.clone(),
+                            user_id: sender.to_owned(),
+                        });
                     }
                 }
             },
+            Body::Ring { call_id, to, video } => {
+                if blocked {
+                    return Ok(());
+                }
+                if !outgoing && to.contains(&me) {
+                    let mut over = false;
+                    update_call(connection, &me, conversation_id, call_id, events, |call| {
+                        call.record.rang_at = Some(server_time);
+                        over = call.ended;
+                    })?;
+                    if !over && self.may_ring(connection, conversation_id, server_time)? {
+                        events.push(Event::Ring {
+                            conversation_id: conversation_id.to_owned(),
+                            call_id: call_id.clone(),
+                            from_user_id: sender.to_owned(),
+                            video: *video,
+                        });
+                    } else if let Some(announcement) =
+                        crate::notify::of_call(connection, &self.me(), conversation_id, call_id, true)
+                    {
+                        events.push(Event::Announced { announcement });
+                    }
+                }
+                // Whoever is in it sees who's being rung.
+                let others: Vec<String> = to.iter().filter(|user| **user != me).cloned().collect();
+                if !others.is_empty() {
+                    events.push(Event::Rung {
+                        conversation_id: conversation_id.to_owned(),
+                        call_id: call_id.clone(),
+                        user_ids: others,
+                    });
+                }
+            }
             Body::Answered { call_id } => {
+                self.inner.calls_changed.notify_one();
                 // Declining it here, which nobody has heard yet, would end it.
                 let declined = outgoing && todo::forget_decline(connection, call_id)?;
-                update_call(connection, conversation_id, call_id, events, |call| {
+                update_call(connection, &me, conversation_id, call_id, events, |call| {
                     if declined {
                         call.go_on();
                     }
@@ -1418,6 +1465,7 @@ impl Client {
                 go_on("fetching what's new", |_| client.fetch_news()),
                 go_on("sending", |_| client.keep_sending()),
                 go_on("checking on calls", |_| client.watch_calls()),
+                go_on("who's in a call", |_| client.follow_calls()),
                 go_on("watching the sign-in", |_| client.watch_sign_in())
             );
         })
@@ -1669,6 +1717,7 @@ pub(crate) fn heard_call(connection: &Connection, me: &str, conversation_id: &st
 /// Note something about a call in its message. `false`: that isn't here (yet).
 pub(crate) fn update_call(
     connection: &rusqlite::Connection,
+    me: &str,
     conversation_id: &str,
     call_id: &str,
     events: &mut Vec<Event>,
@@ -1690,6 +1739,15 @@ pub(crate) fn update_call(
     change(&mut call);
     if (call.ended, call.record) == (ended, record) {
         return Ok(true);
+    }
+    // Whoever wanted to come in has, or can't any more: that it began isn't
+    // news now. Not so a call that somebody was rung for.
+    let over = call.ended && !ended;
+    if call.record.waits && (over || call.record.joined && !record.joined) {
+        events.push(Event::AnnouncementGone { conversation_id: conversation_id.to_owned(), id: message_id.clone() });
+        if over && call.record.rang_at.is_none() && heard_call(connection, me, conversation_id, &call_id)? {
+            events.push(Event::ConversationsChanged);
+        }
     }
     let body = MessageBody::Call { call_id, video, ended: call.ended, record: call.record };
     connection.execute(

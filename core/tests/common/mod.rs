@@ -87,16 +87,34 @@ pub async fn server(extra: &str) -> TestServer {
     TestServer { url, dir, state }
 }
 
+/// Settings of a server with calls, which are `fake_livekit`'s.
+pub fn with_calls(livekit: &str) -> String {
+    format!(
+        "[livekit]\nws_url = \"wss://calls.example\"\napi_url = \"{livekit}\"\napi_key = \"key\"\napi_secret = \"{}\"\n",
+        "s".repeat(32)
+    )
+}
+
+/// Tell `fake_livekit` who is in all of its rooms, the first one in at the front.
+pub async fn are_in(livekit: &str, devices: &[&Client]) {
+    let identities: Vec<String> = devices
+        .iter()
+        .map(|client| tether_proto::credential_identity(&client.account().user_id, &client.account().device_id))
+        .collect();
+    reqwest::Client::new().post(format!("{livekit}/there")).json(&identities).send().await.unwrap();
+}
+
 /// A stand-in for LiveKit's API that accepts every CreateRoom, and lists
 /// the rooms made as just created.
 pub async fn fake_livekit() -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let rooms = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let there = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
     tokio::spawn(async move {
         loop {
             let Ok((mut socket, _)) = listener.accept().await else { return };
-            let rooms = rooms.clone();
+            let (rooms, there) = (rooms.clone(), there.clone());
             tokio::spawn(async move {
                 let mut request = Vec::new();
                 let mut buffer = [0u8; 4096];
@@ -133,8 +151,24 @@ pub async fn fake_livekit() -> String {
                         .map(|name| serde_json::json!({ "name": name, "num_participants": 0, "creation_time": now.to_string() }))
                         .collect();
                     serde_json::json!({ "rooms": listed }).to_string()
+                } else if head.contains("/ListParticipants") {
+                    // In no order: when they joined says that.
+                    let there = there.lock().unwrap();
+                    let listed: Vec<_> = there
+                        .iter()
+                        .enumerate()
+                        .map(|(at, identity)| {
+                            serde_json::json!({ "identity": identity, "state": "ACTIVE", "joined_at": (at + 100).to_string() })
+                        })
+                        .rev()
+                        .collect();
+                    serde_json::json!({ "participants": listed }).to_string()
+                } else if head.starts_with("POST /there") {
+                    *there.lock().unwrap() = serde_json::from_str(body).unwrap_or_default();
+                    "{}".to_owned()
                 } else if head.starts_with("GET /everyone-left") {
                     rooms.lock().unwrap().clear();
+                    there.lock().unwrap().clear();
                     "{}".to_owned()
                 } else {
                     "{}".to_owned()

@@ -130,6 +130,38 @@ pub struct CallRecord {
     pub declined: bool,
     /// Calls from before Tether kept track don't have this, even over.
     pub ended_at: Option<i64>,
+    /// It rang nobody when it began: whoever wants to comes in.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub waits: bool,
+    /// When somebody in it last rang you, by the server's clock.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rang_at: Option<i64>,
+}
+
+/// A call that people are in, and that can be joined.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InACall {
+    pub call_id: String,
+    /// Whoever was there first at the front, but you before them, if one of
+    /// your devices is in it. Empty when that isn't known (yet).
+    pub people: Vec<Person>,
+    /// When it began (ms), by the server's clock.
+    pub since: i64,
+}
+
+impl InACall {
+    /// Like "mira and jonas are in a call".
+    pub fn summary(&self) -> Option<String> {
+        let names: Vec<&str> = self.people.iter().map(|person| person.username.as_str()).collect();
+        Some(match names[..] {
+            [] => return None,
+            ["You"] => "You're in a call".into(),
+            [one] => format!("{one}'s in a call"),
+            [one, two] => format!("{one} and {two} are in a call"),
+            [one, two, three] => format!("{one}, {two} and {three} are in a call"),
+            [one, two, ..] => format!("{one}, {two} and {} others are in a call", names.len() - 2),
+        })
+    }
 }
 
 /// What a list says about a call, like "Missed call" or "Call · 12:30".
@@ -282,6 +314,11 @@ pub enum AnnouncementKind {
     MissedCall {
         video: bool,
     },
+    /// Somebody started a call in a group, for whoever wants to join. The text
+    /// says who did, so it goes without their name before it.
+    CallStarted {
+        video: bool,
+    },
     /// What you wrote waited for a connection, but wasn't sent after all.
     /// From nobody: `title` says who it was for.
     NotSent,
@@ -341,6 +378,11 @@ impl CallRecord {
             _ if self.joined => format!("{upper} ended"),
             _ if self.declined && outgoing => format!("{upper} declined"),
             _ if self.declined => format!("Declined {lower}"),
+            // Nobody has missed what they could have joined.
+            (Some(answered), Some(over)) if self.waits && self.rang_at.is_none() => {
+                format!("{upper} · {}", format_duration(over.saturating_sub(answered).max(0) as u64))
+            }
+            (None, Some(_)) if self.waits && self.rang_at.is_none() => format!("{upper}, nobody joined"),
             (None, Some(_)) if outgoing => format!("{upper}, no answer"),
             (_, Some(_)) if !outgoing => {
                 missed = true;
@@ -478,6 +520,18 @@ pub enum Event {
         call_id: String,
         /// The other side of a DM declined, rather than the call finishing.
         declined: bool,
+    },
+    /// Somebody in a group's call rings others who aren't in it.
+    Rung {
+        conversation_id: String,
+        call_id: String,
+        user_ids: Vec<String>,
+    },
+    /// Somebody who was rung for a group's call doesn't come.
+    TurnedDown {
+        conversation_id: String,
+        call_id: String,
+        user_id: String,
     },
     /// The conversation's keys changed; calls in it must switch keys.
     EpochChanged {

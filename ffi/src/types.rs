@@ -263,11 +263,35 @@ pub struct Conversation {
     /// Something unread in this group is meant for you: an answer, or your @name.
     pub mentioned: bool,
     /// A call that's going on in it and can be joined.
-    pub ongoing_call: Option<String>,
+    pub ongoing_call: Option<OngoingCall>,
+}
+
+/// A call that people are in.
+#[derive(uniffi::Record)]
+pub struct OngoingCall {
+    pub call_id: String,
+    /// In a group: whoever was there first at the front, but you before them,
+    /// if one of your devices is in it. Empty when that isn't known.
+    pub people: Vec<Person>,
+    /// The same in words, like "mira and jonas are in a call".
+    pub words: Option<String>,
+    /// When it began (ms), by this device's clock.
+    pub since: i64,
+}
+
+impl From<core::InACall> for OngoingCall {
+    fn from(call: core::InACall) -> Self {
+        Self {
+            words: call.summary(),
+            call_id: call.call_id,
+            people: call.people.into_iter().map(Into::into).collect(),
+            since: call.since,
+        }
+    }
 }
 
 impl Conversation {
-    pub fn new(conversation: core::Conversation, mentioned: bool, ongoing_call: Option<String>) -> Self {
+    pub fn new(conversation: core::Conversation, mentioned: bool, ongoing_call: Option<core::InACall>) -> Self {
         Self {
             id: conversation.id,
             kind: match conversation.kind {
@@ -293,7 +317,7 @@ impl Conversation {
             muted: conversation.muted,
             muted_until: conversation.muted_until,
             mentioned,
-            ongoing_call,
+            ongoing_call: ongoing_call.map(Into::into),
         }
     }
 }
@@ -714,6 +738,11 @@ pub enum AnnouncementKind {
     MissedCall {
         video: bool,
     },
+    /// Somebody started a call in a group, for whoever wants to join. The text
+    /// says who did, so it goes without their name before it.
+    CallStarted {
+        video: bool,
+    },
     /// What you wrote waited for a connection, but wasn't sent after all.
     NotSent,
 }
@@ -757,6 +786,7 @@ impl From<core::Announcement> for Announcement {
                 core::AnnouncementKind::Request => AnnouncementKind::Request,
                 core::AnnouncementKind::Reaction => AnnouncementKind::Reaction,
                 core::AnnouncementKind::MissedCall { video } => AnnouncementKind::MissedCall { video },
+                core::AnnouncementKind::CallStarted { video } => AnnouncementKind::CallStarted { video },
                 core::AnnouncementKind::NotSent => AnnouncementKind::NotSent,
             },
             message_id: announcement.message_id,
@@ -872,12 +902,24 @@ pub enum Event {
         conversation_id: String,
         message_id: String,
     },
-    /// Someone started a call here; ring.
+    /// Someone started a call here, or wants you in a group's; ring.
     Ring {
         conversation_id: String,
         call_id: String,
         from_user_id: String,
         video: bool,
+    },
+    /// Somebody in a group's call rings others who aren't in it.
+    Rung {
+        conversation_id: String,
+        call_id: String,
+        user_ids: Vec<String>,
+    },
+    /// Somebody who was rung for a group's call doesn't come.
+    TurnedDown {
+        conversation_id: String,
+        call_id: String,
+        user_id: String,
     },
     /// You answered or declined on another device; stop ringing.
     CallHandled {
@@ -928,6 +970,12 @@ impl From<core::Event> for Event {
             }
             core::Event::Ring { conversation_id, call_id, from_user_id, video } => {
                 Self::Ring { conversation_id, call_id, from_user_id, video }
+            }
+            core::Event::Rung { conversation_id, call_id, user_ids } => {
+                Self::Rung { conversation_id, call_id, user_ids }
+            }
+            core::Event::TurnedDown { conversation_id, call_id, user_id } => {
+                Self::TurnedDown { conversation_id, call_id, user_id }
             }
             core::Event::CallEnded { conversation_id, call_id, declined } => {
                 Self::CallEnded { conversation_id, call_id, declined }

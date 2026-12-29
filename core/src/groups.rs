@@ -28,7 +28,7 @@ use crate::{
     sync::IS_CALL,
     todo::{self, Task, Todo},
     views::{
-        CallJoin, Content, Conversation, ConversationKind, ConversationState, Event, Message, MessageBody,
+        CallJoin, CallRecord, Content, Conversation, ConversationKind, ConversationState, Event, Message, MessageBody,
         MessageStatus, NewFile, Person, Quote, Reaction, Reader,
     },
 };
@@ -1122,7 +1122,7 @@ impl Client {
     /// Whether the others may want to be notified of it.
     fn worth_telling(&self, conversation_id: &str, body: &Body) -> bool {
         match body {
-            Body::Text { .. } | Body::Attachment { .. } => true,
+            Body::Text { .. } | Body::Attachment { .. } | Body::Call { action: CallAction::Start { .. }, .. } => true,
             // Only its author does, and in a group the server isn't told who
             // that is: their devices find out when they next look.
             Body::Reaction { target, remove: false, .. } => self
@@ -1160,8 +1160,9 @@ impl Client {
         // device ignores what the account's others do to it until then. Not
         // the envelope's id itself, which is the members' business.
         let start = matches!(envelope.body, Body::Call { action: CallAction::Start { .. }, .. });
-        let once = (start || matches!(envelope.body, Body::Text { .. } | Body::Attachment(_)))
+        let once = (start || matches!(envelope.body, Body::Text { .. } | Body::Attachment(_) | Body::Ring { .. }))
             .then(|| hex::encode(&Sha256::digest(format!("tether once {}", envelope.id))[..16]));
+        let ring_only = if let Body::Ring { to, .. } = &envelope.body { to.clone() } else { Vec::new() };
         if self.is_left(conversation_id)? {
             return Err(left());
         }
@@ -1196,7 +1197,8 @@ impl Client {
             // A connection that died unnoticed would otherwise hold up
             // everything else for minutes.
             let path = format!("/v1/groups/{conversation_id}/messages");
-            let request = SendMessage { message, ring, quiet, background, once: once.clone() };
+            let ring_only = ring_only.clone();
+            let request = SendMessage { message, ring, quiet, background, once: once.clone(), ring_only };
             let result: Result<MessageAccepted> =
                 match tokio::time::timeout(SEND_TIMEOUT, self.api().post(&path, &request)).await {
                     Ok(result) => result,
@@ -1228,7 +1230,8 @@ impl Client {
         self.check_joined(conversation_id)?;
         let envelope = Envelope::new(body);
         let mut message = self.show_unsent(conversation_id, &envelope, shown)?;
-        if !ring {
+        // A call is now or never.
+        if !matches!(envelope.body, Body::Call { .. }) {
             let result = self.send_stored(conversation_id, &message.id).await;
             self.stored_status(&mut message)?;
             return result.map(|()| message);
@@ -1634,11 +1637,14 @@ impl Client {
         self.do_soon(Task::Say, conversation_id).await
     }
 
-    /// Start a call: rings everyone else in the conversation. If people are
-    /// already in a call there, joins that one instead of starting another.
+    /// Start a call: rings the other one, or in a group tells everybody, who
+    /// can come in then (see [`Self::ring`]). If people are already in a call
+    /// there, joins that one instead of starting another.
     pub async fn start_call(&self, conversation_id: &str, video: bool) -> Result<CallJoin> {
-        let ongoing: Result<OngoingCall> =
-            self.api().post("/v1/calls/ongoing", &OngoingCallRequest { group_id: conversation_id.to_owned() }).await;
+        let ongoing: Result<OngoingCall> = self
+            .api()
+            .post("/v1/calls/ongoing", &OngoingCallRequest { group_id: conversation_id.to_owned(), people: false })
+            .await;
         let ongoing = match ongoing {
             Ok(ongoing) => ongoing.call_ids,
             // Then a call has no chance either: don't ring anyone for it.
@@ -1663,12 +1669,14 @@ impl Client {
         let mut raw = [0u8; 16];
         rand::thread_rng().fill_bytes(&mut raw);
         let call_id = hex::encode(raw);
+        let waits = self.conversation(conversation_id)?.kind == ConversationKind::Group;
+        let record = CallRecord { waits, ..Default::default() };
         let rung = self
             .send_body(
                 conversation_id,
-                Body::Call { call_id: call_id.clone(), action: CallAction::Start { video } },
-                MessageBody::Call { call_id: call_id.clone(), video, ended: false, record: Default::default() },
-                true,
+                Body::Call { call_id: call_id.clone(), action: CallAction::Start { video, waits } },
+                MessageBody::Call { call_id: call_id.clone(), video, ended: false, record },
+                !waits,
             )
             .await;
         let joined = match rung {
@@ -1701,6 +1709,14 @@ impl Client {
                 Err(error)
             }
         }
+    }
+
+    /// Ring somebody who isn't in a group's call yet.
+    pub async fn ring(&self, conversation_id: &str, call_id: &str, user_id: &str, video: bool) -> Result<()> {
+        let body = Body::Ring { call_id: call_id.to_owned(), to: vec![user_id.to_owned()], video };
+        let envelope = Envelope::new(body);
+        let _op = self.inner.op.lock().await;
+        insist(|| self.send_envelope(conversation_id, &envelope, false)).await.map(drop)
     }
 
     /// Tell the others that a call which just started is over, without waiting
@@ -1783,7 +1799,14 @@ impl Client {
         change: impl FnOnce(&mut crate::sync::StoredCall),
     ) -> Result<bool> {
         let mut events = Vec::new();
-        let known = crate::sync::update_call(&self.db(), conversation_id, call_id, &mut events, change)?;
+        let known = crate::sync::update_call(
+            &self.db(),
+            &self.account().user_id,
+            conversation_id,
+            call_id,
+            &mut events,
+            change,
+        )?;
         events.into_iter().for_each(|event| self.emit(event));
         Ok(known)
     }
@@ -1806,8 +1829,10 @@ impl Client {
         for (conversation_id, call_id) in open {
             let group_id = crate::merge::call_group(&self.db(), &conversation_id, &call_id)?;
             if !asked.contains_key(&group_id) {
-                let ongoing: Result<OngoingCall> =
-                    self.api().post("/v1/calls/ongoing", &OngoingCallRequest { group_id: group_id.clone() }).await;
+                let ongoing: Result<OngoingCall> = self
+                    .api()
+                    .post("/v1/calls/ongoing", &OngoingCallRequest { group_id: group_id.clone(), people: false })
+                    .await;
                 let answer = match ongoing {
                     Ok(ongoing) => Some(ongoing.call_ids),
                     Err(error @ Error::Network(_)) => return Err(error),
@@ -1820,27 +1845,17 @@ impl Client {
                 asked.insert(group_id.clone(), answer);
             }
             if asked[&group_id].as_ref().is_some_and(|ongoing| !ongoing.contains(&call_id)) {
-                self.update_call(&conversation_id, &call_id, |call| call.ended = true)?;
-                self.emit(Event::ConversationsChanged);
+                self.over(&conversation_id, &call_id)?;
             }
         }
         Ok(())
     }
 
-    /// The calls going on that can be joined, by conversation, of the last day
-    /// (see `settle_calls`).
-    pub fn ongoing_calls(&self) -> Result<BTreeMap<String, String>> {
-        const DAY_MS: i64 = 24 * 60 * 60 * 1000;
-        Ok(self
-            .db()
-            .prepare_cached(
-                "SELECT group_id, json_extract(body, '$.call_id') FROM messages
-                 WHERE received_at > ?1 AND status NOT IN ('sending', 'failed')
-                 AND json_extract(body, '$.type') = 'call' AND json_extract(body, '$.ended') IS NOT 1
-                 ORDER BY received_at",
-            )?
-            .query_map([crate::now_ms() - DAY_MS], |row| Ok((row.get(0)?, row.get(1)?)))?
-            .collect::<rusqlite::Result<_>>()?)
+    /// Nobody is in a call any more, and nobody said that it's over.
+    pub(crate) fn over(&self, conversation_id: &str, call_id: &str) -> Result<()> {
+        self.update_call(conversation_id, call_id, |call| call.ended = true)?;
+        self.emit(Event::ConversationsChanged);
+        Ok(())
     }
 
     /// The call's media key for the conversation's current epoch. Ask again

@@ -5,6 +5,7 @@
 
 use std::time::Duration;
 
+pub mod absent;
 pub mod line;
 pub mod panes;
 pub mod readable;

@@ -14,8 +14,11 @@ use crate::{
     error::Result,
     markup::mentions,
     payload::{Album, Attachment},
-    sync::username_or,
-    views::{Announcement, AnnouncementKind, Event, Message, MessageBody, NotificationContent, NotificationSettings},
+    sync::{IS_CALL, username_or},
+    views::{
+        Announcement, AnnouncementKind, CallRecord, Event, Message, MessageBody, NotificationContent,
+        NotificationSettings,
+    },
 };
 
 /// Notifications cut off longer texts themselves, at various lengths.
@@ -122,7 +125,24 @@ impl Waiting {
                         announced.extend(of_message(connection, me, &message.conversation_id, &message.id));
                     }
                 }
-                Event::Ring { call_id, .. } if self.handled.contains(call_id) || self.over.contains(call_id) => {
+                Event::Ring { conversation_id, call_id, .. }
+                    if self.handled.contains(call_id) || self.over.contains(call_id) =>
+                {
+                    let now = of_call(connection, me, conversation_id, call_id, true);
+                    announced.extend(now.filter(|now| announced.iter().all(|one| one.id != now.id)));
+                    continue;
+                }
+                Event::Announced {
+                    announcement:
+                        Announcement {
+                            conversation_id,
+                            message_id,
+                            kind: AnnouncementKind::MissedCall { .. } | AnnouncementKind::CallStarted { .. },
+                            ..
+                        },
+                } => {
+                    let now = of_message(connection, me, conversation_id, message_id);
+                    announced.extend(now.filter(|now| announced.iter().all(|one| one.id != now.id)));
                     continue;
                 }
                 Event::Announced { announcement } => {
@@ -211,6 +231,16 @@ pub(crate) fn of_message(
             (crate::markup::plain(&text), mention, None, AnnouncementKind::Message)
         }
         MessageBody::Attachment(file) => of_files(connection, me, conversation_id, &[&file], 1),
+        // Nobody has missed one that they could have joined.
+        MessageBody::Call { ended: true, record: CallRecord { waits: true, rang_at: None, .. }, .. } => return None,
+        // Nor one that they were in or didn't want.
+        MessageBody::Call { record, .. } if record.joined || record.declined => return None,
+        MessageBody::Call { video, ended: false, record: CallRecord { waits: true, .. }, .. } => {
+            // Whole, as it stands below the group's name without theirs before it.
+            let who = username_or(connection, &sender, "Someone");
+            let text = format!("{who} started a {}", if video { "video call" } else { "call" });
+            (text, false, None, AnnouncementKind::CallStarted { video })
+        }
         MessageBody::Call { video, ended, .. } => {
             let text = match (ended, video) {
                 (true, false) => "📞 Missed call",
@@ -223,6 +253,32 @@ pub(crate) fn of_message(
         MessageBody::Notice { .. } | MessageBody::Deleted => return None,
     };
     announce(connection, conversation_id, message_id, &sender, at, (text, mention, picture, kind))
+}
+
+/// What to tell of a call that somebody should have been rung for, and wasn't.
+/// `later`: only if that was after it had begun, as that was told then.
+pub(crate) fn of_call(
+    connection: &Connection,
+    me: &Me,
+    conversation_id: &str,
+    call_id: &str,
+    later: bool,
+) -> Option<Announcement> {
+    let (message_id, body): (String, String) = connection
+        .query_row(
+            &format!(
+                "SELECT id, body FROM messages WHERE group_id = ?1 AND {IS_CALL}
+                 AND json_extract(body, '$.call_id') = ?2"
+            ),
+            params![conversation_id, call_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .ok()?;
+    let MessageBody::Call { record, .. } = serde_json::from_str(&body).ok()? else { return None };
+    if later && record.rang_at.is_none() {
+        return None;
+    }
+    of_message(connection, me, conversation_id, &message_id)
 }
 
 /// What's said of something: its text, whether it's meant for you, and a
@@ -441,6 +497,7 @@ fn discreet(announcement: Announcement, content: NotificationContent) -> Announc
         AnnouncementKind::Request => "Message request",
         AnnouncementKind::Reaction => "New reaction",
         AnnouncementKind::MissedCall { .. } => "Missed call",
+        AnnouncementKind::CallStarted { .. } => "New call",
         AnnouncementKind::NotSent => "Not sent",
     };
     let shown = Announcement { text: text.into(), picture: None, ..announcement };
