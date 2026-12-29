@@ -1175,8 +1175,11 @@ levels {
     background-color: black;
     box-shadow: none;
 }
+.call-full .call-picture.video {
+    background-color: black;
+}
 .call-status {
-    margin: 12px;
+    margin: 12px 12px 0 12px;
     padding: 6px 14px;
     border-radius: 11px;
     background-color: alpha(var(--side), 0.9);
