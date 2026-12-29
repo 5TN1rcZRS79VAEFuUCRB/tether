@@ -638,6 +638,8 @@ mod tests {
     struct Packet {
         bits: f64,
         voice: Option<usize>,
+        /// How many before it got lost. Nobody knows until it comes.
+        lost: i64,
         at: Instant,
     }
 
@@ -693,6 +695,8 @@ mod tests {
     #[derive(Clone)]
     struct Other {
         came: Stream,
+        /// How many got lost since the last one that's on its way.
+        lost: i64,
         muted: bool,
         left: bool,
         /// Of so many packets, the last one never comes: their clock is slow, or
@@ -711,6 +715,9 @@ mod tests {
         here: Road,
         there: Road,
         others: Vec<Other>,
+        /// Whether the server says their numbers before they come. Then WebRTC
+        /// also has counters for whoever hasn't said anything yet.
+        announced: bool,
         counted: HashMap<u32, Stream>,
         /// The most that's asked for of those that come.
         pictures: Option<Most>,
@@ -719,6 +726,7 @@ mod tests {
         room: f64,
         sent: Sent,
         counted_sent: Sent,
+        lost: i64,
         answer: (u64, f64),
         path: &'static str,
         /// How late the last packet of a voice was here, and there, in
@@ -743,13 +751,15 @@ mod tests {
                 steps: 0,
                 here: Road::new(here),
                 there: Road::new(there),
-                others: vec![Other { came, muted: false, left: false, slow: u32::MAX }; others],
+                others: vec![Other { came, lost: 0, muted: false, left: false, slow: u32::MAX }; others],
+                announced: true,
                 counted: HashMap::new(),
                 pictures: None,
                 films: 0,
                 room: 0.0,
                 sent: Sent::default(),
                 counted_sent: Sent::default(),
+                lost: 0,
                 // It has to answer before anybody can talk.
                 answer: (1, 40.0),
                 path: "",
@@ -760,25 +770,30 @@ mod tests {
 
         fn step(&mut self) {
             self.steps += 1;
-            let packet = |size, voice| Packet { bits: packet(size), voice, at: self.now };
+            let send = |road: &mut Road, size, number, lost: &mut i64| {
+                let packet = Packet { bits: packet(size), voice: Some(number), lost: *lost, at: self.now };
+                *lost = if road.send(packet) { *lost + 1 } else { 0 };
+            };
             for (number, other) in self.others.iter_mut().enumerate() {
-                let silent = other.muted || other.left || self.steps.is_multiple_of(other.slow);
-                if !silent && self.here.send(packet(self.voices.theirs(), Some(number))) {
-                    other.came.lost += 1;
+                if !other.muted && !other.left && !self.steps.is_multiple_of(other.slow) {
+                    send(&mut self.here, self.voices.theirs(), number, &mut other.lost);
                 }
             }
             self.sent.packets += 1;
-            self.sent.lost += i64::from(self.there.send(packet(self.voices.mine(), Some(0))));
+            send(&mut self.there, self.voices.mine(), 0, &mut self.lost);
             self.sent.other_bytes += self.films / 50;
             if self.steps.is_multiple_of(if self.iphone { 125 } else { 24 }) {
-                self.there.send(Packet { bits: 800.0, voice: None, at: self.now });
+                self.there.send(Packet { bits: 800.0, voice: None, lost: 0, at: self.now });
             }
 
             self.now += STEP;
             let took = |packet: &Packet| (self.now - packet.at).as_secs_f64() * 1e3;
             for packet in self.there.step(self.now) {
                 match packet.voice {
-                    Some(_) => self.late[1] = took(&packet),
+                    Some(_) => {
+                        self.late[1] = took(&packet);
+                        self.sent.lost += packet.lost;
+                    }
                     None => drop(self.here.send(packet)),
                 }
             }
@@ -787,6 +802,7 @@ mod tests {
                     Some(number) => {
                         self.late[0] = took(&packet);
                         self.others[number].came.packets += 1;
+                        self.others[number].came.lost += packet.lost;
                     }
                     None => self.answer = (self.answer.0 + 1, took(&packet)),
                 }
@@ -798,10 +814,14 @@ mod tests {
 
         fn count(&mut self) {
             let at = f64::from(self.steps) * PACKET;
-            // Whoever hasn't said anything yet isn't there for WebRTC.
-            let others = (1..).zip(&self.others).filter(|(_, other)| !other.left && other.came.packets > 0);
+            let there = |other: &Other| !other.left && (self.announced || other.came.packets > 0);
+            let others = (1..).zip(&self.others).filter(|(_, other)| there(other));
             self.counted = others.map(|(number, other)| (number, Stream { at, ..other.came })).collect();
             self.counted_sent = self.sent;
+            // Pictures come in many more packets.
+            if self.pictures.is_some() {
+                self.counted.insert(0, Stream { at, packets: 3 * u64::from(self.steps), ..Stream::default() });
+            }
         }
 
         /// So many packets of whatever happens just now, between two looks.
@@ -837,9 +857,16 @@ mod tests {
                 sent: Sent { room: self.room, ..self.counted_sent },
             };
             self.voices.counted_every = if self.iphone { 1000.0 } else { 0.0 };
-            self.voices.look(&look, self.pictures, self.now);
+            let before = [self.voices.theirs(), self.voices.mine()];
+            let notes = self.voices.look(&look, self.pictures, self.now);
+            let sizes = [self.voices.theirs(), self.voices.mine()];
+            let changed = before.iter().zip(&sizes).filter(|(before, size)| before != size).count();
+            assert_eq!(notes.len(), changed, "from {before:?} to {sizes:?}: {notes:?}");
+            for [least, most] in self.voices.heard.values().map(|voice| voice.late).chain([self.voices.waited]) {
+                assert!((0.0..=most).contains(&least), "{least} to {most} ms late");
+            }
             self.bad += usize::from(self.late.iter().any(|late| *late > 300.0));
-            [self.voices.theirs(), self.voices.mine()]
+            sizes
         }
     }
 
@@ -900,9 +927,11 @@ mod tests {
             let voices = Voices::new(Some(known_at(later - 40 * KNOWN_FOR, here, there)), now);
             [voices.theirs(), voices.mine()]
         };
+        let soon = now + Duration::from_secs(1200);
         assert_eq!(sizes(Small, Whole, now), [Small, Whole]);
         assert_eq!(sizes(Small, Whole, later), [Small, Whole]);
         assert_eq!(sizes(Medium, Whole, now), [Medium, Whole]);
+        assert_eq!(sizes(Medium, Least, soon), [Medium, Least]);
         assert_eq!(sizes(Medium, Whole, later), [Small, Whole]);
         assert_eq!(sizes(Whole, Least, now), [Whole, Least]);
         assert_eq!(sizes(Whole, Least, later), [Whole, Small]);
@@ -944,6 +973,12 @@ mod tests {
         call.run(20);
         (call.here.room, call.there.room) = (128e3, 128e3);
         assert!(call.run(3).last().is_some_and(|size| !size.contains(&Whole)));
+        // From the beginning of a call as well, although nobody knows then how
+        // late the others are.
+        for room in [150e3, 128e3, 100e3] {
+            let mut call = Call::new(5e6, room);
+            assert!(call.run(2).last().is_some_and(|size| size[1] < Whole), "{room}");
+        }
         // iPhones ask the server only now and then, but voices always come.
         let mut call = Call::new(5e6, 5e6);
         call.iphone = true;
@@ -974,16 +1009,28 @@ mod tests {
             call.there.takes += Duration::from_millis(longer);
             assert_eq!(call.run(5).last().is_some_and(|size| size[1] < Whole), much, "{longer}");
         }
+        // Then nobody knows whether there's room for more either, on both ways.
+        for (longer, size) in [(60, Whole), (280, Medium)] {
+            let mut call = Call::new(5e6, 5e6);
+            call.voices = Voices::new(Some(known_at(call.now, Medium, Medium)), call.now);
+            call.others[0].muted = true;
+            call.run(20);
+            call.wait(10);
+            call.others[0].muted = false;
+            call.here.takes += Duration::from_millis(longer);
+            assert_eq!(call.run(50).last(), Some(&[size; 2]), "{longer}");
+        }
     }
 
     /// As when it has rung for a while, and nobody has looked closely.
     #[test]
     fn whoever_begins_may_be_late_already() {
-        for (room, iphone) in [(128e3, false), (100e3, false), (84e3, false), (128e3, true), (100e3, true)] {
+        let lines = [(128e3, false), (100e3, false), (84e3, false), (128e3, true), (100e3, true)];
+        for ((room, iphone), announced) in lines.into_iter().flat_map(|line| [(line, false), (line, true)]) {
             let mut blamed = 0;
             for (wait, calm) in (0..50).flat_map(|wait| [(wait, false), (wait, true)]) {
                 let mut call = Call::new(room, 5e6);
-                call.iphone = iphone;
+                (call.iphone, call.announced) = (iphone, announced);
                 call.others[0].muted = true;
                 // The looks come at other moments than the counts and answers.
                 call.wait(wait);
@@ -998,8 +1045,8 @@ mod tests {
             }
             // An iPhone may get a late answer just before it counts what comes.
             assert!(
-                blamed <= if iphone { 2 } else { 0 },
-                "{room} {iphone}: {blamed} times it was the own line's fault"
+                blamed <= if iphone { 3 } else { 0 },
+                "{room} {iphone} {announced}: {blamed} times it was the own line's fault"
             );
         }
         // Or it's only the answers that are.
@@ -1108,9 +1155,9 @@ mod tests {
         assert_eq!(sizes(Medium, &looks), [Whole, Least, Medium, Medium, Least, Least, Small, Small]);
     }
 
-    /// How many looks after which voices were tried that are bigger than small.
-    fn tries(sizes: &[[Voice; 2]]) -> Vec<usize> {
-        (1..sizes.len()).filter(|look| sizes[look - 1][0] <= Small && sizes[*look][0] > Small).collect()
+    /// The looks at which voices that go this way were bigger than this again.
+    fn tries(sizes: &[[Voice; 2]], way: usize, fits: Voice) -> Vec<usize> {
+        (1..sizes.len()).filter(|look| sizes[look - 1][way] <= fits && sizes[*look][way] > fits).collect()
     }
 
     /// Each time they're late for a moment.
@@ -1120,15 +1167,49 @@ mod tests {
         call.run(20);
         call.bad = 0;
         let sizes = call.run(1200);
-        assert!((4..=6).contains(&tries(&sizes).len()), "{:?}", tries(&sizes));
+        let tried = tries(&sizes, 0, Small);
+        assert!((4..=6).contains(&tried.len()), "{tried:?}");
         assert!(share(&sizes, |size| size[0] > Small) < 0.01, "{sizes:?}");
-        assert!(call.bad <= tries(&sizes).len() + 1, "too late at {} looks", call.bad);
+        assert!(call.bad <= tried.len() + 1, "too late at {} looks", call.bad);
         // Once it has worked, that's forgotten.
         call.here.room = 5e6;
         call.run(400);
         call.here.room = 115e3;
         call.run(20);
-        assert!(!tries(&call.run(60)).is_empty());
+        assert!(!tries(&call.run(60), 0, Small).is_empty());
+    }
+
+    /// Above all on an iPhone, which asks the server only now and then.
+    #[test]
+    fn what_only_just_doesnt_fit_takes_a_while_to_show() {
+        for iphone in [false, true] {
+            let mut call = Call::new(5e6, 205e3);
+            call.iphone = iphone;
+            call.run(20);
+            let sizes = call.run(1200);
+            let tried = tries(&sizes, 1, Medium);
+            assert!((4..=6).contains(&tried.len()), "{iphone}: {tried:?}");
+            assert!(share(&sizes, |size| size[1] == Medium) > 0.9, "{iphone}: {sizes:?}");
+        }
+    }
+
+    /// As with a mobile plan that's used up: some networks throw away what's too
+    /// much, rather than let it wait.
+    #[test]
+    fn a_size_that_only_gets_lost_is_too_much_as_well() {
+        for iphone in [false, true] {
+            let mut call = Call::new(150e3, 150e3);
+            call.iphone = iphone;
+            // Not three packets of a whole voice.
+            (call.here.queue, call.there.queue) = (1e4, 1e4);
+            call.run(20);
+            let sizes = call.run(1200);
+            for way in [0, 1] {
+                let tried = tries(&sizes, way, Medium);
+                assert!((4..=6).contains(&tried.len()), "{iphone} {way}: {tried:?}");
+                assert!(share(&sizes, |size| size[way] == Whole) < 0.02, "{iphone} {way}: {sizes:?}");
+            }
+        }
     }
 
     #[test]
@@ -1150,16 +1231,21 @@ mod tests {
             call.run(400);
             assert!(call.voices.calm(), "{only:?}: all is well again");
         }
-        (call.here.loses, call.there.loses) = (5, u32::MAX);
-        call.run(1);
-        assert!(!call.voices.calm(), "some gets lost");
+        for loses in [(5, u32::MAX), (u32::MAX, 5)] {
+            (call.here.loses, call.there.loses) = loses;
+            call.run(1);
+            assert!(!call.voices.calm(), "{loses:?}: some gets lost");
+            (call.here.loses, call.there.loses) = (u32::MAX, u32::MAX);
+            call.run(400);
+            assert!(call.voices.calm(), "{loses:?}: all is well again");
+        }
     }
 
     #[test]
     fn pictures_give_way_before_voices() {
         let mut call = Call::new(128e3, 5e6);
         call.pictures = Some(Most::Whole);
-        assert_eq!(share(&call.run(30), |size| size[0] == Whole), 1.0);
+        assert!(all_whole(&call.run(30)));
         call.pictures = None;
         assert_eq!(share(&call.run(2), |size| size[0] == Whole), 1.0, "they may still be in the way");
         assert!(call.run(10).last().is_some_and(|size| size[0] < Whole));
@@ -1201,6 +1287,17 @@ mod tests {
         assert_eq!(call.bad, 0);
     }
 
+    #[test]
+    fn what_pictures_dont_leave_room_for_isnt_tried_any_more() {
+        let (now, well, late) = (Instant::now(), seen(0.0, 0.0), seen(150.0, 0.0));
+        let mut way = Way::new(Some(learnt(Medium)), now);
+        let sizes = [(40, well, Whole), (41, well, Medium), (42, late, Medium)].map(|(seconds, seen, most)| {
+            way.look(&seen, false, most, now + Duration::from_secs(seconds));
+            way.size
+        });
+        assert_eq!(sizes, [Whole, Medium, Medium], "it's the pictures that are too much");
+    }
+
     /// Of many voices above all: they'd take most of it.
     #[test]
     fn voices_leave_room_for_pictures() {
@@ -1215,6 +1312,20 @@ mod tests {
                 call.run(20);
                 assert!(all_whole(&call.run(10)), "{most:?} {others}: there's room again");
             }
+            // Whoever comes and says nothing takes nothing of it.
+            let mut call = Call::with(2, 5e6, 5e6);
+            call.pictures = Some(most);
+            (call.others[1].left, call.others[1].muted) = (true, true);
+            call.run(10);
+            call.others[1].left = false;
+            assert_eq!(share(&call.run(10), |sizes| *sizes == [alone, Whole]), 1.0, "{most:?}");
+            // Nor does whoever is muted after a while.
+            let mut call = Call::with(4, 5e6, 5e6);
+            call.pictures = Some(most);
+            call.run(10);
+            call.others[1..].iter_mut().for_each(|other| other.muted = true);
+            call.run(15);
+            assert_eq!(share(&call.run(10), |sizes| *sizes == [alone, Whole]), 1.0, "{most:?}");
         }
         // One's own beside one's own.
         for iphone in [false, true] {
@@ -1260,16 +1371,48 @@ mod tests {
         }
     }
 
+    /// Nor is somebody who has just been heard of, at any moment between two looks.
+    #[test]
+    fn whoever_begins_isnt_late() {
+        for (iphone, begins) in [false, true].into_iter().flat_map(|iphone| (0..50).map(move |begins| (iphone, begins)))
+        {
+            let mut call = Call::new(5e6, 5e6);
+            (call.iphone, call.announced) = (iphone, false);
+            call.others[0].muted = true;
+            call.wait(50 + begins);
+            call.others[0].muted = false;
+            assert!(all_whole(&call.run(10)), "{iphone} {begins}");
+        }
+    }
+
     /// Nobody knows how late somebody is who's muted, or has left.
     #[test]
     fn whoever_is_silent_doesnt_say_that_all_is_well() {
-        for left in [false, true] {
+        for (left, loses) in [(false, false), (true, false), (false, true), (true, true)] {
             let mut call = Call::with(2, 5e6, 5e6);
             call.run(20);
             (call.others[0].muted, call.others[0].left) = (!left, left);
             call.run(20);
-            call.here.room = 128e3;
-            assert!(call.run(5).last().is_some_and(|size| size[0] < Whole), "{left}");
+            (call.here.room, call.here.loses) = if loses { (5e6, 4) } else { (128e3, u32::MAX) };
+            assert!(call.run(5).last().is_some_and(|size| size[0] < Whole), "{left} {loses}");
+        }
+    }
+
+    #[test]
+    fn somebody_elses_slow_line_doesnt_hide_ones_own() {
+        for (here, iphone) in [(true, false), (false, false), (true, true), (false, true)] {
+            let mut call = Call::with(2, 5e6, 5e6);
+            call.iphone = iphone;
+            call.others[0].slow = 2;
+            call.run(20);
+            if here {
+                call.here.room = 200e3
+            } else {
+                call.there.room = 128e3
+            }
+            call.run(10);
+            let way = usize::from(!here);
+            assert!(share(&call.run(60), |size| size[way] == Whole) < 0.05, "{here} {iphone}");
         }
     }
 
@@ -1294,6 +1437,13 @@ mod tests {
         let sizes = call.run(300);
         assert!(share(&sizes, |size| *size == [Small; 2]) > 0.8, "{sizes:?}");
         assert_eq!(share(&sizes, |size| size.contains(&Least)), 0.0, "{sizes:?}");
+        for iphone in [false, true] {
+            let mut call = Call::new(5e6, 5e6);
+            call.iphone = iphone;
+            call.run(30);
+            (call.here.loses, call.there.loses) = (5, 5);
+            assert_eq!(call.run(5).last(), Some(&[Small; 2]), "{iphone}: that's noticed soon");
+        }
         // One in a while is what the copies in the next packets are for.
         let mut call = Call::new(5e6, 5e6);
         (call.here.loses, call.there.loses) = (20, 20);
@@ -1342,18 +1492,28 @@ mod tests {
         assert!(all_whole(&call.run(30)));
         call.here.room = 128e3;
         assert!(call.run(5).last().is_some_and(|size| size[0] < Whole));
+        // One's own, and one's own pictures.
+        let mut call = Call::new(5e6, 5e6);
+        call.films = 15_000;
+        call.run(30);
+        call.sent = Sent::default();
+        assert!(all_whole(&call.run(30)));
     }
 
     #[test]
     fn the_next_call_knows_that_its_slow() {
-        let mut call = Call::new(115e3, 115e3);
-        call.run(60);
-        let known = call.voices.known(call.now);
-        let mut next = Call::new(115e3, 115e3);
-        next.voices = Voices::new(Some(known), next.now);
-        let sizes = next.run(30);
-        assert_eq!(share(&sizes, |size| size.contains(&Whole)), 0.0, "{sizes:?}");
-        assert_eq!(next.bad, 0);
+        // However often bigger ones have been too much.
+        for seconds in [50, 700] {
+            let mut call = Call::new(115e3, 115e3);
+            call.run(seconds);
+            let known = call.voices.known(call.now);
+            let mut next = Call::new(115e3, 115e3);
+            next.voices = Voices::new(Some(known), next.now);
+            let sizes = next.run(60);
+            assert_eq!(share(&sizes[..70], |size| *size == [Small; 2]), 1.0, "{seconds}: {sizes:?}");
+            assert!(sizes[70..].iter().any(|size| size.contains(&Medium)), "{seconds}: it may be faster by now");
+            assert_eq!(next.bad, 0);
+        }
         // And for each way.
         let mut call = Call::new(115e3, 5e6);
         call.run(55);
@@ -1459,6 +1619,17 @@ mod tests {
         assert_eq!(told.has(64_000), Some(20_000), "that was before");
     }
 
+    /// As on a network that has more around each packet than most.
+    #[test]
+    fn an_encoder_may_have_less_from_the_beginning() {
+        let mut told = Told::new(64_000);
+        assert_eq!(told.want(64_000), None);
+        assert_eq!(told.has(44_800), Some(83_200));
+        assert_eq!(told.has(64_000), None);
+        assert_eq!(told.want(20_000), Some(39_200));
+        assert_eq!(told.want(20_000), None);
+    }
+
     fn people(names: &[&str]) -> Vec<String> {
         names.iter().map(|name| name.to_string()).collect()
     }
@@ -1531,6 +1702,33 @@ mod tests {
             asks.heard("bob", said.as_bytes(), now);
             assert_eq!(sized(&mut asks, Whole, &bob, now), size, "{said}");
         }
+    }
+
+    /// Other versions have to understand it.
+    #[test]
+    fn its_said_in_words_that_stay_the_same() {
+        assert_eq!(TOPIC, "tether.voice");
+        let said = Voice::ALL.map(|size| String::from_utf8(asking_for(size)).unwrap());
+        assert_eq!(said, [r#"{"voice":12}"#, r#"{"voice":20}"#, r#"{"voice":32}"#, r#"{"voice":64}"#]);
+    }
+
+    #[test]
+    fn a_word_or_two_may_get_lost() {
+        let (mut here, mut there, begin) = (Asks::default(), Asks::default(), Instant::now());
+        let (me, you) = (people(&["me"]), people(&["you"]));
+        let mut said = 0;
+        for look in 0..600 {
+            let now = begin + look * LOOK_EVERY;
+            if let Some(word) = here.say(Small, &you, now) {
+                if said % 3 == 0 {
+                    there.heard("me", &word, now);
+                }
+                said += 1;
+            }
+            assert_eq!(sized(&mut there, Whole, &me, now), Small, "after {said} words");
+        }
+        // But whoever says nothing any more doesn't need it.
+        assert_eq!(sized(&mut there, Whole, &me, begin + Duration::from_secs(360)), Whole);
     }
 
     #[test]
