@@ -62,7 +62,7 @@ struct CallPictures: View {
                 Color.ground
                 pictures(now)
                 between(now)
-                Fingers { tap($0, now) } holds: { held($0, now) != nil } onHold: { hold($0, now) } onPull: { pull($0, now) } onPinch: {
+                Fingers { tap($0, at: $1, now) } holds: { held($0, now) != nil } onHold: { hold($0, now) } onPull: { pull($0, now) } onPinch: {
                     pinch($0, at: $1, now)
                 }
                 .zIndex(6.5)
@@ -257,16 +257,16 @@ struct CallPictures: View {
     // MARK: Touches
 
     /// One tap changes what's over the pictures. The second one takes that back.
-    private func tapped(_ on: String, twice: () -> Void) {
-        let second = kept.taps.second(on: on, now: ProcessInfo.processInfo.systemUptime)
+    private func tapped(_ on: String, at time: Double, twice: () -> Void) {
+        let second = kept.taps.second(on: on, now: time)
         onTap()
         if second { twice() }
     }
 
-    private func tap(_ spot: Spot, _ now: Now) {
+    private func tap(_ spot: Spot, at time: Double, _ now: Now) {
         guard let pane = stage.under(spot) else { return onTap() }
         if let screen = now.screen, pane.id == Self.shared {
-            if pane.kind == .small { page.large = nil } else { tapped(pane.id) { onFull(screen) } }
+            if pane.kind == .small { page.large = nil } else { tapped(pane.id, at: time) { onFull(screen) } }
             return
         }
         guard let mate = now.mate(pane.id), !mate.you else {
@@ -280,7 +280,7 @@ struct CallPictures: View {
         case .round:
             if mate.tile?.sound == true { ask(mate) } else { onTap() }
         case .filling, .whole:
-            tapped(pane.id) {
+            tapped(pane.id, at: time) {
                 if now.choice { return large(mate, pane.kind) }
                 guard let shape = now.shapes[mate.eye] else { return }
                 withAnimation(still ? nil : .spring(response: 0.36, dampingFraction: 0.86)) {
@@ -392,16 +392,24 @@ private struct Read: ViewModifier {
     /// Sets how loud they are.
     var volume: (() -> Void)?
 
-    // The same views in every case: another branch would begin the video anew.
     func body(content: Content) -> some View {
-        content
-            .accessibilityElement(children: .ignore)
+        // A camera sees more than there's room for. The reader's frame is only round what's seen of that.
+        content.accessibilityHidden(true).overlay {
+            if let does {
+                words.accessibilityHint(does).accessibilityAddTraits(.isButton).accessibilityAction { act() }
+            } else {
+                words
+            }
+        }
+    }
+
+    private var words: some View {
+        Color.clear
+            .accessibilityElement()
             .accessibilityLabel(name)
             .accessibilityValue(state)
-            .accessibilityHint(does ?? "")
-            .accessibilityAddTraits(does == nil ? [] : .isButton)
-            .accessibilityAction { if does != nil { act() } }
             .accessibilityActions { if let volume { Button("Volume", action: volume) } }
+            .accessibilityIdentifier("picture of \(name)")
     }
 }
 
@@ -898,7 +906,8 @@ private struct Fingers: UIViewRepresentable {
         let fingers: Int
     }
 
-    let onTap: (Spot) -> Void
+    /// Where, and when the finger came down, in seconds: there may only be time for it later.
+    let onTap: (Spot, Double) -> Void
     /// Whether there's anything to be held.
     let holds: (Spot) -> Bool
     let onHold: (Spot) -> Void
@@ -936,7 +945,14 @@ private struct Fingers: UIViewRepresentable {
 
         fileprivate init(_ fingers: Fingers) { self.fingers = fingers }
 
-        @objc fileprivate func tapped(_ touch: UITapGestureRecognizer) { fingers.onTap(Spot(touch.location(in: touch.view))) }
+        private var down = 0.0
+
+        func gestureRecognizer(_ one: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+            if one is UITapGestureRecognizer { down = touch.timestamp }
+            return true
+        }
+
+        @objc fileprivate func tapped(_ touch: UITapGestureRecognizer) { fingers.onTap(Spot(touch.location(in: touch.view)), down) }
 
         @objc fileprivate func held(_ touch: UILongPressGestureRecognizer) {
             if touch.state == .began { fingers.onHold(Spot(touch.location(in: touch.view))) }

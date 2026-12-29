@@ -764,17 +764,19 @@ final class ChatTests: XCTestCase {
     /// Cameras fill the display. What's over them gets out of the way after a moment, and a tap brings it back.
     private func videoCall(_ message: XCUIElement) {
         tapTop(head.buttons["Video Call"])
-        let leave = app.buttons["Leave"], bob = app.buttons["bob"], you = app.otherElements["You"]
+        let leave = app.buttons["Leave"], bob = app.buttons["picture of bob"]
+        let you = app.descendants(matching: .any)["picture of You"].firstMatch
         wait(bob)
         shot("12-video")
-        XCTAssert(leave.waitForNonExistence(timeout: 30), "the buttons get out of the way")
+        // A test still sees them, but nobody could press them.
+        XCTAssert(leave.wait(for: \.isHittable, toEqual: false, timeout: 30), "the buttons get out of the way")
         sleep(1)
         shot("12-video-quiet")
         XCTAssertEqual(bob.frame.width, app.frame.width, accuracy: 1, "his picture fills the display")
         XCTAssertEqual(bob.frame.height, app.frame.height, accuracy: 1)
         let middle = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.4))
         middle.tap()
-        wait(leave, 10)
+        XCTAssert(leave.wait(for: \.isHittable, toEqual: true, timeout: 10), "a tap brings them back")
         // Yours is small, and can be put into another corner.
         sleep(1)
         XCTAssertGreaterThan(you.frame.midX, app.frame.midX, "you're at the right")
@@ -801,7 +803,7 @@ final class ChatTests: XCTestCase {
         shot("12-video-sideways")
         XCUIDevice.shared.orientation = .portrait
         sleep(3)
-        if !leave.exists { middle.tap() }
+        if !leave.isHittable { middle.tap() }
         tapBeside(app.buttons["Back to Chat"], dx: 0, dy: 16)
         let watched = app.buttons["Watching bob's camera"]
         wait(watched, 10)
@@ -810,8 +812,7 @@ final class ChatTests: XCTestCase {
         watched.tap()
         wait(bob, 10)
         XCTAssertLessThan(you.frame.midX, app.frame.midX, "you're still where you were")
-        if !leave.waitForExistence(timeout: 2) { middle.tap() }
-        wait(leave, 10)
+        if !leave.wait(for: \.isHittable, toEqual: true, timeout: 2) { middle.tap() }
         leave.tap()
         wait(message, 10)
     }
