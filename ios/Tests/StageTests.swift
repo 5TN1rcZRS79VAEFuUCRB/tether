@@ -358,16 +358,18 @@ final class StageTests: XCTestCase {
         XCTAssertFalse(run(stage, 0.1))
         set(782)
         XCTAssertEqual(stage.low, 690)
-        var before = stage.low
+        var steps: [Double] = []
         for _ in 0..<60 {
+            let before = stage.low
             stage.step(1 / 60)
             // Straight there, and not further.
             XCTAssertGreaterThanOrEqual(stage.low, before)
             XCTAssertLessThanOrEqual(stage.low, 782)
             if stage.low < 782 { XCTAssertTrue(stage.gliding) }
-            before = stage.low
+            if stage.low != before { steps.append(stage.low - before) }
         }
         XCTAssertEqual(stage.low, 782)
+        XCTAssertLessThan(steps.last!, 0.1, "it comes to rest, and doesn't jump there")
         XCTAssertFalse(stage.step(1 / 60))
         set(690, still: true)
         XCTAssertEqual(stage.low, 690)
@@ -395,6 +397,9 @@ final class StageTests: XCTestCase {
         XCTAssertEqual(name(.filling, lower, small: [you, you.offsetBy(dx: 60, dy: -20)]).at(words), CGPoint(x: 30, y: 500))
         XCTAssertEqual(name(.filling, lower, small: [you.offsetBy(dx: 286, dy: 0)]).at(words), CGPoint(x: 30, y: 658))
         XCTAssertEqual(name(.filling, lower, small: [you.offsetBy(dx: 0, dy: -300)]).at(words), CGPoint(x: 30, y: 658))
+        let right = CGRect(x: 204, y: 404, width: 196, height: 396)
+        XCTAssertEqual(name(.filling, right, small: [you.offsetBy(dx: 100, dy: 0)]).at(words), CGPoint(x: 214, y: 658))
+        XCTAssertEqual(name(.filling, right, small: [you.offsetBy(dx: 110, dy: 0)]).at(words), CGPoint(x: 214, y: 520))
         // But always on the picture it's about.
         XCTAssertEqual(name(.filling, CGRect(x: 0, y: 640, width: 400, height: 160), low: 660).at(words), CGPoint(x: 30, y: 646))
         // Under the head, across from you.
@@ -408,6 +413,8 @@ final class StageTests: XCTestCase {
     func testNamesHaveAsMuchRoomAsThereIs() {
         XCTAssertEqual(name(.filling, CGRect(x: 0, y: 0, width: 196, height: 396)).most, 176)
         XCTAssertEqual(name(.filling, CGRect(x: 0, y: 0, width: 90, height: 160)).most, 80)
+        // There may be hardly any yet.
+        XCTAssertEqual(name(.filling, CGRect(x: 0, y: 0, width: 4, height: 160)).most, 1)
         XCTAssertEqual(name(.whole, CGRect(x: 0, y: 0, width: 400, height: 800)).most, 240)
         XCTAssertEqual(name(.round, CGRect(x: 0, y: 0, width: 58, height: 58)).most, 75)
         XCTAssertNil(name(.round, CGRect(x: 0, y: 0, width: 37, height: 37)).most)
@@ -489,6 +496,40 @@ final class StageTests: XCTestCase {
         now += 5
         motion.step(to: now)
         XCTAssertGreaterThan(motion.stage.pane("you")!.place.minY, 130)
+    }
+
+    /// Whatever the screen is like: nobody is elsewhere without being drawn there, and it takes as long as anywhere.
+    @MainActor
+    func testItKeepsTimeOnAnyScreen() {
+        let screens: [Double] = [1 / 120, 1 / 60, 1 / 30, 0.1]
+        for apart in screens {
+            let motion = StageMotion()
+            motion.stage.set(size: display, who: who(["bob", "you"]), places: two, still: false)
+            motion.stage.set(size: display, who: who(["bob", "robin", "you"]), places: three, still: false)
+            motion.wake()
+            let robin = motion.stage.pane("robin")!
+            let bob = motion.stage.pane("bob")!
+            for at in 0...Int((3 / apart).rounded()) {
+                let before = (motion.places, bob.place)
+                motion.step(to: Date(timeIntervalSince1970: 1000 + Double(at) * apart))
+                if bob.place != before.1 { XCTAssertNotEqual(motion.places, before.0, "\(bob.place), and nobody sees it") }
+                let passed = 1 / 60 + Double(at) * apart
+                if passed < 0.25 { XCTAssertEqual(robin.there, passed * 4, accuracy: 0.001) }
+            }
+            XCTAssertFalse(motion.awake)
+            assertAt(CGRect(x: 0, y: 0, width: 400, height: 396), bob)
+        }
+        // Somebody sets the clock back.
+        let motion = StageMotion()
+        motion.stage.set(size: display, who: who(["bob", "you"]), places: two, still: false)
+        motion.stage.set(size: display, who: who(["bob", "robin", "you"]), places: three, still: false)
+        motion.wake()
+        for at in 0..<6 { motion.step(to: Date(timeIntervalSince1970: 1000 + Double(at) / 60)) }
+        let before = motion.stage.pane("bob")!.place
+        motion.step(to: Date(timeIntervalSince1970: 400))
+        XCTAssertEqual(motion.stage.pane("bob")!.place, before)
+        motion.step(to: Date(timeIntervalSince1970: 400 + 1.0 / 60))
+        XCTAssertLessThan(motion.stage.pane("bob")!.place.height, before.height)
     }
 
     @MainActor

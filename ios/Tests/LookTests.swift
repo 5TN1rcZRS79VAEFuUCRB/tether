@@ -155,10 +155,14 @@ final class LookTests: XCTestCase {
                 for mine in [nil, 0.5625, 0.75, 1, 1.34, 1.78] {
                     let seats = Seats.inCall(count, mine: mine, size: size)
                     XCTAssertEqual(seats.count, count)
-                    XCTAssertEqual(seats.last?.height != nil, mine != nil)
                     check(seats, size, "\(count), \(mine ?? 0) in \(size)")
                     let strip = Spot(size.x, 122)
-                    check(Seats.strip(count, mine: mine, size: strip), strip, "\(count), \(mine ?? 0) under a screen in \(strip)")
+                    let under = Seats.strip(count, mine: mine, size: strip)
+                    check(under, strip, "\(count), \(mine ?? 0) under a screen in \(strip)")
+                    // The last one is you.
+                    let yours = (0..<count).map { $0 == count - 1 && mine != nil }
+                    XCTAssertEqual(seats.map { $0.height != nil }, yours)
+                    XCTAssertEqual(under.map { $0.height != nil }, yours)
                 }
             }
         }
@@ -183,6 +187,34 @@ final class LookTests: XCTestCase {
         let side = Seats.inCall(2, mine: 0.5625, size: Spot(800, 300))
         XCTAssertLessThan(side[0].at.x + side[0].width / 2, side[1].at.x - side[1].width / 2)
         XCTAssertEqual(side[1].into, Spot(-1, 0))
+        // It's neither tiny nor huge, and leaves room for the others.
+        XCTAssertEqual(Seats.inCall(2, mine: 1.78, size: Spot(820, 1000))[1].width, 156, accuracy: 0.01)
+        XCTAssertEqual(Seats.inCall(2, mine: 1.78, size: Spot(300, 640))[1].width, 83.2, accuracy: 0.01)
+        XCTAssertEqual(Seats.inCall(2, mine: 1.78, size: Spot(375, 300))[1].high, 120, accuracy: 0.01)
+    }
+
+    /// Everybody's name is under them, and there's room for it.
+    func testNamesHaveRoomInACall() {
+        for size in screens where size.y > 300 {
+            for count in 1...9 {
+                let seats = Seats.inCall(count, size: size)
+                for seat in seats {
+                    let end = seat.at.y + seat.width / 2
+                    let next = seats.filter { $0.at.y > end && abs($0.at.x - seat.at.x) < $0.width }.map { $0.at.y - $0.width / 2 }.min()
+                    XCTAssertGreaterThan((next ?? size.y) - end, 30, "\(seat.at) of \(count) in \(size)")
+                }
+            }
+        }
+        // Pictures and names together are in the middle.
+        let row = Seats.inCall(4, size: Spot(700, 240))
+        XCTAssertEqual(row.map(\.at.y).reduce(0, +) / 4 + 16, 115, accuracy: 3)
+    }
+
+    /// A phone on its side has room for one row or two, and everybody is large enough there.
+    func testOnItsSideAPhoneHasRoomForAll() {
+        for count in 1...9 {
+            for seat in Seats.inCall(count, size: Spot(700, 240)) { XCTAssertGreaterThan(seat.width, 45, "\(count)") }
+        }
     }
 
     /// Under a shared screen their names don't run into each other.
@@ -195,6 +227,8 @@ final class LookTests: XCTestCase {
                     return seat.at.x - most / 2...seat.at.x + most / 2
                 }
                 let sides = Seats.crowded(count, wide) ? 2 : 1
+                // Over them as under them, if that's where they are.
+                if sides == 2 { for seat in seats { XCTAssertEqual(seat.at.y, 122 - seat.at.y, accuracy: 11) } }
                 for (at, name) in names.enumerated() {
                     XCTAssert(name.lowerBound > 0 && name.upperBound < wide, "\(name) of \(count) in \(wide)")
                     XCTAssertGreaterThan(name.upperBound - name.lowerBound, 35, "\(count) in \(wide)")

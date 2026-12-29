@@ -321,9 +321,7 @@ struct NamePlace {
         case .filling, .small:
             let from = max(place.minX, left) + edge
             var end = min(place.maxY, low) - edge
-            let there = small.filter {
-                from + name.width > $0.minX - 8 && from < $0.maxX + 8 && end > $0.minY - 8 && end - name.height < $0.maxY + 25
-            }
+            let there = small.filter { from + name.width > $0.minX - 8 && from < $0.maxX + 8 && end - name.height < $0.maxY + 25 }
             if let first = there.map(\.minY).min() { end = min(end, first - 8) }
             return CGPoint(x: from, y: max(end - name.height, place.minY + 6))
         }
@@ -358,7 +356,6 @@ final class StageMotion {
     /// Asked before each step: everybody is as loud as they talk.
     @ObservationIgnored var hears: () -> Void = {}
     @ObservationIgnored private var last: Date?
-    @ObservationIgnored private var glided = false
 
     /// Something is new. With `still`, that's all there is to see of it.
     func wake(still: Bool = false) {
@@ -373,18 +370,13 @@ final class StageMotion {
         let passed = last.map { min(max(now.timeIntervalSince($0), 0), 0.1) } ?? 1 / 60
         last = now
         hears()
+        let glided = stage.gliding
         // In small steps, also where the screen is slower.
         let steps = max(Int((passed / 0.02).rounded(.up)), 1)
-        var (busy, glides) = (false, false)
-        for _ in 0..<steps {
-            busy = stage.step(passed / Double(steps))
-            glides = glides || stage.gliding
-        }
+        for _ in 0..<steps { awake = stage.step(passed / Double(steps)) }
         // The last bit of the way as well.
-        if glides || glided { places += 1 }
-        glided = glides
+        if stage.gliding || glided { places += 1 }
         line += 1
-        awake = busy
     }
 }
 
