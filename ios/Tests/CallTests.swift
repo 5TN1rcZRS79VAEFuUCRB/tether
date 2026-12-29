@@ -114,10 +114,9 @@ final class CallTests: XCTestCase {
         let ready = WebRTC.ready
         room = Room()
         try await room.connect(url: server, token: token("me"))
-        let loud = try await loudest(of: theirSound())
+        let sound = try await theirSound()
         XCTAssertGreaterThan(WebRTC.ready, ready)
-        XCTAssertGreaterThan(loud, 0.05, "it's heard")
-        XCTAssertLessThan(loud, 0.3, "and it isn't noise")
+        try await isHeard(sound, "decrypted by nobody else")
     }
 
     /// Where a sound has ended, somebody else's may be the next. LiveKit switches its decryption off.
@@ -129,9 +128,7 @@ final class CallTests: XCTestCase {
         let sound = try await theirSound()
         for on in [true, false] {
             room.setE2EEEnabled(on)
-            let loud = try await loudest(of: sound)
-            XCTAssertGreaterThan(loud, 0.05, "it's heard, \(on)")
-            XCTAssertLessThan(loud, 0.3, "and it isn't noise, \(on)")
+            try await isHeard(sound, "LiveKit's switched on: \(on)")
         }
     }
 
@@ -167,23 +164,25 @@ final class CallTests: XCTestCase {
         friend.setE2EEEnabled(false)
         filming = hum(in: sound.mixer)
         let sealed = WebRTC.sealed
-        try await friendShares()
+        let shared = try await friendShares()
         XCTAssertEqual(WebRTC.sealed, sealed + 1)
         room = Room(roomOptions: Calls.options(Calls.keys(Self.key, slot: 3)))
         try await room.connect(url: server, token: token("me"))
+        // Whatever isn't encrypted can't be decrypted either.
         let first = try await theirSound()
-        let loud = try await loudest(of: first)
-        XCTAssertGreaterThan(loud, 0.05, "it's heard, so it was encrypted")
-        XCTAssertLessThan(loud, 0.3, "and it isn't noise")
+        try await isHeard(first, "from the start")
+        try await shared.mute()
+        try await waitFor("the end of it") { self.room.remoteParticipants.values.contains { $0.trackPublications.values.contains(where: \.isMuted) } }
+        try await shared.unmute()
+        try await isHeard(first, "switched off and on")
+        XCTAssertEqual(WebRTC.sealed, sealed + 1)
 
         // LiveKit then publishes it by itself.
         try await friend.debug_simulate(scenario: .fullReconnect)
         let again = try await theirSound(after: first)
         XCTAssertEqual(reconnected, [.full])
         XCTAssertEqual(WebRTC.sealed, sealed + 2)
-        let louder = try await loudest(of: again)
-        XCTAssertGreaterThan(louder, 0.05, "it's heard again")
-        XCTAssertLessThan(louder, 0.3, "and it still isn't noise")
+        try await isHeard(again, "in a new connection")
     }
 
     /// In all of its sizes.
@@ -599,13 +598,14 @@ final class CallTests: XCTestCase {
         return try XCTUnwrap(sound)
     }
 
-    /// Within two seconds.
-    private func loudest(of sound: RemoteAudioTrack) async throws -> Double {
+    /// The friend's hum, within two seconds, and no noise.
+    private func isHeard(_ sound: RemoteAudioTrack, _ how: String) async throws {
         let heard = Loudest()
         sound.add(audioRenderer: heard)
         defer { sound.remove(audioRenderer: heard) }
         try await Task.sleep(for: .seconds(2))
-        return heard.level
+        XCTAssertGreaterThan(heard.level, 0.05, "it's heard, \(how)")
+        XCTAssertLessThan(heard.level, 0.3, "and it isn't noise, \(how)")
     }
 
     /// This Mac has no microphone and no loudspeaker. The app waits for CallKit otherwise.
