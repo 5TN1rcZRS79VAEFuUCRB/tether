@@ -354,7 +354,10 @@ impl State {
         let counted = tracks.iter().filter_map(|track| Some((track, track.counters.as_ref()?)));
         for (track, counters) in counted.filter(|(_, counters)| counters.ssrc != 0) {
             let sound = matches!(track.source, CallSource::Voice | CallSource::ScreenSound);
-            look.streams.insert(counters.ssrc, stream(counters, sound));
+            // What doesn't come of somebody who's muted isn't late.
+            if !sound || !track.quiet {
+                look.streams.insert(counters.ssrc, stream(counters, sound));
+            }
         }
         self.at_most = if connection.saving { Most::Half } else { Most::Whole };
         for video in tracks {
@@ -514,10 +517,13 @@ fn voices(known: Option<voices::Known>, now: Instant) -> Voices {
     voices
 }
 
+/// Android has a new name for a network each time it connects. Tests have one
+/// each, and all of them share what's known.
+const NETWORKS: usize = if cfg!(test) { 1000 } else { 20 };
+
 fn remember(network: &str, known: (Known, voices::Known)) {
     let mut all = KNOWN.lock().unwrap();
-    // Android has a new name for a network each time it connects.
-    if all.len() >= 20 && !all.contains_key(network) {
+    if all.len() >= NETWORKS && !all.contains_key(network) {
         all.clear();
     }
     all.insert(network.to_owned(), known);
@@ -641,12 +647,12 @@ mod tests {
         blocked: bool,
         /// How long what comes has to wait, in seconds.
         waits: f64,
+        /// For which part of the time alba isn't muted.
+        talks: f64,
         looks: u32,
     }
 
     impl Call {
-        /// All tests share what's known about the networks. With more than 20 of
-        /// them it's forgotten, in the middle of whatever test runs just then.
         fn new(network: &str) -> Self {
             let track = |id: &str, source, mime_type: &str, ssrc| CallTrack {
                 id: id.into(),
@@ -681,6 +687,7 @@ mod tests {
                 taken_off: 8_000,
                 blocked: false,
                 waits: 0.0,
+                talks: 1.0,
                 looks: 0,
             }
         }
@@ -716,7 +723,7 @@ mod tests {
             let voice = self.voice.counters.as_mut().unwrap();
             // What still waits hasn't come.
             let behind = (self.waits - before) / TIME;
-            come(voice, sound, 50.0 * (1.0 - behind));
+            come(voice, sound, 50.0 * (1.0 - behind) * self.talks);
             voice.total_samples_received += 24_000;
             voice.concealed_samples += (24_000.0 * lost) as u64;
             voice.jitter_buffer_emitted_count += 24_000;
@@ -902,6 +909,22 @@ mod tests {
         other.asks(20);
         assert!(other.waits < 0.1);
         assert_eq!(other.word, 32);
+    }
+
+    /// What doesn't come any more looks as if the bigger voice that's just being
+    /// tried were too much for the line.
+    #[test]
+    fn whoever_mutes_isnt_late() {
+        let mut call = Call::new("a mute");
+        call.look();
+        assert!((1..100).any(|_| call.look().word.is_some() && call.word == 64));
+        (call.voice.quiet, call.talks) = (true, 0.2);
+        call.look();
+        call.talks = 0.0;
+        call.asks(5);
+        (call.voice.quiet, call.talks) = (false, 1.0);
+        call.asks(5);
+        assert_eq!(call.word, 64);
     }
 
     /// What the others say about how big a voice they have room for.
