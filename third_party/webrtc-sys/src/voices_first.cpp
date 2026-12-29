@@ -113,6 +113,7 @@ constexpr DataRate kSlow = DataRate::KilobitsPerSec(200);
 
 // The least time a packet needs is that of the last ten to twenty seconds.
 constexpr TimeDelta kUsually = TimeDelta::Seconds(10);
+constexpr TimeDelta kStood = TimeDelta::Millis(300);
 
 // More than are ever under way while there's word of any.
 constexpr size_t kMostUnderWay = 20'000;
@@ -186,6 +187,10 @@ class Queue {
         arrived.begin(), arrived.end(),
         [](const Arrival& a, const Arrival& b) { return a.at < b.at; });
     for (Arrival& packet : arrived) {
+      if (StoodStill(feedback.feedback_time - packet.at)) {
+        queued_.clear();
+        since_ = Timestamp::MinusInfinity();
+      }
       Quickest one = {packet.at - packet.sent.at, packet.sent.size};
       Usual(feedback.feedback_time, one);
       const Quickest& least = usual();
@@ -210,6 +215,7 @@ class Queue {
       }
     }
     last_ = arrived.back();
+    soonest_ = std::min(soonest_, feedback.feedback_time - last_->at);
     word_ = feedback.feedback_time;
     // Without the time it has waited.
     word_takes_ = word_ - last_->sent.at - last_->waited;
@@ -354,12 +360,21 @@ class Queue {
     wait_ = After(wait + Takes(voices_ - voices), now - at);
   }
 
+  // Word of a packet can't suddenly come much sooner than ever. When it seems
+  // to, one of the two clocks stood still, as a laptop's does while it sleeps.
+  bool StoodStill(TimeDelta word) const {
+    TimeDelta soonest = std::min(soonest_, soonest_before_);
+    return soonest.IsFinite() && word < soonest - kStood;
+  }
+
   void Usual(Timestamp now, Quickest one) {
     if (now - since_ > kUsually) {
       // After a pause that's long ago, and the clocks may have moved apart.
-      quickest_before_ =
-          now - since_ > 2 * kUsually ? Quickest() : quickest_;
+      bool long_ago = now - since_ > 2 * kUsually;
+      quickest_before_ = long_ago ? Quickest() : quickest_;
+      soonest_before_ = long_ago ? TimeDelta::PlusInfinity() : soonest_;
       quickest_ = one;
+      soonest_ = TimeDelta::PlusInfinity();
       since_ = now;
     }
     if (one.delay < quickest_.delay) {
@@ -387,6 +402,9 @@ class Queue {
   // Of the last ten seconds, and of those before.
   Quickest quickest_;
   Quickest quickest_before_;
+  // The least time from when a packet arrived until there was word of it.
+  TimeDelta soonest_ = TimeDelta::PlusInfinity();
+  TimeDelta soonest_before_ = TimeDelta::PlusInfinity();
   Timestamp since_ = Timestamp::MinusInfinity();
 };
 
