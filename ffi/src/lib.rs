@@ -9,11 +9,15 @@
 
 use std::{
     collections::HashMap,
+    panic::{AssertUnwindSafe, catch_unwind},
     path::PathBuf,
     sync::{Arc, Mutex, OnceLock},
 };
 
-use tokio::runtime::Runtime;
+use tokio::{
+    runtime::Runtime,
+    sync::broadcast::{Receiver, error::RecvError},
+};
 
 uniffi::setup_scaffolding!();
 
@@ -74,6 +78,20 @@ impl TryFrom<ClientConfig> for tether_core::ClientConfig {
 #[uniffi::export(with_foreign)]
 pub trait EventListener: Send + Sync {
     fn on_event(&self, event: Event);
+}
+
+/// Tells the app what happens. What it throws at one comes as a panic, and
+/// mustn't keep the next from it.
+async fn tell(mut events: Receiver<tether_core::Event>, listener: Arc<dyn EventListener>) {
+    loop {
+        let event = match events.recv().await {
+            Ok(event) => event.into(),
+            // Missed some: have the app reload everything.
+            Err(RecvError::Lagged(_)) => Event::ConversationsChanged,
+            Err(RecvError::Closed) => break,
+        };
+        let _ = catch_unwind(AssertUnwindSafe(|| listener.on_event(event)));
+    }
 }
 
 /// Whether this device already has an account in `config.data_dir`.
@@ -233,19 +251,7 @@ impl TetherClient {
 
     /// Hear about new messages, calls and changes until the client goes away.
     pub fn listen(&self, listener: Arc<dyn EventListener>) {
-        let mut events = self.client.events();
-        let task = runtime().spawn(async move {
-            loop {
-                match events.recv().await {
-                    Ok(event) => listener.on_event(event.into()),
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
-                        // Missed some: have the app reload everything.
-                        listener.on_event(Event::ConversationsChanged);
-                    }
-                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
-                }
-            }
-        });
+        let task = runtime().spawn(tell(self.client.events(), listener));
         self.listeners.lock().unwrap().push(task);
     }
 
@@ -780,5 +786,37 @@ impl TetherClient {
 
     pub async fn end_call(&self, conversation_id: String, call_id: String, declined: bool) -> Result<(), TetherError> {
         call!(self, |client| client.end_call(&conversation_id, &call_id, declined))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Throws at the first.
+    struct Clumsy(Mutex<Vec<String>>);
+
+    impl EventListener for Clumsy {
+        fn on_event(&self, event: Event) {
+            let Event::Typing { conversation_id } = event else { return };
+            let first = {
+                let mut heard = self.0.lock().unwrap();
+                heard.push(conversation_id);
+                heard.len() == 1
+            };
+            assert!(!first, "no room for a notification");
+        }
+    }
+
+    #[test]
+    fn an_app_that_throws_hears_the_next_one() {
+        let (sender, events) = tokio::sync::broadcast::channel(4);
+        for chat in ["one", "two", "three"] {
+            sender.send(tether_core::Event::Typing { conversation_id: chat.into() }).unwrap();
+        }
+        drop(sender);
+        let listener = Arc::new(Clumsy(Mutex::default()));
+        runtime().block_on(tell(events, listener.clone()));
+        assert_eq!(*listener.0.lock().unwrap(), ["one", "two", "three"]);
     }
 }
