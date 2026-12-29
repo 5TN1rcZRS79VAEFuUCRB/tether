@@ -249,7 +249,7 @@ impl Rows {
                 let (these, others) = left.split_at(count);
                 left = others;
                 let mean = these.iter().sum::<f64>() / count as f64 * wide(count);
-                mean.clamp(room.height * 0.16, room.height)
+                mean.min(room.height).max(room.height * 0.16)
             })
             .collect();
         // You aren't larger than anybody else.
@@ -806,6 +806,24 @@ mod tests {
             for split in splits(count, 3) {
                 assert_eq!(split.iter().sum::<usize>(), count);
                 assert!(split.iter().all(|&row| (1..=3).contains(&row)), "{split:?}");
+            }
+        }
+    }
+
+    /// Whatever a phone says while it lays out the call.
+    #[test]
+    fn a_display_without_room_is_no_mistake() {
+        for size in [0.0, 1e-9, 0.1, 1.0, 40.0, -1.0, f64::NAN] {
+            for others in 0..10 {
+                for display in [
+                    Display { width: size, ..PHONE },
+                    Display { height: size, ..PHONE },
+                    Display { width: size, height: size, ..PHONE },
+                    Display { width: 0.0, height: size, top: 0.0, left: 0.0, right: 0.0, head: 0.0, foot: 0.0 },
+                    Display { width: size, height: size, top: 0.0, left: 0.0, right: 0.0, head: 0.0, foot: 0.0 },
+                ] {
+                    panes(&people(&vec![UPRIGHT; others], WIDE), &display);
+                }
             }
         }
     }
