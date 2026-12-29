@@ -72,8 +72,6 @@ pub struct Told {
     told: u32,
     /// How much it takes off.
     less: u32,
-    /// What's been counted next may be from before.
-    lately: bool,
 }
 
 /// The least that WebRTC lets a sound have, whatever it takes off.
@@ -82,7 +80,7 @@ const LEAST_BITS: u32 = 6_000;
 impl Told {
     /// A sound has what it's published with.
     pub fn new(bits: u32) -> Self {
-        Self { wanted: bits, told: bits, less: 8_000, lately: false }
+        Self { wanted: bits, told: bits, less: 8_000 }
     }
 
     /// It's to have so many from now on. Returns what to tell WebRTC, if that's
@@ -97,21 +95,17 @@ impl Told {
     /// It has so many, by the statistics. Returns what to tell WebRTC, if that
     /// isn't right.
     pub fn has(&mut self, bits: u32) -> Option<u32> {
-        if std::mem::take(&mut self.lately) || bits == self.wanted || bits == 0 {
+        if bits == self.wanted || bits == 0 {
             return None;
         }
-        if bits <= LEAST_BITS {
-            // It may be a lot more.
-            self.less += 2 * LEAST_BITS;
-        } else if bits <= self.told {
-            self.less = self.told - bits;
-        }
-        // Or else it's been published again.
+        // Where it has the least, it may be a lot more that's taken off. And an
+        // encoder that's been made anew has just what was told.
+        self.less = if bits <= LEAST_BITS { self.less + 2 * LEAST_BITS } else { self.told.saturating_sub(bits) };
         Some(self.tell())
     }
 
     fn tell(&mut self) -> u32 {
-        (self.told, self.lately) = (self.wanted + self.less, true);
+        self.told = self.wanted + self.less;
         self.told
     }
 }
@@ -1262,23 +1256,28 @@ mod tests {
             [64_000, 64_000, 20_000, 20_000, 20_000, 64_000]
         );
         // It may take off nothing at all, or a lot more, and that's known then.
-        assert_eq!(encoder(|_| 0, &[small, None, None, whole]), [28_000, 28_000, 20_000, 64_000]);
-        assert_eq!(encoder(|_| 24_000, &[small, None, None, None, None, None, whole])[4..], [20_000, 20_000, 64_000]);
+        assert_eq!(encoder(|_| 0, &[small, None, None, whole]), [28_000, 20_000, 20_000, 64_000]);
+        assert_eq!(
+            encoder(|_| 24_000, &[small, None, None, None, whole]),
+            [LEAST_BITS, 16_000, 20_000, 20_000, 64_000]
+        );
         // Another network in the middle of the call.
         let takes_off = |step| if step < 2 { 8_000 } else { 31_200 };
-        let has = encoder(takes_off, &[small, None, Some(12_000), None, None, None, None, None, None, small]);
-        assert_eq!([has[1], has[2], has[8], has[9]], [20_000, LEAST_BITS, 12_000, 20_000], "{has:?}");
+        assert_eq!(
+            encoder(takes_off, &[small, None, Some(12_000), None, None, None, None, small]),
+            [20_000, 20_000, LEAST_BITS, LEAST_BITS, 12_800, 12_000, 12_000, 20_000]
+        );
     }
 
     #[test]
-    fn a_sound_thats_published_again_gets_its_size_again() {
+    fn an_encoder_thats_made_anew_has_just_what_was_told() {
         let mut told = Told::new(64_000);
         assert_eq!(told.want(20_000), Some(28_000));
-        assert_eq!(told.has(20_000), None);
-        assert_eq!(told.has(64_000), Some(28_000));
-        assert_eq!(told.has(64_000), None, "that may be from before");
+        assert_eq!(told.has(28_000), Some(20_000));
+        assert_eq!(told.has(12_000), Some(28_000));
         assert_eq!(told.has(20_000), None);
         assert_eq!(told.has(0), None, "nobody knows");
+        assert_eq!(told.has(64_000), Some(20_000), "that was before");
     }
 
     fn people(names: &[&str]) -> Vec<String> {

@@ -45,6 +45,7 @@ use tether_core::{
         voices::{self, Asks, Told, Voice, Voices},
     },
 };
+use tokio::sync::Notify;
 
 use super::volume;
 use crate::microphone;
@@ -440,6 +441,7 @@ pub struct Engine {
     asks: Mutex<Asks>,
     /// How big one's own sound goes out, for each time it has been published.
     told: Mutex<HashMap<TrackSid, Told>>,
+    resized: Notify,
     _full_speed: FullSpeed,
 }
 
@@ -542,8 +544,13 @@ impl Engine {
         switches.use_microphone(microphone.as_ref());
         let has_microphone = microphone.is_some();
         let in_stereo = microphone::as_it_is();
+        let now = Instant::now();
+        let known = KNOWN.lock().unwrap().filter(|(here, ..)| *here == network::way_to(&server));
+        let (known, known_of_voices) = known.map(|(_, line, voices)| (line, voices)).unzip();
+        let (line, voices) = (Line::new(known, now), Voices::new(known_of_voices, now));
         if let (Some(track), Some(room)) = (microphone, &joining.0) {
-            room.local_participant().publish_track(LocalTrack::Audio(track), voice(in_stereo)).await?;
+            let options = opus(TrackSource::Microphone, in_stereo, voices.mine());
+            room.local_participant().publish_track(LocalTrack::Audio(track), options).await?;
         }
         let room = joining.0.take().context("no room")?;
         tracing::info!(
@@ -553,10 +560,6 @@ impl Engine {
             began.elapsed().as_millis()
         );
 
-        let now = Instant::now();
-        let known = KNOWN.lock().unwrap().filter(|(here, ..)| *here == network::way_to(&server));
-        let (known, known_of_voices) = known.map(|(_, line, voices)| (line, voices)).unzip();
-        let (line, voices) = (Line::new(known, now), Voices::new(known_of_voices, now));
         let engine = Arc::new(Self {
             room,
             key_provider,
@@ -580,10 +583,10 @@ impl Engine {
             most: Mutex::new(line.most()),
             asks: Mutex::default(),
             told: Mutex::default(),
+            resized: Notify::new(),
             _full_speed: full_speed,
         });
         engine.asks.lock().unwrap().mine = voices.mine();
-        engine.send_voices(voices.mine(), &[]);
         // People already in the room.
         for participant in engine.room.remote_participants().values() {
             let _ = sender
@@ -598,6 +601,8 @@ impl Engine {
         let handle = tokio::spawn(engine.clone().run(events, sender));
         engine.tasks.lock().unwrap().push(handle);
         let handle = tokio::spawn(engine.clone().leave_room_for_voices(line, voices, server.clone()));
+        engine.tasks.lock().unwrap().push(handle);
+        let handle = tokio::spawn(engine.clone().correct_sizes());
         engine.tasks.lock().unwrap().push(handle);
         let handle = tokio::spawn(engine.clone().follow_the_network(server));
         engine.tasks.lock().unwrap().push(handle);
@@ -772,7 +777,7 @@ impl Engine {
                         asks.heard(&from, &payload, now);
                         asks.size(&others, now)
                     };
-                    self.send_voices(size, &[]);
+                    self.send_sounds(size);
                 }
                 // After a lost connection the SDK publishes everything again
                 // by itself, with new encryptors that start on slot 0.
@@ -926,7 +931,8 @@ impl Engine {
         let track = LocalAudioTrack::create_audio_track("microphone", audio.rtc_source());
         self.switches.use_microphone(Some(&track));
         let me = self.room.local_participant();
-        while let Err(error) = me.publish_track(LocalTrack::Audio(track.clone()), voice(stereo)).await {
+        let options = || opus(TrackSource::Microphone, stereo, self.size());
+        while let Err(error) = me.publish_track(LocalTrack::Audio(track.clone()), options()).await {
             tracing::warn!("sending the microphone: {error}");
             tokio::time::sleep(Duration::from_secs(1)).await;
         }
@@ -1298,13 +1304,7 @@ impl Engine {
 
     async fn publish_sound(&self, source: &NativeAudioSource) -> anyhow::Result<()> {
         let track = LocalAudioTrack::create_audio_track("screen-sound", RtcAudioSource::Native(source.clone()));
-        let options = TrackPublishOptions {
-            source: TrackSource::ScreenshareAudio,
-            dtx: false,
-            red: false,
-            audio_encoding: Some(AudioEncoding { max_bitrate: 128_000 }),
-            ..Default::default()
-        };
+        let options = opus(TrackSource::ScreenshareAudio, false, self.size());
         self.room.local_participant().publish_track(LocalTrack::Audio(track), options).await?;
         self.encrypt_with_current_key();
         Ok(())
@@ -1676,7 +1676,7 @@ impl Engine {
                 tracing::info!("{note}");
             }
             *KNOWN.lock().unwrap() = Some((network::way_to(&server), line.known(now), voices.known(now)));
-            self.agree_on_voices(&voices, &all.publisher_stats, now).await;
+            self.agree_on_voices(&voices, now).await;
             let Some((most, state)) = changed else { continue };
             tracing::info!(?most, "the connection: {state}");
             let before = std::mem::replace(&mut *self.most.lock().unwrap(), most);
@@ -1693,7 +1693,7 @@ impl Engine {
 
     /// One's own voice as big as there's room for everywhere, and the others'
     /// as big as there's room for here.
-    async fn agree_on_voices(&self, voices: &Voices, stats: &[RtcStats], now: Instant) {
+    async fn agree_on_voices(&self, voices: &Voices, now: Instant) {
         // Nothing can be said while the connection is being got back.
         if self.room.connection_state() != ConnectionState::Connected {
             return;
@@ -1704,7 +1704,7 @@ impl Engine {
             asks.mine = voices.mine();
             (asks.size(&others, now), asks.say(voices.theirs(), &others, now))
         };
-        self.send_voices(size, stats);
+        self.send_sounds(size);
         if let Some(payload) = word {
             let packet =
                 DataPacket { payload, topic: Some(voices::TOPIC.into()), reliable: true, ..Default::default() };
@@ -1721,26 +1721,50 @@ impl Engine {
         self.identities().into_iter().collect()
     }
 
+    /// How big one's own sounds are to be.
+    fn size(&self) -> Voice {
+        self.asks.lock().unwrap().size(&self.others(), Instant::now())
+    }
+
     /// The microphone's sound, and a shared screen's, are this big from now on.
-    /// By `stats` one sees whether they really are.
-    fn send_voices(&self, size: Voice, stats: &[RtcStats]) {
+    fn send_sounds(&self, size: Voice) {
         let ours = self.room.local_participant().track_publications();
         let mut told = self.told.lock().unwrap();
         told.retain(|sid, _| ours.contains_key(sid));
         for (sid, publication) in ours {
             let Some(LocalTrack::Audio(track)) = publication.track() else { continue };
-            let Some(whole) = publication.publish_options().audio_encoding else { continue };
-            let whole = whole.max_bitrate as u32;
-            let (told, bits) = (told.entry(sid).or_insert_with(|| Told::new(whole)), size.bits(whole));
-            let has = encoder(stats, &track.rtc_track().id());
-            let (tell, news) = match (told.want(bits), has.and_then(|has| told.has(has))) {
-                (Some(tell), _) => (tell, format!("goes out with {} kbit/s", bits / 1000)),
-                (None, Some(tell)) => (tell, format!("had {} bit/s instead of {bits}", has.unwrap_or_default())),
-                _ => continue,
-            };
-            match track.set_max_bitrate(tell.into()) {
-                Ok(()) => tracing::info!("the {} {news}", track.name()),
-                Err(error) => tracing::warn!("sending the {} smaller: {error}", track.name()),
+            let options = publication.publish_options();
+            let Some(published) = options.audio_encoding else { continue };
+            let bits = size.bits(full_quality(options.source, options.stereo));
+            let told = told.entry(sid).or_insert_with(|| Told::new(published.max_bitrate as u32));
+            if let Some(tell) = told.want(bits) {
+                tracing::info!("the {} goes out with {} kbit/s", track.name(), bits / 1000);
+                self.tell_size(&track, tell);
+            }
+        }
+    }
+
+    fn tell_size(&self, track: &LocalAudioTrack, bits: u32) {
+        match track.set_max_bitrate(bits.into()) {
+            Ok(()) => self.resized.notify_one(),
+            Err(error) => tracing::warn!("another size for the {}: {error}", track.name()),
+        }
+    }
+
+    /// WebRTC may make another size of the one it's told.
+    async fn correct_sizes(self: Arc<Self>) {
+        loop {
+            self.resized.notified().await;
+            // It keeps its statistics for 50 ms.
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            for (sid, publication) in self.room.local_participant().track_publications() {
+                let Some(LocalTrack::Audio(track)) = publication.track() else { continue };
+                let Some(has) = track.get_stats().await.ok().and_then(|stats| encoder(&stats)) else { continue };
+                let tell = self.told.lock().unwrap().get_mut(&sid).and_then(|told| told.has(has));
+                if let Some(tell) = tell {
+                    tracing::debug!("the {} has {has} bit/s, so {tell} it is", track.name());
+                    self.tell_size(&track, tell);
+                }
             }
         }
     }
@@ -1771,19 +1795,25 @@ impl Engine {
     }
 }
 
-/// How the microphone's sound is sent. Full quality: Opus at 64 kbit/s (the
-/// default is 48) loses nothing of a voice, nor at 128 of music in stereo. No
-/// DTX, which thins quiet speech and breathing into comfort noise. Each packet
-/// carries the two before it as well, for when some don't arrive, so this sends
-/// three times that.
-fn voice(stereo: bool) -> TrackPublishOptions {
+/// How a sound is sent, the microphone's or a shared screen's. Without DTX,
+/// which thins quiet speech and breathing into comfort noise. Each packet of
+/// the microphone's carries the two before it as well, for when some don't
+/// arrive, so that one takes three times what it's made with.
+fn opus(source: TrackSource, stereo: bool, size: Voice) -> TrackPublishOptions {
     TrackPublishOptions {
-        source: TrackSource::Microphone,
+        source,
         dtx: false,
+        red: source == TrackSource::Microphone,
         stereo,
-        audio_encoding: Some(AudioEncoding { max_bitrate: if stereo { 128_000 } else { 64_000 } }),
+        audio_encoding: Some(AudioEncoding { max_bitrate: size.bits(full_quality(source, stereo)).into() }),
         ..Default::default()
     }
+}
+
+/// As many bits a second as Opus needs to lose nothing of a voice, or of music
+/// in stereo. (LiveKit's default for a voice is 48 kbit/s.)
+fn full_quality(source: TrackSource, stereo: bool) -> u32 {
+    if stereo || source == TrackSource::ScreenshareAudio { 128_000 } else { 64_000 }
 }
 
 /// At most this much for a video, with all its sizes; the connection's own
@@ -1855,16 +1885,10 @@ fn answers(stats: &[RtcStats]) -> u64 {
     pairs.sum()
 }
 
-/// How many bits a second the encoder of one's own track with this id has.
-fn encoder(stats: &[RtcStats], track: &str) -> Option<u32> {
-    let source = stats.iter().find_map(|stat| match stat {
-        RtcStats::MediaSource(source) if source.source.track_identifier == track => Some(&source.rtc.id),
-        _ => None,
-    })?;
+/// How many bits a second the encoder of one's own track has.
+fn encoder(stats: &[RtcStats]) -> Option<u32> {
     stats.iter().find_map(|stat| match stat {
-        RtcStats::OutboundRtp(sound) if sound.outbound.media_source_id == *source => {
-            Some(sound.outbound.target_bitrate as u32)
-        }
+        RtcStats::OutboundRtp(sound) => Some(sound.outbound.target_bitrate as u32),
         _ => None,
     })
 }
