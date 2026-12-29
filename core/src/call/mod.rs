@@ -6,6 +6,7 @@
 use std::time::Duration;
 
 pub mod line;
+pub mod panes;
 pub mod readable;
 pub mod sizes;
 pub mod stuck;

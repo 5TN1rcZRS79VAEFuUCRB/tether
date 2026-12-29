@@ -18,10 +18,12 @@ use tokio::runtime::Runtime;
 uniffi::setup_scaffolding!();
 
 mod call;
+mod panes;
 mod types;
 mod voice;
 
 pub use call::*;
+pub use panes::*;
 pub use types::*;
 pub use voice::*;
 
