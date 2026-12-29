@@ -1195,7 +1195,7 @@ extension Calls: RoomDelegate {
             self.showStatus(call)
             call.patience = Task {
                 let until = Date.now + Self.reconnectSeconds
-                while Date.now < until {
+                while Date.now < until, call.room === room, !call.over {
                     if let server = room.connectedUrl.flatMap(URL.init(string:)), let token = room.token,
                        await Incoming.roomIsGone(server, token) { break }
                     guard (try? await Task.sleep(for: .seconds(1))) != nil else { return }
