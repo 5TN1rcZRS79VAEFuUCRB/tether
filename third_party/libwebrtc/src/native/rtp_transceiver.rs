@@ -64,6 +64,10 @@ pub struct RtpTransceiver {
 }
 
 impl RtpTransceiver {
+    pub fn is(&self, other: &Self) -> bool {
+        std::ptr::eq(&*self.sys_handle, &*other.sys_handle)
+    }
+
     pub fn mid(&self) -> Option<String> {
         // The C++ shim returns "" when libwebrtc has no mid yet (instead of
         // calling std::optional::value() which would abort under -fno-exceptions).

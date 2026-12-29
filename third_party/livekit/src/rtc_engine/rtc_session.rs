@@ -585,7 +585,7 @@ impl RtcSession {
             Self::create_early_publisher(
                 &options.rtc_config,
                 &emitter,
-                e2ee_manager.as_ref().map_or(EncryptionType::None, |e2ee| e2ee.encryption_type()),
+                e2ee_manager.as_ref(),
                 publish_tracks,
             )
             .await?
@@ -826,7 +826,7 @@ impl RtcSession {
     async fn create_early_publisher(
         rtc_config: &RtcConfiguration,
         emitter: &mpsc::UnboundedSender<SessionEvent>,
-        encryption_type: EncryptionType,
+        e2ee_manager: Option<&E2eeManager>,
         publish_tracks: &[(LocalTrack, TrackPublishOptions)],
     ) -> EngineResult<Option<EarlyPublisher>> {
         let pc = PeerTransport::new(
@@ -835,11 +835,16 @@ impl RtcSession {
             true,
         );
 
+        let encryption_type =
+            e2ee_manager.map_or(EncryptionType::None, |e2ee| e2ee.encryption_type());
         let prepared = async {
             // Negotiated channels are replaced after joining if the server turns out not to
             // support them.
             let data_channels = Self::create_data_channels(&pc, emitter, true)?;
-            Self::add_recv_media_sections(&pc.peer_connection(), 3, 3)?;
+            // Tether: one is enough to begin with, the server asks for more. Each makes every offer
+            // and every answer longer, by 500 bytes for a sound and by 1500 for a video. (It was 3
+            // of both.)
+            Self::add_recv_media_sections(&pc.peer_connection(), 1, 0)?;
 
             // The offer must carry a media section for every track sent with the join.
             let mut add_track_requests = Vec::with_capacity(publish_tracks.len());
@@ -847,6 +852,10 @@ impl RtcSession {
                 let (request, encodings) = prepare_publish(track, options, encryption_type, None);
                 let transceiver =
                     SessionInner::create_sender_for_pc(&pc, track, options, encodings).await?;
+                // Tether
+                if let Some(e2ee) = e2ee_manager {
+                    e2ee.encrypt_early(track, &transceiver);
+                }
                 track.set_transceiver(Some(transceiver));
                 add_track_requests.push(request);
             }
@@ -932,11 +941,15 @@ impl RtcSession {
             send_encodings: Vec::new(),
         };
 
-        for _ in 0..audio_count {
-            pc.add_transceiver_for_media(MediaType::Audio, recvonly_init.clone())?;
-        }
-        for _ in 0..video_count {
-            pc.add_transceiver_for_media(MediaType::Video, recvonly_init.clone())?;
+        // Tether: with no more codecs than needed.
+        let lk_runtime = LkRuntime::instance();
+        let factory = lk_runtime.pc_factory();
+        for (kind, count) in [(MediaType::Audio, audio_count), (MediaType::Video, video_count)] {
+            let codecs = needed(factory.get_rtp_receiver_capabilities(kind).codecs);
+            for _ in 0..count {
+                let transceiver = pc.add_transceiver_for_media(kind, recvonly_init.clone())?;
+                transceiver.set_codec_preferences(codecs.clone())?;
+            }
         }
         Ok(())
     }
@@ -2314,7 +2327,12 @@ impl SessionInner {
                     .into_iter()
                     .filter(|codec| codec.mime_type.eq_ignore_ascii_case("video/rtx")),
             );
-            transceiver.set_codec_preferences(matched)?;
+            transceiver.set_codec_preferences(needed(matched))?;
+        } else {
+            let lk_runtime = LkRuntime::instance();
+            let codecs =
+                lk_runtime.pc_factory().get_rtp_sender_capabilities(MediaType::Audio).codecs;
+            transceiver.set_codec_preferences(needed(codecs))?;
         }
 
         // Before the transceiver can be negotiated, so no frame is sent without these settings.
@@ -3045,6 +3063,25 @@ impl SessionInner {
         let _guard = PendingResponseGuard::new(&self.pending_store_data_blob_requests, request_id);
         rx.await.expect("store data blob response sender dropped")
     }
+}
+
+/// Tether: the codecs that LiveKit's server passes on and that somebody in a call may send. WebRTC
+/// knows about twenty more, and each takes up to 200 bytes in every place of every offer and of its
+/// answer. On a slow line voices wait for all of that whenever somebody comes or turns a camera on.
+fn needed(codecs: Vec<RtpCodecCapability>) -> Vec<RtpCodecCapability> {
+    let is_needed = |codec: &RtpCodecCapability| {
+        let format = codec.sdp_fmtp_line.as_deref().unwrap_or_default();
+        match codec.mime_type.to_lowercase().as_str() {
+            "audio/opus" | "audio/red" | "video/vp8" | "video/av1" | "video/rtx" => true,
+            "video/vp9" => format.is_empty() || format.contains("profile-id=0"),
+            "video/h264" => {
+                format.contains("profile-level-id=42e01f")
+                    && format.contains("packetization-mode=1")
+            }
+            _ => false,
+        }
+    };
+    codecs.into_iter().filter(is_needed).collect()
 }
 
 /// Parses the `a=max-message-size` attribute (RFC 8841) from an SDP, returning

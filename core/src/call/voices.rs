@@ -138,12 +138,13 @@ const MEANWHILE: f64 = 50.0;
 /// For so many looks in a row, as many things take a moment longer at times.
 const LOOKS: u32 = 2;
 
-/// Voices begin with these on a line that nobody knows, one's own and what the
-/// others are asked for. Whole ones would fill a slow line with seconds of
-/// sound before anybody notices. The others begin small by themselves, so
-/// they're only asked for what nobody else in the call hears either.
-const AT_FIRST: Voice = Voice::Small;
-const THEIRS_AT_FIRST: Voice = Voice::Medium;
+/// Voices begin with this on a line that nobody knows. Whole ones would fill a
+/// slow one with seconds of sound before anybody notices.
+pub const AT_FIRST: Voice = Voice::Small;
+/// Nor does anybody know the line of somebody who's just come, until they've
+/// said what they've room for, or for so long: older versions of Tether don't
+/// say anything. And joining alone fills a slow line for a moment.
+const NEW_FOR: Duration = Duration::from_secs(5);
 
 /// How long all has to be well before a bigger size is tried, if it has been
 /// too much for the line never, once or more often in a row.
@@ -271,12 +272,12 @@ struct Way {
 
 impl Way {
     /// `known`: what the last call has ended with.
-    fn new(known: Option<Voice>, at_first: Voice, now: Instant) -> Self {
+    fn new(known: Option<Voice>, now: Instant) -> Self {
         // Whatever is bigger was too much then. Whole ones wait as long on a
         // line that nobody knows: medium ones are nearly as good.
         let works = known.unwrap_or(Voice::Medium);
         let failed = Voice::ALL.map(|size| usize::from(size > works));
-        Self { size: known.unwrap_or(at_first), full: 0, well: now, tried: None, back: None, failed }
+        Self { size: known.unwrap_or(AT_FIRST), full: 0, well: now, tried: None, back: None, failed }
     }
 
     /// Whether the size is another one from now on. When they aren't `alone`, it
@@ -366,8 +367,8 @@ impl Voices {
             went: Losses::default(),
             waited: [0.0; 2],
             pictures: None,
-            here: Way::new(known(|known| known.here), THEIRS_AT_FIRST, now),
-            there: Way::new(known(|known| known.there), AT_FIRST, now),
+            here: Way::new(known(|known| known.here), now),
+            there: Way::new(known(|known| known.there), now),
         }
     }
 
@@ -511,6 +512,8 @@ pub struct Asks {
     /// What there's room for on one's own way to them.
     pub mine: Voice,
     heard: HashMap<String, (Voice, Instant)>,
+    /// Since when each of the others has been there.
+    here: HashMap<String, Instant>,
     said: Voice,
     /// When, and to whom.
     last: Option<(Instant, Vec<String>)>,
@@ -529,21 +532,27 @@ impl Asks {
     /// everyone sounds dull.
     pub fn size(&mut self, others: &[String], now: Instant) -> Voice {
         self.heard.retain(|who, (_, at)| others.contains(who) && now - *at < HEARD_FOR);
-        let theirs = self.heard.values().map(|(size, _)| *size).min().unwrap_or_default();
+        self.here.retain(|who, _| others.contains(who));
+        let theirs = others.iter().map(|who| {
+            let came = *self.here.entry(who.clone()).or_insert(now);
+            let said = self.heard.get(who).map(|(size, _)| *size);
+            said.unwrap_or(if now - came < NEW_FOR { AT_FIRST } else { Voice::Whole })
+        });
+        let theirs = theirs.min().unwrap_or_default();
         self.mine.min(if others.len() > 1 { theirs.max(Voice::Small) } else { theirs })
     }
 
     /// What to say to everybody now, if anything, when voices of this size are
-    /// wanted.
+    /// wanted. Whoever has just come is told in any case.
     pub fn say(&mut self, wanted: Voice, others: &[String], now: Instant) -> Option<Vec<u8>> {
         if others.is_empty() {
             return None;
         }
-        let again = self
-            .last
-            .as_ref()
-            .is_none_or(|(at, to)| now - *at >= SAY_EVERY || others.iter().any(|other| !to.contains(other)));
-        if wanted == self.said && (wanted == Voice::Whole || !again) {
+        let news = self.last.as_ref().is_none_or(|(at, to)| {
+            let again = wanted != Voice::Whole && now - *at >= SAY_EVERY;
+            wanted != self.said || again || others.iter().any(|other| !to.contains(other))
+        });
+        if !news {
             return None;
         }
         (self.said, self.last) = (wanted, Some((now, others.to_vec())));
@@ -803,8 +812,8 @@ mod tests {
             call.voices = Voices::new(None, call.now);
             call.iphone = iphone;
             let sizes = call.run(60);
-            assert_eq!(sizes[..8], [[Medium, Small]; 8], "{iphone}: theirs do so by themselves");
-            assert_eq!(sizes[16..76], [[Medium; 2]; 60], "{iphone}: that's nearly as good");
+            assert_eq!(sizes[..8], [[Small; 2]; 8], "{iphone}");
+            assert_eq!(sizes[16..76], [[Medium; 2]; 60], "{iphone}: that's nearly as good as whole ones");
             assert_eq!(sizes[100], [Whole; 2], "{iphone}");
             // There's no room for a medium one.
             let mut call = Call::new(100e3, 100e3);
@@ -820,7 +829,9 @@ mod tests {
             [voices.theirs(), voices.mine()]
         };
         assert_eq!(sizes(Small, Whole, now), [Small, Whole]);
-        assert_eq!(sizes(Small, Whole, later), [Medium, Whole]);
+        assert_eq!(sizes(Small, Whole, later), [Small, Whole]);
+        assert_eq!(sizes(Medium, Whole, now), [Medium, Whole]);
+        assert_eq!(sizes(Medium, Whole, later), [Small, Whole]);
         assert_eq!(sizes(Whole, Least, now), [Whole, Least]);
         assert_eq!(sizes(Whole, Least, later), [Whole, Small]);
     }
@@ -979,7 +990,7 @@ mod tests {
     fn a_line_may_stand_still_for_a_moment_once_a_size_has_worked() {
         let (now, well, late) = (Instant::now(), seen(0.0, 0.0), seen(200.0, 0.0));
         let sizes = |seen: &[(u64, Seen)]| {
-            let mut way = Way::new(Some(Medium), Small, now);
+            let mut way = Way::new(Some(Medium), now);
             let size = |(seconds, seen): &(u64, Seen)| {
                 way.look(seen, true, now + Duration::from_secs(*seconds));
                 way.size
@@ -993,7 +1004,7 @@ mod tests {
     #[test]
     fn what_works_says_nothing_about_bigger_ones() {
         let (now, well) = (Instant::now(), seen(0.0, 0.0));
-        let mut way = Way::new(Some(Least), Small, now);
+        let mut way = Way::new(Some(Least), now);
         let sizes = [39, 40, 60, 79, 80].map(|seconds| {
             way.look(&well, true, now + Duration::from_secs(seconds));
             way.size
@@ -1005,7 +1016,7 @@ mod tests {
     fn a_try_in_vain_doesnt_cost_much() {
         let (now, well, late) = (Instant::now(), seen(0.0, 0.0), seen(100.0, 0.0));
         let sizes = |size, seen: &[(u64, Seen)]| {
-            let mut way = Way::new(Some(size), Small, now);
+            let mut way = Way::new(Some(size), now);
             let size = |(half_seconds, seen): &(u64, Seen)| {
                 way.look(seen, true, now + Duration::from_millis(500 * half_seconds));
                 way.size
@@ -1226,7 +1237,7 @@ mod tests {
     #[test]
     fn the_least_isnt_made_bigger_by_a_loss() {
         let (now, seen) = (Instant::now(), seen(0.0, 0.2));
-        let mut way = Way::new(Some(Least), Small, now);
+        let mut way = Way::new(Some(Least), now);
         assert!(!(1..10).any(|look| way.look(&seen, true, now + look * LOOK_EVERY)));
     }
 
@@ -1308,9 +1319,10 @@ mod tests {
 
     #[test]
     fn a_voice_is_as_big_as_everybody_has_room_for() {
-        let (mut asks, now) = (Asks::default(), Instant::now());
-        let (bob, both) = (people(&["bob"]), people(&["bob", "kim"]));
-        assert_eq!(sized(&mut asks, Whole, &bob, now), Whole);
+        let (mut asks, before) = (Asks::default(), Instant::now());
+        let (bob, both, now) = (people(&["bob"]), people(&["bob", "kim"]), before + NEW_FOR);
+        sized(&mut asks, Whole, &both, before);
+        assert_eq!(sized(&mut asks, Whole, &both, now), Whole);
         assert_eq!(sized(&mut asks, Small, &bob, now), Small, "there's no room on the way there");
         asks.heard("bob", &asking_for(Small), now);
         assert_eq!(sized(&mut asks, Whole, &bob, now), Small);
@@ -1320,15 +1332,34 @@ mod tests {
         asks.heard("kim", &asking_for(Small), now);
         assert_eq!(sized(&mut asks, Whole, &both, now), Small, "in a group nobody sounds that dull");
         assert_eq!(sized(&mut asks, Least, &both, now), Least);
-        assert_eq!(sized(&mut asks, Whole, &people(&["kim"]), now), Small, "bob has left");
         // They say it again while they need it.
         assert_eq!(sized(&mut asks, Whole, &both, now + HEARD_FOR), Whole);
+    }
+
+    /// They have to take in a lot while they join.
+    #[test]
+    fn whoever_has_just_come_gets_small_voices_until_they_say_something() {
+        let (mut asks, now) = (Asks::default(), Instant::now());
+        let after = |millis| now + Duration::from_millis(millis);
+        let (bob, both) = (people(&["bob"]), people(&["bob", "kim"]));
+        assert_eq!(sized(&mut asks, Whole, &bob, now), Small);
+        assert_eq!(sized(&mut asks, Least, &bob, after(500)), Least, "no bigger than there's room for here");
+        assert_eq!(sized(&mut asks, Whole, &bob, after(4_900)), Small);
+        assert_eq!(sized(&mut asks, Whole, &bob, after(5_000)), Whole, "an older version says nothing");
+        assert_eq!(sized(&mut asks, Whole, &both, after(60_000)), Small);
+        asks.heard("kim", &asking_for(Whole), after(60_500));
+        assert_eq!(sized(&mut asks, Whole, &both, after(60_500)), Whole);
+        // Whoever comes back may have another line.
+        assert_eq!(sized(&mut asks, Whole, &bob, after(70_000)), Whole);
+        assert_eq!(sized(&mut asks, Whole, &both, after(71_000)), Small);
+        assert_eq!(sized(&mut asks, Whole, &[], after(72_000)), Whole);
+        assert_eq!(sized(&mut asks, Whole, &bob, after(73_000)), Small);
     }
 
     /// Another version may know other sizes, or say something else altogether.
     #[test]
     fn whatever_is_said_is_understood() {
-        let now = Instant::now();
+        let (before, bob) = (Instant::now(), people(&["bob"]));
         for (said, size) in [
             (r#"{"voice":64}"#, Whole),
             (r#"{"voice":100,"more":true}"#, Whole),
@@ -1340,9 +1371,10 @@ mod tests {
             (r#"{"voice":-1}"#, Whole),
             ("hello", Whole),
         ] {
-            let mut asks = Asks::default();
+            let (mut asks, now) = (Asks::default(), before + NEW_FOR);
+            asks.size(&bob, before);
             asks.heard("bob", said.as_bytes(), now);
-            assert_eq!(sized(&mut asks, Whole, &people(&["bob"]), now), size, "{said}");
+            assert_eq!(sized(&mut asks, Whole, &bob, now), size, "{said}");
         }
     }
 
@@ -1351,7 +1383,6 @@ mod tests {
         let (mut asks, now) = (Asks::default(), Instant::now());
         let (nobody, bob, both) = (people(&[]), people(&["bob"]), people(&["bob", "kim"]));
         let after = |seconds| now + Duration::from_secs(seconds);
-        assert!(asks.say(Whole, &bob, now).is_none(), "that goes without saying");
         assert!(asks.say(Small, &nobody, now).is_none());
         assert!(asks.say(Small, &bob, now).is_some());
         assert!(asks.say(Small, &bob, after(9)).is_none());
@@ -1360,6 +1391,8 @@ mod tests {
         assert!(asks.say(Small, &bob, after(12)).is_none());
         assert!(asks.say(Least, &bob, after(13)).is_some());
         assert!(asks.say(Whole, &bob, after(14)).is_some());
-        assert!(asks.say(Whole, &both, after(40)).is_none());
+        assert!(asks.say(Whole, &bob, after(40)).is_none());
+        assert!(asks.say(Whole, &both, after(41)).is_some(), "kim waits for a word");
+        assert!(asks.say(Whole, &bob, after(42)).is_none());
     }
 }

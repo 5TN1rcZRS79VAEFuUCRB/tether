@@ -15,6 +15,7 @@
 use std::fmt::{self, Debug, Formatter};
 
 use self::key_provider::KeyProvider;
+use crate::id::ParticipantIdentity;
 
 pub mod key_provider;
 pub mod manager;
@@ -28,6 +29,9 @@ pub use livekit_common::EncryptionType;
 pub struct E2eeOptions {
     pub encryption_type: EncryptionType,
     pub key_provider: KeyProvider,
+    /// Tether: who we'll be in the room, and the key's index to begin with. With it, tracks can
+    /// travel with the join request, encrypted from their first frame on.
+    pub ourselves: Option<(ParticipantIdentity, i32)>,
 }
 
 impl Debug for E2eeOptions {

@@ -71,6 +71,11 @@ impl RtpTransceiver {
     pub fn stop(&self) -> Result<(), RtcError> {
         self.handle.stop()
     }
+
+    /// Tether: whether it's the very same one, of the same connection.
+    pub fn is(&self, other: &Self) -> bool {
+        self.handle.is(&other.handle)
+    }
 }
 
 impl Debug for RtpTransceiver {

@@ -23,6 +23,7 @@ use libwebrtc::{
     },
     rtp_receiver::RtpReceiver,
     rtp_sender::RtpSender,
+    rtp_transceiver::RtpTransceiver,
 };
 use livekit_protocol::PacketTrailerFeature;
 use parking_lot::Mutex;
@@ -56,6 +57,8 @@ struct ManagerInner {
     enabled: bool,                // Used to enable/disable e2ee
     dc_encryption_enabled: bool,
     frame_cryptors: HashMap<(ParticipantIdentity, TrackSid), FrameCryptor>,
+    /// Tether: of tracks that travel with the join request, by what they're called here.
+    early: HashMap<String, (RtpTransceiver, FrameCryptor)>,
     data_packet_cryptor: Option<DataPacketCryptor>,
 }
 
@@ -81,6 +84,7 @@ impl E2eeManager {
                 dc_encryption_enabled: options.is_some() && with_dc_encryption,
                 options,
                 frame_cryptors: HashMap::new(),
+                early: HashMap::new(),
                 data_packet_cryptor,
             })),
             state_changed: Default::default(),
@@ -93,6 +97,7 @@ impl E2eeManager {
             cryptor.set_enabled(false);
         }
         inner.frame_cryptors.clear();
+        inner.early.clear();
     }
 
     /// Register to e2ee state changes
@@ -165,7 +170,7 @@ impl E2eeManager {
         participant: LocalParticipant,
     ) {
         let identity = participant.identity();
-        let sender = track.transceiver().unwrap().sender();
+        let transceiver = track.transceiver().unwrap();
 
         let packet_trailer_handler = if let LocalTrack::Video(video_track) = &track {
             let handler = video_track.packet_trailer_handler();
@@ -191,7 +196,12 @@ impl E2eeManager {
             return;
         }
 
-        let frame_cryptor = self.setup_rtp_sender(&identity, sender);
+        // Tether: it may be encrypted already. If it's been published anew since then, on another
+        // connection, it isn't.
+        let early = self.inner.lock().early.remove(&track.rtc_track().id());
+        let early = early.filter(|(before, _)| before.is(&transceiver)).map(|(_, cryptor)| cryptor);
+        let frame_cryptor =
+            early.unwrap_or_else(|| self.setup_rtp_sender(&identity, transceiver.sender()));
         if let Some(handler) = packet_trailer_handler.as_ref() {
             frame_cryptor.set_packet_trailer_handler(handler);
         }
@@ -199,6 +209,24 @@ impl E2eeManager {
 
         let mut inner = self.inner.lock();
         inner.frame_cryptors.insert((identity, publication.sid()), frame_cryptor.clone());
+    }
+
+    /// Tether: whether tracks can be encrypted before the server has let us in.
+    pub(crate) fn encrypts_early(&self) -> bool {
+        self.inner.lock().options.as_ref().is_some_and(|options| options.ourselves.is_some())
+    }
+
+    /// Tether: what goes out through this is encrypted from the first frame on. To be called
+    /// before its connection has been offered to anybody.
+    pub(crate) fn encrypt_early(&self, track: &LocalTrack, transceiver: &RtpTransceiver) {
+        let ourselves = |options: &E2eeOptions| options.ourselves.clone();
+        let Some((identity, index)) = self.inner.lock().options.as_ref().and_then(ourselves) else {
+            return;
+        };
+        let frame_cryptor = self.setup_rtp_sender(&identity, transceiver.sender());
+        frame_cryptor.set_key_index(index);
+        let early = (transceiver.clone(), frame_cryptor);
+        self.inner.lock().early.insert(track.rtc_track().id(), early);
     }
 
     fn setup_cryptor(&self, frame_cryptor: &FrameCryptor) {

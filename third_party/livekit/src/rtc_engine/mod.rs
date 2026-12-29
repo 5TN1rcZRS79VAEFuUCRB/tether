@@ -544,6 +544,27 @@ impl RtcEngine {
     }
 }
 
+/// Tether: closes a session when joining is given up before the engine has it.
+struct CloseOnDrop(Option<RtcSession>);
+
+impl CloseOnDrop {
+    fn disarm(mut self) -> RtcSession {
+        self.0.take().expect("CloseOnDrop disarmed twice")
+    }
+}
+
+impl Drop for CloseOnDrop {
+    fn drop(&mut self) {
+        let Some(session) = self.0.take() else { return };
+        match tokio::runtime::Handle::try_current() {
+            Ok(runtime) => {
+                runtime.spawn(async move { session.close(DisconnectReason::ClientInitiated).await });
+            }
+            Err(_) => log::error!("connect cancelled outside a tokio runtime, cannot close it"),
+        }
+    }
+}
+
 impl EngineInner {
     async fn connect(
         url: &str,
@@ -575,7 +596,11 @@ impl EngineInner {
                             publish_tracks,
                         )
                         .await?;
-                    if let Err(err) = session.wait_pc_connection().await {
+                    // Tether: it may send already, so it mustn't stay if nobody wants it any more.
+                    let session = CloseOnDrop(Some(session));
+                    let connected = session.0.as_ref().unwrap().wait_pc_connection().await;
+                    let session = session.disarm();
+                    if let Err(err) = connected {
                         session.close(DisconnectReason::JoinFailure).await;
                         for (track, _) in publish_tracks {
                             track.set_transceiver(None);

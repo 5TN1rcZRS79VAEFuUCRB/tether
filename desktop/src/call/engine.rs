@@ -14,7 +14,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-use anyhow::Context as _;
 use futures_util::StreamExt;
 use livekit::{
     SimulateScenario,
@@ -389,19 +388,6 @@ impl Switches {
     }
 }
 
-/// Leaves the room again if joining it doesn't get to the end: someone hung up
-/// meanwhile, or it took too long. A room that's only dropped stays connected,
-/// with the microphone on.
-struct Joining(Option<Room>);
-
-impl Drop for Joining {
-    fn drop(&mut self) {
-        if let Some(room) = self.0.take() {
-            crate::rt::runtime().spawn(async move { drop(room.close().await) });
-        }
-    }
-}
-
 pub struct Engine {
     room: Room,
     key_provider: KeyProvider,
@@ -519,18 +505,6 @@ impl Engine {
             KeyProviderOptions { ratchet_window_size: 0, failure_tolerance: -1, ..KeyProviderOptions::default() };
         let key_provider = KeyProvider::with_shared_key(key_options, key.clone());
         key_provider.set_shared_key(key, join.key_index.into());
-        let mut options = RoomOptions::default();
-        options.auto_subscribe = true;
-        options.adaptive_stream = false;
-        options.dynacast = true;
-        options.encryption =
-            Some(E2eeOptions { encryption_type: EncryptionType::Gcm, key_provider: key_provider.clone() });
-        let (room, server) = tokio::join!(Room::connect(&join.url, &join.token, options), network::server(&join.url));
-        let (room, events) = room?;
-        let connected = began.elapsed();
-        let mut joining = Joining(Some(room));
-        let (sender, receiver) = async_channel::unbounded();
-
         let microphone = if let Some(audio) = &audio {
             Some(LocalAudioTrack::create_audio_track("microphone", audio.rtc_source()))
         } else if test_audio() {
@@ -544,22 +518,30 @@ impl Engine {
         switches.use_microphone(microphone.as_ref());
         let has_microphone = microphone.is_some();
         let in_stereo = microphone::as_it_is();
+
+        let mut options = RoomOptions::default();
+        options.auto_subscribe = true;
+        options.adaptive_stream = false;
+        options.dynacast = true;
+        options.encryption = Some(E2eeOptions {
+            encryption_type: EncryptionType::Gcm,
+            key_provider: key_provider.clone(),
+            ourselves: Some((join.identity.clone().into(), join.key_index.into())),
+        });
+        // It goes along with the request to join, and is heard that much sooner.
+        options.publish_tracks.extend(microphone.map(|track| {
+            let options = opus(TrackSource::Microphone, in_stereo, voices::AT_FIRST);
+            (LocalTrack::Audio(track), options)
+        }));
+        let (room, server) = tokio::join!(Room::connect(&join.url, &join.token, options), network::server(&join.url));
+        let (room, events) = room?;
+        tracing::info!("sound devices after {} ms, connected after {}", sound.as_millis(), began.elapsed().as_millis());
+
+        let (sender, receiver) = async_channel::unbounded();
         let now = Instant::now();
         let known = KNOWN.lock().unwrap().filter(|(here, ..)| *here == network::way_to(&server));
         let (known, known_of_voices) = known.map(|(_, line, voices)| (line, voices)).unzip();
         let (line, voices) = (Line::new(known, now), Voices::new(known_of_voices, now));
-        if let (Some(track), Some(room)) = (microphone, &joining.0) {
-            let options = opus(TrackSource::Microphone, in_stereo, voices.mine());
-            room.local_participant().publish_track(LocalTrack::Audio(track), options).await?;
-        }
-        let room = joining.0.take().context("no room")?;
-        tracing::info!(
-            "sound devices after {} ms, connected after {}, microphone sent after {}",
-            sound.as_millis(),
-            connected.as_millis(),
-            began.elapsed().as_millis()
-        );
-
         let engine = Arc::new(Self {
             room,
             key_provider,
@@ -632,6 +614,8 @@ impl Engine {
         while let Some(event) = events.recv().await {
             match event {
                 RoomEvent::ParticipantConnected(participant) => {
+                    // Their line may be a slow one.
+                    self.send_sounds(self.size());
                     here.insert(participant.identity().to_string());
                     send(Update::Joined { identity: participant.identity().to_string(), name: participant.name() })
                         .await;

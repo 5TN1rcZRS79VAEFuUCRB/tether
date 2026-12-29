@@ -666,8 +666,10 @@ impl Room {
         // A join-time sender can send media as soon as the connection is up, before the E2EE
         // frame cryptor (which needs the identity from the join response) is attached. Encrypted
         // rooms therefore publish these tracks normally instead.
+        // Tether: unless we know who we'll be, then it's attached before the connection is made.
         let join_publish_tracks: &[(LocalTrack, TrackPublishOptions)] = match encryption_type {
             EncryptionType::None => &publish_tracks,
+            _ if e2ee_manager.encrypts_early() => &publish_tracks,
             _ => &[],
         };
         let (rtc_engine, join_response, engine_events, pre_publish_receivers) = RtcEngine::connect(
