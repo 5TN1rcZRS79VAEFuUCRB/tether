@@ -1,6 +1,7 @@
 import AVFoundation
 import CryptoKit
 import LiveKit
+import os
 import SwiftUI
 import XCTest
 
@@ -25,6 +26,8 @@ final class CallTests: XCTestCase {
     private var reconnected: [ReconnectMode] = []
     /// What was said about voices, by whom, and how it was encrypted.
     private var words: [(from: String, word: CallWord, encryption: EncryptionType)] = []
+    /// Whose tracks weren't wanted.
+    private var refused: [String] = []
 
     func testAVideoIsNoBiggerThanItsShown() async throws {
         let video = try await callFrom(friendsKey: Self.key)
@@ -86,22 +89,87 @@ final class CallTests: XCTestCase {
         try await friend.localParticipant.setMicrophone(enabled: true, captureOptions: .noProcessing)
         room = Room(roomOptions: Calls.options(Calls.keys(Self.key, slot: 3)))
         try await room.connect(url: server, token: token("me"))
-        var voice: RemoteAudioTrack?
-        try await waitFor("the friend's voice") {
-            voice = self.room.remoteParticipants.values.first?.trackPublications.values.first?.track as? RemoteAudioTrack
-            return voice != nil
-        }
+        let voice = try await theirSound()
         let theirs = Listening()
         XCTAssertNil(theirs.loudness)
-        voice?.add(audioRenderer: theirs)
+        voice.add(audioRenderer: theirs)
         try await waitFor("silence") { own.loudness == 0 && theirs.loudness == 0 }
 
         // Heard also by whoever has turned them down.
-        voice?.volume = 0
+        voice.volume = 0
         filming = hum(in: sound.mixer)
         try await waitFor("a hum") { own.loudness ?? 0 > 0.6 && theirs.loudness ?? 0 > 0.6 }
         filming?.cancel()
         try await waitFor("silence again") { own.loudness == 0 && theirs.loudness == 0 }
+    }
+
+    /// The server sends a sound as soon as there's a place for it, and LiveKit only decrypts it once it knows whose it is.
+    /// Here it never does.
+    func testASoundIsDecryptedBeforeItIsKnownWhoseItIs() async throws {
+        try soundWithoutDevices()
+        try await friendShares()
+        let ready = WebRTC.ready
+        room = Room()
+        try await room.connect(url: server, token: token("me"))
+        let loud = try await loudest(of: theirSound())
+        XCTAssertGreaterThan(WebRTC.ready, ready)
+        XCTAssertGreaterThan(loud, 0.05, "it's heard")
+        XCTAssertLessThan(loud, 0.3, "and it isn't noise")
+    }
+
+    /// Where a sound has ended, somebody else's may be the next. LiveKit switches its decryption off.
+    func testNoDecryptionIsSwitchedOff() async throws {
+        try soundWithoutDevices()
+        try await friendShares()
+        room = Room(roomOptions: Calls.options(Calls.keys(Self.key, slot: 3)))
+        try await room.connect(url: server, token: token("me"))
+        let sound = try await theirSound()
+        for on in [true, false] {
+            room.setE2EEEnabled(on)
+            let loud = try await loudest(of: sound)
+            XCTAssertGreaterThan(loud, 0.05, "it's heard, \(on)")
+            XCTAssertLessThan(loud, 0.3, "and it isn't noise, \(on)")
+        }
+    }
+
+    /// What's played from the very first moment, whosever it is, each time that a sound begins.
+    func testASharedSoundDoesNotBeginWithNoise() async throws {
+        let sound = try soundWithoutDevices()
+        let all = Loudest()
+        sound.add(remoteAudioRenderer: all)
+        defer { sound.remove(remoteAudioRenderer: all) }
+        room = Room(roomOptions: Calls.options(Calls.keys(Self.key, slot: 3)))
+        try await room.connect(url: server, token: token("me"))
+        var noisy = 0
+        for time in 1...5 {
+            let shared = try await friendShares()
+            try await waitFor("the sound, time \(time)") { all.level > 0.05 }
+            try await Task.sleep(for: .seconds(1))
+            if all.level > 0.3 { noisy += 1 }
+            try await friend.localParticipant.unpublish(publication: shared)
+            try await waitFor("its end, time \(time)") { self.room.remoteParticipants.values.allSatisfy(\.trackPublications.isEmpty) }
+            try await Task.sleep(for: .milliseconds(500))
+            all.forget()
+        }
+        // Only the moment in which LiveKit's own decryption takes over is left, and that a packet comes just then is rare.
+        XCTAssertLessThanOrEqual(noisy, 1)
+    }
+
+    /// Every Tether encrypts what it sends.
+    func testWhatIsNotEncryptedIsRefused() async throws {
+        let sound = try soundWithoutDevices()
+        let all = Loudest()
+        sound.add(remoteAudioRenderer: all)
+        defer { sound.remove(remoteAudioRenderer: all) }
+        room = Room(delegate: self, roomOptions: Calls.options(Calls.keys(Self.key, slot: 3)))
+        incoming = Incoming(room)
+        try await room.connect(url: server, token: token("me"))
+        try await friendShares(RoomOptions())
+        try await waitFor("the refusal") { self.refused == ["friend"] }
+        try await Task.sleep(for: .seconds(2))
+        let shared = try XCTUnwrap(room.remoteParticipants.values.first?.trackPublications.values.first)
+        XCTAssertNil(shared.track)
+        XCTAssertLessThan(all.level, 0.01, "nothing of it was heard")
     }
 
     /// Somebody's line gets slow while you talk to them, and is quick again.
@@ -308,7 +376,39 @@ final class CallTests: XCTestCase {
         try await waitFor("your voice") { self.come.packets > 0 }
     }
 
+    /// The friend hums into what goes out with a shared screen. It's sent without spare copies: where there are some, what
+    /// nothing decrypts is mostly silent.
+    @discardableResult
+    private func friendShares(_ options: RoomOptions? = nil) async throws -> LocalTrackPublication {
+        if friend == nil {
+            friend = Room(roomOptions: options ?? Calls.options(Calls.keys(Self.key, slot: 3)))
+            try await friend.connect(url: server, token: token("friend"))
+            filming = hum(in: AudioManager.shared.mixer)
+        }
+        let shared = await LocalAudioTrack.createTrack(options: .noProcessing)
+        return try await friend.localParticipant.publish(audioTrack: shared, options: AudioPublishOptions(dtx: false, red: false))
+    }
+
+    private func theirSound() async throws -> RemoteAudioTrack {
+        var sound: RemoteAudioTrack?
+        try await waitFor("the friend's sound") {
+            sound = self.room.remoteParticipants.values.first?.trackPublications.values.first?.track as? RemoteAudioTrack
+            return sound != nil
+        }
+        return try XCTUnwrap(sound)
+    }
+
+    /// Within two seconds.
+    private func loudest(of sound: RemoteAudioTrack) async throws -> Double {
+        let heard = Loudest()
+        sound.add(audioRenderer: heard)
+        defer { sound.remove(audioRenderer: heard) }
+        try await Task.sleep(for: .seconds(2))
+        return heard.level
+    }
+
     /// This Mac has no microphone and no loudspeaker. The app waits for CallKit otherwise.
+    @discardableResult
     private func soundWithoutDevices() throws -> AudioManager {
         try AudioManager.shared.setManualRenderingMode(true)
         try AudioManager.shared.setEngineAvailability(.default)
@@ -449,7 +549,10 @@ extension CallTests: RoomDelegate {
     }
 
     nonisolated func room(_ room: Room, participant: RemoteParticipant, didSubscribeTrack publication: RemoteTrackPublication) {
-        Task { @MainActor in if room === self.room { incoming.subscribed(publication, of: participant) } }
+        Task { @MainActor in
+            guard room === self.room, !incoming.subscribed(publication, of: participant) else { return }
+            refused.append(participant.identity?.stringValue ?? "")
+        }
     }
 
     nonisolated func room(
@@ -461,5 +564,23 @@ extension CallTests: RoomDelegate {
             words.append((identity, word, encryptionType))
             if room === self.room { incoming.heard(word, from: identity) }
         }
+    }
+}
+
+/// The loudest that comes, as a share of the loudest there can be.
+private final class Loudest: NSObject, AudioRenderer {
+    private let loudest = OSAllocatedUnfairLock(initialState: 0.0)
+
+    var level: Double { loudest.withLock { $0 } }
+
+    func forget() { loudest.withLock { $0 = 0 } }
+
+    func render(pcmBuffer: AVAudioPCMBuffer) {
+        var loud = 0.0
+        for at in stride(from: 0, to: Int(pcmBuffer.frameLength) * pcmBuffer.stride, by: pcmBuffer.stride) {
+            if let whole = pcmBuffer.int16ChannelData?[0] { loud = max(loud, abs(Double(whole[at])) / 32_768) }
+            if let parts = pcmBuffer.floatChannelData?[0] { loud = max(loud, abs(Double(parts[at]))) }
+        }
+        loudest.withLock { [loud] in $0 = max($0, loud) }
     }
 }

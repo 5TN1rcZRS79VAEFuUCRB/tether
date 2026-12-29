@@ -28,8 +28,11 @@ enum WebRTC {
     /// How often a connection was told not to wait for a path that's gone.
     private(set) nonisolated(unsafe) static var hurried = 0
 
+    /// How many places in connections got their decryption before anything came through them.
+    private(set) nonisolated(unsafe) static var ready = 0
+
     /// Before anything of LiveKit's is used.
-    static func addSwitches() { _ = (added, hurrying, noticing) }
+    static func addSwitches() { _ = (added, hurrying, noticing, decrypting) }
 
     private static let added: Void = {
         let selector = NSSelectorFromString("configureFieldTrials:")
@@ -112,6 +115,81 @@ enum WebRTC {
             return place
         }
         method_setImplementation(method, imp_implementationWithBlock(notice))
+    }()
+
+    private struct Keys { weak var it: NSObject? }
+    private static let keys = OSAllocatedUnfairLock(uncheckedState: Keys())
+    private nonisolated(unsafe) static var empty = 0
+
+    /// Whatever comes in through the connections made from now on is decrypted with these: LiveKit's `BaseKeyProvider`.
+    static func decrypt(with provider: NSObject) {
+        let name = "rtcKeyProvider"
+        let own = provider.responds(to: NSSelectorFromString(name)) ? provider.value(forKey: name) as? NSObject : nil
+        keys.withLockUnchecked { $0.it = own }
+    }
+
+    /// The server sends somebody's sound as soon as there's a place for it in
+    /// the connection, but LiveKit only decrypts it once it knows whose it is.
+    /// What had come until then was played as it was: a burst of noise. So each
+    /// place gets a decryption before the server's answer to it is taken in,
+    /// and LiveKit's own takes over from that. Where somebody's sound has
+    /// ended, somebody else's may be the next, so none is switched off any more
+    /// either.
+    private static let decrypting: Void = {
+        let adds = NSSelectorFromString("addTransceiverOfType:init:")
+        let answers = NSSelectorFromString("setRemoteDescription:completionHandler:")
+        let makes = NSSelectorFromString("initWithFactory:rtpReceiver:participantId:algorithm:keyProvider:")
+        let turns = NSSelectorFromString("setEnabled:")
+        guard let connection = NSClassFromString("LKRTCPeerConnection"),
+              let cryptor = NSClassFromString("LKRTCFrameCryptor") as? NSObject.Type,
+              let adding = class_getInstanceMethod(connection, adds), let answering = class_getInstanceMethod(connection, answers),
+              let making = class_getInstanceMethod(cryptor, makes), let turning = class_getInstanceMethod(cryptor, turns),
+              has("LKRTCPeerConnection", "factory"), has("LKRTCRtpTransceiver", "mid", "receiver"), has("LKRTCRtpReceiver", "track"),
+              has("LKRTCMediaStreamTrack", "kind", "setIsEnabled:")
+        else { return }
+        typealias Add = @convention(c) (NSObject, Selector, Int, NSObject) -> NSObject?
+        typealias Answer = @convention(c) (NSObject, Selector, NSObject, AnyObject?) -> Void
+        typealias Make = @convention(c) (Unmanaged<NSObject>, Selector, NSObject, NSObject, NSString, UInt, NSObject) -> Unmanaged<NSObject>?
+        typealias Turn = @convention(c) (NSObject, Selector, Bool) -> Void
+        let add = unsafeBitCast(method_getImplementation(adding), to: Add.self)
+        let answer = unsafeBitCast(method_getImplementation(answering), to: Answer.self)
+        let make = unsafeBitCast(method_getImplementation(making), to: Make.self)
+        let turn = unsafeBitCast(method_getImplementation(turning), to: Turn.self)
+
+        let note: @convention(block) (NSObject, Int, NSObject) -> NSObject? = { connection, kind, settings in
+            let place = add(connection, adds, kind, settings)
+            let places = objc_getAssociatedObject(connection, &empty) as? [NSObject] ?? []
+            objc_setAssociatedObject(connection, &empty, places + [place].compactMap { $0 }, .OBJC_ASSOCIATION_RETAIN)
+            return place
+        }
+        let decrypt: @convention(block) (NSObject, NSObject, AnyObject?) -> Void = { connection, description, done in
+            var places = objc_getAssociatedObject(connection, &empty) as? [NSObject] ?? []
+            // Those without a name aren't in the offer that this is the answer to.
+            let offered = places.partition { $0.value(forKey: "mid") != nil }
+            if let keys = keys.withLockUnchecked({ $0.it }), let factory = connection.value(forKey: "factory") as? NSObject {
+                for case let receiver as NSObject in places[offered...].map({ $0.value(forKey: "receiver") }) {
+                    // WebRTC calls the keys that everybody has "shared", and makes a copy of them for each other name.
+                    let made = make(.passRetained(cryptor.init()), makes, factory, receiver, "shared", 0, keys)
+                    // It stays with the receiver.
+                    guard let made = made?.takeRetainedValue() else { continue }
+                    turn(made, turns, true)
+                    // Nobody has said yet how loud a sound is to be, or whether at all. LiveKit switches it on once it
+                    // knows whose it is.
+                    if let track = receiver.value(forKey: "track") as? NSObject, track.value(forKey: "kind") as? String == "audio" {
+                        track.setValue(false, forKey: "isEnabled")
+                    }
+                    ready += 1
+                }
+            }
+            objc_setAssociatedObject(connection, &empty, Array(places[..<offered]), .OBJC_ASSOCIATION_RETAIN)
+            answer(connection, answers, description, done)
+        }
+        let stay: @convention(block) (NSObject, Bool) -> Void = { cryptor, on in
+            if on { turn(cryptor, turns, on) }
+        }
+        method_setImplementation(adding, imp_implementationWithBlock(note))
+        method_setImplementation(answering, imp_implementationWithBlock(decrypt))
+        method_setImplementation(turning, imp_implementationWithBlock(stay))
     }()
 
     private static func has(_ name: String, _ selectors: String...) -> Bool {

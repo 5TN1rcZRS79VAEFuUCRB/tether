@@ -507,6 +507,7 @@ final class Calls: NSObject {
             keyRingSize: 16, discardFrameWhenCryptorNotReady: true
         ))
         keys.setKey(keyData: key, index: Int32(slot))
+        WebRTC.decrypt(with: keys)
         return keys
     }
 
@@ -1260,7 +1261,9 @@ extension Calls: RoomDelegate {
 
     nonisolated func room(_ room: Room, participant: RemoteParticipant, didSubscribeTrack publication: RemoteTrackPublication) {
         changed(room) { call in
-            call.incoming?.subscribed(publication, of: participant)
+            if let identity = participant.identity?.stringValue, call.incoming?.subscribed(publication, of: participant) == false {
+                call.undecryptable.insert(identity)
+            }
             self.applyVolumes()
         }
     }

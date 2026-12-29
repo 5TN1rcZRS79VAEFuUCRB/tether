@@ -235,11 +235,18 @@ final class Incoming {
         Task { [room] in try? await room.debug_simulate(scenario: .quickReconnect) }
     }
 
-    /// LiveKit has it now, for the first time or once more.
-    func subscribed(_ publication: RemoteTrackPublication, of person: RemoteParticipant) {
-        guard let track = callTrack(publication, of: person, counters: nil) else { return }
+    /// LiveKit has it now, for the first time or once more. Every Tether
+    /// encrypts what it sends, so whatever isn't encrypted is refused.
+    func subscribed(_ publication: RemoteTrackPublication, of person: RemoteParticipant) -> Bool {
+        guard publication.encryptionType != .none else {
+            Self.log.warning("somebody sends something that isn't encrypted")
+            Task { try? await publication.set(subscribed: false) }
+            return false
+        }
+        guard let track = callTrack(publication, of: person, counters: nil) else { return true }
         watch.subscribed(track: track)
         askForWhatIsShown()
+        return true
     }
 
     /// What has come into sight can't wait for the next look.
