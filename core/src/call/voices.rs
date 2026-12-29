@@ -607,6 +607,8 @@ mod tests {
     struct Packet {
         bits: f64,
         voice: Option<usize>,
+        /// How many before it got lost. Nobody knows until it comes.
+        lost: i64,
         at: Instant,
     }
 
@@ -662,6 +664,8 @@ mod tests {
     #[derive(Clone)]
     struct Other {
         came: Stream,
+        /// How many got lost since the last one that's on its way.
+        lost: i64,
         muted: bool,
         left: bool,
         /// Of so many packets, the last one never comes: their clock is slow, or
@@ -687,6 +691,7 @@ mod tests {
         films: u64,
         room: f64,
         sent: Sent,
+        lost: i64,
         answer: (u64, f64),
         path: &'static str,
         /// How late the last packet of a voice was here, and there, in
@@ -711,12 +716,13 @@ mod tests {
                 steps: 0,
                 here: Road::new(here),
                 there: Road::new(there),
-                others: vec![Other { came, muted: false, left: false, slow: u32::MAX }; others],
+                others: vec![Other { came, lost: 0, muted: false, left: false, slow: u32::MAX }; others],
                 counted: HashMap::new(),
                 pictures: None,
                 films: 0,
                 room: 0.0,
                 sent: Sent::default(),
+                lost: 0,
                 // It has to answer before anybody can talk.
                 answer: (1, 40.0),
                 path: "",
@@ -727,25 +733,30 @@ mod tests {
 
         fn step(&mut self) {
             self.steps += 1;
-            let packet = |size, voice| Packet { bits: packet(size), voice, at: self.now };
+            let send = |road: &mut Road, size, number, lost: &mut i64| {
+                let packet = Packet { bits: packet(size), voice: Some(number), lost: *lost, at: self.now };
+                *lost = if road.send(packet) { *lost + 1 } else { 0 };
+            };
             for (number, other) in self.others.iter_mut().enumerate() {
-                let silent = other.muted || other.left || self.steps.is_multiple_of(other.slow);
-                if !silent && self.here.send(packet(self.voices.theirs(), Some(number))) {
-                    other.came.lost += 1;
+                if !other.muted && !other.left && !self.steps.is_multiple_of(other.slow) {
+                    send(&mut self.here, self.voices.theirs(), number, &mut other.lost);
                 }
             }
             self.sent.packets += 1;
-            self.sent.lost += i64::from(self.there.send(packet(self.voices.mine(), Some(0))));
+            send(&mut self.there, self.voices.mine(), 0, &mut self.lost);
             self.sent.other_bytes += self.films / 50;
             if self.steps.is_multiple_of(if self.iphone { 125 } else { 24 }) {
-                self.there.send(Packet { bits: 800.0, voice: None, at: self.now });
+                self.there.send(Packet { bits: 800.0, voice: None, lost: 0, at: self.now });
             }
 
             self.now += STEP;
             let took = |packet: &Packet| (self.now - packet.at).as_secs_f64() * 1e3;
             for packet in self.there.step(self.now) {
                 match packet.voice {
-                    Some(_) => self.late[1] = took(&packet),
+                    Some(_) => {
+                        self.late[1] = took(&packet);
+                        self.sent.lost += packet.lost;
+                    }
                     None => drop(self.here.send(packet)),
                 }
             }
@@ -754,6 +765,7 @@ mod tests {
                     Some(number) => {
                         self.late[0] = took(&packet);
                         self.others[number].came.packets += 1;
+                        self.others[number].came.lost += packet.lost;
                     }
                     None => self.answer = (self.answer.0 + 1, took(&packet)),
                 }
