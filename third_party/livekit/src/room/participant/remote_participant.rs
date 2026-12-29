@@ -173,7 +173,8 @@ impl RemoteParticipant {
                         return Some(publication);
                     }
 
-                    tokio::time::sleep(Duration::from_millis(50)).await;
+                    // Tether: sooner; it was 50. It's not heard or seen until then.
+                    tokio::time::sleep(Duration::from_millis(5)).await;
                 }
             }
         };

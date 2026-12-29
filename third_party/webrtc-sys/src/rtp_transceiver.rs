@@ -50,6 +50,8 @@ pub mod ffi {
         fn mid(self: &RtpTransceiver) -> Result<String>;
         fn sender(self: &RtpTransceiver) -> SharedPtr<RtpSender>;
         fn receiver(self: &RtpTransceiver) -> SharedPtr<RtpReceiver>;
+        // Tether: whether it's the very same one.
+        fn is(self: &RtpTransceiver, other: &RtpTransceiver) -> bool;
         fn stopped(self: &RtpTransceiver) -> bool;
         fn stopping(self: &RtpTransceiver) -> bool;
         fn direction(self: &RtpTransceiver) -> RtpTransceiverDirection;

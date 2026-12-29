@@ -57,20 +57,29 @@ class SoundTransformer : public webrtc::FrameTransformerInterface,
     transformer_->Transform(std::move(frame));
   }
 
+  // A stream can still have it when the next one in the same place gets it, and
+  // gives it back only afterwards.
   void RegisterTransformedFrameCallback(
       webrtc::scoped_refptr<webrtc::TransformedFrameCallback> callback)
       override {
     {
       std::lock_guard<std::mutex> lock(mutex_);
       callback_ = std::move(callback);
+      streams_ += 1;
     }
     transformer_->RegisterTransformedFrameCallback(
         webrtc::scoped_refptr<webrtc::TransformedFrameCallback>(this));
   }
   void UnregisterTransformedFrameCallback() override {
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      streams_ -= 1;
+      if (streams_ > 0) {
+        return;
+      }
+      callback_ = nullptr;
+    }
     transformer_->UnregisterTransformedFrameCallback();
-    std::lock_guard<std::mutex> lock(mutex_);
-    callback_ = nullptr;
   }
 
   // Only video uses these.
@@ -102,6 +111,7 @@ class SoundTransformer : public webrtc::FrameTransformerInterface,
   const webrtc::scoped_refptr<webrtc::FrameTransformerInterface> transformer_;
   std::mutex mutex_;
   webrtc::scoped_refptr<webrtc::TransformedFrameCallback> callback_;
+  int streams_ = 0;
 };
 
 }  // namespace

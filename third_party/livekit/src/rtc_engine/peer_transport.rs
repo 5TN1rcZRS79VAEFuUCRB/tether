@@ -29,6 +29,8 @@ use tokio::sync::Mutex as AsyncMutex;
 use super::EngineResult;
 
 pub type OnOfferCreated = Box<dyn FnMut(SessionDescription) + Send + Sync>;
+/// Tether: see [`PeerTransport::on_places`].
+pub type OnPlaces = Box<dyn Fn(&PeerConnection) + Send + Sync>;
 
 struct TransportInner {
     pending_candidates: Vec<IceCandidate>,
@@ -57,6 +59,7 @@ pub struct PeerTransport {
     signal_target: proto::SignalTarget,
     peer_connection: PeerConnection,
     on_offer_handler: Mutex<Option<OnOfferCreated>>,
+    on_places_handler: Mutex<Option<OnPlaces>>,
     inner: Arc<AsyncMutex<TransportInner>>,
 
     /// Counts entries into `Connected`; see [`Self::note_connection_state`].
@@ -137,6 +140,7 @@ impl PeerTransport {
             signal_target,
             peer_connection,
             on_offer_handler: Mutex::new(None),
+            on_places_handler: Mutex::new(None),
             inner: Arc::new(AsyncMutex::new(TransportInner {
                 pending_candidates: Vec::default(),
                 renegotiate: false,
@@ -193,6 +197,18 @@ impl PeerTransport {
 
     pub fn on_offer(&self, handler: Option<OnOfferCreated>) {
         *self.on_offer_handler.lock() = handler;
+    }
+
+    /// Tether: told whenever the connection has got its places for what is to come in, while
+    /// nothing can have come in through them yet.
+    pub fn on_places(&self, handler: Option<OnPlaces>) {
+        *self.on_places_handler.lock() = handler;
+    }
+
+    fn has_places(&self) {
+        if let Some(handler) = self.on_places_handler.lock().as_ref() {
+            handler(&self.peer_connection);
+        }
     }
 
     pub fn close(&self) {
@@ -284,6 +300,7 @@ impl PeerTransport {
 
         if let Some(pending) = inner.pending_initial_offer.take() {
             self.peer_connection.set_local_description(pending.offer).await?;
+            self.has_places();
             // Only consume the one-shot hint once the offer carrying it is accepted locally.
             if pending.has_start_bitrate {
                 inner.start_bitrate_applied = true;
@@ -787,6 +804,7 @@ impl PeerTransport {
         let MungedOffer { offer, has_start_bitrate } = Self::munge_offer(&inner, offer);
 
         self.peer_connection.set_local_description(offer.clone()).await?;
+        self.has_places();
 
         // Only consume the one-shot hint once the offer carrying it is accepted locally.
         if has_start_bitrate {

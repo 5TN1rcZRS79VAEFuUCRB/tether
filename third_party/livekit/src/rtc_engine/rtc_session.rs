@@ -689,6 +689,12 @@ impl RtcSession {
             ))
         };
 
+        // Tether
+        if let Some(e2ee) = e2ee_manager.clone().filter(|_| single_pc_mode) {
+            let on_places = move |pc: &PeerConnection| e2ee.decrypt_early(&pc.transceivers());
+            publisher_pc.on_places(Some(Box::new(on_places)));
+        }
+
         // Forward events received inside the signaling thread to our rtc channel
         rtc_events::forward_pc_events(&mut publisher_pc, rtc_emitter.clone());
         if let Some(ref mut sub_pc) = subscriber_pc {

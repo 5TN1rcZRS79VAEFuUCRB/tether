@@ -15,6 +15,7 @@
 use std::{collections::HashMap, sync::Arc};
 
 use libwebrtc::{
+    media_stream_track::MediaStreamTrack,
     native::{
         frame_cryptor::{
             DataPacketCryptor, EncryptedPacket, EncryptionAlgorithm, EncryptionState, FrameCryptor,
@@ -23,7 +24,7 @@ use libwebrtc::{
     },
     rtp_receiver::RtpReceiver,
     rtp_sender::RtpSender,
-    rtp_transceiver::RtpTransceiver,
+    rtp_transceiver::{RtpTransceiver, RtpTransceiverDirection},
 };
 use livekit_protocol::PacketTrailerFeature;
 use parking_lot::Mutex;
@@ -52,6 +53,21 @@ fn needs_video_receiver_packet_trailer_handler(features: &[i32]) -> bool {
     has_packet_trailer_features(features)
 }
 
+/// Tether: a part of the connection in which others' tracks arrive, one after the other, and what
+/// decrypts them there.
+struct Place {
+    transceiver: RtpTransceiver,
+    frame_cryptor: FrameCryptor,
+    arriving: Arc<Mutex<Arriving>>,
+}
+
+/// Tether: whose track arrives there, once that's known, and how its decryption goes.
+#[derive(Default)]
+struct Arriving {
+    identity: Option<ParticipantIdentity>,
+    state: Option<EncryptionState>,
+}
+
 struct ManagerInner {
     options: Option<E2eeOptions>, // If Some, it means the e2ee was initialized
     enabled: bool,                // Used to enable/disable e2ee
@@ -59,6 +75,8 @@ struct ManagerInner {
     frame_cryptors: HashMap<(ParticipantIdentity, TrackSid), FrameCryptor>,
     /// Tether: of tracks that travel with the join request, by what they're called here.
     early: HashMap<String, (RtpTransceiver, FrameCryptor)>,
+    /// Tether: where others' tracks arrive.
+    places: Vec<Place>,
     data_packet_cryptor: Option<DataPacketCryptor>,
 }
 
@@ -85,6 +103,7 @@ impl E2eeManager {
                 options,
                 frame_cryptors: HashMap::new(),
                 early: HashMap::new(),
+                places: Vec::new(),
                 data_packet_cryptor,
             })),
             state_changed: Default::default(),
@@ -98,6 +117,7 @@ impl E2eeManager {
         }
         inner.frame_cryptors.clear();
         inner.early.clear();
+        inner.places.clear();
     }
 
     /// Register to e2ee state changes
@@ -120,7 +140,8 @@ impl E2eeManager {
         participant: RemoteParticipant,
     ) {
         let identity = participant.identity();
-        let receiver = track.transceiver().unwrap().receiver();
+        let transceiver = track.transceiver().unwrap();
+        let receiver = transceiver.receiver();
         let mut packet_trailer_handler = None;
 
         let needs_packet_trailer_handler = needs_video_receiver_packet_trailer_handler(
@@ -153,11 +174,18 @@ impl E2eeManager {
             return;
         }
 
-        let frame_cryptor = self.setup_rtp_receiver(&identity, receiver);
-        if let Some(handler) = packet_trailer_handler.as_ref() {
-            frame_cryptor.set_packet_trailer_handler(handler);
-        }
-        self.setup_cryptor(&frame_cryptor);
+        // Tether: it has been decrypted since its first packet.
+        let frame_cryptor = match self.arrives(&transceiver, &identity) {
+            Some(frame_cryptor) if packet_trailer_handler.is_none() => frame_cryptor,
+            _ => {
+                let frame_cryptor = self.setup_rtp_receiver(&identity, receiver);
+                if let Some(handler) = packet_trailer_handler.as_ref() {
+                    frame_cryptor.set_packet_trailer_handler(handler);
+                }
+                self.setup_cryptor(&frame_cryptor);
+                frame_cryptor
+            }
+        };
 
         let mut inner = self.inner.lock();
         inner.frame_cryptors.insert((identity, publication.sid()), frame_cryptor.clone());
@@ -229,6 +257,74 @@ impl E2eeManager {
         self.inner.lock().early.insert(track.rtc_track().id(), early);
     }
 
+    /// Tether: whatever comes in through these is decrypted from its first packet on, before it's
+    /// known whose it is. The server sends it along with its answer, and as long as nothing
+    /// decrypts it, it's played as it is: a burst of noise. What isn't encrypted at all isn't
+    /// played either. To be told all of a connection's, each time that it has got new ones and
+    /// before the server knows of them.
+    pub(crate) fn decrypt_early(&self, transceivers: &[RtpTransceiver]) {
+        if !self.encrypts_early() {
+            return;
+        }
+        // Those of a connection that's been lost.
+        let stays = |place: &Place| transceivers.iter().any(|one| one.is(&place.transceiver));
+        self.inner.lock().places.retain(stays);
+        for transceiver in transceivers {
+            if transceiver.direction() != RtpTransceiverDirection::RecvOnly
+                || self.inner.lock().places.iter().any(|place| place.transceiver.is(transceiver))
+            {
+                continue;
+            }
+            let receiver = transceiver.receiver();
+            // Nobody has said yet how loud it's to be, or whether at all. It's switched on as
+            // soon as it's known whose it is.
+            if let Some(MediaStreamTrack::Audio(track)) = receiver.track() {
+                track.set_enabled(false);
+            }
+            // They all have the same key.
+            let frame_cryptor = self.setup_rtp_receiver(&"anybody".to_owned().into(), receiver);
+            let arriving = Arc::new(Mutex::new(Arriving::default()));
+            let (its_place, state_changed) = (arriving.clone(), self.state_changed.clone());
+            frame_cryptor.on_state_change(Some(Box::new(move |_, state| {
+                // That's only a packet that came late, after the end of its track.
+                if state == EncryptionState::InternalError {
+                    return;
+                }
+                let identity = {
+                    let mut arriving = its_place.lock();
+                    arriving.state = Some(state);
+                    arriving.identity.clone()
+                };
+                if let (Some(identity), Some(state_changed)) =
+                    (identity, state_changed.lock().as_ref())
+                {
+                    state_changed(identity, state);
+                }
+            })));
+            let place = Place { transceiver: transceiver.clone(), frame_cryptor, arriving };
+            self.inner.lock().places.push(place);
+        }
+    }
+
+    /// Tether: it's known now whose track arrives there.
+    fn arrives(
+        &self,
+        transceiver: &RtpTransceiver,
+        identity: &ParticipantIdentity,
+    ) -> Option<FrameCryptor> {
+        let (frame_cryptor, state) = {
+            let inner = self.inner.lock();
+            let place = inner.places.iter().find(|place| place.transceiver.is(transceiver))?;
+            let mut arriving = place.arriving.lock();
+            arriving.identity = Some(identity.clone());
+            (place.frame_cryptor.clone(), arriving.state)
+        };
+        if let (Some(state), Some(state_changed)) = (state, self.state_changed.lock().as_ref()) {
+            state_changed(identity.clone(), state);
+        }
+        Some(frame_cryptor)
+    }
+
     fn setup_cryptor(&self, frame_cryptor: &FrameCryptor) {
         let state_changed = self.state_changed.clone();
         frame_cryptor.on_state_change(Some(Box::new(move |participant_identity, state| {
@@ -250,10 +346,17 @@ impl E2eeManager {
     /// Called by the room
     pub(crate) fn on_track_unsubscribed(
         &self,
-        _: RemoteTrack,
+        track: RemoteTrack,
         publication: RemoteTrackPublication,
         participant: RemoteParticipant,
     ) {
+        // Tether: somebody else's may be the next in the same place.
+        if let Some(transceiver) = track.transceiver() {
+            let inner = self.inner.lock();
+            for place in inner.places.iter().filter(|place| place.transceiver.is(&transceiver)) {
+                *place.arriving.lock() = Arriving::default();
+            }
+        }
         self.remove_frame_cryptor(participant.identity(), publication.sid());
     }
 
@@ -278,6 +381,9 @@ impl E2eeManager {
         inner.enabled = enabled;
         for (_, cryptor) in inner.frame_cryptors.iter() {
             cryptor.set_enabled(enabled);
+        }
+        for place in &inner.places {
+            place.frame_cryptor.set_enabled(enabled);
         }
     }
 

@@ -65,7 +65,7 @@ pub struct RtpTransceiver {
 
 impl RtpTransceiver {
     pub fn is(&self, other: &Self) -> bool {
-        std::ptr::eq(&*self.sys_handle, &*other.sys_handle)
+        self.sys_handle.is(&other.sys_handle)
     }
 
     pub fn mid(&self) -> Option<String> {

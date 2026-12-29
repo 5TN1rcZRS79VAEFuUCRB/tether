@@ -54,6 +54,12 @@ class RtpTransceiver {
 
   std::shared_ptr<RtpReceiver> receiver() const;
 
+  // Tether: whether it's the very same one. (There's a new RtpTransceiver around
+  // it each time that somebody asks for it.)
+  bool is(const RtpTransceiver& other) const {
+    return transceiver_ == other.transceiver_;
+  }
+
   bool stopped() const;
 
   bool stopping() const;
