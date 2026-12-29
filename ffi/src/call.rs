@@ -610,9 +610,10 @@ mod tests {
         asked: f64,
         /// The kbit/s of sound that alba was asked for, and does send.
         word: u32,
-        /// What WebRTC was told for the own sound. It takes 8 kbit/s off, except
-        /// from what it was published with.
+        /// What WebRTC was told for the own sound, and how much of that it takes
+        /// off. Of what it was published with it takes nothing.
         told: u32,
+        taken_off: u32,
         /// The screen's packets come, but not from the encoder.
         blocked: bool,
         /// How long what comes has to wait, in seconds.
@@ -621,6 +622,8 @@ mod tests {
     }
 
     impl Call {
+        /// All tests share what's known about the networks. With more than 20 of
+        /// them it's forgotten, in the middle of whatever test runs just then.
         fn new(network: &str) -> Self {
             let track = |id: &str, source, mime_type: &str, ssrc| CallTrack {
                 id: id.into(),
@@ -651,6 +654,7 @@ mod tests {
                 asked: 1.0,
                 word: 64,
                 told: 0,
+                taken_off: 8_000,
                 blocked: false,
                 waits: 0.0,
                 looks: 0,
@@ -705,7 +709,7 @@ mod tests {
             self.connection.current_round_trip_time = 0.03 + self.waits;
             if let Some(own) = &mut self.connection.sound {
                 own.packets_sent += 25;
-                own.target_bitrate = if self.told == 0 { own.published } else { self.told - 8_000 };
+                own.target_bitrate = if self.told == 0 { own.published } else { self.told - self.taken_off };
             }
             let care = self.state.look(&self.connection, &[self.voice.clone(), self.screen.clone()], self.now);
             self.told = care.sound.unwrap_or(self.told);
@@ -838,14 +842,15 @@ mod tests {
     #[test]
     fn a_line_too_slow_for_a_voice_gets_a_smaller_one() {
         let mut call = Call::new("too slow for a voice");
-        call.asks(10);
+        call.asks(60);
         assert!(call.look().soon, "there's a video");
         call.screen.shown = Some(0);
         call.asks(60);
         assert!(!call.look().soon, "all is well");
         assert_eq!(call.word, 64);
         call.room = Some(150e3);
-        call.asks(3);
+        let notes: Vec<_> = (0..6).flat_map(|_| call.look().notes).collect();
+        assert!(notes.iter().any(|note| note.starts_with("asking for voices: Least")), "{notes:?}");
         assert!(call.word < 64);
         assert!(call.look().soon, "it may have to get smaller still");
         call.asks(10);
@@ -858,6 +863,16 @@ mod tests {
         let mut other = Call::new("too slow for pictures");
         other.asks(60);
         assert_eq!(other.word, 64);
+        // Up to now it has been good, so the next call begins with whole voices,
+        // until the phone goes over to another network.
+        let mut next = Call { word: 0, ..Call::new("too slow for pictures") };
+        next.look();
+        assert_eq!(next.word, 64);
+        next.asks(6);
+        assert_eq!(next.own(), WHOLE_SOUND);
+        next.connection.network = "too slow for a voice".into();
+        next.look();
+        assert!(next.word < 64);
         other.room = Some(0.5e6);
         other.asks(20);
         assert!(other.waits < 0.1);
@@ -895,6 +910,15 @@ mod tests {
             call.look();
         }
         assert_eq!(call.own(), 32_000, "there's more room for the own camera's pictures");
+        call.asks(60);
+        // Of the 25 packets that go out between two looks.
+        for (lost, size) in [([0, 1], WHOLE_SOUND), ([6, 6], 20_000)] {
+            for look in 0..20 {
+                call.connection.sound.as_mut().unwrap().packets_missed += lost[look % 2];
+                call.look();
+            }
+            assert_eq!(call.own(), size, "{lost:?} get lost");
+        }
     }
 
     #[test]
@@ -926,8 +950,39 @@ mod tests {
     }
 
     #[test]
+    fn the_own_voice_is_put_right_at_the_next_look() {
+        let mut call = Call::new("put right");
+        call.asks(60);
+        // WebRTC may suddenly take off more.
+        call.taken_off = 48_000;
+        call.asks(1);
+        assert_eq!(call.own(), WHOLE_SOUND);
+        // Just when it's to go out in another size.
+        call.taken_off = 28_000;
+        call.connection.others.push("dana".into());
+        call.asks(1);
+        assert_eq!(call.own(), 20_000);
+        call.asks(10);
+        assert_eq!(call.own(), WHOLE_SOUND);
+        // It's been published again, with what `CallWatch::sound` said when one
+        // more had come.
+        call.connection.others.push("maya".into());
+        let own = call.connection.sound.as_mut().unwrap();
+        (own.id, own.published, call.told) = ("again".into(), 20_000, 0);
+        assert_eq!(call.look().sound, None);
+        call.asks(10);
+        assert_eq!(call.own(), WHOLE_SOUND);
+        // Without a microphone there's nothing to put right.
+        call.connection.sound = None;
+        call.connection.others.push("robin".into());
+        assert_eq!(call.look().sound, None);
+    }
+
+    #[test]
     fn nothing_is_said_while_the_connection_is_gone() {
         let mut call = Call::new("gone");
+        // What alba shares has sound, which tells as much as a voice.
+        call.voice.source = CallSource::ScreenSound;
         call.screen.shown = Some(0);
         call.asks(60);
         call.room = Some(150e3);
