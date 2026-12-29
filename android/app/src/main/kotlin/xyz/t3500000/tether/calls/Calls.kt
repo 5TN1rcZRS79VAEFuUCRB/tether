@@ -399,8 +399,13 @@ class Calls(private val app: Application, val tether: Tether, private val scope:
             showStatus(call)
             if (!call.joined) startRingback()
         }
-        CallService.show(app)
+        announce(call)
         scope.launch { call.incoming?.look() }
+    }
+
+    /** In the notification, as it is now. It may be over by then, and Android closes an app that shows none after all. */
+    private fun announce(call: Call) {
+        if (active.value === call) CallService.show(app)
     }
 
     /** Whose picture stands for the call's conversation. */
@@ -415,7 +420,7 @@ class Calls(private val app: Application, val tether: Tether, private val scope:
         if (call.since.value == null) {
             call.since.value = SystemClock.elapsedRealtime()
             // The notification counts along.
-            CallService.show(app)
+            announce(call)
         }
         stopRingback()
         showStatus(call)
@@ -663,7 +668,7 @@ class Calls(private val app: Application, val tether: Tether, private val scope:
         call.refresh()
         scope.launch {
             trySend(call, Track.Source.CAMERA)
-            CallService.show(app)
+            announce(call)
         }
     }
 
@@ -918,7 +923,7 @@ class Calls(private val app: Application, val tether: Tether, private val scope:
     fun setFullScreen(call: Call, on: Boolean) {
         if (call.fullScreen == on) return
         call.fullScreen = on
-        if (active.value === call) CallService.show(app)
+        announce(call)
     }
 
     /** Leave; in a DM, or as the last one out, tell the others it's over. */
