@@ -57,6 +57,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -69,6 +70,7 @@ import xyz.t3500000.tether.core.CallJoin
 import xyz.t3500000.tether.core.ConversationKind
 import xyz.t3500000.tether.core.Event
 import xyz.t3500000.tether.core.NotificationContent
+import xyz.t3500000.tether.core.Person
 import xyz.t3500000.tether.core.TetherException
 
 private const val RING_SECONDS = 45L
@@ -89,6 +91,7 @@ private const val REJOIN_TRY_SECONDS = 20L
 private const val JOIN_SECONDS = 20L
 /** Between muting and switching the microphone off. */
 private const val FADES_OUT_MILLISECONDS = 200L
+private const val WAITING = "Waiting for others…"
 private const val SHARE_LOST = "Screen sharing stopped: the call's connection was lost."
 /** The notification Android shows while the screen is shared. */
 private const val SCREEN_NOTIFICATION = 2
@@ -152,6 +155,10 @@ class Calls(private val app: Application, val tether: Tether, private val scope:
             is Event.Ring -> ring(event.conversationId, event.callId, event.fromUserId, event.video)
             is Event.CallHandled -> if (ringingState.value?.callId == event.callId) stopRinging()
             is Event.CallEnded -> ended(event.conversationId, event.callId, event.declined)
+            is Event.Rung -> othersIn(event.conversationId, event.callId)?.let { others -> event.userIds.forEach { others.ring(it, fromHere = false) } }
+            is Event.TurnedDown -> if (othersIn(event.conversationId, event.callId)?.turnedDown(event.userId) == true) {
+                runCatching { client?.person(event.userId)?.username }.getOrNull()?.let { toast("$it declined.") }
+            }
             is Event.EpochChanged -> epochChanged(event.conversationId)
             else -> Unit
         }
@@ -205,11 +212,16 @@ class Calls(private val app: Application, val tether: Tether, private val scope:
         call.callId = callId
         call.joined = callId != null
         call.camera.value = video && granted(Manifest.permission.CAMERA)
-        call.status.value = if (callId == null) "Calling…" else "Joining…"
+        call.status.value = when {
+            callId != null -> "Joining…"
+            call.dm -> "Calling…"
+            else -> WAITING
+        }
         activeState.value = call
         CallService.show(app)
         // Got into it late, but not missed after all.
-        tether.notifications.clearMissed(conversationId)
+        tether.notifications.clearCalls(conversationId)
+        call.others?.let { it.following = scope.launch { follow(call, it, conversation.members) } }
         scope.launch {
             try {
                 val join = if (callId == null) client.startCall(conversationId, video) else null
@@ -233,6 +245,45 @@ class Calls(private val app: Application, val tether: Tether, private val scope:
             }
         }
     }
+
+    /** See who of a group isn't in its call, for as long as this phone is. */
+    private suspend fun follow(call: Call, others: Others, members: List<Person>) {
+        combine(tether.chats, call.tiles, others.changes) { chats, tiles, _ ->
+            (chats?.find { it.id == call.conversationId }?.members ?: members) to tiles
+        }.collect { (members, tiles) ->
+            // Whoever joins learns who's there as they get in.
+            if (call.joined && tiles.none { it.local }) return@collect
+            val there = tiles.filter { !it.local }.map { it.userId }.toSet()
+            others.look(members, there, scope)
+            // Heard for as long as there's nobody to hear.
+            if (call.connected && there.isEmpty() && others.ring) startRingback() else stopRingback()
+        }
+    }
+
+    /** Have it ring where somebody of the group is. */
+    fun ring(who: Away) {
+        val call = activeState.value ?: return
+        val others = call.others ?: return
+        if (!others.ring(who.userId, fromHere = true)) return
+        scope.launch {
+            // Just started, it has no id yet.
+            while (call.callId == null && !call.over) delay(50)
+            val callId = call.callId
+            val client = client
+            if (call.over || callId == null || client == null) return@launch
+            try {
+                client.ring(call.conversationId, callId, who.userId)
+            } catch (error: Exception) {
+                Log.w("Tether", "couldn't ring somebody", error)
+                others.stop(who.userId)
+                toast((error as? TetherException)?.message?.let { "Couldn't ring ${who.name}: $it" } ?: "Couldn't ring ${who.name}.")
+            }
+        }
+    }
+
+    /** Whoever isn't in it, if that's the call this phone is in. */
+    private fun othersIn(conversationId: String, callId: String) =
+        activeState.value?.takeIf { it.conversationId == conversationId && it.callId == callId }?.others
 
     /** Get into the call the first time, which takes more than one try on a bad connection. */
     private suspend fun connect(call: Call, started: CallJoin?) {
@@ -397,8 +448,10 @@ class Calls(private val app: Application, val tether: Tether, private val scope:
             nobodyLeft(call)
         } else {
             showStatus(call)
-            if (!call.joined) startRingback()
+            // In a group it rings only where somebody is wanted.
+            if (call.dm && !call.joined) startRingback()
         }
+        call.others?.changed()
         announce(call)
         scope.launch { call.incoming?.look() }
     }
@@ -431,7 +484,7 @@ class Calls(private val app: Application, val tether: Tether, private val scope:
             call.rejoining -> "Connection lost. Joining again…"
             call.reconnecting || call.quiet -> "Reconnecting…"
             !call.alone -> null
-            call.joined || call.someoneCame -> "Waiting for others…"
+            !call.dm || call.joined || call.someoneCame -> WAITING
             else -> "Ringing…"
         }
     }
@@ -932,6 +985,7 @@ class Calls(private val app: Application, val tether: Tether, private val scope:
         // Who never got into someone else's call can't tell who's there.
         val alone = call.alone && (call.started || call.connected)
         call.over = true
+        call.others?.over()
         stopRingback()
         activeState.value = null
         darkenAtEar(false)
@@ -950,6 +1004,9 @@ class Calls(private val app: Application, val tether: Tether, private val scope:
                 runCatching { client.endCall(call.conversationId, callId, false) }
                     .onFailure { Log.w("Tether", "couldn't send the end of the call", it) }
             }
+        } else if (!call.dm) {
+            // The list says who's still in it.
+            client?.leftCall(call.conversationId)
         }
         tether.callFinished()
     }
@@ -1008,7 +1065,7 @@ class Calls(private val app: Application, val tether: Tether, private val scope:
 
     private fun missed(conversationId: String, heading: String, video: Boolean, text: String = if (video) "Missed video call" else "Missed call") {
         val hidden = runCatching { client?.notificationSettings()?.content }.getOrNull() == NotificationContent.NOTHING
-        tether.notifications.missedCall(conversationId, heading.takeIf { !hidden }, text, video)
+        tether.notifications.missedCall(conversationId, heading.takeIf { !hidden }, text, video, free = activeState.value == null)
     }
 
     private fun ended(conversationId: String, callId: String, declined: Boolean) {

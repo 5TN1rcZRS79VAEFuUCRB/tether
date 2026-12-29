@@ -60,6 +60,8 @@ class Call(
     var joined = false
     /** This phone is the one that started it, not finding one going on. */
     var started = false
+    /** Those of the group who aren't in it. Null in one between two. */
+    val others by lazy { if (dm) null else Others() }
     /** In [room], and not only on the way there. */
     var inside = false
     /** Been in a room. */

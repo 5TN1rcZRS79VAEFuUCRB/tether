@@ -225,7 +225,7 @@ private fun Called(message: Message, call: MessageBody.Call, hue: Hue, now: Rows
         if (!now.canAnswer) return@FlowRow
         val button = Modifier.padding(start = 3.dp)
         if (!call.ended) {
-            MainButton(if (call.callId == now.inCall) "Return" else "Join", button, hue = hue, small = true) { actions.join(call.callId, call.video) }
+            MainButton(if (call.callId == now.inCall) "Return" else "Join", button, hue = hue, small = true) { actions.join(call.callId, call.video && !now.group) }
         } else if (call.missed) {
             QuietButton("Call Back", button, small = true) { actions.callBack(call.video) }
         }

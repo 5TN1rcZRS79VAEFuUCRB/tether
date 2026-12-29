@@ -76,6 +76,7 @@ import androidx.compose.ui.layout.SubcomposeLayout
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -106,6 +107,7 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 import xyz.t3500000.tether.Tether
+import xyz.t3500000.tether.calls.Away
 import xyz.t3500000.tether.calls.Call
 import xyz.t3500000.tether.calls.Calls
 import xyz.t3500000.tether.calls.Ringing
@@ -272,11 +274,15 @@ internal fun CallScreen(call: Call, page: CallPage, calls: Calls, onHide: () -> 
         call.full.value = tile?.key
     }
     var choosing by rememberSaveable { mutableStateOf(false) }
+    // Those of a group who aren't there: in a row as long as nobody is, and then behind the bell at the top.
+    val away = call.others?.away?.collectAsStateWithLifecycle()?.value.orEmpty()
+    val rows = others.isEmpty() && away.isNotEmpty() && !sideways() && LocalConfiguration.current.screenHeightDp >= 540
+    var belling by rememberSaveable(call) { mutableStateOf(false) }
     var setting by remember(call) { mutableStateOf<Setting?>(null) }
     val volume = { tile: Tile, beside: Rect -> setting = Setting(tile.key, beside) }
     val corner = page.corner
     // With pictures to look at, everything else gets out of the way after a moment; not for someone who has it read out.
-    val hides = (full != null || pictures && others.isNotEmpty()) && !choosing && setting == null && !readAloud()
+    val hides = (full != null || pictures && others.isNotEmpty()) && !choosing && !belling && setting == null && !readAloud()
     val used = listOf(call.microphone, call.camera, call.speaker, call.sharing, Volumes.deafened).map { it.collectAsStateWithLifecycle().value }
     LaunchedEffect(hides, controls, used, fullKey, corner.right, corner.low) {
         if (!hides) {
@@ -311,6 +317,8 @@ internal fun CallScreen(call: Call, page: CallPage, calls: Calls, onHide: () -> 
         listOf(PackageManager.FEATURE_CAMERA, PackageManager.FEATURE_CAMERA_FRONT).all(context.packageManager::hasSystemFeature)
     }
     val turn = { calls.switchCamera() }.takeIf { camera && twoCameras }
+    // Whoever it rings for pulls at the line. In a group, that's only once somebody is rung.
+    val waited = mates.firstOrNull { it.away && (call.dm || away.any(Away::rings)) }?.id
     // Where everybody is, also once there's something else to see for a while.
     val line = rememberCallLine(call)
     val strip = rememberCallLine(call, thick = 3.2f)
@@ -336,10 +344,18 @@ internal fun CallScreen(call: Call, page: CallPage, calls: Calls, onHide: () -> 
                     val waits = pictures && now.shapes.keys.none { it != mates.last().id }
                     // Under a shared screen there's no room for it on your own picture.
                     val turns = turn.takeIf { !pictures && screen != null && yours != null }
-                    Head(call, onHide, onMessage, over = pictures, titled = !waits, turns)
+                    Head(call, onHide, onMessage, over = pictures, titled = !waits, turns, belling, { belling = true }.takeIf { !rows && away.isNotEmpty() })
                 },
                 notes = { Notes(call, calls, tiles, pictures) },
-                buttons = { buttons(!sideways()) },
+                buttons = {
+                    Column {
+                        val missing = call.others
+                        if (rows && missing != null) {
+                            UpTo(1.35f) { AwayRow(tether, missing, away, over = pictures, Modifier.padding(bottom = 18.dp), calls::ring) }
+                        }
+                        buttons(!sideways())
+                    }
+                },
             ) { above, below ->
                 Crossfade(pictures, animationSpec = tween(250), label = "pictures") { pictured ->
                     if (pictured) {
@@ -347,7 +363,7 @@ internal fun CallScreen(call: Call, page: CallPage, calls: Calls, onHide: () -> 
                         UpTo(1.35f) {
                             CallPictures(
                                 tether, room, page.stage, mates, cameras, large?.id, screen, corner, above + if (quiet) 4.dp else 6.dp,
-                                if (quiet) (edge - 8.dp).coerceAtLeast(12.dp) else below + 6.dp, quiet, nameless = call.dm, call::loudness,
+                                if (quiet) (edge - 8.dp).coerceAtLeast(12.dp) else below + 6.dp, quiet, nameless = call.dm, rings = waited != null, call::loudness,
                                 PictureActions({ controls = !controls }, show, volume, turn),
                             )
                         }
@@ -360,8 +376,8 @@ internal fun CallScreen(call: Call, page: CallPage, calls: Calls, onHide: () -> 
                                 val rest = Modifier.weight(1f).fillMaxWidth()
                                 val everybody: @Composable (Modifier, Boolean) -> Unit = { modifier, low ->
                                     CallLine(
-                                        tether, if (low) strip else line, mates, modifier, room, yours, low, loudness = call::loudness,
-                                        onVolume = volume, onTurn = turn,
+                                        tether, if (low) strip else line, mates, modifier, room, yours, low, rings = waited,
+                                        loudness = call::loudness, onVolume = volume, onTurn = turn,
                                     )
                                 }
                                 if (screen != null && room != null) {
@@ -385,6 +401,7 @@ internal fun CallScreen(call: Call, page: CallPage, calls: Calls, onHide: () -> 
             else VolumeCard(calls, tile, now.beside) { setting = null }
         }
         if (choosing) OutputSheet(call, calls) { choosing = false }
+        call.others?.takeIf { belling }?.let { missing -> AwaySheet(tether, missing, calls::ring) { belling = false } }
     }
 }
 
@@ -440,6 +457,9 @@ private fun Head(
     /** Otherwise it's said elsewhere. */
     titled: Boolean,
     onTurn: (() -> Unit)?,
+    /** The list of who isn't there is open. */
+    belling: Boolean,
+    onBell: (() -> Unit)?,
 ) {
     val tiles by call.tiles.collectAsStateWithLifecycle()
     val dim = if (over) soft else Shade.dim
@@ -464,13 +484,14 @@ private fun Head(
             ) {
                 Icon(Sign.LockKeyhole, null, tint = dim, across = 13.dp)
                 Text(
-                    listOfNotNull(lasts?.let(::clock) ?: "Encrypted", people).joinToString(" · "), color = dim,
+                    listOfNotNull(lasts?.let(::clock) ?: if (call.dm) "Encrypted" else "End-to-end encrypted", people).joinToString(" · "), color = dim,
                     style = look(13.0).copy(fontFeatureSettings = "tnum"), maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
             }
         }
-        if (onTurn != null) HeadButton("Switch Camera", Sign.SwitchCamera, over, onTurn)
-        HeadButton("Message ${call.title}", Sign.MessageSquare, over, onMessage)
+        if (onTurn != null) HeadButton("Switch Camera", Sign.SwitchCamera, over, onClick = onTurn)
+        if (onBell != null) HeadButton("Ring Somebody", Sign.Bell, over, Hues.of(call.title).middle.takeIf { belling }, onBell)
+        HeadButton("Message ${call.title}", Sign.MessageSquare, over, onClick = onMessage)
     }
 }
 
@@ -481,9 +502,9 @@ private val soft = Color(0xFFE2DBCF)
 private const val THERE = 0.85f
 
 @Composable
-private fun HeadButton(title: String, sign: Sign, over: Boolean, onClick: () -> Unit) {
+private fun HeadButton(title: String, sign: Sign, over: Boolean, lit: Color? = null, onClick: () -> Unit) {
     Box(
-        Modifier.size(44.dp, 40.dp).clip(RoundedCornerShape(11.dp)).background(Shade.up.copy(alpha = if (over) THERE else 1f))
+        Modifier.size(44.dp, 40.dp).clip(RoundedCornerShape(11.dp)).background(lit ?: Shade.up.copy(alpha = if (over) THERE else 1f))
             .clickable(role = Role.Button, onClick = onClick),
         Alignment.Center,
     ) { Icon(sign, title) }

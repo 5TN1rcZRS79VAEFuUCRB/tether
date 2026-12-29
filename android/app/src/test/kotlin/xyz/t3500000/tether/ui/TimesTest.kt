@@ -40,6 +40,18 @@ class TimesTest {
     }
 
     @Test
+    fun howLongACallHasBeenGoingOn() {
+        fun after(minutes: Long, seconds: Long = 0) = goingFor((minutes * 60 + seconds) * 1000)
+        assertEquals("now", after(0))
+        assertEquals("now", after(0, 59))
+        assertEquals("1 min", after(1))
+        assertEquals("59 min", after(59, 59))
+        assertEquals("1 h", after(60))
+        assertEquals("1 h 1 min", after(61))
+        assertEquals("25 h 30 min", after(25 * 60 + 30))
+    }
+
+    @Test
     fun theYearIsTheOneThatIsNow() {
         Today.look(at(2027, 1, 1, 0, 1), false)
         assertTrue(Today.sameYear(at(2027, 12, 31, 23)))

@@ -31,6 +31,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import xyz.t3500000.tether.calls.Calls
 import xyz.t3500000.tether.core.Account
 import xyz.t3500000.tether.core.ClientConfig
@@ -39,6 +40,7 @@ import xyz.t3500000.tether.core.Draft
 import xyz.t3500000.tether.core.Event
 import xyz.t3500000.tether.core.EventListener
 import xyz.t3500000.tether.core.NotificationContent
+import xyz.t3500000.tether.core.OngoingCall
 import xyz.t3500000.tether.core.PendingLink
 import xyz.t3500000.tether.core.TetherClient
 import xyz.t3500000.tether.core.accountExists
@@ -52,6 +54,9 @@ import xyz.t3500000.tether.ui.Today
 
 /** Older than this when it arrives, a message piled up while Tether was closed. */
 private const val PILED_UP_MS = 60_000L
+
+/** How long "Join" on a notification waits to hear whether the call still goes on. */
+private const val ASK_FIRST_MS = 3_000L
 
 /** Bigger photos (in bytes) aren't fetched for a notification. */
 private val PHOTO_LIMIT = 12_000_000uL
@@ -184,6 +189,9 @@ class Tether(private val app: Application) {
     /** "Call Back" was, on a missed one: the conversation, and whether with video. */
     val callRequest = MutableStateFlow<Pair<String, Boolean>?>(null)
 
+    /** "Join" was, on one that somebody started in this group. */
+    val joinRequest = MutableStateFlow<String?>(null)
+
     data class Answer(val conversationId: String, val callId: String, val video: Boolean)
 
     val foreground: Boolean
@@ -278,7 +286,7 @@ class Tether(private val app: Application) {
                 if (showing(announcement.conversationId)) return
                 // Opening Tether fetches what piled up; the list shows that already.
                 if (foreground && System.currentTimeMillis() - announcement.at >= PILED_UP_MS) return
-                notifications.announce(announcement)
+                notifications.announce(announcement, free = calls.active.value == null)
             }
             is Event.AnnouncementChanged -> notifications.change(event.announcement)
             is Event.AnnouncementGone -> notifications.withdraw(event.conversationId, event.id)
@@ -352,6 +360,14 @@ class Tether(private val app: Application) {
             Log.w("Tether", "couldn't send everything yet", error)
             false
         }
+    }
+
+    /** The call to join in this group. Tether may have slept, and it be over: that's found out first, unless it takes long. */
+    suspend fun callIn(conversationId: String): OngoingCall? {
+        val client = awaitClient() ?: return null
+        val asked = scope.launch { runCatching { client.sync() } }
+        withTimeoutOrNull(ASK_FIRST_MS) { asked.join() }
+        return runCatching { client.conversation(conversationId).ongoingCall }.getOrNull()
     }
 
     /** Several things to do one after another: all of them, also when the screen that asked is left meanwhile. */

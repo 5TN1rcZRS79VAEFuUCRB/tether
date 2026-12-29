@@ -271,6 +271,8 @@ internal fun CallPictures(
     quiet: Boolean,
     /** Whose picture it is goes without saying: there's nobody else. */
     nameless: Boolean,
+    /** Somebody who isn't there is being rung. */
+    rings: Boolean,
     loudness: (Tile) -> Float,
     actions: PictureActions,
 ) {
@@ -375,7 +377,7 @@ internal fun CallPictures(
                 }
                 val yours = places.people.last()
                 if (!waits && yours.kind == PaneKind.FILLING) Name(stage, you, yours, quiet, nameless = false, corner, size, display, null)
-                if (waits) Waiting(tether, mates.first(), Modifier.align(Alignment.TopCenter).padding(top = above))
+                if (waits) Waiting(tether, mates.first(), rings, Modifier.align(Alignment.TopCenter).padding(top = above))
             }
         }
     }
@@ -811,12 +813,12 @@ private fun BoxScope.Shades(shown: Boolean, above: Dp, below: Dp, modifier: Modi
 
 /** Whom you're calling, while you see yourself. */
 @Composable
-private fun Waiting(tether: Tether, mate: CallMate, modifier: Modifier) {
+private fun Waiting(tether: Tether, mate: CallMate, rings: Boolean, modifier: Modifier) {
     val still = Looks.still
     val pull = remember { Animatable(0f) }
-    LaunchedEffect(still, mate.away) {
+    LaunchedEffect(still, rings) {
         // Somebody pulls at the line.
-        while (mate.away && !still) {
+        while (rings && !still) {
             pull.animateTo(
                 0f,
                 keyframes {

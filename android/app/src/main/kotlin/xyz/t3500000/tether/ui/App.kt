@@ -1,6 +1,7 @@
 package xyz.t3500000.tether.ui
 
 import android.Manifest
+import android.content.Context
 import android.content.res.Configuration
 import android.os.Build
 import androidx.activity.compose.PredictiveBackHandler
@@ -52,6 +53,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
@@ -63,6 +65,7 @@ import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.semantics.Role
@@ -76,6 +79,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import xyz.t3500000.tether.Tether
@@ -101,6 +105,7 @@ import xyz.t3500000.tether.look.Sign
 import xyz.t3500000.tether.look.SignButton
 import xyz.t3500000.tether.look.TetherTheme
 import xyz.t3500000.tether.look.look
+import xyz.t3500000.tether.toast
 
 @Composable
 fun App(tether: Tether) {
@@ -117,12 +122,26 @@ fun App(tether: Tether) {
         tether.answerRequest.value = null
         askForCall(request.video) { tether.calls.join(request.conversationId, request.callId, request.video) }
     }
-    val callBack by tether.callRequest.collectAsStateWithLifecycle()
-    LaunchedEffect(callBack) {
-        val (conversation, video) = callBack ?: return@LaunchedEffect
-        tether.callRequest.value = null
-        tether.awaitClient() ?: return@LaunchedEffect
-        if (tether.calls.active.value == null) askForCall(video) { tether.calls.start(conversation, video) }
+    // Pressed on a notification. Tether may only just have been started by that: its account has to be open first.
+    val context = LocalContext.current
+    val ask by rememberUpdatedState(askForCall)
+    LaunchedEffect(Unit) {
+        tether.callRequest.filterNotNull().collect { (conversation, video) ->
+            tether.callRequest.value = null
+            tether.awaitClient() ?: return@collect
+            if (!inACall(tether, conversation, context)) ask(video) { tether.calls.start(conversation, video) }
+        }
+    }
+    LaunchedEffect(Unit) {
+        tether.joinRequest.filterNotNull().collect { conversation ->
+            tether.joinRequest.value = null
+            val going = tether.callIn(conversation)
+            when {
+                inACall(tether, conversation, context) -> Unit
+                going == null -> toast(context, "The call is over.")
+                else -> ask(false) { tether.calls.join(conversation, going.callId, false) }
+            }
+        }
     }
     // Calls cover everything, and leave the chat as it was underneath.
     // "Back to Chat" tucks the call into a bar above the app, and the bar
@@ -159,20 +178,12 @@ fun App(tether: Tether) {
                         tether,
                         signedIn,
                         onCall = { conversation, video ->
-                            // One call at a time: show the one going on.
-                            val active = tether.calls.active.value
-                            if (active != null) {
-                                active.hidden.value = false
-                            } else {
+                            if (!inACall(tether, conversation, context)) {
                                 askForCall(video) { tether.calls.start(conversation, video) }
                             }
                         },
                         onJoin = { conversation, call, video ->
-                            // Already on a call: show it.
-                            val active = tether.calls.active.value
-                            if (active != null) {
-                                active.hidden.value = false
-                            } else {
+                            if (!inACall(tether, conversation, context)) {
                                 askForCall(video) { tether.calls.join(conversation, call, video) }
                             }
                         },
@@ -202,6 +213,14 @@ fun App(tether: Tether) {
         SmallWindow(tether, current, shrunk)
     }
     }
+}
+
+/** One call at a time: this shows the one going on, if there's any. */
+private fun inACall(tether: Tether, wanted: String, context: Context): Boolean {
+    val active = tether.calls.active.value ?: return false
+    active.hidden.value = false
+    if (active.conversationId != wanted) toast(context, "Leave the current call first.")
+    return true
 }
 
 /**

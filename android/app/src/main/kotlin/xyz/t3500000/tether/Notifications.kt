@@ -71,6 +71,8 @@ class Notifications(
     private var alertedAt = 0L
     /** When a chat was last answered from its notification. */
     private val answered = HashMap<String, Long>()
+    /** The groups with a call to join that says so, and what the core calls that. Only touched by the work, too. */
+    private val started = HashMap<String, String>()
 
     private class Chat(
         val key: String,
@@ -159,15 +161,18 @@ class Notifications(
 
     // Messages.
 
-    fun announce(announcement: Announcement) {
+    /** [free]: not in a call, so that another can be joined. */
+    fun announce(announcement: Announcement, free: Boolean) {
         when (val kind = announcement.kind) {
             is AnnouncementKind.MissedCall -> missedCall(
                 announcement.conversationId,
                 announcement.title.takeIf { announcement.senderUserId.isNotEmpty() },
                 announcement.text,
                 video = kind.video,
+                free = free,
                 at = announcement.at,
             )
+            is AnnouncementKind.CallStarted -> if (announcement.senderUserId.isEmpty()) message(announcement) else started(announcement, free)
             AnnouncementKind.Reaction -> if (announcement.senderUserId.isEmpty()) message(announcement) else reaction(announcement)
             AnnouncementKind.Message, AnnouncementKind.Request -> message(announcement)
             AnnouncementKind.NotSent -> notSent(announcement)
@@ -211,9 +216,10 @@ class Notifications(
         chat.changed = true
     }
 
-    /** It was deleted or taken back. */
+    /** It was deleted or taken back, or it's a call that's over. */
     fun withdraw(conversationId: String, id: String) = later {
         manager.cancel(reactionTag(conversationId, id), REACTION_ID)
+        if (started[conversationId] == id) clearStarted(conversationId)
         remove { it.conversation == conversationId && it.id == id }
     }
 
@@ -234,12 +240,21 @@ class Notifications(
     }
 
     /** They're in a call there now. */
-    fun clearMissed(conversationId: String) = later { cancel(conversationId, MISSED_ID) }
+    fun clearCalls(conversationId: String) = later {
+        cancel(conversationId, MISSED_ID)
+        clearStarted(conversationId)
+    }
+
+    private fun clearStarted(conversationId: String) {
+        started -= conversationId
+        manager.cancel(conversationId, STARTED_ID)
+    }
 
     /** The chat was opened. */
     fun clearMessages(conversationId: String) = later {
         remove { it.conversation == conversationId }
         cancel(conversationId, MISSED_ID)
+        clearStarted(conversationId)
         manager.activeNotifications
             .filter { it.id == REACTION_ID && it.tag.orEmpty().startsWith(reactionTag(conversationId, "")) }
             .forEach { manager.cancel(it.tag, REACTION_ID) }
@@ -249,17 +264,19 @@ class Notifications(
     fun clearRead(isRead: (String) -> Boolean) = later {
         val read = chats.values.flatMap { it.lines }.map { it.conversation }.distinct().filter(isRead)
         if (read.isNotEmpty()) remove { it.conversation in read }
+        started.keys.filter(isRead).forEach(::clearStarted)
     }
 
     /** One was swiped away. */
     fun dismissed() = later { summarize() }
 
     /** Whether some are up that nobody has looked at yet. */
-    fun any() = manager.activeNotifications.any { it.id in MESSAGE_ID..BEHIND_ID }
+    fun any() = manager.activeNotifications.any { it.id in MESSAGE_ID..STARTED_ID }
 
     /** After this, none show what the settings say to hide. */
     fun forget() = later {
         remove { true }
+        started.keys.toList().forEach(::clearStarted)
         ShortcutManagerCompat.removeAllDynamicShortcuts(context)
     }
 
@@ -456,6 +473,9 @@ class Notifications(
 
     /** What was showing when Android ended Tether: new messages go under those. */
     private fun recover() {
+        manager.activeNotifications.filter { it.id == STARTED_ID }.forEach {
+            started[it.tag.orEmpty()] = it.notification.extras.getString(EXTRA_ID).orEmpty()
+        }
         for (up in manager.activeNotifications.filter { it.id == MESSAGE_ID && it.tag != null }) {
             val notification = up.notification
             val at = notification.`when`
@@ -600,6 +620,27 @@ class Notifications(
 
     fun stopRinging() = manager.cancel(INCOMING_ID)
 
+    /** Somebody started one in a group, for whoever wants to join. It's there until that's over. */
+    private fun started(announcement: Announcement, free: Boolean) = later {
+        val group = announcement.conversationId
+        val notification = builder(MESSAGES, alert = true)
+            .setContentTitle(announcement.title)
+            .setContentText(announcement.text)
+            .setLargeIcon(faces.of(announcement.senderUserId, announcement.senderUsername))
+            .setColor(hue(announcement.title).line.toArgb())
+            .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+            // Only its chat: nobody is heard by surprise.
+            .setContentIntent(open(group))
+            .setWhen(announcement.at)
+            // As loud or quiet as Android was told that this chat should be.
+            .setShortcutId(group)
+            .addExtras(Bundle().apply { putString(EXTRA_ID, announcement.id) })
+        if (free) notification.addAction(joinAction(group))
+        started[group] = announcement.id
+        alertedAt = SystemClock.elapsedRealtime()
+        post(group, STARTED_ID, notification.build())
+    }
+
     /** Who a call that's going on is with: that's what its notification shows. [id]: whose picture. */
     fun ongoing(notification: NotificationCompat.Builder, title: String, id: String?): Person {
         notification.setColor(hue(title).line.toArgb())
@@ -610,7 +651,14 @@ class Notifications(
         Person.Builder().setName(name).setIcon(IconCompat.createWithBitmap(face)).setImportant(true).build()
 
     /** [who]: null when the settings say not to tell. */
-    fun missedCall(conversationId: String, who: String?, text: String, video: Boolean, at: Long = System.currentTimeMillis()) = later {
+    fun missedCall(
+        conversationId: String,
+        who: String?,
+        text: String,
+        video: Boolean,
+        free: Boolean,
+        at: Long = System.currentTimeMillis(),
+    ) = later {
         val conversation = conversation(conversationId)
         val before = manager.activeNotifications.firstOrNull { it.id == MISSED_ID && it.tag == conversationId }?.notification
         val times = (before?.extras?.getInt(EXTRA_TIMES) ?: 0) + 1
@@ -632,6 +680,9 @@ class Notifications(
                 val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
                 notification.addAction(R.drawable.ic_notification, "Call Back", PendingIntent.getActivity(context, conversationId.hashCode(), call, flags))
                 notification.addAction(replyAction(conversationId, "Message"))
+            } else if (free && conversation.ongoingCall != null) {
+                // It's still going on without them.
+                notification.addAction(joinAction(conversationId))
             }
         }
         post(conversationId, MISSED_ID, notification.build())
@@ -651,6 +702,19 @@ class Notifications(
             .setSemanticAction(NotificationCompat.Action.SEMANTIC_ACTION_REPLY)
             .setShowsUserInterface(false)
             .setAllowGeneratedReplies(true)
+            // Not by whoever picked the phone up.
+            .setAuthenticationRequired(true)
+            .build()
+    }
+
+    private fun joinAction(conversationId: String): NotificationCompat.Action {
+        val intent = PendingIntent.getActivity(
+            context, conversationId.hashCode(),
+            MainActivity.opened(context, ACTION_JOIN).putExtra(EXTRA_CONVERSATION, conversationId),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        return NotificationCompat.Action.Builder(R.drawable.ic_notification, "Join", intent)
+            .setSemanticAction(NotificationCompat.Action.SEMANTIC_ACTION_CALL)
             // Not by whoever picked the phone up.
             .setAuthenticationRequired(true)
             .build()
@@ -709,8 +773,10 @@ class Notifications(
         private const val REACTION_ID = 13
         private const val SUMMARY_ID = 14
         private const val BEHIND_ID = 15
+        private const val STARTED_ID = 16
         const val ACTION_OPEN = "xyz.t3500000.tether.OPEN"
         const val ACTION_CALL = "xyz.t3500000.tether.CALL"
+        const val ACTION_JOIN = "xyz.t3500000.tether.JOIN"
         const val ACTION_RINGING = "xyz.t3500000.tether.RINGING"
         const val ACTION_ANSWER = "xyz.t3500000.tether.ANSWER"
         const val ACTION_SHOW_CALL = "xyz.t3500000.tether.SHOW_CALL"

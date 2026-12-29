@@ -96,6 +96,8 @@ internal data class CallMate(
     val you: Boolean = false,
     /** Hanging on dots. */
     val away: Boolean = false,
+    /** Without their colours, as they're missing. A group isn't. */
+    val pale: Boolean = away,
     val muted: Boolean = false,
     /** Hearing nobody. Known only of you. */
     val deafened: Boolean = false,
@@ -126,7 +128,7 @@ internal fun matesOf(call: Call, calls: Calls): List<CallMate> {
             tile.name, Hues.of(tile.name), tile.userId, tile = tile, muted = tile.muted, sharing = tile.identity in sharing,
             said = if (tile.undecryptable) "Can't decrypt" else tile.trouble,
         )
-    }.ifEmpty { listOf(CallMate(chat ?: call.conversationId, call.title, Hues.of(call.title), chat, away = true, said = status)) }
+    }.ifEmpty { listOf(CallMate(chat ?: call.conversationId, call.title, Hues.of(call.title), chat, away = true, pale = call.dm, said = status)) }
     val own = people.firstOrNull { it.local }
     return others + CallMate(
         "you", "You", LocalMine.current, me?.userId, me?.username ?: "You", own, you = true, muted = !microphone, deafened = deafened,
@@ -347,13 +349,13 @@ private fun Person(
             val ring = if (strip) 5.2f else 9f
             Avatar(
                 mate.called, max(seat.width - 2 * ring, 1f).dp, rememberPicture(tether, mate.picture),
-                if (mate.away) Modifier.graphicsLayer { alpha = 0.5f; colorFilter = faded } else Modifier,
+                if (mate.pale) Modifier.graphicsLayer { alpha = 0.5f; colorFilter = faded } else Modifier,
             )
         }
     }
 }
 
-private val faded = ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(0.15f) })
+internal val faded = ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(0.15f) })
 
 /** For a screen reader. Not that they're talking: it would say so again and again, while they do. */
 internal val CallMate.state

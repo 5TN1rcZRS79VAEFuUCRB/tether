@@ -541,12 +541,13 @@ fun Chat(
         // Nobody touches it while they listen or talk.
         (if (Playback.voicePlaying || recorder != null) Modifier.keepScreenOn() else Modifier).fillMaxSize().background(Shade.ground),
     ) {
-        // What the others are on without you.
-        val going = (messages.firstOrNull { it.body is MessageBody.Call }?.body as? MessageBody.Call)?.takeIf { !it.ended && it.callId != inCall }
+        // What the others are on without you. A group's is joined with the microphone only, whatever it began as.
+        val going = current?.ongoingCall?.callId?.takeIf { it != inCall }
+        val filmed = !group && (messages.firstOrNull { it.body is MessageBody.Call }?.body as? MessageBody.Call)?.video == true
         Head(tether, current, if (typing.isEmpty()) null else typingText(typing, group), hue, beside, onBack, onDetails) {
             if (!active) return@Head
             if (going != null) {
-                MainButton("Join Call", Modifier.padding(horizontal = 6.dp), Sign.Phone, hue, small = true) { onJoin(going.callId, going.video) }
+                MainButton("Join Call", Modifier.padding(horizontal = 6.dp), Sign.Phone, hue, small = true) { onJoin(going, filmed) }
             } else {
                 Box(
                     Modifier.size(44.dp).padding(2.dp).clip(RoundedCornerShape(11.dp)).background(hue.middle)

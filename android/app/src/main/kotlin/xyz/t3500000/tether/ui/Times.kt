@@ -93,6 +93,13 @@ fun minutesSoFar(milliseconds: Long): String? {
     return listOfNotNull(count(minutes / 60, "hour"), count(minutes % 60, "minute")).joinToString(" ").ifEmpty { null }
 }
 
+/** For the list of chats: how long a call has been going on by now, like "4 min". */
+fun goingFor(milliseconds: Long): String {
+    val minutes = milliseconds / 60_000
+    val (hours, more) = minutes / 60 to minutes % 60
+    return if (minutes == 0L) "now" else listOfNotNull("$hours h".takeIf { hours > 0 }, "$more min".takeIf { more > 0 }).joinToString(" ")
+}
+
 /** For the line between days in a chat. */
 fun dayName(context: Context, milliseconds: Long): String {
     val days = Today.since(milliseconds)

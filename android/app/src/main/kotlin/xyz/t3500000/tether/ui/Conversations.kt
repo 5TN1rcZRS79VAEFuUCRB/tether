@@ -56,6 +56,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -83,6 +84,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.text
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -93,9 +95,12 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.coerceAtLeast
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.LifecycleStartEffect
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import java.io.ByteArrayOutputStream
 import kotlin.math.abs
 import kotlinx.coroutines.Dispatchers
@@ -268,7 +273,7 @@ fun Conversations(
                     items(found, key = { it.id }) { conversation ->
                         val picture = rememberPicture(tether, pictureId(conversation))
                         val left = conversation.state == ConversationState.LEFT
-                        val unread = conversation.unread > 0u || conversation.markedUnread
+                        val unread = conversation.news > 0u || conversation.markedUnread
                         SwipedRow(
                             Hues.of(conversation.title),
                             // Accepting a request comes first.
@@ -457,7 +462,7 @@ private fun ChatSheet(
         Bunch(note = note) {
             // Accepting a request comes first.
             if (conversation.state == ConversationState.ACTIVE) {
-                if (conversation.unread > 0u || conversation.markedUnread) {
+                if (conversation.news > 0u || conversation.markedUnread) {
                     RowButton("Mark as Read", Sign.MessageSquareCheck) { close(onRead) }
                 } else {
                     RowButton("Mark as Unread", Sign.MessageSquareDot) { close(onUnread) }
@@ -617,14 +622,16 @@ private fun ConversationRow(
     onClick: () -> Unit,
 ) {
     val hue = Hues.of(conversation.title)
-    val unread = conversation.unread > 0u || conversation.markedUnread
-    val call = conversation.ongoingCall.takeIf { conversation.state == ConversationState.ACTIVE }
+    val news = conversation.news
+    val unread = news > 0u || conversation.markedUnread
+    val call = conversation.callNow
     val lit = call != null || selected
     val quiet = if (lit) hue.soft else Shade.faint
     // Beside very large text nothing else fits.
     val large = LocalDensity.current.fontScale >= 1.6f
     val time: @Composable () -> Unit = {
-        Text(briefTime(LocalContext.current, conversation.lastActivity), color = quiet, style = look(12.0), maxLines = 1)
+        if (call != null) CallTime(call.since, quiet)
+        else Text(briefTime(LocalContext.current, conversation.lastActivity), color = quiet, style = look(12.0), maxLines = 1)
     }
     Row(
         Modifier.fillMaxWidth().clip(rowShape).background(if (lit) hue.middle else Color.Transparent)
@@ -642,22 +649,28 @@ private fun ConversationRow(
                         style = look(16.0, FontWeight.SemiBold).writtenInLine, maxLines = 1, overflow = TextOverflow.Ellipsis,
                     )
                     if (conversation.muted) Icon(Sign.BellOff, "Muted", tint = quiet, across = 14.dp)
+                    if (!large && call != null) time()
                 }
-                if (!large) Box(Modifier.padding(start = 8.dp)) { time() }
+                if (!large && call == null) Box(Modifier.padding(start = 8.dp)) { time() }
             }
             Row(Modifier.heightIn(min = 20.dp), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
-                val colour = if (unread) Shade.ink else if (lit) hue.soft else Shade.dim
-                val (text, signs) = lastWords(conversation, typing, draft, hue, colour)
-                Text(
-                    text, Modifier.weight(1f), colour,
-                    style = look(14.0).writtenInLine, maxLines = if (large) 2 else 1, overflow = TextOverflow.Ellipsis, inlineContent = signs,
-                )
+                if (call != null) {
+                    val says = if (joined) "You're in this call" else call.words ?: "There's a call"
+                    Text(says, Modifier.weight(1f), hue.line, style = look(14.0), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                } else {
+                    val colour = if (unread) Shade.ink else if (lit) hue.soft else Shade.dim
+                    val (text, signs) = lastWords(conversation, typing, draft, hue, colour)
+                    Text(
+                        text, Modifier.weight(1f), colour,
+                        style = look(14.0).writtenInLine, maxLines = if (large) 2 else 1, overflow = TextOverflow.Ellipsis, inlineContent = signs,
+                    )
+                }
                 if (conversation.pinned) Icon(Sign.Pin, "Pinned", tint = quiet, across = 14.dp)
                 // Quieter for a muted chat.
                 val loud = hue.takeIf { !conversation.muted }
                 if (conversation.mentioned) Count("@", hue, "Someone mentioned you")
-                if (conversation.unread > 0u) {
-                    val count = if (conversation.unread > 99u) "99+" else conversation.unread.toString()
+                if (news > 0u) {
+                    val count = if (news > 99u) "99+" else news.toString()
                     Count(count, loud, "$count unread")
                 } else if (conversation.markedUnread) {
                     Box(
@@ -668,8 +681,32 @@ private fun ConversationRow(
             }
             if (large) time()
         }
-        if (call != null) MainButton(if (joined) "Return" else "Join", hue = hue, small = true) { onJoin(call) }
+        if (call != null) MainButton(if (joined) "Return" else "Join", hue = hue, small = true) { onJoin(call.callId) }
     }
+}
+
+/** The call that's going on in it, if it's yours to join. */
+private val Conversation.callNow get() = ongoingCall.takeIf { state == ConversationState.ACTIVE }
+
+/** How much is unread. That a call began isn't counted while it goes on: the list says so by itself. */
+private val Conversation.news get() = if (callNow?.unread == true && unread > 0u) unread - 1u else unread
+
+/** For how long a call has been going on, minute by minute. */
+@Composable
+private fun CallTime(since: Long, colour: Color) {
+    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(since, lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                now = System.currentTimeMillis()
+                delay(60_050 - (now - since).mod(60_000L))
+            }
+        }
+    }
+    val lasts = (now - since).coerceAtLeast(0)
+    val says = minutesSoFar(lasts)?.let { "for $it" } ?: "just now"
+    Text(goingFor(lasts), Modifier.clearAndSetSemantics { text = AnnotatedString(says) }, colour, style = look(13.0), maxLines = 1)
 }
 
 /** The second line of a chat in the list: what's going on in it, or what was said last. */
