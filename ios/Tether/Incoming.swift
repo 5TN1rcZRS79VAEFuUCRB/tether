@@ -151,7 +151,7 @@ struct CallWay {
     /// Whether the server sends that way, too. It may go on with another one
     /// for some seconds.
     private(set) var comes = false
-    /// Whether the iPhone had an address there when it was last asked.
+    /// Whether one of them has been the iPhone's.
     private var had = false
 
     /// What's counted before that isn't known to be about this one.
@@ -177,13 +177,13 @@ struct CallWay {
         own.keys.contains { $0.hasPrefix("pdp_ip") && goes(over: $0, own) }
     }
 
-    /// Whether the iPhone has lost the address it goes from since it was last
-    /// asked: then nothing gets through there any more. A way over a relay has
-    /// none of the iPhone's to begin with.
+    /// Whether the iPhone has lost the address it goes from: then nothing gets
+    /// through there any more. A way over a relay has none of the iPhone's to
+    /// begin with.
     mutating func ended(_ own: [String: Set<String>] = Self.addresses()) -> Bool {
         if own.isEmpty { return false }
         let has = own.keys.contains { goes(over: $0, own) }
-        defer { had = has }
+        had = had || has
         return had && !has
     }
 
@@ -230,6 +230,8 @@ final class Incoming {
     /// Until the call can go on in the one in use. Once it was taken there, it
     /// isn't again before the iPhone changes its network.
     private var moving: Task<Void, Never>?
+    /// Whether that's because the call's own address is gone.
+    private var lost = false
     /// LiveKit takes one wish after the other.
     private var asking: Task<Void, Never>?
     /// The last word to the others, as long as it's on its way.
@@ -283,19 +285,27 @@ final class Incoming {
     /// again that was too weak at first, and mobile data goes to sleep after a
     /// while. So the call is taken there once it's good enough, also one that
     /// began in front of the house.
+    ///
+    /// When the call's own address is gone, WebRTC goes another way after some
+    /// seconds. Connecting anew is faster, but not in a bad network: LiveKit
+    /// would soon give up what WebRTC still gets through there, and begin from
+    /// the start.
     private func keepUp() {
         let path = networks.currentPath
         guard path.status == .satisfied else { return }
         follow()
-        // WebRTC would wait for answers that way for some more seconds.
-        if way.ended() { return connectAgain() }
-        guard moving == nil, way.goesOverMobileData(), let network = Self.inUse(path), network.type != .cellular,
+        if way.ended() != lost {
+            lost.toggle()
+            moving?.cancel()
+            moving = nil
+        }
+        guard moving == nil, shouldMove(lost), let network = Self.inUse(path), lost || network.type != .cellular,
               let server = room.connectedUrl.flatMap(URL.init(string:))
         else { return }
-        moving = Task { [weak self] in
-            while !Task.isCancelled, self?.staysOnMobileData() == true {
-                if await Self.carriesCalls(network, to: server) {
-                    if !Task.isCancelled, self?.staysOnMobileData() == true { self?.connectAgain() }
+        moving = Task { [weak self, lost] in
+            while !Task.isCancelled, self?.shouldMove(lost) == true {
+                if await Self.carriesCalls(network, to: server, atOnce: lost) {
+                    if !Task.isCancelled, self?.shouldMove(lost) == true { self?.connectAgain() }
                     return
                 }
                 try? await Task.sleep(for: .seconds(1))
@@ -305,20 +315,21 @@ final class Incoming {
         }
     }
 
-    private func staysOnMobileData() -> Bool {
+    private func shouldMove(_ lost: Bool) -> Bool {
         follow()
-        return way.goesOverMobileData()
+        return lost ? way.ended() : way.goesOverMobileData()
     }
 
     /// Whether the server answers over this network ten times in a row, within
-    /// three seconds, without a packet that gets lost or held up.
-    nonisolated static func carriesCalls(_ network: NWInterface?, to server: URL) async -> Bool {
+    /// three seconds, without a packet that gets lost or held up. When nobody
+    /// hears anybody meanwhile, it's five times, right after each other.
+    nonisolated static func carriesCalls(_ network: NWInterface?, to server: URL, atOnce: Bool = false) async -> Bool {
         let secure = !["ws", "http"].contains(server.scheme)
         guard let name = server.host(), let port = NWEndpoint.Port(rawValue: UInt16(clamping: server.port ?? (secure ? 443 : 80)))
         else { return false }
-        for _ in 1...10 {
+        for _ in 1...(atOnce ? 5 : 10) {
             guard await answers(.hostPort(host: .init(name), port: port), over: network) else { return false }
-            try? await Task.sleep(for: .milliseconds(300))
+            if !atOnce { try? await Task.sleep(for: .milliseconds(300)) }
             if Task.isCancelled { return false }
         }
         // Some networks let nobody through but say they do.

@@ -406,7 +406,8 @@ final class CallTests: XCTestCase {
         XCTAssertFalse(way.ended(both))
         XCTAssertFalse(way.ended([:]), "iOS didn't say")
         XCTAssertTrue(way.ended(house))
-        XCTAssertFalse(way.ended(house), "just once")
+        XCTAssertTrue(way.ended(house), "until WebRTC finds another one")
+        XCTAssertFalse(way.ended(both), "it's back")
 
         way.counted("b", at: 2e6, from: ["192.168.50.2"], received: 500)
         XCTAssertFalse(way.goesOverMobileData(both))
@@ -437,14 +438,15 @@ final class CallTests: XCTestCase {
     }
 
     func testANetworkThatCarriesCalls() async throws {
-        let there = try XCTUnwrap(URL(string: server))
-        // On a busy Mac, even that may take too long.
-        var carries = false
-        for _ in 1...10 where !carries { carries = await Incoming.carriesCalls(nil, to: there) }
-        XCTAssertTrue(carries, "ten answers in a row")
-        // Nobody's there.
-        let nowhere = await Incoming.carriesCalls(nil, to: try XCTUnwrap(URL(string: "ws://127.0.0.1:9")))
-        XCTAssertFalse(nowhere)
+        let there = try XCTUnwrap(URL(string: server)), nobody = try XCTUnwrap(URL(string: "ws://127.0.0.1:9"))
+        for atOnce in [false, true] {
+            // On a busy Mac, even that may take too long.
+            var carries = false
+            for _ in 1...10 where !carries { carries = await Incoming.carriesCalls(nil, to: there, atOnce: atOnce) }
+            XCTAssertTrue(carries, "it answers each time")
+            let nowhere = await Incoming.carriesCalls(nil, to: nobody, atOnce: atOnce)
+            XCTAssertFalse(nowhere)
+        }
     }
 
     func testTheServerAnswers() async throws {
