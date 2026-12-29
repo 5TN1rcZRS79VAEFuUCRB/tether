@@ -17,10 +17,14 @@ final class CallTests: XCTestCase {
     private var incoming: Incoming!
     private var filming: Task<Void, Never>?
     private var looking: Task<Void, Never>?
+    /// The friend says how much room they have.
+    private var asking: Task<Void, Never>?
     private var window: UIWindow!
     /// What `Incoming` has said so far.
     private var said: [CallCare] = []
     private var reconnected: [ReconnectMode] = []
+    /// What was said about voices, by whom, and how it was encrypted.
+    private var words: [(from: String, word: CallWord, encryption: EncryptionType)] = []
 
     func testAVideoIsNoBiggerThanItsShown() async throws {
         let video = try await callFrom(friendsKey: Self.key)
@@ -73,10 +77,7 @@ final class CallTests: XCTestCase {
 
     /// The line trembles with what's heard, and not with what the server says about it now and then.
     func testVoicesAreHeardAsTheyCome() async throws {
-        // Without a microphone and a loudspeaker: this Mac has none. The app waits for CallKit otherwise.
-        let sound = AudioManager.shared
-        try sound.setManualRenderingMode(true)
-        try sound.setEngineAvailability(.default)
+        let sound = try soundWithoutDevices()
         let own = Listening()
         sound.add(localAudioRenderer: own)
         defer { sound.remove(localAudioRenderer: own) }
@@ -101,6 +102,97 @@ final class CallTests: XCTestCase {
         try await waitFor("a hum") { own.loudness ?? 0 > 0.6 && theirs.loudness ?? 0 > 0.6 }
         filming?.cancel()
         try await waitFor("silence again") { own.loudness == 0 && theirs.loudness == 0 }
+    }
+
+    /// Somebody's line gets slow while you talk to them, and is quick again.
+    func testAVoiceIsAsBigAsThereIsRoomFor() async throws {
+        try await talk()
+        friendHasRoom(for: 12)
+        try await waitFor("the smallest voice") { self.sound?.targetBitrate == 12_000 }
+        let small = try await packet()
+        // Those who are told all the time what they've done already never settle down.
+        let told = said.compactMap(\.sound)
+        try await Task.sleep(for: .seconds(6))
+        XCTAssertEqual(said.compactMap(\.sound), told)
+        XCTAssertEqual(sound?.targetBitrate, 12_000)
+
+        friendHasRoom(for: 64)
+        try await waitFor("a bigger voice", within: 90) { self.sound?.targetBitrate ?? 0 >= 32_000 }
+        let big = try await packet()
+        // Three packets' sound is in each: 30 bytes of it, or at least 80.
+        XCTAssertLessThan(small, 150)
+        XCTAssertGreaterThan(big, 210)
+    }
+
+    /// LiveKit then publishes it by itself, before anybody has looked.
+    func testAVoiceStaysSmallInANewConnection() async throws {
+        try await talk()
+        friendHasRoom(for: 12)
+        try await waitFor("the smallest voice") { self.sound?.targetBitrate == 12_000 }
+        let before = try XCTUnwrap(sound?.id)
+        try await room.debug_simulate(scenario: .fullReconnect)
+        try await waitFor("the voice again") { self.sound.map { $0.id != before && $0.targetBitrate > 0 } ?? false }
+        XCTAssertEqual(reconnected, [.full])
+        // The friend may not have been heard again so far.
+        XCTAssertLessThanOrEqual(try XCTUnwrap(sound?.targetBitrate), 20_000)
+        try await waitFor("the smallest voice again") { self.sound?.targetBitrate == 12_000 }
+
+        // It has another sender now.
+        friendHasRoom(for: 64)
+        try await waitFor("a bigger voice", within: 90) { self.sound?.targetBitrate ?? 0 >= 32_000 }
+        let big = try await packet()
+        XCTAssertGreaterThan(big, 210)
+    }
+
+    func testBothSayHowBigVoicesMayBe() async throws {
+        try await talk()
+        try await waitFor("your word") { self.words.contains { $0.from == "me" } }
+        let yours = try XCTUnwrap(words.first { $0.from == "me" })
+        XCTAssertEqual(yours.word.topic, "tether.voice")
+        let kilobits = try JSONDecoder().decode([String: Int].self, from: yours.word.payload)
+        XCTAssertTrue([12, 20, 32, 64].contains(kilobits["voice"]), "\(kilobits)")
+        XCTAssertEqual(yours.encryption, .gcm)
+        // Nobody has to encrypt it.
+        let other = Room()
+        try await other.connect(url: server, token: token("other"))
+        try await say(12, in: other)
+        try await waitFor("the other's word") { self.words.contains { $0.from == "other" && $0.encryption == .none } }
+        await other.disconnect()
+    }
+
+    func testWhatGoesOutIsCounted() async throws {
+        try await talk()
+        let camera = await LocalVideoTrack.createBufferTrack(
+            source: .camera, options: BufferCaptureOptions(dimensions: .h720_169, fps: 15), reportStatistics: true
+        )
+        filming?.cancel()
+        filming = film(try XCTUnwrap(camera.capturer as? BufferCapturer))
+        try await room.localParticipant.publish(videoTrack: camera)
+        try await waitFor("the camera's bytes") { self.incoming.connection.videoBytesSent > 100_000 }
+        let connection = incoming.connection
+        XCTAssertEqual(connection.others, ["friend"])
+        XCTAssertFalse(connection.pair.isEmpty)
+        XCTAssertGreaterThan(connection.responsesReceived, 0)
+        XCTAssertGreaterThan(connection.availableOutgoingBitrate, 100_000)
+        // 50 a second, whatever they say.
+        let before = try XCTUnwrap(connection.sound)
+        try await waitFor("more of the voice") { self.sound?.packetsSent ?? 0 > before.packetsSent + 100 }
+        XCTAssertEqual(sound?.packetsMissed, 0)
+        let counted = try XCTUnwrap(camera.statistics?.outboundRtpStream.first).timestamp
+        XCTAssertEqual(counted / 1e6, Date.now.timeIntervalSince1970, accuracy: 10, "microseconds since 1970")
+    }
+
+    func testOnlyWhatIsCountedAfterwardsShowsASoundsNewSize() async throws {
+        let own = OwnSound { 64_000 }
+        let before = Date.now.timeIntervalSince1970 * 1e6
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertTrue(own.wasTold(before: before))
+        own.resize(28_000)
+        XCTAssertFalse(own.wasTold(before: before))
+        XCTAssertFalse(own.wasTold(before: Date.now.timeIntervalSince1970 * 1e6 - 1))
+        try await Task.sleep(for: .milliseconds(500))
+        XCTAssertTrue(own.wasTold(before: Date.now.timeIntervalSince1970 * 1e6))
+        XCTAssertNil(own.published, "nobody has published it")
     }
 
     /// Out of the house, from Wi-Fi to mobile data, and home again.
@@ -159,6 +251,7 @@ final class CallTests: XCTestCase {
     override func tearDown() async throws {
         filming?.cancel()
         looking?.cancel()
+        asking?.cancel()
         await friend?.disconnect()
         await room?.disconnect()
         try? AudioManager.shared.setEngineAvailability(.none)
@@ -181,18 +274,81 @@ final class CallTests: XCTestCase {
         room = Room(delegate: self, roomOptions: Calls.options(Calls.keys(Self.key, slot: 3)))
         incoming = Incoming(room)
         try await room.connect(url: server, token: token("me"))
-        looking = Task {
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(1))
-                said.append(incoming.look(undecryptable: []))
-            }
-        }
+        look()
         var video: RemoteVideoTrack?
         try await waitFor("the friend's camera") {
             video = self.room.remoteParticipants.values.first?.trackPublications.values.first?.track as? RemoteVideoTrack
             return video != nil
         }
         return try XCTUnwrap(video)
+    }
+
+    /// As often as the app does.
+    private func look() {
+        looking = Task {
+            while !Task.isCancelled {
+                let care = incoming.look(undecryptable: [])
+                said.append(care)
+                try? await Task.sleep(for: .milliseconds(care.soon ? 500 : 1500))
+            }
+        }
+    }
+
+    /// The friend is there, and hears you hum.
+    private func talk() async throws {
+        let sound = try soundWithoutDevices()
+        friend = Room(delegate: self, roomOptions: Calls.options(Calls.keys(Self.key, slot: 3)))
+        try await friend.connect(url: server, token: token("friend"))
+        room = Room(delegate: self, roomOptions: Calls.options(Calls.keys(Self.key, slot: 3)))
+        incoming = Incoming(room)
+        try await room.connect(url: server, token: token("me"))
+        look()
+        filming = hum(in: sound.mixer)
+        try await incoming.setMicrophone(enabled: true, captureOptions: .noProcessing)
+        try await waitFor("your voice") { self.come.packets > 0 }
+    }
+
+    /// This Mac has no microphone and no loudspeaker. The app waits for CallKit otherwise.
+    private func soundWithoutDevices() throws -> AudioManager {
+        try AudioManager.shared.setManualRenderingMode(true)
+        try AudioManager.shared.setEngineAvailability(.default)
+        return AudioManager.shared
+    }
+
+    /// The friend says so now and then: whoever has just come hasn't heard it.
+    private func friendHasRoom(for kilobits: Int) {
+        asking?.cancel()
+        asking = Task {
+            while !Task.isCancelled {
+                try? await say(kilobits, in: friend)
+                try? await Task.sleep(for: .seconds(1))
+            }
+        }
+    }
+
+    private func say(_ kilobits: Int, in room: Room) async throws {
+        let word = Data("{\"voice\":\(kilobits)}".utf8)
+        try await room.localParticipant.publish(data: word, options: DataPublishOptions(topic: "tether.voice", reliable: true))
+    }
+
+    /// Your own, as it goes out.
+    private var sound: CallSound? { incoming.connection.sound }
+
+    /// What has come of it at the friend's, without what's around the packets.
+    private var come: (packets: Double, bytes: Double) {
+        let voice = friend.remoteParticipants.values.first { $0.identity?.stringValue == "me" }?.trackPublications.values.first?.track
+        let counted = voice?.statistics?.inboundRtpStream.first
+        return (Double(counted?.packetsReceived ?? 0), Double(counted?.bytesReceived ?? 0))
+    }
+
+    /// How many bytes one of its packets has there just now.
+    private func packet() async throws -> Double {
+        // What was on its way is from before.
+        try await Task.sleep(for: .seconds(2))
+        let before = come
+        try await waitFor("more of your voice") { self.come.packets > before.packets + 100 }
+        let after = come
+        return (after.bytes - before.bytes) / (after.packets - before.packets)
     }
 
     private var server: String { ProcessInfo.processInfo.environment["TETHER_TEST_LIVEKIT"] ?? "" }
@@ -293,6 +449,17 @@ extension CallTests: RoomDelegate {
     }
 
     nonisolated func room(_ room: Room, participant: RemoteParticipant, didSubscribeTrack publication: RemoteTrackPublication) {
-        Task { @MainActor in incoming.subscribed(publication, of: participant) }
+        Task { @MainActor in if room === self.room { incoming.subscribed(publication, of: participant) } }
+    }
+
+    nonisolated func room(
+        _ room: Room, participant: RemoteParticipant?, didReceiveData data: Data, forTopic topic: String, encryptionType: EncryptionType
+    ) {
+        guard let identity = participant?.identity?.stringValue else { return }
+        let word = CallWord(topic: topic, payload: data)
+        Task { @MainActor in
+            words.append((identity, word, encryptionType))
+            if room === self.room { incoming.heard(word, from: identity) }
+        }
     }
 }

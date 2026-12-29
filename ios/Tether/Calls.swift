@@ -518,8 +518,9 @@ final class Calls: NSObject {
                 VideoParameters(dimensions: Dimensions(width: 320, height: 180), encoding: VideoEncoding(maxBitrate: 160_000, maxFps: 30)),
                 VideoParameters(dimensions: Dimensions(width: 640, height: 360), encoding: VideoEncoding(maxBitrate: 450_000, maxFps: 30)),
             ]),
-            // Fuller than the default (48 kbit/s), and without DTX, which
-            // thins quiet speech into comfort noise.
+            // Fuller than the default (48 kbit/s), if there's room for it
+            // (OwnSound), and without DTX, which thins quiet speech into
+            // comfort noise.
             defaultAudioPublishOptions: AudioPublishOptions(encoding: AudioEncoding(maxBitrate: 64_000), dtx: false),
             adaptiveStream: false, dynacast: true,
             encryptionOptions: EncryptionOptions(keyProvider: keys, encryptionType: .gcm),
@@ -561,11 +562,13 @@ final class Calls: NSObject {
             showStatus(call)
         }
         if call.over { return }
+        // On a slow line it takes a while until the microphone gets through,
+        // and the others can't wait for that to hear how big their voices may be.
+        Task { await lookAfter(call, room) }
         if call.microphone { await setMicrophone(call, on: true) }
         startCamera(call)
         applyVolumes()
         call.refresh()
-        Task { await lookAfter(call, room) }
     }
 
     private func showStatus(_ call: Call) {
@@ -703,9 +706,9 @@ final class Calls: NSObject {
         }
         call.microphone = on
         call.refresh()
-        guard let room = call.room, call.connected, !call.rejoining else { return }
+        guard let room = call.room, let incoming = call.incoming, call.connected, !call.rejoining else { return }
         do {
-            try await room.localParticipant.setMicrophone(enabled: on)
+            try await incoming.setMicrophone(enabled: on)
             if call.room === room { call.recording = on }
         } catch {
             // Back in the call, it's tried again.
@@ -845,20 +848,21 @@ final class Calls: NSObject {
         }
     }
 
-    /// Looks after what comes in, about as often as LiveKit counts it.
+    /// Looks after what comes in, and what goes out.
     private func lookAfter(_ call: Call, _ room: Room) async {
-        var looks = 0
+        var refreshed = Date.now
         while !call.over, call.room === room, let incoming = call.incoming {
-            try? await Task.sleep(for: .seconds(1))
-            if call.over || call.room !== room { return }
-            looks += 1
             let care = incoming.look(undecryptable: call.undecryptable)
             if call.tooSlow != care.tooSlow { call.tooSlow = care.tooSlow }
             for news in care.decryption {
                 if news.works { call.undecryptable.remove(news.identity) } else { call.undecryptable.insert(news.identity) }
             }
             // Now and then also in case LiveKit has kept something to itself.
-            if !care.decryption.isEmpty || looks.isMultiple(of: 3) { call.refresh() }
+            if !care.decryption.isEmpty || refreshed.timeIntervalSinceNow < -3 {
+                call.refresh()
+                refreshed = .now
+            }
+            try? await Task.sleep(for: .milliseconds(care.soon ? 500 : 1500))
         }
     }
 
@@ -1155,7 +1159,21 @@ extension Calls: RoomDelegate {
     }
 
     nonisolated func room(_ room: Room, participantDidConnect participant: RemoteParticipant) {
-        changed(room) { self.someoneCame($0) }
+        changed(room) { call in
+            call.incoming?.joined()
+            self.someoneCame(call)
+        }
+    }
+
+    /// How big the others want your voice. It doesn't show on the call's page.
+    nonisolated func room(
+        _ room: Room, participant: RemoteParticipant?, didReceiveData data: Data, forTopic topic: String, encryptionType: EncryptionType
+    ) {
+        guard let identity = participant?.identity?.stringValue else { return }
+        Task { @MainActor in
+            guard let active, active.room === room else { return }
+            active.incoming?.heard(CallWord(topic: topic, payload: data), from: identity)
+        }
     }
 
     nonisolated func room(_ room: Room, participantDidDisconnect participant: RemoteParticipant) {

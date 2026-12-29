@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 /// Some of WebRTC's switches, set as on the other systems. LiveKit sets its
 /// own just before it starts WebRTC, and has no way to add to them, so these
@@ -28,7 +29,7 @@ enum WebRTC {
     private(set) nonisolated(unsafe) static var hurried = 0
 
     /// Before anything of LiveKit's is used.
-    static func addSwitches() { _ = (added, hurrying) }
+    static func addSwitches() { _ = (added, hurrying, noticing) }
 
     private static let added: Void = {
         let selector = NSSelectorFromString("configureFieldTrials:")
@@ -82,4 +83,101 @@ enum WebRTC {
         }
         method_setImplementation(method, imp_implementationWithBlock(hurry))
     }()
+
+    /// Whose sound LiveKit is asked to publish right now.
+    @TaskLocal static var publishing: OwnSound?
+
+    /// On a slow line a voice has to get smaller while it's being sent, but
+    /// LiveKit gives nobody a way to its sender. So that's noticed as it's made,
+    /// and the sound begins as big as it's to be just then: also when LiveKit
+    /// publishes it once more by itself, after the connection was gone.
+    private static let noticing: Void = {
+        let selector = NSSelectorFromString("addTransceiverWithTrack:init:")
+        guard let connection = NSClassFromString("LKRTCPeerConnection"),
+              let method = class_getInstanceMethod(connection, selector),
+              has("LKRTCMediaStreamTrack", "kind"), has("LKRTCRtpTransceiverInit", "sendEncodings"),
+              has("LKRTCRtpTransceiver", "sender"), has("LKRTCRtpSender", "parameters", "setParameters:"),
+              has("LKRTCRtpParameters", "encodings"), has("LKRTCRtpEncodingParameters", "setMaxBitrateBps:")
+        else { return }
+        typealias Add = @convention(c) (NSObject, Selector, NSObject, NSObject) -> NSObject?
+        let add = unsafeBitCast(method_getImplementation(method), to: Add.self)
+        let notice: @convention(block) (NSObject, NSObject, NSObject) -> NSObject? = { connection, track, settings in
+            guard track.value(forKey: "kind") as? String == "audio", let own = OwnSound.of(track),
+                  let encoding = (settings.value(forKey: "sendEncodings") as? [NSObject])?.first
+            else { return add(connection, selector, track, settings) }
+            let bits = own.size()
+            encoding.setValue(bits, forKey: "maxBitrateBps")
+            let place = add(connection, selector, track, settings)
+            if let sender = place?.value(forKey: "sender") as? NSObject { own.goes(out: sender, with: bits) }
+            return place
+        }
+        method_setImplementation(method, imp_implementationWithBlock(notice))
+    }()
+
+    private static func has(_ name: String, _ selectors: String...) -> Bool {
+        guard let type = NSClassFromString(name) else { return false }
+        return selectors.allSatisfy { class_getInstanceMethod(type, NSSelectorFromString($0)) != nil }
+    }
+}
+
+/// One's own sound in a call, as WebRTC sends it.
+final class OwnSound: @unchecked Sendable {
+    private struct State {
+        /// What sends it. When it's published once more that's another one, and
+        /// for a moment there may be two.
+        let senders = NSHashTable<NSObject>.weakObjects()
+        /// The bits a second that it was published with.
+        var published: UInt32?
+        /// When WebRTC was told the last time how big it's to be.
+        var told = Date.distantPast
+    }
+
+    private nonisolated(unsafe) static var key = 0
+
+    /// Whoever asks WebRTC for something has to wait for it.
+    private let queue = DispatchQueue(label: "xyz.t3500000.tether.sound")
+    private let state = OSAllocatedUnfairLock(uncheckedState: State())
+
+    /// The bits a second to publish it with.
+    fileprivate let size: @Sendable () -> UInt32
+
+    init(size: @escaping @Sendable () -> UInt32) { self.size = size }
+
+    /// Whose sound this is. LiveKit takes the same track when it publishes it
+    /// once more.
+    fileprivate static func of(_ track: NSObject) -> OwnSound? {
+        if let own = WebRTC.publishing { objc_setAssociatedObject(track, &key, own, .OBJC_ASSOCIATION_RETAIN) }
+        return objc_getAssociatedObject(track, &key) as? OwnSound
+    }
+
+    fileprivate func goes(out sender: NSObject, with bits: UInt32) {
+        state.withLockUnchecked {
+            $0.senders.add(sender)
+            ($0.published, $0.told) = (bits, .now)
+        }
+    }
+
+    /// The bits a second that it was published with last, if it can be given
+    /// others.
+    var published: UInt32? { state.withLockUnchecked { $0.published } }
+
+    /// Whether WebRTC had been told its size already when it counted this, in
+    /// microseconds since 1970.
+    func wasTold(before time: Double) -> Bool { state.withLockUnchecked { $0.told.timeIntervalSince1970 < time / 1e6 } }
+
+    /// It gets so many bits a second from now on.
+    func resize(_ bits: UInt32) {
+        state.withLockUnchecked { $0.told = .now }
+        queue.async { [self] in
+            for sender in state.withLockUnchecked({ $0.senders.allObjects }) {
+                // This is a copy, and WebRTC only takes back the last one.
+                guard let parameters = sender.value(forKey: "parameters") as? NSObject,
+                      let encoding = (parameters.value(forKey: "encodings") as? [NSObject])?.first
+                else { continue }
+                encoding.setValue(bits, forKey: "maxBitrateBps")
+                sender.setValue(parameters, forKey: "parameters")
+            }
+            state.withLockUnchecked { $0.told = .now }
+        }
+    }
 }
