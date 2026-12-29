@@ -824,8 +824,8 @@ mod tests {
             let sizes = [self.voices.theirs(), self.voices.mine()];
             let changed = before.iter().zip(&sizes).filter(|(before, size)| before != size).count();
             assert_eq!(notes.len(), changed, "from {before:?} to {sizes:?}: {notes:?}");
-            for Heard { late: [least, most], .. } in self.voices.heard.values() {
-                assert!((0.0..=*most).contains(least), "{least} to {most} ms late");
+            for [least, most] in self.voices.heard.values().map(|voice| voice.late).chain([self.voices.waited]) {
+                assert!((0.0..=most).contains(&least), "{least} to {most} ms late");
             }
             self.bad += usize::from(self.late.iter().any(|late| *late > 300.0));
             sizes
@@ -955,6 +955,17 @@ mod tests {
             assert!(all_whole(&call.run(20)));
             call.there.takes += Duration::from_millis(longer);
             assert_eq!(call.run(5).last().is_some_and(|size| size[1] < Whole), much, "{longer}");
+        }
+        // Then nobody knows whether there's room for more either, on both ways.
+        for (longer, size) in [(60, Whole), (280, Medium)] {
+            let mut call = Call::new(5e6, 5e6);
+            call.voices = Voices::new(Some(Known { at: call.now, here: Medium, there: Medium }), call.now);
+            call.others[0].muted = true;
+            call.run(20);
+            call.wait(10);
+            call.others[0].muted = false;
+            call.here.takes += Duration::from_millis(longer);
+            assert_eq!(call.run(50).last(), Some(&[size; 2]), "{longer}");
         }
     }
 
@@ -1178,6 +1189,17 @@ mod tests {
         let tried = sizes.iter().filter(|size| size[0] == Medium).count();
         assert!((1..12).contains(&tried), "for {tried} looks: {sizes:?}");
         assert_eq!(call.bad, 0);
+    }
+
+    #[test]
+    fn what_pictures_dont_leave_room_for_isnt_tried_any_more() {
+        let (now, well, late) = (Instant::now(), seen(0.0, 0.0), seen(150.0, 0.0));
+        let mut way = Way::new(Some(Medium), now);
+        let sizes = [(40, well, Whole), (41, well, Medium), (42, late, Medium)].map(|(seconds, seen, most)| {
+            way.look(&seen, false, most, now + Duration::from_secs(seconds));
+            way.size
+        });
+        assert_eq!(sizes, [Whole, Medium, Medium], "it's the pictures that are too much");
     }
 
     /// Of many voices above all: they'd take most of it.
