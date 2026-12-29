@@ -2,7 +2,8 @@
 //! WebRTC counts and how big each video is shown, and hear what to ask of
 //! LiveKit's server: videos no bigger than they're shown and than the
 //! connection can take, so that the voices come through, and anew what has
-//! stopped for good.
+//! stopped for good. Where there's no room for whole voices either, they hear
+//! how big to send their own, and what to say to the others.
 
 use std::{
     collections::{BTreeMap, HashMap},
@@ -16,6 +17,7 @@ use tether_core::call::{
     readable::{Arrived, Readable},
     sizes::{Asked, Size},
     stuck::{Come, Watch},
+    voices::{self, Asks, Sent, Voices},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
@@ -57,6 +59,8 @@ pub struct CallTrack {
 #[derive(Clone, Debug, Default, uniffi::Record)]
 pub struct CallCounters {
     pub ssrc: u32,
+    /// When these were counted, by this phone's clock.
+    pub counted_at: f64,
     pub bytes_received: u64,
     pub header_bytes_received: u64,
     pub packets_received: u64,
@@ -88,6 +92,14 @@ pub struct CallConnection {
     /// From that one, the time in seconds.
     pub responses_received: u64,
     pub current_round_trip_time: f64,
+    /// Everybody else in the call, by identity.
+    pub others: Vec<String>,
+    /// Of one's own voice and shared sound: from `outbound-rtp`, and from
+    /// `remote-inbound-rtp` how many of them the server says it missed.
+    pub packets_sent: u64,
+    pub packets_missed: i64,
+    /// Of one's own videos, with their headers, from `outbound-rtp`.
+    pub video_bytes_sent: u64,
 }
 
 /// What to do about it.
@@ -102,6 +114,11 @@ pub struct CallCare {
     pub too_slow: bool,
     /// Whose media can't be decrypted, or can again, as far as that's news.
     pub decryption: Vec<CallDecryption>,
+    pub sound: CallSound,
+    /// For everybody else in the call, as one of LiveKit's data packets.
+    pub word: Option<CallWord>,
+    /// Look again in half a second, not only in 1.5.
+    pub soon: bool,
     /// For the log.
     pub notes: Vec<String>,
 }
@@ -121,6 +138,20 @@ pub enum CallSize {
     Low,
     Medium,
     High,
+}
+
+/// How many bits a second one's own sound goes out with from now on: the
+/// voice, and what a shared screen plays.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, uniffi::Record)]
+pub struct CallSound {
+    pub voice: u32,
+    pub screen: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct CallWord {
+    pub topic: String,
+    pub payload: Vec<u8>,
 }
 
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
@@ -143,8 +174,12 @@ const CHECK_EVERY: Duration = Duration::from_millis(1_900);
 const COMES_WITHIN: Duration = Duration::from_millis(5_500);
 const COMES_WITHIN_AT_MOST: Duration = Duration::from_secs(60);
 
+/// Where there's room: Opus loses nothing of a voice with this, nor of music
+/// in stereo.
+const WHOLE_SOUND: CallSound = CallSound { voice: 64_000, screen: 128_000 };
+
 /// What the last call has learnt about each network.
-static KNOWN: Mutex<BTreeMap<String, Known>> = Mutex::new(BTreeMap::new());
+static KNOWN: Mutex<BTreeMap<String, (Known, voices::Known)>> = Mutex::new(BTreeMap::new());
 
 /// Looks after one call.
 #[derive(uniffi::Object)]
@@ -163,8 +198,18 @@ impl CallWatch {
         self.0.lock().unwrap().subscribed(&track, Instant::now());
     }
 
-    /// Look at everything that the others send, twice a second while there are
-    /// videos; every 1.5 seconds is enough without.
+    /// Somebody else in the call has sent this data packet. Says what follows
+    /// from it for one's own sound, at once: they may not hear anything just now.
+    pub fn heard(&self, identity: String, word: CallWord) -> CallSound {
+        let (mut state, now) = (self.0.lock().unwrap(), Instant::now());
+        if word.topic == voices::TOPIC {
+            state.asks.heard(&identity, &word.payload, now);
+        }
+        state.sound(now)
+    }
+
+    /// Look at everything that the others send, as often as [`CallCare::soon`]
+    /// says.
     pub fn look(&self, connection: CallConnection, tracks: Vec<CallTrack>) -> CallCare {
         self.0.lock().unwrap().look(&connection, &tracks, Instant::now())
     }
@@ -179,6 +224,10 @@ impl CallWatch {
 struct State {
     network: Option<String>,
     line: Line,
+    voices: Voices,
+    asks: Asks,
+    /// Everybody else, by identity.
+    others: Vec<String>,
     /// To save data.
     at_most: Most,
     /// By their id.
@@ -216,6 +265,9 @@ impl State {
         Self {
             network: None,
             line: Line::new(None, now),
+            voices: Voices::new(None, now),
+            asks: Asks::default(),
+            others: Vec::new(),
             at_most: Most::Whole,
             tracks: HashMap::new(),
             readable: HashMap::new(),
@@ -237,7 +289,9 @@ impl State {
         let mut care = CallCare::default();
         if self.network.as_ref() != Some(&connection.network) {
             self.network = Some(connection.network.clone());
-            self.line = Line::new(KNOWN.lock().unwrap().get(&connection.network).copied(), now);
+            let (line, voices) = KNOWN.lock().unwrap().get(&connection.network).copied().unzip();
+            self.line = Line::new(line, now);
+            self.voices = Voices::new(voices, now);
         }
         self.forget_all_but(tracks, &mut care);
 
@@ -252,6 +306,11 @@ impl State {
         let mut look = Look {
             path: connection.pair.clone(),
             answer: (connection.responses_received, connection.current_round_trip_time * 1e3),
+            sent: Sent {
+                packets: connection.packets_sent,
+                lost: connection.packets_missed,
+                other_bytes: connection.video_bytes_sent,
+            },
             ..Look::default()
         };
         let counted = tracks.iter().filter_map(|track| Some((track, track.counters.as_ref()?)));
@@ -271,8 +330,19 @@ impl State {
         if let Some((most, state)) = self.line.look(&look, now) {
             care.notes.push(format!("the connection takes {most:?}: {state}"));
         }
-        remember(&connection.network, self.line.known(now));
         care.too_slow = self.line.most() == Most::Nothing && !look.videos.is_empty();
+        let pictures = !look.videos.is_empty() && !care.too_slow;
+        care.notes.extend(self.voices.look(&look, pictures, now));
+        remember(&connection.network, (self.line.known(now), self.voices.known(now)));
+        care.soon = !look.videos.is_empty() || !self.voices.calm();
+        self.others.clone_from(&connection.others);
+        self.asks.mine = self.voices.mine();
+        care.sound = self.sound(now);
+        // Nothing can be said while the connection is being got back.
+        if connection.connected {
+            let word = self.asks.say(self.voices.theirs(), &self.others, now);
+            care.word = word.map(|payload| CallWord { topic: voices::TOPIC.into(), payload });
+        }
 
         let most = self.line.most().min(self.at_most);
         for video in tracks {
@@ -283,6 +353,11 @@ impl State {
             care.asks.push(ask);
         }
         care
+    }
+
+    fn sound(&mut self, now: Instant) -> CallSound {
+        let size = self.asks.size(&self.others, now);
+        CallSound { voice: size.bits(WHOLE_SOUND.voice), screen: size.bits(WHOLE_SOUND.screen) }
     }
 
     fn shown(&mut self, id: &str, side: u32, now: Instant) -> Option<CallAsk> {
@@ -355,7 +430,7 @@ impl State {
     }
 }
 
-fn remember(network: &str, known: Known) {
+fn remember(network: &str, known: (Known, voices::Known)) {
     let mut all = KNOWN.lock().unwrap();
     // Android has a new name for a network each time it connects.
     if all.len() >= 20 && !all.contains_key(network) {
@@ -435,6 +510,7 @@ impl CallTrack {
 fn stream(counters: &CallCounters, sound: bool) -> Stream {
     Stream {
         sound,
+        at: counters.counted_at,
         bytes: counters.bytes_received + counters.header_bytes_received,
         packets: counters.packets_received,
         lost: counters.packets_lost,
@@ -469,6 +545,8 @@ mod tests {
         room: Option<f64>,
         /// The part of the screen that the server was asked for.
         asked: f64,
+        /// The kbit/s of sound that alba was asked for, and does send.
+        word: u32,
         /// The screen's packets come, but not from the encoder.
         blocked: bool,
         /// How long what comes has to wait, in seconds.
@@ -494,11 +572,17 @@ mod tests {
             Self {
                 state: State::new(now),
                 now,
-                connection: CallConnection { network: network.into(), connected: true, ..Default::default() },
+                connection: CallConnection {
+                    network: network.into(),
+                    connected: true,
+                    others: vec!["alba".into()],
+                    ..Default::default()
+                },
                 voice: track("voice", CallSource::Voice, "audio/red", 1),
                 screen: track("screen", CallSource::Screen, "video/VP9", 2),
                 room: None,
                 asked: 1.0,
+                word: 64,
                 blocked: false,
                 waits: 0.0,
                 looks: 0,
@@ -511,9 +595,11 @@ mod tests {
             self.now += Duration::from_secs_f64(TIME);
             self.looks += 1;
             let video = if self.blocked || self.asked == 0.0 { 0.0 } else { 5.7e6 * self.asked };
-            let sent = 0.2e6 + video;
+            let sound = 70e3 + 2e3 * f64::from(self.word);
+            let sent = sound + video;
             let room = self.room.unwrap_or(1e9);
             // As much as there's room for waits, up to a second.
+            let before = self.waits;
             let waits = self.waits + (sent / room - 1.0) * TIME;
             let lost = if waits > 1.0 { ((waits - 1.0) * room / (sent * TIME)).clamp(0.0, 1.0) } else { 0.0 };
             self.waits = waits.clamp(0.0, 1.0);
@@ -521,6 +607,7 @@ mod tests {
             let came_at = f64::from(self.looks) * TIME * 1e3;
             let reports = self.looks / 6;
             let come = |counters: &mut CallCounters, bits: f64, packets: f64| {
+                counters.counted_at = came_at;
                 counters.bytes_received += (bits * TIME / 8.0 * (1.0 - lost)) as u64;
                 counters.packets_received += (packets * TIME * (1.0 - lost)) as u64;
                 counters.packets_lost += (packets * TIME * lost) as i64;
@@ -531,7 +618,9 @@ mod tests {
                 }
             };
             let voice = self.voice.counters.as_mut().unwrap();
-            come(voice, 0.2e6, 50.0);
+            // What still waits hasn't come.
+            let behind = (self.waits - before) / TIME;
+            come(voice, sound, 50.0 * (1.0 - behind));
             voice.total_samples_received += 24_000;
             voice.concealed_samples += (24_000.0 * lost) as u64;
             voice.jitter_buffer_emitted_count += 24_000;
@@ -547,6 +636,12 @@ mod tests {
             self.connection.responses_received += u64::from(self.looks.is_multiple_of(5));
             self.connection.current_round_trip_time = 0.03 + self.waits;
             let care = self.state.look(&self.connection, &[self.voice.clone(), self.screen.clone()], self.now);
+            if let Some(word) = &care.word {
+                assert_eq!(word.topic, voices::TOPIC);
+                let digits =
+                    String::from_utf8_lossy(&word.payload).replace(|letter: char| !letter.is_ascii_digit(), "");
+                self.word = digits.parse().unwrap();
+            }
             for ask in &care.asks {
                 self.asked = match ask.size {
                     Some(CallSize::High) => 1.0,
@@ -660,6 +755,68 @@ mod tests {
         other.connection.network = "slow".into();
         other.look();
         assert!(other.asked < 0.5);
+    }
+
+    #[test]
+    fn a_line_too_slow_for_a_voice_gets_a_smaller_one() {
+        let mut call = Call::new("too slow for a voice");
+        call.asks(10);
+        assert!(call.look().soon, "there's a video");
+        call.screen.shown = Some(0);
+        call.asks(20);
+        assert!(!call.look().soon, "all is well");
+        assert_eq!(call.word, 64);
+        call.room = Some(150e3);
+        call.asks(3);
+        assert!(call.word < 64);
+        assert!(call.look().soon, "it may have to get smaller still");
+        call.asks(10);
+        assert!(call.waits < 0.05, "it comes {} s late", call.waits);
+        // The next call over this network knows.
+        let mut next = Call::new("too slow for a voice");
+        next.look();
+        assert!(next.word < 64);
+        // Pictures give way first.
+        let mut other = Call::new("too slow for pictures");
+        other.asks(10);
+        other.room = Some(0.5e6);
+        other.asks(20);
+        assert!(other.waits < 0.1);
+        assert_eq!(other.word, 64);
+    }
+
+    #[test]
+    fn the_own_voice_is_as_big_as_the_others_have_room_for() {
+        let mut call = Call::new("their room");
+        let word = |kilobits: u32| CallWord {
+            topic: voices::TOPIC.into(),
+            payload: format!("{{\"voice\": {kilobits}}}").into_bytes(),
+        };
+        assert_eq!(call.look().sound, WHOLE_SOUND);
+        let watch = CallWatch(Mutex::new(call.state));
+        let least = CallSound { voice: 16_000, screen: 32_000 };
+        assert_eq!(watch.heard("alba".into(), word(16)), least);
+        assert_eq!(watch.heard("alba".into(), CallWord { topic: "chat".into(), ..word(64) }), least);
+        call.state = watch.0.into_inner().unwrap();
+        assert_eq!(call.look().sound, least);
+        call.connection.others.push("dana".into());
+        assert_eq!(call.look().sound.voice, 24_000, "it's for dana as well");
+        call.connection.others.remove(0);
+        assert_eq!(call.look().sound, WHOLE_SOUND, "alba has left");
+    }
+
+    #[test]
+    fn nothing_is_said_while_the_connection_is_gone() {
+        let mut call = Call::new("gone");
+        call.screen.shown = Some(0);
+        call.asks(20);
+        call.room = Some(150e3);
+        call.connection.connected = false;
+        call.asks(5);
+        assert_eq!(call.word, 64);
+        call.connection.connected = true;
+        call.look();
+        assert!(call.word < 64);
     }
 
     #[test]

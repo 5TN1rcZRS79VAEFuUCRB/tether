@@ -3,8 +3,8 @@
 //! A voice goes out at 64 kbit/s, and as each packet carries the two before it
 //! as well, it takes 210 kbit/s of the line. Where there's less, as on a mobile
 //! plan that's used up or far from the next mast, it would come seconds late
-//! and full of holes. At 24 kbit/s it takes half of that, and is hard to tell
-//! from the whole one; at 16 it's a little rougher.
+//! and full of holes. At 40 kbit/s it takes three quarters of that and at 24
+//! half, and is hard to tell from the whole one; at 16 it's a little rougher.
 //!
 //! A voice sends 50 packets a second, whether somebody talks or not. So how
 //! many haven't come yet says how late it is, at once. The server's answers go
@@ -26,12 +26,13 @@ use super::line::Look;
 pub enum Voice {
     Least,
     Small,
+    Medium,
     #[default]
     Whole,
 }
 
 impl Voice {
-    const ALL: [Self; 3] = [Self::Least, Self::Small, Self::Whole];
+    const ALL: [Self; 4] = [Self::Least, Self::Small, Self::Medium, Self::Whole];
 
     /// Bits a second for the sound itself, of a voice that has `whole` of them
     /// where there's room.
@@ -43,12 +44,13 @@ impl Voice {
         match self {
             Self::Least => 1.0 / 4.0,
             Self::Small => 3.0 / 8.0,
+            Self::Medium => 5.0 / 8.0,
             Self::Whole => 1.0,
         }
     }
 
     fn more(self) -> Self {
-        if self == Self::Least { Self::Small } else { Self::Whole }
+        Self::ALL.into_iter().find(|size| *size > self).unwrap_or_default()
     }
 }
 
@@ -84,6 +86,9 @@ const AFTER: [Duration; 4] =
     [Duration::from_secs(5), Duration::from_secs(40), Duration::from_secs(120), Duration::from_secs(300)];
 /// It has to be too much for the line within this time, or it isn't.
 const WORKED_AFTER: Duration = Duration::from_secs(20);
+
+/// When all has been well for this long, looking now and then is enough.
+const CALM_AFTER: Duration = Duration::from_secs(10);
 
 /// Once there are no pictures any more, for how long what they've left on the
 /// way may still be in the way.
@@ -193,7 +198,7 @@ struct Way {
     /// When this size was tried, until it has worked out.
     tried: Option<Instant>,
     /// How often in a row each size was too much.
-    failed: [usize; 3],
+    failed: [usize; Voice::ALL.len()],
 }
 
 impl Way {
@@ -250,6 +255,8 @@ pub struct Voices {
     answers: Answers,
     heard: HashMap<u32, Heard>,
     came: Losses,
+    /// How late the voices were at the last look.
+    late: f64,
     sent: Sent,
     went: Losses,
     /// How much later the last answer was than the voices were just then: that
@@ -270,6 +277,7 @@ impl Voices {
             answers: Answers::new(now),
             heard: HashMap::new(),
             came: Losses::default(),
+            late: 0.0,
             sent: Sent::default(),
             went: Losses::default(),
             waited: 0.0,
@@ -293,6 +301,14 @@ impl Voices {
         Known { at: now, here: self.here.size, there: self.there.size }
     }
 
+    /// Everything has come whole and in time for a while: looking now and then
+    /// is enough.
+    pub fn calm(&self) -> bool {
+        [(&self.here, &self.came), (&self.there, &self.went)].iter().all(|(way, lately)| {
+            way.size == Voice::Whole && self.looked - way.well >= CALM_AFTER && lately.0[0].1 == 0.0
+        })
+    }
+
     /// `pictures`: some come, and give way before the voices do. Says what has
     /// changed, for the log.
     pub fn look(&mut self, look: &Look, pictures: bool, now: Instant) -> Vec<String> {
@@ -301,21 +317,25 @@ impl Voices {
         if look.path != self.path {
             // Everything takes another time on another way.
             self.path.clone_from(&look.path);
-            self.answers = Answers::new(now);
+            (self.answers, self.waited) = (Answers::new(now), 0.0);
             self.heard.clear();
         }
         let answered = self.answers.look(look.answer, now);
-        let voices = self.come(look);
-        if answered && self.answers.late < A_LITTLE_LATE {
-            // Then so are the voices, whatever the count says: somebody's
-            // computer had to catch its breath, or its clock is a bit slow.
-            self.heard.values_mut().for_each(|voice| voice.well = voice.behind);
+        let voices = self.come(look, seconds * 1e3);
+        if answered {
+            // It came this way too, so that no voice can be much later,
+            // whatever the count says: somebody's computer had to catch its
+            // breath, or its clock is a bit slow.
+            let most = self.answers.late + A_LITTLE_LATE / 2.0;
+            self.heard.values_mut().for_each(|voice| voice.well = voice.well.max(voice.behind - most));
         }
         // Whoever is later than somebody else has a slow line at the other end.
         let coming = self.heard.values().filter(|voice| voice.coming);
         let late = coming.map(Heard::late).reduce(f64::min).unwrap_or(0.0);
+        // The answer came at some moment since the last look.
+        let before = std::mem::replace(&mut self.late, late);
         if answered {
-            self.waited = (self.answers.late - late).max(0.0);
+            self.waited = (self.answers.late - late.max(before)).max(0.0);
         }
 
         let mut notes = Vec::new();
@@ -340,9 +360,11 @@ impl Voices {
         notes
     }
 
-    /// Counts what the others' voices do, and says whether any come.
-    fn come(&mut self, look: &Look) -> bool {
+    /// Counts what the others' voices do, and says whether any come. It's so
+    /// many milliseconds since the last look.
+    fn come(&mut self, look: &Look, since: f64) -> bool {
         let (mut came, mut gone) = (0.0, 0.0);
+        let waits = (self.answers.late - self.waited).max(0.0);
         self.heard.retain(|number, _| look.streams.contains_key(number));
         for (number, stream) in look.streams.iter().filter(|(_, stream)| stream.sound) {
             // Counted anew, if there are fewer.
@@ -359,18 +381,25 @@ impl Voices {
                 well: 0.0,
                 coming: false,
             };
+            let mut missing = since - stream.packets as f64 * PACKET;
+            // What was there already before anybody looked comes with more.
+            voice.coming = stream.packets > 0 && missing >= 0.0;
             if let Some(before) = before {
                 let packets = (stream.packets - before.packets) as f64;
                 let lost = (stream.lost - before.lost) as f64;
                 (came, gone) = (came + packets, gone + lost.max(0.0));
                 (voice.behind, voice.well) = (before.behind, before.well);
                 voice.coming = packets > 0.0;
-                // They may have begun just now.
-                if voice.coming && before.coming {
-                    voice.behind += stream.at - before.at - (packets + lost) * PACKET;
-                    // More has come than was missing.
-                    voice.well = voice.well.min(voice.behind);
-                }
+                missing = stream.at - before.at - (packets + lost) * PACKET;
+            }
+            if voice.coming && before.is_some_and(|voice| voice.coming) {
+                voice.behind += missing;
+                // More has come than was missing.
+                voice.well = voice.well.min(voice.behind);
+            } else if voice.coming {
+                // It has begun at some moment since the last look, and has to
+                // wait like everything else that comes this way.
+                voice.well = voice.behind - missing.clamp(0.0, waits);
             }
             self.heard.insert(*number, voice);
         }
@@ -407,6 +436,8 @@ const HEARD_FOR: Duration = Duration::from_secs(35);
 /// What everyone in the call asks the others for.
 #[derive(Default)]
 pub struct Asks {
+    /// What there's room for on one's own way to them.
+    pub mine: Voice,
     heard: HashMap<String, (Voice, Instant)>,
     said: Voice,
     /// When, and to whom.
@@ -421,13 +452,13 @@ impl Asks {
         self.heard.insert(from.to_owned(), (size, now));
     }
 
-    /// How big the own voice may be for all of them, if there's room for `mine`
-    /// on the way there. Only between two does one slow line make a voice as
-    /// small as it gets: more people would wonder why everyone sounds dull.
-    pub fn size(&mut self, mine: Voice, others: &[String], now: Instant) -> Voice {
+    /// How big the own voice may be for all of them. Only between two does one
+    /// slow line make a voice as small as it gets: more people would wonder why
+    /// everyone sounds dull.
+    pub fn size(&mut self, others: &[String], now: Instant) -> Voice {
         self.heard.retain(|who, (_, at)| others.contains(who) && now - *at < HEARD_FOR);
         let theirs = self.heard.values().map(|(size, _)| *size).min().unwrap_or_default();
-        mine.min(if others.len() > 1 { theirs.max(Voice::Small) } else { theirs })
+        self.mine.min(if others.len() > 1 { theirs.max(Voice::Small) } else { theirs })
     }
 
     /// What to say to everybody now, if anything, when voices of this size are
@@ -497,7 +528,7 @@ mod tests {
         fn send(&mut self, packet: Packet) -> bool {
             self.packets += 1;
             let waits: f64 = self.waiting.iter().map(|packet| packet.bits).sum();
-            let lost = self.packets % self.loses == 0 || waits + packet.bits > self.queue;
+            let lost = self.packets.is_multiple_of(self.loses) || waits + packet.bits > self.queue;
             if !lost {
                 self.waiting.push_back(packet);
             }
@@ -577,7 +608,8 @@ mod tests {
                 pictures: false,
                 films: 0,
                 sent: Sent::default(),
-                answer: (0, 0.0),
+                // It has to answer before anybody can talk.
+                answer: (1, 40.0),
                 path: "",
                 late: [0.0; 2],
                 bad: 0,
@@ -624,9 +656,10 @@ mod tests {
             (0..packets).for_each(|_| self.step());
         }
 
-        /// Another way to the server, which hasn't said anything there yet.
+        /// Another way to the server, which has answered there once.
         fn changes_to(&mut self, path: &'static str, takes: Duration) {
-            (self.path, self.here.takes, self.there.takes, self.answer) = (path, takes, takes, (0, 0.0));
+            let answer = (1, 2.0 * takes.as_secs_f64() * 1e3);
+            (self.path, self.here.takes, self.there.takes, self.answer) = (path, takes, takes, answer);
             for road in [&mut self.here, &mut self.there] {
                 road.gone.retain(|(_, packet)| packet.voice.is_some());
             }
@@ -641,7 +674,7 @@ mod tests {
         fn look(&mut self) -> [Voice; 2] {
             self.wait((LOOK_EVERY.as_millis() / STEP.as_millis()) as u32);
             self.looks += 1;
-            if !self.iphone || self.looks % 2 == 0 {
+            if !self.iphone || self.looks.is_multiple_of(2) {
                 let at = f64::from(self.steps) * PACKET;
                 let others = (1..).zip(&self.others).filter(|(_, other)| !other.left);
                 self.counted = others.map(|(number, other)| (number, Stream { at, ..other.came })).collect();
@@ -659,7 +692,7 @@ mod tests {
         }
     }
 
-    use Voice::{Least, Small, Whole};
+    use Voice::{Least, Medium, Small, Whole};
 
     fn share(sizes: &[[Voice; 2]], is: impl Fn(&[Voice; 2]) -> bool) -> f64 {
         sizes.iter().filter(|size| is(size)).count() as f64 / sizes.len() as f64
@@ -683,7 +716,7 @@ mod tests {
     #[test]
     fn a_slow_line_gets_voices_that_fit() {
         for iphone in [false, true] {
-            for (room, fits) in [(200e3, Small), (128e3, Small), (100e3, Least)] {
+            for (room, fits) in [(200e3, Medium), (170e3, Medium), (128e3, Small), (100e3, Least)] {
                 let mut call = Call::new(room, room);
                 call.iphone = iphone;
                 call.run(30);
@@ -731,20 +764,20 @@ mod tests {
     fn a_line_may_stand_still_for_a_moment_once_a_size_has_worked() {
         let (now, well, late) = (Instant::now(), Seen { late: 0.0, lost: 0.0 }, Seen { late: 200.0, lost: 0.0 });
         let sizes = |seen: &[(u64, Seen)]| {
-            let mut way = Way::new(Small, now);
+            let mut way = Way::new(Medium, now);
             let size = |(seconds, seen): &(u64, Seen)| {
                 way.look(seen, now + Duration::from_secs(*seconds));
                 way.size
             };
             seen.iter().map(size).collect::<Vec<_>>()
         };
-        assert_eq!(sizes(&[(39, well), (40, well), (50, late)]), [Small, Whole, Least]);
-        assert_eq!(sizes(&[(39, well), (40, well), (60, well), (61, late)]), [Small, Whole, Whole, Whole]);
+        assert_eq!(sizes(&[(39, well), (40, well), (50, late)]), [Medium, Whole, Least]);
+        assert_eq!(sizes(&[(39, well), (40, well), (60, well), (61, late)]), [Medium, Whole, Whole, Whole]);
     }
 
-    /// How many looks after which whole voices were tried.
+    /// How many looks after which voices were tried that are bigger than small.
     fn tries(sizes: &[[Voice; 2]]) -> Vec<usize> {
-        (1..sizes.len()).filter(|look| sizes[look - 1][0] < sizes[*look][0] && sizes[*look][0] == Whole).collect()
+        (1..sizes.len()).filter(|look| sizes[look - 1][0] <= Small && sizes[*look][0] > Small).collect()
     }
 
     /// Each time they're late for a moment.
@@ -755,7 +788,7 @@ mod tests {
         call.bad = 0;
         let sizes = call.run(1200);
         assert!((4..=6).contains(&tries(&sizes).len()), "{:?}", tries(&sizes));
-        assert!(share(&sizes, |size| size[0] == Whole) < 0.01, "{sizes:?}");
+        assert!(share(&sizes, |size| size[0] > Small) < 0.01, "{sizes:?}");
         assert!(call.bad <= tries(&sizes).len() + 1, "too late at {} looks", call.bad);
         // Once it has worked, that's forgotten.
         call.here.room = 5e6;
@@ -942,23 +975,28 @@ mod tests {
         Asks::default().say(size, &people(&["you"]), Instant::now()).unwrap()
     }
 
+    fn sized(asks: &mut Asks, mine: Voice, others: &[String], now: Instant) -> Voice {
+        asks.mine = mine;
+        asks.size(others, now)
+    }
+
     #[test]
     fn a_voice_is_as_big_as_everybody_has_room_for() {
         let (mut asks, now) = (Asks::default(), Instant::now());
         let (bob, both) = (people(&["bob"]), people(&["bob", "kim"]));
-        assert_eq!(asks.size(Whole, &bob, now), Whole);
-        assert_eq!(asks.size(Small, &bob, now), Small, "there's no room on the way there");
+        assert_eq!(sized(&mut asks, Whole, &bob, now), Whole);
+        assert_eq!(sized(&mut asks, Small, &bob, now), Small, "there's no room on the way there");
         asks.heard("bob", &asking_for(Small), now);
-        assert_eq!(asks.size(Whole, &bob, now), Small);
-        assert_eq!(asks.size(Least, &bob, now), Least);
+        assert_eq!(sized(&mut asks, Whole, &bob, now), Small);
+        assert_eq!(sized(&mut asks, Least, &bob, now), Least);
         asks.heard("bob", &asking_for(Least), now);
-        assert_eq!(asks.size(Whole, &bob, now), Least);
+        assert_eq!(sized(&mut asks, Whole, &bob, now), Least);
         asks.heard("kim", &asking_for(Small), now);
-        assert_eq!(asks.size(Whole, &both, now), Small, "in a group nobody sounds that dull");
-        assert_eq!(asks.size(Least, &both, now), Least);
-        assert_eq!(asks.size(Whole, &people(&["kim"]), now), Small, "bob has left");
+        assert_eq!(sized(&mut asks, Whole, &both, now), Small, "in a group nobody sounds that dull");
+        assert_eq!(sized(&mut asks, Least, &both, now), Least);
+        assert_eq!(sized(&mut asks, Whole, &people(&["kim"]), now), Small, "bob has left");
         // They say it again while they need it.
-        assert_eq!(asks.size(Whole, &both, now + HEARD_FOR), Whole);
+        assert_eq!(sized(&mut asks, Whole, &both, now + HEARD_FOR), Whole);
     }
 
     /// Another version may know other sizes, or say something else altogether.
@@ -968,7 +1006,8 @@ mod tests {
         for (said, size) in [
             (r#"{"voice":64}"#, Whole),
             (r#"{"voice":100,"more":true}"#, Whole),
-            (r#"{"voice":40}"#, Small),
+            (r#"{"voice":40}"#, Medium),
+            (r#"{"voice":39}"#, Small),
             (r#"{"voice":24}"#, Small),
             (r#"{"voice":23}"#, Least),
             (r#"{"voice":0}"#, Least),
@@ -977,7 +1016,7 @@ mod tests {
         ] {
             let mut asks = Asks::default();
             asks.heard("bob", said.as_bytes(), now);
-            assert_eq!(asks.size(Whole, &people(&["bob"]), now), size, "{said}");
+            assert_eq!(sized(&mut asks, Whole, &people(&["bob"]), now), size, "{said}");
         }
     }
 

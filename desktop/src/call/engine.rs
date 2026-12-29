@@ -41,6 +41,7 @@ use tether_core::{
         readable::{Arrived, Readable},
         sizes::{Asked, Size},
         stuck::{ANSWER_WITHIN, Come, Watch},
+        voices::{self, Asks, Voice, Voices},
     },
 };
 
@@ -289,6 +290,11 @@ pub enum Update {
 
 /// What the last call has learnt about the connection.
 static KNOWN: Mutex<Option<Known>> = Mutex::new(None);
+static KNOWN_OF_VOICES: Mutex<Option<voices::Known>> = Mutex::new(None);
+
+/// How long a word to the others may take to go out. The SDK can't get a lost
+/// connection back in the meantime.
+const SAID_WITHIN: Duration = Duration::from_secs(1);
 
 /// How often to look whether the chosen microphone has been plugged in.
 const LOOK_FOR_MICROPHONE_EVERY: Duration = Duration::from_secs(2);
@@ -429,6 +435,10 @@ pub struct Engine {
     asked: Arc<Mutex<HashMap<TrackSid, Asked>>>,
     /// The most that's asked for of any, so that the connection can take it.
     most: Mutex<Most>,
+    /// How big the others want the voices.
+    asks: Mutex<Asks>,
+    /// How big one's own sound goes out, for each time it has been published.
+    sizes: Mutex<HashMap<TrackSid, Voice>>,
     _full_speed: FullSpeed,
 }
 
@@ -541,7 +551,9 @@ impl Engine {
             began.elapsed().as_millis()
         );
 
-        let line = Line::new(*KNOWN.lock().unwrap(), Instant::now());
+        let now = Instant::now();
+        let line = Line::new(*KNOWN.lock().unwrap(), now);
+        let voices = Voices::new(*KNOWN_OF_VOICES.lock().unwrap(), now);
         let engine = Arc::new(Self {
             room,
             key_provider,
@@ -563,8 +575,12 @@ impl Engine {
             said: Mutex::default(),
             asked: Arc::default(),
             most: Mutex::new(line.most()),
+            asks: Mutex::default(),
+            sizes: Mutex::default(),
             _full_speed: full_speed,
         });
+        engine.asks.lock().unwrap().mine = voices.mine();
+        engine.send_voices(voices.mine());
         // People already in the room.
         for participant in engine.room.remote_participants().values() {
             let _ = sender
@@ -578,7 +594,7 @@ impl Engine {
         }
         let handle = tokio::spawn(engine.clone().run(events, sender));
         engine.tasks.lock().unwrap().push(handle);
-        let handle = tokio::spawn(engine.clone().leave_room_for_voices(line));
+        let handle = tokio::spawn(engine.clone().leave_room_for_voices(line, voices));
         engine.tasks.lock().unwrap().push(handle);
         let handle = tokio::spawn(engine.clone().follow_the_network(join.url.clone()));
         engine.tasks.lock().unwrap().push(handle);
@@ -743,6 +759,17 @@ impl Engine {
                     if let Some(ok) = ok {
                         send(Update::Encryption { identity, ok }).await;
                     }
+                }
+                RoomEvent::DataReceived { payload, topic: Some(topic), participant: Some(participant), .. }
+                    if topic == voices::TOPIC =>
+                {
+                    let (from, others) = (participant.identity().to_string(), self.others());
+                    let size = {
+                        let (mut asks, now) = (self.asks.lock().unwrap(), Instant::now());
+                        asks.heard(&from, &payload, now);
+                        asks.size(&others, now)
+                    };
+                    self.send_voices(size);
                 }
                 // After a lost connection the SDK publishes everything again
                 // by itself, with new encryptors that start on slot 0.
@@ -1605,13 +1632,14 @@ impl Engine {
         .collect()
     }
 
-    /// Keeps the pictures from taking more than the connection has.
-    async fn leave_room_for_voices(self: Arc<Self>, mut line: Line) {
+    /// Keeps the pictures from taking more than the connection has, and then
+    /// the voices.
+    async fn leave_room_for_voices(self: Arc<Self>, mut line: Line, mut voices: Voices) {
         loop {
-            // Without videos it's enough to learn how the connection usually is.
+            // While all is well it's enough to look now and then.
             for _ in 0..3 {
                 tokio::time::sleep(LOOK_EVERY).await;
-                if !self.videos().is_empty() {
+                if !voices.calm() || !self.videos().is_empty() {
                     break;
                 }
             }
@@ -1642,6 +1670,12 @@ impl Engine {
             let now = Instant::now();
             let changed = line.look(&look, now);
             *KNOWN.lock().unwrap() = Some(line.known(now));
+            let pictures = !videos.is_empty() && line.most() > Most::Nothing;
+            for note in voices.look(&look, pictures, now) {
+                tracing::info!("{note}");
+            }
+            *KNOWN_OF_VOICES.lock().unwrap() = Some(voices.known(now));
+            self.agree_on_voices(&voices, now).await;
             let Some((most, state)) = changed else { continue };
             tracing::info!(?most, "the connection: {state}");
             let before = std::mem::replace(&mut *self.most.lock().unwrap(), most);
@@ -1652,6 +1686,56 @@ impl Engine {
                 if self.updates.send(update).await.is_err() {
                     break;
                 }
+            }
+        }
+    }
+
+    /// One's own voice as big as there's room for everywhere, and the others'
+    /// as big as there's room for here.
+    async fn agree_on_voices(&self, voices: &Voices, now: Instant) {
+        // Nothing can be said while the connection is being got back.
+        if self.room.connection_state() != ConnectionState::Connected {
+            return;
+        }
+        let others = self.others();
+        let (size, word) = {
+            let mut asks = self.asks.lock().unwrap();
+            asks.mine = voices.mine();
+            (asks.size(&others, now), asks.say(voices.theirs(), &others, now))
+        };
+        self.send_voices(size);
+        if let Some(payload) = word {
+            let packet =
+                DataPacket { payload, topic: Some(voices::TOPIC.into()), reliable: true, ..Default::default() };
+            let ourselves = self.room.local_participant();
+            match tokio::time::timeout(SAID_WITHIN, ourselves.publish_data(packet)).await {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => tracing::warn!("asking for voices of another size: {error}"),
+                Err(_) => tracing::warn!("asking for voices of another size took too long"),
+            }
+        }
+    }
+
+    fn others(&self) -> Vec<String> {
+        self.identities().into_iter().collect()
+    }
+
+    /// The microphone's sound, and a shared screen's, are this big from now on.
+    fn send_voices(&self, size: Voice) {
+        let ours = self.room.local_participant().track_publications();
+        let mut sizes = self.sizes.lock().unwrap();
+        sizes.retain(|sid, _| ours.contains_key(sid));
+        for (sid, publication) in ours {
+            let Some(LocalTrack::Audio(track)) = publication.track() else { continue };
+            // As it's published, it's whole.
+            let before = sizes.insert(sid, size).unwrap_or_default();
+            let Some(whole) = publication.publish_options().audio_encoding.filter(|_| size != before) else {
+                continue;
+            };
+            let bits = size.bits(whole.max_bitrate as u32);
+            match track.set_max_bitrate(bits.into()) {
+                Ok(()) => tracing::info!("the {} goes out with {} kbit/s", track.name(), bits / 1000),
+                Err(error) => tracing::warn!("sending the {} smaller: {error}", track.name()),
             }
         }
     }
@@ -1773,6 +1857,7 @@ fn note(look: &mut Look, stat: &RtcStats) {
             let stream = look.streams.entry(inbound.stream.ssrc).or_default();
             stream.sound = inbound.stream.kind == "audio";
             stream.bytes = inbound.inbound.bytes_received + inbound.inbound.header_bytes_received;
+            stream.at = inbound.rtc.timestamp as f64 * 1e-3;
             stream.packets = inbound.received.packets_received;
             stream.lost = inbound.received.packets_lost;
             stream.held =
@@ -1782,6 +1867,15 @@ fn note(look: &mut Look, stat: &RtcStats) {
             let stream = look.streams.entry(report.stream.ssrc).or_default();
             let took = report.rtc.timestamp as f64 * 1e-3 - report.remote_outbound.remote_timestamp;
             stream.report = Some((report.remote_outbound.reports_sent, took));
+        }
+        RtcStats::OutboundRtp(outbound) if outbound.stream.kind == "audio" => {
+            look.sent.packets += outbound.sent.packets_sent;
+        }
+        RtcStats::OutboundRtp(outbound) => {
+            look.sent.other_bytes += outbound.sent.bytes_sent + outbound.outbound.header_bytes_sent;
+        }
+        RtcStats::RemoteInboundRtp(report) if report.stream.kind == "audio" => {
+            look.sent.lost += report.received.packets_lost;
         }
         _ => {}
     }

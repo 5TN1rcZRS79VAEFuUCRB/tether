@@ -155,6 +155,21 @@ impl LocalAudioTrack {
         super::local_track::get_stats(&self.inner).await
     }
 
+    /// Tether: how many bits a second the sound is sent with from now on, until it's published
+    /// again.
+    pub fn set_max_bitrate(&self, bits: u64) -> RoomResult<()> {
+        let transceiver = self.transceiver();
+        let sender =
+            transceiver.ok_or_else(|| RoomError::Internal("it isn't published".into()))?.sender();
+        let mut parameters = sender.parameters();
+        for encoding in &mut parameters.encodings {
+            encoding.max_bitrate = Some(bits);
+        }
+        sender
+            .set_parameters(parameters)
+            .map_err(|e| RoomError::Internal(format!("failed to set sender parameters: {}", e)))
+    }
+
     pub(crate) fn on_muted(&self, f: impl Fn(Track) + Send + 'static) {
         self.inner.events.lock().muted.replace(Box::new(f));
     }
