@@ -748,7 +748,7 @@ impl Client {
                 if blocked {
                     return Ok(());
                 }
-                let message = message(MessageBody::Attachment(attachment.clone()));
+                let message = message(MessageBody::Attachment(attachment.plainly_named()));
                 if store_message(connection, &message)? {
                     self.stopped_typing(conversation_id, sender, events);
                     events.push(Event::Message { message, silent: false });

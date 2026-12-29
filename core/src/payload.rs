@@ -208,6 +208,15 @@ impl Attachment {
         hex::encode(&self.sha256)
     }
 
+    /// The same with nothing in its name that turns the direction of what comes
+    /// after it: "annex\u{202e}fdp.exe" would look like "annexexe.pdf".
+    pub(crate) fn plainly_named(&self) -> Self {
+        let turns =
+            |c| matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
+        let name = self.name.chars().filter(|c| !turns(*c) && !c.is_control()).collect();
+        Self { name, ..self.clone() }
+    }
+
     /// A file, as opposed to a voice message.
     pub fn file(blob_id: String, key: Vec<u8>, sha256: Vec<u8>, size: u64, mime: &str, name: &str) -> Self {
         Self {
@@ -331,6 +340,16 @@ impl Envelope {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_files_name_shows_what_it_is() {
+        for (name, plain) in
+            [("annex\u{202e}fdp.exe", "annexfdp.exe"), ("one\ntwo.txt", "onetwo.txt"), ("קובץ.pdf", "קובץ.pdf")]
+        {
+            let file = Attachment::file(String::new(), Vec::new(), Vec::new(), 0, "", name);
+            assert_eq!(file.plainly_named().name, plain);
+        }
+    }
 
     #[test]
     fn round_trips() {
