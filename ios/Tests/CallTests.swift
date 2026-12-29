@@ -157,6 +157,46 @@ final class CallTests: XCTestCase {
         XCTAssertLessThanOrEqual(noisy, 1)
     }
 
+    /// LiveKit encrypts what's yours only once it's published, and by then the first of it may be on its way. Here it
+    /// never does.
+    func testASoundIsEncryptedBeforeItGoesOut() async throws {
+        let sound = try soundWithoutDevices()
+        friend = Room(delegate: self, roomOptions: Calls.options(Calls.keys(Self.key, slot: 3)))
+        try await friend.connect(url: server, token: token("friend"))
+        friend.setE2EEEnabled(false)
+        filming = hum(in: sound.mixer)
+        let sealed = WebRTC.sealed
+        try await friendShares()
+        XCTAssertEqual(WebRTC.sealed, sealed + 1)
+        room = Room(roomOptions: Calls.options(Calls.keys(Self.key, slot: 3)))
+        try await room.connect(url: server, token: token("me"))
+        let first = try await theirSound()
+        let loud = try await loudest(of: first)
+        XCTAssertGreaterThan(loud, 0.05, "it's heard, so it was encrypted")
+        XCTAssertLessThan(loud, 0.3, "and it isn't noise")
+
+        // LiveKit then publishes it by itself.
+        try await friend.debug_simulate(scenario: .fullReconnect)
+        let again = try await theirSound(after: first)
+        XCTAssertEqual(reconnected, [.full])
+        XCTAssertEqual(WebRTC.sealed, sealed + 2)
+        let louder = try await loudest(of: again)
+        XCTAssertGreaterThan(louder, 0.05, "it's heard again")
+        XCTAssertLessThan(louder, 0.3, "and it still isn't noise")
+    }
+
+    /// In all of its sizes.
+    func testACameraIsEncryptedBeforeItGoesOut() async throws {
+        let sealed = WebRTC.sealed
+        let video = try await callFrom(friendsKey: Self.key, encryptedByLiveKit: false)
+        XCTAssertEqual(WebRTC.sealed, sealed + 1)
+        show(video, across: 300)
+        try await waitFor("the smallest pictures", video) { $0.frameHeight == 180 && $0.framesDecoded ?? 0 > 20 }
+        show(video, across: 1140)
+        try await waitFor("the biggest pictures", within: 90, video) { $0.frameHeight == 720 }
+        XCTAssertEqual(said.flatMap(\.decryption), [CallDecryption(identity: "friend", works: true)])
+    }
+
     /// Every Tether encrypts what it sends.
     func testWhatIsNotEncryptedIsRefused() async throws {
         let sound = try soundWithoutDevices()
@@ -411,9 +451,10 @@ final class CallTests: XCTestCase {
     }
 
     /// The friend's camera, as it comes to us.
-    private func callFrom(friendsKey: Data) async throws -> RemoteVideoTrack {
+    private func callFrom(friendsKey: Data, encryptedByLiveKit: Bool = true) async throws -> RemoteVideoTrack {
         friend = Room(roomOptions: Calls.options(Calls.keys(friendsKey, slot: 3)))
         try await friend.connect(url: server, token: token("friend"))
+        friend.setE2EEEnabled(encryptedByLiveKit)
         let camera = await LocalVideoTrack.createBufferTrack(
             source: .camera, options: BufferCaptureOptions(dimensions: .h720_169, fps: 15)
         )
@@ -472,11 +513,11 @@ final class CallTests: XCTestCase {
         return try await friend.localParticipant.publish(audioTrack: shared, options: AudioPublishOptions(dtx: false, red: false))
     }
 
-    private func theirSound() async throws -> RemoteAudioTrack {
+    private func theirSound(after old: RemoteAudioTrack? = nil) async throws -> RemoteAudioTrack {
         var sound: RemoteAudioTrack?
         try await waitFor("the friend's sound") {
             sound = self.room.remoteParticipants.values.first?.trackPublications.values.first?.track as? RemoteAudioTrack
-            return sound != nil
+            return sound != nil && sound !== old
         }
         return try XCTUnwrap(sound)
     }

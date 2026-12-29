@@ -38,8 +38,11 @@ enum WebRTC {
     /// How many places in connections got their decryption before anything came through them.
     private(set) nonisolated(unsafe) static var ready = 0
 
+    /// How many of one's own sounds and pictures got their encryption before anything of them went out.
+    private(set) nonisolated(unsafe) static var sealed = 0
+
     /// Before anything of LiveKit's is used.
-    static func addSwitches() { _ = (added, hurrying, noticing, decrypting) }
+    static func addSwitches() { _ = (added, hurrying, noticing, decrypting, encrypting) }
 
     private static let added: Void = {
         let selector = NSSelectorFromString("configureFieldTrials:")
@@ -125,16 +128,25 @@ enum WebRTC {
         method_setImplementation(method, imp_implementationWithBlock(notice))
     }()
 
-    private struct Keys { weak var it: NSObject? }
+    private struct Keys {
+        weak var it: NSObject?
+        /// The one to encrypt with, by its place among them.
+        var current: () -> Int32 = { 0 }
+    }
     private static let keys = OSAllocatedUnfairLock(uncheckedState: Keys())
     private nonisolated(unsafe) static var empty = 0
+    private nonisolated(unsafe) static var encryption = 0
 
-    /// Whatever comes in through the connections made from now on is decrypted with these: LiveKit's `BaseKeyProvider`.
-    static func decrypt(with provider: NSObject) {
+    /// Whatever goes through the connections made from now on, either way, is encrypted with these: LiveKit's
+    /// `BaseKeyProvider`.
+    static func encrypt(with provider: NSObject, current: @escaping () -> Int32) {
         let name = "rtcKeyProvider"
         let own = provider.responds(to: NSSelectorFromString(name)) ? provider.value(forKey: name) as? NSObject : nil
-        keys.withLockUnchecked { $0.it = own }
+        keys.withLockUnchecked { $0 = Keys(it: own, current: current) }
     }
+
+    /// Makes an `LKRTCFrameCryptor`. An `init` takes what it's called on, and what it gives is to be kept.
+    private typealias Make = @convention(c) (Unmanaged<NSObject>, Selector, NSObject, NSObject, NSString, UInt, NSObject) -> Unmanaged<NSObject>?
 
     /// The server sends somebody's sound as soon as there's a place for it in
     /// the connection, but LiveKit only decrypts it once it knows whose it is.
@@ -157,7 +169,6 @@ enum WebRTC {
         else { return }
         typealias Add = @convention(c) (NSObject, Selector, Int, NSObject) -> NSObject?
         typealias Answer = @convention(c) (NSObject, Selector, NSObject, AnyObject?) -> Void
-        typealias Make = @convention(c) (Unmanaged<NSObject>, Selector, NSObject, NSObject, NSString, UInt, NSObject) -> Unmanaged<NSObject>?
         typealias Turn = @convention(c) (NSObject, Selector, Bool) -> Void
         let add = unsafeBitCast(method_getImplementation(adding), to: Add.self)
         let answer = unsafeBitCast(method_getImplementation(answering), to: Answer.self)
@@ -198,6 +209,51 @@ enum WebRTC {
         method_setImplementation(adding, imp_implementationWithBlock(note))
         method_setImplementation(answering, imp_implementationWithBlock(decrypt))
         method_setImplementation(turning, imp_implementationWithBlock(stay))
+    }()
+
+    /// LiveKit only encrypts your own sound or picture once it's published. When the server's answer was there before
+    /// that, the first of it went out as it was. So it gets its encryption together with its place in the connection,
+    /// before the server hears of either. When LiveKit comes to make one, it's given that: WebRTC doesn't expect a
+    /// second. If there can't be any, there's no place either: nothing goes out, and LiveKit says that it failed.
+    private static let encrypting: Void = {
+        let adds = NSSelectorFromString("addTransceiverWithTrack:init:")
+        let makes = NSSelectorFromString("initWithFactory:rtpSender:participantId:algorithm:keyProvider:")
+        guard let connection = NSClassFromString("LKRTCPeerConnection"),
+              let cryptor = NSClassFromString("LKRTCFrameCryptor") as? NSObject.Type,
+              let adding = class_getInstanceMethod(connection, adds), let making = class_getInstanceMethod(cryptor, makes),
+              has("LKRTCPeerConnection", "factory"), has("LKRTCRtpTransceiver", "sender", "stopInternal"),
+              has("LKRTCFrameCryptor", "setKeyIndex:", "setEnabled:")
+        else { return }
+        typealias Add = @convention(c) (NSObject, Selector, NSObject, NSObject) -> NSObject?
+        let add = unsafeBitCast(method_getImplementation(adding), to: Add.self)
+        let make = unsafeBitCast(method_getImplementation(making), to: Make.self)
+
+        let encrypt: @convention(block) (NSObject, NSObject, NSObject) -> NSObject? = { connection, track, settings in
+            let place = add(connection, adds, track, settings)
+            let (keys, current) = WebRTC.keys.withLockUnchecked { ($0.it, $0.current) }
+            guard let place, let keys else { return place }
+            guard let factory = connection.value(forKey: "factory") as? NSObject, let sender = place.value(forKey: "sender") as? NSObject,
+                  let made = make(.passRetained(cryptor.init()), makes, factory, sender, "shared", 0, keys)?.takeRetainedValue()
+            else {
+                _ = place.perform(NSSelectorFromString("stopInternal"))
+                return nil
+            }
+            made.setValue(current(), forKey: "keyIndex")
+            made.setValue(true, forKey: "enabled")
+            objc_setAssociatedObject(sender, &encryption, made, .OBJC_ASSOCIATION_RETAIN)
+            sealed += 1
+            return place
+        }
+        let give: @convention(block) (Unmanaged<NSObject>, NSObject, NSObject, NSString, UInt, NSObject) -> Unmanaged<NSObject>? = {
+            new, factory, sender, name, algorithm, keys in
+            guard let made = objc_getAssociatedObject(sender, &encryption) as? NSObject else {
+                return make(new, makes, factory, sender, name, algorithm, keys)
+            }
+            new.release()
+            return .passRetained(made)
+        }
+        method_setImplementation(adding, imp_implementationWithBlock(encrypt))
+        method_setImplementation(making, imp_implementationWithBlock(give))
     }()
 
     private static func has(_ name: String, _ selectors: String...) -> Bool {

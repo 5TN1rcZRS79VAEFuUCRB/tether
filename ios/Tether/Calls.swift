@@ -507,7 +507,7 @@ final class Calls: NSObject {
             keyRingSize: 16, discardFrameWhenCryptorNotReady: true
         ))
         keys.setKey(keyData: key, index: Int32(slot))
-        WebRTC.decrypt(with: keys)
+        WebRTC.encrypt(with: keys) { [weak keys] in keys?.getCurrentKeyIndex() ?? 0 }
         return keys
     }
 
