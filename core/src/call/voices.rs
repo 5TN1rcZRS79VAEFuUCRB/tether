@@ -780,6 +780,10 @@ mod tests {
             // Whoever hasn't said anything yet isn't there for WebRTC.
             let others = (1..).zip(&self.others).filter(|(_, other)| !other.left && other.came.packets > 0);
             self.counted = others.map(|(number, other)| (number, Stream { at, ..other.came })).collect();
+            // Pictures come in many more packets.
+            if self.pictures.is_some() {
+                self.counted.insert(0, Stream { at, packets: 3 * u64::from(self.steps), ..Stream::default() });
+            }
         }
 
         /// So many packets of whatever happens just now, between two looks.
@@ -815,9 +819,16 @@ mod tests {
                 sent: Sent { room: self.room, ..self.sent },
             };
             self.voices.counted_every = if self.iphone { 1000.0 } else { 0.0 };
-            self.voices.look(&look, self.pictures, self.now);
+            let before = [self.voices.theirs(), self.voices.mine()];
+            let notes = self.voices.look(&look, self.pictures, self.now);
+            let sizes = [self.voices.theirs(), self.voices.mine()];
+            let changed = before.iter().zip(&sizes).filter(|(before, size)| before != size).count();
+            assert_eq!(notes.len(), changed, "from {before:?} to {sizes:?}: {notes:?}");
+            for Heard { late: [least, most], .. } in self.voices.heard.values() {
+                assert!((0.0..=*most).contains(least), "{least} to {most} ms late");
+            }
             self.bad += usize::from(self.late.iter().any(|late| *late > 300.0));
-            [self.voices.theirs(), self.voices.mine()]
+            sizes
         }
     }
 
@@ -869,9 +880,11 @@ mod tests {
             let voices = Voices::new(Some(Known { at: later - 40 * KNOWN_FOR, here, there }), now);
             [voices.theirs(), voices.mine()]
         };
+        let soon = now + Duration::from_secs(1200);
         assert_eq!(sizes(Small, Whole, now), [Small, Whole]);
         assert_eq!(sizes(Small, Whole, later), [Small, Whole]);
         assert_eq!(sizes(Medium, Whole, now), [Medium, Whole]);
+        assert_eq!(sizes(Medium, Least, soon), [Medium, Least]);
         assert_eq!(sizes(Medium, Whole, later), [Small, Whole]);
         assert_eq!(sizes(Whole, Least, now), [Whole, Least]);
         assert_eq!(sizes(Whole, Least, later), [Whole, Small]);
@@ -1128,7 +1141,7 @@ mod tests {
     fn pictures_give_way_before_voices() {
         let mut call = Call::new(128e3, 5e6);
         call.pictures = Some(Most::Whole);
-        assert_eq!(share(&call.run(30), |size| size[0] == Whole), 1.0);
+        assert!(all_whole(&call.run(30)));
         call.pictures = None;
         assert_eq!(share(&call.run(2), |size| size[0] == Whole), 1.0, "they may still be in the way");
         assert!(call.run(10).last().is_some_and(|size| size[0] < Whole));
@@ -1181,6 +1194,13 @@ mod tests {
                 call.run(20);
                 assert!(all_whole(&call.run(10)), "{most:?} {others}: there's room again");
             }
+            // Whoever is muted takes nothing of it.
+            let mut call = Call::with(4, 5e6, 5e6);
+            call.pictures = Some(most);
+            call.run(10);
+            call.others[1..].iter_mut().for_each(|other| other.muted = true);
+            call.run(15);
+            assert_eq!(share(&call.run(10), |sizes| *sizes == [alone, Whole]), 1.0, "{most:?}");
         }
         // One's own beside one's own.
         let mut call = Call::new(5e6, 5e6);
@@ -1305,6 +1325,12 @@ mod tests {
         assert!(all_whole(&call.run(30)));
         call.here.room = 128e3;
         assert!(call.run(5).last().is_some_and(|size| size[0] < Whole));
+        // One's own, and one's own pictures.
+        let mut call = Call::new(5e6, 5e6);
+        call.films = 15_000;
+        call.run(30);
+        call.sent = Sent::default();
+        assert!(all_whole(&call.run(30)));
     }
 
     #[test]
@@ -1394,6 +1420,17 @@ mod tests {
         assert_eq!(told.has(64_000), Some(20_000), "that was before");
     }
 
+    /// As on a network that has more around each packet than most.
+    #[test]
+    fn an_encoder_may_have_less_from_the_beginning() {
+        let mut told = Told::new(64_000);
+        assert_eq!(told.want(64_000), None);
+        assert_eq!(told.has(44_800), Some(83_200));
+        assert_eq!(told.has(64_000), None);
+        assert_eq!(told.want(20_000), Some(39_200));
+        assert_eq!(told.want(20_000), None);
+    }
+
     fn people(names: &[&str]) -> Vec<String> {
         names.iter().map(|name| name.to_string()).collect()
     }
@@ -1466,6 +1503,33 @@ mod tests {
             asks.heard("bob", said.as_bytes(), now);
             assert_eq!(sized(&mut asks, Whole, &bob, now), size, "{said}");
         }
+    }
+
+    /// Other versions have to understand it.
+    #[test]
+    fn its_said_in_words_that_stay_the_same() {
+        assert_eq!(TOPIC, "tether.voice");
+        let said = Voice::ALL.map(|size| String::from_utf8(asking_for(size)).unwrap());
+        assert_eq!(said, [r#"{"voice":12}"#, r#"{"voice":20}"#, r#"{"voice":32}"#, r#"{"voice":64}"#]);
+    }
+
+    #[test]
+    fn a_word_or_two_may_get_lost() {
+        let (mut here, mut there, begin) = (Asks::default(), Asks::default(), Instant::now());
+        let (me, you) = (people(&["me"]), people(&["you"]));
+        let mut said = 0;
+        for look in 0..600 {
+            let now = begin + look * LOOK_EVERY;
+            if let Some(word) = here.say(Small, &you, now) {
+                if said % 3 == 0 {
+                    there.heard("me", &word, now);
+                }
+                said += 1;
+            }
+            assert_eq!(sized(&mut there, Whole, &me, now), Small, "after {said} words");
+        }
+        // But whoever says nothing any more doesn't need it.
+        assert_eq!(sized(&mut there, Whole, &me, begin + Duration::from_secs(360)), Whole);
     }
 
     #[test]
