@@ -106,7 +106,8 @@ fn snippet(text: &str, found: &[Range<usize>]) -> Vec<Piece> {
     // From the start of a word, if there's one close by.
     let mut start = text[..first].char_indices().rev().nth(LEAD).map_or(0, |(at, _)| at);
     if start > 0 {
-        start += text[start..first].find(char::is_whitespace).map_or(0, |at| at + 1);
+        let space = text[start..first].char_indices().find(|(_, character)| character.is_whitespace());
+        start += space.map_or(0, |(at, space)| at + space.len_utf8());
     }
     let end = text[start..].char_indices().nth(SNIPPET).map_or(text.len(), |(at, _)| start + at);
     let mut pieces: Vec<Piece> = Vec::new();
@@ -400,5 +401,15 @@ mod tests {
         // Without spaces, too, and not in the middle of a character.
         let packed = format!("{}針{}", "草".repeat(400), "草".repeat(400));
         assert!(super::tests::shown(&packed, "針").unwrap().contains("草[針]草"));
+    }
+
+    /// The one that keeps words together, and the one of Chinese and Japanese.
+    #[test]
+    fn wide_spaces_are_spaces_too() {
+        let long = format!("{}the needle", "some hay and ".repeat(40));
+        let usual = shown(&long, "needle").unwrap();
+        for space in ["\u{a0}", "\u{202f}", "\u{3000}"] {
+            assert_eq!(shown(&long.replace(' ', space), "needle").unwrap(), usual, "{space:?}");
+        }
     }
 }
