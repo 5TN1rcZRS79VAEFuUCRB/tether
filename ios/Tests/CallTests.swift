@@ -1,6 +1,7 @@
 import AVFoundation
 import CryptoKit
 import LiveKit
+import Network
 import os
 import SwiftUI
 import XCTest
@@ -113,10 +114,9 @@ final class CallTests: XCTestCase {
         let ready = WebRTC.ready
         room = Room()
         try await room.connect(url: server, token: token("me"))
-        let loud = try await loudest(of: theirSound())
+        let sound = try await theirSound()
         XCTAssertGreaterThan(WebRTC.ready, ready)
-        XCTAssertGreaterThan(loud, 0.05, "it's heard")
-        XCTAssertLessThan(loud, 0.3, "and it isn't noise")
+        try await isHeard(sound, "decrypted by nobody else")
     }
 
     /// Where a sound has ended, somebody else's may be the next. LiveKit switches its decryption off.
@@ -128,9 +128,7 @@ final class CallTests: XCTestCase {
         let sound = try await theirSound()
         for on in [true, false] {
             room.setE2EEEnabled(on)
-            let loud = try await loudest(of: sound)
-            XCTAssertGreaterThan(loud, 0.05, "it's heard, \(on)")
-            XCTAssertLessThan(loud, 0.3, "and it isn't noise, \(on)")
+            try await isHeard(sound, "LiveKit's switched on: \(on)")
         }
     }
 
@@ -155,6 +153,48 @@ final class CallTests: XCTestCase {
         }
         // Only the moment in which LiveKit's own decryption takes over is left, and that a packet comes just then is rare.
         XCTAssertLessThanOrEqual(noisy, 1)
+    }
+
+    /// LiveKit encrypts what's yours only once it's published, and by then the first of it may be on its way. Here it
+    /// never does.
+    func testASoundIsEncryptedBeforeItGoesOut() async throws {
+        let sound = try soundWithoutDevices()
+        friend = Room(delegate: self, roomOptions: Calls.options(Calls.keys(Self.key, slot: 3)))
+        try await friend.connect(url: server, token: token("friend"))
+        friend.setE2EEEnabled(false)
+        filming = hum(in: sound.mixer)
+        let sealed = WebRTC.sealed
+        let shared = try await friendShares()
+        XCTAssertEqual(WebRTC.sealed, sealed + 1)
+        room = Room(roomOptions: Calls.options(Calls.keys(Self.key, slot: 3)))
+        try await room.connect(url: server, token: token("me"))
+        // Whatever isn't encrypted can't be decrypted either.
+        let first = try await theirSound()
+        try await isHeard(first, "from the start")
+        try await shared.mute()
+        try await waitFor("the end of it") { self.room.remoteParticipants.values.contains { $0.trackPublications.values.contains(where: \.isMuted) } }
+        try await shared.unmute()
+        try await isHeard(first, "switched off and on")
+        XCTAssertEqual(WebRTC.sealed, sealed + 1)
+
+        // LiveKit then publishes it by itself.
+        try await friend.debug_simulate(scenario: .fullReconnect)
+        let again = try await theirSound(after: first)
+        XCTAssertEqual(reconnected, [.full])
+        XCTAssertEqual(WebRTC.sealed, sealed + 2)
+        try await isHeard(again, "in a new connection")
+    }
+
+    /// In all of its sizes.
+    func testACameraIsEncryptedBeforeItGoesOut() async throws {
+        let sealed = WebRTC.sealed
+        let video = try await callFrom(friendsKey: Self.key, encryptedByLiveKit: false)
+        XCTAssertEqual(WebRTC.sealed, sealed + 1)
+        show(video, across: 300)
+        try await waitFor("the smallest pictures", video) { $0.frameHeight == 180 && $0.framesDecoded ?? 0 > 20 }
+        show(video, across: 1140)
+        try await waitFor("the biggest pictures", within: 90, video) { $0.frameHeight == 720 }
+        XCTAssertEqual(said.flatMap(\.decryption), [CallDecryption(identity: "friend", works: true)])
     }
 
     /// Every Tether encrypts what it sends.
@@ -222,9 +262,11 @@ final class CallTests: XCTestCase {
         let kilobits = try JSONDecoder().decode([String: Int].self, from: yours.word.payload)
         XCTAssertTrue([12, 20, 32, 64].contains(kilobits["voice"]), "\(kilobits)")
         XCTAssertEqual(yours.encryption, .gcm)
-        // Nobody has to encrypt it.
+        // Nobody has to encrypt it. Of somebody who only listens the server tells the others up to three seconds later, and
+        // a stranger's word isn't heard. The app says it again.
         let other = Room()
         try await other.connect(url: server, token: token("other"))
+        try await waitFor("the other") { self.room.remoteParticipants.values.contains { $0.identity?.stringValue == "other" } }
         try await say(12, in: other)
         try await waitFor("the other's word") { self.words.contains { $0.from == "other" && $0.encryption == .none } }
         await other.disconnect()
@@ -254,12 +296,11 @@ final class CallTests: XCTestCase {
 
     func testOnlyWhatIsCountedAfterwardsShowsASoundsNewSize() async throws {
         let own = OwnSound { 64_000 }
-        let before = Date.now.timeIntervalSince1970 * 1e6
-        try await Task.sleep(for: .milliseconds(50))
+        // One earlier: a time that's written in microseconds loses a fraction of one.
+        let before = Date.now.timeIntervalSince1970 * 1e6 - 1
         XCTAssertTrue(own.wasTold(before: before))
         own.resize(28_000)
         XCTAssertFalse(own.wasTold(before: before))
-        XCTAssertFalse(own.wasTold(before: Date.now.timeIntervalSince1970 * 1e6 - 1))
         try await Task.sleep(for: .milliseconds(500))
         XCTAssertTrue(own.wasTold(before: Date.now.timeIntervalSince1970 * 1e6))
         XCTAssertNil(own.published, "nobody has published it")
@@ -353,6 +394,37 @@ final class CallTests: XCTestCase {
         XCTAssertTrue(way.comes)
     }
 
+    /// Mobile data goes to sleep behind the front door, a cable is pulled, or it's another Wi-Fi.
+    func testAWayEndsWithItsAddress() {
+        var way = CallWay()
+        let both: [String: Set<String>] = ["en0": ["192.168.50.2"], "pdp_ip0": ["10.20.0.2"]]
+        let house: [String: Set<String>] = ["en0": ["192.168.50.2"]]
+        XCTAssertFalse(way.goesOverMobileData(both), "nobody knows")
+        XCTAssertFalse(way.ended(both))
+        way.counted("a", at: 1e6, from: ["203.0.113.7", "10.20.0.2"], received: 500)
+        XCTAssertTrue(way.goesOverMobileData(both))
+        XCTAssertFalse(way.ended(both))
+        XCTAssertFalse(way.ended([:]), "iOS didn't say")
+        XCTAssertTrue(way.ended(house))
+        XCTAssertTrue(way.ended(house), "until WebRTC finds another one")
+        XCTAssertFalse(way.ended(both), "it's back")
+
+        way.counted("b", at: 2e6, from: ["192.168.50.2"], received: 500)
+        XCTAssertFalse(way.goesOverMobileData(both))
+        XCTAssertFalse(way.ended(house))
+        XCTAssertTrue(way.ended(["en0": ["10.1.1.9"]]), "another Wi-Fi")
+
+        way.counted("c", at: 3e6, from: ["203.0.113.5", "198.51.100.1"], received: 500)
+        XCTAssertFalse(way.ended(both), "none of a relay's addresses is the iPhone's")
+
+        // Connected anew.
+        way = CallWay(from: .now + 3)
+        way.counted("b", at: Date.now.timeIntervalSince1970 * 1e6, from: ["10.20.0.2"], received: 600)
+        XCTAssertFalse(way.goesOverMobileData(both), "that was before")
+        way.counted("d", at: (Date.now.timeIntervalSince1970 + 4) * 1e6, from: ["10.20.0.2"], received: 600)
+        XCTAssertTrue(way.goesOverMobileData(both))
+    }
+
     func testTheCallsWayIsKnown() async throws {
         try await talk()
         try await waitFor("what comes") {
@@ -366,14 +438,15 @@ final class CallTests: XCTestCase {
     }
 
     func testANetworkThatCarriesCalls() async throws {
-        let there = try XCTUnwrap(URL(string: server))
-        // On a busy Mac, even that may take too long.
-        var carries = false
-        for _ in 1...10 where !carries { carries = await Incoming.carriesCalls(nil, to: there) }
-        XCTAssertTrue(carries, "ten answers in a row")
-        // Nobody's there.
-        let nowhere = await Incoming.carriesCalls(nil, to: try XCTUnwrap(URL(string: "ws://127.0.0.1:9")))
-        XCTAssertFalse(nowhere)
+        let there = try XCTUnwrap(URL(string: server)), nobody = try XCTUnwrap(URL(string: "ws://127.0.0.1:9"))
+        for atOnce in [false, true] {
+            // On a busy Mac, even that may take too long.
+            var carries = false
+            for _ in 1...10 where !carries { carries = await Incoming.carriesCalls(nil, to: there, atOnce: atOnce) }
+            XCTAssertTrue(carries, "it answers each time")
+            let nowhere = await Incoming.carriesCalls(nil, to: nobody, atOnce: atOnce)
+            XCTAssertFalse(nowhere)
+        }
     }
 
     func testTheServerAnswers() async throws {
@@ -383,6 +456,51 @@ final class CallTests: XCTestCase {
         // Nobody's there.
         let nowhere = await Incoming.answers(try XCTUnwrap(URL(string: "ws://127.0.0.1:9")))
         XCTAssertFalse(nowhere)
+    }
+
+    /// As the call server answers after it was started again. This Mac's makes every room that somebody wants to get into.
+    func testARoomThatIsGoneIsNoticed() async throws {
+        let (asked, says) = (OSAllocatedUnfairLock(initialState: ""), OSAllocatedUnfairLock(initialState: ""))
+        let listener = try NWListener(using: .tcp)
+        defer { listener.cancel() }
+        listener.newConnectionHandler = { connection in
+            connection.start(queue: .global())
+            connection.receive(minimumIncompleteLength: 1, maximumLength: 10_000) { question, _, _, _ in
+                asked.withLock { $0 = String(decoding: question ?? Data(), as: UTF8.self) }
+                let answer = Data("HTTP/1.1 \(says.withLock { $0 })".utf8)
+                connection.send(content: answer, completion: .contentProcessed { _ in connection.cancel() })
+            }
+        }
+        let port: UInt16 = try await withCheckedThrowingContinuation { ready in
+            listener.stateUpdateHandler = { [weak listener] state in
+                switch state {
+                case .ready: ready.resume(returning: listener?.port?.rawValue ?? 0)
+                case .failed(let error): ready.resume(throwing: error)
+                default: break
+                }
+            }
+            listener.start(queue: .global())
+        }
+        let there = try XCTUnwrap(URL(string: "ws://127.0.0.1:\(port)"))
+        for (answer, isGone) in [
+            ("404 Not Found\r\nConnection: close\r\n\r\nrequested room does not exist", true),
+            ("200 OK\r\nConnection: close\r\n\r\nsuccess", false),
+            // Not from the call server, but from what's in front of it.
+            ("404 Not Found\r\nConnection: close\r\n\r\nNot Found", false),
+            ("502 Bad Gateway\r\nConnection: close\r\n\r\n", false),
+        ] {
+            says.withLock { $0 = answer }
+            let gone = await Incoming.roomIsGone(there, "a.token")
+            XCTAssertEqual(gone, isGone, answer)
+        }
+        let question = asked.withLock { $0 }
+        XCTAssertTrue(question.hasPrefix("GET /rtc/validate HTTP/1.1"), question)
+        XCTAssertTrue(question.contains("Authorization: Bearer a.token"), question)
+
+        let known = await Incoming.roomIsGone(try XCTUnwrap(URL(string: server)), try token("me"))
+        XCTAssertFalse(known)
+        let nowhere = await Incoming.roomIsGone(try XCTUnwrap(URL(string: "ws://127.0.0.1:9")), "a.token")
+        XCTAssertFalse(nowhere, "a line that's only bad doesn't say so")
     }
 
     func testWebRTCHasOurSwitchesToo() async throws {
@@ -411,9 +529,10 @@ final class CallTests: XCTestCase {
     }
 
     /// The friend's camera, as it comes to us.
-    private func callFrom(friendsKey: Data) async throws -> RemoteVideoTrack {
+    private func callFrom(friendsKey: Data, encryptedByLiveKit: Bool = true) async throws -> RemoteVideoTrack {
         friend = Room(roomOptions: Calls.options(Calls.keys(friendsKey, slot: 3)))
         try await friend.connect(url: server, token: token("friend"))
+        friend.setE2EEEnabled(encryptedByLiveKit)
         let camera = await LocalVideoTrack.createBufferTrack(
             source: .camera, options: BufferCaptureOptions(dimensions: .h720_169, fps: 15)
         )
@@ -472,22 +591,23 @@ final class CallTests: XCTestCase {
         return try await friend.localParticipant.publish(audioTrack: shared, options: AudioPublishOptions(dtx: false, red: false))
     }
 
-    private func theirSound() async throws -> RemoteAudioTrack {
+    private func theirSound(after old: RemoteAudioTrack? = nil) async throws -> RemoteAudioTrack {
         var sound: RemoteAudioTrack?
         try await waitFor("the friend's sound") {
             sound = self.room.remoteParticipants.values.first?.trackPublications.values.first?.track as? RemoteAudioTrack
-            return sound != nil
+            return sound != nil && sound !== old
         }
         return try XCTUnwrap(sound)
     }
 
-    /// Within two seconds.
-    private func loudest(of sound: RemoteAudioTrack) async throws -> Double {
+    /// The friend's hum, within two seconds, and no noise.
+    private func isHeard(_ sound: RemoteAudioTrack, _ how: String) async throws {
         let heard = Loudest()
         sound.add(audioRenderer: heard)
         defer { sound.remove(audioRenderer: heard) }
         try await Task.sleep(for: .seconds(2))
-        return heard.level
+        XCTAssertGreaterThan(heard.level, 0.05, "it's heard, \(how)")
+        XCTAssertLessThan(heard.level, 0.3, "and it isn't noise, \(how)")
     }
 
     /// This Mac has no microphone and no loudspeaker. The app waits for CallKit otherwise.

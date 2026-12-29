@@ -151,6 +151,11 @@ struct CallWay {
     /// Whether the server sends that way, too. It may go on with another one
     /// for some seconds.
     private(set) var comes = false
+    /// Whether one of them has been the iPhone's.
+    private var had = false
+
+    /// What's counted before that isn't known to be about this one.
+    init(from time: Date = .distantPast) { at = time.timeIntervalSince1970 * 1e6 }
 
     /// The time is in microseconds. Two tracks may have counted right after each
     /// other, with nothing in between.
@@ -158,21 +163,39 @@ struct CallWay {
         let same = pair == self.pair
         guard same ? time >= at + 1e6 : time > at else { return }
         comes = same && received > self.received
+        if addresses != self.addresses { had = false }
         (self.pair, at, self.addresses, self.received) = (pair, time, addresses, received)
     }
 
     /// Whether that's over this one of the iPhone's networks.
-    func goes(over network: String) -> Bool { !addresses.isDisjoint(with: Self.addresses(of: network)) }
+    func goes(over network: String, _ own: [String: Set<String>] = Self.addresses()) -> Bool {
+        !addresses.isDisjoint(with: own[network] ?? [])
+    }
 
-    /// The iPhone's own in one of its networks.
-    static func addresses(of network: String) -> Set<String> {
+    /// iOS has a network with such a name for each SIM card.
+    func goesOverMobileData(_ own: [String: Set<String>] = Self.addresses()) -> Bool {
+        own.keys.contains { $0.hasPrefix("pdp_ip") && goes(over: $0, own) }
+    }
+
+    /// Whether the iPhone has lost the address it goes from: then nothing gets
+    /// through there any more. A way over a relay has none of the iPhone's to
+    /// begin with.
+    mutating func ended(_ own: [String: Set<String>] = Self.addresses()) -> Bool {
+        if own.isEmpty { return false }
+        let has = own.keys.contains { goes(over: $0, own) }
+        had = had || has
+        return had && !has
+    }
+
+    /// The iPhone's own, by the names of its networks.
+    static func addresses() -> [String: Set<String>] {
         var list: UnsafeMutablePointer<ifaddrs>?
-        guard getifaddrs(&list) == 0 else { return [] }
+        guard getifaddrs(&list) == 0 else { return [:] }
         defer { freeifaddrs(list) }
-        var (found, next) = (Set<String>(), list)
+        var (found, next) = ([String: Set<String>](), list)
         while let one = next?.pointee {
             next = one.ifa_next
-            guard String(cString: one.ifa_name) == network, let address = one.ifa_addr else { continue }
+            guard let address = one.ifa_addr else { continue }
             let size = switch Int32(address.pointee.sa_family) {
             case AF_INET: MemoryLayout<sockaddr_in>.size
             case AF_INET6: MemoryLayout<sockaddr_in6>.size
@@ -180,7 +203,7 @@ struct CallWay {
             }
             var text = [CChar](repeating: 0, count: 64)
             guard size > 0, getnameinfo(address, socklen_t(size), &text, socklen_t(text.count), nil, 0, NI_NUMERICHOST) == 0 else { continue }
-            found.insert(String(cString: text))
+            found[String(cString: one.ifa_name), default: []].insert(String(cString: text))
         }
         return found
     }
@@ -204,8 +227,11 @@ final class Incoming {
     private let networks = NWPathMonitor()
     private var network = NetworkInUse()
     private(set) var way = CallWay()
-    /// Until the call can go on in another one.
+    /// Until the call can go on in the one in use. Once it was taken there, it
+    /// isn't again before the iPhone changes its network.
     private var moving: Task<Void, Never>?
+    /// Whether that's because the call's own address is gone.
+    private var lost = false
     /// LiveKit takes one wish after the other.
     private var asking: Task<Void, Never>?
     /// The last word to the others, as long as it's on its way.
@@ -220,11 +246,10 @@ final class Incoming {
             MainActor.assumeIsolated {
                 // After a moment without any, LiveKit connects anew by itself.
                 WebRTC.moved()
-                // The one that's used comes first. A VPN goes over one of them.
-                let real = path.availableInterfaces.first { $0.type != .other && $0.type != .loopback }
-                guard let self, self.network.became(path.status == .satisfied ? real?.name : nil), let real else { return }
-                Self.log.info("in another network")
-                self.goOn(over: real)
+                guard let self else { return }
+                let real = Self.inUse(path)
+                if self.network.became(real?.name), let real { self.goOn(over: real) }
+                self.keepUp()
             }
         }
         networks.start(queue: .main)
@@ -236,52 +261,75 @@ final class Incoming {
         moving?.cancel()
     }
 
+    /// The network that's used comes first. A VPN goes over one of them.
+    private static func inUse(_ path: NWPath) -> NWInterface? {
+        path.status == .satisfied ? path.availableInterfaces.first { $0.type != .other && $0.type != .loopback } : nil
+    }
+
     /// On the way out the iPhone goes from Wi-Fi to mobile data, and the server
     /// would go on sending to where it was for some seconds. So it's told at
     /// once. (After a moment without any network LiveKit does that itself.)
-    ///
+    private func goOn(over network: NWInterface) {
+        Self.log.info("in another network")
+        moving?.cancel()
+        moving = nil
+        follow()
+        // Past a house with a weak Wi-Fi, it has been there all along.
+        if network.type == .cellular, !way.goes(over: network.name) || !way.comes { connectAgain() }
+    }
+
     /// On the way in, WebRTC takes the call to a good Wi-Fi by itself, and leaves
     /// it on mobile data when there's only a weak one. Connecting anew would give
     /// up mobile data for that: in front of a house whose Wi-Fi hardly got that
     /// far, nobody heard anybody from then on. But WebRTC doesn't try a Wi-Fi
     /// again that was too weak at first, and mobile data goes to sleep after a
-    /// while. So the call is taken there once it's good enough.
-    private func goOn(over network: NWInterface) {
-        moving?.cancel()
-        if network.type == .cellular {
-            // Past such a house, it has been there all along.
-            if !goes(over: network) || !way.comes { connectAgain() }
-            return
+    /// while. So the call is taken there once it's good enough, also one that
+    /// began in front of the house.
+    ///
+    /// When the call's own address is gone, WebRTC goes another way after some
+    /// seconds. Connecting anew is faster, but not in a bad network: LiveKit
+    /// would soon give up what WebRTC still gets through there, and begin from
+    /// the start.
+    private func keepUp() {
+        let path = networks.currentPath
+        guard path.status == .satisfied else { return }
+        follow()
+        if way.ended() != lost {
+            lost.toggle()
+            moving?.cancel()
+            moving = nil
         }
-        guard let server = room.connectedUrl.flatMap(URL.init(string:)) else { return }
-        moving = Task { [weak self] in
-            while !Task.isCancelled, self?.stays(out: network) == true {
-                if await Self.carriesCalls(network, to: server) {
-                    if !Task.isCancelled, self?.stays(out: network) == true { self?.connectAgain() }
+        guard moving == nil, shouldMove(lost), let network = Self.inUse(path), lost || network.type != .cellular,
+              let server = room.connectedUrl.flatMap(URL.init(string:))
+        else { return }
+        moving = Task { [weak self, lost] in
+            while !Task.isCancelled, self?.shouldMove(lost) == true {
+                if await Self.carriesCalls(network, to: server, atOnce: lost) {
+                    if !Task.isCancelled, self?.shouldMove(lost) == true { self?.connectAgain() }
                     return
                 }
                 try? await Task.sleep(for: .seconds(1))
             }
+            // It has gone there by itself, and may come back.
+            if !Task.isCancelled { self?.moving = nil }
         }
     }
 
-    /// Whether the call isn't there yet, although the iPhone is.
-    private func stays(out network: NWInterface) -> Bool { self.network.name == network.name && !goes(over: network) }
-
-    private func goes(over network: NWInterface) -> Bool {
+    private func shouldMove(_ lost: Bool) -> Bool {
         follow()
-        return way.goes(over: network.name)
+        return lost ? way.ended() : way.goesOverMobileData()
     }
 
     /// Whether the server answers over this network ten times in a row, within
-    /// three seconds, without a packet that gets lost or held up.
-    nonisolated static func carriesCalls(_ network: NWInterface?, to server: URL) async -> Bool {
+    /// three seconds, without a packet that gets lost or held up. When nobody
+    /// hears anybody meanwhile, it's five times, right after each other.
+    nonisolated static func carriesCalls(_ network: NWInterface?, to server: URL, atOnce: Bool = false) async -> Bool {
         let secure = !["ws", "http"].contains(server.scheme)
         guard let name = server.host(), let port = NWEndpoint.Port(rawValue: UInt16(clamping: server.port ?? (secure ? 443 : 80)))
         else { return false }
-        for _ in 1...10 {
+        for _ in 1...(atOnce ? 5 : 10) {
             guard await answers(.hostPort(host: .init(name), port: port), over: network) else { return false }
-            try? await Task.sleep(for: .milliseconds(300))
+            if !atOnce { try? await Task.sleep(for: .milliseconds(300)) }
             if Task.isCancelled { return false }
         }
         // Some networks let nobody through but say they do.
@@ -311,21 +359,36 @@ final class Incoming {
 
     /// Whether the server can be reached the way the iPhone goes now. What it
     /// says doesn't matter.
-    nonisolated static func answers(_ server: URL) async -> Bool {
-        guard var address = URLComponents(url: server, resolvingAgainstBaseURL: false) else { return false }
+    nonisolated static func answers(_ server: URL) async -> Bool { await ask(server, "/") != nil }
+
+    /// Whether the server says that the token's room doesn't exist. One that was
+    /// started again knows none of its rooms any more, and LiveKit would go on
+    /// asking to be let in.
+    nonisolated static func roomIsGone(_ server: URL, _ token: String) async -> Bool {
+        guard let answer = await ask(server, "/rtc/validate", token) else { return false }
+        return answer.code == 404 && answer.text.contains("room does not exist")
+    }
+
+    private nonisolated static func ask(_ server: URL, _ path: String, _ token: String? = nil) async -> (code: Int, text: String)? {
+        guard var address = URLComponents(url: server, resolvingAgainstBaseURL: false) else { return nil }
         address.scheme = address.scheme == "ws" || address.scheme == "http" ? "http" : "https"
-        address.path = "/"
+        address.path = path
         address.query = nil
-        guard let url = address.url else { return false }
+        guard let url = address.url else { return nil }
+        var request = URLRequest(url: url, timeoutInterval: 2)
+        if let token { request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
         // A connection from before would still go the old way.
         let session = URLSession(configuration: .ephemeral)
         defer { session.invalidateAndCancel() }
-        return await (try? session.data(for: URLRequest(url: url, timeoutInterval: 2))) != nil
+        guard let (data, response) = try? await session.data(for: request), let response = response as? HTTPURLResponse else { return nil }
+        return (response.statusCode, String(decoding: data, as: UTF8.self))
     }
 
     func connectAgain() {
         guard room.connectionState == .connected else { return }
         WebRTC.moved()
+        // It takes WebRTC a moment to go another one.
+        way = CallWay(from: .now + 3)
         Task { [room] in try? await room.debug_simulate(scenario: .quickReconnect) }
     }
 
@@ -451,6 +514,7 @@ final class Incoming {
             }
         }
         let care = watch.look(connection: connection(), tracks: tracks)
+        keepUp()
 
         for note in care.notes { Self.log.info("\(note)") }
         resize(care.sound)
