@@ -15,6 +15,7 @@ use crate::{
     notify::Waiting,
     payload::{self, Body, CallAction, Envelope},
     provider::Provider,
+    safely::{go_on, safely},
     todo::{self, Task, Todo},
     views::{CallRecord, ConversationKind, Event, Message, MessageBody, MessageStatus},
 };
@@ -360,13 +361,13 @@ impl Client {
     fn apply_item(&self, item: &InboxItem) -> Result<Vec<Event>> {
         let mut events = Vec::new();
         let mut connection = self.db();
-        let result = (|| -> Result<()> {
+        let result = safely(|| {
             let transaction = connection.transaction()?;
             self.apply_item_in(&transaction, item, &mut events)?;
             transaction.execute("UPDATE account SET inbox_seq = ?1 WHERE id = 1", params![item.seq as i64])?;
             transaction.commit()?;
             Ok(())
-        })();
+        });
         if let Err(error) = result {
             if matches!(error, Error::StorageUnavailable(_)) {
                 return Err(error);
@@ -1376,30 +1377,31 @@ impl Client {
     pub fn spawn_stream(&self) -> tokio::task::JoinHandle<()> {
         let client = self.clone();
         tokio::spawn(async move {
-            let stream = async {
-                let mut backoff = Duration::from_secs(1);
-                loop {
-                    let started = tokio::time::Instant::now();
-                    if let Err(error) = client.stream_once().await {
-                        tracing::info!("the live connection dropped: {error}");
-                    }
-                    // It worked for a while, so the server is probably fine.
-                    if started.elapsed() > Duration::from_secs(30) {
-                        backoff = Duration::from_secs(1);
-                    }
-                    // Signed out: only in case that was a mistake.
-                    tokio::time::sleep(if client.signed_out() { SIGNED_OUT_CHECK_EVERY } else { backoff }).await;
-                    backoff = (backoff * 2).min(Duration::from_secs(30));
-                }
-            };
             tokio::join!(
-                stream,
-                client.fetch_news(),
-                client.keep_sending(),
-                client.watch_calls(),
-                client.watch_sign_in()
+                go_on("the live connection", |_| client.stay_connected()),
+                go_on("fetching what's new", |_| client.fetch_news()),
+                go_on("sending", |_| client.keep_sending()),
+                go_on("checking on calls", |_| client.watch_calls()),
+                go_on("watching the sign-in", |_| client.watch_sign_in())
             );
         })
+    }
+
+    async fn stay_connected(&self) {
+        let mut backoff = Duration::from_secs(1);
+        loop {
+            let started = tokio::time::Instant::now();
+            if let Err(error) = self.stream_once().await {
+                tracing::info!("the live connection dropped: {error}");
+            }
+            // It worked for a while, so the server is probably fine.
+            if started.elapsed() > Duration::from_secs(30) {
+                backoff = Duration::from_secs(1);
+            }
+            // Signed out: only in case that was a mistake.
+            tokio::time::sleep(if self.signed_out() { SIGNED_OUT_CHECK_EVERY } else { backoff }).await;
+            backoff = (backoff * 2).min(Duration::from_secs(30));
+        }
     }
 
     /// Fetch what's waiting whenever there's news, and keep trying while the
