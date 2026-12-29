@@ -71,6 +71,10 @@ pub struct Sent {
 /// How much of a voice is in one packet, in milliseconds.
 const PACKET: f64 = 20.0;
 
+/// How often iPhones count what comes, in milliseconds. Computers do at each
+/// look.
+const A_COUNT: f64 = 1000.0;
+
 /// Pictures take more of the line than this, in bits a second.
 const A_PICTURE: f64 = 80_000.0;
 
@@ -263,11 +267,8 @@ pub struct Voices {
     answers: Answers,
     heard: HashMap<u32, Heard>,
     came: Losses,
-    /// How late they were at most when they were last counted.
+    /// How late they were at most at the last look.
     late: f64,
-    /// Whether they have been counted since the last answer. Only then it's
-    /// known how late they were when it came.
-    compared: bool,
     sent: Sent,
     went: Losses,
     /// How much later the last answer was than the voices were just then: that
@@ -289,7 +290,6 @@ impl Voices {
             heard: HashMap::new(),
             came: Losses::default(),
             late: 0.0,
-            compared: true,
             sent: Sent::default(),
             went: Losses::default(),
             waited: 0.0,
@@ -332,19 +332,16 @@ impl Voices {
             self.heard.clear();
         }
         let answered = self.answers.look(look.answer, now);
-        self.compared &= !answered;
         let most = answered.then_some(self.answers.late + A_LITTLE_LATE / 2.0);
-        let (voices, counted) = self.come(look, seconds * 1e3, most);
+        let voices = self.come(look, seconds * 1e3, most);
         // Whoever is later than somebody else has a slow line at the other end.
         let coming = self.heard.values().filter(|voice| voice.coming);
         let [late, at_most] =
             [0, 1].map(|bound| coming.clone().map(|voice| voice.late[bound]).reduce(f64::min).unwrap_or(0.0));
-        if counted {
-            // The answer came at some moment since the last count.
-            let before = std::mem::replace(&mut self.late, at_most);
-            if !std::mem::replace(&mut self.compared, true) {
-                self.waited = (self.answers.late - at_most.max(before)).max(0.0);
-            }
+        let before = std::mem::replace(&mut self.late, at_most);
+        if answered {
+            // It came at some moment since the last look.
+            self.waited = (self.answers.late - at_most.max(before)).max(0.0);
         }
 
         let mut notes = Vec::new();
@@ -369,23 +366,21 @@ impl Voices {
         notes
     }
 
-    /// Counts what the others' voices do, and says whether any come, and
-    /// whether all of them have been counted. The last look is `since`
-    /// milliseconds ago, and if there's a new answer, voices can be so late at
-    /// `most`: it came the same way.
-    fn come(&mut self, look: &Look, since: f64, most: Option<f64>) -> (bool, bool) {
-        let (mut came, mut gone, mut counted) = (0.0, 0.0, true);
+    /// Counts what the others' voices do, and says whether any come. The last
+    /// look is `since` milliseconds ago, and if there's a new answer, voices can
+    /// be so late at `most`: it came the same way.
+    fn come(&mut self, look: &Look, since: f64, most: Option<f64>) -> bool {
+        let (mut came, mut gone) = (0.0, 0.0);
         self.heard.retain(|number, _| look.streams.contains_key(number));
         for (number, stream) in look.streams.iter().filter(|(_, stream)| stream.sound) {
             // Counted anew, if there are fewer.
             let before = self.heard.get(number).filter(|voice| voice.packets <= stream.packets);
-            // iPhones count only once a second.
             if before.is_some_and(|voice| voice.at == stream.at) {
-                counted = false;
                 continue;
             }
-            let mut missing = since - stream.packets as f64 * PACKET;
-            // What was there already before anybody looked comes with more.
+            // It may have begun as long before the last look as nobody has
+            // counted. What was there already comes with more.
+            let mut missing = since + A_COUNT - stream.packets as f64 * PACKET;
             let mut coming = stream.packets > 0 && missing >= 0.0;
             if let Some(before) = before {
                 let packets = (stream.packets - before.packets) as f64;
@@ -409,7 +404,7 @@ impl Voices {
             self.heard.insert(*number, Heard { at, packets, lost, late, coming });
         }
         self.came.add(came, gone);
-        (came > 0.0, counted)
+        came > 0.0
     }
 
     /// Counts what goes out, and says how many bits a second of it aren't the
@@ -575,7 +570,6 @@ mod tests {
         iphone: bool,
         now: Instant,
         steps: u32,
-        looks: u32,
         here: Road,
         there: Road,
         others: Vec<Other>,
@@ -605,7 +599,6 @@ mod tests {
                 iphone: false,
                 now,
                 steps: 0,
-                looks: 0,
                 here: Road::new(here),
                 there: Road::new(there),
                 others: vec![Other { came, muted: false, left: false, slow: u32::MAX }; others],
@@ -654,6 +647,16 @@ mod tests {
                     None => self.answer = (self.answer.0 + 1, took(&packet)),
                 }
             }
+            if self.iphone && self.steps.is_multiple_of(50) {
+                self.count();
+            }
+        }
+
+        fn count(&mut self) {
+            let at = f64::from(self.steps) * PACKET;
+            // Whoever hasn't said anything yet isn't there for WebRTC.
+            let others = (1..).zip(&self.others).filter(|(_, other)| !other.left && other.came.packets > 0);
+            self.counted = others.map(|(number, other)| (number, Stream { at, ..other.came })).collect();
         }
 
         /// So many packets of whatever happens just now, between two looks.
@@ -678,11 +681,8 @@ mod tests {
 
         fn look(&mut self) -> [Voice; 2] {
             self.wait((LOOK_EVERY.as_millis() / STEP.as_millis()) as u32);
-            self.looks += 1;
-            if !self.iphone || self.looks.is_multiple_of(2) {
-                let at = f64::from(self.steps) * PACKET;
-                let others = (1..).zip(&self.others).filter(|(_, other)| !other.left);
-                self.counted = others.map(|(number, other)| (number, Stream { at, ..other.came })).collect();
+            if !self.iphone {
+                self.count();
             }
             let look = Look {
                 streams: self.counted.clone(),
@@ -746,25 +746,57 @@ mod tests {
         call.run(20);
         call.here.room = 128e3;
         assert!(call.run(2).last().is_some_and(|size| size[0] < Whole));
+        // Also when they have a slow clock, and a little less comes all the time.
+        for only in [[128e3, 5e6], [5e6, 128e3]] {
+            let mut call = Call::new(5e6, 5e6);
+            call.others[0].slow = 1000;
+            call.run(900);
+            [call.here.room, call.there.room] = only;
+            let size = call.run(3).pop().unwrap();
+            assert_eq!(size.map(|size| size == Whole), only.map(|room| room == 5e6), "{only:?}: {size:?}");
+        }
+    }
+
+    /// Nobody knows exactly how late somebody was who began to talk.
+    #[test]
+    fn a_little_of_what_an_answer_takes_may_be_theirs() {
+        for (longer, much) in [(280, false), (320, true)] {
+            let mut call = Call::new(5e6, 5e6);
+            call.others[0].muted = true;
+            call.run(20);
+            call.wait(10);
+            call.others[0].muted = false;
+            assert!(all_whole(&call.run(20)));
+            call.there.takes += Duration::from_millis(longer);
+            assert_eq!(call.run(5).last().is_some_and(|size| size[1] < Whole), much, "{longer}");
+        }
     }
 
     /// As when it has rung for a while, and nobody has looked closely.
     #[test]
     fn whoever_begins_may_be_late_already() {
         for (room, iphone) in [(128e3, false), (110e3, false), (100e3, false), (128e3, true), (100e3, true)] {
-            for wait in [0, 13, 25, 50] {
+            let mut blamed = 0;
+            for (wait, calm) in (0..50).flat_map(|wait| [(wait, false), (wait, true)]) {
                 let mut call = Call::new(room, 5e6);
                 call.iphone = iphone;
                 call.others[0].muted = true;
-                call.run(20);
-                assert!(call.voices.calm());
-                call.wait(75 - wait);
-                call.others[0].muted = false;
+                // The looks come at other moments than the counts and answers.
                 call.wait(wait);
+                call.run(if calm { 20 } else { 2 });
+                assert_eq!(call.voices.calm(), calm);
+                call.wait(if calm { 50 - wait } else { 0 });
+                call.others[0].muted = false;
+                call.wait(if calm { wait } else { 0 });
                 let sizes = call.run(60);
                 assert!(share(&sizes[12..], |size| size[0] == Whole) < 0.03, "{room} {iphone} {wait}: {sizes:?}");
-                assert_eq!(share(&sizes, |size| size[1] == Whole), 1.0, "{room} {iphone} {wait}: {sizes:?}");
+                blamed += usize::from(sizes.iter().any(|size| size[1] < Whole));
             }
+            // An iPhone may get a late answer just before it counts what comes.
+            assert!(
+                blamed <= if iphone { 2 } else { 0 },
+                "{room} {iphone}: {blamed} times it was the own line's fault"
+            );
         }
         // Or it's only the answers that are.
         for (iphone, wait) in [(false, 0), (false, 12), (true, 0), (true, 12), (true, 30)] {
