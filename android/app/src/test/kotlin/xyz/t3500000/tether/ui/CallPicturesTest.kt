@@ -1,0 +1,141 @@
+package xyz.t3500000.tether.ui
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/** Whose picture there is in a video call, and which page that makes. */
+class CallPicturesTest {
+    private val eyes = Eyes()
+
+    private fun off(id: String) = Eyes.Eye(id, null, on = false)
+
+    /** Its first picture hasn't come yet. */
+    private fun dark(id: String) = Eyes.Eye(id, null, on = true)
+
+    private val you = Eyes.Eye("you", 1.5f)
+
+    private fun look(now: Long, vararg others: Eyes.Eye, you: Eyes.Eye = this.you, lost: Boolean = false) =
+        eyes.look(others.toList(), you, lost, now)
+
+    @Test
+    fun youSeeYourselfWhileItRings() {
+        look(0).let {
+            assertTrue(it.pictures)
+            assertEquals(mapOf("you" to 1.5f), it.shapes)
+            assertNull(it.until)
+        }
+        assertTrue(look(60_000).pictures)
+        assertFalse("without a camera", look(61_000, you = off("you")).pictures)
+    }
+
+    /** A camera takes a moment longer than whoever holds it. */
+    @Test
+    fun thePageStaysForAMomentWhenSomebodyComes() {
+        look(0)
+        look(1000, off("bob")).let {
+            assertTrue(it.pictures)
+            assertEquals(3000L, it.until)
+        }
+        assertTrue(look(2999, off("bob")).pictures)
+        look(3000, off("bob")).let {
+            assertFalse("only your own camera is on", it.pictures)
+            assertEquals("your picture is there all the same", setOf("you"), it.shapes.keys)
+            assertNull(it.until)
+        }
+        // It's not made longer by whoever comes later.
+        assertFalse(look(3500, off("bob"), off("kim")).pictures)
+    }
+
+    @Test
+    fun aCameraCountsOnceItsPictureIsThere() {
+        look(0)
+        look(1000, dark("bob")).let {
+            assertEquals(setOf("you"), it.shapes.keys)
+            assertEquals(3000L, it.until)
+        }
+        look(1500, Eyes.Eye("bob", 1.7f)).let {
+            assertTrue(it.pictures)
+            assertEquals(1.7f, it.shapes["bob"])
+            assertNull(it.until)
+        }
+        // They turn the phone, and then the camera off.
+        assertEquals(0.6f, look(5000, Eyes.Eye("bob", 0.6f)).shapes["bob"])
+        look(9000, off("bob")).let {
+            assertFalse(it.pictures)
+            assertFalse("bob" in it.shapes)
+        }
+    }
+
+    /** Whoever sees nothing of a camera that's on for long sees whose it is, on the same page all the while. */
+    @Test
+    fun aCameraWithoutAPictureCountsLater() {
+        look(0)
+        look(1000, dark("bob"))
+        look(3500, dark("bob")).let {
+            assertTrue("it's about to come", it.pictures)
+            assertFalse("bob" in it.shapes)
+            assertEquals(4000L, it.until)
+        }
+        look(4000, dark("bob")).let {
+            assertTrue(it.pictures)
+            assertEquals(Eyes.UPRIGHT, it.shapes["bob"])
+            assertNull(it.until)
+        }
+        // Another one has its own time.
+        look(5000, dark("bob"), dark("kim")).let {
+            assertEquals(setOf("bob", "you"), it.shapes.keys)
+            assertEquals(8000L, it.until)
+        }
+        assertEquals(setOf("bob", "kim", "you"), look(8000, dark("bob"), dark("kim")).shapes.keys)
+        // Whichever is first.
+        look(8100, dark("bob"), dark("kim"), dark("sam"))
+        assertEquals(11_100L, look(8500, dark("bob"), dark("kim"), dark("sam"), dark("leo")).until)
+        // Off and on again, it begins anew.
+        look(9000, off("bob"), off("kim"))
+        assertEquals(setOf("you"), look(9500, dark("bob"), off("kim")).shapes.keys)
+    }
+
+    /** Without a camera of your own there's no page of pictures until there's one of somebody else. */
+    @Test
+    fun nothingIsShownOfACameraThatIsOnlyAboutToCome() {
+        look(0, you = off("you"))
+        assertFalse(look(1000, dark("bob"), you = off("you")).pictures)
+        assertTrue(look(4000, dark("bob"), you = off("you")).pictures)
+    }
+
+    @Test
+    fun everybodyStaysWhileTheConnectionIsGone() {
+        look(0, Eyes.Eye("bob", 1.7f), off("kim"))
+        look(1000, off("bob"), off("kim"), you = off("you"), lost = true).let {
+            assertTrue(it.pictures)
+            assertEquals(mapOf("bob" to 1.7f, "you" to 1.5f), it.shapes)
+        }
+        // Whoever isn't back is gone, and the others' first pictures take a moment.
+        look(60_000, dark("bob")).let {
+            assertTrue(it.pictures)
+            assertEquals(1.7f, it.shapes["bob"])
+        }
+        assertFalse(look(61_000, off("bob"), off("kim")).pictures)
+    }
+
+    @Test
+    fun aSecondTapSoonAfterIsOne() {
+        var now = 1000L
+        val taps = Taps { now }
+        fun tap(after: Long, on: String): Boolean {
+            now += after
+            return taps.second(on)
+        }
+        assertFalse(tap(0, "bob"))
+        assertTrue(tap(200, "bob"))
+        assertFalse("the third begins anew", tap(200, "bob"))
+        assertTrue(tap(319, "bob"))
+        assertFalse(tap(1000, "bob"))
+        assertFalse("too late", tap(320, "bob"))
+        assertFalse("on somebody else", tap(100, "kim"))
+        assertTrue(tap(100, "kim"))
+    }
+}

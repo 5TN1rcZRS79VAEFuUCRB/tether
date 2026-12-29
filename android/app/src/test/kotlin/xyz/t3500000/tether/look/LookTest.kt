@@ -150,24 +150,34 @@ class LookTest {
         assertEquals(Offset(1f, 0f), rows.seats[3].into)
     }
 
-    /** In a call everybody has room, whatever the screen is like and whoever has a camera on. */
+    /** In a call everybody has room, whatever the screen is like, also when your camera is on. */
     @Test
     fun everybodyHasRoomInACall() {
         val screens = listOf(320f to 380f, 360f to 520f, 402f to 640f, 700f to 240f, 820f to 1000f, 1180f to 640f)
-        // Computers' cameras, phones' ones, and both.
-        val shapes = listOf(0.5625f to 0.5625f, 1.78f to 1.78f, 1.78f to 0.5625f, 0.5625f to 1.78f)
-        for ((wide, high) in screens) for (count in 1..9) for (with in 0..count) for (shape in shapes) {
-            val cameras = List(count) { if (it >= with) null else if (it % 2 == 0) shape.first else shape.second }
-            check(Seats.inCall(cameras, Size(wide, high)), wide, high, "$cameras in $wide x $high")
-            check(Seats.strip(cameras, Size(wide, 122f)), wide, 122f, "$cameras under a screen in $wide")
+        for ((wide, high) in screens) for (count in 1..9) for (mine in listOf(null, 9 / 16f, 1f, 16 / 9f)) {
+            check(Seats.inCall(count, mine, Size(wide, high)), wide, high, "$count, $mine in $wide x $high")
+            check(Seats.strip(count, mine, Size(wide, 122f)), wide, 122f, "$count, $mine under a screen in $wide")
         }
+    }
+
+    /** Your own picture, the only one that moves, is in the corner, and no larger than it is there beside others' pictures. */
+    @Test
+    fun yourPictureIsInTheCorner() {
+        val (other, you) = Seats.inCall(2, 1.5f, Size(390f, 640f))
+        assertNull(other.height)
+        assertEquals(195f, other.at.x)
+        assertEquals(Line.Seat(Offset(390 - 14 - 52f, 640 - 10 - 78f), 104f, 156f).upright(), you)
+        // Sideways it's beside them.
+        val seats = Seats.inCall(3, 9 / 16f, Size(850f, 260f))
+        assertTrue("$seats", seats.dropLast(1).all { it.at.x + it.width / 2 < seats.last().at.x - seats.last().width / 2 })
+        assertEquals(836f, seats.last().let { it.at.x + it.width / 2 }, 0.01f)
     }
 
     /** Under a shared screen their names don't run into each other. */
     @Test
     fun namesHaveRoomUnderAScreen() {
         for (wide in listOf(320f, 360f, 411f, 820f)) for (count in 1..12) {
-            val names = Seats.strip(List(count) { null }, Size(wide, 122f)).map { seat ->
+            val names = Seats.strip(count, null, Size(wide, 122f)).map { seat ->
                 val most = Seats.nameInStrip(seat.at.x, count, wide)
                 seat.at.x - most / 2..seat.at.x + most / 2
             }

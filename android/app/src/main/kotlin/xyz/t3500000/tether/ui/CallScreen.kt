@@ -8,18 +8,18 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.animate
-import androidx.compose.animation.core.animateOffsetAsState
-import androidx.compose.animation.core.snap
-import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.Orientation
-import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
@@ -27,24 +27,26 @@ import androidx.compose.foundation.indication
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
@@ -52,13 +54,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -66,16 +66,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.Placeable
+import androidx.compose.ui.layout.SubcomposeLayout
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -95,7 +95,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.coerceAtLeast
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -110,6 +109,7 @@ import xyz.t3500000.tether.Tether
 import xyz.t3500000.tether.calls.Call
 import xyz.t3500000.tether.calls.Calls
 import xyz.t3500000.tether.calls.Ringing
+import xyz.t3500000.tether.calls.Shown
 import xyz.t3500000.tether.calls.Tile
 import xyz.t3500000.tether.calls.Volumes
 import xyz.t3500000.tether.calls.clock
@@ -236,77 +236,146 @@ private fun RowScope.AnswerButton(title: String, sign: Sign, ground: Color, onCl
 /** Whose volume is being set, and where they are on the screen. */
 private class Setting(val key: String, val beside: Rect)
 
-/** Everybody on one line that ends with you, or the screen somebody shares with the line under it. */
+/**
+ * Everybody on one line that ends with you, with the screen somebody shares
+ * over it; or, once a camera is on, their pictures all over the display.
+ */
 @Composable
-fun CallScreen(call: Call, calls: Calls, onHide: () -> Unit, onMessage: () -> Unit) {
+internal fun CallScreen(call: Call, page: CallPage, calls: Calls, onHide: () -> Unit, onMessage: () -> Unit) {
     val tether = calls.tether
     val tiles by call.tiles.collectAsStateWithLifecycle()
+    val status by call.status.collectAsStateWithLifecycle()
     val sharing by call.sharing.collectAsStateWithLifecycle()
     val room = call.room
     val others = tiles.filter { !it.local }
     val screen = others.firstOrNull { it.screen }
-    // Whose picture or screen has the whole display, turned to suit it.
+    val mates = matesOf(call, calls)
+    val now = rememberCameras(call, page.eyes, mates, lost = status != null && others.isNotEmpty())
+    val pictures = now.pictures
+    // They go as they were.
+    val last = remember(call) { arrayOf(now) }
+    if (pictures) last[0] = now
+    val cameras = last[0]
+
+    // Whose picture is large, or whose screen has the whole display, turned to suit it.
     val fullKey by call.full.collectAsStateWithLifecycle()
-    val full = others.firstOrNull { it.key == fullKey }?.takeIf { room != null }
+    val full = others.firstOrNull { it.key == fullKey && it.screen }?.takeIf { room != null }
+    val large = mates.firstOrNull { it.tile?.key == fullKey && !it.you && it.id in now.shapes }
     val fullShape = videoShape(room, full?.video)
+    // Whoever it was left, turned their camera off, or stopped sharing.
+    val gone = fullKey != null && full == null && large == null
+    LaunchedEffect(gone) { if (gone) call.full.value = null }
+
     var controls by rememberSaveable(call) { mutableStateOf(true) }
     val show = { tile: Tile? ->
+        if (full != null || tile?.screen == true) controls = true
         call.full.value = tile?.key
-        controls = true
     }
-    // Whoever was on the whole display left, or stopped sharing.
-    LaunchedEffect(fullKey != null && full == null) { if (full == null) call.full.value = null }
-    FullScreenMode(full != null, landscape = (fullShape ?: if (full?.screen != false) 1.6f else 0.75f) >= 1f)
-    DisposableEffect(call, full != null) {
-        calls.setFullScreen(call, full != null)
-        onDispose { calls.setFullScreen(call, false) }
-    }
-    KeepScreenOn(others.any { it.video != null })
-
     var choosing by rememberSaveable { mutableStateOf(false) }
     var setting by remember(call) { mutableStateOf<Setting?>(null) }
     val volume = { tile: Tile, beside: Rect -> setting = Setting(tile.key, beside) }
+    val corner = page.corner
+    // With pictures to look at, everything else gets out of the way after a moment; not for someone who has it read out.
+    val hides = (full != null || pictures && others.isNotEmpty()) && !choosing && setting == null && !readAloud()
+    val used = listOf(call.microphone, call.camera, call.speaker, call.sharing, Volumes.deafened).map { it.collectAsStateWithLifecycle().value }
+    LaunchedEffect(hides, controls, used, fullKey, corner.right, corner.low) {
+        if (!hides) {
+            controls = true
+        } else if (controls) {
+            delay(if (full != null) 3000 else 4500)
+            controls = false
+        }
+    }
+    val quiet = hides && !controls
+    HideBars(full != null || quiet)
+    TurnScreen(full != null, landscape = (fullShape ?: 1.6f) >= 1f)
+    DisposableEffect(call, full != null || quiet) {
+        calls.setFullScreen(call, full != null || quiet)
+        onDispose { calls.setFullScreen(call, false) }
+    }
+    KeepScreenOn(pictures || others.any { it.video != null })
+    // By now there are newer ones, if this isn't the first time that this page is there.
+    LaunchedEffect(Unit) {
+        delay(2000)
+        Shown.forget()
+    }
+
+    // Android asks first, and lets people pick one app or the whole screen. That can take longer than the buttons are there.
+    val share = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val permission = result.data
+        if (result.resultCode == Activity.RESULT_OK && permission != null) calls.startScreenShare(permission)
+    }
+    val context = LocalContext.current
+    val camera by call.camera.collectAsStateWithLifecycle()
+    val twoCameras = remember {
+        listOf(PackageManager.FEATURE_CAMERA, PackageManager.FEATURE_CAMERA_FRONT).all(context.packageManager::hasSystemFeature)
+    }
+    val turn = { calls.switchCamera() }.takeIf { camera && twoCameras }
     // Where everybody is, also once there's something else to see for a while.
-    val large = rememberCallLine(call)
-    val small = rememberCallLine(call, thick = 3.2f)
+    val line = rememberCallLine(call)
+    val strip = rememberCallLine(call, thick = 3.2f)
     // Back goes to the chat; the call carries on.
-    BackHandler { if (full != null) show(null) else onHide() }
+    BackHandler { if (full != null || large != null) show(null) else onHide() }
     OverEverything(if (full != null) Color.Black else Shade.ground, "Call") {
-        val buttons: @Composable (Boolean) -> Unit = { captions -> UpTo(1.35f) { Buttons(call, calls, captions) { choosing = true } } }
-        if (full != null && room != null) {
-            // With a picture to look at, the buttons get out of the way after a moment; not for someone who has them read out.
-            val hides = !choosing && setting == null && !readAloud()
-            val used = listOf(call.microphone, call.camera, call.speaker, call.sharing, Volumes.deafened).map { it.collectAsStateWithLifecycle().value }
-            LaunchedEffect(hides, controls, used) {
-                if (hides && controls) {
-                    delay(3000)
-                    controls = false
+        val buttons: @Composable (Boolean) -> Unit = { captions ->
+            UpTo(1.35f) {
+                Buttons(call, calls, captions, over = pictures, onOutputs = { choosing = true }) {
+                    if (sharing) calls.stopScreenShare()
+                    else share.launch(context.getSystemService(MediaProjectionManager::class.java).createScreenCaptureIntent())
                 }
             }
-            FullDisplay(tether, call, room, full, tiles, controls || !hides, { controls = !controls }, volume, { buttons(false) }) { show(null) }
+        }
+        if (full != null && room != null) {
+            FullDisplay(tether, call, room, full, !quiet, { controls = !controls }, volume, { buttons(false) }) { show(null) }
         } else {
-            val mates = matesOf(call, calls)
-            Column(Modifier.fillMaxSize().safeDrawingPadding()) {
-                Head(call, calls, onHide, onMessage)
-                Notes(call, calls, tiles)
-                val rest = Modifier.weight(1f).fillMaxWidth()
-                val line: @Composable (Modifier, Boolean) -> Unit = { modifier, strip ->
-                    UpTo(1.35f) {
-                        CallLine(
-                            tether, if (strip) small else large, mates, modifier, room, strip,
-                            loudness = call::loudness, onVolume = volume, onFull = show,
-                        )
+            val yours = now.shapes[mates.last().id]
+            Around(
+                quiet,
+                head = {
+                    // While there's nothing to see of anybody else, their name is with their face.
+                    val waits = pictures && now.shapes.keys.none { it != mates.last().id }
+                    // Under a shared screen there's no room for it on your own picture.
+                    val turns = turn.takeIf { !pictures && screen != null && yours != null }
+                    Head(call, onHide, onMessage, over = pictures, titled = !waits, turns)
+                },
+                notes = { Notes(call, calls, tiles, pictures) },
+                buttons = { buttons(!sideways()) },
+            ) { above, below ->
+                Crossfade(pictures, animationSpec = tween(250), label = "pictures") { pictured ->
+                    if (pictured) {
+                        val edge = edges().asPaddingValues().calculateBottomPadding()
+                        UpTo(1.35f) {
+                            CallPictures(
+                                tether, room, page.stage, mates, cameras, large?.id, screen, corner, above + if (quiet) 4.dp else 6.dp,
+                                if (quiet) (edge - 8.dp).coerceAtLeast(12.dp) else below + 6.dp, quiet, nameless = call.dm, call::loudness,
+                                PictureActions({ controls = !controls }, show, volume, turn),
+                            )
+                        }
+                    } else {
+                        UpTo(1.35f) {
+                            Column(
+                                Modifier.fillMaxSize().padding(top = above, bottom = below)
+                                    .windowInsetsPadding(edges().only(WindowInsetsSides.Horizontal)),
+                            ) {
+                                val rest = Modifier.weight(1f).fillMaxWidth()
+                                val everybody: @Composable (Modifier, Boolean) -> Unit = { modifier, low ->
+                                    CallLine(
+                                        tether, if (low) strip else line, mates, modifier, room, yours, low, loudness = call::loudness,
+                                        onVolume = volume, onTurn = turn,
+                                    )
+                                }
+                                if (screen != null && room != null) {
+                                    // It gets the room. On a phone held sideways there's none left for anything else.
+                                    val owner = tiles.firstOrNull { it.key == screen.identity }?.name ?: screen.name
+                                    SharedScreen(tether, room, screen, owner, rest, volume) { show(screen) }
+                                    if (!sideways()) everybody(Modifier.fillMaxWidth().height(122.dp), true)
+                                } else {
+                                    everybody(rest, false)
+                                }
+                            }
+                        }
                     }
                 }
-                if (screen != null && room != null) {
-                    // It gets the room. On a phone held sideways there's none left for anything else.
-                    val owner = tiles.firstOrNull { it.key == screen.identity }?.name ?: screen.name
-                    UpTo(1.35f) { SharedScreen(tether, room, screen, owner, rest, volume) { show(screen) } }
-                    if (!sideways()) line(Modifier.fillMaxWidth().height(122.dp), true)
-                } else {
-                    line(rest, false)
-                }
-                buttons(!sideways())
             }
         }
         setting?.let { now ->
@@ -319,21 +388,70 @@ fun CallScreen(call: Call, calls: Calls, onHide: () -> Unit, onMessage: () -> Un
     }
 }
 
+/**
+ * The head, the notes and the buttons, and everybody behind them, who are
+ * told how far those reach from the upper edge of the display and from the
+ * lower one. The head and the buttons are gone while it's [quiet].
+ */
+@Composable
+private fun Around(
+    quiet: Boolean,
+    head: @Composable () -> Unit,
+    notes: @Composable () -> Unit,
+    buttons: @Composable () -> Unit,
+    content: @Composable (above: Dp, below: Dp) -> Unit,
+) {
+    val edge = edges()
+    val gone by animateFloatAsState(if (quiet) 1f else 0f, tween(300), label = "gone")
+    // How high it was when it was last there.
+    val before = remember { intArrayOf(0) }
+    val comes = fadeIn(tween(250))
+    val goes = fadeOut(tween(250))
+    SubcomposeLayout(Modifier.fillMaxSize()) { room ->
+        val loose = room.copy(minWidth = 0, minHeight = 0)
+        fun part(at: Int, what: @Composable () -> Unit) = subcompose(at, what).map { it.measure(loose) }
+        fun List<Placeable>.high() = maxOfOrNull { it.height } ?: 0
+        val top = part(0) {
+            AnimatedVisibility(!quiet, enter = comes + slideInVertically(tween(300)) { -14.dp.roundToPx() }, exit = goes + slideOutVertically(tween(300)) { -14.dp.roundToPx() }) { head() }
+        }
+        val between = part(1, notes)
+        val bottom = part(2) {
+            AnimatedVisibility(!quiet, enter = comes + slideInVertically(tween(300)) { 18.dp.roundToPx() }, exit = goes + slideOutVertically(tween(300)) { 18.dp.roundToPx() }) { buttons() }
+        }
+        if (!quiet) before[0] = top.high()
+        val clear = edge.getTop(this)
+        val above = (if (quiet) clear else top.high()) + between.high()
+        val rest = subcompose(3) { content(above.toDp(), (if (quiet) edge.getBottom(this) else bottom.high()).toDp()) }.map { it.measure(room) }
+        layout(room.maxWidth, room.maxHeight) {
+            rest.forEach { it.place(0, 0) }
+            top.forEach { it.place(0, 0) }
+            between.forEach { it.place(0, (before[0] + (clear - before[0]) * gone).roundToInt()) }
+            bottom.forEach { it.place(0, room.maxHeight - it.height) }
+        }
+    }
+}
+
 /** Whom it's with, and how long it's been. */
 @Composable
-private fun Head(call: Call, calls: Calls, onHide: () -> Unit, onMessage: () -> Unit) {
-    val camera by call.camera.collectAsStateWithLifecycle()
+private fun Head(
+    call: Call, onHide: () -> Unit, onMessage: () -> Unit,
+    /** Over pictures. */
+    over: Boolean,
+    /** Otherwise it's said elsewhere. */
+    titled: Boolean,
+    onTurn: (() -> Unit)?,
+) {
     val tiles by call.tiles.collectAsStateWithLifecycle()
-    val context = LocalContext.current
-    val twoCameras = remember {
-        listOf(PackageManager.FEATURE_CAMERA, PackageManager.FEATURE_CAMERA_FRONT).all(context.packageManager::hasSystemFeature)
-    }
+    val dim = if (over) soft else Shade.dim
     Row(
-        Modifier.fillMaxWidth().heightIn(min = 60.dp).padding(start = 6.dp, end = 10.dp), Arrangement.spacedBy(6.dp),
+        Modifier.fillMaxWidth().windowInsetsPadding(edges().only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)).heightIn(min = 60.dp)
+            .padding(start = 6.dp, end = 10.dp),
+        Arrangement.spacedBy(6.dp),
         Alignment.CenterVertically,
     ) {
-        SignButton("Back to Chat", Sign.ArrowLeft, tint = Shade.dim, onClick = onHide)
+        SignButton("Back to Chat", Sign.ArrowLeft, tint = if (over) Shade.ink else Shade.dim, onClick = onHide)
         Column(Modifier.weight(1f)) {
+            if (!titled) return@Column
             Text(
                 call.title, Modifier.semantics { heading() }, style = look(16.5, FontWeight.Bold), maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -344,42 +462,55 @@ private fun Head(call: Call, calls: Calls, onHide: () -> Unit, onMessage: () -> 
             Row(
                 Modifier.clearAndSetSemantics { contentDescription = says }, Arrangement.spacedBy(5.dp), Alignment.CenterVertically,
             ) {
-                Icon(Sign.LockKeyhole, null, tint = Shade.dim, across = 13.dp)
+                Icon(Sign.LockKeyhole, null, tint = dim, across = 13.dp)
                 Text(
-                    listOfNotNull(lasts?.let(::clock) ?: "Encrypted", people).joinToString(" · "), color = Shade.dim,
+                    listOfNotNull(lasts?.let(::clock) ?: "Encrypted", people).joinToString(" · "), color = dim,
                     style = look(13.0).copy(fontFeatureSettings = "tnum"), maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
             }
         }
-        if (camera && twoCameras) HeadButton("Switch Camera", Sign.SwitchCamera) { calls.switchCamera() }
-        HeadButton("Message ${call.title}", Sign.MessageSquare, onMessage)
+        if (onTurn != null) HeadButton("Switch Camera", Sign.SwitchCamera, over, onTurn)
+        HeadButton("Message ${call.title}", Sign.MessageSquare, over, onMessage)
     }
 }
 
+/** Less important words over a picture. */
+private val soft = Color(0xFFE2DBCF)
+
+/** How much of a button there's to see over a picture. */
+private const val THERE = 0.85f
+
 @Composable
-private fun HeadButton(title: String, sign: Sign, onClick: () -> Unit) {
+private fun HeadButton(title: String, sign: Sign, over: Boolean, onClick: () -> Unit) {
     Box(
-        Modifier.size(44.dp, 40.dp).clip(RoundedCornerShape(11.dp)).background(Shade.up).clickable(role = Role.Button, onClick = onClick),
+        Modifier.size(44.dp, 40.dp).clip(RoundedCornerShape(11.dp)).background(Shade.up.copy(alpha = if (over) THERE else 1f))
+            .clickable(role = Role.Button, onClick = onClick),
         Alignment.Center,
     ) { Icon(sign, title) }
 }
 
 /** What's worth knowing right now, and isn't said beside anybody's name. */
 @Composable
-private fun Notes(call: Call, calls: Calls, tiles: List<Tile>) {
+private fun Notes(call: Call, calls: Calls, tiles: List<Tile>, pictures: Boolean) {
     val status by call.status.collectAsStateWithLifecycle()
     val tooSlow by call.tooSlow.collectAsStateWithLifecycle()
     val microphone by call.microphone.collectAsStateWithLifecycle()
     val silenced by call.silenced.collectAsStateWithLifecycle()
     val sharing by call.sharing.collectAsStateWithLifecycle()
     val deafened by Volumes.deafened.collectAsStateWithLifecycle()
-    Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp), Arrangement.spacedBy(6.dp), Alignment.CenterHorizontally) {
+    Column(
+        Modifier.fillMaxWidth().windowInsetsPadding(edges().only(WindowInsetsSides.Horizontal)).padding(horizontal = 12.dp),
+        Arrangement.spacedBy(6.dp),
+        Alignment.CenterHorizontally,
+    ) {
         when {
             // Beside whom it's about, while nobody else is there.
             status != null -> if (tiles.any { !it.local }) Told(status!!, Shade.warned)
             tooSlow -> Told("Your connection is too slow for video right now", Shade.warned)
             tiles.any { it.local && it.trouble != null } -> Told("Your connection is weak", Shade.warned)
         }
+        // Among pictures there's only room for a sign beside them.
+        if (pictures) tiles.filter { !it.local && !it.screen && it.undecryptable }.forEach { Told("Can't decrypt ${it.name}", Shade.bad) }
         if (microphone && silenced) Told("Your microphone is switched off, or another app uses it", Shade.bad)
         if (deafened) Told("You can't hear anyone", Shade.bad)
         if (sharing) Told("You're sharing your screen", Shade.ink, "Stop") { calls.stopScreenShare() }
@@ -405,7 +536,7 @@ private fun Told(text: String, colour: Color, action: String? = null, onAction: 
 // Buttons.
 
 @Composable
-private fun Buttons(call: Call, calls: Calls, captions: Boolean, onOutputs: () -> Unit) {
+private fun Buttons(call: Call, calls: Calls, captions: Boolean, over: Boolean, onOutputs: () -> Unit, onShare: () -> Unit) {
     val microphone by call.microphone.collectAsStateWithLifecycle()
     val deafened by Volumes.deafened.collectAsStateWithLifecycle()
     val camera by call.camera.collectAsStateWithLifecycle()
@@ -413,50 +544,42 @@ private fun Buttons(call: Call, calls: Calls, captions: Boolean, onOutputs: () -
     val outputs by call.outputs.collectAsStateWithLifecycle()
     val output by call.output.collectAsStateWithLifecycle()
     val sharing by call.sharing.collectAsStateWithLifecycle()
-    val context = LocalContext.current
-    // Android asks first, and lets people pick one app or the whole screen.
-    val share = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-        val permission = result.data
-        if (result.resultCode == Activity.RESULT_OK && permission != null) calls.startScreenShare(permission)
-    }
-    Box(Modifier.fillMaxWidth(), Alignment.Center) {
+    Box(Modifier.fillMaxWidth().windowInsetsPadding(edges().only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal)), Alignment.Center) {
         Row(Modifier.widthIn(max = 500.dp).padding(start = 8.dp, end = 8.dp, top = 6.dp, bottom = if (captions) 14.dp else 10.dp)) {
-            CallButton(if (microphone) "Mute" else "Unmute", if (microphone) Sign.Mic else Sign.MicOff, captions, on = !microphone) {
+            CallButton(if (microphone) "Mute" else "Unmute", if (microphone) Sign.Mic else Sign.MicOff, captions, over, on = !microphone) {
                 calls.setMicrophone(!microphone)
             }
-            CallButton(if (deafened) "Undeafen" else "Deafen", if (deafened) Sign.HeadphoneOff else Sign.Headphones, captions, on = deafened) {
+            CallButton(if (deafened) "Undeafen" else "Deafen", if (deafened) Sign.HeadphoneOff else Sign.Headphones, captions, over, on = deafened) {
                 calls.setDeafened(!deafened)
             }
             CallButton(
-                if (camera) "Turn Camera Off" else "Turn Camera On", if (camera) Sign.Video else Sign.VideoOff, captions, "Camera", camera,
+                if (camera) "Turn Camera Off" else "Turn Camera On", if (camera) Sign.Video else Sign.VideoOff, captions, over, "Camera", camera,
             ) { calls.setCamera(!camera) }
             val now = output
             if (now != null && outputs.any { it.isHeadset }) {
-                CallButton("Sound on: ${now.called}", now.sign, captions, "Audio", onClick = onOutputs)
+                CallButton("Sound on: ${now.called}", now.sign, captions, over, "Audio", onClick = onOutputs)
             } else if (outputs.size != 1) { // A tablet has nothing but its speakers.
                 CallButton(
-                    if (speaker) "Use Earpiece" else "Use Speaker", if (speaker) Sign.Volume2 else Sign.Volume1, captions, "Speaker", speaker,
+                    if (speaker) "Use Earpiece" else "Use Speaker", if (speaker) Sign.Volume2 else Sign.Volume1, captions, over, "Speaker", speaker,
                 ) { calls.setSpeaker(!speaker) }
             }
-            CallButton(if (sharing) "Stop Sharing Your Screen" else "Share Your Screen", Sign.MonitorUp, captions, "Share", sharing) {
-                if (sharing) calls.stopScreenShare()
-                else share.launch(context.getSystemService(MediaProjectionManager::class.java).createScreenCaptureIntent())
-            }
-            CallButton("Leave", Sign.PhoneOff, captions, ground = Shade.leave) { calls.hangUp() }
+            CallButton(if (sharing) "Stop Sharing Your Screen" else "Share Your Screen", Sign.MonitorUp, captions, over, "Share", sharing, onClick = onShare)
+            CallButton("Leave", Sign.PhoneOff, captions, over, ground = Shade.leave) { calls.hangUp() }
         }
     }
 }
 
-/** [on] when it isn't as usual. */
+/** [on] when it isn't as usual; [over] pictures. */
 @Composable
 private fun RowScope.CallButton(
     title: String,
     sign: Sign,
     captions: Boolean,
+    over: Boolean,
     /** What stands under it, whatever it does just now. */
     caption: String = title,
     on: Boolean = false,
-    ground: Color = if (on) Shade.ink else Shade.higher,
+    ground: Color = if (on) Shade.ink else Shade.higher.copy(alpha = if (over) THERE else 1f),
     onClick: () -> Unit,
 ) {
     val touch = LocalHapticFeedback.current
@@ -477,7 +600,7 @@ private fun RowScope.CallButton(
         if (captions) {
             // The button says it already.
             Text(
-                caption, Modifier.clearAndSetSemantics {}, Shade.dim, autoSize = fits(9.0, 12.5),
+                caption, Modifier.clearAndSetSemantics {}, if (over) soft else Shade.dim, autoSize = fits(9.0, 12.5),
                 style = look(12.5), maxLines = 1, softWrap = false,
             )
         }
@@ -543,12 +666,12 @@ private fun SharedScreen(
 }
 
 @Composable
-private fun FullButton(modifier: Modifier = Modifier, onClick: () -> Unit) =
+internal fun FullButton(modifier: Modifier = Modifier, onClick: () -> Unit) =
     Chip(Sign.Maximize2, modifier.clickable(role = Role.Button, onClick = onClick), "Full Screen")
 
 /** How loud somebody's voice plays, or their shared screen, if it has a sound of its own. */
 @Composable
-private fun VolumeButton(tile: Tile, onVolume: (Tile, Rect) -> Unit) {
+internal fun VolumeButton(tile: Tile, onVolume: (Tile, Rect) -> Unit) {
     if (tile.screen && !tile.sound) return
     val levels by Volumes.levels.collectAsStateWithLifecycle()
     var place by remember { mutableStateOf(Rect.Zero) }
@@ -561,14 +684,13 @@ private fun VolumeButton(tile: Tile, onVolume: (Tile, Rect) -> Unit) {
 
 private fun loudSign(level: Float) = if (level == 0f) Sign.VolumeX else if (level <= Volumes.NORMAL) Sign.Volume1 else Sign.Volume2
 
-/** Somebody's screen or camera on the whole display. */
+/** Somebody's screen on the whole display. */
 @Composable
 private fun FullDisplay(
     tether: Tether,
     call: Call,
     room: Room,
     tile: Tile,
-    tiles: List<Tile>,
     shown: Boolean,
     onTap: () -> Unit,
     onVolume: (Tile, Rect) -> Unit,
@@ -576,20 +698,10 @@ private fun FullDisplay(
     onDone: () -> Unit,
 ) {
     val microphone by call.microphone.collectAsStateWithLifecycle()
-    val density = LocalDensity.current
-    // Just the two of you: you're there as well, and can change places.
-    var swapped by rememberSaveable(tile.key) { mutableStateOf(false) }
-    val you = tiles.firstOrNull { it.local && !it.screen && it.video != null }?.takeIf { !tile.screen && tiles.count { one -> !one.local } == 1 }
-    val large = if (swapped && you != null) you else tile
-    // The corner of the small one.
-    val right = rememberSaveable { mutableStateOf(true) }
-    val low = rememberSaveable { mutableStateOf(false) }
-    var above by remember { mutableStateOf(0.dp) }
-    var below by remember { mutableStateOf(0.dp) }
-    val zoom = remember(large.key) { Zoom() }
+    val zoom = remember(tile.key) { Zoom() }
     /** How far it's been pulled up or down, on its way out. */
     var pull by remember { mutableFloatStateOf(0f) }
-    val far = with(density) { 96.dp.toPx() }
+    val far = with(LocalDensity.current) { 96.dp.toPx() }
     Box(
         Modifier.fillMaxSize().draggable(
             rememberDraggableState { pull += it }, Orientation.Vertical, enabled = !zoom.zoomed,
@@ -597,41 +709,19 @@ private fun FullDisplay(
         ),
     ) {
         TileView(
-            tether, room, large,
+            tether, room, tile,
             Modifier.fillMaxSize().graphicsLayer {
                 translationY = pull
                 alpha = 1 - (abs(pull) / (far * 4)).coerceIn(0f, 0.6f)
-            }.zooms(zoom, videoShape(room, large.video), onTap),
+            }.zooms(zoom, videoShape(room, tile.video), onTap),
             zoom = { zoom.scale },
         )
-        if (you != null) {
-            // Never under the way out.
-            Floating(right, low, if (shown || right.value) above else 0.dp, if (shown) below else 0.dp, "Swap Pictures", { swapped = !swapped }) {
-                Small(tether, room, if (swapped) tile else you)
-            }
-        }
         UpTo(1.35f) {
             Row(
-                Modifier.fillMaxWidth().onSizeChanged { above = with(density) { it.height.toDp() } }.safeDrawingPadding()
-                    .padding(start = 16.dp, end = 16.dp, top = 12.dp),
-                Arrangement.spacedBy(8.dp),
+                Modifier.fillMaxWidth().safeDrawingPadding().padding(start = 16.dp, end = 16.dp, top = 12.dp), Arrangement.spacedBy(8.dp),
                 Alignment.CenterVertically,
             ) {
-                Box(Modifier.weight(1f)) {
-                    Appearing(shown) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                            VolumeButton(tile, onVolume)
-                            if (!tile.screen) {
-                                Box(Modifier.onPicture().heightIn(min = 34.dp).padding(horizontal = 12.dp, vertical = 5.dp), Alignment.Center) {
-                                    Text(
-                                        tile.name, color = Hues.of(tile.name).name, style = look(14.0, FontWeight.SemiBold), maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
+                Box(Modifier.weight(1f)) { Appearing(shown) { VolumeButton(tile, onVolume) } }
                 // The way out is always there; it only gets out of the way a little.
                 Row(
                     Modifier.alpha(if (shown) 1f else 0.5f).onPicture(12).clickable(role = Role.Button, onClick = onDone)
@@ -644,9 +734,7 @@ private fun FullDisplay(
                 }
             }
         }
-        Appearing(shown, Modifier.align(Alignment.BottomCenter)) {
-            Box(Modifier.onSizeChanged { below = with(density) { it.height.toDp() } }.safeDrawingPadding()) { buttons() }
-        }
+        Appearing(shown, Modifier.align(Alignment.BottomCenter)) { buttons() }
         // With the buttons out of the way, nothing else says so.
         Appearing(!shown && !microphone, Modifier.align(Alignment.BottomStart)) {
             Chip(Sign.MicOff, Modifier.safeDrawingPadding().padding(16.dp), "You're muted")
@@ -657,61 +745,6 @@ private fun FullDisplay(
 @Composable
 private fun Appearing(shown: Boolean, modifier: Modifier = Modifier, content: @Composable () -> Unit) =
     AnimatedVisibility(shown, modifier, enter = fadeIn(), exit = fadeOut()) { content() }
-
-/** Somebody over somebody else's picture, with an edge in their colour. */
-@Composable
-private fun Small(tether: Tether, room: Room, tile: Tile) {
-    val hue = if (tile.local) LocalMine.current else Hues.of(tile.name)
-    val shape = RoundedCornerShape(14.dp)
-    TileView(tether, room, tile, Modifier.fillMaxSize().clip(shape).background(Shade.up).border(2.5.dp, hue.line, shape), fit = false, face = 40.dp)
-}
-
-/** A small picture over the rest, which can be dragged to any corner. */
-@Composable
-private fun Floating(
-    right: MutableState<Boolean>,
-    low: MutableState<Boolean>,
-    /** Room for what's up there, and down there. */
-    top: Dp,
-    bottom: Dp,
-    label: String,
-    onTap: () -> Unit,
-    content: @Composable () -> Unit,
-) {
-    var right by right
-    var low by low
-    var drag by remember { mutableStateOf<Offset?>(null) }
-    BoxWithConstraints(Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 12.dp)) {
-        val (width, height) = if (maxWidth > maxHeight) 160.dp to 108.dp else 108.dp to 156.dp
-        val home = with(LocalDensity.current) {
-            Offset(
-                if (right) (maxWidth - width).toPx() else 0f,
-                if (low) (maxHeight - height - bottom).toPx() else top.toPx(),
-            )
-        }
-        val middle = with(LocalDensity.current) { Offset((maxWidth - width).toPx() / 2, (maxHeight - height).toPx() / 2) }
-        val from by rememberUpdatedState(home)
-        val centre by rememberUpdatedState(middle)
-        val at by animateOffsetAsState(home + (drag ?: Offset.Zero), if (drag != null) snap() else spring(stiffness = 500f), label = "corner")
-        Box(
-            Modifier.offset { IntOffset(at.x.roundToInt(), at.y.roundToInt()) }.size(width, height)
-                .shadow(8.dp, RoundedCornerShape(14.dp))
-                .pointerInput(Unit) {
-                    fun drop() {
-                        val place = from + (drag ?: return)
-                        right = place.x > centre.x
-                        low = place.y > centre.y
-                        drag = null
-                    }
-                    detectDragGestures(onDragStart = { drag = Offset.Zero }, onDragEnd = ::drop, onDragCancel = ::drop) { change, amount ->
-                        change.consume()
-                        drag = (drag ?: Offset.Zero) + amount
-                    }
-                }
-                .clickable(null, null, role = Role.Button, onClickLabel = label, onClick = onTap),
-        ) { content() }
-    }
-}
 
 // How loud somebody is.
 

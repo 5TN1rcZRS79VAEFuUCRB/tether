@@ -4,6 +4,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.sqrt
 
 /** Where everybody belongs on the line, in the room there is, in dp. */
 object Seats {
@@ -18,18 +19,30 @@ object Seats {
         List(count) { at -> Line.Seat(Offset(44 + at * APART, 42 + uneven[at % 4]), ACROSS) }
 
     /**
-     * Everybody in a call. A number says that somebody's picture moves, and
-     * how high it is for its width. The last one is you.
+     * Everybody in a call in which nobody has a camera on, or only you: then
+     * [mine] is how high your picture is for its width. The last one is you.
+     * (Where others have theirs on, the core says where everybody is.)
      */
-    fun inCall(shapes: List<Float?>, size: Size): List<Line.Seat> {
+    fun inCall(count: Int, mine: Float?, size: Size): List<Line.Seat> {
+        if (mine == null || count == 0) return round(count, size)
+        val beside = size.height < 420 && size.width > size.height * 1.4f
+        // In the corner, and as large as it is there beside others' pictures.
+        val shape = mine.coerceIn(2 / 3f, 1.5f)
+        val scale = ((if (beside) size.height * 1.3f else size.width) / 390).coerceIn(0.8f, 1.5f)
+        val usual = (if (count == 2) 104f else 86f) * scale * sqrt(1.5f / shape)
+        val width = min(usual, size.height * (if (beside) 0.8f else 0.4f) / shape)
+        val high = width * shape
+        val you = Line.Seat(Offset(size.width - 14 - width / 2, size.height - 10 - high / 2), width, high)
+        if (beside) return round(count - 1, Size(size.width - width - 40, size.height)) + you
+        val others = round(count - 1, Size(size.width, size.height - high - 24))
+        return (if (count == 2) others.map { it.upright() } else others) + you.upright()
+    }
+
+    private fun round(count: Int, size: Size): List<Line.Seat> {
         val wide = size.width
         val high = size.height
-        val count = shapes.size
         val small = wide < 560
         if (count == 0) return emptyList()
-        val cameras = shapes.any { it != null }
-        if (count == 2 && cameras) return two(shapes, wide, high, small)
-        if (cameras) return tiles(shapes, wide, high, small)
         if (count == 1) return listOf(Line.Seat(Offset(wide / 2, high * 0.46f), min(if (small) 150f else 196f, high * 0.4f)))
         if (count == 2 && small) {
             val across = min(150f, high * 0.27f)
@@ -48,18 +61,17 @@ object Seats {
         return rows.seats.map { it.copy(at = it.at - Offset(0f, 16f), width = max(across, 24f)) }
     }
 
-    /** In one row under a shared screen. */
-    fun strip(shapes: List<Float?>, size: Size): List<Line.Seat> {
-        val count = shapes.size
+    /** The same in one row under a shared screen. */
+    fun strip(count: Int, mine: Float?, size: Size): List<Line.Seat> {
         val gap = gapInStrip(count, size.width)
         val across = min(min(66f, size.height * 0.4f), gap * 0.78f)
         // Names are under them, or on both sides.
         val high = size.height * (if (crowded(count, size.width)) 0.5f else 0.4f)
-        return shapes.mapIndexed { at, moving ->
+        return List(count) { at ->
             val off = (at - (count - 1) / 2f) * gap
             val middle = Offset(size.width / 2 + off, high + (if (at % 2 == 0) -4 else 5))
-            if (moving == null) return@mapIndexed Line.Seat(middle, across)
-            val shape = moving.coerceIn(0.75f, 1.34f)
+            if (mine == null || at < count - 1) return@List Line.Seat(middle, across)
+            val shape = mine.coerceIn(0.75f, 1.34f)
             val width = min(min(size.height * 0.6f, 86f) / shape, gap * 0.8f)
             Line.Seat(middle, width, width * shape)
         }
@@ -77,76 +89,6 @@ object Seats {
     private fun gapInStrip(count: Int, wide: Float) = min(160f, (wide - 16) / max(count, 1))
 
     private fun rows(count: Int, per: Int) = (count + per - 1) / per
-
-    /** The other one is large, and you're small under them; or beside them, on a phone that's on its side. */
-    private fun two(shapes: List<Float?>, wide: Float, high: Float, small: Boolean): List<Line.Seat> {
-        // How large yours is, by its shape.
-        val mine = shapes[1]?.let { shape ->
-            val long = if (small) 120f else 200f
-            if (shape > 1) Size(long * 0.75f, long) else Size(long * 1.4f, long * 1.4f * shape.coerceIn(0.5625f, 1f))
-        }
-        if (high < 420 && wide > high * 1.4f) {
-            val tall = high - 20
-            val mineWide = min(mine?.width ?: 84f, wide * 0.24f)
-            val shape = shapes[0]?.coerceIn(0.5625f, 1.34f)
-            val round = min(tall * 0.6f, 150f)
-            val across = shape?.let { min(tall / it, wide - mineWide - 72) } ?: round
-            val left = max((wide - across - mineWide - 44) / 2, 10f)
-            val right = wide - left - mineWide / 2
-            return listOf(
-                shape?.let { Line.Seat(Offset(left + across / 2, high / 2), across, across * it) }
-                    ?: Line.Seat(Offset(left + across / 2, high / 2 - 10), round),
-                mine?.let { Line.Seat(Offset(right, high / 2), mineWide, min(mineWide * it.height / it.width, tall)) }
-                    ?: Line.Seat(Offset(right, high / 2 - 10), min(round, 84f)),
-            )
-        }
-        val mineHigh = mine?.height ?: 84f
-        val room = max(high - (if (mine == null) mineHigh + 26 else mineHigh) - (if (small) 60 else 66), 80f)
-        val most = wide * (if (small) 0.93f else 0.92f)
-        val first = shapes[0]?.let { shape ->
-            // As large as there's room, even if a little of it is cut off.
-            val tall = min(
-                if (small) shape.coerceIn(0.75f, 1.5f) else shape.coerceIn(0.5625f, 1.34f),
-                max(room / most, if (small) 0.75f else 0.5625f),
-            )
-            val across = min(most, room / tall)
-            Line.Seat(Offset(wide / 2, 10 + room / 2), across, across * tall)
-        } ?: Line.Seat(Offset(wide / 2, 44 + (room - 34) / 2), min(170f, room - 44).coerceAtLeast(40f))
-        val second = mine?.let { Line.Seat(Offset(wide / 2, high - 10 - it.height / 2), it.width, it.height) }
-            ?: Line.Seat(Offset(wide / 2, high - 36 - mineHigh / 2), mineHigh)
-        return listOf(first.upright(), second.upright())
-    }
-
-    /** Cameras get pictures of the same size, as large as there's room for. */
-    private fun tiles(shapes: List<Float?>, wide: Float, high: Float, small: Boolean): List<Line.Seat> {
-        val count = shapes.size
-        val usual = shapes.filterNotNull().average().toFloat()
-        val shape = if (small) usual.coerceIn(0.75f, 1.2f) else usual.coerceIn(0.5625f, 1f)
-        val beside = if (small) 26f else 44f
-        val under = if (small) 34f else 40f
-        var best = 0f
-        var per = 1
-        for (some in 1..count) {
-            val rows = rows(count, some)
-            val across = min((wide - 28 - beside * (some - 1)) / some, (high - 24 - under * (rows - 1)) / rows / shape)
-            if (across > best + 2) {
-                best = across
-                per = some
-            }
-        }
-        val across = max(best, 40f)
-        val tall = across * shape
-        val whole = (tall + under) * rows(count, per)
-        val seats = ToAndFro(per, cell = across + beside).seats(count, wide, whole).seats
-        val top = Offset(0f, (high - whole) / 2)
-        return seats.zip(shapes) { seat, camera ->
-            if (camera == null) {
-                seat.copy(at = seat.at + top, width = min(min(tall, across) * 0.6f, 170f))
-            } else {
-                seat.copy(at = seat.at + top, width = across, height = tall)
-            }
-        }
-    }
 }
 
 /** Seats on a line that goes to and fro: the first row to the right, the next one back. */

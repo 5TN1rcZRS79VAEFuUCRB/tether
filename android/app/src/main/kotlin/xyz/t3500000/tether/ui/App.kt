@@ -80,6 +80,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import xyz.t3500000.tether.Tether
 import xyz.t3500000.tether.calls.Call
+import xyz.t3500000.tether.calls.Shown
 import xyz.t3500000.tether.calls.clock
 import xyz.t3500000.tether.core.ConversationKind
 import xyz.t3500000.tether.core.ConversationState
@@ -131,6 +132,8 @@ fun App(tether: Tether) {
     val callHidden = current?.hidden?.collectAsStateWithLifecycle()?.value ?: false
     val bar = current != null && callHidden && incoming == null
     val shrunk = shrunk()
+    val page = remember(current) { CallPage() }
+    DisposableEffect(current) { onDispose(Shown::forget) }
     val me by tether.me.collectAsStateWithLifecycle()
     // Tether's own colour, until there's somebody.
     TetherTheme(me?.let { Hues.of(it.username) } ?: Hue.of(1)) {
@@ -182,13 +185,14 @@ fun App(tether: Tether) {
         if (shrunk) {
             // There's no room for these.
         } else if (current != null && !callHidden) {
-            CallScreen(
-                current, tether.calls, onHide = { current.hidden.value = true },
-                onMessage = {
-                    tether.openRequest.value = current.conversationId
-                    current.hidden.value = true
-                },
-            )
+            val hide = {
+                Shown.keep()
+                current.hidden.value = true
+            }
+            CallScreen(current, page, tether.calls, onHide = hide) {
+                tether.openRequest.value = current.conversationId
+                hide()
+            }
         } else if (incoming != null) {
             IncomingCall(incoming, tether.calls) { video ->
                 tether.calls.answering()

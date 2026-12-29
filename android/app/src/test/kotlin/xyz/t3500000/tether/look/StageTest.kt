@@ -1,0 +1,321 @@
+package xyz.t3500000.tether.look
+
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import kotlin.math.abs
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import xyz.t3500000.tether.core.CallKnot
+import xyz.t3500000.tether.core.CallPane
+import xyz.t3500000.tether.core.CallPanes
+import xyz.t3500000.tether.core.CallPiece
+import xyz.t3500000.tether.core.PaneKind
+
+/** Where everybody's picture is in a video call, how they get there, and the line between them. */
+class StageTest {
+    private val display = Size(400f, 800f)
+    private val colours = mapOf("bob" to Color(0xFF40C060), "robin" to Color(0xFF6080F0), "sam" to Color(0xFFE0B040), "you" to Color(0xFF40C0D0))
+
+    private fun who(vararg ids: String) = ids.map { it to colours.getValue(it) }
+
+    private fun pane(kind: PaneKind, x: Int, y: Int, width: Int, height: Int) =
+        CallPane(kind, x.toDouble(), y.toDouble(), width.toDouble(), height.toDouble())
+
+    private fun places(
+        vararg people: CallPane, pieces: List<CallPiece> = emptyList(), knots: List<CallKnot> = emptyList(), strung: List<UInt> = emptyList(),
+        beyond: UInt? = null,
+    ) = CallPanes(people.toList(), null, pieces, knots, strung, beyond)
+
+    private val corner = pane(PaneKind.SMALL, 300, 660, 86, 129)
+
+    /** One other, and you in the corner. */
+    private val two = places(pane(PaneKind.WHOLE, 0, 0, 400, 800), corner, strung = listOf(1u), beyond = 0u)
+
+    /** One above the other, and you in the corner. */
+    private val three = places(
+        pane(PaneKind.FILLING, 0, 0, 400, 396), pane(PaneKind.FILLING, 0, 404, 400, 396), corner,
+        pieces = listOf(CallPiece(0.0, 400.0, 400.0, 400.0, listOf(0u, 1u), null)), strung = listOf(2u),
+    )
+
+    /** The first one large, and everybody else on the line. */
+    private val large = places(
+        pane(PaneKind.WHOLE, 0, 0, 400, 800), pane(PaneKind.SMALL, 200, 690, 58, 87), corner, strung = listOf(1u, 2u), beyond = 0u,
+    )
+
+    private fun stage(places: CallPanes, vararg ids: String, still: Boolean = false) = Stage().apply { set(display, who(*ids), places, still) }
+
+    private fun Stage.run(seconds: Double): Boolean {
+        var busy = true
+        repeat((seconds * 60).toInt()) { busy = step(1 / 60f) }
+        return busy
+    }
+
+    private fun Stage.at(id: String) = pane(id)!!.place
+
+    private fun assertAt(wanted: Rect, there: Rect) {
+        val far = listOf(wanted.left - there.left, wanted.top - there.top, wanted.width - there.width, wanted.height - there.height)
+        assertTrue("$there and not $wanted", far.all { abs(it) < 0.1f })
+    }
+
+    /** How far the piece goes away from its straight way at most. */
+    private fun Stage.Wire.swing() = (0..60).maxOf { step ->
+        val part = step / 60f
+        (point(part) - (from + (to - from) * part + sag * (4 * part * (1 - part)))).getDistance()
+    }
+
+    @Test
+    fun everythingIsThereWhenItBegins() {
+        val stage = stage(three, "bob", "robin", "you")
+        assertAt(Rect(0f, 404f, 400f, 800f), stage.at("robin"))
+        assertAt(Rect(300f, 660f, 386f, 789f), stage.at("you"))
+        assertTrue(stage.panes.all { it.there == 1f })
+        assertEquals(1f, stage.come)
+        assertFalse("there's nothing left to do", stage.run(0.1))
+    }
+
+    @Test
+    fun whoeverComesIsWhereTheyBelongAndTheOthersMakeRoom() {
+        val stage = stage(two, "bob", "you")
+        stage.set(display, who("bob", "robin", "you"), three, false)
+        assertAt(Rect(0f, 404f, 400f, 800f), stage.at("robin"))
+        assertEquals(0f, stage.pane("robin")!!.there)
+        assertAt(Rect(0f, 0f, 400f, 800f), stage.at("bob"))
+        assertEquals(1f, stage.pane("bob")!!.there)
+
+        assertTrue(stage.run(0.1))
+        assertTrue("${stage.pane("robin")!!.there}", stage.pane("robin")!!.there in 0.3f..0.5f)
+        assertTrue("${stage.at("bob")}", stage.at("bob").height in 420f..780f)
+        assertFalse("it never stops", stage.run(2.0))
+        assertAt(Rect(0f, 0f, 400f, 396f), stage.at("bob"))
+        assertEquals(1f, stage.pane("robin")!!.there)
+
+        // And whoever goes is gone.
+        stage.set(display, who("bob", "you"), two, false)
+        assertNull(stage.pane("robin"))
+    }
+
+    /** They'd run right across them otherwise. */
+    @Test
+    fun theLineWaitsUntilThePicturesHaveMadeRoom() {
+        val stage = stage(two, "bob", "you")
+        stage.set(display, who("bob", "robin", "you"), three, false)
+        assertEquals(0f, stage.come)
+        stage.run(0.15)
+        assertEquals(0f, stage.come)
+        stage.run(0.1)
+        assertTrue("${stage.come}", stage.come in 0.1f..0.9f)
+        stage.run(0.3)
+        assertEquals(1f, stage.come)
+        // It stays when only something else is new.
+        val left = pane(PaneKind.SMALL, 14, 660, 86, 129)
+        stage.set(display, who("bob", "robin", "you"), three.copy(people = three.people.dropLast(1) + left), false)
+        assertEquals(1f, stage.come)
+    }
+
+    /** Also when the pictures have hardly anywhere to go. */
+    @Test
+    fun itOnlyRestsOnceTheLineIsThere() {
+        val stage = stage(three, "bob", "robin", "you")
+        val lower = three.copy(pieces = listOf(CallPiece(0.0, 400.5, 400.0, 400.5, listOf(0u, 1u), null)))
+        stage.set(display, who("bob", "robin", "you"), lower, false)
+        var steps = 0
+        while (stage.step(1 / 60f)) assertTrue("it never stops", steps++ < 100)
+        assertEquals(1f, stage.come)
+    }
+
+    @Test
+    fun aVoiceShakesWhatsBesideItInItsColour() {
+        val stage = stage(three, "bob", "robin", "you")
+        val calm = stage.between().single()
+        assertFalse(calm.shakes)
+        assertEquals(colours["bob"], calm.first)
+        assertEquals(colours["robin"], calm.second)
+
+        stage.setLoud("robin", 1f)
+        assertTrue(stage.run(0.3))
+        val wire = stage.between().single()
+        assertTrue(wire.shakes)
+        assertTrue("${wire.swing()}", wire.swing() in 3f..9f)
+        for ((part, end) in listOf(0f to Offset(0f, 400f), 1f to Offset(400f, 400f))) {
+            assertTrue("it's torn off at $part", (wire.point(part) - end).getDistance() < 0.1f)
+        }
+        assertEquals("all of it has the talker's colour", colours["robin"], wire.first)
+        stage.step(1 / 60f)
+        assertTrue("it stands still", (stage.between().single().point(0.5f) - wire.point(0.5f)).getDistance() > 0.2f)
+
+        stage.setLoud("robin", 0f)
+        assertFalse("it never stops", stage.run(1.0))
+        assertFalse(stage.between().single().shakes)
+        assertEquals(colours["bob"], stage.between().single().first)
+    }
+
+    /** With several of them, each piece belongs to those beside it. */
+    @Test
+    fun onlyWhatsBesideAVoiceShakes() {
+        val halves = places(
+            pane(PaneKind.FILLING, 0, 0, 400, 396), pane(PaneKind.FILLING, 0, 404, 196, 396), pane(PaneKind.FILLING, 204, 404, 196, 396),
+            pieces = listOf(
+                CallPiece(0.0, 400.0, 200.0, 400.0, listOf(0u, 1u), null), CallPiece(200.0, 400.0, 400.0, 400.0, listOf(0u, 2u), null),
+                CallPiece(200.0, 400.0, 200.0, 800.0, listOf(1u, 2u), 2u),
+            ),
+            knots = listOf(CallKnot(200.0, 400.0, false, 0u)),
+        )
+        val stage = stage(halves, "bob", "robin", "you")
+        stage.setLoud("robin", 0.8f)
+        stage.run(0.3)
+        assertEquals(listOf(true, false, true), stage.between().map { it.shakes })
+        // It has one colour where the core says whose it is.
+        assertEquals(colours["you"], stage(halves, "bob", "robin", "you").between()[2].first)
+        val knot = stage.knots.single()
+        assertEquals("bob", knot.by.id)
+        assertEquals(Offset(200f, 400f), knot.at)
+        assertFalse(knot.upright)
+    }
+
+    @Test
+    fun theLineGoesFromYouToTheNearerEdge() {
+        val stage = stage(two, "bob", "you")
+        val right = stage.small().single()
+        assertEquals(Offset(386f, 724.5f), right.from)
+        assertEquals(Offset(403f, 724.5f), right.to)
+        // At its other end is whoever has the display.
+        assertEquals(colours["you"], right.first)
+        assertEquals(colours["bob"], right.second)
+
+        stage.set(display, who("bob", "you"), two.copy(people = two.people.dropLast(1) + pane(PaneKind.SMALL, 14, 660, 86, 129)), false)
+        stage.run(3.0)
+        val left = stage.small().single()
+        assertEquals(14f, left.from.x, 0.1f)
+        assertEquals(-3f, left.to.x)
+        // Between the others there's nobody at its other end.
+        assertEquals(colours["you"], stage(three, "bob", "robin", "you").small().single().second)
+    }
+
+    @Test
+    fun smallOnesAreTiedToEachOther() {
+        val stage = stage(large, "bob", "robin", "you")
+        val (first, last) = stage.small()
+        assertEquals(258f, first.from.x)
+        assertEquals(300f, first.to.x)
+        assertEquals(colours["robin"], first.first)
+        assertEquals(colours["you"], first.second)
+        assertEquals(386f, last.from.x)
+        // From right to left as well.
+        val other = large.copy(
+            people = listOf(large.people[0], pane(PaneKind.SMALL, 142, 690, 58, 87), pane(PaneKind.SMALL, 14, 660, 86, 129)),
+        )
+        val turned = stage(other, "bob", "robin", "you").small()
+        assertEquals(142f, turned[0].from.x)
+        assertEquals(100f, turned[0].to.x)
+        assertEquals(14f, turned[1].from.x)
+        assertEquals(-3f, turned[1].to.x)
+    }
+
+    /** Your rope shakes from the edge when it's whoever fills the display who talks. */
+    @Test
+    fun theLineShakesFromWhereTheVoiceIs() {
+        fun shares(loud: String): Pair<Float, Float> {
+            val far = two.copy(people = two.people.dropLast(1) + pane(PaneKind.SMALL, 14, 100, 86, 129))
+            val stage = stage(far, "bob", "you")
+            // In the middle between two corners, so that the rope is long.
+            stage.hold("you", Offset(100f, 100f))
+            stage.run(1.0)
+            stage.setLoud(loud, 1f)
+            var near = 0f
+            var beyond = 0f
+            repeat(60) {
+                stage.step(1 / 60f)
+                val rope = stage.small().single()
+                assertTrue((rope.point(0f) - rope.from).getDistance() < 0.01f)
+                assertTrue((rope.point(1f) - rope.to).getDistance() < 0.01f)
+                fun swing(from: Int, to: Int) = (from..to).maxOf { step ->
+                    val part = step / 60f
+                    (rope.point(part) - (rope.from + (rope.to - rope.from) * part + rope.sag * (4 * part * (1 - part)))).getDistance()
+                }
+                near = maxOf(near, swing(1, 20))
+                beyond = maxOf(beyond, swing(40, 59))
+            }
+            return near to beyond
+        }
+        shares("you").let { (near, beyond) -> assertTrue("$near $beyond", near > beyond * 1.3f) }
+        shares("bob").let { (near, beyond) -> assertTrue("$near $beyond", beyond > near * 1.3f) }
+    }
+
+    @Test
+    fun youGoWithAFingerAndOnToTheCornerFromThere() {
+        val stage = stage(two, "bob", "you")
+        assertFalse(stage.held)
+        stage.hold("you", Offset(100f, 200f))
+        assertTrue(stage.held)
+        assertTrue("it rests under a finger", stage.run(3.0))
+        assertTrue("${stage.at("you")}", (stage.at("you").topLeft - Offset(100f, 200f)).getDistance() < 1)
+        // The line hangs from the edge meanwhile, but not without end.
+        val rope = stage.small().single()
+        assertEquals(26f, stage.apply { hold("you", Offset(120f, 100f)); run(0.5) }.small().single().sag.y)
+        assertTrue(rope.sag.y > 10)
+
+        stage.release("you", Offset(-900f, 0f))
+        assertFalse(stage.held)
+        assertFalse("it never stops", stage.run(3.0))
+        assertAt(Rect(300f, 660f, 386f, 789f), stage.at("you"))
+        // Nobody holds it, so there's nothing to let go of.
+        stage.release("you", Offset(5000f, 0f))
+        stage.step(1 / 60f)
+        assertAt(Rect(300f, 660f, 386f, 789f), stage.at("you"))
+    }
+
+    @Test
+    fun aThrowCarriesYouAlong() {
+        fun soon(speed: Offset): Offset {
+            val stage = stage(two, "bob", "you")
+            stage.hold("you", Offset(100f, 200f))
+            stage.run(0.5)
+            stage.release("you", speed)
+            stage.step(1 / 60f)
+            return stage.at("you").topLeft
+        }
+        val by = soon(Offset(-900f, 600f)) - soon(Offset.Zero)
+        assertTrue("$by", by.x in -15f..-6f && by.y in 4f..10f)
+    }
+
+    @Test
+    fun nothingMovesWhenItMayNot() {
+        val stage = stage(two, "bob", "you", still = true)
+        stage.set(display, who("bob", "robin", "you"), three, true)
+        assertAt(Rect(0f, 0f, 400f, 396f), stage.at("bob"))
+        assertEquals(1f, stage.pane("robin")!!.there)
+        assertEquals(1f, stage.come)
+        // Who talks is only seen by the colour, at once.
+        stage.setLoud("robin", 1f)
+        val wire = stage.between().single()
+        assertFalse(wire.shakes)
+        assertEquals(0f, wire.swing(), 0.01f)
+        assertEquals(colours["robin"], wire.first)
+        assertEquals(1f, stage.loud(stage.pane("robin")!!))
+        // Also when that's chosen in the middle of a word.
+        val talks = stage(three, "bob", "robin", "you")
+        talks.setLoud("robin", 1f)
+        talks.run(0.3)
+        talks.set(display, who("bob", "robin", "you"), three, true)
+        assertFalse(talks.between().single().shakes)
+    }
+
+    @Test
+    fun aVoiceIsThereAtOnceAndGoesSlowly() {
+        val stage = stage(three, "bob", "robin", "you")
+        val bob = stage.pane("bob")!!
+        stage.setLoud("bob", 3f)
+        stage.run(0.1)
+        assertTrue("${bob.loud}", bob.loud in 0.9f..1f)
+        stage.setLoud("bob", 0f)
+        stage.run(0.1)
+        assertTrue("${bob.loud}", bob.loud in 0.3f..0.6f)
+        // Somebody who isn't there makes no trouble.
+        stage.setLoud("kim", 1f)
+    }
+}

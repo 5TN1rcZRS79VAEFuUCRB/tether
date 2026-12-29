@@ -18,8 +18,13 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.systemBarsIgnoringVisibility
+import androidx.compose.foundation.layout.union
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -121,6 +126,10 @@ internal fun VideoView(
     modifier: Modifier = Modifier,
     shape: Float? = videoShape(room, track),
     zoom: () -> Float = { 1f },
+    /** Where in Tether's window it's to be seen, if it goes on beyond that. */
+    seen: (() -> IntRect?)? = null,
+    /** Its first picture is there. */
+    onCome: () -> Unit = {},
 ) {
     var renderer by remember { mutableStateOf<TextureViewRenderer?>(null) }
     // It's black until the next picture comes: so here's the last one from where it was shown till now.
@@ -151,12 +160,18 @@ internal fun VideoView(
     }
     val view = renderer ?: return
     val known by rememberUpdatedState(shape)
+    val come by rememberUpdatedState(onCome)
+    val place by rememberUpdatedState(seen)
     val side by rememberUpdatedState { (shorterSide(view, shape, fit) * zoom()).roundToInt() }
     DisposableEffect(track, view) {
         // Told once, on a thread of its own; a moment later it's on the display.
-        if (last != null) view.addFrameListener({ view.postDelayed({ last = null }, 50) }, 0f)
+        val there = {
+            last = null
+            come()
+        }
+        view.addFrameListener({ view.postDelayed(there, 50) }, 0f)
         track.addRenderer(view)
-        val gone = Shown.add(track, view, { known }) { side() }
+        val gone = Shown.add(track, view, { known }, seen?.let { { place?.invoke() } }) { side() }
         onDispose {
             gone()
             track.removeRenderer(view)
@@ -219,7 +234,14 @@ internal fun KeepScreenOn(on: Boolean) {
 @Composable
 internal fun readAloud(): Boolean {
     val context = LocalContext.current
-    return remember { context.getSystemService(AccessibilityManager::class.java)?.isTouchExplorationEnabled == true }
+    val manager = remember { context.getSystemService(AccessibilityManager::class.java) }
+    var on by remember { mutableStateOf(manager.isTouchExplorationEnabled) }
+    DisposableEffect(manager) {
+        val listener = AccessibilityManager.TouchExplorationStateChangeListener { on = it }
+        manager.addTouchExplorationStateChangeListener(listener)
+        onDispose { manager.removeTouchExplorationStateChangeListener(listener) }
+    }
+    return on
 }
 
 /** Tether itself is that small window over other apps just now: there's only room for a picture. */
@@ -228,7 +250,11 @@ internal fun shrunk(): Boolean {
     val activity = LocalContext.current.findActivity() as? ComponentActivity ?: return false
     var shrunk by remember { mutableStateOf(activity.isInPictureInPictureMode) }
     DisposableEffect(activity) {
-        val listener = Consumer<PictureInPictureModeChangedInfo> { shrunk = it.isInPictureInPictureMode }
+        val listener = Consumer<PictureInPictureModeChangedInfo> {
+            // What was to be seen till now goes on, in the one as in the other.
+            Shown.keep()
+            shrunk = it.isInPictureInPictureMode
+        }
         activity.addOnPictureInPictureModeChangedListener(listener)
         onDispose { activity.removeOnPictureInPictureModeChangedListener(listener) }
     }
@@ -324,11 +350,10 @@ internal fun cutOut(picture: IntRect, shape: Float, window: IntSize): IntRect {
     )
 }
 
-/** Hide the phone's bars and turn the screen to suit what's shown, while `on`. */
+/** Hide the phone's bars, while `on`. */
 @Composable
-internal fun FullScreenMode(on: Boolean, landscape: Boolean) {
+internal fun HideBars(on: Boolean) {
     val activity = LocalContext.current.findActivity() ?: return
-    // By itself: turning the screen mustn't bring the bars back.
     DisposableEffect(on) {
         val bars = WindowCompat.getInsetsController(activity.window, activity.window.decorView)
         if (on) {
@@ -337,6 +362,12 @@ internal fun FullScreenMode(on: Boolean, landscape: Boolean) {
         }
         onDispose { if (on) bars.show(WindowInsetsCompat.Type.systemBars()) }
     }
+}
+
+/** Turn the screen to suit what's shown, while `on`. */
+@Composable
+internal fun TurnScreen(on: Boolean, landscape: Boolean) {
+    val activity = LocalContext.current.findActivity() ?: return
     DisposableEffect(on, landscape) {
         if (on) {
             activity.requestedOrientation = if (landscape) {
@@ -348,6 +379,11 @@ internal fun FullScreenMode(on: Boolean, landscape: Boolean) {
         onDispose { if (on) activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED }
     }
 }
+
+/** The edges of the screen, also while the phone's own bars are hidden: what goes with them doesn't jump. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun edges() = WindowInsets.systemBarsIgnoringVisibility.union(WindowInsets.displayCutout)
 
 private tailrec fun Context.findActivity(): Activity? = when (this) {
     is Activity -> this

@@ -50,7 +50,9 @@ import io.livekit.android.room.track.screencapture.ScreenCaptureParams
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
@@ -198,6 +200,7 @@ class Calls(private val app: Application, val tether: Tether, private val scope:
         val call = Call(conversationId, conversation.title, conversation.kind == ConversationKind.DM, video)
         call.callId = callId
         call.joined = callId != null
+        call.camera.value = video && granted(Manifest.permission.CAMERA)
         call.status.value = if (callId == null) "Calling…" else "Joining…"
         activeState.value = call
         CallService.show(app)
@@ -361,10 +364,15 @@ class Calls(private val app: Application, val tether: Tether, private val scope:
         val microphone = call.microphone.value && granted(Manifest.permission.RECORD_AUDIO)
         call.microphone.value = microphone
         if (microphone) room.localParticipant.setMicrophoneEnabled(true)
-        if ((if (call.rejoining) call.camera.value else call.video) && granted(Manifest.permission.CAMERA)) {
-            call.camera.value = runCatching { room.localParticipant.setCameraEnabled(true) }
+        if (call.camera.value) {
+            val films = granted(Manifest.permission.CAMERA) && runCatching { room.localParticipant.setCameraEnabled(true) }
                 .onFailure { Log.w("Tether", "the camera didn't start", it) }
                 .getOrDefault(false)
+            // If it only took too long, the next try starts it.
+            currentCoroutineContext().ensureActive()
+            if (!films) call.camera.value = false
+            // Somebody has turned it off in the meantime.
+            else if (!call.camera.value) room.localParticipant.setCameraEnabled(false)
         }
         if (call.over) return
         call.rejoining = false
@@ -628,10 +636,11 @@ class Calls(private val app: Application, val tether: Tether, private val scope:
 
     fun setCamera(on: Boolean) {
         val call = activeState.value ?: return
-        val room = call.room ?: return
         call.camera.value = on
         // Looking at the phone now, not holding it to the ear.
         if (on && !call.speaker.value) setSpeaker(true)
+        // Until it's in the call, getting there goes by this.
+        val room = call.room?.takeIf { call.connected && !call.rejoining } ?: return
         scope.launch {
             runCatching { room.localParticipant.setCameraEnabled(on) }
                 .onFailure { toast("The camera didn't start.") ; call.camera.value = false }

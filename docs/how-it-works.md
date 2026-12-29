@@ -52,10 +52,14 @@
   talking. You can turn each of them up or down for yourself, and they stay
   like that in the next calls. A shared screen gets the room by itself, and on
   a computer, what you show sits in a corner you can drag it to. There, keys of
-  your choice mute and deafen you while a game has the keyboard. On a phone, a
-  shared screen, or else the picture of whoever talked last, goes on in a small
-  window when you go to another app. On Android it has buttons to mute yourself
-  and to leave.
+  your choice mute and deafen you while a game has the keyboard. On a phone,
+  cameras fill the display, and the line runs between them. You're small in a
+  corner, which you can choose, or among the others once there are four of you.
+  A double tap makes one of them large, and everybody else stays there, small.
+  Names and buttons go after a few seconds; a tap brings them back. A shared
+  screen, or else the picture of whoever talked last, goes on in a small window
+  when you go to another app. On Android it has buttons to mute yourself and to
+  leave.
 - **On the device**, everything is kept in a SQLCipher database whose key lives
   in the platform's key store.
 - **Notifications** say what a message says, show its photo and who it's from,

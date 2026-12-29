@@ -21,13 +21,10 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -35,8 +32,6 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.systemBarsIgnoringVisibility
-import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
@@ -217,11 +212,6 @@ private val problemWords = look(15.0)
 // Behind words on a picture. It's still dark enough where the words end.
 private val dark = Color.Black.copy(alpha = 0.75f)
 private val half = Color.Black.copy(alpha = 0.55f)
-
-/** The edges of the screen, also while the phone's own bars are hidden: what goes with them doesn't jump. */
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun edges() = WindowInsets.systemBarsIgnoringVisibility.union(WindowInsets.displayCutout)
 
 /** Over it: the way back, what it is, and what can be done with it. */
 @Composable

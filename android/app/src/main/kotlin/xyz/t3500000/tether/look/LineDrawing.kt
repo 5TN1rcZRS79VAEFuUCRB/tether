@@ -44,23 +44,36 @@ fun DrawScope.alongside(draw: DrawScope.() -> Unit) {
     else scale(-density, density, Offset(size.width / 2, 0f)) { translate(size.width / 2 * (1 - 1 / density)) { draw() } }
 }
 
+/** What a line this thick is drawn with, and the knot it's tied with round what's as wide. All of it is to be used `inDp`. */
+internal class Cord(val thick: Float) {
+    private val knot = Hitch(thick, thick)
+    private val pieces = knot.pieces.map { it.toPath() }
+    private val half = knot.half
+    private val wide = thick + 1.2f
+    private val gap = Stroke(knot.gap * 2)
+    val whole = Stroke(thick, cap = StrokeCap.Round, join = StrokeJoin.Round)
+    val dots = Stroke(
+        thick, cap = StrokeCap.Round, join = StrokeJoin.Round, pathEffect = PathEffect.dashPathEffect(floatArrayOf(0.1f, thick * 2.6f)),
+    )
+
+    /** The knot, there on that ground. The line leaves it that way: at 0 to the right, round something that stands upright. */
+    fun tie(scope: DrawScope, at: Offset, angle: Float, colour: Color, ground: Color, grown: Float = 1f, alpha: Float = 1f) = scope.withTransform({
+        translate(at.x, at.y)
+        rotate(angle * 180 / PI.toFloat(), Offset.Zero)
+        scale(grown, grown, Offset.Zero)
+    }) {
+        drawRect(ground, Offset(-wide / 2, -half), Size(wide, half * 2), alpha)
+        for (piece in pieces) {
+            drawPath(piece, ground, alpha, gap)
+            drawPath(piece, colour, alpha)
+        }
+    }
+}
+
 /** Everything a line is drawn with, kept from one picture to the next. All of it is to be used `inDp`. */
 class LineBrush(private val line: Line) {
-    private class Drawn(val thick: Float) {
-        private val knot = Hitch(thick, thick)
-        val pieces = knot.pieces.map { it.toPath() }
-        val half = knot.half
-        val wide = thick + 1.2f
-        val gap = Stroke(knot.gap * 2)
-        val whole = Stroke(thick, cap = StrokeCap.Round, join = StrokeJoin.Round)
-        val dots = Stroke(
-            thick, cap = StrokeCap.Round, join = StrokeJoin.Round,
-            pathEffect = PathEffect.dashPathEffect(floatArrayOf(0.1f, thick * 2.6f)),
-        )
-    }
-
-    private var known: Drawn? = null
-    private val drawn get() = known?.takeIf { it.thick == line.thick } ?: Drawn(line.thick).also { known = it }
+    private var known: Cord? = null
+    private val cord get() = known?.takeIf { it.thick == line.thick } ?: Cord(line.thick).also { known = it }
     private val path = Path()
 
     /** The pieces of the line, and the knots round what they're tied to, on that ground. */
@@ -126,7 +139,7 @@ class LineBrush(private val line: Line) {
         val first = colour(at, at + 1)
         val second = colour(at + 1, at)
         val brush = if (first == second) SolidColor(first) else Brush.linearGradient(0.12f to first, 0.88f to second, start = from, end = to)
-        drawPath(path, brush, if (away) 0.5f else 1f, if (away) drawn.dots else drawn.whole)
+        drawPath(path, brush, if (away) 0.5f else 1f, if (away) cord.dots else cord.whole)
     }
 
     /** Where a piece meets somebody, it's tied to the ring round them. */
@@ -137,51 +150,34 @@ class LineBrush(private val line: Line) {
         val at = if (link == who) line.from(link) else line.to(link)
         val off = if (knot.seat.height == null) at - knot.at else if (link == who) knot.seat.out else knot.seat.into
         val way = off / max(off.getDistance(), 0.001f)
-        val drawn = drawn
-        withTransform({
-            translate(at.x - way.x * drawn.thick / 2, at.y - way.y * drawn.thick / 2)
-            rotate(atan2(off.y, off.x) * 180 / PI.toFloat(), Offset.Zero)
-            val grown = min((knot.grown - 0.75f) * 4, 1f)
-            scale(grown, grown, Offset.Zero)
-        }) {
-            drawRect(ground, Offset(-drawn.wide / 2, -drawn.half), Size(drawn.wide, drawn.half * 2))
-            for (piece in drawn.pieces) {
-                drawPath(piece, ground, style = drawn.gap)
-                drawPath(piece, hue.line)
-            }
-        }
+        cord.tie(this, at - way * (cord.thick / 2), atan2(off.y, off.x), hue.line, ground, grown = min((knot.grown - 0.75f) * 4, 1f))
     }
 }
 
-/** Lets a line move for as long as something on it does. */
-class Motion(
-    val line: Line,
-    /**
-     * How much everybody sways by themselves, and for how many seconds after
-     * somebody looked at them. All the time would be nice to look at, but
-     * would keep the phone busy.
-     */
-    private val sways: Float,
-    private val lasts: Float,
-) {
-    private var alone = 0f
+/** Something that moves for as long as there's a reason to. */
+abstract class Moves {
     private var last = 0L
     private val woken = Channel<Unit>(Channel.CONFLATED)
 
     /** Asked before each picture, where voices make it tremble. Whether there are any. */
     var hears: (() -> Boolean)? = null
 
-    /** Nothing on it moves. */
+    /** Nothing moves. */
     var rests = true
         private set
 
-    /** Another one with each picture there is: what shows the line reads it, and is drawn again. */
+    /** Another one with each picture there is: what shows it reads this, and is drawn again. */
     var picture by mutableLongStateOf(0)
         private set
 
-    /** Something on it is new. */
-    fun wake() {
-        alone = 0f
+    /** A finger is on it. */
+    abstract val held: Boolean
+
+    /** It's so many seconds later. Whether anything still moves. */
+    protected abstract fun step(passed: Float): Boolean
+
+    /** Something is new. */
+    open fun wake() {
         picture++
         woken.trySend(Unit)
     }
@@ -195,8 +191,8 @@ class Motion(
                 while (!rests) {
                     withFrameNanos { now ->
                         // More of them than this would only keep the phone busy, unless a finger is on it.
-                        if (now - last < SHORTEST && !line.held) return@withFrameNanos
-                        rests = !step(now)
+                        if (now - last < SHORTEST && !held) return@withFrameNanos
+                        rests = !until(now)
                         picture++
                     }
                 }
@@ -208,23 +204,47 @@ class Motion(
     }
 
     /** Goes on until then. Whether anything still moves. */
-    private fun step(now: Long): Boolean {
+    private fun until(now: Long): Boolean {
         val passed = if (last == 0L) 1 / 60f else ((now - last) / 1e9f).coerceIn(0f, 0.1f)
         last = now
-        if (hears?.invoke() == true) alone = 0f
-        alone += passed
-        // The last seconds of it, less and less.
-        val left = ((lasts - alone) / 5).coerceIn(0f, 1f)
         // In small steps, also where the screen is slower.
         val steps = max(ceil(passed / 0.02f).toInt(), 1)
         var busy = false
-        repeat(steps) { busy = line.step(passed / steps, sways * left * left * (3 - 2 * left)) }
+        repeat(steps) { busy = step(passed / steps) }
         return busy
     }
 
     private companion object {
         /** From one picture to the next, in nanoseconds. */
         const val SHORTEST = 10_000_000L
+    }
+}
+
+/** Lets a line move for as long as something on it does. */
+class Motion(
+    val line: Line,
+    /**
+     * How much everybody sways by themselves, and for how many seconds after
+     * somebody looked at them. All the time would be nice to look at, but
+     * would keep the phone busy.
+     */
+    private val sways: Float,
+    private val lasts: Float,
+) : Moves() {
+    private var alone = 0f
+    override val held get() = line.held
+
+    override fun wake() {
+        alone = 0f
+        super.wake()
+    }
+
+    override fun step(passed: Float): Boolean {
+        if (hears?.invoke() == true) alone = 0f
+        alone += passed
+        // The last seconds of it, less and less.
+        val left = ((lasts - alone) / 5).coerceIn(0f, 1f)
+        return line.step(passed, sways * left * left * (3 - 2 * left))
     }
 }
 

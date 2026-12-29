@@ -84,6 +84,7 @@ class Call(
     /** Whose picture or screen has the whole display, by their tile. */
     val full = MutableStateFlow<String?>(null)
     val microphone = MutableStateFlow(true)
+    /** It's on, or it will be as soon as you're in the call. */
     val camera = MutableStateFlow(false)
     /** The speaker rather than the earpiece, where there's no headset. */
     val speaker = MutableStateFlow(video)
@@ -150,11 +151,15 @@ class Call(
                 tiles += Tile(identity + Tile.SCREEN, label, local, true, track, false, broken, sound = screenSound)
             }
         }
-        room.remoteParticipants.values.forEach { add(it, local = false) }
+        inTheirOrder(room.remoteParticipants.values.sortedBy { it.joinedAt ?: Long.MAX_VALUE }, came) { it.identity?.value }
+            .forEach { add(it, local = false) }
         add(room.localParticipant, local = true)
         this.tiles.value = tiles
         listen(room)
     }
+
+    /** Everybody who has been in the call, in the order they came. */
+    private val came = mutableListOf<String>()
 
     /** Whoever can be heard, and what listens to them. */
     private var voices = emptyMap<String, Pair<AudioTrack, Listening>>()
@@ -179,4 +184,13 @@ class Call(
         val participant = room?.getParticipantByIdentity(Participant.Identity(tile.identity)) ?: return 0f
         return Heard.said(participant.audioLevel)
     }
+}
+
+/**
+ * Whoever is there [now], in the order in which they [came]. Whoever was here
+ * before keeps their place, also when they or this phone had to join again.
+ */
+internal fun <T> inTheirOrder(now: List<T>, came: MutableList<String>, identity: (T) -> String?): List<T> {
+    for (someone in now) identity(someone)?.let { if (it !in came) came += it }
+    return now.sortedBy { came.indexOf(identity(it)) }
 }

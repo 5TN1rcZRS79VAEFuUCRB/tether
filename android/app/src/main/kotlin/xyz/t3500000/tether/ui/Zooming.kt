@@ -18,6 +18,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.geometry.center
 import androidx.compose.ui.graphics.graphicsLayer
@@ -29,6 +30,7 @@ import androidx.compose.ui.unit.toOffset
 import androidx.compose.ui.unit.toSize
 import kotlin.math.abs
 import kotlin.math.max
+import kotlin.math.min
 import kotlinx.coroutines.launch
 
 /** How far a picture is zoomed into, and how far it's been moved for that. */
@@ -40,8 +42,11 @@ class Zoom {
         private set
     val zoomed get() = scale > 1f
 
-    /** The picture's width over its height, if it doesn't fill the box: then it ends before that does. */
+    /** The picture's width over its height, if it doesn't just fill the box: it ends before that does, */
     var shape: Float? = null
+
+    /** or goes on beyond it. */
+    var covers = false
 
     fun reset() {
         scale = 1f
@@ -53,22 +58,46 @@ class Zoom {
         val goal = next.coerceIn(1f, MOST)
         val moved = at + pan - (at - offset) * (goal / scale)
         val whole = size.toSize()
-        val picture = when (val shape = shape) {
-            null -> whole
-            else -> if (whole.width / shape <= whole.height) Size(whole.width, whole.width / shape) else Size(whole.height * shape, whole.height)
+        val shape = shape
+        val picture = when {
+            shape == null -> Rect(Offset.Zero, whole)
+            covers -> covering(shape, whole)
+            whole.width / shape <= whole.height -> Rect(whole.center, 0f).inflate(whole.width / 2, whole.width / shape / 2)
+            else -> Rect(whole.center, 0f).inflate(whole.height * shape / 2, whole.height / 2)
+        }.translate(-whole.center)
+        // What's beyond the box comes into sight little by little: at first there's nothing to look around in.
+        val more = (goal - 1).coerceAtMost(1f)
+        fun within(place: Float, first: Float, last: Float, half: Float): Float {
+            val from = if (first < -half) -half + (first + half) * more else first
+            val to = if (last > half) half + (last - half) * more else last
+            return place.coerceIn(min(0f, half - to * goal), max(0f, -half - from * goal))
         }
-        val across = max(0f, picture.width * goal - whole.width) / 2
-        val down = max(0f, picture.height * goal - whole.height) / 2
-        offset = Offset(moved.x.coerceIn(-across, across), moved.y.coerceIn(-down, down))
+        offset = Offset(
+            within(moved.x, picture.left, picture.right, whole.width / 2), within(moved.y, picture.top, picture.bottom, whole.height / 2),
+        )
         scale = goal
     }
 
+    /** With two taps, or back again. */
+    suspend fun twice(at: Offset, size: IntSize) = animate(scale, if (zoomed) 1f else USUAL) { now, _ -> to(now, at, size) }
+
     companion object {
         private const val MOST = 8f
-
-        /** With two taps. */
-        const val USUAL = 2.5f
+        private const val USUAL = 2.5f
     }
+}
+
+private fun Rect.inflate(across: Float, down: Float) = Rect(left - across, top - down, right + across, bottom + down)
+
+/**
+ * Where a picture of this [shape] (its width over its height) lies when it's
+ * as large as fills the box. Less is cut off at the top than at the bottom:
+ * that's where faces are.
+ */
+internal fun covering(shape: Float, box: Size): Rect {
+    val wide = max(box.width, box.height * shape)
+    val high = max(wide / shape, box.height)
+    return Rect(Offset((box.width - wide) / 2, (box.height - high) * 0.4f), Size(wide, high))
 }
 
 /**
@@ -85,14 +114,15 @@ fun Modifier.zooms(zoom: Zoom, shape: Float?, onTap: () -> Unit): Modifier {
     return clipToBounds().pointerInput(zoom) {
         detectTapGestures(
             onTap = { tapped() },
-            onDoubleTap = { place ->
-                val at = place - size.center.toOffset()
-                scope.launch {
-                    animate(zoom.scale, if (zoom.zoomed) 1f else Zoom.USUAL) { now, _ -> zoom.to(now, at, size) }
-                }
-            },
+            onDoubleTap = { place -> scope.launch { zoom.twice(place - size.center.toOffset(), size) } },
         )
-    }.pointerInput(zoom) {
+    }.pinches(zoom)
+}
+
+/** Two fingers zoom, and one looks around in what's zoomed into. */
+internal fun Modifier.pinches(zoom: Zoom, enabled: Boolean = true): Modifier {
+    if (!enabled) return this
+    return pointerInput(zoom) {
         awaitEachGesture {
             awaitFirstDown(requireUnconsumed = false)
             // A finger is never quite still: only past this does it move anything.

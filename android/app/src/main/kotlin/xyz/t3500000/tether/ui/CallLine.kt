@@ -1,7 +1,7 @@
 package xyz.t3500000.tether.ui
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -11,10 +11,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.offset
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -75,6 +73,7 @@ import xyz.t3500000.tether.look.LineBrush
 import xyz.t3500000.tether.look.LocalMine
 import xyz.t3500000.tether.look.Looks
 import xyz.t3500000.tether.look.Motion
+import xyz.t3500000.tether.look.Moves
 import xyz.t3500000.tether.look.Seats
 import xyz.t3500000.tether.look.Shade
 import xyz.t3500000.tether.look.Sign
@@ -140,9 +139,47 @@ internal fun matesOf(call: Call, calls: Calls): List<CallMate> {
 internal fun rememberCallLine(of: Any?, thick: Float = 5f): Motion =
     remember(of) { Motion(Line(thick, slack = 1.09f), sways = 0.7f, lasts = 12f) }
 
+/** Everybody trembles as loud as they talk, wherever they are on what moves there. With movement switched off they shine. */
+@Composable
+internal fun Voices(moves: Moves, mates: List<CallMate>, loudness: (Tile) -> Float, show: (String, Float) -> Unit) {
+    val still = Looks.still
+    val now by rememberUpdatedState(mates)
+    val loud by rememberUpdatedState(loudness)
+    val set by rememberUpdatedState(show)
+    /** Whether anybody can be heard. */
+    fun hear(): Boolean {
+        var some = false
+        for (mate in now) {
+            val level = mate.tile?.let(loud) ?: 0f
+            set(mate.id, level)
+            some = some || level > 0.02f
+        }
+        return some
+    }
+    SideEffect { moves.hears = ::hear }
+    LaunchedEffect(moves, still) { if (!still) moves.move() }
+    val owner = LocalLifecycleOwner.current
+    LaunchedEffect(moves, still, owner) {
+        owner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            val shine = Shine()
+            if (still) for (mate in now) set(mate.id, 0f)
+            while (true) {
+                // While something moves, it asks before each picture.
+                if (still) {
+                    if (shine.on(now, { mate -> mate.tile?.let(loud) ?: 0f }, set)) moves.wake()
+                } else if (moves.rests && hear()) {
+                    moves.wake()
+                }
+                delay(30)
+            }
+        }
+    }
+}
+
 /**
- * Everybody in a call on one line that ends with you. Whoever isn't there
- * yet hangs on dots. Pictures that move are there as large as there's room.
+ * Everybody in a call on one line that ends with you. Whoever isn't there yet
+ * hangs on dots. Nobody but you has a camera on: with others' pictures, a
+ * call looks different (CallPictures).
  */
 @Composable
 internal fun CallLine(
@@ -151,6 +188,8 @@ internal fun CallLine(
     mates: List<CallMate>,
     modifier: Modifier = Modifier,
     room: Room? = null,
+    /** How high your own picture is for its width, if it moves. */
+    mine: Float? = null,
     /** In one row, under a shared screen. */
     strip: Boolean = false,
     /** With their names. */
@@ -161,41 +200,13 @@ internal fun CallLine(
     loudness: (Tile) -> Float = { 0f },
     /** Set how loud somebody is, beside where they are on the screen. */
     onVolume: (Tile, Rect) -> Unit = { _, _ -> },
-    /** Show that one on the whole display. */
-    onFull: (Tile) -> Unit = {},
+    /** Film with the other camera, if there is one. */
+    onTurn: (() -> Unit)? = null,
 ) {
     val line = motion.line
     val brush = remember(line) { LineBrush(line) }
     val still = Looks.still
-    val now by rememberUpdatedState(mates)
-    val loud by rememberUpdatedState(loudness)
-    /** Everybody trembles as loud as they talk. Whether anybody does. */
-    fun hear(): Boolean {
-        var some = false
-        for (mate in now) {
-            val level = mate.tile?.let(loud) ?: 0f
-            line.setLoud(mate.id, level)
-            some = some || level > 0.02f
-        }
-        return some
-    }
-    SideEffect { motion.hears = ::hear }
-    LaunchedEffect(motion, still) { if (!still) motion.move() }
-    val owner = LocalLifecycleOwner.current
-    LaunchedEffect(motion, still, owner) {
-        owner.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            val shine = Shine(line)
-            while (true) {
-                // While the line moves, it asks before each picture.
-                if (still) {
-                    if (shine.on(now) { mate -> mate.tile?.let(loud) ?: 0f }) motion.wake()
-                } else if (motion.rests && hear()) {
-                    motion.wake()
-                }
-                delay(30)
-            }
-        }
-    }
+    Voices(motion, mates, loudness, line::setLoud)
     LaunchedEffect(motion, rings, still) {
         while (rings != null && !still) {
             delay(1500)
@@ -203,12 +214,13 @@ internal fun CallLine(
             motion.wake()
         }
     }
-    val shapes = mates.map { mate -> key(mate.id) { highOf(room, mate.tile) } }
     // It goes from left to right, also where people read the other way.
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
         BoxWithConstraints(modifier) {
             val size = Size(maxWidth.value, maxHeight.value)
-            val seats = remember(shapes, size, strip) { if (strip) Seats.strip(shapes, size) else Seats.inCall(shapes, size) }
+            val seats = remember(mates.size, mine, size, strip) {
+                if (strip) Seats.strip(mates.size, mine, size) else Seats.inCall(mates.size, mine, size)
+            }
             val tied = mates.map { Line.Tied(it.id, it.hue, it.away) }
             // Before anything is drawn.
             DisposableEffect(line, tied, seats, still) {
@@ -230,13 +242,13 @@ internal fun CallLine(
                 },
             ) {
                 mates.forEachIndexed { at, mate ->
-                    key(mate.id) { Person(tether, motion, mate, seats[at], shapes[at], room, strip, named, onVolume, onFull) }
+                    key(mate.id) { Person(tether, motion, mate, seats[at], mine.takeIf { mate.you }, room, strip, named, onVolume, onTurn) }
                 }
             }
             if (named) {
                 mates.forEachIndexed { at, mate ->
                     val seat = seats[at]
-                    if (strip || shapes[at] == null) {
+                    if (strip || !mate.you || mine == null) {
                         key(mate.id) {
                             val most = when {
                                 strip -> Seats.nameInStrip(seat.at.x, mates.size, size.width)
@@ -255,25 +267,21 @@ internal fun CallLine(
 }
 
 /** With movement switched off, whoever talks has a shine around them, that stays between two words. */
-private class Shine(private val line: Line) {
+private class Shine {
     private val heard = mutableMapOf<String, Long>()
 
-    init {
-        for (knot in line.knots) line.setLoud(knot.who.id, 0f)
-    }
-
     /** Whether it's another picture now. */
-    fun on(mates: List<CallMate>, loudness: (CallMate) -> Float): Boolean {
+    fun on(mates: List<CallMate>, loudness: (CallMate) -> Float, set: (String, Float) -> Unit): Boolean {
         val now = System.nanoTime()
         var other = false
         for (mate in mates) {
             if (loudness(mate) > 0.15f) {
                 if (heard.put(mate.id, now) != null) continue
-                line.setLoud(mate.id, 0.6f)
+                set(mate.id, 0.6f)
             } else {
                 if (now - (heard[mate.id] ?: continue) < 600_000_000) continue
                 heard.remove(mate.id)
-                line.setLoud(mate.id, 0f)
+                set(mate.id, 0f)
             }
             other = true
         }
@@ -281,17 +289,7 @@ private class Shine(private val line: Line) {
     }
 }
 
-/** How high somebody's moving picture is for its width, if there is one that can be seen. */
-@Composable
-private fun highOf(room: Room?, tile: Tile?): Float? {
-    val video = tile?.video?.takeIf { room != null && !tile.undecryptable }
-    val shape = videoShape(room, video)
-    if (video == null) return null
-    // Until it's known: phones are held upright, and computers have wide cameras.
-    return if (shape != null) 1 / shape else if (tile.local && !sideways()) 16 / 9f else 9 / 16f
-}
-
-/** Their picture, or what their camera sees, where they are on the line. */
+/** Their picture, or what your camera sees, where they are on the line. */
 @Composable
 private fun Person(
     tether: Tether,
@@ -303,30 +301,23 @@ private fun Person(
     strip: Boolean,
     named: Boolean,
     onVolume: (Tile, Rect) -> Unit,
-    onFull: (Tile) -> Unit,
+    onTurn: (() -> Unit)?,
 ) {
     val line = motion.line
     val still = Looks.still
     var place by remember { mutableStateOf(Rect.Zero) }
-    val large = shape != null && !mate.you
     val pluck = {
         line.pluck(mate.id, 330f)
         motion.wake()
     }
-    val volume = { mate.tile?.let { onVolume(it, place) } }
-    val touched = when {
-        // There's nothing to do with these, only something to play with.
-        !mate.heard -> Modifier.pointerInput(mate.id) { detectTapGestures { pluck() } }
-        else -> Modifier.combinedClickable(
-            null, Focused, role = Role.Button,
-            onClickLabel = if (large) "show it on the whole display" else "change the volume",
-            onLongClickLabel = "change the volume",
-            // Otherwise a tap does so already.
-            onLongClick = ({ volume(); Unit }).takeIf { large },
-        ) {
+    val touched = if (mate.heard) {
+        Modifier.clickable(null, Focused, role = Role.Button, onClickLabel = "change the volume") {
             pluck()
-            if (large) mate.tile?.let(onFull) else volume()
+            mate.tile?.let { onVolume(it, place) }
         }
+    } else {
+        // There's nothing to do with these, only something to play with.
+        Modifier.pointerInput(mate.id) { detectTapGestures { pluck() } }
     }
     Box(
         Modifier.offset((seat.at.x - seat.width / 2).dp, (seat.at.y - seat.high / 2).dp).size(seat.width.dp, seat.high.dp)
@@ -350,17 +341,7 @@ private fun Person(
                 room, video, mate.tile.mirrored, fit = false,
                 Modifier.fillMaxSize().clip(RoundedCornerShape(corner(seat.high).dp)).background(Shade.side), 1 / shape,
             )
-            // In a small one, both would cover who's in it. A tap shows it large all the same.
-            val roomy = seat.width >= ROOMY
-            if (!strip && large && roomy) Chip(Sign.Maximize2, Modifier.align(Alignment.BottomEnd).padding(10.dp), across = 16)
-            if (!strip && named) {
-                val edge = if (roomy) 10 else 6
-                val most = seat.width - 2 * edge - (if (large && roomy) 40 else 0)
-                Box(
-                    Modifier.align(Alignment.BottomStart).padding(edge.dp).widthIn(max = max(most, 40f).dp).onPicture(9)
-                        .padding(horizontal = 10.dp, vertical = 5.dp).clearAndSetSemantics {},
-                ) { NameTag(mate, small = true) }
-            }
+            if (!strip) YourSigns(mate, quiet = false, onTurn, Modifier.align(Alignment.BottomEnd))
         } else {
             // The ring round it, and the room between them.
             val ring = if (strip) 5.2f else 9f
@@ -372,13 +353,10 @@ private fun Person(
     }
 }
 
-/** A moving picture this wide has room for a name and a button. */
-private const val ROOMY = 170f
-
 private val faded = ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(0.15f) })
 
 /** For a screen reader. Not that they're talking: it would say so again and again, while they do. */
-private val CallMate.state
+internal val CallMate.state
     get() = listOfNotNull(
         said, "Muted".takeIf { muted && !away }, "Deafened".takeIf { deafened }, "Sharing their screen".takeIf { sharing && !you },
         "Sharing your screen".takeIf { sharing && you },

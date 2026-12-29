@@ -140,6 +140,11 @@ picture, or without one a colour that goes with their name
 (`core/src/hue.rs`); the rest is dark and the same for everyone, in
 `desktop/data/style.css`.
 
+In a video call on a phone the line runs between the pictures. Where each of
+them belongs, on any display and with whoever is there, the core says
+(`core/src/call/panes.rs`), so that it's the same on both kinds of phones;
+`Stage` in the folders above moves them there.
+
 On computers, `desktop/src/look/moving.rs` paints whatever moves. GTK keeps the
 shape of every path it has drawn for half a minute and longer, so a line that
 sways would fill gigabytes. A `Moving` paints its lines anew for each frame,

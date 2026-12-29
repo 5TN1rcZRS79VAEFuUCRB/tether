@@ -41,8 +41,11 @@ import xyz.t3500000.tether.core.CallWatch
 
 /** Where the videos of a call are on screen, and how big. For the main thread. */
 object Shown {
-    /** Tells the video's shape, once it's known, and how long the picture's shorter side is in there. */
-    private class Place(val view: View, val shape: () -> Float?, val side: () -> Int)
+    /**
+     * Tells the video's shape, once it's known, how long the picture's shorter
+     * side is in there, and where it's to be seen if the view goes on beyond that.
+     */
+    private class Place(val view: View, val shape: () -> Float?, val side: () -> Int, val seen: (() -> IntRect?)?)
 
     private val places = mutableMapOf<VideoTrack, List<Place>>()
 
@@ -54,8 +57,8 @@ object Shown {
     }
 
     /** Until what it returns is called. */
-    fun add(track: VideoTrack, view: View, shape: () -> Float?, side: () -> Int): () -> Unit {
-        val place = Place(view, shape, side)
+    fun add(track: VideoTrack, view: View, shape: () -> Float?, seen: (() -> IntRect?)? = null, side: () -> Int): () -> Unit {
+        val place = Place(view, shape, side, seen)
         places[track] = places[track].orEmpty() + place
         val resized = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> changed() }
         view.addOnLayoutChangeListener(resized)
@@ -67,21 +70,40 @@ object Shown {
         }
     }
 
-    private fun view(track: VideoTrack) = places[track]?.lastOrNull { it.view.isShown }?.view
+    private fun shown(track: VideoTrack) = places[track]?.lastOrNull { it.view.isShown }
 
     /** Its width over its height, as far as it's known where it's shown. */
     fun shape(track: VideoTrack): Float? = places[track]?.firstNotNullOfOrNull { it.shape() }
 
     /** Where it's shown in Tether's window. */
     fun place(track: VideoTrack): IntRect? {
-        val view = view(track) ?: return null
+        val place = shown(track) ?: return null
+        place.seen?.let { return it() }
+        val view = place.view
         val at = IntArray(2).also(view::getLocationInWindow)
         return IntRect(IntOffset(at[0], at[1]), IntSize(view.width, view.height))
     }
 
-    /** What's to be seen of it just now, not larger than this. */
-    fun picture(track: VideoTrack, most: Int = 960): Bitmap? {
-        val view = view(track) as? TextureView ?: return null
+    /** The last pictures of what was to be seen, for when it's shown again, there or somewhere else. */
+    private var kept = emptyMap<VideoTrack, Bitmap>()
+
+    /** What's to be seen now is about to go. */
+    fun keep() {
+        kept = kept + places.keys.mapNotNull { track -> view(track)?.let { track to it } }
+    }
+
+    fun forget() {
+        kept = emptyMap()
+    }
+
+    /** There's a picture of it already. */
+    fun has(track: VideoTrack) = shown(track) != null || track in kept
+
+    /** What's to be seen of it just now, or was at last. */
+    fun picture(track: VideoTrack): Bitmap? = view(track) ?: kept[track]
+
+    private fun view(track: VideoTrack, most: Int = 960): Bitmap? {
+        val view = shown(track)?.view as? TextureView ?: return null
         val part = minOf(1f, most / maxOf(view.width, view.height, 1).toFloat())
         val (width, height) = (view.width * part).toInt() to (view.height * part).toInt()
         return if (view.isAvailable && width > 0 && height > 0) view.getBitmap(width, height) else null
