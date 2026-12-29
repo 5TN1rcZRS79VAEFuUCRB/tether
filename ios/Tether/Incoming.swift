@@ -143,6 +143,49 @@ struct NetworkInUse {
     }
 }
 
+/// Which way the call goes, as far as it has been counted.
+struct CallWay {
+    private var pair = "", at = 0.0, received: UInt64 = 0
+    /// The iPhone's own there, and maybe the one a router gave it.
+    private var addresses: Set<String> = []
+    /// Whether the server sends that way, too. It may go on with another one
+    /// for some seconds.
+    private(set) var comes = false
+
+    /// The time is in microseconds. Two tracks may have counted right after each
+    /// other, with nothing in between.
+    mutating func counted(_ pair: String, at time: Double, from addresses: Set<String>, received: UInt64) {
+        let same = pair == self.pair
+        guard same ? time >= at + 1e6 : time > at else { return }
+        comes = same && received > self.received
+        (self.pair, at, self.addresses, self.received) = (pair, time, addresses, received)
+    }
+
+    /// Whether that's over this one of the iPhone's networks.
+    func goes(over network: String) -> Bool { !addresses.isDisjoint(with: Self.addresses(of: network)) }
+
+    /// The iPhone's own in one of its networks.
+    static func addresses(of network: String) -> Set<String> {
+        var list: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&list) == 0 else { return [] }
+        defer { freeifaddrs(list) }
+        var (found, next) = (Set<String>(), list)
+        while let one = next?.pointee {
+            next = one.ifa_next
+            guard String(cString: one.ifa_name) == network, let address = one.ifa_addr else { continue }
+            let size = switch Int32(address.pointee.sa_family) {
+            case AF_INET: MemoryLayout<sockaddr_in>.size
+            case AF_INET6: MemoryLayout<sockaddr_in6>.size
+            default: 0
+            }
+            var text = [CChar](repeating: 0, count: 64)
+            guard size > 0, getnameinfo(address, socklen_t(size), &text, socklen_t(text.count), nil, 0, NI_NUMERICHOST) == 0 else { continue }
+            found.insert(String(cString: text))
+        }
+        return found
+    }
+}
+
 /// Looks after what comes in during a call, as the core says: videos no bigger
 /// than they're shown and than the connection can take, so that the voices come
 /// through; and anew what has stopped for good. Where there's no room for whole
@@ -160,6 +203,7 @@ final class Incoming {
     }
     private let networks = NWPathMonitor()
     private var network = NetworkInUse()
+    private(set) var way = CallWay()
     /// Until the call can go on in another one.
     private var moving: Task<Void, Never>?
     /// LiveKit takes one wish after the other.
@@ -178,9 +222,9 @@ final class Incoming {
                 WebRTC.moved()
                 // The one that's used comes first. A VPN goes over one of them.
                 let real = path.availableInterfaces.first { $0.type != .other && $0.type != .loopback }
-                guard let self, self.network.became(path.status == .satisfied ? real?.name : nil) else { return }
+                guard let self, self.network.became(path.status == .satisfied ? real?.name : nil), let real else { return }
                 Self.log.info("in another network")
-                self.goOn(atOnce: real?.type == .cellular)
+                self.goOn(over: real)
             }
         }
         networks.start(queue: .main)
@@ -193,29 +237,76 @@ final class Incoming {
     }
 
     /// On the way out the iPhone goes from Wi-Fi to mobile data, and the server
-    /// would go on sending to where it was for up to 12 seconds. On the way in
-    /// it's the other way round, and the server may go on over mobile data,
-    /// which goes to sleep after a while: 11 seconds of silence then. So the
-    /// server is told. (After a moment without any network LiveKit does that
-    /// itself.)
+    /// would go on sending to where it was for some seconds. So it's told at
+    /// once. (After a moment without any network LiveKit does that itself.)
     ///
-    /// Mobile data is only used when there's nothing better, so that can't
-    /// wait. But at the front door, Wi-Fi may still be too weak: until the
-    /// server answers there, the call stays where it is.
-    private func goOn(atOnce: Bool) {
+    /// On the way in, WebRTC takes the call to a good Wi-Fi by itself, and leaves
+    /// it on mobile data when there's only a weak one. Connecting anew would give
+    /// up mobile data for that: in front of a house whose Wi-Fi hardly got that
+    /// far, nobody heard anybody from then on. But WebRTC doesn't try a Wi-Fi
+    /// again that was too weak at first, and mobile data goes to sleep after a
+    /// while. So the call is taken there once it's good enough.
+    private func goOn(over network: NWInterface) {
         moving?.cancel()
-        if atOnce { return connectAgain() }
-        guard let server = room.connectedUrl.flatMap(URL.init(string:)) else { return connectAgain() }
-        let name = network.name
+        if network.type == .cellular {
+            // Past such a house, it has been there all along.
+            if !goes(over: network) || !way.comes { connectAgain() }
+            return
+        }
+        guard let server = room.connectedUrl.flatMap(URL.init(string:)) else { return }
         moving = Task { [weak self] in
-            while !Task.isCancelled, self?.network.name == name {
-                if await Self.answers(server) {
-                    if !Task.isCancelled { self?.connectAgain() }
+            while !Task.isCancelled, self?.stays(out: network) == true {
+                if await Self.carriesCalls(network, to: server) {
+                    if !Task.isCancelled, self?.stays(out: network) == true { self?.connectAgain() }
                     return
                 }
                 try? await Task.sleep(for: .seconds(1))
             }
         }
+    }
+
+    /// Whether the call isn't there yet, although the iPhone is.
+    private func stays(out network: NWInterface) -> Bool { self.network.name == network.name && !goes(over: network) }
+
+    private func goes(over network: NWInterface) -> Bool {
+        follow()
+        return way.goes(over: network.name)
+    }
+
+    /// Whether the server answers over this network ten times in a row, within
+    /// three seconds, without a packet that gets lost or held up.
+    nonisolated static func carriesCalls(_ network: NWInterface?, to server: URL) async -> Bool {
+        let secure = !["ws", "http"].contains(server.scheme)
+        guard let name = server.host(), let port = NWEndpoint.Port(rawValue: UInt16(clamping: server.port ?? (secure ? 443 : 80)))
+        else { return false }
+        for _ in 1...10 {
+            guard await answers(.hostPort(host: .init(name), port: port), over: network) else { return false }
+            try? await Task.sleep(for: .milliseconds(300))
+            if Task.isCancelled { return false }
+        }
+        // Some networks let nobody through but say they do.
+        return await answers(server)
+    }
+
+    /// Whether there's a connection at once. Where a network is weak, the iPhone
+    /// takes another one for that, unless it's told which one it has to be.
+    private nonisolated static func answers(_ server: NWEndpoint, over network: NWInterface?) async -> Bool {
+        let settings = NWParameters.tcp
+        settings.requiredInterface = network
+        let connection = NWConnection(to: server, using: settings)
+        defer { connection.cancel() }
+        let answers = AsyncStream<Bool> { answers in
+            connection.stateUpdateHandler = { state in
+                switch state {
+                case .ready: answers.yield(true)
+                case .waiting, .failed, .cancelled: answers.yield(false)
+                default: break
+                }
+            }
+            connection.start(queue: .global())
+            DispatchQueue.global().asyncAfter(deadline: .now() + 0.4) { answers.yield(false) }
+        }
+        return await answers.first { _ in true } ?? false
     }
 
     /// Whether the server can be reached the way the iPhone goes now. What it
@@ -304,16 +395,24 @@ final class Incoming {
         room?.remoteParticipants.values.compactMap { $0.identity?.stringValue } ?? []
     }
 
+    /// Which way the call goes now. LiveKit counts for each track by itself, and
+    /// the connection each time as well.
+    @discardableResult
+    private func follow() -> IceCandidatePairStatistics? {
+        let publications = Array(room.localParticipant.trackPublications.values) + room.remoteParticipants.values.flatMap(\.trackPublications.values)
+        let ways = publications.compactMap(\.track?.statistics).compactMap { track in
+            track.iceCandidatePair.first { $0.id == track.transportStats?.selectedCandidatePairId }.map { (pair: $0, here: track.localIceCandidate) }
+        }
+        guard let (pair, here) = ways.max(by: { $0.pair.timestamp < $1.pair.timestamp }) else { return nil }
+        let addresses = [here?.address, here?.relatedAddress].compactMap { $0 }
+        way.counted(pair.id, at: pair.timestamp, from: Set(addresses), received: pair.bytesReceived ?? 0)
+        return pair
+    }
+
     /// The connection to the server, and what goes out over it.
-    var connection: CallConnection {
-        func counted(_ publications: some Sequence<TrackPublication>) -> [TrackStatistics] { publications.compactMap { $0.track?.statistics } }
-        let mine = counted(room.localParticipant.trackPublications.values)
-        let theirs = counted(room.remoteParticipants.values.flatMap(\.trackPublications.values))
-        let videos = mine.flatMap(\.outboundRtpStream).filter { $0.kind == "video" }
-        // LiveKit counts for each track by itself, and the connection each time as well.
-        let pair = (mine + theirs)
-            .compactMap { track in track.iceCandidatePair.first { $0.id == track.transportStats?.selectedCandidatePairId } }
-            .max { $0.timestamp < $1.timestamp }
+    func connection() -> CallConnection {
+        let videos = room.localParticipant.trackPublications.values.compactMap(\.track?.statistics).flatMap(\.outboundRtpStream).filter { $0.kind == "video" }
+        let pair = follow()
         let path = networks.currentPath
         return CallConnection(
             network: path.availableInterfaces.first?.name ?? "", connected: room.connectionState == .connected, saving: path.isConstrained,
@@ -351,7 +450,7 @@ final class Incoming {
                 tracks.append(track)
             }
         }
-        let care = watch.look(connection: connection, tracks: tracks)
+        let care = watch.look(connection: connection(), tracks: tracks)
 
         for note in care.notes { Self.log.info("\(note)") }
         resize(care.sound)

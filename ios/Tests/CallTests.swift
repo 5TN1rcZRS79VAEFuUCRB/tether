@@ -238,8 +238,8 @@ final class CallTests: XCTestCase {
         filming?.cancel()
         filming = film(try XCTUnwrap(camera.capturer as? BufferCapturer))
         try await room.localParticipant.publish(videoTrack: camera)
-        try await waitFor("the camera's bytes") { self.incoming.connection.videoBytesSent > 100_000 }
-        let connection = incoming.connection
+        try await waitFor("the camera's bytes") { self.incoming.connection().videoBytesSent > 100_000 }
+        let connection = incoming.connection()
         XCTAssertEqual(connection.others, ["friend"])
         XCTAssertFalse(connection.pair.isEmpty)
         XCTAssertGreaterThan(connection.responsesReceived, 0)
@@ -324,6 +324,56 @@ final class CallTests: XCTestCase {
         XCTAssertEqual(hurry.turn, 4)
         hurry.moved(at: 31)
         XCTAssertEqual(hurry.starts(at: 31), 5, "home again")
+    }
+
+    /// In front of a house, it stays on mobile data, and out of its Wi-Fi's
+    /// reach again there's nothing to do.
+    func testWhichWayTheCallGoes() {
+        var way = CallWay()
+        func counted(_ pair: String, _ seconds: Double, _ addresses: Set<String>, _ received: UInt64) {
+            way.counted(pair, at: seconds * 1e6, from: addresses, received: received)
+        }
+        XCTAssertFalse(way.goes(over: "lo0"), "nobody knows")
+        counted("a", 1, ["203.0.113.7", "127.0.0.1"], 500)
+        XCTAssertTrue(way.goes(over: "lo0"))
+        XCTAssertFalse(way.goes(over: "none"))
+        XCTAssertFalse(way.comes, "that may have been before")
+        counted("a", 2, ["203.0.113.7", "127.0.0.1"], 900)
+        XCTAssertTrue(way.comes)
+        counted("a", 2.03, ["203.0.113.7", "127.0.0.1"], 900)
+        XCTAssertTrue(way.comes, "for another track, right after that")
+        counted("a", 3, ["203.0.113.7", "127.0.0.1"], 900)
+        XCTAssertFalse(way.comes, "the server sends another way")
+        counted("b", 3.2, ["203.0.113.7"], 7000)
+        XCTAssertFalse(way.goes(over: "lo0"), "out of the house")
+        XCTAssertFalse(way.comes, "nobody knows yet")
+        counted("a", 3.1, ["127.0.0.1"], 9000)
+        XCTAssertFalse(way.goes(over: "lo0"), "that was before")
+        counted("b", 4.2, ["203.0.113.7"], 7001)
+        XCTAssertTrue(way.comes)
+    }
+
+    func testTheCallsWayIsKnown() async throws {
+        try await talk()
+        try await waitFor("what comes") {
+            _ = self.incoming.connection()
+            return self.incoming.way.comes
+        }
+        let list = try XCTUnwrap(if_nameindex())
+        defer { if_freenameindex(list) }
+        let networks = sequence(first: list) { $0 + 1 }.prefix { $0.pointee.if_index != 0 }.map { String(cString: $0.pointee.if_name) }
+        XCTAssertEqual(networks.filter { incoming.way.goes(over: $0) }.count, 1)
+    }
+
+    func testANetworkThatCarriesCalls() async throws {
+        let there = try XCTUnwrap(URL(string: server))
+        // On a busy Mac, even that may take too long.
+        var carries = false
+        for _ in 1...10 where !carries { carries = await Incoming.carriesCalls(nil, to: there) }
+        XCTAssertTrue(carries, "ten answers in a row")
+        // Nobody's there.
+        let nowhere = await Incoming.carriesCalls(nil, to: try XCTUnwrap(URL(string: "ws://127.0.0.1:9")))
+        XCTAssertFalse(nowhere)
     }
 
     func testTheServerAnswers() async throws {
@@ -465,7 +515,7 @@ final class CallTests: XCTestCase {
     }
 
     /// Your own, as it goes out.
-    private var sound: CallSound? { incoming.connection.sound }
+    private var sound: CallSound? { incoming.connection().sound }
 
     /// What has come of it at the friend's, without what's around the packets.
     private var come: (packets: Double, bytes: Double) {
