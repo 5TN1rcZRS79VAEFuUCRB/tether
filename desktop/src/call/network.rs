@@ -45,7 +45,7 @@ pub async fn server(url: &str) -> Vec<SocketAddr> {
 }
 
 /// The address from which something would go to the server now. Nothing does.
-fn way_to(server: &[SocketAddr]) -> Option<IpAddr> {
+pub fn way_to(server: &[SocketAddr]) -> Option<IpAddr> {
     server.iter().find_map(|server| {
         let any: IpAddr = if server.is_ipv4() { Ipv4Addr::UNSPECIFIED.into() } else { Ipv6Addr::UNSPECIFIED.into() };
         let socket = UdpSocket::bind((any, 0)).ok()?;

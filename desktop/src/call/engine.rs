@@ -6,6 +6,7 @@
 
 use std::{
     collections::{HashMap, HashSet},
+    net::{IpAddr, SocketAddr},
     sync::{
         Arc, Mutex, Weak,
         atomic::{AtomicI32, AtomicU64, Ordering},
@@ -41,7 +42,7 @@ use tether_core::{
         readable::{Arrived, Readable},
         sizes::{Asked, Size},
         stuck::{ANSWER_WITHIN, Come, Watch},
-        voices::{self, Asks, Voice, Voices},
+        voices::{self, Asks, Told, Voice, Voices},
     },
 };
 
@@ -288,9 +289,9 @@ pub enum Update {
     },
 }
 
-/// What the last call has learnt about the connection.
-static KNOWN: Mutex<Option<Known>> = Mutex::new(None);
-static KNOWN_OF_VOICES: Mutex<Option<voices::Known>> = Mutex::new(None);
+/// What the last call has learnt about the connection, and where this computer
+/// was: it may be in another network the next time.
+static KNOWN: Mutex<Option<(Option<IpAddr>, Known, voices::Known)>> = Mutex::new(None);
 
 /// How long a word to the others may take to go out. The SDK can't get a lost
 /// connection back in the meantime.
@@ -438,7 +439,7 @@ pub struct Engine {
     /// How big the others want the voices.
     asks: Mutex<Asks>,
     /// How big one's own sound goes out, for each time it has been published.
-    sizes: Mutex<HashMap<TrackSid, Voice>>,
+    told: Mutex<HashMap<TrackSid, Told>>,
     _full_speed: FullSpeed,
 }
 
@@ -522,7 +523,8 @@ impl Engine {
         options.dynacast = true;
         options.encryption =
             Some(E2eeOptions { encryption_type: EncryptionType::Gcm, key_provider: key_provider.clone() });
-        let (room, events) = Room::connect(&join.url, &join.token, options).await?;
+        let (room, server) = tokio::join!(Room::connect(&join.url, &join.token, options), network::server(&join.url));
+        let (room, events) = room?;
         let connected = began.elapsed();
         let mut joining = Joining(Some(room));
         let (sender, receiver) = async_channel::unbounded();
@@ -552,8 +554,9 @@ impl Engine {
         );
 
         let now = Instant::now();
-        let line = Line::new(*KNOWN.lock().unwrap(), now);
-        let voices = Voices::new(*KNOWN_OF_VOICES.lock().unwrap(), now);
+        let known = KNOWN.lock().unwrap().filter(|(here, ..)| *here == network::way_to(&server));
+        let (known, known_of_voices) = known.map(|(_, line, voices)| (line, voices)).unzip();
+        let (line, voices) = (Line::new(known, now), Voices::new(known_of_voices, now));
         let engine = Arc::new(Self {
             room,
             key_provider,
@@ -576,11 +579,11 @@ impl Engine {
             asked: Arc::default(),
             most: Mutex::new(line.most()),
             asks: Mutex::default(),
-            sizes: Mutex::default(),
+            told: Mutex::default(),
             _full_speed: full_speed,
         });
         engine.asks.lock().unwrap().mine = voices.mine();
-        engine.send_voices(voices.mine());
+        engine.send_voices(voices.mine(), &[]);
         // People already in the room.
         for participant in engine.room.remote_participants().values() {
             let _ = sender
@@ -594,9 +597,9 @@ impl Engine {
         }
         let handle = tokio::spawn(engine.clone().run(events, sender));
         engine.tasks.lock().unwrap().push(handle);
-        let handle = tokio::spawn(engine.clone().leave_room_for_voices(line, voices));
+        let handle = tokio::spawn(engine.clone().leave_room_for_voices(line, voices, server.clone()));
         engine.tasks.lock().unwrap().push(handle);
-        let handle = tokio::spawn(engine.clone().follow_the_network(join.url.clone()));
+        let handle = tokio::spawn(engine.clone().follow_the_network(server));
         engine.tasks.lock().unwrap().push(handle);
         engine.tasks.lock().unwrap().push(tokio::spawn(tell_voice()));
         if missing {
@@ -769,7 +772,7 @@ impl Engine {
                         asks.heard(&from, &payload, now);
                         asks.size(&others, now)
                     };
-                    self.send_voices(size);
+                    self.send_voices(size, &[]);
                 }
                 // After a lost connection the SDK publishes everything again
                 // by itself, with new encryptors that start on slot 0.
@@ -1542,8 +1545,7 @@ impl Engine {
     }
 
     /// Tell the server at once when this computer is in another network.
-    async fn follow_the_network(self: Arc<Self>, url: String) {
-        let server = network::server(&url).await;
+    async fn follow_the_network(self: Arc<Self>, server: Vec<SocketAddr>) {
         let mut here = Here::default();
         loop {
             tokio::time::sleep(network::LOOK_EVERY).await;
@@ -1634,7 +1636,7 @@ impl Engine {
 
     /// Keeps the pictures from taking more than the connection has, and then
     /// the voices.
-    async fn leave_room_for_voices(self: Arc<Self>, mut line: Line, mut voices: Voices) {
+    async fn leave_room_for_voices(self: Arc<Self>, mut line: Line, mut voices: Voices, server: Vec<SocketAddr>) {
         loop {
             // While all is well it's enough to look now and then.
             for _ in 0..3 {
@@ -1669,13 +1671,12 @@ impl Engine {
             }
             let now = Instant::now();
             let changed = line.look(&look, now);
-            *KNOWN.lock().unwrap() = Some(line.known(now));
             let pictures = !videos.is_empty() && line.most() > Most::Nothing;
             for note in voices.look(&look, pictures, now) {
                 tracing::info!("{note}");
             }
-            *KNOWN_OF_VOICES.lock().unwrap() = Some(voices.known(now));
-            self.agree_on_voices(&voices, now).await;
+            *KNOWN.lock().unwrap() = Some((network::way_to(&server), line.known(now), voices.known(now)));
+            self.agree_on_voices(&voices, &all.publisher_stats, now).await;
             let Some((most, state)) = changed else { continue };
             tracing::info!(?most, "the connection: {state}");
             let before = std::mem::replace(&mut *self.most.lock().unwrap(), most);
@@ -1692,7 +1693,7 @@ impl Engine {
 
     /// One's own voice as big as there's room for everywhere, and the others'
     /// as big as there's room for here.
-    async fn agree_on_voices(&self, voices: &Voices, now: Instant) {
+    async fn agree_on_voices(&self, voices: &Voices, stats: &[RtcStats], now: Instant) {
         // Nothing can be said while the connection is being got back.
         if self.room.connection_state() != ConnectionState::Connected {
             return;
@@ -1703,7 +1704,7 @@ impl Engine {
             asks.mine = voices.mine();
             (asks.size(&others, now), asks.say(voices.theirs(), &others, now))
         };
-        self.send_voices(size);
+        self.send_voices(size, stats);
         if let Some(payload) = word {
             let packet =
                 DataPacket { payload, topic: Some(voices::TOPIC.into()), reliable: true, ..Default::default() };
@@ -1721,20 +1722,24 @@ impl Engine {
     }
 
     /// The microphone's sound, and a shared screen's, are this big from now on.
-    fn send_voices(&self, size: Voice) {
+    /// By `stats` one sees whether they really are.
+    fn send_voices(&self, size: Voice, stats: &[RtcStats]) {
         let ours = self.room.local_participant().track_publications();
-        let mut sizes = self.sizes.lock().unwrap();
-        sizes.retain(|sid, _| ours.contains_key(sid));
+        let mut told = self.told.lock().unwrap();
+        told.retain(|sid, _| ours.contains_key(sid));
         for (sid, publication) in ours {
             let Some(LocalTrack::Audio(track)) = publication.track() else { continue };
-            // As it's published, it's whole.
-            let before = sizes.insert(sid, size).unwrap_or_default();
-            let Some(whole) = publication.publish_options().audio_encoding.filter(|_| size != before) else {
-                continue;
+            let Some(whole) = publication.publish_options().audio_encoding else { continue };
+            let whole = whole.max_bitrate as u32;
+            let (told, bits) = (told.entry(sid).or_insert_with(|| Told::new(whole)), size.bits(whole));
+            let has = encoder(stats, &track.rtc_track().id());
+            let (tell, news) = match (told.want(bits), has.and_then(|has| told.has(has))) {
+                (Some(tell), _) => (tell, format!("goes out with {} kbit/s", bits / 1000)),
+                (None, Some(tell)) => (tell, format!("had {} bit/s instead of {bits}", has.unwrap_or_default())),
+                _ => continue,
             };
-            let bits = size.bits(whole.max_bitrate as u32);
-            match track.set_max_bitrate(bits.into()) {
-                Ok(()) => tracing::info!("the {} goes out with {} kbit/s", track.name(), bits / 1000),
+            match track.set_max_bitrate(tell.into()) {
+                Ok(()) => tracing::info!("the {} {news}", track.name()),
                 Err(error) => tracing::warn!("sending the {} smaller: {error}", track.name()),
             }
         }
@@ -1848,6 +1853,20 @@ fn answers(stats: &[RtcStats]) -> u64 {
         _ => None,
     });
     pairs.sum()
+}
+
+/// How many bits a second the encoder of one's own track with this id has.
+fn encoder(stats: &[RtcStats], track: &str) -> Option<u32> {
+    let source = stats.iter().find_map(|stat| match stat {
+        RtcStats::MediaSource(source) if source.source.track_identifier == track => Some(&source.rtc.id),
+        _ => None,
+    })?;
+    stats.iter().find_map(|stat| match stat {
+        RtcStats::OutboundRtp(sound) if sound.outbound.media_source_id == *source => {
+            Some(sound.outbound.target_bitrate as u32)
+        }
+        _ => None,
+    })
 }
 
 /// What the counters say about the connection.
