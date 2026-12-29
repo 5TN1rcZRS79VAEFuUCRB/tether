@@ -91,6 +91,8 @@ final class Call {
     @ObservationIgnored fileprivate var ended = false
     /// LiveKit is getting the connection back.
     @ObservationIgnored fileprivate var reconnecting = false
+    /// Until it has had enough time for that.
+    @ObservationIgnored fileprivate var patience: Task<Void, Never>?
     /// The connection was lost for good, and this iPhone is joining again.
     @ObservationIgnored fileprivate var rejoining = false
     /// Been in the room.
@@ -1138,9 +1140,9 @@ extension Calls: RoomDelegate {
             if call.reconnecting || call.rejoining { return }
             call.reconnecting = true
             self.showStatus(call)
-            Task {
-                try? await Task.sleep(for: .seconds(Self.reconnectSeconds))
-                if call.reconnecting, call.room === room { await self.rejoin(call) }
+            call.patience = Task {
+                guard (try? await Task.sleep(for: .seconds(Self.reconnectSeconds))) != nil else { return }
+                if call.reconnecting, call.room === room { Task { await self.rejoin(call) } }
             }
         }
     }
@@ -1149,6 +1151,8 @@ extension Calls: RoomDelegate {
         changed(room) { call in
             if call.rejoining { return }
             call.reconnecting = false
+            // If it breaks once more, LiveKit gets all of its time again.
+            call.patience?.cancel()
             if room.remoteParticipants.isEmpty, call.someoneCame { self.nobodyLeft(call) } else { self.showStatus(call) }
             self.startCamera(call)
         }
