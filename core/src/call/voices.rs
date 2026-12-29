@@ -133,10 +133,17 @@ pub struct Sent {
 /// How much of a voice is in one packet, in milliseconds.
 const PACKET: f64 = 20.0;
 
-/// Pictures take more of the line than this, in bits a second. And with less
-/// room than that, a whole voice would leave them only half of it.
+/// Pictures take more of the line than this, in bits a second.
 const A_PICTURE: f64 = 80_000.0;
-const LITTLE_ROOM: f64 = 400_000.0;
+/// With less room for one's own than the first, a whole voice would take as much
+/// as they get, and with less than the second, a medium one would. There has to be
+/// clearly more for a bigger one again: it takes some of that room itself, and
+/// WebRTC changes its mind all the time.
+const LITTLE_ROOM: [f64; 2] = [400_000.0, 600_000.0];
+const HARDLY_ANY: [f64; 2] = [100_000.0, 200_000.0];
+/// For so long after the last bit of them there may be more any moment: they stop
+/// when they have to wait.
+const FILMS_FOR: Duration = Duration::from_secs(10);
 
 /// This much later than it could, in milliseconds, and the line is full; while
 /// bigger voices are only being tried, a little is enough.
@@ -382,8 +389,11 @@ pub struct Voices {
     waited: [f64; 2],
     /// When the last pictures came.
     pictures: Option<Instant>,
-    /// When some of one's own were last seen to go out.
+    /// When some of one's own were last seen to go out, and any bit of them.
     films: Option<Instant>,
+    filmed: Option<Instant>,
+    /// The biggest own voice beside them.
+    beside: Voice,
     here: Way,
     there: Way,
 }
@@ -404,6 +414,8 @@ impl Voices {
             waited: [0.0; 2],
             pictures: None,
             films: None,
+            filmed: None,
+            beside: Voice::Whole,
             here: Way::new(known(|known| known.here), now),
             there: Way { wary: true, ..Way::new(known(|known| known.there), now) },
         }
@@ -481,18 +493,34 @@ impl Voices {
 
         // Pictures of one's own give way by themselves. Between two counts
         // nothing seems to go out.
-        if self.go(look.sent, seconds) >= A_PICTURE {
+        let films = self.go(look.sent, seconds);
+        if films >= A_PICTURE {
             self.films = Some(now);
+        }
+        if films > 0.0 {
+            self.filmed = Some(now);
         }
         let alone = self.films.is_none_or(|at| (now - at).as_secs_f64() * 1e3 > 1.5 * self.counted_every);
         let least = if now - self.answers.last < UNANSWERED { 0.0 } else { A_LITTLE_LATE };
         let seen = Seen { late: [self.waited[0], self.waited[1].max(least)], lost: self.went.share() };
-        let little = (1.0..LITTLE_ROOM).contains(&look.sent.room);
-        let most = if !alone && little { Voice::Medium } else { Voice::Whole };
-        if self.there.look(&seen, alone, most, now) {
+        let filming = self.filmed.is_some_and(|at| now - at < FILMS_FOR);
+        self.beside = if filming && look.sent.room > 0.0 { self.beside(look.sent.room) } else { Voice::Whole };
+        if self.there.look(&seen, alone, self.beside, now) {
             notes.push(format!("the own voice: {:?}, as the answers are {seen}", self.there.size));
         }
         notes
+    }
+
+    /// How big the own voice may be beside pictures that WebRTC has so much room
+    /// for.
+    fn beside(&self, room: f64) -> Voice {
+        if room < HARDLY_ANY[usize::from(self.beside < Voice::Medium)] {
+            Voice::Small
+        } else if room < LITTLE_ROOM[usize::from(self.beside < Voice::Whole)] {
+            Voice::Medium
+        } else {
+            Voice::Whole
+        }
     }
 
     /// Counts what the others' voices do, and says whether any come. The last
@@ -1399,6 +1427,28 @@ mod tests {
                 (call.films, call.room) = (40_000, room);
                 assert!(all_whole(&call.run(10)), "{iphone} {room}");
             }
+        }
+    }
+
+    /// However little of them goes out: a whole voice would take the rest as well.
+    #[test]
+    fn ones_own_voice_leaves_room_for_ones_own_pictures() {
+        for iphone in [false, true] {
+            let mut call = Call::new(5e6, 5e6);
+            (call.iphone, call.films) = (iphone, 1_000);
+            let sizes = [390e3, 90e3, 190e3, 210e3, 590e3, 610e3, 410e3, 390e3].map(|room| {
+                call.room = room;
+                call.run(10);
+                let sizes = call.run(10);
+                assert_eq!(share(&sizes, |size| *size == [Whole, sizes[0][1]]), 1.0, "{iphone} {room}: {sizes:?}");
+                sizes[0][1]
+            });
+            assert_eq!(sizes, [Medium, Small, Small, Medium, Medium, Whole, Whole, Medium], "{iphone}");
+            // They may only have to wait.
+            call.films = 0;
+            assert_eq!(share(&call.run(8), |size| size[1] == Medium), 1.0, "{iphone}");
+            call.run(10);
+            assert!(all_whole(&call.run(10)), "{iphone}: there are none any more");
         }
     }
 

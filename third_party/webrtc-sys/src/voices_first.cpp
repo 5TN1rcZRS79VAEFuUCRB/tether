@@ -81,6 +81,13 @@ constexpr int kTimes = 2;
 constexpr TimeDelta kLeftAloneFor = TimeDelta::Seconds(20);
 constexpr TimeDelta kLeftAloneAtMost = TimeDelta::Seconds(160);
 
+// Unless everything takes just as much longer all the time. Then there's no queue
+// at all, but the way itself is longer by now, as when a phone gets from one mast
+// to the next. That's rare, so when it seems to happen again soon, it's someone
+// else after all.
+constexpr TimeDelta kHardly = TimeDelta::Millis(15);
+constexpr TimeDelta kRare = TimeDelta::Seconds(60);
+
 // What's on its way already is too much when a voice has to wait this long
 // behind it. Then no more video follows until next to nothing is left of it.
 constexpr TimeDelta kTooLong = TimeDelta::Millis(100);
@@ -179,10 +186,15 @@ class Queue {
         arrived.begin(), arrived.end(),
         [](const Arrival& a, const Arrival& b) { return a.at < b.at; });
     for (Arrival& packet : arrived) {
-      // The time a packet takes by itself isn't spent waiting.
-      TimeDelta delay = packet.at - packet.sent.at - Takes(packet.sent.size);
-      Usual(feedback.feedback_time, delay);
-      packet.waited = delay - std::min(least_before_, least_);
+      Quickest one = {packet.at - packet.sent.at, packet.sent.size};
+      Usual(feedback.feedback_time, one);
+      const Quickest& least = usual();
+      // A bigger packet takes longer by itself, that's no waiting. It can't be
+      // taken off before they're compared: if the connection seems to carry less
+      // than it does, a big one would seem the quickest, and all the others late.
+      packet.waited =
+          one.delay - least.delay -
+          std::max(Takes(one.size) - Takes(least.size), TimeDelta::Zero());
       if (packet.waited < kQueued ||
           (!queued_.empty() && packet.at - queued_.back().at >
                                    kPause + packet.sent.size / kSlow)) {
@@ -234,6 +246,24 @@ class Queue {
     return size / (last.at - first.at);
   }
 
+  // Whether packets wait as long as a moment ago. An unsteady Wi-Fi only adds to
+  // that, so it's the least that counts.
+  bool steady() const {
+    TimeDelta least[] = {TimeDelta::PlusInfinity(), TimeDelta::PlusInfinity()};
+    for (size_t i = 0; i < queued_.size(); ++i) {
+      TimeDelta& half = least[2 * i / queued_.size()];
+      half = std::min(half, queued_[i].waited);
+    }
+    return (least[1] - least[0]).Abs() < kHardly;
+  }
+  // So long everything takes from now on, there's no queue.
+  void TakesLonger() {
+    quickest_ = usual();
+    quickest_.delay += queued_.back().waited;
+    quickest_before_ = Quickest();
+    queued_.clear();
+  }
+
   // How long what's sent now is going to wait in it.
   TimeDelta wait() const { return wait_; }
 
@@ -249,6 +279,8 @@ class Queue {
   }
   // As if there had been some.
   void WaitAnew(Timestamp now) { word_ = now; }
+  // As if there were no queue any more.
+  void IsGone() { wait_ = TimeDelta::Zero(); }
 
  private:
   struct UnderWay {
@@ -264,6 +296,11 @@ class Queue {
     Timestamp at;
     TimeDelta waited = TimeDelta::Zero();
   };
+  struct Quickest {
+    // Both clocks are in there, so it may be anything.
+    TimeDelta delay = TimeDelta::PlusInfinity();
+    DataSize size = DataSize::Zero();
+  };
 
   TimeDelta Takes(DataSize size) const {
     return carries_.IsFinite() ? size / carries_ : TimeDelta::Zero();
@@ -274,6 +311,7 @@ class Queue {
   }
 
   // How long all that was sent after the last packet that arrived has to wait.
+  // Voices go out all the time in between, not at its end.
   void WorkOut(Timestamp now) {
     if (!last_) {
       return;
@@ -283,7 +321,7 @@ class Queue {
     Timestamp at = last_->sent.at;
     DataSize voices = last_->sent.voices;
     for (UnderWay& packet : under_way_) {
-      wait = After(wait, packet.at - at) + Takes(packet.voices - voices);
+      wait = After(wait + Takes(packet.voices - voices), packet.at - at);
       packet.waits = wait;
       wait += Takes(packet.size);
       at = packet.at;
@@ -291,18 +329,24 @@ class Queue {
     }
     now_ = now;
     voices_ = VoicesOut();
-    wait_ = After(wait, now - at) + Takes(voices_ - voices);
+    wait_ = After(wait + Takes(voices_ - voices), now - at);
   }
 
-  void Usual(Timestamp now, TimeDelta delay) {
+  void Usual(Timestamp now, Quickest one) {
     if (now - since_ > kUsually) {
       // After a pause that's long ago, and the clocks may have moved apart.
-      least_before_ =
-          now - since_ > 2 * kUsually ? TimeDelta::PlusInfinity() : least_;
-      least_ = delay;
+      quickest_before_ =
+          now - since_ > 2 * kUsually ? Quickest() : quickest_;
+      quickest_ = one;
       since_ = now;
     }
-    least_ = std::min(least_, delay);
+    if (one.delay < quickest_.delay) {
+      quickest_ = one;
+    }
+  }
+  const Quickest& usual() const {
+    return quickest_before_.delay < quickest_.delay ? quickest_before_
+                                                    : quickest_;
   }
 
   DataRate carries_ = DataRate::PlusInfinity();
@@ -318,9 +362,9 @@ class Queue {
   // told of was sent.
   Timestamp word_ = Timestamp::MinusInfinity();
   TimeDelta word_takes_ = TimeDelta::Zero();
-  // Both clocks are in there, so it may be anything.
-  TimeDelta least_ = TimeDelta::PlusInfinity();
-  TimeDelta least_before_ = TimeDelta::PlusInfinity();
+  // Of the last ten seconds, and of those before.
+  Quickest quickest_;
+  Quickest quickest_before_;
   Timestamp since_ = Timestamp::MinusInfinity();
 };
 
@@ -352,7 +396,7 @@ class VoicesFirst final : public webrtc::NetworkControllerInterface {
       webrtc::TransportPacketsFeedback feedback) override {
     queue_.Arrived(feedback);
     Look(feedback.feedback_time);
-    Hold(feedback.feedback_time);
+    Hold(feedback.feedback_time, true);
     return With(rates_->OnTransportPacketsFeedback(std::move(feedback)));
   }
 
@@ -374,7 +418,7 @@ class VoicesFirst final : public webrtc::NetworkControllerInterface {
     queue_ = Queue();
     left_alone_until_.reset();
     left_alone_for_ = kLeftAloneFor;
-    Forget();
+    Forget(change.at_time);
     return With(rates_->OnNetworkRouteChange(std::move(change)));
   }
 
@@ -471,20 +515,30 @@ class VoicesFirst final : public webrtc::NetworkControllerInterface {
       // Next to someone else we get a share of what we send, so it'd be less
       // each time.
       if (times_ >= kTimes || left_alone_for_ > kLeftAloneFor) {
-        if (still) {
+        if (still && queue_.steady() && now - longer_ > kRare) {
+          queue_.TakesLonger();
+          longer_ = gone_ = now;
+          Forget(now);
+          queue_.Carries(sure_, now);
+        } else if (still) {
           LeaveAlone(now);
         }
         return;
       }
       ++times_;
     }
+    if (!queue_.steady()) {
+      sure_ = *rate;
+    } else if (!gone_by_) {
+      sure_ = queue_.carries();
+    }
     queue_.Carries(*rate, now);
     double left = 1 - (voices_ + kUntilGone * Limit()) / *rate;
     gone_by_ = now + queue_.wait() / std::max(left, kLeftAtLeast) + kGoneAfter;
   }
 
-  // Whether video has to wait.
-  void Hold(Timestamp now) {
+  // Whether video has to wait. There's more known when there has just been word.
+  void Hold(Timestamp now, bool word = false) {
     now_ = now;
     if (left_alone_until_ || !queue_.overdue(now)) {
       overdue_.reset();
@@ -493,6 +547,9 @@ class VoicesFirst final : public webrtc::NetworkControllerInterface {
     } else if (now - *overdue_ > kTryAfter) {
       overdue_.reset();
       queue_.WaitAnew(now);
+    }
+    if (waits_ && !overdue_ && !word && now > until_) {
+      queue_.IsGone();
     }
     bool waited = waits_;
     waits_ = overdue_ || (!left_alone_until_ &&
@@ -507,6 +564,12 @@ class VoicesFirst final : public webrtc::NetworkControllerInterface {
         logged_ = now;
         waits_so_far_ = 0;
       }
+    }
+    // Voices may seem to take more than the connection carries, when that was
+    // measured wrongly. Then the queue would only ever get longer, and without
+    // any more video there'd be no word that it isn't there.
+    if (word || !waited) {
+      until_ = WaitsUntil();
     }
   }
 
@@ -523,11 +586,12 @@ class VoicesFirst final : public webrtc::NetworkControllerInterface {
   void LeaveAlone(Timestamp now) {
     left_alone_until_ = now + left_alone_for_;
     left_alone_for_ = std::min(2 * left_alone_for_, kLeftAloneAtMost);
-    queue_.Carries(DataRate::PlusInfinity(), now);
-    Forget();
+    Forget(now);
   }
 
-  void Forget() {
+  // What has been measured was wrong.
+  void Forget(Timestamp now) {
+    queue_.Carries(DataRate::PlusInfinity(), now);
     gone_by_.reset();
     times_ = 0;
     overdue_.reset();
@@ -594,10 +658,13 @@ class VoicesFirst final : public webrtc::NetworkControllerInterface {
   std::unique_ptr<webrtc::NetworkControllerInterface> rates_;
   Queue queue_;
   // By when the queue should be gone, if it's ours, how many times it has been
-  // measured anew, and when the last one was gone.
+  // measured anew, when the last one was gone, and when it was none. Then what
+  // was known before counts again.
   std::optional<Timestamp> gone_by_;
   int times_ = 0;
   Timestamp gone_ = Timestamp::MinusInfinity();
+  Timestamp longer_ = Timestamp::MinusInfinity();
+  DataRate sure_ = DataRate::PlusInfinity();
   // Until when it's not looked at because it wasn't ours.
   std::optional<Timestamp> left_alone_until_;
   TimeDelta left_alone_for_ = kLeftAloneFor;
@@ -605,9 +672,11 @@ class VoicesFirst final : public webrtc::NetworkControllerInterface {
   DataRate voices_ = DataRate::Zero();
   Timestamp counted_ = Timestamp::MinusInfinity();
   DataSize counted_voices_ = DataSize::Zero();
-  // Whether video waits, whether WebRTC knows, and since when word is overdue.
+  // Whether video waits, until when at most, whether WebRTC knows, and since when
+  // word is overdue.
   Timestamp now_ = Timestamp::MinusInfinity();
   bool waits_ = false;
+  Timestamp until_ = Timestamp::MinusInfinity();
   bool told_ = false;
   std::optional<Timestamp> overdue_;
   int waits_so_far_ = 0;
