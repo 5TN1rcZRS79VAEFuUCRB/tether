@@ -13,9 +13,13 @@ import android.view.View
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.IntSize
+import io.livekit.android.annotations.Beta
 import io.livekit.android.room.Room
+import io.livekit.android.room.participant.AudioTrackPublishOptions
 import io.livekit.android.room.participant.ConnectionQuality
 import io.livekit.android.room.participant.RemoteParticipant
+import io.livekit.android.room.track.LocalAudioTrack
+import io.livekit.android.room.track.LocalTrackPublication
 import io.livekit.android.room.track.RemoteTrackPublication
 import io.livekit.android.room.track.Track
 import io.livekit.android.room.track.VideoQuality
@@ -23,7 +27,10 @@ import io.livekit.android.room.track.VideoTrack
 import kotlin.coroutines.resume
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -31,14 +38,17 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import livekit.org.webrtc.PeerConnection
 import livekit.org.webrtc.RTCStats
+import livekit.org.webrtc.RTCStatsCollectorCallback
 import livekit.org.webrtc.RTCStatsReport
 import xyz.t3500000.tether.core.CallAsk
 import xyz.t3500000.tether.core.CallConnection
 import xyz.t3500000.tether.core.CallCounters
 import xyz.t3500000.tether.core.CallSize
+import xyz.t3500000.tether.core.CallSound
 import xyz.t3500000.tether.core.CallSource
 import xyz.t3500000.tether.core.CallTrack
 import xyz.t3500000.tether.core.CallWatch
+import xyz.t3500000.tether.core.CallWord
 
 /** Where the videos of a call are on screen, and how big. For the main thread. */
 object Shown {
@@ -141,7 +151,9 @@ fun kindOfNetwork(has: (Int) -> Boolean): PeerConnection.AdapterType = when {
  * Looks after what comes in during a call, as the core says: videos no bigger
  * than they're shown and than the connection can take, so that the voices
  * come through; anew what has stopped for good; and a word about what can't
- * be decrypted. And after [connection], which way it goes.
+ * be decrypted. Where there's no room for whole voices either, your own goes
+ * out smaller, and the others are asked for smaller ones. And after
+ * [connection], which way it goes.
  */
 class Incoming(
     private val app: Application,
@@ -156,6 +168,15 @@ class Incoming(
     private val watch = CallWatch()
     private val network = app.getSystemService(ConnectivityManager::class.java)
     private val debug = app.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
+
+    /** Whether to look again right away, and not only now and then. */
+    private var soon = true
+
+    /** Whether the call still goes on, once the phone is in it. */
+    private var pulse: Pulse? = null
+
+    /** The last word to the others, as long as it's on its way. */
+    private var saying: Job? = null
 
     /**
      * When the phone gets into another network, Android closes what went over
@@ -176,6 +197,24 @@ class Incoming(
         Shown.changed()
     }
 
+    /** The bits a second to publish the microphone's sound with. */
+    fun sound(): Int = watch.sound().toInt()
+
+    /** Somebody has come. */
+    fun joined() {
+        watch.joined(others())?.let(::resize)
+    }
+
+    /** One of the others has sent this to everybody. */
+    fun said(identity: String, word: CallWord) {
+        watch.heard(identity, word)?.let(::resize)
+    }
+
+    /** Whatever should go out is on its way by now, so from here on it's noticed if it isn't. */
+    fun entered() {
+        pulse = Pulse(SystemClock.uptimeMillis())
+    }
+
     /** For as long as the call goes on. */
     suspend fun look() {
         network.registerDefaultNetworkCallback(inUse)
@@ -187,20 +226,23 @@ class Incoming(
     }
 
     private suspend fun lookUntilItsOver() {
-        val pulse = Pulse(SystemClock.uptimeMillis())
         while (!call.over && call.room === room) {
-            val videos = publications().any { (_, publication) -> publication.track is VideoTrack && !publication.muted }
-            // Without videos it's enough to learn how the connection usually is.
-            withTimeoutOrNull(if (videos) 500 else 1_500) {
+            withTimeoutOrNull(if (soon) 500 else 1_500) {
                 for (change in Shown.changes) askForWhatIsShown()
             }
-            val report = statistics()
+            // What comes in and what goes out are two connections for LiveKit.
+            val (comes, goes) = coroutineScope {
+                val goes = async { statistics(room::getPublisherRTCStats) }
+                statistics(room::getSubscriberRTCStats) to goes.await()
+            }
             if (call.over || call.room !== room) return
-            val connected = room.state == Room.State.CONNECTED
-            pulse.look(connected, report?.let(::heard), everythingGoesOut(), SystemClock.uptimeMillis())
-            quiet(pulse.quiet)
-            if (pulse.gone) return gone()
-            lookAt(report ?: continue)
+            pulse?.let { pulse ->
+                val connected = room.state == Room.State.CONNECTED
+                pulse.look(connected, comes?.let(::heard), everythingGoesOut(), SystemClock.uptimeMillis())
+                quiet(pulse.quiet)
+                if (pulse.gone) return gone()
+            }
+            lookAt(comes ?: continue, goes ?: continue)
         }
     }
 
@@ -220,6 +262,8 @@ class Incoming(
             publication.ask(ask)
         }
     }
+
+    private fun others() = room.remoteParticipants.keys.map { it.value }
 
     private fun publications(): List<Pair<RemoteParticipant, RemoteTrackPublication>> = room.remoteParticipants.values.flatMap { someone ->
         someone.trackPublications.values.mapNotNull { publication -> (publication as? RemoteTrackPublication)?.let { someone to it } }
@@ -247,17 +291,39 @@ class Incoming(
         )
     }
 
-    private suspend fun statistics(): RTCStatsReport? = withTimeoutOrNull(2_000) {
-        withContext(Dispatchers.Default) {
-            suspendCancellableCoroutine { waiting -> room.getSubscriberRTCStats { if (waiting.isActive) waiting.resume(it) } }
+    /** The microphone's, with a shared screen's in it. */
+    private fun ownSound() = room.localParticipant.getTrackPublication(Track.Source.MICROPHONE) as? LocalTrackPublication
+
+    /** Your own sound gets so many bits a second from now on. */
+    private fun resize(bits: UInt) {
+        val track = ownSound()?.track as? LocalAudioTrack ?: return
+        Log.i("Tether", "the own sound gets $bits bit/s")
+        SoundSender.resize(track, bits.toInt())
+    }
+
+    /** To everybody else. If it can't go out right away, the next word counts more. */
+    @OptIn(Beta::class)
+    private fun say(word: CallWord) {
+        // LiveKit only encrypts these if it's told to, unlike on computers and iPhones.
+        room.e2eeManager?.dataChannelEncryptionEnabled = true
+        saying?.cancel()
+        saying = scope.launch(Dispatchers.Default) {
+            room.localParticipant.publishData(word.payload, topic = word.topic)
+                .onFailure { Log.w("Tether", "couldn't ask for voices of another size", it) }
         }
     }
 
-    private fun lookAt(report: RTCStatsReport) {
-        val all = report.statsMap.values
+    private suspend fun statistics(ask: (RTCStatsCollectorCallback) -> Unit): RTCStatsReport? = withTimeoutOrNull(2_000) {
+        withContext(Dispatchers.Default) {
+            suspendCancellableCoroutine { waiting -> ask { if (waiting.isActive) waiting.resume(it) } }
+        }
+    }
+
+    private fun lookAt(comes: RTCStatsReport, goes: RTCStatsReport) {
+        val all = comes.statsMap.values
         val inbound = all.filter { it.type == "inbound-rtp" }.associateBy { it.members["trackIdentifier"] }
         val reports = all.filter { it.type == "remote-outbound-rtp" }.associateBy { it.members["ssrc"] }
-        val pair = all.firstOrNull { it.type == "transport" }?.let { report.statsMap[it.members["selectedCandidatePairId"] as? String] }
+        val pair = comes.pair()
         val publications = publications()
         val tracks = publications.mapNotNull { (someone, publication) ->
             // WebRTC's track may be gone already.
@@ -272,11 +338,24 @@ class Incoming(
             pair = pair?.id.orEmpty(),
             responsesReceived = pair.whole("responsesReceived").toULong(),
             currentRoundTripTime = pair.number("currentRoundTripTime"),
+            others = others(),
+            sound = ownSound()?.let { sound ->
+                val track = runCatching { sound.track?.rtcTrack?.id() }.getOrNull()
+                goes.sound(track, sound.sid, published = (sound.options as? AudioTrackPublishOptions)?.audioBitrate ?: 0)
+            },
+            videoBytesSent = goes.videoBytesSent(),
+            availableOutgoingBitrate = goes.pair().number("availableOutgoingBitrate"),
         )
         val care = watch.look(connection, tracks)
 
         care.notes.forEach { Log.i("Tether", it) }
-        if (debug) tracks.forEach { it.log() }
+        if (debug) {
+            tracks.forEach { it.log() }
+            connection.logSent()
+        }
+        soon = care.soon
+        care.sound?.let(::resize)
+        care.word?.let(::say)
         val byId = publications.associate { (_, publication) -> publication.sid to publication }
         care.asks.forEach { ask -> byId[ask.id]?.ask(ask) }
         for (id in care.stopped) {
@@ -322,8 +401,31 @@ private fun RemoteTrackPublication.ask(ask: CallAsk) {
     setVideoQuality(size)
 }
 
-private fun counters(inbound: RTCStats?, report: RTCStats?) = CallCounters(
+/** The way to the server that's in use. */
+internal fun RTCStatsReport.pair(): RTCStats? =
+    statsMap.values.firstOrNull { it.type == "transport" }?.let { statsMap[it.members["selectedCandidatePairId"] as? String] }
+
+/** What has been counted of a sound that goes out, and that LiveKit calls [id]. */
+internal fun RTCStatsReport.sound(track: String?, id: String, published: Int): CallSound {
+    val source = statsMap.values.firstOrNull { it.type == "media-source" && it.members["trackIdentifier"] == track }?.id
+    val outbound = statsMap.values.firstOrNull { it.type == "outbound-rtp" && source != null && it.members["mediaSourceId"] == source }
+    return CallSound(
+        id = id,
+        published = published.toUInt(),
+        targetBitrate = outbound.whole("targetBitrate").toUInt(),
+        packetsSent = outbound.whole("packetsSent").toULong(),
+        packetsMissed = statsMap[outbound?.members?.get("remoteId") as? String].whole("packetsLost"),
+    )
+}
+
+internal fun RTCStatsReport.videoBytesSent(): ULong {
+    val videos = statsMap.values.filter { it.type == "outbound-rtp" && it.members["kind"] == "video" }
+    return videos.sumOf { it.whole("bytesSent") + it.whole("headerBytesSent") }.toULong()
+}
+
+internal fun counters(inbound: RTCStats?, report: RTCStats?) = CallCounters(
     ssrc = inbound.whole("ssrc").toUInt(),
+    countedAt = (inbound?.timestampUs ?: 0.0) / 1_000,
     bytesReceived = inbound.whole("bytesReceived").toULong(),
     headerBytesReceived = inbound.whole("headerBytesReceived").toULong(),
     packetsReceived = inbound.whole("packetsReceived").toULong(),
@@ -353,5 +455,14 @@ private fun CallTrack.log() {
             "decoded=${counters.framesDecoded} ${counters.frameWidth}x${counters.frameHeight} shown=$shown " +
             "samples=${counters.totalSamplesReceived} concealed=${counters.concealedSamples} " +
             "held=${counters.jitterBufferEmittedCount}/${counters.jitterBufferMinimumDelay}",
+    )
+}
+
+private fun CallConnection.logSent() {
+    val sound = sound ?: return
+    Log.i(
+        "Tether",
+        "media to the others: packets=${sound.packetsSent} missed=${sound.packetsMissed} bits=${sound.targetBitrate} " +
+            "videos=$videoBytesSent room=${availableOutgoingBitrate.toInt()}",
     )
 }

@@ -66,6 +66,7 @@ import livekit.org.webrtc.PeerConnectionFactory
 import livekit.org.webrtc.ScreenCapturerAndroid
 import xyz.t3500000.tether.Tether
 import xyz.t3500000.tether.core.CallJoin
+import xyz.t3500000.tether.core.CallWord
 import xyz.t3500000.tether.core.ConversationKind
 import xyz.t3500000.tether.core.Event
 import xyz.t3500000.tether.core.NotificationContent
@@ -332,9 +333,9 @@ class Calls(private val app: Application, val tether: Tether, private val scope:
                 e2eeOptions = E2EEOptions(keys), // AES-GCM, as on the desktop
                 // Ours instead of WebRTC's (AutomaticVolume).
                 audioTrackCaptureDefaults = LocalAudioTrackOptions(autoGainControl = false, highPassFilter = false),
-                // Fuller than the default (48 kbit/s), and without DTX, which
-                // thins quiet speech into comfort noise.
-                audioTrackPublishDefaults = AudioTrackPublishDefaults(audioBitrate = 64_000, dtx = false),
+                // Without DTX, which thins quiet speech into comfort noise.
+                // How big it is depends on the connection (send).
+                audioTrackPublishDefaults = AudioTrackPublishDefaults(dtx = false),
                 // The smaller pictures, for small windows and weak
                 // connections, as smooth as the big one (default: 15 and 20
                 // frames a second).
@@ -350,10 +351,11 @@ class Calls(private val app: Application, val tether: Tether, private val scope:
         call.keys = keys
         call.room = room
         val connection = connection()
-        call.incoming = Incoming(app, scope, call, room, connection, quiet = { quiet(call, it) }) {
+        val incoming = Incoming(app, scope, call, room, connection, quiet = { quiet(call, it) }) {
             Log.i("Tether", "nothing gets through any more, and LiveKit doesn't notice")
             scope.launch { rejoin(call) }
         }
+        call.incoming = incoming
         call.volume = volume
         if (call.over) {
             room.release()
@@ -374,6 +376,7 @@ class Calls(private val app: Application, val tether: Tether, private val scope:
         call.inside = true
         call.connected = true
         if (call.over) return
+        scope.launch { incoming.look() }
         if (!granted(Manifest.permission.RECORD_AUDIO)) call.microphone.value = false
         // Nobody would hear you, and nothing would tell you.
         if (!send(call, Track.Source.MICROPHONE)) error("the microphone doesn't get through")
@@ -400,7 +403,7 @@ class Calls(private val app: Application, val tether: Tether, private val scope:
             if (!call.joined) startRingback()
         }
         CallService.show(app)
-        scope.launch { call.incoming?.look() }
+        incoming.entered()
     }
 
     /** Whose picture stands for the call's conversation. */
@@ -533,7 +536,11 @@ class Calls(private val app: Application, val tether: Tether, private val scope:
                 if (event.room.remoteParticipants.isEmpty() && call.someoneCame) nobodyLeft(call) else showStatus(call)
                 if (call.over) return
             }
-            is RoomEvent.ParticipantConnected -> someoneCame(call)
+            is RoomEvent.ParticipantConnected -> {
+                call.incoming?.joined()
+                someoneCame(call)
+            }
+            is RoomEvent.DataReceived -> event.topic?.let { call.incoming?.said(event.participantIdentity, CallWord(it, event.data)) }
             // A full reconnect starts with LiveKit saying that everyone left;
             // who's really gone shows once it's done.
             is RoomEvent.ParticipantDisconnected -> if (!call.reconnecting && !call.rejoining) {
@@ -698,7 +705,10 @@ class Calls(private val app: Application, val tether: Tether, private val scope:
                     room.videoTrackCaptureDefaults = room.videoTrackCaptureDefaults.copy(position = call.position)
                     me.setCameraEnabled(on)
                 }
-                Track.Source.MICROPHONE -> me.setMicrophoneEnabled(on)
+                Track.Source.MICROPHONE -> {
+                    call.incoming?.let { room.audioTrackPublishDefaults = room.audioTrackPublishDefaults.copy(audioBitrate = it.sound()) }
+                    me.setMicrophoneEnabled(on)
+                }
                 // Android would have to be asked once more.
                 else -> !on && me.setScreenShareEnabled(false)
             }
