@@ -639,6 +639,11 @@ impl EngineInner {
                         log::warn!("authentication rejected during connect ({e}); not retrying");
                         return Err(e);
                     }
+                    // Tether: see `room_is_gone`.
+                    if room_is_gone(&e) {
+                        log::warn!("not retrying: {e}");
+                        return Err(e);
+                    }
                     let attempt_i = i + 1;
                     if i < max_retries {
                         log::warn!(
@@ -1120,6 +1125,13 @@ impl EngineInner {
                                 "authentication failed during reconnect".into(),
                             ));
                         }
+                        // Tether: see `room_is_gone`.
+                        if room_is_gone(&err) {
+                            log::warn!("not retrying: {err}");
+                            self.running_handle.write().can_reconnect = false;
+                            self.close(DisconnectReason::JoinFailure).await;
+                            return Err(EngineError::Connection("the room is gone".into()));
+                        }
                         log::error!("restarting connection failed: {}", err);
                     }
                 }
@@ -1387,6 +1399,13 @@ fn auth_failure_reason(err: &EngineError) -> Option<DisconnectReason> {
         }
     }
     None
+}
+
+/// Tether: whether the server says that the room doesn't exist. Rooms are only made by the app's
+/// own server, so when the call server was started again, no attempt gets in until the app joins
+/// anew.
+fn room_is_gone(err: &EngineError) -> bool {
+    matches!(err, EngineError::Signal(SignalError::Client(status, _)) if status.as_u16() == 404)
 }
 
 #[cfg(test)]

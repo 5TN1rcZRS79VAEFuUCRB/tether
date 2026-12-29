@@ -206,6 +206,11 @@ Each change is marked with a `Tether:` comment.
   session then. LiveKit waits ten seconds for the server's answer first and
   gives up on the track: when a connection broke twice in a row, nobody heard
   that computer any more for the rest of the call.
+- `livekit`: when the server says that the room doesn't exist, there are no more
+  attempts to get into it (`room_is_gone` in `src/rtc_engine/mod.rs`), and the
+  app hears at once that the call is lost and can join it anew. LiveKit goes on
+  for a minute, although a call server that was started again knows none of its
+  rooms any more.
 
 Tether uses these for its microphone settings, noise removal, sound that
 survives lost packets, video that suits each viewer's connection, and each
