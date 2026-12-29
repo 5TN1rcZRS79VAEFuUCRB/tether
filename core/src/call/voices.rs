@@ -1150,6 +1150,25 @@ mod tests {
         }
     }
 
+    /// As with a mobile plan that's used up: some networks throw away what's too
+    /// much, rather than let it wait.
+    #[test]
+    fn a_size_that_only_gets_lost_is_too_much_as_well() {
+        for iphone in [false, true] {
+            let mut call = Call::new(150e3, 150e3);
+            call.iphone = iphone;
+            // Not three packets of a whole voice.
+            (call.here.queue, call.there.queue) = (1e4, 1e4);
+            call.run(20);
+            let sizes = call.run(1200);
+            for way in [0, 1] {
+                let tried = tries(&sizes, way, Medium);
+                assert!((4..=6).contains(&tried.len()), "{iphone} {way}: {tried:?}");
+                assert!(share(&sizes, |size| size[way] == Whole) < 0.02, "{iphone} {way}: {sizes:?}");
+            }
+        }
+    }
+
     #[test]
     fn looking_now_and_then_is_enough_while_all_is_well() {
         let mut call = Call::new(5e6, 5e6);
