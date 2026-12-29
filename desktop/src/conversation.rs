@@ -703,6 +703,7 @@ impl ConversationView {
         writing.append(&reply_bar);
         writing.append(&picked_bar);
         writing.append(&composer);
+        keep_clicks(&writing);
         // The line ends at your own picture, beside what you write in.
         let mine = adw::Bin::new();
         let below = look::Piece::straight(look::hue_of(&ui.client.username()));
@@ -4788,6 +4789,18 @@ fn album_page(sizes: impl Iterator<Item = Option<(u32, u32)>>, widest: i32) -> (
     fitted
         .reduce(|page, size| (page.0.max(size.0), page.1.max(size.1)))
         .map_or((widest, widest * 3 / 4), |(width, height)| (width.max(160), height.max(120)))
+}
+
+/// Clicks in it are its own. GTK's text views let them through, and the
+/// window's lower bar takes a double click for one that makes the window fill
+/// the screen: so it did for a word that was to be selected.
+fn keep_clicks(widget: &impl IsA<gtk::Widget>) {
+    let clicks = gtk::EventControllerLegacy::new();
+    clicks.connect_event(|_, event| match event.event_type() {
+        gdk::EventType::ButtonPress | gdk::EventType::TouchBegin => glib::Propagation::Stop,
+        _ => glib::Propagation::Proceed,
+    });
+    widget.add_controller(clicks);
 }
 
 #[cfg(test)]
