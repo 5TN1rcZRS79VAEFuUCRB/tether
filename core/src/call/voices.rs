@@ -19,7 +19,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-use super::line::Look;
+use super::line::{Look, Most};
 
 /// How big a voice is sent.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -111,20 +111,25 @@ impl Told {
 }
 
 /// What this end has sent so far.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Sent {
     /// Packets of the own voice, and how many of them the server says it missed.
     pub packets: u64,
     pub lost: i64,
     /// Of everything else.
     pub other_bytes: u64,
+    /// The bits a second that WebRTC thinks there's room for, 0 if that's
+    /// unknown.
+    pub room: f64,
 }
 
 /// How much of a voice is in one packet, in milliseconds.
 const PACKET: f64 = 20.0;
 
-/// Pictures take more of the line than this, in bits a second.
+/// Pictures take more of the line than this, in bits a second. And with less
+/// room than that, a whole voice would leave them only half of it.
 const A_PICTURE: f64 = 80_000.0;
+const LITTLE_ROOM: f64 = 400_000.0;
 
 /// This much later than it could, in milliseconds, and the line is full; while
 /// bigger voices are only being tried, a little is enough.
@@ -281,11 +286,12 @@ impl Way {
     }
 
     /// Whether the size is another one from now on. When they aren't `alone`, it
-    /// isn't theirs that's too much.
-    fn look(&mut self, seen: &Seen, alone: bool, now: Instant) -> bool {
+    /// isn't theirs that's too much, unless they've just got bigger: `most` is
+    /// what pictures leave them.
+    fn look(&mut self, seen: &Seen, alone: bool, most: Voice, now: Instant) -> bool {
         let trying = self.tried.is_some();
         let late = seen.late[0] >= if trying { A_LITTLE_LATE } else { LATE };
-        let too_much = alone && (late || seen.lost >= LOST);
+        let too_much = (alone || trying) && (late || seen.lost >= LOST);
         if seen.late[1] >= A_LITTLE_LATE || seen.lost >= SOME_LOST {
             self.well = now;
         }
@@ -294,7 +300,11 @@ impl Way {
         if self.full >= if trying { 1 } else { LOOKS } {
             // What waits comes through soonest with the least behind it. What
             // only gets lost may do so whatever the size.
-            self.size = if late { Voice::Least } else { self.size.min(Voice::Small) };
+            self.size = match alone {
+                true if late => Voice::Least,
+                true => self.size.min(Voice::Small),
+                false => self.size.less(),
+            };
             if self.size != before {
                 self.failed[before as usize] += 1;
                 self.back = self.tried.take().map(|_| before.less()).filter(|back| *back > self.size);
@@ -306,12 +316,16 @@ impl Way {
             self.tried = None;
             self.failed[self.size as usize] = 0;
         }
+        if self.size > most {
+            (self.size, self.tried, self.back) = (most, None, None);
+            return true;
+        }
         let next = self.back.unwrap_or(self.size.more());
         let after = match self.back {
             Some(_) => BACK_AFTER,
             None => AFTER[self.failed[next as usize].min(AFTER.len() - 1)],
         };
-        if next != self.size && now - self.well >= after {
+        if next != self.size && next <= most && now - self.well >= after {
             // What's back has worked already.
             self.tried = self.back.take().is_none().then_some(now);
             (self.size, self.well) = (next, now);
@@ -393,9 +407,9 @@ impl Voices {
             .all(|(way, lately)| self.looked - way.well >= CALM_AFTER && lately.0[0].1 == 0.0)
     }
 
-    /// `pictures`: some come, and give way before the voices do. Says what has
-    /// changed, for the log.
-    pub fn look(&mut self, look: &Look, pictures: bool, now: Instant) -> Vec<String> {
+    /// `pictures`: how much is asked for of those that come. They give way before
+    /// the voices do. Says what has changed, for the log.
+    pub fn look(&mut self, look: &Look, pictures: Option<Most>, now: Instant) -> Vec<String> {
         let seconds = (now - self.looked).as_secs_f64();
         self.looked = now;
         if look.path != self.path {
@@ -418,13 +432,23 @@ impl Voices {
         }
 
         let mut notes = Vec::new();
-        if pictures {
+        if pictures.is_some() {
             self.pictures = Some(now);
         }
         let alone = self.pictures.is_none_or(|at| now - at >= PICTURES_FOR);
-        if voices && alone {
+        if voices {
             let seen = Seen { late: [late[0], late[1] - MEANWHILE], lost: self.came.share() };
-            if self.here.look(&seen, true, now) {
+            // Where the line has no room for bigger pictures, it's for them that
+            // there's less of the voices, above all of many.
+            let several = self.heard.values().filter(|voice| voice.coming).count() > 1;
+            let most = match pictures {
+                None | Some(Most::Whole) => Voice::Whole,
+                Some(Most::Half) if !several => Voice::Whole,
+                Some(Most::Half) => Voice::Medium,
+                Some(Most::Quarter) if !several => Voice::Medium,
+                Some(_) => Voice::Small,
+            };
+            if self.here.look(&seen, alone, most, now) {
                 notes.push(format!("asking for voices: {:?}, as they're {seen}", self.here.size));
             }
         }
@@ -433,7 +457,9 @@ impl Voices {
         let alone = self.go(look.sent, seconds) < A_PICTURE;
         let least = if now - self.answers.last < UNANSWERED { 0.0 } else { A_LITTLE_LATE };
         let seen = Seen { late: [self.waited[0], self.waited[1].max(least)], lost: self.went.share() };
-        if self.there.look(&seen, alone, now) {
+        let little = (1.0..LITTLE_ROOM).contains(&look.sent.room);
+        let most = if !alone && little { Voice::Medium } else { Voice::Whole };
+        if self.there.look(&seen, alone, most, now) {
             notes.push(format!("the own voice: {:?}, as the answers are {seen}", self.there.size));
         }
         notes
@@ -655,9 +681,11 @@ mod tests {
         there: Road,
         others: Vec<Other>,
         counted: HashMap<u32, Stream>,
-        pictures: bool,
-        /// Bytes a second of one's own pictures.
+        /// The most that's asked for of those that come.
+        pictures: Option<Most>,
+        /// Bytes a second of one's own pictures, and what WebRTC has room for.
         films: u64,
+        room: f64,
         sent: Sent,
         answer: (u64, f64),
         path: &'static str,
@@ -685,8 +713,9 @@ mod tests {
                 there: Road::new(there),
                 others: vec![Other { came, muted: false, left: false, slow: u32::MAX }; others],
                 counted: HashMap::new(),
-                pictures: false,
+                pictures: None,
                 films: 0,
+                room: 0.0,
                 sent: Sent::default(),
                 // It has to answer before anybody can talk.
                 answer: (1, 40.0),
@@ -771,7 +800,7 @@ mod tests {
                 path: self.path.into(),
                 answer: self.answer,
                 videos: Vec::new(),
-                sent: self.sent,
+                sent: Sent { room: self.room, ..self.sent },
             };
             self.voices.counted_every = if self.iphone { 1000.0 } else { 0.0 };
             self.voices.look(&look, self.pictures, self.now);
@@ -966,7 +995,7 @@ mod tests {
             packets += came;
             let (at, now) = (f64::from(number) * 500.0, start + number * LOOK_EVERY);
             let streams = HashMap::from([(1, Stream { sound: true, at, packets, ..Stream::default() })]);
-            voices.look(&Look { streams, answer: (number.into(), took), ..Look::default() }, false, now);
+            voices.look(&Look { streams, answer: (number.into(), took), ..Look::default() }, None, now);
             voices.mine()
         };
         let sizes: Vec<_> = (1..=80).map(|number| look(number, 25, 40.0)).collect();
@@ -992,7 +1021,7 @@ mod tests {
         let sizes = |seen: &[(u64, Seen)]| {
             let mut way = Way::new(Some(Medium), now);
             let size = |(seconds, seen): &(u64, Seen)| {
-                way.look(seen, true, now + Duration::from_secs(*seconds));
+                way.look(seen, true, Whole, now + Duration::from_secs(*seconds));
                 way.size
             };
             seen.iter().map(size).collect::<Vec<_>>()
@@ -1006,7 +1035,7 @@ mod tests {
         let (now, well) = (Instant::now(), seen(0.0, 0.0));
         let mut way = Way::new(Some(Least), now);
         let sizes = [39, 40, 60, 79, 80].map(|seconds| {
-            way.look(&well, true, now + Duration::from_secs(seconds));
+            way.look(&well, true, Whole, now + Duration::from_secs(seconds));
             way.size
         });
         assert_eq!(sizes, [Least, Small, Small, Small, Medium]);
@@ -1018,7 +1047,7 @@ mod tests {
         let sizes = |size, seen: &[(u64, Seen)]| {
             let mut way = Way::new(Some(size), now);
             let size = |(half_seconds, seen): &(u64, Seen)| {
-                way.look(seen, true, now + Duration::from_millis(500 * half_seconds));
+                way.look(seen, true, Whole, now + Duration::from_millis(500 * half_seconds));
                 way.size
             };
             seen.iter().map(size).collect::<Vec<_>>()
@@ -1086,9 +1115,9 @@ mod tests {
     #[test]
     fn pictures_give_way_before_voices() {
         let mut call = Call::new(128e3, 5e6);
-        call.pictures = true;
+        call.pictures = Some(Most::Whole);
         assert_eq!(share(&call.run(30), |size| size[0] == Whole), 1.0);
-        call.pictures = false;
+        call.pictures = None;
         assert_eq!(share(&call.run(2), |size| size[0] == Whole), 1.0, "they may still be in the way");
         assert!(call.run(10).last().is_some_and(|size| size[0] < Whole));
         // The own voice doesn't get smaller while there are own pictures.
@@ -1103,6 +1132,55 @@ mod tests {
         call.there.room = 5e6;
         call.run(60);
         assert!(all_whole(&call.run(30)));
+    }
+
+    #[test]
+    fn voices_get_bigger_beside_pictures() {
+        for (others, iphone) in [(1, false), (1, true), (4, false), (4, true)] {
+            let mut call = Call::with(others, 5e6, 5e6);
+            call.voices = Voices::new(None, call.now);
+            (call.iphone, call.pictures, call.films) = (iphone, Some(Most::Whole), 200_000);
+            call.run(50);
+            assert!(all_whole(&call.run(30)), "{others} {iphone}");
+        }
+        // There's no room for a medium one: that's noticed before the pictures
+        // have to give way, and the one from before is back at once.
+        let mut call = Call::new(115e3, 5e6);
+        call.voices = Voices::new(None, call.now);
+        call.pictures = Some(Most::Whole);
+        let sizes = call.run(60);
+        assert_eq!(share(&sizes, |size| size[0] == Least), 0.0);
+        let tried = sizes.iter().filter(|size| size[0] == Medium).count();
+        assert!((1..12).contains(&tried), "for {tried} looks: {sizes:?}");
+        assert_eq!(call.bad, 0);
+    }
+
+    /// Of many voices above all: they'd take most of it.
+    #[test]
+    fn voices_leave_room_for_pictures() {
+        for (most, alone, several) in
+            [(Most::Half, Whole, Medium), (Most::Quarter, Medium, Small), (Most::Few, Small, Small)]
+        {
+            for (others, size) in [(1, alone), (4, several)] {
+                let mut call = Call::with(others, 5e6, 5e6);
+                call.pictures = Some(most);
+                assert_eq!(share(&call.run(60)[1..], |sizes| *sizes == [size, Whole]), 1.0, "{most:?} {others}");
+                call.pictures = Some(Most::Whole);
+                call.run(20);
+                assert!(all_whole(&call.run(10)), "{most:?} {others}: there's room again");
+            }
+        }
+        // One's own beside one's own.
+        let mut call = Call::new(5e6, 5e6);
+        (call.films, call.room) = (40_000, 390e3);
+        assert_eq!(share(&call.run(60)[1..], |size| *size == [Whole, Medium]), 1.0);
+        call.films = 0;
+        call.run(10);
+        assert!(all_whole(&call.run(10)), "there are none any more");
+        for room in [0.0, 410e3] {
+            (call.films, call.room) = (40_000, room);
+            assert!(all_whole(&call.run(10)), "{room}");
+        }
     }
 
     /// Smaller voices here wouldn't help them.
@@ -1238,7 +1316,7 @@ mod tests {
     fn the_least_isnt_made_bigger_by_a_loss() {
         let (now, seen) = (Instant::now(), seen(0.0, 0.2));
         let mut way = Way::new(Some(Least), now);
-        assert!(!(1..10).any(|look| way.look(&seen, true, now + look * LOOK_EVERY)));
+        assert!(!(1..10).any(|look| way.look(&seen, true, Whole, now + look * LOOK_EVERY)));
     }
 
     #[test]

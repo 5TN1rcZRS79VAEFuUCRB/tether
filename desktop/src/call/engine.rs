@@ -1639,6 +1639,7 @@ impl Engine {
                 look.path.clone_from(&pair.rtc.id);
                 let pair = &pair.candidate_pair;
                 look.answer = (pair.responses_received, pair.current_round_trip_time * 1e3);
+                look.sent.room = pair.available_outgoing_bitrate;
             }
             {
                 let asked = self.asked.lock().unwrap();
@@ -1655,7 +1656,7 @@ impl Engine {
             }
             let now = Instant::now();
             let changed = line.look(&look, now);
-            let pictures = !videos.is_empty() && line.most() > Most::Nothing;
+            let pictures = Some(line.most()).filter(|most| !videos.is_empty() && *most > Most::Nothing);
             for note in voices.look(&look, pictures, now) {
                 tracing::info!("{note}");
             }

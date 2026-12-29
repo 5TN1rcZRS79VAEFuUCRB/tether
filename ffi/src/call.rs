@@ -98,6 +98,9 @@ pub struct CallConnection {
     pub sound: Option<CallSound>,
     /// Of one's own videos, with their headers, from `outbound-rtp`.
     pub video_bytes_sent: u64,
+    /// From the `candidate-pair` in use of the connection that sends, 0 if
+    /// that's unknown.
+    pub available_outgoing_bitrate: f64,
 }
 
 /// One's own sound, as it goes out.
@@ -334,6 +337,7 @@ impl State {
                 packets: sound.packets_sent,
                 lost: sound.packets_missed,
                 other_bytes: connection.video_bytes_sent,
+                room: connection.available_outgoing_bitrate,
             },
             ..Look::default()
         };
@@ -355,7 +359,7 @@ impl State {
             care.notes.push(format!("the connection takes {most:?}: {state}"));
         }
         care.too_slow = self.line.most() == Most::Nothing && !look.videos.is_empty();
-        let pictures = !look.videos.is_empty() && !care.too_slow;
+        let pictures = (!look.videos.is_empty() && !care.too_slow).then(|| self.line.most());
         care.notes.extend(self.voices.look(&look, pictures, now));
         remember(&connection.network, (self.line.known(now), self.voices.known(now)));
         care.soon = !look.videos.is_empty() || !self.voices.calm();
@@ -850,13 +854,14 @@ mod tests {
         let mut next = Call::new("too slow for a voice");
         next.look();
         assert!(next.word < 64);
-        // Pictures give way first.
+        // Pictures give way first, but a voice hardly needs all of its room.
         let mut other = Call::new("too slow for pictures");
         other.asks(60);
+        assert_eq!(other.word, 64);
         other.room = Some(0.5e6);
         other.asks(20);
         assert!(other.waits < 0.1);
-        assert_eq!(other.word, 64);
+        assert_eq!(other.word, 32);
     }
 
     /// What the others say about how big a voice they have room for.
@@ -884,6 +889,12 @@ mod tests {
         call.connection.others.remove(0);
         call.asks(8);
         assert_eq!(call.own(), WHOLE_SOUND, "alba has left");
+        call.connection.available_outgoing_bitrate = 300e3;
+        for _ in 0..4 {
+            call.connection.video_bytes_sent += 20_000;
+            call.look();
+        }
+        assert_eq!(call.own(), 32_000, "there's more room for the own camera's pictures");
     }
 
     #[test]
