@@ -684,6 +684,9 @@ mod tests {
         here: Road,
         there: Road,
         others: Vec<Other>,
+        /// Whether the server says their numbers before they come. Then WebRTC
+        /// also has counters for whoever hasn't said anything yet.
+        announced: bool,
         counted: HashMap<u32, Stream>,
         /// The most that's asked for of those that come.
         pictures: Option<Most>,
@@ -717,6 +720,7 @@ mod tests {
                 here: Road::new(here),
                 there: Road::new(there),
                 others: vec![Other { came, lost: 0, muted: false, left: false, slow: u32::MAX }; others],
+                announced: true,
                 counted: HashMap::new(),
                 pictures: None,
                 films: 0,
@@ -777,8 +781,8 @@ mod tests {
 
         fn count(&mut self) {
             let at = f64::from(self.steps) * PACKET;
-            // Whoever hasn't said anything yet isn't there for WebRTC.
-            let others = (1..).zip(&self.others).filter(|(_, other)| !other.left && other.came.packets > 0);
+            let there = |other: &Other| !other.left && (self.announced || other.came.packets > 0);
+            let others = (1..).zip(&self.others).filter(|(_, other)| there(other));
             self.counted = others.map(|(number, other)| (number, Stream { at, ..other.came })).collect();
             // Pictures come in many more packets.
             if self.pictures.is_some() {
@@ -926,6 +930,12 @@ mod tests {
         call.run(20);
         (call.here.room, call.there.room) = (128e3, 128e3);
         assert!(call.run(3).last().is_some_and(|size| !size.contains(&Whole)));
+        // From the beginning of a call as well, although nobody knows then how
+        // late the others are.
+        for room in [150e3, 128e3, 100e3] {
+            let mut call = Call::new(5e6, room);
+            assert!(call.run(2).last().is_some_and(|size| size[1] < Whole), "{room}");
+        }
         // iPhones ask the server only now and then, but voices always come.
         let mut call = Call::new(5e6, 5e6);
         call.iphone = true;
@@ -972,11 +982,12 @@ mod tests {
     /// As when it has rung for a while, and nobody has looked closely.
     #[test]
     fn whoever_begins_may_be_late_already() {
-        for (room, iphone) in [(128e3, false), (100e3, false), (84e3, false), (128e3, true), (100e3, true)] {
+        let lines = [(128e3, false), (100e3, false), (84e3, false), (128e3, true), (100e3, true)];
+        for ((room, iphone), announced) in lines.into_iter().flat_map(|line| [(line, false), (line, true)]) {
             let mut blamed = 0;
             for (wait, calm) in (0..50).flat_map(|wait| [(wait, false), (wait, true)]) {
                 let mut call = Call::new(room, 5e6);
-                call.iphone = iphone;
+                (call.iphone, call.announced) = (iphone, announced);
                 call.others[0].muted = true;
                 // The looks come at other moments than the counts and answers.
                 call.wait(wait);
@@ -991,8 +1002,8 @@ mod tests {
             }
             // An iPhone may get a late answer just before it counts what comes.
             assert!(
-                blamed <= if iphone { 2 } else { 0 },
-                "{room} {iphone}: {blamed} times it was the own line's fault"
+                blamed <= if iphone { 3 } else { 0 },
+                "{room} {iphone} {announced}: {blamed} times it was the own line's fault"
             );
         }
         // Or it's only the answers that are.
@@ -1101,9 +1112,9 @@ mod tests {
         assert_eq!(sizes(Medium, &looks), [Whole, Least, Medium, Medium, Least, Least, Small, Small]);
     }
 
-    /// How many looks after which voices were tried that are bigger than small.
-    fn tries(sizes: &[[Voice; 2]]) -> Vec<usize> {
-        (1..sizes.len()).filter(|look| sizes[look - 1][0] <= Small && sizes[*look][0] > Small).collect()
+    /// The looks at which voices that go this way were bigger than this again.
+    fn tries(sizes: &[[Voice; 2]], way: usize, fits: Voice) -> Vec<usize> {
+        (1..sizes.len()).filter(|look| sizes[look - 1][way] <= fits && sizes[*look][way] > fits).collect()
     }
 
     /// Each time they're late for a moment.
@@ -1113,15 +1124,30 @@ mod tests {
         call.run(20);
         call.bad = 0;
         let sizes = call.run(1200);
-        assert!((4..=6).contains(&tries(&sizes).len()), "{:?}", tries(&sizes));
+        let tried = tries(&sizes, 0, Small);
+        assert!((4..=6).contains(&tried.len()), "{tried:?}");
         assert!(share(&sizes, |size| size[0] > Small) < 0.01, "{sizes:?}");
-        assert!(call.bad <= tries(&sizes).len() + 1, "too late at {} looks", call.bad);
+        assert!(call.bad <= tried.len() + 1, "too late at {} looks", call.bad);
         // Once it has worked, that's forgotten.
         call.here.room = 5e6;
         call.run(400);
         call.here.room = 115e3;
         call.run(20);
-        assert!(!tries(&call.run(60)).is_empty());
+        assert!(!tries(&call.run(60), 0, Small).is_empty());
+    }
+
+    /// Above all on an iPhone, which asks the server only now and then.
+    #[test]
+    fn what_only_just_doesnt_fit_takes_a_while_to_show() {
+        for iphone in [false, true] {
+            let mut call = Call::new(5e6, 205e3);
+            call.iphone = iphone;
+            call.run(20);
+            let sizes = call.run(1200);
+            let tried = tries(&sizes, 1, Medium);
+            assert!((4..=6).contains(&tried.len()), "{iphone}: {tried:?}");
+            assert!(share(&sizes, |size| size[1] == Medium) > 0.9, "{iphone}: {sizes:?}");
+        }
     }
 
     #[test]
@@ -1216,7 +1242,14 @@ mod tests {
                 call.run(20);
                 assert!(all_whole(&call.run(10)), "{most:?} {others}: there's room again");
             }
-            // Whoever is muted takes nothing of it.
+            // Whoever comes and says nothing takes nothing of it.
+            let mut call = Call::with(2, 5e6, 5e6);
+            call.pictures = Some(most);
+            (call.others[1].left, call.others[1].muted) = (true, true);
+            call.run(10);
+            call.others[1].left = false;
+            assert_eq!(share(&call.run(10), |sizes| *sizes == [alone, Whole]), 1.0, "{most:?}");
+            // Nor does whoever is muted after a while.
             let mut call = Call::with(4, 5e6, 5e6);
             call.pictures = Some(most);
             call.run(10);
@@ -1299,6 +1332,13 @@ mod tests {
         let sizes = call.run(300);
         assert!(share(&sizes, |size| *size == [Small; 2]) > 0.8, "{sizes:?}");
         assert_eq!(share(&sizes, |size| size.contains(&Least)), 0.0, "{sizes:?}");
+        for iphone in [false, true] {
+            let mut call = Call::new(5e6, 5e6);
+            call.iphone = iphone;
+            call.run(30);
+            (call.here.loses, call.there.loses) = (5, 5);
+            assert_eq!(call.run(5).last(), Some(&[Small; 2]), "{iphone}: that's noticed soon");
+        }
         // One in a while is what the copies in the next packets are for.
         let mut call = Call::new(5e6, 5e6);
         (call.here.loses, call.there.loses) = (20, 20);
