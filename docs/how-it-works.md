@@ -45,11 +45,12 @@
   Video goes out in two or three sizes at once, so everyone gets the one that
   suits their window and connection. When that gets slower, the picture makes
   way for the voices, and gets smaller instead of freezing; shared text stays
-  sharp and moves less, a game the other way round. When a phone or a laptop
-  gets into another network, the call goes on there within a second or two.
-  When the connection is lost for longer, Tether joins the call again by itself,
-  for up to a minute and a half. During a call, Tether goes before games on
-  Windows.
+  sharp and moves less, a game the other way round. Where there isn't even room
+  for the voices, they are sent smaller as well, by the others too, so that they
+  still come in time. When a phone or a laptop gets into another network, the
+  call goes on there within a second or two. When the connection is lost for
+  longer, Tether joins the call again by itself, for up to a minute and a half.
+  During a call, Tether goes before games on Windows.
   Everybody hangs on one line, which moves with the voice of whoever is
   talking. You can turn each of them up or down for yourself, and they stay
   like that in the next calls. A shared screen gets the room by itself, and on

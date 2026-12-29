@@ -200,6 +200,9 @@ Each change is marked with a `Tether:` comment.
   for none, also if the video has only one size. LiveKit's `set_enabled` makes
   the picture black and forgets the size. Requests go out one at a time, so that
   the server stays with the newest.
+- `livekit`: `LocalAudioTrack::set_max_bitrate`
+  (`src/room/track/local_audio_track.rs`) makes a voice smaller or bigger in the
+  middle of a call. In LiveKit that's only said once, when it's published.
 - `livekit`: a track that's just being published doesn't keep a call from
   connecting anew (`publish_track` in `src/rtc_engine/mod.rs`,
   `src/room/participant/local_participant.rs`), and is published in the new
@@ -208,6 +211,6 @@ Each change is marked with a `Tether:` comment.
   that computer any more for the rest of the call.
 
 Tether uses these for its microphone settings, noise removal, sound that
-survives lost packets, video that suits each viewer's connection, and each
-person's and each shared screen's volume in calls. When a release of LiveKit's
+survives lost packets and slow connections, video that suits each viewer's
+connection, and each person's and each shared screen's volume in calls. When a release of LiveKit's
 crates offers the same, drop the copies.
