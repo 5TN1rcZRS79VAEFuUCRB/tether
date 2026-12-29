@@ -93,10 +93,14 @@ final class Call {
     @ObservationIgnored fileprivate var reconnecting = false
     /// Until it has had enough time for that.
     @ObservationIgnored fileprivate var patience: Task<Void, Never>?
+    /// It's back, and what goes out is being published again.
+    @ObservationIgnored fileprivate var settling: Task<Void, Never>?
     /// The connection was lost for good, and this iPhone is joining again.
     @ObservationIgnored fileprivate var rejoining = false
     /// Been in the room.
     @ObservationIgnored fileprivate var connected = false
+    /// The room has got your microphone, and it's on there.
+    @ObservationIgnored fileprivate var recording = false
     /// The room has got your camera.
     @ObservationIgnored fileprivate var filming = false
     /// It films you, and not what you're looking at.
@@ -317,6 +321,8 @@ final class Calls: NSObject {
     /// LiveKit's own reconnecting gets this long before Tether joins afresh.
     /// It can't manage by itself when the room is gone (the server restarted).
     private static let reconnectSeconds = 12.0
+    /// Once it's back, each of what goes out may take this long to be published again.
+    private static let publishSeconds = 5.0
     /// How long to try joining again after losing the call.
     private static let rejoinSeconds = 90.0
     /// Getting in the first time: no more tries after this.
@@ -626,9 +632,23 @@ final class Calls: NSObject {
         }
     }
 
+    /// LiveKit publishes again what goes out. But it forgets what it was at when the connection broke once more, and
+    /// nobody would hear you for the rest of the call.
+    private func settle(_ call: Call, _ room: Room) {
+        call.settling?.cancel()
+        call.settling = Task {
+            guard (try? await Task.sleep(for: .seconds(Self.publishSeconds))) != nil else { return }
+            let out = Set(room.localParticipant.trackPublications.values.map(\.source))
+            let silent = call.microphone && !out.contains(.microphone)
+            let unseen = call.camera && call.filming && !out.contains(.camera)
+            if silent || unseen, call.room === room, !call.reconnecting { Task { await self.rejoin(call) } }
+        }
+    }
+
     private func leaveRoom(_ call: Call) async {
         let room = call.room
         call.room = nil
+        call.recording = false
         call.filming = false
         call.refresh()
         await room?.disconnect()
@@ -682,9 +702,16 @@ final class Calls: NSObject {
             return
         }
         call.microphone = on
-        do { try await call.room?.localParticipant.setMicrophone(enabled: on) } catch {
+        call.refresh()
+        guard let room = call.room, call.connected, !call.rejoining else { return }
+        do {
+            try await room.localParticipant.setMicrophone(enabled: on)
+            if call.room === room { call.recording = on }
+        } catch {
+            // Back in the call, it's tried again.
+            if !on || call.over || call.room !== room || call.reconnecting || call.rejoining { return }
             call.microphone = false
-            if !call.over { notice = "The microphone didn't start." }
+            notice = "The microphone didn't start."
         }
         call.refresh()
     }
@@ -728,6 +755,11 @@ final class Calls: NSObject {
     /// waits for the answer.
     private func startCamera(_ call: Call) {
         Task { if call.camera != call.filming { await setCamera(call, on: call.camera) } }
+    }
+
+    /// The same for the microphone. LiveKit publishes it again itself if the room had got it.
+    private func startMicrophone(_ call: Call) {
+        Task { if call.microphone, !call.recording { await setMicrophone(call, on: true) } }
     }
 
     /// Film with the other one, also in the next room if the connection is lost.
@@ -1154,7 +1186,33 @@ extension Calls: RoomDelegate {
             // If it breaks once more, LiveKit gets all of its time again.
             call.patience?.cancel()
             if room.remoteParticipants.isEmpty, call.someoneCame { self.nobodyLeft(call) } else { self.showStatus(call) }
+            self.startMicrophone(call)
             self.startCamera(call)
+        }
+    }
+
+    /// Also when it only took a moment, which `roomDidReconnect` doesn't tell.
+    nonisolated func room(_ room: Room, didCompleteReconnectWithMode mode: ReconnectMode) {
+        changed(room) { self.settle($0, room) }
+    }
+
+    nonisolated func room(_ room: Room, participant: LocalParticipant, didPublishTrack publication: LocalTrackPublication) {
+        changed(room) { call in
+            Task {
+                // Switched off and on while LiveKit was publishing it again, it's there twice, and only one of the two
+                // would hear of it the next time.
+                let both = participant.trackPublications.values.filter { $0.source == publication.source }
+                for case let one as LocalTrackPublication in both.sorted(by: { $0.sid.stringValue < $1.sid.stringValue }).dropFirst() {
+                    try? await participant.unpublish(publication: one)
+                }
+                // Switched off just then, there was nothing to switch off yet.
+                switch publication.source {
+                case .microphone: if both.count > 1 || !call.microphone { await self.setMicrophone(call, on: call.microphone) }
+                case .camera: if both.count > 1 || !call.camera { await self.setCamera(call, on: call.camera) }
+                default: break
+                }
+            }
+            if call.settling != nil { self.settle(call, room) }
         }
     }
 
