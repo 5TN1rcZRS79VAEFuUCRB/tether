@@ -556,7 +556,7 @@ pub fn application_message(
     request: &SendMessage,
     in_use: &[DeviceRef],
 ) -> AppResult<(Vec<Delivery>, i64)> {
-    let (message_bytes, ring) = (request.message.as_slice(), request.ring);
+    let message_bytes = request.message.as_slice();
     let group_id = parse_group_id(group_id_hex)?;
     let message = MlsMessageIn::tls_deserialize_exact(message_bytes)
         .map_err(|_| AppError::bad_request("bad_message", "Malformed message."))?
@@ -595,7 +595,8 @@ pub fn application_message(
     let mut deliveries = Vec::new();
     for (device_id, user_id, blocked) in recipients {
         let own = user_id.as_ref() == Some(&caller.user_id);
-        let mut ring = ring && !blocked;
+        let wanted = !own && user_id.as_ref().is_some_and(|user_id| request.ring_only.contains(user_id));
+        let mut ring = (request.ring || wanted) && !blocked;
         if ring && !own && !may_ring(&transaction, group_id_hex, caller, user_id.as_deref().unwrap_or_default())? {
             tracing::info!(device = short(&device_id), "told of a call without ringing: they haven't taken part yet");
             ring = false;
@@ -618,7 +619,7 @@ pub fn application_message(
             server_time,
         )?;
         delivery.quiet = quiet && !ring;
-        let worth_announcing = !quiet && !request.background && !own;
+        let worth_announcing = !quiet && (wanted || !request.background) && !own;
         delivery.announce = worth_announcing && !silent;
         if let Some(user_id) = user_id.as_ref().filter(|_| worth_announcing && silent) {
             delivery.held = Some(Held { user_id: user_id.clone(), group_id: group_id_hex.to_owned(), server_time });

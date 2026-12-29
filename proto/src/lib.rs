@@ -293,6 +293,10 @@ pub struct SendMessage {
     /// once. Older servers don't look, and pass it on again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub once: Option<String>,
+    /// Ring only these people's devices (user ids): somebody in the call wants
+    /// them there. Older servers pass the message on and ring nobody.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ring_only: Vec<String>,
 }
 
 /// The longest `SendMessage::once`.
@@ -433,6 +437,9 @@ pub struct CallToken {
 pub struct OngoingCallRequest {
     /// Hex MLS group id of the conversation.
     pub group_id: String,
+    /// Say who's in them, too (`OngoingCall::calls`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub people: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -441,6 +448,18 @@ pub struct OngoingCall {
     /// than starting another.
     #[serde(default)]
     pub call_ids: Vec<String>,
+    /// The same calls with who's in them, if that was asked for. Older servers
+    /// don't say it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub calls: Vec<CallGoingOn>,
+}
+
+/// A call that people are in.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CallGoingOn {
+    pub call_id: String,
+    /// User ids, whoever came first at the front.
+    pub people: Vec<String>,
 }
 
 /// `PUT /v1/account/username`: change this account's username.

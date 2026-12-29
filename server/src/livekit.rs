@@ -1,10 +1,14 @@
 //! Tokens and rooms on the LiveKit server that carries call media.
 
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::{Arc, Mutex},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
 
 use jsonwebtoken::{EncodingKey, Header, encode};
 use serde::Serialize;
-use tether_proto::credential_identity;
+use tether_proto::{credential_identity, parse_credential_identity};
 
 use crate::{
     config::LivekitConfig,
@@ -132,16 +136,18 @@ pub async fn put_out(http: &reqwest::Client, config: &LivekitConfig, gone: &[(St
     Ok(())
 }
 
+/// LiveKit writes 64-bit numbers as strings.
+fn number(value: Option<&serde_json::Value>) -> Option<u64> {
+    value.and_then(|value| value.as_u64().or_else(|| value.as_str().and_then(|text| text.parse().ok())))
+}
+
 /// Rooms whose names start with `prefix` that are in use: someone is in, or
 /// the room is under half a minute old (whoever made it is still joining).
+/// Oldest first: that's the call people are most likely in.
 pub async fn live_rooms(http: &reqwest::Client, config: &LivekitConfig, prefix: &str) -> AppResult<Vec<String>> {
     let grant = VideoGrant { room_list: true, ..Default::default() };
     let response = ask(http, config, "ListRooms", grant, serde_json::json!({})).await?;
     let body: serde_json::Value = response.json().await.map_err(AppError::internal)?;
-    // LiveKit writes 64-bit numbers as strings.
-    let number = |value: Option<&serde_json::Value>| {
-        value.and_then(|value| value.as_u64().or_else(|| value.as_str().and_then(|text| text.parse().ok())))
-    };
     let mut rooms: Vec<(u64, String)> = body["rooms"]
         .as_array()
         .into_iter()
@@ -154,7 +160,54 @@ pub async fn live_rooms(http: &reqwest::Client, config: &LivekitConfig, prefix: 
                 .then(|| (created, name.to_owned()))
         })
         .collect();
-    // Oldest first: that's the call people are most likely in.
     rooms.sort();
     Ok(rooms.into_iter().map(|(_, name)| name).collect())
+}
+
+/// Who's in which call. Everybody who could join one asks every few seconds,
+/// and LiveKit isn't asked again for each of them.
+#[derive(Clone, Default)]
+pub struct Calls(Arc<Mutex<HashMap<String, There>>>);
+
+struct There {
+    asked: Instant,
+    people: Vec<String>,
+}
+
+impl Calls {
+    const NEW_FOR: Duration = Duration::from_secs(2);
+
+    /// The user ids of whoever is in a room, the first one in at the front.
+    pub async fn people(&self, http: &reqwest::Client, config: &LivekitConfig, room: &str) -> AppResult<Vec<String>> {
+        {
+            let mut known = self.0.lock().unwrap();
+            known.retain(|_, there| there.asked.elapsed() < Self::NEW_FOR);
+            if let Some(there) = known.get(room) {
+                return Ok(there.people.clone());
+            }
+        }
+        let people = people_in(http, config, room).await?;
+        self.0.lock().unwrap().insert(room.to_owned(), There { asked: Instant::now(), people: people.clone() });
+        Ok(people)
+    }
+}
+
+async fn people_in(http: &reqwest::Client, config: &LivekitConfig, room: &str) -> AppResult<Vec<String>> {
+    let grant = VideoGrant { room: Some(room.to_owned()), room_admin: true, ..Default::default() };
+    let response = ask(http, config, "ListParticipants", grant, serde_json::json!({ "room": room })).await?;
+    let body: serde_json::Value = response.json().await.map_err(AppError::internal)?;
+    let mut people: Vec<(u64, String)> = body["participants"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|one| one["state"].as_str() != Some("DISCONNECTED"))
+        .filter_map(|one| {
+            let (user_id, _) = parse_credential_identity(one["identity"].as_str()?.as_bytes())?;
+            Some((number(one.get("joined_at").or(one.get("joinedAt"))).unwrap_or(0), user_id))
+        })
+        .collect();
+    people.sort();
+    // Somebody can be there with two devices.
+    let mut seen = HashSet::new();
+    Ok(people.into_iter().map(|(_, user_id)| user_id).filter(|user_id| seen.insert(user_id.clone())).collect())
 }

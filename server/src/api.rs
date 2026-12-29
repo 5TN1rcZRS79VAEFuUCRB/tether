@@ -27,11 +27,11 @@ use rand::RngCore;
 use rusqlite::{Connection, OptionalExtension, params};
 use sha2::{Digest, Sha256};
 use tether_proto::{
-    self as proto, AckInbox, BackupStatus, BlobUploaded, BlockRequest, CallToken, CallTokenRequest, ChallengeRequest,
-    ChallengeResponse, ChangeUsername, ClaimKeyPackages, ClaimedKeyPackage, ClaimedKeyPackages, CommitAccepted,
-    CreateGroup, DeleteAccount, DeviceEvent, DeviceInfo, GroupStatus, InboxItem, InboxKind, InboxPage, KeyPackageCount,
-    LinkApproval, LinkComplete, LinkCreated, LinkInfo, LinkRequest, LoginRequest, MessageAccepted, NewDevice,
-    OngoingCall, OngoingCallRequest, OwnDevice, RecoverInfo, RecoverRequest, RecoverStart, RegisterPush,
+    self as proto, AckInbox, BackupStatus, BlobUploaded, BlockRequest, CallGoingOn, CallToken, CallTokenRequest,
+    ChallengeRequest, ChallengeResponse, ChangeUsername, ClaimKeyPackages, ClaimedKeyPackage, ClaimedKeyPackages,
+    CommitAccepted, CreateGroup, DeleteAccount, DeviceEvent, DeviceInfo, GroupStatus, InboxItem, InboxKind, InboxPage,
+    KeyPackageCount, LinkApproval, LinkComplete, LinkCreated, LinkInfo, LinkRequest, LoginRequest, MessageAccepted,
+    NewDevice, OngoingCall, OngoingCallRequest, OwnDevice, RecoverInfo, RecoverRequest, RecoverStart, RegisterPush,
     RegisterRequest, ReportRequest, SendCommit, SendMessage, SendProposal, SendSignal, SessionResponse, SetBackup,
     SetPicture, SetRecovery, StreamEvent, UploadKeyPackages, UserInfo, cert::DeviceCertificate,
 };
@@ -104,6 +104,8 @@ pub struct AppState {
     /// Which conversations each phone was woken to notify about, so that
     /// reading one elsewhere can take those notifications back.
     pub shown: Shown,
+    /// Who's in which call.
+    pub calls: livekit::Calls,
 }
 
 #[derive(Clone, Default)]
@@ -2045,7 +2047,7 @@ async fn ongoing_call(
     Json(request): Json<OngoingCallRequest>,
 ) -> AppResult<Json<OngoingCall>> {
     let Some(livekit) = state.config.livekit.clone() else {
-        return Ok(Json(OngoingCall { call_ids: Vec::new() }));
+        return Ok(Json(OngoingCall { call_ids: Vec::new(), calls: Vec::new() }));
     };
     ds::parse_group_id(&request.group_id)?;
     let (group_id, device_id) = (request.group_id.clone(), caller.device_id.clone());
@@ -2053,14 +2055,20 @@ async fn ongoing_call(
         return Err(AppError::forbidden("not_member", "You're not in this conversation."));
     }
     let prefix = livekit::room_name(&request.group_id, "");
-    let rooms = livekit::live_rooms(&state.http, &livekit, &prefix).await?;
-    let call_ids = rooms
-        .iter()
-        .filter_map(|room| room.strip_prefix(&prefix))
-        .filter(|id| id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit()))
-        .map(str::to_owned)
-        .collect();
-    Ok(Json(OngoingCall { call_ids }))
+    let (mut call_ids, mut calls) = (Vec::new(), Vec::new());
+    for room in livekit::live_rooms(&state.http, &livekit, &prefix).await? {
+        let Some(id) = room.strip_prefix(&prefix) else { continue };
+        if id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+            continue;
+        }
+        if request.people {
+            // It may be over by now.
+            let people = state.calls.people(&state.http, &livekit, &room).await.unwrap_or_default();
+            calls.push(CallGoingOn { call_id: id.to_owned(), people });
+        }
+        call_ids.push(id.to_owned());
+    }
+    Ok(Json(OngoingCall { call_ids, calls }))
 }
 
 async fn start_link(

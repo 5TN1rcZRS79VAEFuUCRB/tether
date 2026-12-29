@@ -55,6 +55,7 @@ pub fn state(config: Config) -> anyhow::Result<AppState> {
         activity: Default::default(),
         accepted: Default::default(),
         shown: Default::default(),
+        calls: Default::default(),
     })
 }
 
