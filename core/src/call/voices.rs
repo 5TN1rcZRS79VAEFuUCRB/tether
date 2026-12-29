@@ -775,7 +775,7 @@ mod tests {
     /// As when it has rung for a while, and nobody has looked closely.
     #[test]
     fn whoever_begins_may_be_late_already() {
-        for (room, iphone) in [(128e3, false), (110e3, false), (100e3, false), (128e3, true), (100e3, true)] {
+        for (room, iphone) in [(128e3, false), (100e3, false), (84e3, false), (128e3, true), (100e3, true)] {
             let mut blamed = 0;
             for (wait, calm) in (0..50).flat_map(|wait| [(wait, false), (wait, true)]) {
                 let mut call = Call::new(room, 5e6);
@@ -822,6 +822,26 @@ mod tests {
         let sizes = call.run(60);
         assert_eq!(share(&sizes, |size| size[0] == Whole), 1.0, "{sizes:?}");
         assert!(share(&sizes[8..], |size| size[1] == Whole) < 0.03, "{sizes:?}");
+    }
+
+    /// The voices may have caught up by the time that's looked at.
+    #[test]
+    fn an_answer_may_have_waited_with_the_voices() {
+        let start = Instant::now();
+        let mut voices = Voices::new(Some(Known { at: start, here: Whole, there: Small }), start);
+        let mut packets = 0;
+        let mut look = |number: u32, came, took| {
+            packets += came;
+            let (at, now) = (f64::from(number) * 500.0, start + number * LOOK_EVERY);
+            let streams = HashMap::from([(1, Stream { sound: true, at, packets, ..Stream::default() })]);
+            voices.look(&Look { streams, answer: (number.into(), took), ..Look::default() }, false, now);
+            voices.mine()
+        };
+        let sizes: Vec<_> = (1..=80).map(|number| look(number, 25, 40.0)).collect();
+        assert_eq!(sizes[78..], [Small, Medium], "more is being tried");
+        assert_eq!([look(81, 5, 40.0), look(82, 45, 440.0), look(83, 25, 40.0)], [Medium; 3]);
+        // It was the way there if they were in time.
+        assert_eq!([look(84, 25, 40.0), look(85, 25, 440.0)], [Medium, Least]);
     }
 
     #[test]
