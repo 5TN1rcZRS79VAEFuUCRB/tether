@@ -11,6 +11,7 @@
 
 use std::collections::BTreeMap;
 
+use openmls::prelude::MlsGroup;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::{
@@ -66,16 +67,37 @@ pub(crate) fn let_contacts_in(provider: &Provider, connection: &Connection, me: 
         connection.prepare_cached("SELECT 1 FROM users WHERE user_id = ?1 AND contact = 1 AND blocked = 0")?;
     let mut any = false;
     for id in requests {
-        for user in member_ids(provider, connection, &id).iter().filter(|user| *user != me) {
-            if known.exists(params![user])? {
-                connection.execute("UPDATE conversations SET state = 'active' WHERE group_id = ?1", params![id])?;
-                todo::for_group(connection, Task::Profile, &id)?;
-                any = true;
-                break;
+        let mut contacts = Vec::new();
+        for user in member_ids(provider, connection, &id) {
+            if user != me && known.exists(params![user])? {
+                contacts.push(user);
             }
+        }
+        if contacts.is_empty() {
+            continue;
+        }
+        let devices = devices_in(connection, &load_group(provider, &id)?)?;
+        if devices.iter().any(|(user, known)| *known && contacts.contains(user)) {
+            connection.execute("UPDATE conversations SET state = 'active' WHERE group_id = ?1", params![id])?;
+            todo::for_group(connection, Task::Profile, &id)?;
+            any = true;
         }
     }
     Ok(any)
+}
+
+/// Whose the devices in a group are, and whether each is one that this device
+/// knows as theirs, by its key.
+pub(crate) fn devices_in(connection: &Connection, group: &MlsGroup) -> Result<Vec<(String, bool)>> {
+    let mut known = connection
+        .prepare_cached("SELECT 1 FROM devices WHERE user_id = ?1 AND device_id = ?2 AND signature_key = ?3")?;
+    let mut devices = Vec::new();
+    for member in group.members() {
+        let (user, device) = crate::sync::sender_of(&member.credential).unwrap_or_default();
+        let known = known.exists(params![user, device, member.signature_key])?;
+        devices.push((user, known));
+    }
+    Ok(devices)
 }
 
 /// Merge direct conversations with the same person. Only once this device
@@ -101,7 +123,16 @@ pub(crate) fn merge_duplicate_dms(provider: &Provider, connection: &Connection, 
         if ids.len() < 2 || ids.iter().any(|id| load_group(provider, id).is_err()) {
             continue;
         }
-        let (keep, duplicates) = ids.split_first().expect("two or more");
+        // Only where this device knows all of theirs. Its own account's are only
+        // looked up when there's a new one.
+        let mut checked = Vec::new();
+        for id in ids {
+            let devices = devices_in(connection, &load_group(provider, &id)?)?;
+            if devices.iter().all(|(user, known)| *known || user == me) {
+                checked.push(id);
+            }
+        }
+        let Some((keep, duplicates)) = checked.split_first() else { continue };
         for duplicate in duplicates {
             merge(connection, keep, duplicate)?;
             tracing::info!(%keep, %duplicate, "merged a second conversation with the same person");

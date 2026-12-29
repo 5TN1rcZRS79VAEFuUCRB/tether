@@ -175,10 +175,18 @@ pub(crate) fn apply_delete(
     Ok(changed > 0)
 }
 
-fn sender_of(credential: &Credential) -> Option<(String, String)> {
+pub(crate) fn sender_of(credential: &Credential) -> Option<(String, String)> {
     BasicCredential::try_from(credential.clone())
         .ok()
         .and_then(|credential| proto::parse_credential_identity(credential.identity()))
+}
+
+/// Who something says it's from has to be who the server says sent it.
+fn check_sender(item: &InboxItem, named: Option<&(String, String)>) -> Result<()> {
+    match named {
+        Some((user, device)) if *user == item.sender_user_id && *device == item.sender_device_id => Ok(()),
+        _ => Err(Error::Crypto("it says it's from somebody else than who sent it".into())),
+    }
 }
 
 /// This device isn't in a conversation any more: nobody there is waiting for
@@ -445,13 +453,14 @@ impl Client {
         }
         // Whoever has been in it for a while came with keys that were only good
         // for adding them back then (up to 0.2.51: for 84 days).
-        let group = StagedWelcome::build_from_welcome(&provider, &join_config(), welcome)
+        let welcome = StagedWelcome::build_from_welcome(&provider, &join_config(), welcome)
             .map_err(Error::crypto)?
             .skip_lifetime_validation()
             .build()
-            .map_err(Error::crypto)?
-            .into_group(&provider)
             .map_err(Error::crypto)?;
+        let from = sender_of(welcome.welcome_sender().map_err(Error::crypto)?.credential());
+        check_sender(item, from.as_ref())?;
+        let group = welcome.into_group(&provider).map_err(Error::crypto)?;
         let id = hex::encode(group.group_id().as_slice());
         if id != item.group_id {
             return Err(Error::Crypto("the Welcome is for a different conversation".into()));
@@ -473,16 +482,27 @@ impl Client {
             // Only to be able to say it's leaving.
             return Ok(());
         }
+        // Otherwise it's open if someone you know sent it, or is in it with a
+        // device this one knows. The rest comes once those have been looked up
+        // (`let_contacts_in`). Your own other device has looked already.
+        let devices = crate::merge::devices_in(connection, &group)?;
+        let is_there = |user: &str| {
+            [me.as_str(), user].contains(&item.sender_user_id.as_str())
+                || devices.iter().any(|(theirs, known)| *known && theirs == user)
+        };
         let trusted = begun
             || others.iter().any(|user| {
-                connection
-                    .query_row("SELECT contact FROM users WHERE user_id = ?1 AND blocked = 0", params![user], |row| {
-                        row.get::<_, bool>(0)
-                    })
-                    .optional()
-                    .ok()
-                    .flatten()
-                    .unwrap_or(false)
+                is_there(user)
+                    && connection
+                        .query_row(
+                            "SELECT contact FROM users WHERE user_id = ?1 AND blocked = 0",
+                            params![user],
+                            |row| row.get::<_, bool>(0),
+                        )
+                        .optional()
+                        .ok()
+                        .flatten()
+                        .unwrap_or(false)
             });
         let state = if trusted { "active" } else { "request" };
         let back = item.sender_user_id != *me
@@ -533,6 +553,10 @@ impl Client {
         if !group.is_active() {
             return Ok(());
         }
+        // Only the people in a group add anyone. The server refuses this as well.
+        if message.is_external() {
+            return Err(Error::Crypto("somebody who isn't in it wanted to change the conversation".into()));
+        }
         // The group moved past a change of this device's whose answer never
         // came, and nobody else's came instead: so it was made.
         if group.pending_commit().is_some() && message.epoch() > group.epoch() {
@@ -552,10 +576,10 @@ impl Client {
             )) if now => Error::Crypto(crate::behind::UNREADABLE.into()),
             error => Error::crypto(error),
         })?;
-        let (sender_user, _sender_device) =
-            sender_of(processed.credential()).ok_or_else(|| Error::Crypto("unknown sender".into()))?;
+        let sender = sender_of(processed.credential()).ok_or_else(|| Error::Crypto("unknown sender".into()))?;
         match processed.into_content() {
             ProcessedMessageContent::ApplicationMessage(application) => {
+                check_sender(item, Some(&sender))?;
                 let envelope = Envelope::decode(&application.into_bytes())?;
                 // A merged conversation's messages show in the one it was merged into.
                 let shown = crate::merge::shown_in(connection, &item.group_id)?;
@@ -565,7 +589,7 @@ impl Client {
                     crate::merge::remember_call(connection, call_id, &item.group_id)?;
                 }
                 let is_meta = matches!(envelope.body, Body::Meta { .. });
-                self.apply_envelope(connection, &shown, &sender_user, item.server_time, envelope, events)?;
+                self.apply_envelope(connection, &shown, &sender.0, item.server_time, envelope, events)?;
                 // From before a change this device made: whoever came in with
                 // that can't read it, and was told what this one knew then.
                 if is_meta && !now {
@@ -609,7 +633,7 @@ impl Client {
                     // when it only let a new device of theirs back in, as this
                     // one was about to.
                     let back = todo::is_there(connection, Task::AddBack, &item.group_id, user)?;
-                    if sender_user == self.account().user_id && !back {
+                    if sender.0 == self.account().user_id && !back {
                         now_contact(connection, user)?;
                     }
                     todo::add(connection, Task::Joined, &item.group_id, user, &time)?;
@@ -1666,4 +1690,29 @@ pub(crate) fn update_call(
     )?;
     events.push(Event::MessageChanged { conversation_id: conversation_id.to_owned(), message_id });
     Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn who_it_says_its_from_is_who_sent_it() {
+        let item = InboxItem {
+            seq: 1,
+            kind: InboxKind::Message,
+            group_id: String::new(),
+            sender_user_id: "bob".into(),
+            sender_device_id: "laptop".into(),
+            payload: Vec::new(),
+            server_time: 0,
+            silent: false,
+        };
+        let named = |user: &str, device: &str| check_sender(&item, Some(&(user.into(), device.into())));
+        assert!(named("bob", "laptop").is_ok());
+        for (user, device) in [("bob", "phone"), ("carol", "laptop"), ("", "")] {
+            assert!(named(user, device).is_err(), "{user} {device}");
+        }
+        assert!(check_sender(&item, None).is_err());
+    }
 }

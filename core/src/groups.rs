@@ -752,10 +752,14 @@ impl Client {
             .collect::<std::result::Result<_, _>>()?;
         let connection = self.db();
         let provider = Provider::new(self.crypto(), &connection);
+        let me = &self.account().user_id;
         // Including ones from another device's history that this one hasn't
         // joined yet: starting a second conversation with the same person
-        // would split it in two.
-        Ok(candidates.into_iter().find(|id| member_ids(&provider, &connection, id).iter().any(|user| user == user_id)))
+        // would split it in two. Only one with nobody else in it.
+        Ok(candidates.into_iter().find(|id| {
+            let users = member_ids(&provider, &connection, id);
+            users.iter().any(|user| user == user_id) && users.iter().all(|user| user == user_id || user == me)
+        }))
     }
 
     fn conversation_kind(&self, conversation_id: &str) -> Result<ConversationKind> {
