@@ -55,7 +55,7 @@ class CallKeys private constructor(private val base: BaseKeyProvider) : KeyProvi
         val me = room.localParticipant.identity ?: return
         val cryptors = runCatching {
             val field = E2EEManager::class.java.getDeclaredField("frameCryptors").apply { isAccessible = true }
-            field.get(manager) as Map<*, *>
+            copyOf(field.get(manager) as Map<*, *>)
         }.getOrElse {
             android.util.Log.w("Tether", "Couldn't reach the call's encryptors", it)
             return
@@ -63,10 +63,21 @@ class CallKeys private constructor(private val base: BaseKeyProvider) : KeyProvi
         var senders = 0
         for ((key, cryptor) in cryptors) {
             if ((key as? Pair<*, *>)?.second == me && cryptor is FrameCryptor) {
-                cryptor.keyIndex = index
-                senders++
+                // One that has just ended refuses, and doesn't need it any more.
+                runCatching { cryptor.keyIndex = index }.onSuccess { senders++ }
             }
         }
         android.util.Log.i("Tether", "encrypting $senders tracks with key slot $index")
+    }
+}
+
+/** What's in LiveKit's [map] now. Its own threads put others' tracks in and take them out whenever they like. */
+internal fun <K, V> copyOf(map: Map<K, V>): Map<K, V> {
+    while (true) {
+        try {
+            return LinkedHashMap(map)
+        } catch (_: ConcurrentModificationException) {
+            // It changed on the way: once more.
+        }
     }
 }
