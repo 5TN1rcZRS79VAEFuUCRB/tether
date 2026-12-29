@@ -75,12 +75,23 @@ pub fn start(orders: UnboundedReceiver<Order>, happened: async_channel::Sender<H
     }
 }
 
-/// Tether's icon as a file, for the notifications' own small one.
+/// Tether's icon as a file, for the notifications' own small one. Each version
+/// has its own, as an update can bring another icon, and Windows may go on
+/// showing what it has seen under a name.
 fn icon() -> Option<PathBuf> {
-    let path = glib::user_data_dir().join("tether").join("icon.png");
+    let folder = glib::user_data_dir().join("tether");
+    let path = folder.join(concat!("icon-", env!("CARGO_PKG_VERSION"), ".png"));
     if !path.exists() {
         let written = pictures::app_icon(256, false)?.save_to_png(&path);
         written.inspect_err(|error| tracing::info!("no icon for notifications: {error}")).ok()?;
+        let files = std::fs::read_dir(&folder).into_iter().flatten().flatten();
+        for older in files.map(|file| file.path()).filter(|file| *file != path) {
+            let name = older.file_name().unwrap_or_default().to_string_lossy();
+            // Up to 0.3.5 there was only the first.
+            if name == "icon.png" || name.starts_with("icon-") && name.ends_with(".png") {
+                let _ = std::fs::remove_file(&older);
+            }
+        }
     }
     Some(path)
 }
