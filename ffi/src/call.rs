@@ -17,7 +17,7 @@ use tether_core::call::{
     readable::{Arrived, Readable},
     sizes::{Asked, Size},
     stuck::{Come, Watch},
-    voices::{self, Asks, Sent, Voices},
+    voices::{self, Asks, Sent, Told, Voices},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
@@ -94,12 +94,24 @@ pub struct CallConnection {
     pub current_round_trip_time: f64,
     /// Everybody else in the call, by identity.
     pub others: Vec<String>,
-    /// Of one's own voice and shared sound: from `outbound-rtp`, and from
-    /// `remote-inbound-rtp` how many of them the server says it missed.
-    pub packets_sent: u64,
-    pub packets_missed: i64,
+    /// Once it's published.
+    pub sound: Option<CallSound>,
     /// Of one's own videos, with their headers, from `outbound-rtp`.
     pub video_bytes_sent: u64,
+}
+
+/// One's own sound, as it goes out.
+#[derive(Clone, Debug, Default, uniffi::Record)]
+pub struct CallSound {
+    /// LiveKit's number for it (SID), another one once it's published again.
+    pub id: String,
+    /// The bits a second that it's published with.
+    pub published: u32,
+    /// From `outbound-rtp`: what its encoder has now, 0 if that's unknown.
+    pub target_bitrate: u32,
+    pub packets_sent: u64,
+    /// From `remote-inbound-rtp`: how many the server says it missed.
+    pub packets_missed: i64,
 }
 
 /// What to do about it.
@@ -114,7 +126,10 @@ pub struct CallCare {
     pub too_slow: bool,
     /// Whose media can't be decrypted, or can again, as far as that's news.
     pub decryption: Vec<CallDecryption>,
-    pub sound: CallSound,
+    /// The bits a second to give one's own sound from now on: the `maxBitrate`
+    /// of its sender. WebRTC may make less of it, which the next look puts
+    /// right, so that this isn't always the size it goes out with.
+    pub sound: Option<u32>,
     /// For everybody else in the call, as one of LiveKit's data packets.
     pub word: Option<CallWord>,
     /// Look again in half a second, not only in 1.5.
@@ -138,14 +153,6 @@ pub enum CallSize {
     Low,
     Medium,
     High,
-}
-
-/// How many bits a second one's own sound goes out with from now on: the
-/// voice, and what a shared screen plays.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, uniffi::Record)]
-pub struct CallSound {
-    pub voice: u32,
-    pub screen: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
@@ -174,9 +181,11 @@ const CHECK_EVERY: Duration = Duration::from_millis(1_900);
 const COMES_WITHIN: Duration = Duration::from_millis(5_500);
 const COMES_WITHIN_AT_MOST: Duration = Duration::from_secs(60);
 
-/// Where there's room: Opus loses nothing of a voice with this, nor of music
-/// in stereo.
-const WHOLE_SOUND: CallSound = CallSound { voice: 64_000, screen: 128_000 };
+/// Where there's room: Opus loses nothing of a voice with this.
+const WHOLE_SOUND: u32 = 64_000;
+
+/// How often a phone counts what has come, in milliseconds.
+const COUNTED_EVERY: f64 = if cfg!(target_os = "ios") { 1000.0 } else { 0.0 };
 
 /// What the last call has learnt about each network.
 static KNOWN: Mutex<BTreeMap<String, (Known, voices::Known)>> = Mutex::new(BTreeMap::new());
@@ -198,14 +207,22 @@ impl CallWatch {
         self.0.lock().unwrap().subscribed(&track, Instant::now());
     }
 
-    /// Somebody else in the call has sent this data packet. Says what follows
-    /// from it for one's own sound, at once: they may not hear anything just now.
-    pub fn heard(&self, identity: String, word: CallWord) -> CallSound {
-        let (mut state, now) = (self.0.lock().unwrap(), Instant::now());
-        if word.topic == voices::TOPIC {
-            state.asks.heard(&identity, &word.payload, now);
-        }
-        state.sound(now)
+    /// The bits a second to publish one's own sound with now, for the first
+    /// time or once more.
+    pub fn sound(&self) -> u32 {
+        self.0.lock().unwrap().size(Instant::now())
+    }
+
+    /// Somebody else in the call has sent this data packet. As in
+    /// [`CallCare::sound`], but at once: they may not hear anything just now.
+    pub fn heard(&self, identity: String, word: CallWord) -> Option<u32> {
+        self.0.lock().unwrap().heard(&identity, &word, Instant::now())
+    }
+
+    /// Somebody has come, and these are the others now, by identity. As in
+    /// [`CallCare::sound`]: there may be less room at their end.
+    pub fn joined(&self, others: Vec<String>) -> Option<u32> {
+        self.0.lock().unwrap().joined(others, Instant::now())
     }
 
     /// Look at everything that the others send, as often as [`CallCare::soon`]
@@ -226,6 +243,8 @@ struct State {
     line: Line,
     voices: Voices,
     asks: Asks,
+    /// One's own sound, by its id.
+    sound: Option<(String, Told)>,
     /// Everybody else, by identity.
     others: Vec<String>,
     /// To save data.
@@ -262,11 +281,15 @@ struct Coming {
 
 impl State {
     fn new(now: Instant) -> Self {
+        let voices = voices(None, now);
+        let mut asks = Asks::default();
+        asks.mine = voices.mine();
         Self {
             network: None,
             line: Line::new(None, now),
-            voices: Voices::new(None, now),
-            asks: Asks::default(),
+            voices,
+            asks,
+            sound: None,
             others: Vec::new(),
             at_most: Most::Whole,
             tracks: HashMap::new(),
@@ -289,9 +312,9 @@ impl State {
         let mut care = CallCare::default();
         if self.network.as_ref() != Some(&connection.network) {
             self.network = Some(connection.network.clone());
-            let (line, voices) = KNOWN.lock().unwrap().get(&connection.network).copied().unzip();
+            let (line, of_voices) = KNOWN.lock().unwrap().get(&connection.network).copied().unzip();
             self.line = Line::new(line, now);
-            self.voices = Voices::new(voices, now);
+            self.voices = voices(of_voices, now);
         }
         self.forget_all_but(tracks, &mut care);
 
@@ -303,12 +326,13 @@ impl State {
             self.look_after(track, answers, connection.connected, now, &mut care);
         }
 
+        let sound = connection.sound.clone().unwrap_or_default();
         let mut look = Look {
             path: connection.pair.clone(),
             answer: (connection.responses_received, connection.current_round_trip_time * 1e3),
             sent: Sent {
-                packets: connection.packets_sent,
-                lost: connection.packets_missed,
+                packets: sound.packets_sent,
+                lost: sound.packets_missed,
                 other_bytes: connection.video_bytes_sent,
             },
             ..Look::default()
@@ -337,7 +361,8 @@ impl State {
         care.soon = !look.videos.is_empty() || !self.voices.calm();
         self.others.clone_from(&connection.others);
         self.asks.mine = self.voices.mine();
-        care.sound = self.sound(now);
+        care.sound = self.correct(&sound);
+        care.sound = self.resize(now).or(care.sound);
         // Nothing can be said while the connection is being got back.
         if connection.connected {
             let word = self.asks.say(self.voices.theirs(), &self.others, now);
@@ -355,9 +380,37 @@ impl State {
         care
     }
 
-    fn sound(&mut self, now: Instant) -> CallSound {
-        let size = self.asks.size(&self.others, now);
-        CallSound { voice: size.bits(WHOLE_SOUND.voice), screen: size.bits(WHOLE_SOUND.screen) }
+    fn heard(&mut self, identity: &str, word: &CallWord, now: Instant) -> Option<u32> {
+        if word.topic == voices::TOPIC {
+            self.asks.heard(identity, &word.payload, now);
+        }
+        self.resize(now)
+    }
+
+    fn joined(&mut self, others: Vec<String>, now: Instant) -> Option<u32> {
+        self.others = others;
+        self.resize(now)
+    }
+
+    /// How big one's own sound is to go out.
+    fn size(&mut self, now: Instant) -> u32 {
+        self.asks.size(&self.others, now).bits(WHOLE_SOUND)
+    }
+
+    /// What to tell WebRTC, if it's to go out in another size from now on.
+    fn resize(&mut self, now: Instant) -> Option<u32> {
+        let size = self.size(now);
+        self.sound.as_mut()?.1.want(size)
+    }
+
+    /// What to tell WebRTC, if it has made something else of the last size.
+    fn correct(&mut self, sound: &CallSound) -> Option<u32> {
+        if sound.id.is_empty() {
+            self.sound = None;
+        } else if self.sound.as_ref().is_none_or(|(id, _)| *id != sound.id) {
+            self.sound = Some((sound.id.clone(), Told::new(sound.published)));
+        }
+        self.sound.as_mut()?.1.has(sound.target_bitrate)
     }
 
     fn shown(&mut self, id: &str, side: u32, now: Instant) -> Option<CallAsk> {
@@ -428,6 +481,12 @@ impl State {
             care.stopped.push(id.clone());
         }
     }
+}
+
+fn voices(known: Option<voices::Known>, now: Instant) -> Voices {
+    let mut voices = Voices::new(known, now);
+    voices.counted_every = COUNTED_EVERY;
+    voices
 }
 
 fn remember(network: &str, known: (Known, voices::Known)) {
@@ -547,6 +606,9 @@ mod tests {
         asked: f64,
         /// The kbit/s of sound that alba was asked for, and does send.
         word: u32,
+        /// What WebRTC was told for the own sound. It takes 8 kbit/s off, except
+        /// from what it was published with.
+        told: u32,
         /// The screen's packets come, but not from the encoder.
         blocked: bool,
         /// How long what comes has to wait, in seconds.
@@ -576,6 +638,7 @@ mod tests {
                     network: network.into(),
                     connected: true,
                     others: vec!["alba".into()],
+                    sound: Some(CallSound { id: "own".into(), published: 20_000, ..Default::default() }),
                     ..Default::default()
                 },
                 voice: track("voice", CallSource::Voice, "audio/red", 1),
@@ -583,6 +646,7 @@ mod tests {
                 room: None,
                 asked: 1.0,
                 word: 64,
+                told: 0,
                 blocked: false,
                 waits: 0.0,
                 looks: 0,
@@ -635,7 +699,12 @@ mod tests {
             }
             self.connection.responses_received += u64::from(self.looks.is_multiple_of(5));
             self.connection.current_round_trip_time = 0.03 + self.waits;
+            if let Some(own) = &mut self.connection.sound {
+                own.packets_sent += 25;
+                own.target_bitrate = if self.told == 0 { own.published } else { self.told - 8_000 };
+            }
             let care = self.state.look(&self.connection, &[self.voice.clone(), self.screen.clone()], self.now);
+            self.told = care.sound.unwrap_or(self.told);
             if let Some(word) = &care.word {
                 assert_eq!(word.topic, voices::TOPIC);
                 let digits =
@@ -657,6 +726,11 @@ mod tests {
         /// What was asked for in this many seconds.
         fn asks(&mut self, seconds: u32) -> Vec<Option<CallSize>> {
             (0..2 * seconds).flat_map(|_| self.look().asks).map(|ask| ask.size).collect()
+        }
+
+        /// How big the own sound goes out.
+        fn own(&self) -> u32 {
+            self.connection.sound.as_ref().unwrap().target_bitrate
         }
 
         /// After how many seconds something was asked for anew.
@@ -763,7 +837,7 @@ mod tests {
         call.asks(10);
         assert!(call.look().soon, "there's a video");
         call.screen.shown = Some(0);
-        call.asks(20);
+        call.asks(60);
         assert!(!call.look().soon, "all is well");
         assert_eq!(call.word, 64);
         call.room = Some(150e3);
@@ -778,38 +852,73 @@ mod tests {
         assert!(next.word < 64);
         // Pictures give way first.
         let mut other = Call::new("too slow for pictures");
-        other.asks(10);
+        other.asks(60);
         other.room = Some(0.5e6);
         other.asks(20);
         assert!(other.waits < 0.1);
         assert_eq!(other.word, 64);
     }
 
+    /// What the others say about how big a voice they have room for.
+    fn word(kilobits: u32) -> CallWord {
+        CallWord { topic: voices::TOPIC.into(), payload: format!("{{\"voice\": {kilobits}}}").into_bytes() }
+    }
+
     #[test]
     fn the_own_voice_is_as_big_as_the_others_have_room_for() {
         let mut call = Call::new("their room");
-        let word = |kilobits: u32| CallWord {
-            topic: voices::TOPIC.into(),
-            payload: format!("{{\"voice\": {kilobits}}}").into_bytes(),
-        };
-        assert_eq!(call.look().sound, WHOLE_SOUND);
-        let watch = CallWatch(Mutex::new(call.state));
-        let least = CallSound { voice: 16_000, screen: 32_000 };
-        assert_eq!(watch.heard("alba".into(), word(16)), least);
-        assert_eq!(watch.heard("alba".into(), CallWord { topic: "chat".into(), ..word(64) }), least);
-        call.state = watch.0.into_inner().unwrap();
-        assert_eq!(call.look().sound, least);
+        assert_eq!(call.state.size(call.now), 20_000, "alba has just come, perhaps to a slow line");
+        call.asks(60);
+        assert_eq!(call.own(), WHOLE_SOUND);
+        let hear = |call: &mut Call, word: CallWord| call.state.heard("alba", &word, call.now);
+        assert_eq!(hear(&mut call, word(12)), Some(20_000), "8 more than wanted, as they're taken off");
+        assert_eq!(hear(&mut call, word(12)), None);
+        assert_eq!(hear(&mut call, CallWord { topic: "chat".into(), ..word(64) }), None);
+        assert_eq!(call.state.size(call.now), 12_000);
+        call.told = 20_000;
+        call.asks(2);
+        assert_eq!(call.own(), 12_000);
         call.connection.others.push("dana".into());
-        assert_eq!(call.look().sound.voice, 24_000, "it's for dana as well");
+        call.asks(2);
+        assert_eq!(call.own(), 20_000, "it's for dana as well");
         call.connection.others.remove(0);
-        assert_eq!(call.look().sound, WHOLE_SOUND, "alba has left");
+        call.asks(8);
+        assert_eq!(call.own(), WHOLE_SOUND, "alba has left");
+    }
+
+    #[test]
+    fn whoever_comes_gets_a_small_voice_at_first() {
+        let mut call = Call::new("somebody comes");
+        call.asks(60);
+        let both = || vec!["alba".to_owned(), "dana".to_owned()];
+        assert_eq!(call.state.joined(both(), call.now), Some(28_000));
+        assert_eq!(call.state.joined(both(), call.now), None);
+        assert_eq!(call.state.heard("dana", &word(64), call.now), Some(72_000));
+    }
+
+    #[test]
+    fn the_own_voice_gets_the_right_size_whatever_webrtc_takes_off() {
+        let mut call = Call::new("taken off");
+        let own =
+            |has: u32| CallSound { id: "own".into(), published: 20_000, target_bitrate: has, ..Default::default() };
+        assert_eq!(call.state.correct(&own(0)), None, "it isn't known yet");
+        assert_eq!(call.state.correct(&own(20_000)), None);
+        call.state.asks.mine = voices::Voice::Whole;
+        assert_eq!(call.state.resize(call.now), Some(WHOLE_SOUND + 8_000));
+        assert_eq!(call.state.correct(&own(WHOLE_SOUND + 8_000 - 19_200)), Some(WHOLE_SOUND + 19_200));
+        assert_eq!(call.state.correct(&own(WHOLE_SOUND)), None);
+        // It's been published again, with what `CallWatch::sound` said.
+        let again = CallSound { id: "again".into(), published: WHOLE_SOUND, ..own(WHOLE_SOUND) };
+        assert_eq!((call.state.correct(&again), call.state.resize(call.now)), (None, None));
+        // Not in the call, or without a microphone.
+        assert_eq!((call.state.correct(&CallSound::default()), call.state.resize(call.now)), (None, None));
     }
 
     #[test]
     fn nothing_is_said_while_the_connection_is_gone() {
         let mut call = Call::new("gone");
         call.screen.shown = Some(0);
-        call.asks(20);
+        call.asks(60);
         call.room = Some(150e3);
         call.connection.connected = false;
         call.asks(5);
