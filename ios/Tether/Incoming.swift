@@ -145,18 +145,27 @@ struct NetworkInUse {
 
 /// Looks after what comes in during a call, as the core says: videos no bigger
 /// than they're shown and than the connection can take, so that the voices come
-/// through; and anew what has stopped for good.
+/// through; and anew what has stopped for good. Where there's no room for whole
+/// voices either, your own goes out smaller, and the others are asked for
+/// smaller ones.
 @MainActor
 final class Incoming {
     private static let log = Logger(subsystem: "xyz.t3500000.tether", category: "calls")
     private let room: Room
     private let watch = CallWatch()
+    private lazy var own = OwnSound { [watch, weak room] in
+        // LiveKit doesn't say who's there when it had to connect from the start, and publishes the sound right after that.
+        _ = watch.joined(others: Self.others(in: room))
+        return watch.sound()
+    }
     private let networks = NWPathMonitor()
     private var network = NetworkInUse()
     /// Until the call can go on in another one.
     private var moving: Task<Void, Never>?
     /// LiveKit takes one wish after the other.
     private var asking: Task<Void, Never>?
+    /// The last word to the others, as long as it's on its way.
+    private var saying: Task<Void, Never>?
 
     /// Those whose videos are hidden, as they can't be decrypted.
     private var undecryptable: Set<String> = []
@@ -229,11 +238,18 @@ final class Incoming {
         Task { [room] in try? await room.debug_simulate(scenario: .quickReconnect) }
     }
 
-    /// LiveKit has it now, for the first time or once more.
-    func subscribed(_ publication: RemoteTrackPublication, of person: RemoteParticipant) {
-        guard let track = callTrack(publication, of: person, counters: nil) else { return }
+    /// LiveKit has it now, for the first time or once more. Every Tether
+    /// encrypts what it sends, so whatever isn't encrypted is refused.
+    func subscribed(_ publication: RemoteTrackPublication, of person: RemoteParticipant) -> Bool {
+        guard publication.encryptionType != .none else {
+            Self.log.warning("somebody sends something that isn't encrypted")
+            Task { try? await publication.set(subscribed: false) }
+            return false
+        }
+        guard let track = callTrack(publication, of: person, counters: nil) else { return true }
         watch.subscribed(track: track)
         askForWhatIsShown()
+        return true
     }
 
     /// What has come into sight can't wait for the next look.
@@ -249,33 +265,97 @@ final class Incoming {
         }
     }
 
+    /// Your sound goes out, or stops. It begins as big as there's room for it.
+    func setMicrophone(enabled: Bool, captureOptions: AudioCaptureOptions? = nil) async throws {
+        try await WebRTC.$publishing.withValue(own) {
+            _ = try await room.localParticipant.setMicrophone(enabled: enabled, captureOptions: captureOptions)
+        }
+    }
+
+    /// Somebody has come.
+    func joined() {
+        resize(watch.joined(others: Self.others(in: room)))
+    }
+
+    /// One of the others has sent this to everybody.
+    func heard(_ word: CallWord, from identity: String) {
+        resize(watch.heard(identity: identity, word: word))
+    }
+
+    private func resize(_ bits: UInt32?) {
+        guard let bits else { return }
+        Self.log.info("the own sound gets \(bits) bit/s")
+        own.resize(bits)
+    }
+
+    /// To everybody else. If it can't go out right away, the next word counts more.
+    private func say(_ word: CallWord) {
+        saying?.cancel()
+        saying = Task { [me = room.localParticipant] in
+            do {
+                try await me.publish(data: word.payload, options: DataPublishOptions(topic: word.topic, reliable: true))
+            } catch {
+                Self.log.info("couldn't ask for voices of another size: \(error)")
+            }
+        }
+    }
+
+    private nonisolated static func others(in room: Room?) -> [String] {
+        room?.remoteParticipants.values.compactMap { $0.identity?.stringValue } ?? []
+    }
+
+    /// The connection to the server, and what goes out over it.
+    var connection: CallConnection {
+        func counted(_ publications: some Sequence<TrackPublication>) -> [TrackStatistics] { publications.compactMap { $0.track?.statistics } }
+        let mine = counted(room.localParticipant.trackPublications.values)
+        let theirs = counted(room.remoteParticipants.values.flatMap(\.trackPublications.values))
+        let videos = mine.flatMap(\.outboundRtpStream).filter { $0.kind == "video" }
+        // LiveKit counts for each track by itself, and the connection each time as well.
+        let pair = (mine + theirs)
+            .compactMap { track in track.iceCandidatePair.first { $0.id == track.transportStats?.selectedCandidatePairId } }
+            .max { $0.timestamp < $1.timestamp }
+        let path = networks.currentPath
+        return CallConnection(
+            network: path.availableInterfaces.first?.name ?? "", connected: room.connectionState == .connected, saving: path.isConstrained,
+            pair: pair?.id ?? "", responsesReceived: pair?.responsesReceived ?? 0, currentRoundTripTime: pair?.currentRoundTripTime ?? 0,
+            others: Self.others(in: room), sound: sound, videoBytesSent: videos.reduce(0) { $0 + ($1.bytesSent ?? 0) + ($1.headerBytesSent ?? 0) },
+            availableOutgoingBitrate: pair?.availableOutgoingBitrate ?? 0
+        )
+    }
+
+    /// Your microphone's, if it can be given another size.
+    private var sound: CallSound? {
+        guard let published = own.published,
+              let publication = room.localParticipant.trackPublications.values.first(where: { $0.source == .microphone })
+        else { return nil }
+        let statistics = publication.track?.statistics
+        let outbound = statistics?.outboundRtpStream.first
+        let bits = outbound.flatMap { own.wasTold(before: $0.timestamp) ? $0.targetBitrate : nil } ?? 0
+        return CallSound(
+            id: publication.sid.stringValue, published: published, targetBitrate: UInt32(clamping: Int(bits)),
+            packetsSent: outbound?.packetsSent ?? 0, packetsMissed: statistics?.remoteInboundRtpStream.first?.packetsLost ?? 0
+        )
+    }
+
     /// Does what there is to do, and says what the call has to know. The videos
     /// of the `undecryptable` are hidden, but still wanted.
     func look(undecryptable: Set<String>) -> CallCare {
         self.undecryptable = undecryptable
         var publications: [String: RemoteTrackPublication] = [:]
         var tracks: [CallTrack] = []
-        var pair: IceCandidatePairStatistics?
         for person in room.remoteParticipants.values {
             for case let publication as RemoteTrackPublication in person.trackPublications.values {
-                let statistics = publication.track?.statistics
-                let counters = publication.track == nil ? nil : Self.counters(statistics)
+                let counters = publication.track.map { Self.counters($0.statistics) }
                 guard let track = callTrack(publication, of: person, counters: counters) else { continue }
                 publications[track.id] = publication
                 tracks.append(track)
-                pair = statistics?.iceCandidatePair.first { $0.id == statistics?.transportStats?.selectedCandidatePairId } ?? pair
             }
         }
-        let path = networks.currentPath
-        let care = watch.look(
-            connection: CallConnection(
-                network: path.availableInterfaces.first?.name ?? "", connected: room.connectionState == .connected, saving: path.isConstrained,
-                pair: pair?.id ?? "", responsesReceived: pair?.responsesReceived ?? 0, currentRoundTripTime: pair?.currentRoundTripTime ?? 0
-            ),
-            tracks: tracks
-        )
+        let care = watch.look(connection: connection, tracks: tracks)
 
         for note in care.notes { Self.log.info("\(note)") }
+        resize(care.sound)
+        if let word = care.word { say(word) }
         ask(care.asks, publications)
         for publication in care.stopped.compactMap({ publications[$0] }) {
             Task {
@@ -330,6 +410,7 @@ final class Incoming {
         let report = statistics?.remoteOutboundRtpStream.first
         return CallCounters(
             ssrc: UInt32(clamping: inbound?.ssrc ?? 0),
+            countedAt: (inbound?.timestamp ?? 0) / 1000,
             bytesReceived: inbound?.bytesReceived ?? 0,
             headerBytesReceived: inbound?.headerBytesReceived ?? 0,
             packetsReceived: inbound?.packetsReceived ?? 0,

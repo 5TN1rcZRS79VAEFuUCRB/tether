@@ -372,6 +372,8 @@ pub struct Voices {
     waited: [f64; 2],
     /// When the last pictures came.
     pictures: Option<Instant>,
+    /// When some of one's own were last seen to go out.
+    films: Option<Instant>,
     here: Way,
     there: Way,
 }
@@ -393,6 +395,7 @@ impl Voices {
             went: Losses::default(),
             waited: [0.0; 2],
             pictures: None,
+            films: None,
             here: Way::new(known(|known| known.here), now),
             there: Way::new(known(|known| known.there), now),
         }
@@ -465,8 +468,12 @@ impl Voices {
             }
         }
 
-        // Pictures of one's own give way by themselves.
-        let alone = self.go(look.sent, seconds) < A_PICTURE;
+        // Pictures of one's own give way by themselves. Between two counts
+        // nothing seems to go out.
+        if self.go(look.sent, seconds) >= A_PICTURE {
+            self.films = Some(now);
+        }
+        let alone = self.films.is_none_or(|at| (now - at).as_secs_f64() * 1e3 > 1.5 * self.counted_every);
         let least = if now - self.answers.last < UNANSWERED { 0.0 } else { A_LITTLE_LATE };
         let seen = Seen { late: [self.waited[0], self.waited[1].max(least)], lost: self.went.share() };
         let little = (1.0..LITTLE_ROOM).contains(&look.sent.room);
@@ -525,7 +532,8 @@ impl Voices {
         let packets = sent.packets.saturating_sub(before.packets) as f64;
         let lost = (sent.lost - before.lost).max(0) as f64;
         self.went.add((packets - lost).max(0.0), lost);
-        sent.other_bytes.saturating_sub(before.other_bytes) as f64 * 8.0 / seconds.max(0.1)
+        let seconds = seconds.max(self.counted_every / 1e3).max(0.1);
+        sent.other_bytes.saturating_sub(before.other_bytes) as f64 * 8.0 / seconds
     }
 }
 
@@ -710,6 +718,7 @@ mod tests {
         films: u64,
         room: f64,
         sent: Sent,
+        counted_sent: Sent,
         answer: (u64, f64),
         path: &'static str,
         /// How late the last packet of a voice was here, and there, in
@@ -740,6 +749,7 @@ mod tests {
                 films: 0,
                 room: 0.0,
                 sent: Sent::default(),
+                counted_sent: Sent::default(),
                 // It has to answer before anybody can talk.
                 answer: (1, 40.0),
                 path: "",
@@ -791,6 +801,7 @@ mod tests {
             // Whoever hasn't said anything yet isn't there for WebRTC.
             let others = (1..).zip(&self.others).filter(|(_, other)| !other.left && other.came.packets > 0);
             self.counted = others.map(|(number, other)| (number, Stream { at, ..other.came })).collect();
+            self.counted_sent = self.sent;
         }
 
         /// So many packets of whatever happens just now, between two looks.
@@ -823,7 +834,7 @@ mod tests {
                 path: self.path.into(),
                 answer: self.answer,
                 videos: Vec::new(),
-                sent: Sent { room: self.room, ..self.sent },
+                sent: Sent { room: self.room, ..self.counted_sent },
             };
             self.voices.counted_every = if self.iphone { 1000.0 } else { 0.0 };
             self.voices.look(&look, self.pictures, self.now);
@@ -1152,18 +1163,21 @@ mod tests {
         call.pictures = None;
         assert_eq!(share(&call.run(2), |size| size[0] == Whole), 1.0, "they may still be in the way");
         assert!(call.run(10).last().is_some_and(|size| size[0] < Whole));
-        // The own voice doesn't get smaller while there are own pictures.
-        let mut call = Call::new(5e6, 128e3);
-        call.films = 15_000;
-        assert!(all_whole(&call.run(30)));
-        call.films = 0;
-        assert!(call.run(10).last().is_some_and(|size| size[1] < Whole));
-        // It does get bigger beside them once there's room.
-        call.films = 15_000;
-        assert!(share(&call.run(60), |size| size[1] < Whole) > 0.9);
-        call.there.room = 5e6;
-        call.run(60);
-        assert!(all_whole(&call.run(30)));
+        for iphone in [false, true] {
+            // The own voice doesn't get smaller while there are own pictures.
+            let mut call = Call::new(5e6, 128e3);
+            (call.iphone, call.films) = (iphone, 15_000);
+            assert!(all_whole(&call.run(30)), "{iphone}");
+            // Hardly any go out while nothing moves in them.
+            call.films = 6_000;
+            assert!(call.run(10).last().is_some_and(|size| size[1] < Whole), "{iphone}");
+            // It does get bigger beside them once there's room.
+            call.films = 15_000;
+            assert!(share(&call.run(60), |size| size[1] < Whole) > 0.9, "{iphone}");
+            call.there.room = 5e6;
+            call.run(60);
+            assert!(all_whole(&call.run(30)), "{iphone}");
+        }
     }
 
     #[test]
@@ -1203,15 +1217,18 @@ mod tests {
             }
         }
         // One's own beside one's own.
-        let mut call = Call::new(5e6, 5e6);
-        (call.films, call.room) = (40_000, 390e3);
-        assert_eq!(share(&call.run(60)[1..], |size| *size == [Whole, Medium]), 1.0);
-        call.films = 0;
-        call.run(10);
-        assert!(all_whole(&call.run(10)), "there are none any more");
-        for room in [0.0, 410e3] {
-            (call.films, call.room) = (40_000, room);
-            assert!(all_whole(&call.run(10)), "{room}");
+        for iphone in [false, true] {
+            let mut call = Call::new(5e6, 5e6);
+            (call.iphone, call.films, call.room) = (iphone, 40_000, 390e3);
+            let sizes = call.run(60);
+            assert_eq!(share(&sizes[1..], |size| *size == [Whole, Medium]), 1.0, "{iphone}: {sizes:?}");
+            call.films = 0;
+            call.run(10);
+            assert!(all_whole(&call.run(10)), "{iphone}: there are none any more");
+            for room in [0.0, 410e3] {
+                (call.films, call.room) = (40_000, room);
+                assert!(all_whole(&call.run(10)), "{iphone} {room}");
+            }
         }
     }
 

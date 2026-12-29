@@ -35,8 +35,11 @@ enum WebRTC {
         lately.withLock { $0.moved(at: ProcessInfo.processInfo.systemUptime) }
     }
 
+    /// How many places in connections got their decryption before anything came through them.
+    private(set) nonisolated(unsafe) static var ready = 0
+
     /// Before anything of LiveKit's is used.
-    static func addSwitches() { _ = (added, hurrying) }
+    static func addSwitches() { _ = (added, hurrying, noticing, decrypting) }
 
     private static let added: Void = {
         let selector = NSSelectorFromString("configureFieldTrials:")
@@ -91,6 +94,178 @@ enum WebRTC {
         }
         method_setImplementation(method, imp_implementationWithBlock(hurry))
     }()
+
+    /// Whose sound LiveKit is asked to publish right now.
+    @TaskLocal static var publishing: OwnSound?
+
+    /// On a slow line a voice has to get smaller while it's being sent, but
+    /// LiveKit gives nobody a way to its sender. So that's noticed as it's made,
+    /// and the sound begins as big as it's to be just then: also when LiveKit
+    /// publishes it once more by itself, after the connection was gone.
+    private static let noticing: Void = {
+        let selector = NSSelectorFromString("addTransceiverWithTrack:init:")
+        guard let connection = NSClassFromString("LKRTCPeerConnection"),
+              let method = class_getInstanceMethod(connection, selector),
+              has("LKRTCMediaStreamTrack", "kind"), has("LKRTCRtpTransceiverInit", "sendEncodings"),
+              has("LKRTCRtpTransceiver", "sender"), has("LKRTCRtpSender", "parameters", "setParameters:"),
+              has("LKRTCRtpParameters", "encodings"), has("LKRTCRtpEncodingParameters", "setMaxBitrateBps:")
+        else { return }
+        typealias Add = @convention(c) (NSObject, Selector, NSObject, NSObject) -> NSObject?
+        let add = unsafeBitCast(method_getImplementation(method), to: Add.self)
+        let notice: @convention(block) (NSObject, NSObject, NSObject) -> NSObject? = { connection, track, settings in
+            guard track.value(forKey: "kind") as? String == "audio", let own = OwnSound.of(track),
+                  let encoding = (settings.value(forKey: "sendEncodings") as? [NSObject])?.first
+            else { return add(connection, selector, track, settings) }
+            let bits = own.size()
+            encoding.setValue(bits, forKey: "maxBitrateBps")
+            let place = add(connection, selector, track, settings)
+            if let sender = place?.value(forKey: "sender") as? NSObject { own.goes(out: sender, with: bits) }
+            return place
+        }
+        method_setImplementation(method, imp_implementationWithBlock(notice))
+    }()
+
+    private struct Keys { weak var it: NSObject? }
+    private static let keys = OSAllocatedUnfairLock(uncheckedState: Keys())
+    private nonisolated(unsafe) static var empty = 0
+
+    /// Whatever comes in through the connections made from now on is decrypted with these: LiveKit's `BaseKeyProvider`.
+    static func decrypt(with provider: NSObject) {
+        let name = "rtcKeyProvider"
+        let own = provider.responds(to: NSSelectorFromString(name)) ? provider.value(forKey: name) as? NSObject : nil
+        keys.withLockUnchecked { $0.it = own }
+    }
+
+    /// The server sends somebody's sound as soon as there's a place for it in
+    /// the connection, but LiveKit only decrypts it once it knows whose it is.
+    /// What had come until then was played as it was: a burst of noise. So each
+    /// place gets a decryption before the server's answer to it is taken in,
+    /// and LiveKit's own takes over from that. Where somebody's sound has
+    /// ended, somebody else's may be the next, so none is switched off any more
+    /// either.
+    private static let decrypting: Void = {
+        let adds = NSSelectorFromString("addTransceiverOfType:init:")
+        let answers = NSSelectorFromString("setRemoteDescription:completionHandler:")
+        let makes = NSSelectorFromString("initWithFactory:rtpReceiver:participantId:algorithm:keyProvider:")
+        let turns = NSSelectorFromString("setEnabled:")
+        guard let connection = NSClassFromString("LKRTCPeerConnection"),
+              let cryptor = NSClassFromString("LKRTCFrameCryptor") as? NSObject.Type,
+              let adding = class_getInstanceMethod(connection, adds), let answering = class_getInstanceMethod(connection, answers),
+              let making = class_getInstanceMethod(cryptor, makes), let turning = class_getInstanceMethod(cryptor, turns),
+              has("LKRTCPeerConnection", "factory"), has("LKRTCRtpTransceiver", "mid", "receiver"), has("LKRTCRtpReceiver", "track"),
+              has("LKRTCMediaStreamTrack", "kind", "setIsEnabled:")
+        else { return }
+        typealias Add = @convention(c) (NSObject, Selector, Int, NSObject) -> NSObject?
+        typealias Answer = @convention(c) (NSObject, Selector, NSObject, AnyObject?) -> Void
+        typealias Make = @convention(c) (Unmanaged<NSObject>, Selector, NSObject, NSObject, NSString, UInt, NSObject) -> Unmanaged<NSObject>?
+        typealias Turn = @convention(c) (NSObject, Selector, Bool) -> Void
+        let add = unsafeBitCast(method_getImplementation(adding), to: Add.self)
+        let answer = unsafeBitCast(method_getImplementation(answering), to: Answer.self)
+        let make = unsafeBitCast(method_getImplementation(making), to: Make.self)
+        let turn = unsafeBitCast(method_getImplementation(turning), to: Turn.self)
+
+        let note: @convention(block) (NSObject, Int, NSObject) -> NSObject? = { connection, kind, settings in
+            let place = add(connection, adds, kind, settings)
+            let places = objc_getAssociatedObject(connection, &empty) as? [NSObject] ?? []
+            objc_setAssociatedObject(connection, &empty, places + [place].compactMap { $0 }, .OBJC_ASSOCIATION_RETAIN)
+            return place
+        }
+        let decrypt: @convention(block) (NSObject, NSObject, AnyObject?) -> Void = { connection, description, done in
+            var places = objc_getAssociatedObject(connection, &empty) as? [NSObject] ?? []
+            // Those without a name aren't in the offer that this is the answer to.
+            let offered = places.partition { $0.value(forKey: "mid") != nil }
+            if let keys = keys.withLockUnchecked({ $0.it }), let factory = connection.value(forKey: "factory") as? NSObject {
+                for case let receiver as NSObject in places[offered...].map({ $0.value(forKey: "receiver") }) {
+                    // WebRTC calls the keys that everybody has "shared", and makes a copy of them for each other name.
+                    let made = make(.passRetained(cryptor.init()), makes, factory, receiver, "shared", 0, keys)
+                    // It stays with the receiver.
+                    guard let made = made?.takeRetainedValue() else { continue }
+                    turn(made, turns, true)
+                    // Nobody has said yet how loud a sound is to be, or whether at all. LiveKit switches it on once it
+                    // knows whose it is.
+                    if let track = receiver.value(forKey: "track") as? NSObject, track.value(forKey: "kind") as? String == "audio" {
+                        track.setValue(false, forKey: "isEnabled")
+                    }
+                    ready += 1
+                }
+            }
+            objc_setAssociatedObject(connection, &empty, Array(places[..<offered]), .OBJC_ASSOCIATION_RETAIN)
+            answer(connection, answers, description, done)
+        }
+        let stay: @convention(block) (NSObject, Bool) -> Void = { cryptor, on in
+            if on { turn(cryptor, turns, on) }
+        }
+        method_setImplementation(adding, imp_implementationWithBlock(note))
+        method_setImplementation(answering, imp_implementationWithBlock(decrypt))
+        method_setImplementation(turning, imp_implementationWithBlock(stay))
+    }()
+
+    private static func has(_ name: String, _ selectors: String...) -> Bool {
+        guard let type = NSClassFromString(name) else { return false }
+        return selectors.allSatisfy { class_getInstanceMethod(type, NSSelectorFromString($0)) != nil }
+    }
+}
+
+/// One's own sound in a call, as WebRTC sends it.
+final class OwnSound: @unchecked Sendable {
+    private struct State {
+        /// What sends it. When it's published once more that's another one, and
+        /// for a moment there may be two.
+        let senders = NSHashTable<NSObject>.weakObjects()
+        /// The bits a second that it was published with.
+        var published: UInt32?
+        /// When WebRTC was told the last time how big it's to be.
+        var told = Date.distantPast
+    }
+
+    private nonisolated(unsafe) static var key = 0
+
+    /// Whoever asks WebRTC for something has to wait for it.
+    private let queue = DispatchQueue(label: "xyz.t3500000.tether.sound")
+    private let state = OSAllocatedUnfairLock(uncheckedState: State())
+
+    /// The bits a second to publish it with.
+    fileprivate let size: @Sendable () -> UInt32
+
+    init(size: @escaping @Sendable () -> UInt32) { self.size = size }
+
+    /// Whose sound this is. LiveKit takes the same track when it publishes it
+    /// once more.
+    fileprivate static func of(_ track: NSObject) -> OwnSound? {
+        if let own = WebRTC.publishing { objc_setAssociatedObject(track, &key, own, .OBJC_ASSOCIATION_RETAIN) }
+        return objc_getAssociatedObject(track, &key) as? OwnSound
+    }
+
+    fileprivate func goes(out sender: NSObject, with bits: UInt32) {
+        state.withLockUnchecked {
+            $0.senders.add(sender)
+            ($0.published, $0.told) = (bits, .now)
+        }
+    }
+
+    /// The bits a second that it was published with last, if it can be given
+    /// others.
+    var published: UInt32? { state.withLockUnchecked { $0.published } }
+
+    /// Whether WebRTC had been told its size already when it counted this, in
+    /// microseconds since 1970.
+    func wasTold(before time: Double) -> Bool { state.withLockUnchecked { $0.told.timeIntervalSince1970 < time / 1e6 } }
+
+    /// It gets so many bits a second from now on.
+    func resize(_ bits: UInt32) {
+        state.withLockUnchecked { $0.told = .now }
+        queue.async { [self] in
+            for sender in state.withLockUnchecked({ $0.senders.allObjects }) {
+                // This is a copy, and WebRTC only takes back the last one.
+                guard let parameters = sender.value(forKey: "parameters") as? NSObject,
+                      let encoding = (parameters.value(forKey: "encodings") as? [NSObject])?.first
+                else { continue }
+                encoding.setValue(bits, forKey: "maxBitrateBps")
+                sender.setValue(parameters, forKey: "parameters")
+            }
+            state.withLockUnchecked { $0.told = .now }
+        }
+    }
 }
 
 /// When a call that connects anew gives up the path from before sooner.
