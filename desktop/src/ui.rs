@@ -1181,6 +1181,16 @@ impl Ui {
                 self.calls.join(&conversation, &call);
             }
             Press::Decline { conversation, call } => self.calls.decline(&conversation, &call),
+            Press::Join(conversation) => {
+                come_up();
+                match self.client.ongoing_calls().unwrap_or_default().remove(&conversation) {
+                    Some(call) => self.calls.join(&conversation, &call.call_id),
+                    None => {
+                        self.open(&conversation);
+                        self.toast("The call is over.");
+                    }
+                }
+            }
         }
     }
 

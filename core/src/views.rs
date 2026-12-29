@@ -159,6 +159,8 @@ impl InACall {
         Some(match names[..] {
             [] => return None,
             ["You"] => "You're in a call".into(),
+            // "jonas's" reads like something of theirs.
+            [one] if one.ends_with('s') => format!("{one} is in a call"),
             [one] => format!("{one}'s in a call"),
             [one, two] => format!("{one} and {two} are in a call"),
             [one, two, three] => format!("{one}, {two} and {three} are in a call"),
@@ -556,4 +558,36 @@ pub enum Event {
     PictureChanged {
         id: String,
     },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn who_is_in_a_call() {
+        let summary = |names: &[&str]| {
+            let person = |name: &&str| Person {
+                user_id: name.to_string(),
+                username: name.to_string(),
+                verified: false,
+                key_changed: false,
+                contact: true,
+                blocked: false,
+            };
+            let people = names.iter().map(person).collect();
+            InACall { call_id: "call".into(), people, since: 0, unread: false }.summary()
+        };
+        assert_eq!(summary(&[]), None);
+        for (names, words) in [
+            (&["You"][..], "You're in a call"),
+            (&["mira"], "mira's in a call"),
+            (&["jonas"], "jonas is in a call"),
+            (&["mira", "jonas"], "mira and jonas are in a call"),
+            (&["You", "mira", "jonas"], "You, mira and jonas are in a call"),
+            (&["You", "mira", "jonas", "kit"], "You, mira and 2 others are in a call"),
+        ] {
+            assert_eq!(summary(names).as_deref(), Some(words));
+        }
+    }
 }

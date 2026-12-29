@@ -341,7 +341,7 @@ fn xml(card: &Card, number: u32, face: Option<&Path>, photo: Option<&Path>) -> S
     }
     for (index, (label, press)) in card.buttons.iter().enumerate() {
         let (style, how) = match press {
-            Press::Answer { .. } => (" hint-buttonStyle=\"Success\"", "foreground"),
+            Press::Answer { .. } | Press::Join(_) => (" hint-buttonStyle=\"Success\"", "foreground"),
             Press::Decline { .. } => (" hint-buttonStyle=\"Critical\"", "background"),
             Press::Read(_) => ("", "background"),
             _ => ("", "foreground"),

@@ -93,6 +93,8 @@ pub enum Press {
     Call { conversation: String, video: bool },
     Answer { conversation: String, call: String },
     Decline { conversation: String, call: String },
+    // The call that's going on there.
+    Join(String),
 }
 
 /// What the system says of them.
@@ -226,11 +228,7 @@ impl Notifications {
             AnnouncementKind::Reaction if !hidden => self.reaction(ui, &announcement),
             AnnouncementKind::NotSent => self.not_sent(ui, &announcement),
             // In another one, there's no joining it: like a message, then.
-            AnnouncementKind::CallStarted { .. } if !hidden && !ui.calls.busy() => {
-                // The list doesn't show it yet.
-                let call = ui.client.ongoing_calls().unwrap_or_default().remove(&announcement.conversation_id);
-                self.call_started(ui, &announcement, call.map(|call| call.call_id))
-            }
+            AnnouncementKind::CallStarted { .. } if !hidden && !ui.calls.busy() => self.call_started(ui, &announcement),
             _ => self.message(ui, announcement, hidden),
         }
     }
@@ -513,10 +511,9 @@ impl Notifications {
 
     /// Somebody started a call in a group. It's told like a message, with the
     /// way in for as long as it goes on.
-    fn call_started(&self, ui: &Ui, announcement: &Announcement, call: Option<String>) {
+    fn call_started(&self, ui: &Ui, announcement: &Announcement) {
         let conversation = announcement.conversation_id.clone();
         self.calls.borrow_mut().insert(conversation.clone(), announcement.id.clone());
-        let join = call.map(|call| ("Join", Press::Answer { conversation: conversation.clone(), call }));
         self.show(Card {
             tag: call_tag(&conversation),
             kind: Kind::CallStarted,
@@ -524,8 +521,8 @@ impl Notifications {
             lines: vec![(None, cut(&announcement.text))],
             face: pictures::face(&announcement.sender_username, ui.picture(&announcement.sender_user_id).as_ref()),
             photo: None,
-            open: Press::Open(conversation),
-            buttons: join.into_iter().collect(),
+            open: Press::Open(conversation.clone()),
+            buttons: vec![("Join", Press::Join(conversation))],
             reply: None,
             news: true,
             sound: self.may_sound(ui, false),
@@ -553,7 +550,14 @@ impl Notifications {
         };
         let hidden = ui.client.notification_settings().content == NotificationContent::Nothing;
         let group = conversation.kind == ConversationKind::Group;
-        let back = Press::Call { conversation: conversation_id.to_owned(), video };
+        let id = conversation_id.to_owned();
+        let button = match group {
+            _ if hidden => None,
+            false => Some(("Call Back", Press::Call { conversation: id, video })),
+            // It's still going on without them.
+            true => (!ui.calls.busy() && ui.client.ongoing_calls().is_ok_and(|calls| calls.contains_key(&id)))
+                .then_some(("Join", Press::Join(id))),
+        };
         self.show(Card {
             tag: missed_tag(conversation_id),
             kind: Kind::MissedCall,
@@ -564,7 +568,7 @@ impl Notifications {
                 .flatten(),
             photo: None,
             open: Press::Open(conversation_id.to_owned()),
-            buttons: if hidden || group { Vec::new() } else { vec![("Call Back", back)] },
+            buttons: button.into_iter().collect(),
             reply: (!hidden && !group).then(|| (conversation_id.to_owned(), conversation.title.clone())),
             news: true,
             sound: self.may_sound(ui, true),
