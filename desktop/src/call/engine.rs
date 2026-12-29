@@ -14,6 +14,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use anyhow::Context as _;
 use futures_util::StreamExt;
 use livekit::{
     SimulateScenario,
@@ -44,7 +45,7 @@ use tether_core::{
         voices::{self, Asks, Told, Voice, Voices},
     },
 };
-use tokio::sync::Notify;
+use tokio::sync::{Notify, watch};
 
 use super::volume;
 use crate::microphone;
@@ -388,6 +389,19 @@ impl Switches {
     }
 }
 
+/// Leaves the room again if joining it doesn't get to the end: someone hung up
+/// meanwhile, or it took too long. A room that's only dropped stays connected,
+/// with the microphone on.
+struct Joining(Option<Room>);
+
+impl Drop for Joining {
+    fn drop(&mut self) {
+        if let Some(room) = self.0.take() {
+            crate::rt::runtime().spawn(async move { drop(room.close().await) });
+        }
+    }
+}
+
 pub struct Engine {
     room: Room,
     key_provider: KeyProvider,
@@ -455,6 +469,10 @@ struct Renewal {
 /// If it hears of both at once, it takes that for no change at all.
 const LET_GO: Duration = Duration::from_millis(500);
 
+/// How long the server's address may take once the call is connected. Another
+/// lookup of the same name is over by then.
+const ADDRESS_WITHIN: Duration = Duration::from_millis(100);
+
 /// Test rigs without sound hardware send a tone and log what they hear.
 fn test_audio() -> bool {
     std::env::var_os("TETHER_TEST_AUDIO").is_some()
@@ -466,6 +484,8 @@ impl Engine {
         switches: Arc<Switches>,
     ) -> anyhow::Result<(Arc<Self>, async_channel::Receiver<Update>)> {
         let began = Instant::now();
+        let url = join.url.clone();
+        let server = tokio::spawn(async move { network::server(&url).await });
         let full_speed = FullSpeed::keep();
         priority::put_sound_first();
         // The microphone and speakers go through WebRTC's own audio device
@@ -533,9 +553,12 @@ impl Engine {
             let options = opus(TrackSource::Microphone, in_stereo, voices::AT_FIRST);
             (LocalTrack::Audio(track), options)
         }));
-        let (room, server) = tokio::join!(Room::connect(&join.url, &join.token, options), network::server(&join.url));
-        let (room, events) = room?;
+        let (room, events) = Room::connect(&join.url, &join.token, options).await?;
+        let mut joining = Joining(Some(room));
         tracing::info!("sound devices after {} ms, connected after {}", sound.as_millis(), began.elapsed().as_millis());
+        // Its address is only needed to know this network again.
+        let server = tokio::time::timeout(ADDRESS_WITHIN, server).await.ok().and_then(Result::ok).unwrap_or_default();
+        let room = joining.0.take().context("no room")?;
 
         let (sender, receiver) = async_channel::unbounded();
         let now = Instant::now();
@@ -683,6 +706,7 @@ impl Engine {
                                 // Not in between: they may be deafening themselves right now.
                                 let mut sounds = self.sounds.lock().unwrap();
                                 audio.rtc_track().set_volume(self.level(&identity, screen));
+                                audio.enable();
                                 let voice = (!screen).then(|| loud::Listening::to(audio.rtc_track()));
                                 sounds.push(Incoming {
                                     identity: identity.clone(),
@@ -1621,6 +1645,8 @@ impl Engine {
     /// Keeps the pictures from taking more than the connection has, and then
     /// the voices.
     async fn leave_room_for_voices(self: Arc<Self>, mut line: Line, mut voices: Voices, server: Vec<SocketAddr>) {
+        let (word, words) = watch::channel(Vec::new());
+        tokio::spawn(say(self.room.local_participant(), words));
         loop {
             // While all is well it's enough to look now and then.
             for _ in 0..3 {
@@ -1661,7 +1687,7 @@ impl Engine {
                 tracing::info!("{note}");
             }
             *KNOWN.lock().unwrap() = Some((network::way_to(&server), line.known(now), voices.known(now)));
-            self.agree_on_voices(&voices, now).await;
+            self.agree_on_voices(&voices, &word, now);
             let Some((most, state)) = changed else { continue };
             tracing::info!(?most, "the connection: {state}");
             let before = std::mem::replace(&mut *self.most.lock().unwrap(), most);
@@ -1678,7 +1704,7 @@ impl Engine {
 
     /// One's own voice as big as there's room for everywhere, and the others'
     /// as big as there's room for here.
-    async fn agree_on_voices(&self, voices: &Voices, now: Instant) {
+    fn agree_on_voices(&self, voices: &Voices, says: &watch::Sender<Vec<u8>>, now: Instant) {
         // Nothing can be said while the connection is being got back.
         if self.room.connection_state() != ConnectionState::Connected {
             return;
@@ -1690,15 +1716,8 @@ impl Engine {
             (asks.size(&others, now), asks.say(voices.theirs(), &others, now))
         };
         self.send_sounds(size);
-        if let Some(payload) = word {
-            let packet =
-                DataPacket { payload, topic: Some(voices::TOPIC.into()), reliable: true, ..Default::default() };
-            let ourselves = self.room.local_participant();
-            match tokio::time::timeout(SAID_WITHIN, ourselves.publish_data(packet)).await {
-                Ok(Ok(())) => {}
-                Ok(Err(error)) => tracing::warn!("asking for voices of another size: {error}"),
-                Err(_) => tracing::warn!("asking for voices of another size took too long"),
-            }
+        if let Some(word) = word {
+            says.send_replace(word);
         }
     }
 
@@ -1970,6 +1989,20 @@ fn seen(before: &InboundRtpStats, now: &InboundRtpStats, time: Duration) -> Opti
         now.freeze_count.saturating_sub(before.freeze_count),
         now.pli_count.saturating_sub(before.pli_count),
     ))
+}
+
+/// Says to everybody in the call how big their voices may be, the newest word
+/// first. One that takes too long isn't waited for: it's said again anyway.
+async fn say(ourselves: LocalParticipant, mut words: watch::Receiver<Vec<u8>>) {
+    while words.changed().await.is_ok() {
+        let payload = words.borrow_and_update().clone();
+        let packet = DataPacket { payload, topic: Some(voices::TOPIC.into()), reliable: true, ..Default::default() };
+        match tokio::time::timeout(SAID_WITHIN, ourselves.publish_data(packet)).await {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => tracing::warn!("asking for voices of another size: {error}"),
+            Err(_) => tracing::warn!("asking for voices of another size took too long"),
+        }
+    }
 }
 
 /// What your own voice is like, every so often, for the log.

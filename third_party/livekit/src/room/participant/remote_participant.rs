@@ -224,7 +224,10 @@ impl RemoteParticipant {
             });
 
             self.add_publication_inner(TrackPublication::Remote(remote_publication.clone()));
-            track.enable();
+            // Tether: it switches a sound on by itself, once that has its volume.
+            if matches!(track, RemoteTrack::Video(_)) {
+                track.enable();
+            }
 
             remote_publication.set_track(Some(track)); // This will fire TrackSubscribed on the
                                                        // publication

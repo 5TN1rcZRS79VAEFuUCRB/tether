@@ -246,8 +246,7 @@ struct State {
     line: Line,
     voices: Voices,
     asks: Asks,
-    /// One's own sound, by its id.
-    sound: Option<(String, Told)>,
+    sound: Option<Own>,
     /// Everybody else, by identity.
     others: Vec<String>,
     /// To save data.
@@ -274,6 +273,17 @@ struct Track {
     /// have come.
     tries: u32,
     coming: Option<Coming>,
+}
+
+/// One's own sound, as long as it goes out by this id.
+struct Own {
+    id: String,
+    told: Told,
+    /// How many packets it had sent when it was counted last.
+    counted: u64,
+    /// It was told another size since: iPhones only count once a second, so the
+    /// next count may still be from before that.
+    waits: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -404,17 +414,28 @@ impl State {
     /// What to tell WebRTC, if it's to go out in another size from now on.
     fn resize(&mut self, now: Instant) -> Option<u32> {
         let size = self.size(now);
-        self.sound.as_mut()?.1.want(size)
+        let own = self.sound.as_mut()?;
+        let tell = own.told.want(size);
+        own.waits |= tell.is_some();
+        tell
     }
 
     /// What to tell WebRTC, if it has made something else of the last size.
     fn correct(&mut self, sound: &CallSound) -> Option<u32> {
         if sound.id.is_empty() {
             self.sound = None;
-        } else if self.sound.as_ref().is_none_or(|(id, _)| *id != sound.id) {
-            self.sound = Some((sound.id.clone(), Told::new(sound.published)));
+        } else if self.sound.as_ref().is_none_or(|own| own.id != sound.id) {
+            let told = Told::new(sound.published);
+            self.sound = Some(Own { id: sound.id.clone(), told, counted: 0, waits: false });
         }
-        self.sound.as_mut()?.1.has(sound.target_bitrate)
+        let own = self.sound.as_mut()?;
+        let anew = std::mem::replace(&mut own.counted, sound.packets_sent) != sound.packets_sent;
+        if !anew || std::mem::take(&mut own.waits) {
+            return None;
+        }
+        let tell = own.told.has(sound.target_bitrate);
+        own.waits = tell.is_some();
+        tell
     }
 
     fn shown(&mut self, id: &str, side: u32, now: Instant) -> Option<CallAsk> {
@@ -613,6 +634,8 @@ mod tests {
         /// What WebRTC was told for the own sound. It takes 8 kbit/s off, except
         /// from what it was published with.
         told: u32,
+        /// At every so many looks it's counted what the own sound has.
+        counted_every: u32,
         /// The screen's packets come, but not from the encoder.
         blocked: bool,
         /// How long what comes has to wait, in seconds.
@@ -651,6 +674,7 @@ mod tests {
                 asked: 1.0,
                 word: 64,
                 told: 0,
+                counted_every: 1,
                 blocked: false,
                 waits: 0.0,
                 looks: 0,
@@ -703,8 +727,9 @@ mod tests {
             }
             self.connection.responses_received += u64::from(self.looks.is_multiple_of(5));
             self.connection.current_round_trip_time = 0.03 + self.waits;
-            if let Some(own) = &mut self.connection.sound {
-                own.packets_sent += 25;
+            let counted = self.looks.is_multiple_of(self.counted_every);
+            if let Some(own) = self.connection.sound.as_mut().filter(|_| counted) {
+                own.packets_sent += 25 * u64::from(self.counted_every);
                 own.target_bitrate = if self.told == 0 { own.published } else { self.told - 8_000 };
             }
             let care = self.state.look(&self.connection, &[self.voice.clone(), self.screen.clone()], self.now);
@@ -869,6 +894,23 @@ mod tests {
         CallWord { topic: voices::TOPIC.into(), payload: format!("{{\"voice\": {kilobits}}}").into_bytes() }
     }
 
+    /// iPhones count only once a second what the own sound has, and it's looked at
+    /// twice. What was counted before it was told another size says nothing.
+    #[test]
+    fn the_own_voice_settles_although_its_counted_late() {
+        for counted_every in [1, 2] {
+            let mut call = Call { counted_every, ..Call::new("counted late") };
+            call.asks(60);
+            for kilobits in [20, 64, 12, 32] {
+                call.told = call.state.heard("alba", &word(kilobits), call.now).unwrap();
+                call.asks(5);
+                let sizes: Vec<_> = (0..20).map(|_| call.look()).map(|care| (care.sound, kilobits)).collect();
+                assert_eq!(sizes, [(None, kilobits); 20], "counted at every {counted_every} looks");
+                assert_eq!(call.own(), kilobits * 1000);
+            }
+        }
+    }
+
     #[test]
     fn the_own_voice_is_as_big_as_the_others_have_room_for() {
         let mut call = Call::new("their room");
@@ -910,13 +952,21 @@ mod tests {
     #[test]
     fn the_own_voice_gets_the_right_size_whatever_webrtc_takes_off() {
         let mut call = Call::new("taken off");
-        let own =
-            |has: u32| CallSound { id: "own".into(), published: 20_000, target_bitrate: has, ..Default::default() };
+        let mut packets = 0;
+        let mut own = |has: u32| {
+            packets += 25;
+            let sound = CallSound { id: "own".into(), published: 20_000, packets_sent: packets, ..Default::default() };
+            CallSound { target_bitrate: has, ..sound }
+        };
         assert_eq!(call.state.correct(&own(0)), None, "it isn't known yet");
         assert_eq!(call.state.correct(&own(20_000)), None);
         call.state.asks.mine = voices::Voice::Whole;
         assert_eq!(call.state.resize(call.now), Some(WHOLE_SOUND + 8_000));
-        assert_eq!(call.state.correct(&own(WHOLE_SOUND + 8_000 - 19_200)), Some(WHOLE_SOUND + 19_200));
+        assert_eq!(call.state.correct(&own(20_000)), None, "that may have been counted before");
+        let taken_off = own(WHOLE_SOUND + 8_000 - 19_200);
+        assert_eq!(call.state.correct(&taken_off), Some(WHOLE_SOUND + 19_200));
+        assert_eq!(call.state.correct(&taken_off), None, "it hasn't been counted anew");
+        assert_eq!(call.state.correct(&own(WHOLE_SOUND + 8_000 - 19_200)), None);
         assert_eq!(call.state.correct(&own(WHOLE_SOUND)), None);
         // It's been published again, with what `CallWatch::sound` said.
         let again = CallSound { id: "again".into(), published: WHOLE_SOUND, ..own(WHOLE_SOUND) };

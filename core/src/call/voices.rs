@@ -277,12 +277,16 @@ struct Way {
 
 impl Way {
     /// `known`: what the last call has ended with.
-    fn new(known: Option<Voice>, now: Instant) -> Self {
-        // Whatever is bigger was too much then. Whole ones wait as long on a
-        // line that nobody knows: medium ones are nearly as good.
-        let works = known.unwrap_or(Voice::Medium);
-        let failed = Voice::ALL.map(|size| usize::from(size > works));
-        Self { size: known.unwrap_or(AT_FIRST), full: 0, well: now, tried: None, back: None, failed }
+    fn new(known: Option<Learnt>, now: Instant) -> Self {
+        // Whole ones wait on a line that nobody knows as if they had been too
+        // much: medium ones are nearly as good.
+        let Learnt { size, failed } = known
+            .unwrap_or(Learnt { size: AT_FIRST, failed: Voice::ALL.map(|size| usize::from(size == Voice::Whole)) });
+        Self { size, full: 0, well: now, tried: None, back: None, failed }
+    }
+
+    fn learnt(&self) -> Learnt {
+        Learnt { size: self.size, failed: self.failed.map(|times| times.min(1)) }
     }
 
     /// Whether the size is another one from now on. When they aren't `alone`, it
@@ -334,12 +338,20 @@ impl Way {
     }
 }
 
+/// What a call has learnt about one way of the line: how big the voices were in
+/// the end, and which sizes were too much.
+#[derive(Clone, Copy, Debug)]
+struct Learnt {
+    size: Voice,
+    failed: [usize; Voice::ALL.len()],
+}
+
 /// What a call has learnt about the line.
 #[derive(Clone, Copy, Debug)]
 pub struct Known {
     at: Instant,
-    here: Voice,
-    there: Voice,
+    here: Learnt,
+    there: Learnt,
 }
 
 /// Looks after the voices, twice a second.
@@ -366,8 +378,8 @@ pub struct Voices {
 
 impl Voices {
     pub fn new(known: Option<Known>, now: Instant) -> Self {
-        let known = |way: fn(&Known) -> Voice| {
-            known.filter(|known| way(known) == Voice::Whole || now - known.at < KNOWN_FOR).map(|known| way(&known))
+        let known = |way: fn(&Known) -> Learnt| {
+            known.filter(|known| way(known).size == Voice::Whole || now - known.at < KNOWN_FOR).map(|known| way(&known))
         };
         Self {
             counted_every: 0.0,
@@ -397,7 +409,7 @@ impl Voices {
     }
 
     pub fn known(&self, now: Instant) -> Known {
-        Known { at: now, here: self.here.size, there: self.there.size }
+        Known { at: now, here: self.here.learnt(), there: self.there.learnt() }
     }
 
     /// Everything has come in time for a while: looking now and then is enough.
@@ -531,6 +543,11 @@ pub const TOPIC: &str = "tether.voice";
 /// lost their connection. And forgotten if it isn't said any more.
 const SAY_EVERY: Duration = Duration::from_secs(10);
 const HEARD_FOR: Duration = Duration::from_secs(35);
+/// What's new is said a few times. It can get lost while somebody is only just
+/// coming: the way for it isn't open yet, nobody knows them yet, or everyone is
+/// getting a new key.
+const SAY_NEWS_EVERY: Duration = Duration::from_secs(2);
+const NEWS_FOR: Duration = Duration::from_secs(8);
 
 /// What everyone in the call asks the others for.
 #[derive(Default)]
@@ -541,8 +558,10 @@ pub struct Asks {
     /// Since when each of the others has been there.
     here: HashMap<String, Instant>,
     said: Voice,
-    /// When, and to whom.
-    last: Option<(Instant, Vec<String>)>,
+    told: Vec<String>,
+    /// When that was new, and when it was said last.
+    first: Option<Instant>,
+    last: Option<Instant>,
 }
 
 impl Asks {
@@ -571,17 +590,21 @@ impl Asks {
     /// What to say to everybody now, if anything, when voices of this size are
     /// wanted. Whoever has just come is told in any case.
     pub fn say(&mut self, wanted: Voice, others: &[String], now: Instant) -> Option<Vec<u8>> {
-        if others.is_empty() {
+        self.told.retain(|who| others.contains(who));
+        let news = wanted != self.said || self.told.len() < others.len();
+        let since = |at: Option<Instant>| at.map_or(Duration::MAX, |at| now - at);
+        let again = match wanted {
+            _ if since(self.first) <= NEWS_FOR => SAY_NEWS_EVERY,
+            Voice::Whole => Duration::MAX,
+            _ => SAY_EVERY,
+        };
+        if others.is_empty() || !news && since(self.last) < again {
             return None;
         }
-        let news = self.last.as_ref().is_none_or(|(at, to)| {
-            let again = wanted != Voice::Whole && now - *at >= SAY_EVERY;
-            wanted != self.said || again || others.iter().any(|other| !to.contains(other))
-        });
-        if !news {
-            return None;
+        if news {
+            self.first = Some(now);
         }
-        (self.said, self.last) = (wanted, Some((now, others.to_vec())));
+        (self.said, self.told, self.last) = (wanted, others.to_vec(), Some(now));
         serde_json::to_vec(&Ask { voice: wanted.bits(64) }).ok()
     }
 }
@@ -705,7 +728,7 @@ mod tests {
             let came = Stream { sound: true, ..Stream::default() };
             Self {
                 // From the last call.
-                voices: Voices::new(Some(Known { at: now, here: Whole, there: Whole }), now),
+                voices: Voices::new(Some(known_at(now, Whole, Whole)), now),
                 iphone: false,
                 now,
                 steps: 0,
@@ -811,6 +834,15 @@ mod tests {
 
     use Voice::{Least, Medium, Small, Whole};
 
+    /// Whatever is bigger was too much.
+    fn learnt(size: Voice) -> Learnt {
+        Learnt { size, failed: Voice::ALL.map(|other| usize::from(other > size)) }
+    }
+
+    fn known_at(at: Instant, here: Voice, there: Voice) -> Known {
+        Known { at, here: learnt(here), there: learnt(there) }
+    }
+
     fn seen(late: f64, lost: f64) -> Seen {
         Seen { late: [late; 2], lost }
     }
@@ -854,7 +886,7 @@ mod tests {
         // A good line will be one tomorrow, a slow one may have been slow for an hour.
         let (now, later) = (Instant::now(), Instant::now() + 40 * KNOWN_FOR);
         let sizes = |here, there, now| {
-            let voices = Voices::new(Some(Known { at: later - 40 * KNOWN_FOR, here, there }), now);
+            let voices = Voices::new(Some(known_at(later - 40 * KNOWN_FOR, here, there)), now);
             [voices.theirs(), voices.mine()]
         };
         assert_eq!(sizes(Small, Whole, now), [Small, Whole]);
@@ -989,7 +1021,7 @@ mod tests {
     #[test]
     fn an_answer_may_have_waited_with_the_voices() {
         let start = Instant::now();
-        let mut voices = Voices::new(Some(Known { at: start, here: Whole, there: Small }), start);
+        let mut voices = Voices::new(Some(known_at(start, Whole, Small)), start);
         let mut packets = 0;
         let mut look = |number: u32, came, took| {
             packets += came;
@@ -1019,7 +1051,7 @@ mod tests {
     fn a_line_may_stand_still_for_a_moment_once_a_size_has_worked() {
         let (now, well, late) = (Instant::now(), seen(0.0, 0.0), seen(200.0, 0.0));
         let sizes = |seen: &[(u64, Seen)]| {
-            let mut way = Way::new(Some(Medium), now);
+            let mut way = Way::new(Some(learnt(Medium)), now);
             let size = |(seconds, seen): &(u64, Seen)| {
                 way.look(seen, true, Whole, now + Duration::from_secs(*seconds));
                 way.size
@@ -1033,7 +1065,7 @@ mod tests {
     #[test]
     fn what_works_says_nothing_about_bigger_ones() {
         let (now, well) = (Instant::now(), seen(0.0, 0.0));
-        let mut way = Way::new(Some(Least), now);
+        let mut way = Way::new(Some(learnt(Least)), now);
         let sizes = [39, 40, 60, 79, 80].map(|seconds| {
             way.look(&well, true, Whole, now + Duration::from_secs(seconds));
             way.size
@@ -1045,7 +1077,7 @@ mod tests {
     fn a_try_in_vain_doesnt_cost_much() {
         let (now, well, late) = (Instant::now(), seen(0.0, 0.0), seen(100.0, 0.0));
         let sizes = |size, seen: &[(u64, Seen)]| {
-            let mut way = Way::new(Some(size), now);
+            let mut way = Way::new(Some(learnt(size)), now);
             let size = |(half_seconds, seen): &(u64, Seen)| {
                 way.look(seen, true, Whole, now + Duration::from_millis(500 * half_seconds));
                 way.size
@@ -1312,10 +1344,38 @@ mod tests {
         assert_eq!([next.theirs(), next.mine()], [Small, Whole]);
     }
 
+    /// Nobody has answered, or it was over as soon as somebody did. So the next
+    /// one does as well as the first on a line that nobody knows.
+    #[test]
+    fn a_call_in_which_nothing_was_learnt_doesnt_hold_the_next_one_up() {
+        // After how many looks theirs are medium and whole, and one's own.
+        let after = |known| {
+            let mut next = Call::new(5e6, 5e6);
+            next.voices = Voices::new(known, next.now);
+            let sizes = next.run(100);
+            let first = |way: usize, size| sizes.iter().position(|sizes| sizes[way] >= size).unwrap();
+            [first(0, Medium), first(0, Whole), first(1, Medium), first(1, Whole)]
+        };
+        let unknown = after(None);
+        for (rings, talk) in [(3, 0), (30, 0), (60, 0), (0, 3), (30, 3)] {
+            let mut call = Call::new(5e6, 5e6);
+            call.voices = Voices::new(None, call.now);
+            call.others[0].left = true;
+            call.run(rings);
+            call.others[0].left = false;
+            call.run(talk);
+            let after = after(Some(call.voices.known(call.now)));
+            assert!(
+                after.iter().zip(unknown).all(|(after, unknown)| *after <= unknown),
+                "it rang for {rings} s, then {talk} s: {after:?}, and {unknown:?} on a line that nobody knows"
+            );
+        }
+    }
+
     #[test]
     fn the_least_isnt_made_bigger_by_a_loss() {
         let (now, seen) = (Instant::now(), seen(0.0, 0.2));
-        let mut way = Way::new(Some(Least), now);
+        let mut way = Way::new(Some(learnt(Least)), now);
         assert!(!(1..10).any(|look| way.look(&seen, true, Whole, now + look * LOOK_EVERY)));
     }
 
@@ -1457,20 +1517,24 @@ mod tests {
     }
 
     #[test]
-    fn its_said_once_and_again_while_its_needed() {
+    fn its_said_again_while_its_new_and_while_its_needed() {
         let (mut asks, now) = (Asks::default(), Instant::now());
         let (nobody, bob, both) = (people(&[]), people(&["bob"]), people(&["bob", "kim"]));
-        let after = |seconds| now + Duration::from_secs(seconds);
-        assert!(asks.say(Small, &nobody, now).is_none());
-        assert!(asks.say(Small, &bob, now).is_some());
-        assert!(asks.say(Small, &bob, after(9)).is_none());
-        assert!(asks.say(Small, &bob, after(10)).is_some());
-        assert!(asks.say(Small, &both, after(11)).is_some(), "kim hasn't heard it");
-        assert!(asks.say(Small, &bob, after(12)).is_none());
-        assert!(asks.say(Least, &bob, after(13)).is_some());
-        assert!(asks.say(Whole, &bob, after(14)).is_some());
-        assert!(asks.say(Whole, &bob, after(40)).is_none());
-        assert!(asks.say(Whole, &both, after(41)).is_some(), "kim waits for a word");
-        assert!(asks.say(Whole, &bob, after(42)).is_none());
+        // When it's said, looking twice a second.
+        let mut said = |wanted, others: &[String], from: u64, to: u64| -> Vec<f64> {
+            let looks = (from * 2..to * 2).map(|look| look as f64 / 2.0);
+            looks.filter(|at| asks.say(wanted, others, now + Duration::from_secs_f64(*at)).is_some()).collect()
+        };
+        assert!(said(Small, &nobody, 0, 5).is_empty());
+        assert_eq!(said(Small, &bob, 5, 40), [5.0, 7.0, 9.0, 11.0, 13.0, 23.0, 33.0]);
+        // It's new for kim, and for whoever comes back.
+        assert_eq!(said(Small, &both, 40, 60), [40.0, 42.0, 44.0, 46.0, 48.0, 58.0]);
+        assert_eq!(said(Small, &bob, 60, 70), [68.0]);
+        assert_eq!(said(Small, &both, 70, 72), [70.0]);
+        assert_eq!(said(Least, &both, 72, 73), [72.0]);
+        // Whole ones are what everybody sends who hears nothing.
+        assert_eq!(said(Whole, &both, 73, 200), [73.0, 75.0, 77.0, 79.0, 81.0]);
+        assert!(said(Whole, &bob, 200, 201).is_empty());
+        assert_eq!(said(Whole, &both, 201, 202), [201.0]);
     }
 }
