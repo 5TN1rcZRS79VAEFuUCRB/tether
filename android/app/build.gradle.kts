@@ -200,8 +200,54 @@ abstract class OrderSizes : AsmClassVisitorFactory<InstrumentationParameters.Non
         }
 }
 
+// LiveKit tells calls/Arriving.kt of whatever is about to come in, and gets
+// what decrypts it from there.
+abstract class DecryptEarly : AsmClassVisitorFactory<InstrumentationParameters.None> {
+    override fun isInstrumentable(classData: ClassData) =
+        classData.className == "io.livekit.android.room.Room" || classData.className == "io.livekit.android.e2ee.E2EEManager"
+
+    override fun createClassVisitor(classContext: ClassContext, nextClassVisitor: ClassVisitor): ClassVisitor =
+        object : ClassVisitor(Opcodes.ASM9, nextClassVisitor) {
+            private val arriving = "xyz/t3500000/tether/calls/Arriving"
+            private var changed = 0
+
+            override fun visitMethod(
+                access: Int, name: String, descriptor: String, signature: String?, exceptions: Array<out String>?,
+            ): MethodVisitor =
+                object : MethodVisitor(Opcodes.ASM9, super.visitMethod(access, name, descriptor, signature, exceptions)) {
+                    override fun visitCode() {
+                        super.visitCode()
+                        if (name != "onAddTrack") return
+                        changed++
+                        super.visitVarInsn(Opcodes.ALOAD, 0)
+                        super.visitVarInsn(Opcodes.ALOAD, 1)
+                        super.visitMethodInsn(
+                            Opcodes.INVOKESTATIC, arriving, "begins",
+                            "(Lio/livekit/android/room/Room;Llivekit/org/webrtc/RtpReceiver;)V", false,
+                        )
+                    }
+
+                    override fun visitMethodInsn(
+                        opcode: Int, owner: String, name: String, descriptor: String, isInterface: Boolean,
+                    ) {
+                        if (name != "createFrameCryptorForRtpReceiver") {
+                            return super.visitMethodInsn(opcode, owner, name, descriptor, isInterface)
+                        }
+                        changed++
+                        super.visitMethodInsn(opcode, arriving, "decryptor", descriptor, false)
+                    }
+                }
+
+            override fun visitEnd() {
+                check(changed == 1) { "LiveKit decrypts what arrives in another way now: look at DecryptEarly again" }
+                super.visitEnd()
+            }
+        }
+}
+
 androidComponents.onVariants { variant ->
     variant.instrumentation.transformClassesWith(OrderSizes::class.java, InstrumentationScope.ALL) {}
+    variant.instrumentation.transformClassesWith(DecryptEarly::class.java, InstrumentationScope.ALL) {}
 }
 
 dependencies {
