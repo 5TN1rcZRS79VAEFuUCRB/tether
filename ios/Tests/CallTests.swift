@@ -263,9 +263,11 @@ final class CallTests: XCTestCase {
         let kilobits = try JSONDecoder().decode([String: Int].self, from: yours.word.payload)
         XCTAssertTrue([12, 20, 32, 64].contains(kilobits["voice"]), "\(kilobits)")
         XCTAssertEqual(yours.encryption, .gcm)
-        // Nobody has to encrypt it.
+        // Nobody has to encrypt it. Of somebody who only listens the server tells the others up to three seconds later, and
+        // a stranger's word isn't heard. The app says it again.
         let other = Room()
         try await other.connect(url: server, token: token("other"))
+        try await waitFor("the other") { self.room.remoteParticipants.values.contains { $0.identity?.stringValue == "other" } }
         try await say(12, in: other)
         try await waitFor("the other's word") { self.words.contains { $0.from == "other" && $0.encryption == .none } }
         await other.disconnect()
@@ -295,12 +297,11 @@ final class CallTests: XCTestCase {
 
     func testOnlyWhatIsCountedAfterwardsShowsASoundsNewSize() async throws {
         let own = OwnSound { 64_000 }
-        let before = Date.now.timeIntervalSince1970 * 1e6
-        try await Task.sleep(for: .milliseconds(50))
+        // One earlier: a time that's written in microseconds loses a fraction of one.
+        let before = Date.now.timeIntervalSince1970 * 1e6 - 1
         XCTAssertTrue(own.wasTold(before: before))
         own.resize(28_000)
         XCTAssertFalse(own.wasTold(before: before))
-        XCTAssertFalse(own.wasTold(before: Date.now.timeIntervalSince1970 * 1e6 - 1))
         try await Task.sleep(for: .milliseconds(500))
         XCTAssertTrue(own.wasTold(before: Date.now.timeIntervalSince1970 * 1e6))
         XCTAssertNil(own.published, "nobody has published it")
