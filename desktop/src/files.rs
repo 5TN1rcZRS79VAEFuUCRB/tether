@@ -355,7 +355,14 @@ fn said_saved(ui: &Rc<Ui>, text: &str, path: PathBuf) {
 
 /// Only the name: what came in a message mustn't point anywhere else.
 fn plain_name(name: &str) -> &str {
-    let last = name.rsplit(['/', '\\']).next().unwrap_or_default();
+    last_part(name, cfg!(windows))
+}
+
+/// On Windows, "C:a.dll" isn't in the folder it's put together with, but in
+/// the one that Tether was started in.
+fn last_part(name: &str, windows: bool) -> &str {
+    let ends = |character| matches!(character, '/' | '\\') || (windows && character == ':');
+    let last = name.rsplit(ends).next().unwrap_or_default();
     if matches!(last, "" | "." | "..") { "file" } else { last }
 }
 
@@ -485,6 +492,14 @@ mod tests {
         assert_eq!(free_name(&folder, "..\\..\\boot.ini"), folder.join("boot.ini"));
         assert_eq!(free_name(&folder, ".."), folder.join("file"));
         std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn a_drive_isnt_part_of_a_name() {
+        assert_eq!(last_part("C:a.dll", true), "a.dll");
+        assert_eq!(last_part("a.txt:b", true), "b");
+        assert_eq!(last_part("C:", true), "file");
+        assert_eq!(last_part("Today, 12:30.png", false), "Today, 12:30.png");
     }
 
     #[test]
