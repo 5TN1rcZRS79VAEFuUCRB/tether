@@ -626,6 +626,18 @@ impl Client {
                     events.push(Event::ConversationsChanged);
                     return Ok(());
                 }
+                // Whoever changed the group didn't know yet that this account
+                // is leaving, and asking to be taken out only counts until the
+                // next change: ask again.
+                let left = connection
+                    .query_row("SELECT state FROM conversations WHERE group_id = ?1", params![item.group_id], |row| {
+                        row.get::<_, String>(0)
+                    })
+                    .optional()?
+                    .is_some_and(|state| state == "left");
+                if left && !todo::is_there(connection, Task::Leave, &item.group_id, "")? {
+                    todo::for_group(connection, Task::Leave, &item.group_id)?;
+                }
                 let (came, went) = crate::behind::came_and_went(connection, &group, &before, item.server_time)?;
                 let time = item.server_time.to_string();
                 for user in &came {

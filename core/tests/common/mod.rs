@@ -195,7 +195,14 @@ pub enum Lost {
     Reply,
     /// The connection breaks halfway through the answer.
     Rest,
+    /// It gets to the server twice; the answer to the first comes back.
+    Twice,
+    /// The same, but it's the answer to the second.
+    Again,
 }
+
+/// Says what becomes of a request, by its path. `None`: it goes through.
+pub type Decide = std::sync::Arc<dyn Fn(&str) -> Option<Lost> + Send + Sync>;
 
 /// A bad connection: passes requests on to the server, except those told to
 /// go missing.
@@ -212,6 +219,7 @@ pub struct BadConnection {
     older: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// How many seconds the server's clock is behind.
     behind: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    decide: std::sync::Arc<std::sync::Mutex<Option<Decide>>>,
 }
 
 /// An answer, dated by a clock that's so many seconds behind.
@@ -243,6 +251,7 @@ impl BadConnection {
             asked: Default::default(),
             older: Default::default(),
             behind: Default::default(),
+            decide: Default::default(),
         };
         let (this, upstream) = (connection.clone(), server.url.trim_start_matches("http://").to_owned());
         tokio::spawn(async move {
@@ -290,6 +299,11 @@ impl BadConnection {
         self.behind.store(seconds, std::sync::atomic::Ordering::SeqCst);
     }
 
+    /// Have a function say what becomes of each request, before anything else.
+    pub fn set_decide(&self, decide: Decide) {
+        *self.decide.lock().unwrap() = Some(decide);
+    }
+
     /// How many bytes of answers have come through.
     pub fn sent(&self) -> usize {
         self.sent.load(std::sync::atomic::Ordering::SeqCst)
@@ -306,6 +320,10 @@ impl BadConnection {
     }
 
     fn fate(&self, path: &str) -> Option<Lost> {
+        let decide = self.decide.lock().unwrap().clone();
+        if let Some(fate) = decide.and_then(|decide| decide(path)) {
+            return Some(fate);
+        }
         if self.offline.load(std::sync::atomic::Ordering::SeqCst) {
             return Some(Lost::Request);
         }
@@ -374,11 +392,21 @@ impl BadConnection {
                 request[at..at + 6].copy_from_slice(b"\"what\"");
             }
         }
-        server.write_all(&request[..head_end - 2]).await.ok()?;
-        server.write_all(b"Connection: close\r\n\r\n").await.ok()?;
-        server.write_all(&request[head_end..]).await.ok()?;
         let mut reply = Vec::new();
-        server.read_to_end(&mut reply).await.ok()?;
+        let times = if matches!(fate, Some(Lost::Twice | Lost::Again)) { 2 } else { 1 };
+        for time in 0..times {
+            if time > 0 {
+                server = tokio::net::TcpStream::connect(upstream).await.ok()?;
+            }
+            server.write_all(&request[..head_end - 2]).await.ok()?;
+            server.write_all(b"Connection: close\r\n\r\n").await.ok()?;
+            server.write_all(&request[head_end..]).await.ok()?;
+            let mut answer = Vec::new();
+            server.read_to_end(&mut answer).await.ok()?;
+            if time == 0 || fate == Some(Lost::Again) {
+                reply = answer;
+            }
+        }
         let behind = self.behind.load(std::sync::atomic::Ordering::SeqCst);
         if behind > 0 {
             reply = dated(&reply, behind);

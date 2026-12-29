@@ -1,6 +1,6 @@
 mod common;
 
-use common::{fake_livekit, notices, server, sync_all, texts};
+use common::{BadConnection, fake_livekit, notices, server, sync_all, texts};
 use tether_core::{Client, ConversationKind, ConversationState, Error, Event, MessageBody, volume_of};
 
 #[tokio::test(flavor = "multi_thread")]
@@ -218,6 +218,45 @@ async fn racing_changes_both_land() {
     }
     let alice_texts = texts(&alice, &group);
     assert!(alice_texts.contains(&"bob: from bob".to_string()));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn leaving_lasts_when_the_group_changes_at_the_same_moment() {
+    let server = server("").await;
+    let connection = BadConnection::to(&server).await;
+    let alice = server.register_over(&connection, "alice", "laptop").await;
+    let bob = server.register("bob", "laptop").await;
+    let maya = server.register("maya", "phone").await;
+    let robin = server.register("robin", "phone").await;
+    let everyone = [&alice, &bob, &maya, &robin];
+    let group = alice.create_group("Friends", &["bob".into(), "maya".into()]).await.unwrap();
+    sync_all(&everyone).await;
+
+    // Maya leaves while Alice's device, which has just looked for news, is
+    // adding someone.
+    let leaving = std::sync::Mutex::new(Some((maya.clone(), group.clone(), tokio::runtime::Handle::current())));
+    connection.set_decide(std::sync::Arc::new(move |path| {
+        if path.ends_with("/commit")
+            && let Some((maya, group, runtime)) = leaving.lock().unwrap().take()
+        {
+            tokio::task::block_in_place(|| runtime.block_on(maya.leave(&group))).unwrap();
+        }
+        None
+    }));
+    alice.add_members(&group, &["robin".into()]).await.unwrap();
+    for _ in 0..3 {
+        sync_all(&everyone).await;
+    }
+    for client in [&alice, &bob, &robin] {
+        let members = client.conversation(&group).unwrap().members;
+        assert!(members.iter().all(|person| person.username != "maya"), "{members:?}");
+        assert_eq!(members.len(), 2, "{members:?}");
+    }
+    alice.send_text(&group, "just us").await.unwrap();
+    sync_all(&everyone).await;
+    assert_eq!(texts(&robin, &group), ["alice: just us"]);
+    assert!(texts(&maya, &group).is_empty());
+    assert_eq!(maya.conversation(&group).unwrap().state, ConversationState::Left);
 }
 
 #[tokio::test(flavor = "multi_thread")]
