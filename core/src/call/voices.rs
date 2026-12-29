@@ -1188,9 +1188,14 @@ mod tests {
             call.run(400);
             assert!(call.voices.calm(), "{only:?}: all is well again");
         }
-        (call.here.loses, call.there.loses) = (5, u32::MAX);
-        call.run(1);
-        assert!(!call.voices.calm(), "some gets lost");
+        for loses in [(5, u32::MAX), (u32::MAX, 5)] {
+            (call.here.loses, call.there.loses) = loses;
+            call.run(1);
+            assert!(!call.voices.calm(), "{loses:?}: some gets lost");
+            (call.here.loses, call.there.loses) = (u32::MAX, u32::MAX);
+            call.run(400);
+            assert!(call.voices.calm(), "{loses:?}: all is well again");
+        }
     }
 
     #[test]
@@ -1317,16 +1322,48 @@ mod tests {
         }
     }
 
+    /// Nor is somebody who has just been heard of, at any moment between two looks.
+    #[test]
+    fn whoever_begins_isnt_late() {
+        for (iphone, begins) in [false, true].into_iter().flat_map(|iphone| (0..50).map(move |begins| (iphone, begins)))
+        {
+            let mut call = Call::new(5e6, 5e6);
+            (call.iphone, call.announced) = (iphone, false);
+            call.others[0].muted = true;
+            call.wait(50 + begins);
+            call.others[0].muted = false;
+            assert!(all_whole(&call.run(10)), "{iphone} {begins}");
+        }
+    }
+
     /// Nobody knows how late somebody is who's muted, or has left.
     #[test]
     fn whoever_is_silent_doesnt_say_that_all_is_well() {
-        for left in [false, true] {
+        for (left, loses) in [(false, false), (true, false), (false, true), (true, true)] {
             let mut call = Call::with(2, 5e6, 5e6);
             call.run(20);
             (call.others[0].muted, call.others[0].left) = (!left, left);
             call.run(20);
-            call.here.room = 128e3;
-            assert!(call.run(5).last().is_some_and(|size| size[0] < Whole), "{left}");
+            (call.here.room, call.here.loses) = if loses { (5e6, 4) } else { (128e3, u32::MAX) };
+            assert!(call.run(5).last().is_some_and(|size| size[0] < Whole), "{left} {loses}");
+        }
+    }
+
+    #[test]
+    fn somebody_elses_slow_line_doesnt_hide_ones_own() {
+        for (here, iphone) in [(true, false), (false, false), (true, true), (false, true)] {
+            let mut call = Call::with(2, 5e6, 5e6);
+            call.iphone = iphone;
+            call.others[0].slow = 2;
+            call.run(20);
+            if here {
+                call.here.room = 200e3
+            } else {
+                call.there.room = 128e3
+            }
+            call.run(10);
+            let way = usize::from(!here);
+            assert!(share(&call.run(60), |size| size[way] == Whole) < 0.05, "{here} {iphone}");
         }
     }
 
@@ -1416,14 +1453,18 @@ mod tests {
 
     #[test]
     fn the_next_call_knows_that_its_slow() {
-        let mut call = Call::new(115e3, 115e3);
-        call.run(60);
-        let known = call.voices.known(call.now);
-        let mut next = Call::new(115e3, 115e3);
-        next.voices = Voices::new(Some(known), next.now);
-        let sizes = next.run(30);
-        assert_eq!(share(&sizes, |size| size.contains(&Whole)), 0.0, "{sizes:?}");
-        assert_eq!(next.bad, 0);
+        // However often bigger ones have been too much.
+        for seconds in [50, 700] {
+            let mut call = Call::new(115e3, 115e3);
+            call.run(seconds);
+            let known = call.voices.known(call.now);
+            let mut next = Call::new(115e3, 115e3);
+            next.voices = Voices::new(Some(known), next.now);
+            let sizes = next.run(60);
+            assert_eq!(share(&sizes[..70], |size| *size == [Small; 2]), 1.0, "{seconds}: {sizes:?}");
+            assert!(sizes[70..].iter().any(|size| size.contains(&Medium)), "{seconds}: it may be faster by now");
+            assert_eq!(next.bad, 0);
+        }
         // And for each way.
         let mut call = Call::new(115e3, 5e6);
         call.run(55);
