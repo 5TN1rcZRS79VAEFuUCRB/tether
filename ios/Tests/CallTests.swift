@@ -393,6 +393,36 @@ final class CallTests: XCTestCase {
         XCTAssertTrue(way.comes)
     }
 
+    /// Mobile data goes to sleep behind the front door, a cable is pulled, or it's another Wi-Fi.
+    func testAWayEndsWithItsAddress() {
+        var way = CallWay()
+        let both: [String: Set<String>] = ["en0": ["192.168.50.2"], "pdp_ip0": ["10.20.0.2"]]
+        let house: [String: Set<String>] = ["en0": ["192.168.50.2"]]
+        XCTAssertFalse(way.goesOverMobileData(both), "nobody knows")
+        XCTAssertFalse(way.ended(both))
+        way.counted("a", at: 1e6, from: ["203.0.113.7", "10.20.0.2"], received: 500)
+        XCTAssertTrue(way.goesOverMobileData(both))
+        XCTAssertFalse(way.ended(both))
+        XCTAssertFalse(way.ended([:]), "iOS didn't say")
+        XCTAssertTrue(way.ended(house))
+        XCTAssertFalse(way.ended(house), "just once")
+
+        way.counted("b", at: 2e6, from: ["192.168.50.2"], received: 500)
+        XCTAssertFalse(way.goesOverMobileData(both))
+        XCTAssertFalse(way.ended(house))
+        XCTAssertTrue(way.ended(["en0": ["10.1.1.9"]]), "another Wi-Fi")
+
+        way.counted("c", at: 3e6, from: ["203.0.113.5", "198.51.100.1"], received: 500)
+        XCTAssertFalse(way.ended(both), "none of a relay's addresses is the iPhone's")
+
+        // Connected anew.
+        way = CallWay(from: .now + 3)
+        way.counted("b", at: Date.now.timeIntervalSince1970 * 1e6, from: ["10.20.0.2"], received: 600)
+        XCTAssertFalse(way.goesOverMobileData(both), "that was before")
+        way.counted("d", at: (Date.now.timeIntervalSince1970 + 4) * 1e6, from: ["10.20.0.2"], received: 600)
+        XCTAssertTrue(way.goesOverMobileData(both))
+    }
+
     func testTheCallsWayIsKnown() async throws {
         try await talk()
         try await waitFor("what comes") {

@@ -652,6 +652,7 @@ final class Calls: NSObject {
     private func leaveRoom(_ call: Call) async {
         let room = call.room
         call.room = nil
+        call.incoming = nil
         call.recording = false
         call.filming = false
         call.refresh()
@@ -892,6 +893,7 @@ final class Calls: NSObject {
         // Who never got into someone else's call can't tell who's there.
         let alone = call.alone && (call.started || call.connected)
         call.over = true
+        call.incoming = nil
         call.stopListening()
         call.small.close()
         if active === call { active = nil }
