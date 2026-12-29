@@ -33,17 +33,19 @@ import io.livekit.android.audio.AudioSwitchHandler
 import io.livekit.android.e2ee.E2EEOptions
 import io.livekit.android.e2ee.E2EEState
 import io.livekit.android.events.DisconnectReason
+import io.livekit.android.events.ParticipantEvent
 import io.livekit.android.events.RoomEvent
 import io.livekit.android.events.collect
 import io.livekit.android.room.Room
 import io.livekit.android.room.participant.AudioTrackPublishDefaults
 import io.livekit.android.room.participant.VideoTrackPublishDefaults
-import io.livekit.android.room.track.CameraPosition
 import io.livekit.android.room.track.CustomVideoPreset
 import io.livekit.android.room.track.LocalAudioTrackOptions
+import io.livekit.android.room.track.LocalTrackPublication
 import io.livekit.android.room.track.LocalVideoTrack
 import io.livekit.android.room.track.RemoteTrackPublication
 import io.livekit.android.room.track.Track
+import io.livekit.android.room.track.TrackPublication
 import io.livekit.android.room.track.VideoCaptureParameter
 import io.livekit.android.room.track.VideoEncoding
 import io.livekit.android.room.track.screencapture.ScreenCaptureParams
@@ -56,6 +58,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import livekit.org.webrtc.PeerConnection
@@ -86,6 +89,7 @@ private const val REJOIN_TRY_SECONDS = 20L
 private const val JOIN_SECONDS = 20L
 /** Between muting and switching the microphone off. */
 private const val FADES_OUT_MILLISECONDS = 200L
+private const val SHARE_LOST = "Screen sharing stopped: the call's connection was lost."
 /** The notification Android shows while the screen is shared. */
 private const val SCREEN_NOTIFICATION = 2
 
@@ -346,7 +350,10 @@ class Calls(private val app: Application, val tether: Tether, private val scope:
         call.keys = keys
         call.room = room
         val connection = connection()
-        call.incoming = Incoming(app, scope, call, room, connection)
+        call.incoming = Incoming(app, scope, call, room, connection, quiet = { quiet(call, it) }) {
+            Log.i("Tether", "nothing gets through any more, and LiveKit doesn't notice")
+            scope.launch { rejoin(call) }
+        }
         call.volume = volume
         if (call.over) {
             room.release()
@@ -358,21 +365,25 @@ class Calls(private val app: Application, val tether: Tether, private val scope:
                 .onFailure { Log.w("Tether", "couldn't read the volumes of earlier calls", it) }
         }
         scope.launch { room.events.collect { event -> onRoomEvent(call, event) } }
+        scope.launch {
+            room.localParticipant.events.collect { event ->
+                if (event is ParticipantEvent.LocalTrackPublished) published(call, room, event.publication)
+            }
+        }
         room.connect(join.url, join.token, ConnectOptions(rtcConfig = connection))
+        call.inside = true
         call.connected = true
         if (call.over) return
-        val microphone = call.microphone.value && granted(Manifest.permission.RECORD_AUDIO)
-        call.microphone.value = microphone
-        if (microphone) room.localParticipant.setMicrophoneEnabled(true)
-        if (call.camera.value) {
-            val films = granted(Manifest.permission.CAMERA) && runCatching { room.localParticipant.setCameraEnabled(true) }
-                .onFailure { Log.w("Tether", "the camera didn't start", it) }
-                .getOrDefault(false)
-            // If it only took too long, the next try starts it.
-            currentCoroutineContext().ensureActive()
-            if (!films) call.camera.value = false
-            // Somebody has turned it off in the meantime.
-            else if (!call.camera.value) room.localParticipant.setCameraEnabled(false)
+        if (!granted(Manifest.permission.RECORD_AUDIO)) call.microphone.value = false
+        // Nobody would hear you, and nothing would tell you.
+        if (!send(call, Track.Source.MICROPHONE)) error("the microphone doesn't get through")
+        if (!granted(Manifest.permission.CAMERA)) call.camera.value = false
+        val films = runCatching { send(call, Track.Source.CAMERA) }.onFailure { Log.w("Tether", "the camera didn't start", it) }
+        // If it only took too long, the next try starts it.
+        currentCoroutineContext().ensureActive()
+        if (!films.getOrDefault(false)) {
+            call.camera.value = false
+            toast("The camera didn't start.")
         }
         if (call.over) return
         call.rejoining = false
@@ -413,7 +424,7 @@ class Calls(private val app: Application, val tether: Tether, private val scope:
     private fun showStatus(call: Call) {
         call.status.value = when {
             call.rejoining -> "Connection lost. Joining again…"
-            call.reconnecting -> "Reconnecting…"
+            call.reconnecting || call.quiet -> "Reconnecting…"
             !call.alone -> null
             call.joined || call.someoneCame -> "Waiting for others…"
             else -> "Ringing…"
@@ -456,7 +467,7 @@ class Calls(private val app: Application, val tether: Tether, private val scope:
         val until = SystemClock.elapsedRealtime() + REJOIN_SECONDS * 1000
         if (call.sharing.value) {
             call.sharing.value = false
-            toast("Screen sharing stopped: the call's connection was lost.")
+            toast(SHARE_LOST)
         }
         leaveRoom(call)
         showStatus(call)
@@ -492,6 +503,9 @@ class Calls(private val app: Application, val tether: Tether, private val scope:
         val room = call.room ?: return
         letGoOfScreen(call)
         call.room = null
+        call.inside = false
+        call.quiet = false
+        call.sent.clear()
         call.refresh()
         room.disconnect()
         room.release()
@@ -504,15 +518,18 @@ class Calls(private val app: Application, val tether: Tether, private val scope:
                 Log.i("Tether", "the call is reconnecting")
                 call.reconnecting = true
                 showStatus(call)
-                scope.launch {
+                call.patience = scope.launch {
                     delay(RECONNECT_SECONDS * 1000)
-                    if (call.reconnecting && call.room === event.room) rejoin(call)
+                    if (call.reconnecting && call.room === event.room) scope.launch { rejoin(call) }
                 }
             }
             is RoomEvent.Reconnected -> {
                 Log.i("Tether", "the call reconnected")
                 call.reconnecting = false
+                // If it breaks once more, LiveKit gets all of its time again.
+                call.patience?.cancel()
                 call.keys?.encryptWithCurrentKey(event.room)
+                scope.launch { settle(call) }
                 if (event.room.remoteParticipants.isEmpty() && call.someoneCame) nobodyLeft(call) else showStatus(call)
                 if (call.over) return
             }
@@ -607,31 +624,35 @@ class Calls(private val app: Application, val tether: Tether, private val scope:
             return
         }
         call.microphone.value = on
-        // Between two connections: joining again goes by this.
-        if (room == null) return
         call.refresh()
         scope.launch {
             // AutomaticVolume leaves the voice out at once. If WebRTC stopped
             // before that has gone out, the others would hear the rest of a
             // word once the microphone is on again.
             if (!on) delay(FADES_OUT_MILLISECONDS)
-            // The microphone track carries a shared screen's sound too, then it stays on.
-            if (call.microphone.value == on && call.screenSound == null) {
-                room.localParticipant.setMicrophoneEnabled(on)
-                call.keys?.encryptWithCurrentKey(room)
-            }
-            call.refresh()
+            trySend(call, Track.Source.MICROPHONE)
         }
     }
 
     /** Film with the other camera, front or back. */
     fun switchCamera() {
         val call = activeState.value ?: return
-        val track = call.room?.localParticipant?.getTrackPublication(Track.Source.CAMERA)?.track as? LocalVideoTrack ?: return
-        val front = !call.frontCamera.value
-        track.switchCamera(position = if (front) CameraPosition.FRONT else CameraPosition.BACK)
-        call.frontCamera.value = front
+        call.frontCamera.value = !call.frontCamera.value
         call.refresh()
+        turnCamera(call)
+    }
+
+    /** It takes a moment to turn, and doesn't listen while it does. */
+    private fun turnCamera(call: Call) {
+        call.turning?.cancel()
+        call.turning = scope.launch {
+            repeat(5) {
+                val track = call.sent[Track.Source.CAMERA]?.track as? LocalVideoTrack ?: return@launch
+                if (track.options.position == call.position) return@launch
+                track.switchCamera(position = call.position)
+                delay(700)
+            }
+        }
     }
 
     fun setCamera(on: Boolean) {
@@ -639,15 +660,100 @@ class Calls(private val app: Application, val tether: Tether, private val scope:
         call.camera.value = on
         // Looking at the phone now, not holding it to the ear.
         if (on && !call.speaker.value) setSpeaker(true)
-        // Until it's in the call, getting there goes by this.
-        val room = call.room?.takeIf { call.connected && !call.rejoining } ?: return
+        call.refresh()
         scope.launch {
-            runCatching { room.localParticipant.setCameraEnabled(on) }
-                .onFailure { toast("The camera didn't start.") ; call.camera.value = false }
-            call.keys?.encryptWithCurrentKey(room)
-            call.refresh()
+            trySend(call, Track.Source.CAMERA)
             CallService.show(app)
         }
+    }
+
+    /**
+     * Your microphone, camera or screen goes out, or doesn't any more, as you
+     * want it by now. Returns whether that worked; if not, the server didn't
+     * answer. On the way into the call, or back, there's nothing to be done
+     * yet; it's asked for again then.
+     *
+     * When LiveKit has to connect anew, it puts aside what went out, and
+     * publishes it again afterwards. In between it says that there's nothing.
+     * So whoever switched their camera or microphone off then was seen and
+     * heard again a moment later, while their phone said that they weren't;
+     * and switching one on ended Tether.
+     */
+    private suspend fun send(call: Call, source: Track.Source): Boolean = call.sending.withLock {
+        val room = call.room ?: return true
+        val me = room.localParticipant
+        val on = call.wants(source)
+        val out = me.getTrackPublication(source)
+        val aside = call.sent[source]
+        when (toSend(on, out?.let { !it.muted }, aside?.let { !it.muted }, possible = canSend(call, room))) {
+            Sending.NOTHING -> true
+            Sending.TELL_ASIDE -> {
+                aside?.muted = !on
+                val video = aside?.track as? LocalVideoTrack
+                if (on) video?.startCapture() else if (source == Track.Source.CAMERA) video?.stopCapture() else video?.stop()
+                true
+            }
+            Sending.SWITCH -> when (source) {
+                Track.Source.CAMERA -> {
+                    room.videoTrackCaptureDefaults = room.videoTrackCaptureDefaults.copy(position = call.position)
+                    me.setCameraEnabled(on)
+                }
+                Track.Source.MICROPHONE -> me.setMicrophoneEnabled(on)
+                // Android would have to be asked once more.
+                else -> !on && me.setScreenShareEnabled(false)
+            }
+        }
+    }
+
+    /** LiveKit isn't on the way into the call, or back. */
+    private fun canSend(call: Call, room: Room) = call.inside && (room.state == Room.State.CONNECTED || room.state == Room.State.CONNECTING)
+
+    /** The same, once the call goes on, and what's to be said if it doesn't work. */
+    private suspend fun trySend(call: Call, source: Track.Source) {
+        val room = call.room ?: return
+        val done = runCatching { send(call, source) }.onFailure { Log.w("Tether", "couldn't switch $source on or off", it) }
+        currentCoroutineContext().ensureActive()
+        if (call.over || call.room !== room) return
+        // If only the connection is gone, it's tried again once that's back.
+        if (call.wants(source) && canSend(call, room)) {
+            if (source == Track.Source.SCREEN_SHARE) {
+                if (!done.getOrDefault(false)) {
+                    stopScreenShare()
+                    toast(SHARE_LOST)
+                }
+            } else if (done.isFailure) {
+                val camera = source == Track.Source.CAMERA
+                (if (camera) call.camera else call.microphone).value = false
+                toast(if (camera) "The camera didn't start." else "The microphone didn't start.")
+            }
+        }
+        call.keys?.encryptWithCurrentKey(room)
+        call.refresh()
+    }
+
+    /** LiveKit has published something of yours, for the first time or once more. */
+    private suspend fun published(call: Call, room: Room, publication: TrackPublication) {
+        if (call.room !== room || publication !is LocalTrackPublication) return
+        val again = call.sent.put(publication.source, publication) != null
+        // Perhaps it was switched off just then.
+        if (again) trySend(call, publication.source)
+    }
+
+    /**
+     * LiveKit has connected anew, and publishes what it had put aside; not
+     * what was off, that it forgets. What was switched on in the meantime for
+     * the first time had to wait until now.
+     */
+    private suspend fun settle(call: Call) {
+        call.sent.values.removeAll { it.muted }
+        for (source in SOURCES) trySend(call, source)
+    }
+
+    /** Nothing comes from the server just now, or it does again. */
+    private fun quiet(call: Call, on: Boolean) {
+        if (call.quiet == on) return
+        call.quiet = on
+        showStatus(call)
     }
 
     /** Share this phone's screen, and its apps' sound; [permission] is Android's go-ahead. */
@@ -662,15 +768,18 @@ class Calls(private val app: Application, val tether: Tether, private val scope:
                 CallService.sharingNotification(app, call.title),
             ) { scope.launch { stopScreenShare() } }
             val screen = SharedScreen(app, room)
-            val started = runCatching { room.localParticipant.setScreenShareEnabled(true, params) }
-                .onFailure { Log.w("Tether", "couldn't share the screen", it) }
-                .getOrDefault(false)
+            val started = call.sending.withLock {
+                call.sent.remove(Track.Source.SCREEN_SHARE)
+                runCatching { room.localParticipant.setScreenShareEnabled(true, params) }
+                    .onFailure { Log.w("Tether", "couldn't share the screen", it) }
+                    .getOrDefault(false)
+                    .also { call.sharing.value = it }
+            }
             if (!started || call.over) {
                 screen.close()
                 if (!call.over) toast("Couldn't share your screen.")
                 return@launch
             }
-            call.sharing.value = true
             call.screen = screen
             startScreenSound(call, room)
             call.keys?.encryptWithCurrentKey(room)
@@ -693,19 +802,17 @@ class Calls(private val app: Application, val tether: Tether, private val scope:
         call.screenSound = sound
         // The sound goes out mixed into the microphone track, so that has to
         // be on even if muted (muting then only leaves the voice out).
-        room.localParticipant.setMicrophoneEnabled(true)
+        trySend(call, Track.Source.MICROPHONE)
     }
 
     fun stopScreenShare() {
         val call = activeState.value ?: return
         if (!call.sharing.value) return
         call.sharing.value = false
-        val room = call.room ?: return
         scope.launch {
             letGoOfScreen(call)
-            runCatching { room.localParticipant.setScreenShareEnabled(false) }
-            if (!call.microphone.value) room.localParticipant.setMicrophoneEnabled(false)
-            call.refresh()
+            trySend(call, Track.Source.SCREEN_SHARE)
+            trySend(call, Track.Source.MICROPHONE)
         }
     }
 

@@ -5,9 +5,13 @@ import io.livekit.android.room.Room
 import io.livekit.android.room.participant.ConnectionQuality
 import io.livekit.android.room.participant.Participant
 import io.livekit.android.room.track.AudioTrack
+import io.livekit.android.room.track.CameraPosition
+import io.livekit.android.room.track.LocalTrackPublication
 import io.livekit.android.room.track.Track
 import io.livekit.android.room.track.VideoTrack
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.sync.Mutex
 import xyz.t3500000.tether.look.Heard
 
 /** One square in the call: a person, or the screen they're sharing. */
@@ -56,16 +60,31 @@ class Call(
     var joined = false
     /** This phone is the one that started it, not finding one going on. */
     var started = false
-    /** Been in the room. */
+    /** In [room], and not only on the way there. */
+    var inside = false
+    /** Been in a room. */
     var connected = false
     var someoneCame = false
     var over = false
     /** The other side ended it: when they're gone from the room, that's it. */
     var ended = false
-    /** LiveKit is getting the connection back. */
+    /** LiveKit is getting the connection back, */
     var reconnecting = false
+    /** until it has had enough time for that. */
+    var patience: Job? = null
+    /** Nothing comes from the server just now. */
+    var quiet = false
     /** The connection was lost for good, and this phone is joining again. */
     var rejoining = false
+    /**
+     * What this phone has sent to [room] from its microphone, its camera and its screen. While LiveKit connects anew it has
+     * put them aside, to publish them again afterwards, and says that there are none.
+     */
+    val sent = mutableMapOf<Track.Source, LocalTrackPublication>()
+    /** One change of that after the other. */
+    val sending = Mutex()
+    /** The camera is being turned. */
+    var turning: Job? = null
     /** Counts who comes and goes, so a wait for someone to come back knows it's out of date. */
     var comings = 0
     /** Nobody else is here. While reconnecting the room itself is empty, so go by what's on screen. */
@@ -100,6 +119,7 @@ class Call(
     val silenced = MutableStateFlow(false)
     /** Filming with the front camera rather than the back one. */
     val frontCamera = MutableStateFlow(true)
+    val position get() = if (frontCamera.value) CameraPosition.FRONT else CameraPosition.BACK
     /** This phone's screen is going out to the call. */
     val sharing = MutableStateFlow(false)
     var screen: SharedScreen? = null
@@ -109,6 +129,14 @@ class Call(
     var volume: AutomaticVolume? = null
     /** This phone's connection can't take any video just now. */
     val tooSlow = MutableStateFlow(false)
+
+    /** Whether your microphone, camera or screen should go out. The microphone carries a shared screen's sound too. */
+    fun wants(source: Track.Source): Boolean = when (source) {
+        Track.Source.MICROPHONE -> microphone.value || screenSound != null
+        Track.Source.CAMERA -> camera.value
+        Track.Source.SCREEN_SHARE -> sharing.value
+        else -> false
+    }
     /** Identities whose media won't decrypt. */
     val undecryptable = mutableSetOf<String>()
 
@@ -117,8 +145,10 @@ class Call(
         if (reconnecting || rejoining) {
             // Everyone stays on screen until it's known who is still there,
             // but their videos are gone with the old connection.
-            this.tiles.value = this.tiles.value.filter { !it.screen }
-                .map { if (it.local && !rejoining) it else it.copy(video = null) }
+            this.tiles.value = this.tiles.value.filter { !it.screen }.map { tile ->
+                val stays = tile.local && !rejoining && camera.value
+                tile.copy(video = tile.video.takeIf { stays }, muted = if (tile.local) !microphone.value else tile.muted)
+            }
             return
         }
         val room = room ?: return
@@ -190,6 +220,25 @@ class Call(
         val participant = room?.getParticipantByIdentity(Participant.Identity(tile.identity)) ?: return 0f
         return Heard.said(participant.audioLevel)
     }
+}
+
+/** What goes out from this phone. */
+internal val SOURCES = listOf(Track.Source.MICROPHONE, Track.Source.CAMERA, Track.Source.SCREEN_SHARE)
+
+/** What has to happen so that a microphone, a camera or a screen goes out, or doesn't any more. */
+internal enum class Sending { NOTHING, SWITCH, TELL_ASIDE }
+
+/**
+ * It should be [on]. Does it go [out]? LiveKit doesn't know of any if that's null. Was what it sent before still on when it
+ * put that [aside], if it did? And is it [possible] to send something new, or is it only just connecting?
+ */
+internal fun toSend(on: Boolean, out: Boolean?, aside: Boolean?, possible: Boolean): Sending = when {
+    out != null -> if (out == on) Sending.NOTHING else Sending.SWITCH
+    // It publishes that again afterwards, if it's on by then.
+    aside != null && (!on || !possible) -> if (aside == on) Sending.NOTHING else Sending.TELL_ASIDE
+    // It isn't there yet, and will be asked for later; or it's about to be there again.
+    !on || !possible || aside == true -> Sending.NOTHING
+    else -> Sending.SWITCH
 }
 
 /**

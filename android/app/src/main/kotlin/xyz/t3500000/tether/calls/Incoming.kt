@@ -6,6 +6,7 @@ import android.graphics.Bitmap
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
+import android.os.SystemClock
 import android.util.Log
 import android.view.TextureView
 import android.view.View
@@ -148,6 +149,9 @@ class Incoming(
     private val call: Call,
     private val room: Room,
     private val connection: PeerConnection.RTCConfiguration,
+    /** What there's to do while nothing comes from the server, or once it does again; and when it won't any more. */
+    private val quiet: (Boolean) -> Unit,
+    private val gone: () -> Unit,
 ) {
     private val watch = CallWatch()
     private val network = app.getSystemService(ConnectivityManager::class.java)
@@ -183,17 +187,28 @@ class Incoming(
     }
 
     private suspend fun lookUntilItsOver() {
+        val pulse = Pulse(SystemClock.uptimeMillis())
         while (!call.over && call.room === room) {
             val videos = publications().any { (_, publication) -> publication.track is VideoTrack && !publication.muted }
             // Without videos it's enough to learn how the connection usually is.
             withTimeoutOrNull(if (videos) 500 else 1_500) {
                 for (change in Shown.changes) askForWhatIsShown()
             }
-            val report = statistics() ?: continue
+            val report = statistics()
             if (call.over || call.room !== room) return
-            lookAt(report)
+            val connected = room.state == Room.State.CONNECTED
+            pulse.look(connected, report?.let(::heard), everythingGoesOut(), SystemClock.uptimeMillis())
+            quiet(pulse.quiet)
+            if (pulse.gone) return gone()
+            lookAt(report ?: continue)
         }
     }
+
+    /** All that has come from the server so far, its answers too: a silent call has nothing else. */
+    private fun heard(report: RTCStatsReport): Long =
+        report.statsMap.values.sumOf { it.whole(if (it.type == "candidate-pair") "responsesReceived" else "packetsReceived") }
+
+    private fun everythingGoesOut() = SOURCES.none { call.wants(it) && room.localParticipant.getTrackPublication(it)?.muted != false }
 
     /** What has come into sight can't wait for the next look. */
     private fun askForWhatIsShown() {
