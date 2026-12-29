@@ -206,6 +206,19 @@ CREATE INDEX links_expiry ON links(expires_at);
 ALTER TABLE inbox ADD COLUMN announce INTEGER NOT NULL DEFAULT 0;
 CREATE INDEX inbox_announce ON inbox(device_id, seq) WHERE announce = 1;
 "#,
+    // Who began a conversation or has ever sent anything in it, which accepting
+    // it does too: only then may the others in it make a phone ring. Everybody
+    // who's in one already may go on.
+    r#"
+CREATE TABLE taking_part (
+    group_id TEXT NOT NULL REFERENCES groups(group_id) ON DELETE CASCADE,
+    user_id TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
+    PRIMARY KEY (group_id, user_id)
+) WITHOUT ROWID;
+CREATE INDEX taking_part_user ON taking_part(user_id);
+INSERT INTO taking_part
+    SELECT DISTINCT m.group_id, d.user_id FROM group_members m JOIN devices d ON d.device_id = m.device_id;
+"#,
 ];
 
 /// Milliseconds since the Unix epoch.

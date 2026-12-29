@@ -502,6 +502,60 @@ async fn blocked_people_cant_make_a_phone_ring() {
 
 /// A message kept quiet for a moment, and then the server is killed: the
 /// phone is told once it's back, and only once.
+/// Somebody new can call, but until that's been accepted it's only told of.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_phone_rings_only_for_people_its_owner_has_dealt_with() {
+    let (apns, mut pushes) = fake_apns().await;
+    let calls = format!(
+        "[livekit]\nws_url = \"wss://calls.example\"\napi_url = \"{}\"\napi_key = \"key\"\napi_secret = \"{}\"",
+        fake_livekit().await,
+        "s".repeat(32)
+    );
+    let server = apns_server(&apns, "", &calls).await;
+    let alice = server.register("alice", "phone").await;
+    let [bob, carol] = [server.register("bob", "laptop").await, server.register("carol", "laptop").await];
+    alice.register_push("apns", Some("aa".into()), None).await.unwrap();
+    alice.register_push("apns", None, Some("bb".into())).await.unwrap();
+    // What the phone is sent for a call, besides that there's something to fetch.
+    let mut a_call_is = async |expected: &str, from: &Client, chat: &str| {
+        if expected == "alert" {
+            // Not together with what it was told of before.
+            tokio::time::sleep(Duration::from_millis(4100)).await;
+        }
+        while pushes.try_recv().is_ok() {}
+        from.sync().await.unwrap();
+        let call = from.start_call(chat, false).await.unwrap();
+        let kind = loop {
+            let push = next(&mut pushes).await;
+            if push.kind != "background" {
+                break push.kind;
+            }
+        };
+        assert_eq!(kind, expected);
+        from.end_call(chat, &call.call_id, false).await.unwrap();
+    };
+
+    let chat = bob.start_dm("alice").await.unwrap();
+    alice.sync().await.unwrap();
+    a_call_is("alert", &bob, &chat).await;
+    alice.accept_request(&chat).unwrap();
+    alice.sync().await.unwrap();
+    a_call_is("voip", &bob, &chat).await;
+
+    // In a group she has never said anything in: only those she knows.
+    let group = bob.create_group("Trip", &["alice".into(), "carol".into()]).await.unwrap();
+    for client in [&alice, &carol] {
+        client.sync().await.unwrap();
+    }
+    a_call_is("voip", &bob, &group).await;
+    a_call_is("alert", &carol, &group).await;
+    alice.send_text(&group, "I'm in").await.unwrap();
+    a_call_is("voip", &carol, &group).await;
+    // One that she began herself.
+    let theirs = alice.start_dm("carol").await.unwrap();
+    a_call_is("voip", &carol, &theirs).await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_message_is_announced_also_when_the_server_stops_before_that() {
     let (apns, mut pushes) = fake_apns().await;

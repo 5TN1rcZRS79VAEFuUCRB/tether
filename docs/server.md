@@ -43,6 +43,10 @@ Pushes carry nothing but "check your inbox" or "a call is ringing". The
 phone then fetches and decrypts everything itself, so Google never sees who
 wrote what, or to whom.
 
+A phone rings only for the people in a conversation that its owner began,
+accepted or has written in. Until then a call is told of like a message, so
+nobody can make a stranger's phone ring.
+
 ## Trying it from a terminal
 
 ```sh

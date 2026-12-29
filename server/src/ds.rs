@@ -322,8 +322,32 @@ pub fn create_group(
         "INSERT INTO group_members (group_id, device_id) VALUES (?1, ?2)",
         params![group_id, caller.device_id],
     )?;
+    takes_part(&transaction, &group_id, &caller.user_id)?;
     transaction.commit()?;
     Ok(group_id)
+}
+
+/// Remember that somebody began a conversation, or sent something in it.
+fn takes_part(connection: &Connection, group_id: &str, user_id: &str) -> AppResult<()> {
+    connection
+        .prepare_cached("INSERT OR IGNORE INTO taking_part (group_id, user_id) VALUES (?1, ?2)")?
+        .execute(params![group_id, user_id])?;
+    Ok(())
+}
+
+/// Whether `caller` may make the phones of `user_id` ring in a group: once
+/// they've taken part in it, or in a conversation between just the two.
+/// Otherwise anybody could make a stranger's phone ring all day.
+fn may_ring(connection: &Connection, group_id: &str, caller: &DeviceRef, user_id: &str) -> AppResult<bool> {
+    Ok(connection
+        .prepare_cached(
+            "SELECT 1 FROM taking_part t WHERE t.user_id = ?2 AND (t.group_id = ?1 OR (
+                 EXISTS (SELECT 1 FROM group_members WHERE group_id = t.group_id AND device_id = ?3)
+                 AND NOT EXISTS (
+                     SELECT 1 FROM group_members m JOIN devices d ON d.device_id = m.device_id
+                     WHERE m.group_id = t.group_id AND d.user_id NOT IN (?2, ?4))))",
+        )?
+        .exists(params![group_id, user_id, caller.device_id, caller.user_id])?)
 }
 
 /// MLS has ways for someone outside a group to put themselves into it. Here
@@ -566,11 +590,17 @@ pub fn application_message(
             Ok((row.get(0)?, row.get(1)?, row.get(2)?))
         })?
         .collect::<Result<_, _>>()?;
+    takes_part(&transaction, group_id_hex, &caller.user_id)?;
     let server_time = message_time();
     let mut deliveries = Vec::new();
     for (device_id, user_id, blocked) in recipients {
-        let (ring, quiet) = (ring && !blocked, request.quiet || blocked);
         let own = user_id.as_ref() == Some(&caller.user_id);
+        let mut ring = ring && !blocked;
+        if ring && !own && !may_ring(&transaction, group_id_hex, caller, user_id.as_deref().unwrap_or_default())? {
+            tracing::info!(device = short(&device_id), "told of a call without ringing: they haven't taken part yet");
+            ring = false;
+        }
+        let quiet = request.quiet || blocked;
         let used = |here: bool| {
             in_use
                 .iter()
