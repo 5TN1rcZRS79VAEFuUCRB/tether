@@ -1712,11 +1712,29 @@ impl Client {
     }
 
     /// Ring somebody who isn't in a group's call yet.
-    pub async fn ring(&self, conversation_id: &str, call_id: &str, user_id: &str, video: bool) -> Result<()> {
+    pub async fn ring(&self, conversation_id: &str, call_id: &str, user_id: &str) -> Result<()> {
+        let video = self.is_video_call(conversation_id, call_id)?;
         let body = Body::Ring { call_id: call_id.to_owned(), to: vec![user_id.to_owned()], video };
         let envelope = Envelope::new(body);
         let _op = self.inner.op.lock().await;
         insist(|| self.send_envelope(conversation_id, &envelope, false)).await.map(drop)
+    }
+
+    /// Whether whoever started this call did it with video, as far as this
+    /// device knows.
+    fn is_video_call(&self, conversation_id: &str, call_id: &str) -> Result<bool> {
+        let video: Option<bool> = self
+            .db()
+            .query_row(
+                &format!(
+                    "SELECT json_extract(body, '$.video') FROM messages
+                     WHERE group_id = ?1 AND {IS_CALL} AND json_extract(body, '$.call_id') = ?2"
+                ),
+                params![conversation_id, call_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(video.unwrap_or_default())
     }
 
     /// Tell the others that a call which just started is over, without waiting
@@ -1779,17 +1797,7 @@ impl Client {
     /// This account joined a call, on this device. `false`: it isn't known here yet.
     pub(crate) fn note_answered(&self, conversation_id: &str, call_id: &str, at: i64) -> Result<bool> {
         let me = self.account().user_id.clone();
-        let known = self.update_call(conversation_id, call_id, |call| call.answer(&me, true, at))?;
-        self.heard_call(conversation_id, call_id)?;
-        Ok(known)
-    }
-
-    /// See [`crate::sync::heard_call`].
-    fn heard_call(&self, conversation_id: &str, call_id: &str) -> Result<()> {
-        if crate::sync::heard_call(&self.db(), &self.account().user_id, conversation_id, call_id)? {
-            self.emit(Event::ConversationsChanged);
-        }
-        Ok(())
+        self.update_call(conversation_id, call_id, |call| call.answer(&me, true, at))
     }
 
     fn update_call(
@@ -1887,9 +1895,6 @@ impl Client {
         // They'd go on ringing, or offer to join what's over: so it's sent once
         // there's a connection, if there's none now.
         todo::say(&self.db(), &group_id, call_id, Body::Call { call_id: call_id.to_owned(), action })?;
-        if declined {
-            self.heard_call(conversation_id, call_id)?;
-        }
         let _op = self.inner.op.lock().await;
         self.do_soon(Task::Say, &group_id).await
     }

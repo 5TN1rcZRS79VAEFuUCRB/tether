@@ -174,6 +174,8 @@ async fn deleted_messages_arent_unread() {
         bob.delete_message(&dm, &message.id).await.unwrap();
         news(&alice).await;
         assert_eq!(unread(), (left, left));
+        // Where she left off is where it was.
+        assert_eq!(alice.first_unread(&dm).unwrap(), (left > 0).then(|| sent[0].id.clone()));
     }
 }
 

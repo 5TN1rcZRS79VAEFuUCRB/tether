@@ -244,10 +244,13 @@ impl Client {
         Ok(self
             .db()
             .query_row(
-                "SELECT m.id FROM messages m, conversations c
-                 WHERE c.group_id = ?1 AND c.unread > 0 AND m.group_id = ?1 AND m.sender_user_id NOT IN (?2, '')
-                 ORDER BY m.received_at DESC
-                 LIMIT 1 OFFSET (SELECT MAX(unread - 1, 0) FROM conversations WHERE group_id = ?1)",
+                &format!(
+                    "SELECT m.id FROM messages m, conversations c
+                     WHERE c.group_id = ?1 AND c.unread > 0 AND m.group_id = ?1 AND {}
+                     ORDER BY m.received_at DESC
+                     LIMIT 1 OFFSET (SELECT MAX(unread - 1, 0) FROM conversations WHERE group_id = ?1)",
+                    crate::sync::to_read("m", "?2")
+                ),
                 params![conversation_id, me],
                 |row| row.get(0),
             )

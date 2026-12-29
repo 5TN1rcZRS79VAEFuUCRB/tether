@@ -13,7 +13,7 @@ use tether_proto::{OngoingCall, OngoingCallRequest};
 use crate::{
     client::{Client, person},
     error::Result,
-    sync::IS_CALL,
+    sync::{IS_CALL, to_read},
     views::{Announcement, Event, InACall, MessageBody, Person},
 };
 
@@ -45,23 +45,32 @@ struct Open {
     /// By the server's clock (ms).
     since: i64,
     group: bool,
+    unread: bool,
 }
 
 /// By conversation, of the last day (see `settle_calls`).
-fn open_calls(connection: &Connection) -> Result<BTreeMap<String, Open>> {
+fn open_calls(connection: &Connection, me: &str) -> Result<BTreeMap<String, Open>> {
     Ok(connection
-        .prepare_cached(
-            "SELECT m.group_id, json_extract(m.body, '$.call_id'), m.sender_user_id, m.received_at, c.kind = 'group'
+        .prepare_cached(&format!(
+            "SELECT m.group_id, json_extract(m.body, '$.call_id'), m.sender_user_id, m.received_at, c.kind = 'group',
+                 {} AND c.unread > (SELECT COUNT(*) FROM messages later
+                                    WHERE later.group_id = m.group_id AND later.received_at > m.received_at AND {})
              FROM messages m JOIN conversations c ON c.group_id = m.group_id
              WHERE m.received_at > ?1 AND m.status NOT IN ('sending', 'failed')
              AND json_extract(m.body, '$.type') = 'call' AND json_extract(m.body, '$.ended') IS NOT 1
              ORDER BY m.received_at",
-        )?
-        .query_map([crate::now_ms() - DAY_MS], |row| {
-            Ok((
-                row.get(0)?,
-                Open { call_id: row.get(1)?, starter: row.get(2)?, since: row.get(3)?, group: row.get(4)? },
-            ))
+            to_read("m", "?2"),
+            to_read("later", "?2"),
+        ))?
+        .query_map(params![crate::now_ms() - DAY_MS, me], |row| {
+            let call = Open {
+                call_id: row.get(1)?,
+                starter: row.get(2)?,
+                since: row.get(3)?,
+                group: row.get(4)?,
+                unread: row.get(5)?,
+            };
+            Ok((row.get(0)?, call))
         })?
         .collect::<rusqlite::Result<_>>()?)
 }
@@ -71,7 +80,7 @@ impl Client {
     /// (see `settle_calls`).
     pub fn ongoing_calls(&self) -> Result<BTreeMap<String, InACall>> {
         let connection = self.db();
-        let open = open_calls(&connection)?;
+        let open = open_calls(&connection, &self.account().user_id)?;
         let known = self.inner.in_calls.lock().unwrap().clone();
         // By this device's clock, as it's compared with that.
         let ahead = self.api().clock_skew().unwrap_or_default() * 1000;
@@ -87,6 +96,7 @@ impl Client {
                     call_id: call.call_id,
                     people: self.in_call(&connection, people)?,
                     since: call.since + ahead,
+                    unread: call.unread,
                 };
                 Ok((conversation_id, call))
             })
@@ -179,7 +189,7 @@ impl Client {
     /// Ask who's in the calls of groups. `false`: there are none.
     #[doc(hidden)]
     pub async fn look_into_calls(&self) -> Result<bool> {
-        let mut open = open_calls(&self.db())?;
+        let mut open = open_calls(&self.db(), &self.account().user_id)?;
         open.retain(|_, call| call.group);
         let before = self.inner.in_calls.lock().unwrap().clone();
         let mut now = BTreeMap::new();

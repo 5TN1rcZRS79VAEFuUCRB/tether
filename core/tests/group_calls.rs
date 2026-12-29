@@ -121,13 +121,62 @@ async fn a_call_in_a_group_rings_nobody() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_list_need_not_count_the_call() {
+    let Group { alice, bob, id, .. } = group().await;
+    let unread = |client: &Client| {
+        let call = client.ongoing_calls().unwrap()[&id].unread;
+        (client.conversation(&id).unwrap().unread, call)
+    };
+    alice.send_text(&id, "anybody there?").await.unwrap();
+    alice.start_call(&id, false).await.unwrap();
+    bob.sync().await.unwrap();
+    assert_eq!(unread(&bob), (2, true));
+    assert_eq!(unread(&alice), (0, false));
+    alice.send_text(&id, "come in").await.unwrap();
+    bob.sync().await.unwrap();
+    assert_eq!(unread(&bob), (3, true));
+
+    bob.mark_read(&id).unwrap();
+    assert_eq!(unread(&bob), (0, false));
+    alice.send_text(&id, "still here").await.unwrap();
+    bob.sync().await.unwrap();
+    assert_eq!(unread(&bob), (1, false));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn calls_that_came_and_went_dont_add_up() {
+    let Group { alice, bob, id, .. } = group().await;
+    let unread = |client: &Client| client.conversation(&id).unwrap().unread;
+    let older = alice.send_text(&id, "anybody there?").await.unwrap();
+    for turn in 0..3 {
+        let joined = alice.start_call(&id, false).await.unwrap();
+        bob.sync().await.unwrap();
+        assert_eq!(unread(&bob), 2, "turn {turn}");
+        alice.end_call(&id, &joined.call_id, false).await.unwrap();
+        bob.sync().await.unwrap();
+        assert_eq!(unread(&bob), 1, "turn {turn}");
+    }
+    assert_eq!(bob.first_unread(&id).unwrap().as_ref(), Some(&older.id));
+
+    // But one that he was wanted in does.
+    let joined = alice.start_call(&id, false).await.unwrap();
+    alice.ring(&id, &joined.call_id, &id_of(&bob)).await.unwrap();
+    alice.end_call(&id, &joined.call_id, false).await.unwrap();
+    bob.sync().await.unwrap();
+    assert_eq!(unread(&bob), 2);
+    assert_eq!(bob.first_unread(&id).unwrap(), Some(older.id));
+    bob.mark_read(&id).unwrap();
+    assert_eq!((unread(&bob), bob.first_unread(&id).unwrap()), (0, None));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_muted_group_says_nothing_of_a_call() {
     let Group { alice, bob, id, .. } = group().await;
     bob.set_muted(&id, true, None).unwrap();
     let joined = alice.start_call(&id, false).await.unwrap();
     assert!(catch_up(&bob).await.announced.is_empty());
     // But he's rung when somebody wants him there.
-    alice.ring(&id, &joined.call_id, &id_of(&bob), false).await.unwrap();
+    alice.ring(&id, &joined.call_id, &id_of(&bob)).await.unwrap();
     assert_eq!(catch_up(&bob).await.rings, [id_of(&alice)]);
 }
 
@@ -152,7 +201,7 @@ async fn one_of_them_is_rung() {
     let joined = alice.start_call(&id, false).await.unwrap();
     everyone(&[&bob, &carol, &laptop]).await;
 
-    alice.ring(&id, &joined.call_id, &id_of(&bob), false).await.unwrap();
+    alice.ring(&id, &joined.call_id, &id_of(&bob)).await.unwrap();
     for client in [&bob, &laptop] {
         let told = catch_up(client).await;
         assert_eq!(told.rings, [id_of(&alice)], "all of his devices ring");
@@ -188,10 +237,10 @@ async fn whoever_was_rung_and_did_not_hear_has_missed_it() {
     assert_eq!(catch_up(&bob).await.announced.len(), 1);
     bob.mark_read(&id).unwrap();
     for _ in 0..2 {
-        alice.ring(&id, &joined.call_id, &id_of(&bob), false).await.unwrap();
+        alice.ring(&id, &joined.call_id, &id_of(&bob)).await.unwrap();
     }
     // Carol's was off all the time.
-    alice.ring(&id, &joined.call_id, &id_of(&carol), false).await.unwrap();
+    alice.ring(&id, &joined.call_id, &id_of(&carol)).await.unwrap();
     alice.end_call(&id, &joined.call_id, false).await.unwrap();
     for client in [&bob, &carol] {
         let told = catch_up(client).await;
@@ -212,16 +261,16 @@ async fn a_woken_phone_finds_out_what_rings() {
         None => None,
         other => panic!("{other:?}"),
     };
-    let joined = alice.start_call(&id, false).await.unwrap();
+    let joined = alice.start_call(&id, true).await.unwrap();
     everyone(&[&bob, &carol]).await;
     assert_eq!(ringing(&bob), None, "only told of");
-    alice.ring(&id, &joined.call_id, &id_of(&bob), true).await.unwrap();
+    alice.ring(&id, &joined.call_id, &id_of(&bob)).await.unwrap();
     everyone(&[&bob, &carol]).await;
-    assert_eq!(ringing(&bob), Some((id.clone(), joined.call_id.clone(), false)));
+    assert_eq!(ringing(&bob), Some((id.clone(), joined.call_id.clone(), true)));
     assert_eq!((ringing(&carol), ringing(&alice)), (None, None));
     let told = bob.instead_of_ringing(&id, &joined.call_id).unwrap();
-    assert_eq!(told.kind, AnnouncementKind::CallStarted { video: false });
-    assert_eq!((told.title.as_str(), told.text.as_str()), ("Cabin trip", "alice started a call"));
+    assert_eq!(told.kind, AnnouncementKind::CallStarted { video: true });
+    assert_eq!((told.title.as_str(), told.text.as_str()), ("Cabin trip", "alice started a video call"));
     bob.end_call(&id, &joined.call_id, true).await.unwrap();
     assert_eq!(ringing(&bob), None, "turned down");
     alice.end_call(&id, &joined.call_id, false).await.unwrap();

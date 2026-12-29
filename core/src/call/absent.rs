@@ -61,6 +61,11 @@ impl Absent {
         }
     }
 
+    /// Whether anybody is being rung.
+    pub fn rings(&self, now: Instant) -> bool {
+        self.rung.keys().any(|user| self.of(user, now) == Ringing::Now)
+    }
+
     /// When any of this will be different without anything happening.
     pub fn changes_in(&self, now: Instant) -> Option<Duration> {
         let ends = self.rung.values().flat_map(|(since, turned_down)| {
@@ -85,8 +90,8 @@ mod tests {
         assert!(!absent.ring("mira", after(20)));
         assert_eq!(absent.of("jonas", after(20)), Ringing::No);
         assert_eq!(absent.changes_in(after(20)), Some(Duration::from_secs(25)));
-        assert_eq!(absent.of("mira", after(44)), Ringing::Now);
-        assert_eq!(absent.of("mira", after(45)), Ringing::NoAnswer);
+        assert_eq!((absent.of("mira", after(44)), absent.rings(after(44))), (Ringing::Now, true));
+        assert_eq!((absent.of("mira", after(45)), absent.rings(after(45))), (Ringing::NoAnswer, false));
         assert_eq!(absent.changes_in(after(45)), Some(Duration::from_secs(5)));
         assert_eq!((absent.of("mira", after(50)), absent.changes_in(after(50))), (Ringing::No, None));
         // Again, and they come.

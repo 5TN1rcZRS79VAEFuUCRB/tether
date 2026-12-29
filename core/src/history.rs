@@ -462,11 +462,14 @@ fn store_read_marks(transaction: &Transaction, history: &History, me: &str) -> R
     for conversation in &history.conversations {
         let place = &places.find(transaction, &conversation.group_id)?.group_id;
         transaction.execute(
-            "UPDATE conversations SET
-                 read_sent = MAX(read_sent, ?2),
-                 unread = MIN(unread, (SELECT COUNT(*) FROM messages WHERE messages.group_id = conversations.group_id
-                     AND received_at > MAX(read_sent, ?2) AND sender_user_id NOT IN (?3, '') AND deleted = 0))
-             WHERE group_id = ?1 AND ?2 > 0",
+            &format!(
+                "UPDATE conversations SET
+                     read_sent = MAX(read_sent, ?2),
+                     unread = MIN(unread, (SELECT COUNT(*) FROM messages WHERE messages.group_id = conversations.group_id
+                         AND received_at > MAX(read_sent, ?2) AND {}))
+                 WHERE group_id = ?1 AND ?2 > 0",
+                crate::sync::to_read("messages", "?3")
+            ),
             params![place, conversation.read_sent, me],
         )?;
     }

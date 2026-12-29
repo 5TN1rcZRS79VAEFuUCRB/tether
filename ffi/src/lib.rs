@@ -810,14 +810,8 @@ impl TetherClient {
     }
 
     /// Ring somebody who isn't in a group's call yet.
-    pub async fn ring(
-        &self,
-        conversation_id: String,
-        call_id: String,
-        user_id: String,
-        video: bool,
-    ) -> Result<(), TetherError> {
-        call!(self, |client| client.ring(&conversation_id, &call_id, &user_id, video))
+    pub async fn ring(&self, conversation_id: String, call_id: String, user_id: String) -> Result<(), TetherError> {
+        call!(self, |client| client.ring(&conversation_id, &call_id, &user_id))
     }
 }
 

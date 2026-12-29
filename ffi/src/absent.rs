@@ -53,6 +53,11 @@ impl Absent {
         }
     }
 
+    /// Whether anybody is being rung.
+    pub fn rings(&self) -> bool {
+        self.0.lock().unwrap().rings(Instant::now())
+    }
+
     /// When any of this will be different without anything happening, in
     /// seconds.
     pub fn changes_in(&self) -> Option<f64> {

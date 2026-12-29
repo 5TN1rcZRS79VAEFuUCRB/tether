@@ -541,7 +541,7 @@ async fn a_phone_rings_only_for_people_its_owner_has_dealt_with() {
             if expected == "alert" {
                 tokio::time::sleep(Duration::from_millis(4100)).await;
             }
-            from.ring(chat, &call.call_id, &alice.account().user_id, false).await.unwrap();
+            from.ring(chat, &call.call_id, &alice.account().user_id).await.unwrap();
         }
         assert_eq!(shown(&mut pushes).await.kind, expected);
         from.end_call(chat, &call.call_id, false).await.unwrap();
@@ -594,7 +594,7 @@ async fn a_call_in_a_group_rings_only_who_is_wanted() {
     told.sort();
     assert_eq!(told, [("alert", "aa"), ("alert", "ba")].map(|(kind, token)| (kind.to_owned(), token.to_owned())));
 
-    carol.ring(&group, &call.call_id, &bob.account().user_id, false).await.unwrap();
+    carol.ring(&group, &call.call_id, &bob.account().user_id).await.unwrap();
     let push = shown(&mut pushes).await;
     assert_eq!((push.kind.as_str(), push.token.as_str()), ("voip", "bb"));
     while let Ok(push) = timeout(Duration::from_millis(600), pushes.recv()).await {

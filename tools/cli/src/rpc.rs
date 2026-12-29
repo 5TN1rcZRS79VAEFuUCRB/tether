@@ -26,7 +26,7 @@
 //!   moments, as amplitudes of 1
 //! - `picture {path?}`, or a group's with `conversation_id`; no path removes it
 //! - `call {conversation_id, video?}` → `{call_id}`, `end_call {conversation_id, call_id, declined?}`
-//! - `ring {conversation_id, call_id, username, video?}`: somebody who isn't in a group's call yet
+//! - `ring {conversation_id, call_id, username}`: somebody who isn't in a group's call yet
 //!
 //! Logs go to stderr; stdout carries only protocol lines.
 
@@ -247,8 +247,6 @@ struct RingParams {
     conversation_id: String,
     call_id: String,
     username: String,
-    #[serde(default)]
-    video: bool,
 }
 
 #[derive(Deserialize)]
@@ -430,10 +428,10 @@ async fn handle(client: &Client, watching: &AtomicBool, method: &str, params: Va
             Ok(json!({"call_id": call.call_id}))
         }
         "ring" => {
-            let RingParams { conversation_id, call_id, username, video } = parse(params)?;
+            let RingParams { conversation_id, call_id, username } = parse(params)?;
             known(client, &conversation_id)?;
             let person = client.find_user(&username).await?;
-            client.ring(&conversation_id, &call_id, &person.user_id, video).await?;
+            client.ring(&conversation_id, &call_id, &person.user_id).await?;
             Ok(json!({"ok": true}))
         }
         "end_call" => {

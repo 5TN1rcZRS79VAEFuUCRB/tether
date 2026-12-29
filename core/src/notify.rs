@@ -569,10 +569,10 @@ impl Client {
         let mut mentioned = Vec::new();
         for (id, unread) in unread {
             let bodies: Vec<String> = connection
-                .prepare_cached(
-                    "SELECT body FROM messages WHERE group_id = ?1 AND sender_user_id NOT IN (?2, '') AND deleted = 0
-                     ORDER BY received_at DESC LIMIT ?3",
-                )?
+                .prepare_cached(&format!(
+                    "SELECT body FROM messages WHERE group_id = ?1 AND {} ORDER BY received_at DESC LIMIT ?3",
+                    crate::sync::to_read("messages", "?2")
+                ))?
                 .query_map(params![id, me.user_id, unread.min(MOST)], |row| row.get(0))?
                 .collect::<rusqlite::Result<_>>()?;
             let found = bodies.iter().any(|body| match serde_json::from_str(body) {

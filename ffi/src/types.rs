@@ -277,6 +277,9 @@ pub struct OngoingCall {
     pub words: Option<String>,
     /// When it began (ms), by this device's clock.
     pub since: i64,
+    /// That it began is one of the chat's unread messages. A list that says
+    /// who's in it doesn't have to count that one.
+    pub unread: bool,
 }
 
 impl From<core::InACall> for OngoingCall {
@@ -286,6 +289,7 @@ impl From<core::InACall> for OngoingCall {
             call_id: call.call_id,
             people: call.people.into_iter().map(Into::into).collect(),
             since: call.since,
+            unread: call.unread,
         }
     }
 }

@@ -147,6 +147,9 @@ pub struct InACall {
     pub people: Vec<Person>,
     /// When it began (ms), by the server's clock.
     pub since: i64,
+    /// That it began is one of the chat's unread messages. A list that says
+    /// who's in it doesn't have to count that one.
+    pub unread: bool,
 }
 
 impl InACall {

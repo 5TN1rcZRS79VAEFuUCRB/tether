@@ -30,6 +30,22 @@ const AT_ONCE_MS: i64 = 10_000;
 /// (`messages_calls`): without it, all of a chat is read to find one.
 pub(crate) const IS_CALL: &str = r#"substr(body, 1, 14) = '{"type":"call"' AND json_valid(body)"#;
 
+/// Which `messages` are to be read by `me` (the parameter with this account):
+/// what others wrote and is still there, but no calls you've heard of (see
+/// [`StoredCall::is_news`]). A conversation's unread ones are the newest of
+/// them.
+pub(crate) fn to_read(messages: &str, me: &str) -> String {
+    let of_call = |what: &str| format!("json_extract({messages}.body, '$.{what}')");
+    let [joined, declined, waits, rang_at] =
+        ["joined", "declined", "waits", "rang_at"].map(|what| of_call(&format!("record.{what}")));
+    format!(
+        r#"{messages}.sender_user_id NOT IN ({me}, '') AND {messages}.deleted = 0
+           AND NOT (substr({messages}.body, 1, 14) = '{{"type":"call"' AND ({joined} IS 1 OR {declined} IS 1
+                    OR {waits} IS 1 AND {ended} IS 1 AND {rang_at} IS NULL))"#,
+        ended = of_call("ended"),
+    )
+}
+
 /// How often the live connection is pinged, and how long it may stay
 /// silent before it counts as dead (much less in tests that ask).
 fn stream_timing() -> (Duration, Duration) {
@@ -131,11 +147,14 @@ pub(crate) fn apply_read(
         // It can be older than what was read here meanwhile, which stays read.
         // The mark may be here already, with the other device's history.
         connection.execute(
-            "UPDATE conversations SET read_sent = MAX(read_sent, ?3),
-             marked = CASE WHEN read_sent < ?3 THEN 0 ELSE marked END,
-             unread = MIN(unread, (SELECT COUNT(*) FROM messages WHERE group_id = ?1 AND sender_user_id NOT IN (?2, '')
-                                   AND received_at > ?3 AND deleted = 0))
-             WHERE group_id = ?1",
+            &format!(
+                "UPDATE conversations SET read_sent = MAX(read_sent, ?3),
+                 marked = CASE WHEN read_sent < ?3 THEN 0 ELSE marked END,
+                 unread = MIN(unread, (SELECT COUNT(*) FROM messages
+                                       WHERE group_id = ?1 AND received_at > ?3 AND {}))
+                 WHERE group_id = ?1",
+                to_read("messages", "?2")
+            ),
             params![conversation_id, me, until],
         )?;
     }
@@ -149,17 +168,19 @@ pub(crate) fn apply_delete(
     message_id: &str,
     deleter: &str,
 ) -> Result<bool> {
-    // Nobody has to read it any more. The unread ones are the newest.
-    if deleter != me {
-        connection.execute(
-            "UPDATE conversations SET unread = unread - 1
-             WHERE group_id = ?1 AND unread > (
-                 SELECT COUNT(*) FROM messages later JOIN messages this ON later.received_at > this.received_at
-                 WHERE this.group_id = ?1 AND this.id = ?2 AND later.group_id = ?1
-                 AND later.sender_user_id NOT IN (?4, '') AND later.deleted = 0)
-             AND EXISTS (SELECT 1 FROM messages WHERE group_id = ?1 AND id = ?2 AND sender_user_id = ?3 AND deleted = 0)",
+    // Nobody has to read it any more.
+    let came: Option<i64> = connection
+        .query_row(
+            &format!(
+                "SELECT received_at FROM messages WHERE group_id = ?1 AND id = ?2 AND sender_user_id = ?3 AND {}",
+                to_read("messages", "?4")
+            ),
             params![conversation_id, message_id, deleter, me],
-        )?;
+            |row| row.get(0),
+        )
+        .optional()?;
+    if let Some(came) = came {
+        count_again(connection, me, conversation_id, came, false)?;
     }
     let changed = connection.execute(
         "UPDATE messages SET deleted = 1, edited_at = NULL, body = '{\"type\":\"deleted\"}'
@@ -979,9 +1000,6 @@ impl Client {
                     }
                     if outgoing {
                         events.push(Event::CallHandled { call_id: call_id.clone() });
-                        if heard_call(connection, sender, conversation_id, call_id)? {
-                            events.push(Event::ConversationsChanged);
-                        }
                     } else if dm {
                         events.push(Event::CallEnded {
                             conversation_id: conversation_id.to_owned(),
@@ -1042,9 +1060,6 @@ impl Client {
                 })?;
                 if outgoing {
                     events.push(Event::CallHandled { call_id: call_id.clone() });
-                    if heard_call(connection, sender, conversation_id, call_id)? {
-                        events.push(Event::ConversationsChanged);
-                    }
                 }
             }
             Body::Behind { group_id, device_id, epoch } => {
@@ -1664,6 +1679,14 @@ impl StoredCall {
             self.record.joined |= me;
         }
     }
+
+    /// Whether it's something to read for whoever didn't start it. Not once
+    /// you've been in it or turned it down, nor when it's over and nobody rang
+    /// you: then you haven't missed it. The same as in [`to_read`].
+    fn is_news(&self) -> bool {
+        let CallRecord { joined, declined, waits, rang_at, .. } = self.record;
+        !(joined || declined || waits && self.ended && rang_at.is_none())
+    }
 }
 
 /// The call that someone else had just started when this one began (`at`, by
@@ -1689,27 +1712,17 @@ pub(crate) fn first_call(
         .optional()?)
 }
 
-/// This account answered a call or turned it down, on some device, so it isn't
-/// news any more. The unread ones are the newest: with something older to read,
-/// it stays one of them.
-pub(crate) fn heard_call(connection: &Connection, me: &str, conversation_id: &str, call_id: &str) -> Result<bool> {
-    let came: Option<i64> = connection
-        .query_row(
-            &format!(
-                "SELECT received_at FROM messages WHERE group_id = ?1 AND sender_user_id != ?3
-                 AND {IS_CALL} AND json_extract(body, '$.call_id') = ?2"
-            ),
-            params![conversation_id, call_id, me],
-            |row| row.get(0),
-        )
-        .optional()?;
-    let Some(came) = came else { return Ok(false) };
+/// Something from somebody else, which `came` then, isn't to be read any more
+/// (or is, `news`). `false`: it's among what has been read.
+fn count_again(connection: &Connection, me: &str, conversation_id: &str, came: i64, news: bool) -> Result<bool> {
+    let (more, among) = if news { (1, ">=") } else { (-1, ">") };
     let changed = connection.execute(
-        "UPDATE conversations SET unread = unread - 1
-         WHERE group_id = ?1 AND unread = 1 + (
-             SELECT COUNT(*) FROM messages
-             WHERE group_id = ?1 AND received_at > ?2 AND sender_user_id NOT IN (?3, '') AND deleted = 0)",
-        params![conversation_id, came, me],
+        &format!(
+            "UPDATE conversations SET unread = unread + ?4 WHERE group_id = ?1 AND unread {among} (
+                 SELECT COUNT(*) FROM messages WHERE group_id = ?1 AND received_at > ?2 AND {})",
+            to_read("messages", "?3")
+        ),
+        params![conversation_id, came, me, more],
     )?;
     Ok(changed > 0)
 }
@@ -1723,31 +1736,31 @@ pub(crate) fn update_call(
     events: &mut Vec<Event>,
     change: impl FnOnce(&mut StoredCall),
 ) -> Result<bool> {
-    let row: Option<(String, String, String)> = connection
+    let row: Option<(String, String, String, i64)> = connection
         .query_row(
             &format!(
-                "SELECT id, sender_user_id, body FROM messages WHERE group_id = ?1
+                "SELECT id, sender_user_id, body, received_at FROM messages WHERE group_id = ?1
                  AND {IS_CALL} AND json_extract(body, '$.call_id') = ?2"
             ),
             params![conversation_id, call_id],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
         )
         .optional()?;
-    let Some((message_id, starter, body)) = row else { return Ok(false) };
+    let Some((message_id, starter, body, came)) = row else { return Ok(false) };
     let Ok(MessageBody::Call { call_id, video, ended, record }) = serde_json::from_str(&body) else { return Ok(true) };
     let mut call = StoredCall { starter, ended, record };
+    let was_news = call.is_news();
     change(&mut call);
     if (call.ended, call.record) == (ended, record) {
         return Ok(true);
     }
-    // Whoever wanted to come in has, or can't any more: that it began isn't
-    // news now. Not so a call that somebody was rung for.
-    let over = call.ended && !ended;
-    if call.record.waits && (over || call.record.joined && !record.joined) {
+    // Whoever wanted to come in has, or can't any more.
+    if call.record.waits && (call.ended && !ended || call.record.joined && !record.joined) {
         events.push(Event::AnnouncementGone { conversation_id: conversation_id.to_owned(), id: message_id.clone() });
-        if over && call.record.rang_at.is_none() && heard_call(connection, me, conversation_id, &call_id)? {
-            events.push(Event::ConversationsChanged);
-        }
+    }
+    let news = call.is_news();
+    if news != was_news && call.starter != me && count_again(connection, me, conversation_id, came, news)? {
+        events.push(Event::ConversationsChanged);
     }
     let body = MessageBody::Call { call_id, video, ended: call.ended, record: call.record };
     connection.execute(

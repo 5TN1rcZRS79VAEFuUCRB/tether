@@ -710,14 +710,16 @@ async fn a_call_you_answered_or_declined_isnt_unread() {
         bob.end_call(&dm, &call.call_id, false).await.unwrap();
     }
 
-    // With something older to read, there's still that.
+    // With something older to read, there's still that, and only that.
     sync_all(&[&alice, &bob]).await;
     alice.mark_read(&dm).unwrap();
-    bob.send_text(&dm, "calling you").await.unwrap();
+    let older = bob.send_text(&dm, "calling you").await.unwrap();
     let call = bob.start_call(&dm, false).await.unwrap();
     alice.sync().await.unwrap();
-    alice.join_call(&dm, &call.call_id).await.unwrap();
     assert_eq!(unread(&alice), 2);
+    alice.join_call(&dm, &call.call_id).await.unwrap();
+    assert_eq!(unread(&alice), 1);
+    assert_eq!(alice.first_unread(&dm).unwrap(), Some(older.id));
 
     // One that nobody answered is news.
     bob.end_call(&dm, &call.call_id, false).await.unwrap();
