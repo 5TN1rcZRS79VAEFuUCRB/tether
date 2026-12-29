@@ -63,9 +63,8 @@ impl Voice {
 ///
 /// When each packet carries the ones before it as well, WebRTC takes a new size
 /// for what the line has room for, and takes off what's around the sound in
-/// each packet: 20 bytes that it knows of at first, and some 40 more when the
-/// call goes another way after that. (Its AudioEncoderCopyRed hands on
-/// OnReceivedTargetAudioBitrate as OnReceivedUplinkBandwidth.)
+/// each packet. (Its AudioEncoderCopyRed hands on OnReceivedTargetAudioBitrate
+/// as OnReceivedUplinkBandwidth.)
 #[derive(Clone, Copy, Debug)]
 pub struct Told {
     wanted: u32,
@@ -77,10 +76,16 @@ pub struct Told {
 /// The least that WebRTC lets a sound have, whatever it takes off.
 const LEAST_BITS: u32 = 6_000;
 
+/// What it takes off at first. On computers it only knows of the 20 bytes that
+/// it puts around the sound itself, until the call goes another way. On phones
+/// it also knows of the 28 that the network adds; there are more in some.
+pub const AROUND: u32 = 20 * 8 * 50;
+pub const AROUND_ON_PHONES: u32 = 48 * 8 * 50;
+
 impl Told {
-    /// A sound has what it's published with.
-    pub fn new(bits: u32) -> Self {
-        Self { wanted: bits, told: bits, less: 8_000 }
+    /// A sound has what it's published with. After that, so much is taken off.
+    pub fn new(bits: u32, around: u32) -> Self {
+        Self { wanted: bits, told: bits, less: around }
     }
 
     /// It's to have so many from now on. Returns what to tell WebRTC, if that's
@@ -95,7 +100,7 @@ impl Told {
     /// It has so many, by the statistics. Returns what to tell WebRTC, if that
     /// isn't right.
     pub fn has(&mut self, bits: u32) -> Option<u32> {
-        if bits == self.wanted || bits == 0 {
+        if bits.abs_diff(self.wanted) <= 1 || bits == 0 {
             return None;
         }
         // Where it has the least, it may be a lot more that's taken off. And an
@@ -105,7 +110,9 @@ impl Told {
     }
 
     fn tell(&mut self) -> u32 {
-        self.told = self.wanted + self.less;
+        let tell = self.wanted + self.less;
+        // The same once more would be no news to WebRTC.
+        self.told = if tell == self.told { tell + 1 } else { tell };
         self.told
     }
 }
@@ -1637,6 +1644,24 @@ mod tests {
         }
     }
 
+    /// Nothing gets bigger while nobody knows how late it is. On the way here
+    /// that's so whenever somebody goes on talking. On the way there it means
+    /// that answers were late, so from then on all has to be well for a while.
+    #[test]
+    fn doubts_count_for_longer_on_the_way_there() {
+        let now = Instant::now();
+        let nothing_failed = Learnt { size: Small, failed: Default::default() };
+        let voices = Voices::new(Some(Known { at: now, here: nothing_failed, there: nothing_failed }), now);
+        let doubts = Seen { late: [0.0, A_LITTLE_LATE], lost: 0.0 };
+        for (mut way, after) in [(voices.here, Duration::ZERO), (voices.there, AFTER[0])] {
+            let until = now + 2 * AFTER[0];
+            assert!(!way.look(&doubts, true, Whole, until));
+            let just_before = until + after.saturating_sub(Duration::from_millis(1));
+            assert_eq!(way.look(&seen(0.0, 0.0), true, Whole, just_before), after.is_zero());
+            assert_eq!(way.look(&seen(0.0, 0.0), true, Whole, until + after), !after.is_zero());
+        }
+    }
+
     #[test]
     fn the_least_isnt_made_bigger_by_a_loss() {
         let (now, seen) = (Instant::now(), seen(0.0, 0.2));
@@ -1661,13 +1686,18 @@ mod tests {
 
     /// What an encoder has after each of these: a size that's wanted, or a look.
     fn encoder(takes_off: impl Fn(usize) -> u32, steps: &[Option<u32>]) -> Vec<u32> {
-        let (mut told, mut has) = (Told::new(64_000), 64_000);
+        encoder_of(Told::new(64_000, AROUND), takes_off, steps)
+    }
+
+    fn encoder_of(mut told: Told, takes_off: impl Fn(usize) -> u32, steps: &[Option<u32>]) -> Vec<u32> {
+        let (mut knows, mut has) = (told.told, told.told);
         let step = |(number, wanted): (usize, &Option<u32>)| {
             let tell = match wanted {
                 Some(bits) => told.want(*bits),
                 None => told.has(has),
             };
-            if let Some(tell) = tell {
+            if let Some(tell) = tell.filter(|tell| *tell != knows) {
+                knows = tell;
                 has = tell.saturating_sub(takes_off(number)).max(LEAST_BITS);
             }
             has
@@ -1696,9 +1726,26 @@ mod tests {
         );
     }
 
+    /// What it's to be told then is what it was published with: no news.
+    #[test]
+    fn an_encoder_gets_less_although_its_told_the_same_number() {
+        let steps = [Some(12_000), None, None, Some(20_000)];
+        assert_eq!(encoder_of(Told::new(20_000, AROUND), |_| 8_000, &steps), [12_001, 12_001, 12_001, 20_000]);
+    }
+
+    /// It takes a phone up to a second to look again.
+    #[test]
+    fn a_phones_encoder_soon_has_what_its_to_have() {
+        let after =
+            |around| encoder_of(Told::new(20_000, AROUND_ON_PHONES), move |_| around, &[Some(12_000), None, None]);
+        assert_eq!(after(48 * 400), [12_000; 3], "UDP");
+        assert_eq!(after(60 * 400), [7_200, 12_000, 12_000], "TCP");
+        assert_eq!(after(68 * 400), [LEAST_BITS, 16_000, 12_000], "UDP with the longer addresses");
+    }
+
     #[test]
     fn an_encoder_thats_made_anew_has_just_what_was_told() {
-        let mut told = Told::new(64_000);
+        let mut told = Told::new(64_000, AROUND);
         assert_eq!(told.want(20_000), Some(28_000));
         assert_eq!(told.has(28_000), Some(20_000));
         assert_eq!(told.has(12_000), Some(28_000));
@@ -1710,7 +1757,7 @@ mod tests {
     /// As on a network that has more around each packet than most.
     #[test]
     fn an_encoder_may_have_less_from_the_beginning() {
-        let mut told = Told::new(64_000);
+        let mut told = Told::new(64_000, AROUND);
         assert_eq!(told.want(64_000), None);
         assert_eq!(told.has(44_800), Some(83_200));
         assert_eq!(told.has(64_000), None);

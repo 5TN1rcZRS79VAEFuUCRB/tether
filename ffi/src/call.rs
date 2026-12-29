@@ -428,7 +428,7 @@ impl State {
         if sound.id.is_empty() {
             self.sound = None;
         } else if self.sound.as_ref().is_none_or(|own| own.id != sound.id) {
-            let told = Told::new(sound.published);
+            let told = Told::new(sound.published, voices::AROUND_ON_PHONES);
             self.sound = Some(Own { id: sound.id.clone(), told, counted: 0, waits: false });
         }
         let own = self.sound.as_mut()?;
@@ -684,7 +684,7 @@ mod tests {
                 word: 64,
                 told: 0,
                 counted_every: 1,
-                taken_off: 8_000,
+                taken_off: voices::AROUND_ON_PHONES,
                 blocked: false,
                 waits: 0.0,
                 talks: 1.0,
@@ -956,11 +956,12 @@ mod tests {
         call.asks(60);
         assert_eq!(call.own(), WHOLE_SOUND);
         let hear = |call: &mut Call, word: CallWord| call.state.heard("alba", &word, call.now);
-        assert_eq!(hear(&mut call, word(12)), Some(20_000), "8 more than wanted, as they're taken off");
+        let tell = 12_000 + voices::AROUND_ON_PHONES;
+        assert_eq!(hear(&mut call, word(12)), Some(tell), "more than wanted, as that's taken off");
         assert_eq!(hear(&mut call, word(12)), None);
         assert_eq!(hear(&mut call, CallWord { topic: "chat".into(), ..word(64) }), None);
         assert_eq!(call.state.size(call.now), 12_000);
-        call.told = 20_000;
+        call.told = tell;
         call.asks(2);
         assert_eq!(call.own(), 12_000);
         call.connection.others.push("dana".into());
@@ -991,9 +992,9 @@ mod tests {
         let mut call = Call::new("somebody comes");
         call.asks(60);
         let both = || vec!["alba".to_owned(), "dana".to_owned()];
-        assert_eq!(call.state.joined(both(), call.now), Some(28_000));
+        assert_eq!(call.state.joined(both(), call.now), Some(39_200));
         assert_eq!(call.state.joined(both(), call.now), None);
-        assert_eq!(call.state.heard("dana", &word(64), call.now), Some(72_000));
+        assert_eq!(call.state.heard("dana", &word(64), call.now), Some(83_200));
     }
 
     #[test]
@@ -1008,12 +1009,12 @@ mod tests {
         assert_eq!(call.state.correct(&own(0)), None, "it isn't known yet");
         assert_eq!(call.state.correct(&own(20_000)), None);
         call.state.asks.mine = voices::Voice::Whole;
-        assert_eq!(call.state.resize(call.now), Some(WHOLE_SOUND + 8_000));
+        assert_eq!(call.state.resize(call.now), Some(WHOLE_SOUND + voices::AROUND_ON_PHONES));
         assert_eq!(call.state.correct(&own(20_000)), None, "that may have been counted before");
-        let taken_off = own(WHOLE_SOUND + 8_000 - 19_200);
-        assert_eq!(call.state.correct(&taken_off), Some(WHOLE_SOUND + 19_200));
+        let taken_off = own(WHOLE_SOUND + voices::AROUND_ON_PHONES - 24_000);
+        assert_eq!(call.state.correct(&taken_off), Some(WHOLE_SOUND + 24_000));
         assert_eq!(call.state.correct(&taken_off), None, "it hasn't been counted anew");
-        assert_eq!(call.state.correct(&own(WHOLE_SOUND + 8_000 - 19_200)), None);
+        assert_eq!(call.state.correct(&own(WHOLE_SOUND + voices::AROUND_ON_PHONES - 24_000)), None);
         assert_eq!(call.state.correct(&own(WHOLE_SOUND)), None);
         // It's been published again, with what `CallWatch::sound` said.
         let again = CallSound { id: "again".into(), published: WHOLE_SOUND, ..own(WHOLE_SOUND) };

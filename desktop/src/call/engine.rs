@@ -6,7 +6,7 @@
 
 use std::{
     collections::{HashMap, HashSet},
-    net::{IpAddr, SocketAddr},
+    net::IpAddr,
     sync::{
         Arc, Mutex, Weak,
         atomic::{AtomicI32, AtomicU64, Ordering},
@@ -55,7 +55,7 @@ use livekit::options::{AudioEncoding, DegradationPreference, VideoCodec, VideoEn
 use super::{
     capture::{self, Capture, Latest, Outputs},
     loud,
-    network::{self, Here},
+    network::{self, Here, Server},
     pixels::{Pixels, Spare},
     priority::{self, FullSpeed},
     screen::{self, SOUND_CHUNK, SOUND_RATE},
@@ -292,7 +292,7 @@ pub enum Update {
 
 /// What the last call has learnt about the connection, and where this computer
 /// was: it may be in another network the next time.
-static KNOWN: Mutex<Option<(Option<IpAddr>, Known, voices::Known)>> = Mutex::new(None);
+static KNOWN: Mutex<Option<(IpAddr, Known, voices::Known)>> = Mutex::new(None);
 
 /// How long a word to the others may take to go out. The SDK can't get a lost
 /// connection back in the meantime.
@@ -484,8 +484,11 @@ impl Engine {
         switches: Arc<Switches>,
     ) -> anyhow::Result<(Arc<Self>, async_channel::Receiver<Update>)> {
         let began = Instant::now();
-        let url = join.url.clone();
-        let server = tokio::spawn(async move { network::server(&url).await });
+        let server = Arc::new(Server::new(&join.url));
+        tokio::spawn({
+            let server = server.clone();
+            async move { server.find().await }
+        });
         let full_speed = FullSpeed::keep();
         priority::put_sound_first();
         // The microphone and speakers go through WebRTC's own audio device
@@ -556,13 +559,13 @@ impl Engine {
         let (room, events) = Room::connect(&join.url, &join.token, options).await?;
         let mut joining = Joining(Some(room));
         tracing::info!("sound devices after {} ms, connected after {}", sound.as_millis(), began.elapsed().as_millis());
-        // Its address is only needed to know this network again.
-        let server = tokio::time::timeout(ADDRESS_WITHIN, server).await.ok().and_then(Result::ok).unwrap_or_default();
+        // To know this network again.
+        let _ = tokio::time::timeout(ADDRESS_WITHIN, server.find()).await;
         let room = joining.0.take().context("no room")?;
 
         let (sender, receiver) = async_channel::unbounded();
         let now = Instant::now();
-        let known = KNOWN.lock().unwrap().filter(|(here, ..)| *here == network::way_to(&server));
+        let known = KNOWN.lock().unwrap().filter(|(here, ..)| Some(*here) == server.way_to());
         let (known, known_of_voices) = known.map(|(_, line, voices)| (line, voices)).unzip();
         let (line, voices) = (Line::new(known, now), Voices::new(known_of_voices, now));
         let engine = Arc::new(Self {
@@ -1553,10 +1556,13 @@ impl Engine {
     }
 
     /// Tell the server at once when this computer is in another network.
-    async fn follow_the_network(self: Arc<Self>, server: Vec<SocketAddr>) {
+    async fn follow_the_network(self: Arc<Self>, server: Arc<Server>) {
         let mut here = Here::default();
         loop {
             tokio::time::sleep(network::LOOK_EVERY).await;
+            if let Err(error) = server.find().await {
+                tracing::debug!("where is the server? {error}");
+            }
             if self.room.connection_state() != ConnectionState::Connected {
                 // Already at it, and it'll be connected from wherever it is then.
                 here = Here::default();
@@ -1644,7 +1650,7 @@ impl Engine {
 
     /// Keeps the pictures from taking more than the connection has, and then
     /// the voices.
-    async fn leave_room_for_voices(self: Arc<Self>, mut line: Line, mut voices: Voices, server: Vec<SocketAddr>) {
+    async fn leave_room_for_voices(self: Arc<Self>, mut line: Line, mut voices: Voices, server: Arc<Server>) {
         let (word, words) = watch::channel(Vec::new());
         tokio::spawn(say(self.room.local_participant(), words));
         loop {
@@ -1686,7 +1692,9 @@ impl Engine {
             for note in voices.look(&look, pictures, now) {
                 tracing::info!("{note}");
             }
-            *KNOWN.lock().unwrap() = Some((network::way_to(&server), line.known(now), voices.known(now)));
+            if let Some(here) = server.way_to() {
+                *KNOWN.lock().unwrap() = Some((here, line.known(now), voices.known(now)));
+            }
             self.agree_on_voices(&voices, &word, now);
             let Some((most, state)) = changed else { continue };
             tracing::info!(?most, "the connection: {state}");
@@ -1740,7 +1748,7 @@ impl Engine {
             let options = publication.publish_options();
             let Some(published) = options.audio_encoding else { continue };
             let bits = size.bits(full_quality(options.source, options.stereo));
-            let told = told.entry(sid).or_insert_with(|| Told::new(published.max_bitrate as u32));
+            let told = told.entry(sid).or_insert_with(|| Told::new(published.max_bitrate as u32, voices::AROUND));
             if let Some(tell) = told.want(bits) {
                 tracing::info!("the {} goes out with {} kbit/s", track.name(), bits / 1000);
                 self.tell_size(&track, tell);

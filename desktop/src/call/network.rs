@@ -16,6 +16,8 @@ use std::{
     time::Duration,
 };
 
+use tokio::sync::OnceCell;
+
 pub const LOOK_EVERY: Duration = Duration::from_millis(500);
 
 /// Where this computer is: the address its connection to the server comes from.
@@ -24,8 +26,8 @@ pub struct Here(Option<IpAddr>);
 
 impl Here {
     /// Whether it's somewhere else now, and nowhere it was before.
-    pub fn moved(&mut self, server: &[SocketAddr]) -> bool {
-        self.became(way_to(server), has)
+    pub fn moved(&mut self, server: &Server) -> bool {
+        self.became(server.way_to(), has)
     }
 
     fn became(&mut self, now: Option<IpAddr>, has: impl Fn(IpAddr) -> bool) -> bool {
@@ -36,22 +38,39 @@ impl Here {
     }
 }
 
-/// The server of this URL.
-pub async fn server(url: &str) -> Vec<SocketAddr> {
-    let host = url.split("://").last().unwrap_or(url).split('/').next().unwrap_or_default();
-    let port = host.rsplit_once(':').is_some_and(|(_, port)| port.parse::<u16>().is_ok());
-    let host = if port { host.to_owned() } else { format!("{host}:443") };
-    tokio::net::lookup_host(host).await.map(Iterator::collect).unwrap_or_default()
+/// The server of a call, and where it is. Some computers need seconds to look
+/// that up, so it may only be known once the call is under way.
+pub struct Server {
+    host: String,
+    addresses: OnceCell<Vec<SocketAddr>>,
 }
 
-/// The address from which something would go to the server now. Nothing does.
-pub fn way_to(server: &[SocketAddr]) -> Option<IpAddr> {
-    server.iter().find_map(|server| {
-        let any: IpAddr = if server.is_ipv4() { Ipv4Addr::UNSPECIFIED.into() } else { Ipv6Addr::UNSPECIFIED.into() };
-        let socket = UdpSocket::bind((any, 0)).ok()?;
-        socket.connect(server).ok()?;
-        Some(socket.local_addr().ok()?.ip())
-    })
+impl Server {
+    pub fn new(url: &str) -> Self {
+        let host = url.split("://").last().unwrap_or(url).split('/').next().unwrap_or_default();
+        let port = host.rsplit_once(':').is_some_and(|(_, port)| port.parse::<u16>().is_ok());
+        let host = if port { host.to_owned() } else { format!("{host}:443") };
+        Self { host, addresses: OnceCell::new() }
+    }
+
+    /// Looks it up, unless that has worked before. Whoever asks meanwhile waits
+    /// for the same answer.
+    pub async fn find(&self) -> std::io::Result<()> {
+        let look_up = || async { Ok(tokio::net::lookup_host(&self.host).await?.collect()) };
+        self.addresses.get_or_try_init(look_up).await.map(drop)
+    }
+
+    /// The address from which something would go there now, if that's known.
+    /// Nothing does.
+    pub fn way_to(&self) -> Option<IpAddr> {
+        self.addresses.get()?.iter().find_map(|server| {
+            let any: IpAddr =
+                if server.is_ipv4() { Ipv4Addr::UNSPECIFIED.into() } else { Ipv6Addr::UNSPECIFIED.into() };
+            let socket = UdpSocket::bind((any, 0)).ok()?;
+            socket.connect(server).ok()?;
+            Some(socket.local_addr().ok()?.ip())
+        })
+    }
 }
 
 /// Whether this computer has this address.
@@ -152,10 +171,27 @@ mod tests {
         assert!(has(here));
         assert!(!has(HOME));
         for url in ["wss://127.0.0.1", "ws://127.0.0.1:7880", "ws://127.0.0.1:7880/rtc/", "wss://127.0.0.1/"] {
-            assert_eq!(way_to(&server(url).await), Some(here), "{url}");
+            let server = Server::new(url);
+            assert_eq!(server.way_to(), None, "nobody has looked it up");
+            server.find().await.unwrap();
+            assert_eq!(server.way_to(), Some(here), "{url}");
         }
-        assert_eq!(server("ws://[::1]:7880").await, ["[::1]:7880".parse().unwrap()]);
-        assert_eq!(server("wss://[::1]/rtc").await, ["[::1]:443".parse().unwrap()]);
-        assert_eq!(way_to(&[]), None);
+        for (url, address) in [("ws://[::1]:7880", "[::1]:7880"), ("wss://[::1]/rtc", "[::1]:443")] {
+            let server = Server::new(url);
+            server.find().await.unwrap();
+            assert_eq!(server.addresses.get().unwrap()[..], [address.parse().unwrap()]);
+        }
+    }
+
+    #[tokio::test]
+    async fn looks_the_server_up_again_if_that_failed() {
+        let mut server = Server::new("wss://nowhere.invalid");
+        assert!(server.find().await.is_err());
+        assert_eq!(server.way_to(), None);
+        server.host = "127.0.0.1:443".into();
+        server.find().await.unwrap();
+        assert!(server.way_to().is_some());
+        server.host = "nowhere.invalid:443".into();
+        server.find().await.expect("that's known by now");
     }
 }
