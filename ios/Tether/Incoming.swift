@@ -348,16 +348,29 @@ final class Incoming {
 
     /// Whether the server can be reached the way the iPhone goes now. What it
     /// says doesn't matter.
-    nonisolated static func answers(_ server: URL) async -> Bool {
-        guard var address = URLComponents(url: server, resolvingAgainstBaseURL: false) else { return false }
+    nonisolated static func answers(_ server: URL) async -> Bool { await ask(server, "/") != nil }
+
+    /// Whether the server says that the token's room doesn't exist. One that was
+    /// started again knows none of its rooms any more, and LiveKit would go on
+    /// asking to be let in.
+    nonisolated static func roomIsGone(_ server: URL, _ token: String) async -> Bool {
+        guard let answer = await ask(server, "/rtc/validate", token) else { return false }
+        return answer.code == 404 && answer.text.contains("room does not exist")
+    }
+
+    private nonisolated static func ask(_ server: URL, _ path: String, _ token: String? = nil) async -> (code: Int, text: String)? {
+        guard var address = URLComponents(url: server, resolvingAgainstBaseURL: false) else { return nil }
         address.scheme = address.scheme == "ws" || address.scheme == "http" ? "http" : "https"
-        address.path = "/"
+        address.path = path
         address.query = nil
-        guard let url = address.url else { return false }
+        guard let url = address.url else { return nil }
+        var request = URLRequest(url: url, timeoutInterval: 2)
+        if let token { request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
         // A connection from before would still go the old way.
         let session = URLSession(configuration: .ephemeral)
         defer { session.invalidateAndCancel() }
-        return await (try? session.data(for: URLRequest(url: url, timeoutInterval: 2))) != nil
+        guard let (data, response) = try? await session.data(for: request), let response = response as? HTTPURLResponse else { return nil }
+        return (response.statusCode, String(decoding: data, as: UTF8.self))
     }
 
     func connectAgain() {

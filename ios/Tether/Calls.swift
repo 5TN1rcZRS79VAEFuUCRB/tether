@@ -318,8 +318,8 @@ final class Calls: NSObject {
     private static let comeBackSeconds = 90.0
     /// Gone this long without a word that they hung up: say that their connection dropped.
     private static let sayLostSeconds = 3.0
-    /// LiveKit's own reconnecting gets this long before Tether joins afresh.
-    /// It can't manage by itself when the room is gone (the server restarted).
+    /// LiveKit's own reconnecting gets this long before Tether joins afresh,
+    /// unless the room is gone, as it is after the server was restarted.
     private static let reconnectSeconds = 12.0
     /// Once it's back, each of what goes out may take this long to be published again.
     private static let publishSeconds = 5.0
@@ -1194,8 +1194,13 @@ extension Calls: RoomDelegate {
             call.reconnecting = true
             self.showStatus(call)
             call.patience = Task {
-                guard (try? await Task.sleep(for: .seconds(Self.reconnectSeconds))) != nil else { return }
-                if call.reconnecting, call.room === room { Task { await self.rejoin(call) } }
+                let until = Date.now + Self.reconnectSeconds
+                while Date.now < until {
+                    if let server = room.connectedUrl.flatMap(URL.init(string:)), let token = room.token,
+                       await Incoming.roomIsGone(server, token) { break }
+                    guard (try? await Task.sleep(for: .seconds(1))) != nil else { return }
+                }
+                if !Task.isCancelled, call.reconnecting, call.room === room { Task { await self.rejoin(call) } }
             }
         }
     }

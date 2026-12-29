@@ -1,6 +1,7 @@
 import AVFoundation
 import CryptoKit
 import LiveKit
+import Network
 import os
 import SwiftUI
 import XCTest
@@ -453,6 +454,51 @@ final class CallTests: XCTestCase {
         // Nobody's there.
         let nowhere = await Incoming.answers(try XCTUnwrap(URL(string: "ws://127.0.0.1:9")))
         XCTAssertFalse(nowhere)
+    }
+
+    /// As the call server answers after it was started again. This Mac's makes every room that somebody wants to get into.
+    func testARoomThatIsGoneIsNoticed() async throws {
+        let (asked, says) = (OSAllocatedUnfairLock(initialState: ""), OSAllocatedUnfairLock(initialState: ""))
+        let listener = try NWListener(using: .tcp)
+        defer { listener.cancel() }
+        listener.newConnectionHandler = { connection in
+            connection.start(queue: .global())
+            connection.receive(minimumIncompleteLength: 1, maximumLength: 10_000) { question, _, _, _ in
+                asked.withLock { $0 = String(decoding: question ?? Data(), as: UTF8.self) }
+                let answer = Data("HTTP/1.1 \(says.withLock { $0 })".utf8)
+                connection.send(content: answer, completion: .contentProcessed { _ in connection.cancel() })
+            }
+        }
+        let port: UInt16 = try await withCheckedThrowingContinuation { ready in
+            listener.stateUpdateHandler = { [weak listener] state in
+                switch state {
+                case .ready: ready.resume(returning: listener?.port?.rawValue ?? 0)
+                case .failed(let error): ready.resume(throwing: error)
+                default: break
+                }
+            }
+            listener.start(queue: .global())
+        }
+        let there = try XCTUnwrap(URL(string: "ws://127.0.0.1:\(port)"))
+        for (answer, isGone) in [
+            ("404 Not Found\r\nConnection: close\r\n\r\nrequested room does not exist", true),
+            ("200 OK\r\nConnection: close\r\n\r\nsuccess", false),
+            // Not from the call server, but from what's in front of it.
+            ("404 Not Found\r\nConnection: close\r\n\r\nNot Found", false),
+            ("502 Bad Gateway\r\nConnection: close\r\n\r\n", false),
+        ] {
+            says.withLock { $0 = answer }
+            let gone = await Incoming.roomIsGone(there, "a.token")
+            XCTAssertEqual(gone, isGone, answer)
+        }
+        let question = asked.withLock { $0 }
+        XCTAssertTrue(question.hasPrefix("GET /rtc/validate HTTP/1.1"), question)
+        XCTAssertTrue(question.contains("Authorization: Bearer a.token"), question)
+
+        let known = await Incoming.roomIsGone(try XCTUnwrap(URL(string: server)), try token("me"))
+        XCTAssertFalse(known)
+        let nowhere = await Incoming.roomIsGone(try XCTUnwrap(URL(string: "ws://127.0.0.1:9")), "a.token")
+        XCTAssertFalse(nowhere, "a line that's only bad doesn't say so")
     }
 
     func testWebRTCHasOurSwitchesToo() async throws {
