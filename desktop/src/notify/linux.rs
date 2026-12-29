@@ -317,7 +317,7 @@ impl Desk {
 
 fn category(kind: Kind) -> &'static str {
     match kind {
-        Kind::Message | Kind::Reaction => "im.received",
+        Kind::Message | Kind::Reaction | Kind::CallStarted => "im.received",
         Kind::Call => "call.incoming",
         Kind::MissedCall => "call.unanswered",
         Kind::Tether => "im",

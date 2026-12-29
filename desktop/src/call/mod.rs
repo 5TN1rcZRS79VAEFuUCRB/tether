@@ -3,6 +3,7 @@
 //! One call at a time. The media lives in [`engine`] on the tokio runtime;
 //! this side owns the window and decides when a call ends.
 
+mod absent;
 mod capture;
 mod card;
 pub mod engine;
@@ -22,7 +23,7 @@ pub use view::texture;
 
 use std::{
     cell::{Cell, RefCell},
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     rc::{Rc, Weak},
     sync::Arc,
     time::{Duration, Instant},
@@ -31,9 +32,13 @@ use std::{
 use adw::prelude::*;
 use anyhow::Context as _;
 use gtk::glib::{self, clone};
-use tether_core::{CallJoin, ConversationKind};
+use tether_core::{
+    Announcement, AnnouncementKind, CallJoin, ConversationKind,
+    call::absent::{Absent, Ringing as Rung},
+};
 
 use self::{
+    absent::Away,
     card::Card,
     engine::{Connection, Engine, Switches, Update},
     ring::{Ringer, Sound},
@@ -59,6 +64,9 @@ const REJOIN_FOR: Duration = Duration::from_secs(90);
 const REJOIN_TRY: Duration = Duration::from_secs(20);
 /// Getting in the first time: no more tries after this.
 const JOIN_FOR: Duration = Duration::from_secs(20);
+/// How many seconds it's said in the window that a group has a call, and for
+/// how many more after they were on that.
+const TOLD_SECONDS: (u32, u32) = (9, 4);
 /// Quitting in a call takes no longer than this.
 const QUIT_WITHIN: Duration = Duration::from_millis(1_500);
 
@@ -66,12 +74,13 @@ pub struct Calls {
     ui: RefCell<Weak<Ui>>,
     active: RefCell<Option<Rc<Active>>>,
     ringing: RefCell<Option<Ringing>>,
+    told: RefCell<Option<Told>>,
     /// Leaving, and telling the others: quitting waits for it.
     finishing: RefCell<Vec<tokio::task::JoinHandle<()>>>,
     /// Keys that work whatever has the keyboard, during a call.
     keys: RefCell<Option<keys::Held>>,
     /// Says that you left a call, and offers to go back.
-    left: RefCell<Option<adw::Toast>>,
+    left: RefCell<Option<(String, adw::Toast)>>,
 }
 
 /// What the main window shows of a call.
@@ -112,6 +121,12 @@ struct Active {
     switches: Arc<Switches>,
     window: Rc<CallWindow>,
     names: RefCell<HashMap<String, String>>,
+    /// Who of the group is being rung.
+    absent: RefCell<Absent>,
+    /// Whom this device rang.
+    wanted: RefCell<HashSet<String>>,
+    /// Looks again who's still being rung.
+    absent_timer: RefCell<Option<glib::SourceId>>,
     someone_came: Cell<bool>,
     over: Cell<bool>,
     /// Told when it's over, so that joining it stops.
@@ -183,12 +198,21 @@ struct Ringing {
     timeout: Option<glib::SourceId>,
 }
 
+/// The window says that somebody started a call in a group.
+struct Told {
+    conversation_id: String,
+    message_id: String,
+    call_id: String,
+    card: Card,
+}
+
 impl Calls {
     pub fn new() -> Rc<Self> {
         Rc::new(Self {
             ui: RefCell::default(),
             active: RefCell::default(),
             ringing: RefCell::default(),
+            told: RefCell::default(),
             finishing: RefCell::default(),
             keys: RefCell::default(),
             left: RefCell::default(),
@@ -245,15 +269,17 @@ impl Calls {
         };
         volume::recall(&ui.client);
         let me = ui.client.account();
+        self.told.take();
+        let dm = conversation.kind == ConversationKind::Dm;
         let window = CallWindow::new(
-            &conversation.title,
+            (&conversation.title, !dm),
             ui.picture_of(&conversation).as_ref(),
             &me.username,
             ui.picture(&me.user_id).as_ref(),
         );
         let active = Rc::new(Active {
             conversation_id: conversation_id.to_owned(),
-            dm: conversation.kind == ConversationKind::Dm,
+            dm,
             joined: call_id.is_some(),
             started: Cell::default(),
             call_id: RefCell::new(call_id.clone()),
@@ -262,6 +288,9 @@ impl Calls {
             switches: Arc::default(),
             window,
             names: RefCell::default(),
+            absent: RefCell::default(),
+            wanted: RefCell::default(),
+            absent_timer: RefCell::default(),
             someone_came: Cell::new(false),
             over: Cell::new(false),
             hung_up: Arc::default(),
@@ -274,7 +303,18 @@ impl Calls {
             unheard: RefCell::default(),
             hidden: RefCell::default(),
         });
-        active.window.set_status(Some(if call_id.is_some() { "Joining…" } else { "Calling…" }));
+        active.window.set_status(Some(match call_id {
+            Some(_) => "Joining…",
+            None if dm => "Calling…",
+            None => WAITING,
+        }));
+        active.window.absent.connect_ring(clone!(
+            #[weak(rename_to = calls)]
+            self,
+            #[weak]
+            active,
+            move |user_id| calls.ring_somebody(&active, user_id)
+        ));
         // The chat with who's in the call, whichever was open when it rang.
         let chat = conversation_id.to_owned();
         active.window.chat.connect_clicked(clone!(
@@ -366,8 +406,9 @@ impl Calls {
             title: conversation.title.clone(),
             bar: active.window.bar.clone().upcast(),
         }));
+        self.show_absent(&active);
         self.hold_keys();
-        if let Some(toast) = self.left.take() {
+        if let Some((_, toast)) = self.left.take() {
             toast.dismiss();
         }
 
@@ -431,13 +472,14 @@ impl Calls {
             if video {
                 active.window.camera.set_active(true);
             }
-            if !active.joined && engine.identities().is_empty() {
-                *active.ringback.borrow_mut() = Ringer::start(Sound::Ringback);
-            }
             if active.dm && engine.identities().is_empty() {
+                if !active.joined {
+                    *active.ringback.borrow_mut() = Ringer::start(Sound::Ringback);
+                }
                 calls.no_answer_timer(&active);
             }
             calls.show_status(&active);
+            calls.show_absent(&active);
             drop(engine);
             loop {
                 let mut rejoin = false;
@@ -613,6 +655,7 @@ impl Calls {
         } else {
             self.show_status(active);
         }
+        self.show_absent(active);
         if camera {
             // Already on, so its handler has to hear of it again.
             window.camera.set_active(true);
@@ -651,9 +694,120 @@ impl Calls {
         } else if active.dm {
             Some("Calling…")
         } else {
-            Some("Waiting for others…")
+            Some(WAITING)
         };
         active.window.set_status(status);
+    }
+
+    /// Show who of the group isn't in the call, as soon as it's known who is.
+    fn show_absent(self: &Rc<Self>, active: &Rc<Active>) {
+        if let Some(before) = active.absent_timer.take() {
+            before.remove();
+        }
+        let known = !active.joined || active.connected.get().is_some();
+        let Some(ui) = self.ui().filter(|_| known && !active.dm && !active.over.get()) else { return };
+        let members = match ui.client.conversation(&active.conversation_id) {
+            Ok(conversation) => conversation.members,
+            Err(error) => return tracing::warn!("couldn't tell who isn't in the call: {error}"),
+        };
+        let there: HashSet<String> =
+            active.window.identities().iter().map(|identity| user_of(identity).into()).collect();
+        let (absent, now) = (active.absent.borrow(), Instant::now());
+        let away = members.into_iter().filter(|member| !member.blocked && !there.contains(&member.user_id));
+        let away = away.map(|member| Away {
+            picture: ui.picture(&member.user_id),
+            ringing: absent.of(&member.user_id, now),
+            user_id: member.user_id,
+            name: member.username,
+        });
+        active.window.show_absent(away.collect());
+        // Heard until somebody's there.
+        let rings = there.is_empty() && absent.rings(now) && active.connected.get().is_some();
+        let mut ringback = active.ringback.borrow_mut();
+        if !rings {
+            ringback.take();
+        } else if ringback.is_none() {
+            *ringback = Ringer::start(Sound::Ringback);
+        }
+        if let Some(after) = absent.changes_in(now) {
+            let look = clone!(
+                #[weak(rename_to = calls)]
+                self,
+                #[weak]
+                active,
+                move || {
+                    // It's gone by now, and can't be removed any more.
+                    active.absent_timer.take();
+                    calls.show_absent(&active);
+                }
+            );
+            let timer = glib::timeout_add_local_once(after + Duration::from_millis(20), look);
+            active.absent_timer.replace(Some(timer));
+        }
+    }
+
+    /// Have it ring where somebody of the group is.
+    fn ring_somebody(self: &Rc<Self>, active: &Rc<Active>, user_id: &str) {
+        if !active.absent.borrow_mut().ring(user_id, Instant::now()) {
+            return;
+        }
+        active.wanted.borrow_mut().insert(user_id.to_owned());
+        self.show_absent(active);
+        let (calls, active, user) = (self.clone(), active.clone(), user_id.to_owned());
+        glib::spawn_future_local(async move {
+            // Just started, it has no id yet.
+            while active.call_id.borrow().is_none() && !active.over.get() {
+                glib::timeout_future(Duration::from_millis(50)).await;
+            }
+            let Some(ui) = calls.ui().filter(|_| !active.over.get()) else { return };
+            let Some(call) = active.call_id.borrow().clone() else { return };
+            let (client, id, whom) = (ui.client.clone(), active.conversation_id.clone(), user.clone());
+            if let Err(error) = rt::run(async move { client.ring(&id, &call, &whom).await }).await {
+                let name = ui.client.person(&user).map_or_else(|_| "them".to_owned(), |person| person.username);
+                ui.toast(&format!("Couldn't ring {name}: {error}"));
+                active.absent.borrow_mut().stop(&user);
+                calls.show_absent(&active);
+            }
+        });
+    }
+
+    /// The call this computer is in, if it's that one.
+    fn in_this(&self, conversation_id: &str, call_id: &str) -> Option<Rc<Active>> {
+        let active = self.active.borrow().clone()?;
+        let this = active.conversation_id == conversation_id && active.call_id.borrow().as_deref() == Some(call_id);
+        this.then_some(active)
+    }
+
+    /// Somebody else in the call rings them.
+    pub fn rung(self: &Rc<Self>, conversation_id: &str, call_id: &str, user_ids: &[String]) {
+        let Some(active) = self.in_this(conversation_id, call_id) else { return };
+        for user in user_ids {
+            active.absent.borrow_mut().ring(user, Instant::now());
+        }
+        self.show_absent(&active);
+    }
+
+    /// Whoever was rung doesn't want to join now.
+    pub fn turned_down(self: &Rc<Self>, conversation_id: &str, call_id: &str, user_id: &str) {
+        let Some(active) = self.in_this(conversation_id, call_id) else { return };
+        active.absent.borrow_mut().turned_down(user_id, Instant::now());
+        let declined = active.absent.borrow().of(user_id, Instant::now()) == Rung::TurnedDown;
+        self.show_absent(&active);
+        // It's below their face or in the list, if one of those can be seen.
+        let unseen = declined && active.wanted.borrow_mut().remove(user_id) && !active.window.absent.is_seen();
+        if let Some(ui) = self.ui().filter(|_| unseen)
+            && let Ok(person) = ui.client.person(user_id)
+        {
+            ui.toast(&format!("{} declined.", person.username));
+        }
+    }
+
+    /// Who's in the group, or how they look, has changed.
+    pub fn people_changed(self: &Rc<Self>) {
+        let active = self.active.borrow().clone();
+        if let Some(active) = active {
+            self.show_absent(&active);
+        }
     }
 
     /// Everyone else is gone. A group's call goes on; a DM's is over if they
@@ -906,18 +1060,19 @@ impl Calls {
         match update {
             Update::Joined { identity, name } => {
                 active.names.borrow_mut().insert(identity.clone(), name.clone());
-                // Identities are "<user>:<device>".
-                let user = identity.split_once(':').map_or(identity.as_str(), |(user, _)| user);
+                let user = user_of(&identity);
                 let picture = self.ui().and_then(|ui| ui.picture(user));
                 let new = !window.identities().contains(&identity);
                 window.add_person(&identity, &name, picture.as_ref());
                 active.someone_came.set(true);
                 active.comings.set(active.comings.get() + 1);
                 active.ringback.borrow_mut().take();
+                active.absent.borrow_mut().stop(user);
                 if new {
                     Self::chime(active, Sound::Joined);
                 }
                 self.show_status(active);
+                self.show_absent(active);
             }
             Update::Left { identity, hung_up } => {
                 window.remove_person(&identity);
@@ -926,6 +1081,7 @@ impl Calls {
                 if window.people() == 0 {
                     self.nobody_left(active, hung_up);
                 }
+                self.show_absent(active);
             }
             Update::Connection { identity, connection } => {
                 window.set_connection(&Self::key_for(active, &identity), connection)
@@ -986,9 +1142,11 @@ impl Calls {
         toast.connect_button_clicked(clone!(
             #[weak(rename_to = calls)]
             self,
+            #[to_owned]
+            call_id,
             move |_| calls.join(&conversation_id, &call_id)
         ));
-        self.left.replace(Some(toast.clone()));
+        self.left.replace(Some((call_id, toast.clone())));
         ui.add_toast(toast);
     }
 
@@ -999,6 +1157,9 @@ impl Calls {
         active.over.set(true);
         active.hung_up.notify_one();
         active.ringback.borrow_mut().take();
+        if let Some(timer) = active.absent_timer.take() {
+            timer.remove();
+        }
         active.say_unheard(None);
         active.say_hidden(None);
         self.let_go_of_keys();
@@ -1013,6 +1174,8 @@ impl Calls {
         }
         if active.dm || alone {
             self.send_end(&active);
+        } else if let Some(ui) = self.ui() {
+            ui.client.left_call(&active.conversation_id);
         }
         // By then it has let go of everything.
         glib::timeout_add_seconds_local_once(10, memory::give_back);
@@ -1057,6 +1220,79 @@ impl Calls {
         });
     }
 
+    /// Somebody started a call in a group: say so in the window, for a while.
+    /// `false`: this isn't the moment, or there's none to join.
+    pub fn tell(self: &Rc<Self>, announcement: &Announcement) -> bool {
+        let Announcement { conversation_id, id, kind: AnnouncementKind::CallStarted { video }, .. } = announcement
+        else {
+            return false;
+        };
+        let Some(ui) = self.ui().filter(|_| !self.busy()) else { return false };
+        if ui.window.visible_dialog().is_some() || crate::notify::quiet().is_some() {
+            return false;
+        }
+        // The settings may keep the names from what's outside the window.
+        let Ok(Some(message)) = ui.client.message(conversation_id, id) else { return false };
+        let Ok(conversation) = ui.client.conversation(conversation_id) else { return false };
+        let Some(call_id) = ui.client.ongoing_calls().unwrap_or_default().remove(conversation_id) else { return false };
+        let call_id = call_id.call_id;
+        let picture = ui.picture(&message.sender_user_id);
+        let card = Card::started(&ui, &message.sender_username, &conversation.title, picture.as_ref(), *video);
+        for (join, _) in &card.answer {
+            join.connect_clicked(clone!(
+                #[weak(rename_to = calls)]
+                self,
+                #[to_owned]
+                conversation_id,
+                #[to_owned]
+                call_id,
+                move |_| calls.join(&conversation_id, &call_id)
+            ));
+        }
+        card.decline.connect_clicked(clone!(
+            #[weak(rename_to = calls)]
+            self,
+            move |_| {
+                calls.told.take();
+            }
+        ));
+        let left = Cell::new(TOLD_SECONDS.0);
+        glib::timeout_add_seconds_local(
+            1,
+            clone!(
+                #[weak(rename_to = calls)]
+                self,
+                #[to_owned]
+                call_id,
+                #[upgrade_or]
+                glib::ControlFlow::Break,
+                move || {
+                    let ours = |told: &Told| (told.call_id == call_id).then(|| told.card.is_in_use());
+                    let Some(in_use) = calls.told.borrow().as_ref().and_then(ours) else {
+                        return glib::ControlFlow::Break;
+                    };
+                    left.set(if in_use { left.get().max(TOLD_SECONDS.1) } else { left.get() - 1 });
+                    if left.get() > 0 {
+                        return glib::ControlFlow::Continue;
+                    }
+                    calls.told.take();
+                    glib::ControlFlow::Break
+                }
+            ),
+        );
+        let (conversation_id, message_id) = (conversation_id.clone(), id.clone());
+        self.told.replace(Some(Told { conversation_id, message_id, call_id, card }));
+        true
+    }
+
+    /// That's over (`message_id`), or they've seen the chat it's in.
+    pub fn untell(&self, conversation_id: &str, message_id: Option<&str>) {
+        let gone = self.told.borrow_mut().take_if(|told| {
+            told.conversation_id == conversation_id && message_id.is_none_or(|message| told.message_id == message)
+        });
+        drop(gone);
+    }
+
     /// Someone is calling.
     pub fn ring(self: &Rc<Self>, conversation_id: &str, call_id: &str, from_user_id: &str, video: bool) {
         let Some(ui) = self.ui() else { return };
@@ -1076,6 +1312,7 @@ impl Calls {
             return;
         }
         self.stop_ringing(false);
+        self.told.take();
         let picture = ui.picture(from_user_id);
         let card = Card::new(&ui, &caller, group, picture.as_ref(), video);
         for (button, with_camera) in &card.answer {
@@ -1160,6 +1397,9 @@ impl Calls {
         let rang = self.ringing.borrow().as_ref().is_some_and(|ringing| ringing.call_id == call_id);
         if rang {
             self.stop_ringing(true);
+        }
+        if let Some((_, toast)) = self.left.borrow_mut().take_if(|(left, _)| left == call_id) {
+            toast.dismiss();
         }
         let text = self.active.borrow().as_ref().map(|active| ended_text(active)).unwrap_or_default();
         let empty = self.active.borrow().as_ref().is_some_and(|active| {
@@ -1265,6 +1505,14 @@ impl Calls {
             Err(error) => tracing::warn!("couldn't update the call key: {error}"),
         }
     }
+}
+
+/// What a group's call says while nobody else is in it.
+const WAITING: &str = "Waiting for others…";
+
+/// Identities are "<user>:<device>".
+fn user_of(identity: &str) -> &str {
+    identity.split_once(':').map_or(identity, |(user, _)| user)
 }
 
 /// "Call ended", and how long it was if anyone came.

@@ -25,7 +25,7 @@ use crate::{
     media::{self, Video},
     moving, people, pictures, rt,
     selection::{self, Piece, Selection, Spot},
-    ui::{Call, Ui, sign_of},
+    ui::{Ui, sign_of},
     viewer::{self, Sight},
     voice, words,
     zoom::px,
@@ -1693,15 +1693,16 @@ impl ConversationView {
     pub fn refresh_call(&self) {
         let Some(ui) = self.ui.upgrade() else { return };
         let (active, narrow, going) = (self.active.get(), ui.narrow(), ui.call_in(&self.id));
-        let (word, what) = match going {
+        let to_join = going.as_ref().map(|call| call.to_join.is_some());
+        let (word, what) = match to_join {
             None => ("Call", "Call"),
-            Some(Call::ToJoin(_)) => ("Join", "Join the Call"),
-            Some(Call::Joined) => ("Return", "Return to the Call"),
+            Some(true) => ("Join", "Join the Call"),
+            Some(false) => ("Return", "Return to the Call"),
         };
         self.call.set_visible(active);
         // It says so already, but in a narrow window.
         self.call.set_tooltip_text((narrow || what != word).then_some(what));
-        if matches!(going, Some(Call::ToJoin(_))) {
+        if to_join == Some(true) {
             self.call.add_css_class("join");
         } else {
             self.call.remove_css_class("join");

@@ -382,6 +382,9 @@ toolbarview > .bottom-bar:backdrop > windowhandle {
 .unread .chat-preview {
     color: var(--ink);
 }
+.chats .chat-row .chat-preview.call {
+    color: var(--c);
+}
 .in-call {
     color: var(--c);
 }
@@ -1127,10 +1130,14 @@ levels {
 .call-top.narrow {
     padding-left: 0;
 }
-.call-top > box > button {
+.call-top > box > button,
+.call-top > box > menubutton > button {
     min-height: 36px;
     padding: 0 13px;
     margin-right: 4px;
+}
+.call-top > box > menubutton > button:checked {
+    background-color: var(--t3);
 }
 .call-window > .bottom-bar,
 .call-window > .top-bar {
@@ -1227,6 +1234,87 @@ levels {
 .call-said {
     font-size: 0.93em;
     color: var(--dim);
+}
+/* Whoever of a group isn't in its call: a row of faces, or a list. */
+box.not-there {
+    padding: 14px 0 18px 0;
+}
+.not-there .dots {
+    color: color-mix(in srgb, var(--faint) 50%, var(--ground));
+}
+.not-there button.absent {
+    --under: var(--ground);
+    padding: 7px 4px;
+    border-radius: 14px;
+    background: none;
+    color: var(--soft);
+    font-weight: 500;
+}
+.not-there button.absent:hover {
+    background-color: var(--up);
+}
+button.absent .name {
+    font-size: 0.93em;
+}
+button.absent avatar {
+    transition: opacity 200ms, filter 200ms;
+}
+button.absent:not(.rung) avatar {
+    opacity: 0.5;
+    filter: saturate(0.55);
+}
+button.absent:not(.rung):hover avatar {
+    opacity: 0.8;
+    filter: saturate(0.8);
+}
+button.absent.rung avatar {
+    animation: ringing 1100ms ease-in-out infinite;
+}
+button.absent.rung .dots {
+    opacity: 0;
+}
+button.absent.rung .name {
+    color: var(--c);
+    font-weight: 640;
+}
+button.absent .bell {
+    min-width: 25px;
+    min-height: 25px;
+    margin: 0 -3px -2px 0;
+    border-radius: 9999px;
+    background-color: var(--up3);
+    color: var(--ink);
+    box-shadow: 0 0 0 3px var(--ground);
+}
+button.absent.rung .bell {
+    background-color: var(--c);
+    color: var(--on);
+}
+popover.not-there > contents {
+    padding: 14px 13px 10px 16px;
+    background-color: var(--up);
+}
+popover.not-there .title {
+    padding-bottom: 6px;
+    font-size: 1.04em;
+    font-weight: 640;
+}
+box.absent {
+    min-height: 54px;
+}
+box.absent .name {
+    color: var(--c);
+    font-size: 1.04em;
+    font-weight: 620;
+}
+box.absent > button {
+    min-height: 34px;
+    padding: 0 12px;
+    border-radius: 11px;
+}
+box.absent.rung > button {
+    background-color: color-mix(in srgb, var(--c) 24%, var(--up));
+    color: var(--c);
 }
 .call-connection {
     color: var(--warning-color);
@@ -1354,8 +1442,13 @@ button.answer:hover {
     font-size: 0.87em;
     color: var(--soft);
 }
-.ringing .tied > avatar {
+.ringing:not(.told) .tied > avatar {
     animation: ringing 1100ms ease-in-out infinite;
+}
+.ringing button.hide {
+    min-width: 40px;
+    padding: 0;
+    color: var(--soft);
 }
 .ringing button {
     min-height: 40px;

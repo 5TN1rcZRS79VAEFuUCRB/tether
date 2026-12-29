@@ -76,6 +76,8 @@ enum Kind {
     Reaction,
     /// It rings; stays up until that's over.
     Call,
+    /// Somebody started one in a group, for whoever wants to join.
+    CallStarted,
     MissedCall,
     /// About Tether itself.
     Tether,
@@ -156,6 +158,8 @@ pub struct Notifications {
     missed: RefCell<HashMap<String, Missed>>,
     /// Their tags, and the conversation each is from.
     reactions: RefCell<HashMap<String, String>>,
+    /// Calls to join: by conversation, the message about each.
+    calls: RefCell<HashMap<String, String>>,
     /// Photos on their way here.
     fetching: Cell<usize>,
     waiting: Cell<bool>,
@@ -174,6 +178,7 @@ impl Notifications {
             chats: RefCell::default(),
             missed: RefCell::default(),
             reactions: RefCell::default(),
+            calls: RefCell::default(),
             fetching: Cell::new(0),
             waiting: Cell::new(false),
             alerted: Cell::new(None),
@@ -220,6 +225,12 @@ impl Notifications {
             }
             AnnouncementKind::Reaction if !hidden => self.reaction(ui, &announcement),
             AnnouncementKind::NotSent => self.not_sent(ui, &announcement),
+            // In another one, there's no joining it: like a message, then.
+            AnnouncementKind::CallStarted { .. } if !hidden && !ui.calls.busy() => {
+                // The list doesn't show it yet.
+                let call = ui.client.ongoing_calls().unwrap_or_default().remove(&announcement.conversation_id);
+                self.call_started(ui, &announcement, call.map(|call| call.call_id))
+            }
             _ => self.message(ui, announcement, hidden),
         }
     }
@@ -308,6 +319,10 @@ impl Notifications {
         if self.reactions.borrow_mut().remove(&tag).is_some() {
             self.close(tag);
         }
+        if self.calls.borrow().get(conversation).is_some_and(|message| message == id) {
+            self.calls.borrow_mut().remove(conversation);
+            self.close(call_tag(conversation));
+        }
         self.remove(|line| line.conversation == conversation && line.id == id);
         self.show_soon(ui, TOGETHER);
     }
@@ -317,6 +332,9 @@ impl Notifications {
         self.remove(|line| line.conversation == conversation);
         if self.missed.borrow_mut().remove(conversation).is_some() {
             self.close(missed_tag(conversation));
+        }
+        if self.calls.borrow_mut().remove(conversation).is_some() {
+            self.close(call_tag(conversation));
         }
         self.reactions.borrow_mut().retain(|tag, from| {
             let read = from == conversation;
@@ -330,12 +348,13 @@ impl Notifications {
 
     /// Something is up that nobody has looked at yet.
     pub fn any(&self) -> bool {
-        !(self.chats.borrow().is_empty() && self.missed.borrow().is_empty() && self.reactions.borrow().is_empty())
+        let calls = [self.missed.borrow().is_empty(), self.calls.borrow().is_empty()] != [true; 2];
+        calls || !(self.chats.borrow().is_empty() && self.reactions.borrow().is_empty())
     }
 
     /// Chats read on another device: their notifications here are old news.
     pub fn read_elsewhere(&self, ui: &Rc<Ui>) {
-        if self.chats.borrow().is_empty() && self.missed.borrow().is_empty() {
+        if self.chats.borrow().is_empty() && self.missed.borrow().is_empty() && self.calls.borrow().is_empty() {
             return;
         }
         let read = |id: &str| ui.client.conversation(id).is_ok_and(|conversation| conversation.unread == 0);
@@ -344,6 +363,13 @@ impl Notifications {
             let gone = missed.unread && read(conversation);
             if gone {
                 self.close(missed_tag(conversation));
+            }
+            !gone
+        });
+        self.calls.borrow_mut().retain(|conversation, _| {
+            let gone = read(conversation);
+            if gone {
+                self.close(call_tag(conversation));
             }
             !gone
         });
@@ -359,12 +385,16 @@ impl Notifications {
         for (conversation, _) in self.missed.borrow_mut().drain() {
             self.close(missed_tag(&conversation));
         }
+        for (conversation, _) in self.calls.borrow_mut().drain() {
+            self.close(call_tag(&conversation));
+        }
     }
 
     fn dismissed(&self, tag: &str) {
         self.chats.borrow_mut().remove(tag);
         self.reactions.borrow_mut().remove(tag);
         self.missed.borrow_mut().retain(|conversation, _| missed_tag(conversation) != tag);
+        self.calls.borrow_mut().retain(|conversation, _| call_tag(conversation) != tag);
     }
 
     fn remove(&self, which: impl Fn(&Line) -> bool) {
@@ -481,6 +511,34 @@ impl Notifications {
         self.close(CALL.to_owned());
     }
 
+    /// Somebody started a call in a group. It's told like a message, with the
+    /// way in for as long as it goes on.
+    fn call_started(&self, ui: &Ui, announcement: &Announcement, call: Option<String>) {
+        let conversation = announcement.conversation_id.clone();
+        self.calls.borrow_mut().insert(conversation.clone(), announcement.id.clone());
+        let join = call.map(|call| ("Join", Press::Answer { conversation: conversation.clone(), call }));
+        self.show(Card {
+            tag: call_tag(&conversation),
+            kind: Kind::CallStarted,
+            title: announcement.title.clone(),
+            lines: vec![(None, cut(&announcement.text))],
+            face: pictures::face(&announcement.sender_username, ui.picture(&announcement.sender_user_id).as_ref()),
+            photo: None,
+            open: Press::Open(conversation),
+            buttons: join.into_iter().collect(),
+            reply: None,
+            news: true,
+            sound: self.may_sound(ui, false),
+        });
+    }
+
+    /// The sound of news, for what's shown in the window.
+    pub fn chime(&self, ui: &Ui) {
+        if self.may_sound(ui, false) {
+            ring::play(ring::Sound::Message);
+        }
+    }
+
     pub fn missed_call(&self, ui: &Ui, conversation_id: &str, text: &str, video: bool) {
         if quiet().is_some() {
             return;
@@ -568,6 +626,10 @@ fn missed_tag(conversation: &str) -> String {
     format!("missed-{conversation}")
 }
 
+fn call_tag(conversation: &str) -> String {
+    format!("{CALL}-{conversation}")
+}
+
 fn reaction_tag(conversation: &str, id: &str) -> String {
     format!("{conversation}/{id}")
 }
@@ -581,7 +643,9 @@ fn line_of(announcement: &Announcement) -> Line {
     Line {
         id: announcement.id.clone(),
         conversation: announcement.conversation_id.clone(),
-        sender: announcement.group.then(|| announcement.sender_username.clone()),
+        // That somebody started a call has their name in it.
+        sender: (announcement.group && !matches!(announcement.kind, AnnouncementKind::CallStarted { .. }))
+            .then(|| announcement.sender_username.clone()),
         text: cut(&announcement.text),
         photo: None,
     }

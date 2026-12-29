@@ -13,7 +13,7 @@ use gtk::{
     glib::{self, clone},
 };
 use tether_core::{
-    Client, ClientConfig, Conversation, ConversationKind, ConversationState, Event, Hit, Message, Person,
+    Client, ClientConfig, Conversation, ConversationKind, ConversationState, Event, Hit, InACall, Message, Person,
 };
 
 use crate::{
@@ -455,11 +455,34 @@ struct Listed {
     call: Option<Call>,
 }
 
+/// A call going on in a chat.
 #[derive(Clone, PartialEq)]
-pub enum Call {
-    /// This computer is in it.
-    Joined,
-    ToJoin(String),
+pub struct Call {
+    /// Its id. `None`: this computer is in it.
+    pub to_join: Option<String>,
+    /// Who else is in it (user ids), where that's known.
+    pub people: Vec<String>,
+    /// What the chat says of it.
+    says: String,
+    /// That it began is one of the chat's unread messages.
+    unread: bool,
+}
+
+impl Call {
+    fn new(call: Option<InACall>, joined: bool, me: &str) -> Self {
+        let says = if joined {
+            "You're in this call".to_owned()
+        } else {
+            call.as_ref().and_then(InACall::summary).unwrap_or_else(|| "There's a call".to_owned())
+        };
+        let people = call.iter().flat_map(|call| &call.people).map(|person| person.user_id.clone());
+        Self {
+            people: people.filter(|id| id != me).collect(),
+            unread: call.as_ref().is_some_and(|call| call.unread),
+            to_join: call.map(|call| call.call_id).filter(|_| !joined),
+            says,
+        }
+    }
 }
 
 impl Ui {
@@ -951,12 +974,20 @@ impl Ui {
                 // What piled up while Tether wasn't running (or this computer
                 // slept) shows as unread; the phone told of it at the time.
                 let fresh = clock::now_ms() - announcement.at < PILED_UP_MS;
-                if fresh && !self.on_screen(&announcement.conversation_id) {
-                    self.notifications.announce(self, announcement);
+                if !fresh || self.on_screen(&announcement.conversation_id) {
+                    return;
                 }
+                // A call to join is said in the window, if somebody's there.
+                if self.present() && self.calls.tell(&announcement) {
+                    return self.notifications.chime(self);
+                }
+                self.notifications.announce(self, announcement);
             }
             Event::AnnouncementChanged { announcement } => self.notifications.change(self, &announcement),
-            Event::AnnouncementGone { conversation_id, id } => self.notifications.withdraw(self, &conversation_id, &id),
+            Event::AnnouncementGone { conversation_id, id } => {
+                self.calls.untell(&conversation_id, Some(&id));
+                self.notifications.withdraw(self, &conversation_id, &id);
+            }
             Event::MessageChanged { conversation_id, .. } => {
                 if let Some(view) = self.current.borrow().as_ref().filter(|view| view.id == conversation_id) {
                     view.reload();
@@ -976,7 +1007,14 @@ impl Ui {
                     view.refresh_header();
                     view.reload();
                 }
+                self.calls.people_changed();
                 self.queue_refresh();
+            }
+            Event::Rung { conversation_id, call_id, user_ids } => {
+                self.calls.rung(&conversation_id, &call_id, &user_ids);
+            }
+            Event::TurnedDown { conversation_id, call_id, user_id } => {
+                self.calls.turned_down(&conversation_id, &call_id, &user_id);
             }
             Event::Ring { conversation_id, call_id, from_user_id, video } => {
                 self.calls.ring(&conversation_id, &call_id, &from_user_id, video);
@@ -1088,6 +1126,7 @@ impl Ui {
     pub fn read(self: &Rc<Self>, id: &str) {
         let _ = self.client.mark_read(id);
         self.notifications.read(self, id);
+        self.calls.untell(id, None);
         let (client, id) = (self.client.clone(), id.to_owned());
         rt::runtime().spawn(async move {
             if let Err(error) = client.send_read_receipt(&id).await {
@@ -1682,6 +1721,7 @@ impl Ui {
         let mentioned = self.client.mentioned().unwrap_or_default();
         let mut calls = self.client.ongoing_calls().unwrap_or_default();
         let joined = self.calls.joined();
+        let me = self.client.account().user_id;
         let drafts = self.drafts.borrow();
         let wanted: Vec<Listed> = conversations
             .into_iter()
@@ -1692,9 +1732,11 @@ impl Ui {
                 draft: drafts.get(&conversation.id).and_then(Draft::summary),
                 typing: self.client.typing(&conversation.id),
                 mentioned: mentioned.contains(&conversation.id),
-                call: match calls.remove(&conversation.id) {
-                    _ if joined.as_ref() == Some(&conversation.id) => Some(Call::Joined),
-                    Some(call) if conversation.state == ConversationState::Active => Some(Call::ToJoin(call)),
+                call: match (calls.remove(&conversation.id), joined.as_ref() == Some(&conversation.id)) {
+                    (call, true) => Some(Call::new(call, true, &me)),
+                    (Some(call), _) if conversation.state == ConversationState::Active => {
+                        Some(Call::new(Some(call), false, &me))
+                    }
                     _ => None,
                 },
                 conversation,
@@ -1857,10 +1899,8 @@ impl Ui {
     fn fill_home(self: &Rc<Self>) {
         let rows = self.rows.borrow();
         let conversations: Vec<Conversation> = rows.iter().map(|(shown, _)| shown.conversation.clone()).collect();
-        let calls = rows
-            .iter()
-            .filter_map(|(shown, _)| Some((shown.conversation.id.clone(), *shown.call.as_ref()? == Call::Joined)))
-            .collect();
+        let calls =
+            rows.iter().filter_map(|(shown, _)| Some((shown.conversation.id.clone(), shown.call.clone()?))).collect();
         drop(rows);
         if let Some(home) = self.home.borrow().as_ref() {
             home.fill(self, &conversations, &calls);
@@ -1908,9 +1948,9 @@ impl Ui {
 
     /// Join the call that goes on there, or go back to it.
     pub fn join_or_show(self: &Rc<Self>, id: &str) {
-        match self.call_in(id) {
-            Some(Call::Joined) => self.show_call(),
-            Some(Call::ToJoin(call)) => self.calls.join(id, &call),
+        match self.call_in(id).map(|call| call.to_join) {
+            Some(Some(call)) => self.calls.join(id, &call),
+            Some(None) => self.show_call(),
             None => {}
         }
     }
@@ -2414,13 +2454,15 @@ pub fn sign_of(text: &str) -> (Option<&'static str>, &str) {
 fn fill_row(ui: &Rc<Ui>, row: &gtk::ListBoxRow, shown: &Listed) {
     let Listed { conversation, hue, picture, time, draft, typing, mentioned, call } = shown;
     look::wear(row, *hue);
-    let to_join = matches!(call, Some(Call::ToJoin(_)));
+    let to_join = call.as_ref().and_then(|call| call.to_join.as_ref());
+    // That there's a call is said already.
+    let unread = conversation.unread.saturating_sub(call.as_ref().is_some_and(|call| call.unread).into());
     let title = one_line();
     title.set_label(&conversation.title);
     title.add_css_class("chat-title");
     let top = gtk::Box::new(gtk::Orientation::Horizontal, px(8));
     top.append(&title);
-    if !to_join {
+    if call.is_none() {
         top.append(&gtk::Label::builder().label(time).css_classes(["chat-time"]).build());
     }
 
@@ -2451,13 +2493,10 @@ fn fill_row(ui: &Rc<Ui>, row: &gtk::ListBoxRow, shown: &Listed) {
             });
             subtitle.add_css_class("accent");
         }
-        _ if to_join => {
-            subtitle.set_label("There's a call");
-            subtitle.add_css_class("accent");
-        }
-        _ if call.is_some() => {
-            subtitle.set_label("You're in this call");
-            subtitle.add_css_class("accent");
+        _ if let Some(call) = call => {
+            signed = call.to_join.is_none().then_some("call-start-symbolic");
+            subtitle.set_label(&call.says);
+            subtitle.add_css_class("call");
         }
         (_, Some(draft)) => say("Draft:", if draft.is_empty() { "Attachment" } else { draft }),
         _ if conversation.last_unsent => {
@@ -2477,7 +2516,11 @@ fn fill_row(ui: &Rc<Ui>, row: &gtk::ListBoxRow, shown: &Listed) {
     let preview = gtk::Box::new(gtk::Orientation::Horizontal, px(4));
     preview.append(&before);
     if let Some(sign) = signed {
-        preview.append(&gtk::Image::builder().icon_name(sign).pixel_size(px(15)).css_classes(["chat-preview"]).build());
+        let sign = gtk::Image::builder().icon_name(sign).pixel_size(px(15)).css_classes(["chat-preview"]).build();
+        if call.is_some() {
+            sign.add_css_class("call");
+        }
+        preview.append(&sign);
     }
     preview.append(&subtitle);
     bottom.append(&preview);
@@ -2501,8 +2544,8 @@ fn fill_row(ui: &Rc<Ui>, row: &gtk::ListBoxRow, shown: &Listed) {
             .build();
         bottom.append(&badge);
     }
-    if conversation.unread > 0 {
-        let count = if conversation.unread > 99 { "99+".into() } else { conversation.unread.to_string() };
+    if unread > 0 {
+        let count = if unread > 99 { "99+".into() } else { unread.to_string() };
         let badge = gtk::Label::new(Some(&count));
         badge.add_css_class("unread-badge");
         if conversation.muted {
@@ -2533,7 +2576,7 @@ fn fill_row(ui: &Rc<Ui>, row: &gtk::ListBoxRow, shown: &Listed) {
     face.set_valign(gtk::Align::Center);
     row_box.append(&face);
     row_box.append(&text);
-    if let Some(Call::ToJoin(call)) = call {
+    if let Some(call) = to_join {
         let join = gtk::Button::builder()
             .label("Join")
             .tooltip_text("Join the Call")
@@ -2549,7 +2592,7 @@ fn fill_row(ui: &Rc<Ui>, row: &gtk::ListBoxRow, shown: &Listed) {
         row_box.append(&join);
     }
     row.set_child(Some(&row_box));
-    for (class, is) in [("unread", conversation.unread > 0 || conversation.marked_unread), ("live", to_join)] {
+    for (class, is) in [("unread", unread > 0 || conversation.marked_unread), ("live", call.is_some())] {
         if is {
             row.add_css_class(class);
         } else {

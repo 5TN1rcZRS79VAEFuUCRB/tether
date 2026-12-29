@@ -12,7 +12,7 @@ use tether_core::{Conversation, ConversationKind, ConversationState};
 
 use crate::{
     look::{self, Head, Mate, Rope},
-    ui::Ui,
+    ui::{Call, Ui},
     zoom::px,
 };
 
@@ -32,7 +32,7 @@ pub struct Home {
     /// should jump to and fro.
     order: RefCell<Vec<String>>,
     /// Which call the label is about.
-    call: RefCell<Option<(String, bool)>>,
+    call: RefCell<Option<(String, Call)>>,
 }
 
 /// What there is to say about somebody.
@@ -89,9 +89,8 @@ impl Home {
         Self { root, rope, title, said, username, order: RefCell::default(), call: RefCell::default() }
     }
 
-    /// Everybody as they are now. `calls` has the chats with a call going on,
-    /// and whether this computer is in it.
-    pub fn fill(&self, ui: &Rc<Ui>, conversations: &[Conversation], calls: &HashMap<String, bool>) {
+    /// Everybody as they are now. `calls` are those going on, by chat.
+    pub fn fill(&self, ui: &Rc<Ui>, conversations: &[Conversation], calls: &HashMap<String, Call>) {
         let mut known: Vec<String> = Vec::new();
         let mut about: HashMap<String, About> = HashMap::new();
         for conversation in conversations.iter().filter(|one| one.state == ConversationState::Active) {
@@ -101,7 +100,7 @@ impl Home {
                     known.push(person.user_id.clone());
                     About { name: person.username.clone(), ..About::default() }
                 });
-                // Who of a group is in its call only those in it know.
+                // A group's call hangs between those who are in it.
                 if !alone {
                     continue;
                 }
@@ -170,15 +169,17 @@ impl Home {
     }
 
     /// A call that goes on hangs from the line where its people are.
-    fn hang_call(&self, ui: &Rc<Ui>, conversations: &[Conversation], calls: &HashMap<String, bool>) {
-        let conversation = conversations.iter().find(|conversation| calls.contains_key(&conversation.id));
-        let wanted = conversation.map(|conversation| (conversation.id.clone(), calls[&conversation.id]));
+    fn hang_call(&self, ui: &Rc<Ui>, conversations: &[Conversation], calls: &HashMap<String, Call>) {
+        let on = conversations.iter().filter_map(|conversation| Some((conversation, calls.get(&conversation.id)?)));
+        // The one you're in, if there are several.
+        let on = on.min_by_key(|(_, call)| call.to_join.is_some());
+        let wanted = on.map(|(conversation, call)| (conversation.id.clone(), call.clone()));
         if *self.call.borrow() == wanted {
             return;
         }
         *self.call.borrow_mut() = wanted;
-        let Some(conversation) = conversation else { return self.rope.hang(None) };
-        let joined = calls[&conversation.id];
+        let Some((conversation, call)) = on else { return self.rope.hang(None) };
+        let joined = call.to_join.is_none();
         let name = if joined { "Back to the call" } else { conversation.title.as_str() };
         let button = gtk::Button::builder()
             .child(&with_icon("call-start-symbolic", name))
@@ -192,7 +193,11 @@ impl Home {
             ui,
             move |_| ui.join_or_show(&id)
         ));
-        let mut people: Vec<String> = conversation.members.iter().map(|person| person.user_id.clone()).collect();
+        let mut people = call.people.clone();
+        // Not known yet, or nobody else is there: it's still theirs.
+        if people.is_empty() {
+            people.extend(conversation.members.iter().map(|person| person.user_id.clone()));
+        }
         if joined {
             people.push(YOU.into());
         }

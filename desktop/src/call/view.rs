@@ -14,7 +14,10 @@ use gtk::{
     graphene,
 };
 
+use tether_core::call::absent::Ringing;
+
 use super::{
+    absent::{Away, NotThere},
     engine::{Connection, Frame, FrameSlot},
     stage::{Kind, Layout, Member, Stage},
     volume,
@@ -95,6 +98,9 @@ pub struct CallWindow {
     title: gtk::Label,
     subtitle: gtk::Label,
     stage: Stage,
+    /// In a group people come as they like, and can be rung one by one.
+    group: bool,
+    pub absent: NotThere,
     /// Shown until someone else is there: who's being called.
     waiting: Member,
     waiting_status: gtk::Label,
@@ -164,7 +170,7 @@ struct Full {
 impl CallWindow {
     /// `picture` is the conversation's, for as long as nobody's there.
     pub fn new(
-        conversation: &str,
+        (conversation, group): (&str, bool),
         picture: Option<&gdk::Texture>,
         my_name: &str,
         my_picture: Option<&gdk::Texture>,
@@ -190,9 +196,13 @@ impl CallWindow {
         let chat = gtk::Button::builder().child(&chat_content).tooltip_text("Show the Chat; the Call Goes On").build();
         chat.set_valign(gtk::Align::Center);
         chat.update_property(&[gtk::accessible::Property::Label("Chat")]);
-        // In a narrow window the name needs the room of its word.
-        let word = |_: &glib::Binding, narrow: bool| Some(if narrow { "" } else { "Chat" });
-        header.back.bind_property("visible", &chat_content, "label").transform_to(word).sync_create().build();
+        let absent = NotThere::new();
+        // In a narrow window the name needs the room of their words.
+        for (content, word) in [(&chat_content, "Chat"), (&absent.word, "Ring")] {
+            let word = move |_: &glib::Binding, narrow: bool| Some(if narrow { "" } else { word });
+            header.back.bind_property("visible", content, "label").transform_to(word).sync_create().build();
+        }
+        header.end.append(&absent.button);
         header.end.append(&chat);
 
         let hue = look::hue_of(conversation);
@@ -200,6 +210,8 @@ impl CallWindow {
 
         let stage = Stage::new();
         stage.add_css_class("call-stage");
+        stage.set_foot(&absent.row);
+        stage.set_ringing(!group);
         let note_text = gtk::Label::builder().ellipsize(gtk::pango::EllipsizeMode::End).build();
         let choose_microphone = gtk::Button::builder().label("Choose Another…").action_name("app.sound").build();
         let close_note = gtk::Button::builder().icon_name("window-close-symbolic").tooltip_text("Hide").build();
@@ -284,6 +296,8 @@ impl CallWindow {
             title,
             subtitle,
             stage,
+            group,
+            absent,
             waiting,
             waiting_status,
             order: RefCell::default(),
@@ -362,6 +376,11 @@ impl CallWindow {
                 view.show_note();
             }
         ));
+        view.absent.connect_room_changed(clone!(
+            #[weak]
+            view,
+            move || view.place_absent()
+        ));
         view.add_person(ME, my_name, my_picture);
         for (button, words) in [
             (&view.microphone, microphone_words as Words),
@@ -406,6 +425,22 @@ impl CallWindow {
     pub fn set_too_slow(&self, too_slow: bool) {
         self.too_slow.set(too_slow.then(Instant::now));
         self.show_note();
+    }
+
+    /// Whoever of the group isn't in the call.
+    pub fn show_absent(&self, people: Vec<Away>) {
+        self.stage.set_ringing(!self.group || people.iter().any(|one| one.ringing == Ringing::Now));
+        self.absent.show(people);
+        self.place_absent();
+    }
+
+    /// Alone you see their faces, and from then on the button. Also when they
+    /// don't all have room.
+    fn place_absent(&self) {
+        let alone = self.people() == 0;
+        let any = !self.absent.is_empty();
+        self.absent.row.set_visible(any && alone);
+        self.absent.button.set_visible(any && !(alone && self.absent.all_in_row()));
     }
 
     /// The line over the tiles, which takes the name's place in the bar over
@@ -465,7 +500,7 @@ impl CallWindow {
         let lock = if self.encrypted.get() { "End-to-end encrypted" } else { "Encryption problem" };
         let parts: Vec<&str> = [clock.as_deref(), people.as_deref(), Some(lock)].into_iter().flatten().collect();
         self.subtitle.set_label(&parts.join(" · "));
-        self.bar_time.set_label(clock.as_deref().unwrap_or("Calling…"));
+        self.bar_time.set_label(clock.as_deref().unwrap_or(if self.group { "Waiting…" } else { "Calling…" }));
     }
 
     /// How long the call has been going.
@@ -649,6 +684,7 @@ impl CallWindow {
             self.started.set(Some(Instant::now()));
         }
         self.update_subtitle();
+        self.place_absent();
         self.relayout();
     }
 
@@ -1001,6 +1037,7 @@ impl CallWindow {
         if self.tiles.borrow_mut().remove(key).is_some() {
             self.order.borrow_mut().retain(|k| k != key);
             self.pinned.borrow_mut().take_if(|pinned| pinned == key);
+            self.place_absent();
             self.relayout();
         }
     }

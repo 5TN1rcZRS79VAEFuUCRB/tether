@@ -1,5 +1,6 @@
-//! Says who's calling, in the window's upper corner. It doesn't take the
-//! keyboard: whoever is writing would answer with their next Enter.
+//! Says who's calling, or that somebody started a call in a group, in the
+//! window's upper corner. It doesn't take the keyboard: whoever is writing
+//! would answer with their next Enter.
 
 use std::cell::RefCell;
 
@@ -28,26 +29,6 @@ impl Card {
             (Some(group), false) => format!("is calling in {group}"),
             (Some(group), true) => format!("is calling in {group} with video"),
         };
-        let line = |text: &str, class: &str| {
-            gtk::Label::builder()
-                .label(text)
-                .xalign(0.0)
-                .ellipsize(gtk::pango::EllipsizeMode::End)
-                .max_width_chars(30)
-                .css_classes([class])
-                .build()
-        };
-        let both = gtk::Box::builder()
-            .orientation(gtk::Orientation::Vertical)
-            .valign(gtk::Align::Center)
-            .hexpand(true)
-            .build();
-        both.append(&line(caller, "name"));
-        both.append(&line(&words, "said"));
-        let who = gtk::Box::new(gtk::Orientation::Horizontal, px(10));
-        who.append(&pictures::tied(40, caller, picture));
-        who.append(&both);
-
         let decline = gtk::Button::builder().icon_name("call-stop-symbolic").tooltip_text("Not Now").build();
         decline.add_css_class("hang-up");
         decline.update_property(&[gtk::accessible::Property::Label("Decline")]);
@@ -68,7 +49,61 @@ impl Card {
         }
         buttons.append(&accept);
 
-        let title = format!("{caller} {words}");
+        let card = Self::with(ui, (caller, &words), group, picture, &buttons, decline, answer);
+        card.show(ui, &format!("{caller} {words}"));
+        card
+    }
+
+    /// Somebody started a call in a group. It's there to join, not to answer.
+    pub fn started(ui: &Ui, starter: &str, group: &str, picture: Option<&gtk::gdk::Texture>, video: bool) -> Self {
+        let words = format!("started a {}call in {group}", if video { "video " } else { "" });
+        let hide = gtk::Button::builder().icon_name("window-close-symbolic").tooltip_text("Hide").build();
+        hide.add_css_class("flat");
+        hide.add_css_class("hide");
+        hide.update_property(&[gtk::accessible::Property::Label("Hide")]);
+        let join = gtk::Button::builder()
+            .child(&adw::ButtonContent::builder().icon_name("call-start-symbolic").label("Join").build())
+            .css_classes(["answer"])
+            .hexpand(true)
+            .build();
+        let buttons = gtk::Box::builder().spacing(px(6)).valign(gtk::Align::Center).build();
+        buttons.append(&join);
+        buttons.append(&hide);
+        let card = Self::with(ui, (starter, &words), Some(group), picture, &buttons, hide, vec![(join, false)]);
+        card.root.add_css_class("told");
+        card.show(ui, &format!("{starter} {words}"));
+        card
+    }
+
+    fn with(
+        ui: &Ui,
+        (name, words): (&str, &str),
+        group: Option<&str>,
+        picture: Option<&gtk::gdk::Texture>,
+        buttons: &gtk::Box,
+        decline: gtk::Button,
+        answer: Vec<(gtk::Button, bool)>,
+    ) -> Self {
+        let line = |text: &str, class: &str| {
+            gtk::Label::builder()
+                .label(text)
+                .xalign(0.0)
+                .ellipsize(gtk::pango::EllipsizeMode::End)
+                .max_width_chars(30)
+                .css_classes([class])
+                .build()
+        };
+        let both = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .valign(gtk::Align::Center)
+            .hexpand(true)
+            .build();
+        both.append(&line(name, "name"));
+        both.append(&line(words, "said"));
+        let who = gtk::Box::new(gtk::Orientation::Horizontal, px(10));
+        who.append(&pictures::tied(40, name, picture));
+        who.append(&both);
+
         // In a narrow window the buttons go below.
         let wrap = adw::WrapBox::builder()
             .child_spacing(px(18))
@@ -78,19 +113,21 @@ impl Card {
             .hexpand(true)
             .build();
         wrap.append(&who);
-        wrap.append(&buttons);
+        wrap.append(buttons);
         let root =
             gtk::Box::builder().accessible_role(gtk::AccessibleRole::AlertDialog).css_classes(["ringing"]).build();
-        root.update_property(&[gtk::accessible::Property::Label(&title)]);
         root.append(&wrap);
-        look::wear(&root, look::hue_of(group.unwrap_or(caller)));
+        look::wear(&root, look::hue_of(group.unwrap_or(name)));
+        Self { root, over: ui.over.clone(), window: RefCell::default(), decline, answer }
+    }
 
-        let card = Self { root, over: ui.over.clone(), window: RefCell::default(), decline, answer };
-        card.show(ui, &title);
-        card
+    /// Whether the pointer or the keyboard is on it.
+    pub fn is_in_use(&self) -> bool {
+        self.root.state_flags().intersects(gtk::StateFlags::PRELIGHT | gtk::StateFlags::FOCUS_WITHIN)
     }
 
     fn show(&self, ui: &Ui, title: &str) {
+        self.root.update_property(&[gtk::accessible::Property::Label(title)]);
         if ui.window.visible_dialog().is_none() {
             self.root.set_halign(gtk::Align::End);
             self.root.set_valign(gtk::Align::Start);

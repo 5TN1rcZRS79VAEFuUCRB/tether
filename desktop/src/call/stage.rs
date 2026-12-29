@@ -29,11 +29,15 @@ const SHORT: f64 = 1.0 / 3.0;
 const AROUND: f64 = 16.0;
 /// Room for the name under a picture.
 const NAME: f64 = 32.0;
+/// And for a line more, like "Waiting for others…", where it's on top.
+const NEWS: f64 = 18.0;
 /// Between the small tile and the edges.
 const MARGIN: f64 = 12.0;
 /// And between all of them and the edges: whoever talks has a shine around
 /// them.
 const SHINE: f64 = 10.0;
+/// What's left for them at least where something is at the lower edge.
+const LEAST_ABOVE_FOOT: i32 = 140;
 /// How thick the line is, and around those who are small.
 const THICK: f64 = 5.0;
 const THIN: f64 = 3.2;
@@ -287,10 +291,10 @@ pub fn spots(
     spots
 }
 
-/// The same below something that lies over their upper edge and is `above`
-/// high.
-fn spots_below(
-    above: f64,
+/// The same between what lies over their upper and their lower edge, which is
+/// this high.
+fn spots_between(
+    (above, below): (f64, f64),
     (width, height): (f64, f64),
     kinds: &[Kind],
     layout: Layout,
@@ -298,7 +302,7 @@ fn spots_below(
 ) -> Vec<Option<Spot>> {
     // What fills the screen has no room around it.
     let above = if above > 0.0 && matches!(layout, Layout::Only(_)) { above + MARGIN } else { above };
-    let mut spots = spots(width, (height - above).max(1.0), kinds, layout, corners);
+    let mut spots = spots(width, (height - above - below).max(1.0), kinds, layout, corners);
     for spot in spots.iter_mut().flatten() {
         spot.place.y += above;
     }
@@ -475,12 +479,13 @@ fn duo(
 
     let room = height - high - name_below - BELOW;
     let Some(shape) = videos[large] else {
-        if room - NAME < 20.0 {
+        let name = NAME + NEWS;
+        if room - name < 20.0 {
             return tiles(width, height, videos);
         }
         // Their picture, with the name on top.
-        let across = (room - NAME).min(width * 0.6).clamp(40.0, 170.0);
-        let middle = (width / 2.0, NAME + (room - NAME) / 2.0);
+        let across = (room - name).min(width * 0.6).clamp(40.0, 170.0);
+        let middle = (width / 2.0, name + (room - name) / 2.0);
         spots[large] =
             Some(Spot { above: true, name: width, ..Spot::round(Place::around(middle, across, across), &upright) });
         spots[small] = place(made((width / 2.0, height - name_below - high / 2.0), &upright), width.min(wide));
@@ -594,6 +599,9 @@ mod imp {
         pub size: Cell<(i32, i32)>,
         /// How far down something lies over it.
         pub above: Cell<i32>,
+        /// What's at its lower edge if there's room, and how high that is.
+        pub foot: RefCell<Option<gtk::Widget>>,
+        pub below: Cell<i32>,
         pub ticking: RefCell<Option<gtk::TickCallbackId>>,
         pub last: Cell<i64>,
         /// Seconds since something happened.
@@ -601,6 +609,8 @@ mod imp {
         pub pointer: Cell<Option<(f64, f64)>>,
         pub(super) held: RefCell<Option<Held>>,
         pub twitching: RefCell<Option<glib::SourceId>>,
+        /// Whoever isn't there yet isn't being rung.
+        pub quiet: Cell<bool>,
     }
 
     impl Default for Stage {
@@ -618,12 +628,15 @@ mod imp {
                 glide: RefCell::default(),
                 size: Cell::default(),
                 above: Cell::default(),
+                foot: RefCell::default(),
+                below: Cell::default(),
                 ticking: RefCell::default(),
                 last: Cell::default(),
                 alone: Cell::default(),
                 pointer: Cell::default(),
                 held: RefCell::default(),
                 twitching: RefCell::default(),
+                quiet: Cell::default(),
             }
         }
     }
@@ -670,6 +683,11 @@ mod imp {
                 // It doesn't swing behind while the window is made larger.
                 self.line.borrow_mut().settle();
             }
+            if let Some(foot) = self.foot.borrow().as_ref().filter(|foot| foot.is_child_visible()) {
+                let high = self.below.get();
+                let to = graphene::Point::new(0.0, (height - high) as f32);
+                foot.allocate(width, high, -1, Some(gsk::Transform::new().translate(&to)));
+            }
             self.place_all();
         }
 
@@ -687,6 +705,9 @@ mod imp {
 
         fn snapshot(&self, snapshot: &gtk::Snapshot) {
             let stage = self.obj();
+            if let Some(foot) = self.foot.borrow().as_ref() {
+                stage.snapshot_child(foot, snapshot);
+            }
             let members = self.members.borrow();
             let spots = self.spots.borrow();
             let there = || members.iter().zip(spots.iter()).filter_map(|(member, spot)| Some((member, (*spot)?)));
@@ -948,8 +969,8 @@ impl Stage {
         let imp = self.imp();
         let (zoom, (width, height)) = (zoom(), imp.size.get());
         let size = (f64::from(width) / zoom, f64::from(height) / zoom);
-        let above = f64::from(imp.above.get()) / zoom;
-        let mut spots = spots_below(above, size, kinds, imp.layout.get(), imp.corners.get());
+        let lies = [imp.above.get(), self.foot_height()].map(|high| f64::from(high) / zoom);
+        let mut spots = spots_between(lies.into(), size, kinds, imp.layout.get(), imp.corners.get());
         for spot in spots.iter_mut().flatten() {
             spot.place = spot.place.times(zoom);
         }
@@ -958,12 +979,45 @@ impl Stage {
 
     /// Something lies over the upper edge, this far down: they go below it.
     pub fn leave_room(&self, above: i32) {
-        if self.imp().above.replace(above) == above {
-            return;
+        if self.imp().above.replace(above) != above {
+            self.make_room();
         }
+    }
+
+    /// Have this at the lower edge while it's visible, if that leaves enough
+    /// for them.
+    pub fn set_foot(&self, foot: &impl IsA<gtk::Widget>) {
+        let foot = foot.upcast_ref::<gtk::Widget>();
+        foot.set_parent(self);
+        foot.connect_visible_notify(glib::clone!(
+            #[weak(rename_to = stage)]
+            self,
+            move |_| stage.make_room()
+        ));
+        self.imp().foot.replace(Some(foot.clone()));
+        self.make_room();
+    }
+
+    fn foot_height(&self) -> i32 {
+        let imp = self.imp();
+        let foot = imp.foot.borrow();
+        let Some(foot) = foot.as_ref().filter(|foot| foot.is_visible()) else { return 0 };
+        let (width, height) = imp.size.get();
+        let (high, ..) = foot.measure(gtk::Orientation::Vertical, width);
+        if height - imp.above.get() - high < px(LEAST_ABOVE_FOOT) { 0 } else { high }
+    }
+
+    fn make_room(&self) {
         self.seat();
         self.glide();
         self.go_on();
+    }
+
+    /// Whether whoever isn't there yet is being rung.
+    pub fn set_ringing(&self, ringing: bool) {
+        if self.imp().quiet.replace(!ringing) == ringing {
+            self.twitch();
+        }
     }
 
     /// Where everybody belongs in the room there is.
@@ -972,6 +1026,11 @@ impl Stage {
         let (width, height) = imp.size.get();
         if width == 0 || height == 0 {
             return;
+        }
+        if let Some(foot) = imp.foot.borrow().as_ref() {
+            let high = self.foot_height();
+            imp.below.set(high);
+            foot.set_child_visible(high > 0);
         }
         let zoom = zoom();
         let members = imp.members.borrow();
@@ -1043,7 +1102,7 @@ impl Stage {
     /// ringing at their end.
     fn twitch(&self) {
         let imp = self.imp();
-        let ringing = imp.members.borrow().iter().any(|member| member.away);
+        let ringing = !imp.quiet.get() && imp.members.borrow().iter().any(|member| member.away);
         if !ringing {
             if let Some(twitching) = imp.twitching.take() {
                 twitching.remove();
@@ -1217,7 +1276,7 @@ impl Stage {
             Some(Held::Floating(key)) if imp.dragged.borrow().is_some() => {
                 if let Some((x, y)) = imp.now.borrow().get(&key).map(Place::middle) {
                     let left = x < f64::from(self.width()) / 2.0;
-                    let top = y < f64::from(self.height() + imp.above.get()) / 2.0;
+                    let top = y < f64::from(self.height() + imp.above.get() - imp.below.get()) / 2.0;
                     let corner = match (top, left) {
                         (true, true) => Corner::TopLeft,
                         (true, false) => Corner::TopRight,
@@ -1348,7 +1407,7 @@ mod tests {
                     layouts.extend([(0, 1), (1, 0)].map(|(large, small)| Layout::Duo { large, small }));
                 }
                 for layout in layouts {
-                    let spots = spots_below(BAR, (width, height), &kinds, layout, HERE);
+                    let spots = spots_between((BAR, 0.0), (width, height), &kinds, layout, HERE);
                     let what = format!("{layout:?} {kinds:?} in {width}x{height}: {spots:?}");
                     for spot in spots.iter().flatten() {
                         assert!(spot.with_name().y >= BAR && inside(&spot.place, width, height), "{what}");
@@ -1365,6 +1424,29 @@ mod tests {
                         // There's still something to see of the large one.
                         let place = spots[large].unwrap().place;
                         assert!(place.height >= (height - BAR - 2.0 * SHINE) / 5.0, "{what}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn nobody_is_on_what_is_at_the_foot() {
+        // As high as the faces of whoever isn't in a group's call are.
+        const FOOT: f64 = 126.0;
+        for (width, height) in SIZES.into_iter().chain([(332.0, FOOT + f64::from(LEAST_ABOVE_FOOT))]) {
+            for (cameras, mine) in [(0b00, false), (0b10, false), (0b00, true), (0b10, true)] {
+                let mut kinds = kinds(&[cameras & 1 == 1, cameras >> 1 & 1 == 1]);
+                kinds.extend(mine.then_some(Kind::Mine(WIDE)));
+                for layout in [(0, 1), (1, 0)].map(|(large, small)| Layout::Duo { large, small }) {
+                    if height - FOOT < f64::from(LEAST_ABOVE_FOOT) {
+                        continue;
+                    }
+                    let spots = spots_between((0.0, FOOT), (width, height), &kinds, layout, HERE);
+                    for spot in spots.iter().flatten() {
+                        let what = format!("{layout:?} {kinds:?} in {width}x{height}: {spots:?}");
+                        assert!(inside(&spot.with_name(), width, height - FOOT), "{what}");
+                        assert!(spot.place.width > 24.0, "{what}");
                     }
                 }
             }

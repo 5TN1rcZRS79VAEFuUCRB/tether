@@ -16,7 +16,7 @@ const icons = {
   "chat-message-new": "square-pen", "list-add": "plus", "list-remove": "minus", "mail-attachment": "plus", "face-smile": "smile",
   "reaction-add": "smile-plus", "mail-reply-sender": "reply", "mail-forward": "forward", "send-message": "arrow-up",
   "mail-unread": "message-square", "view-pin": "pin", "system-users": "users-round", "contact-new": "user-round-plus", "avatar-default": "user-round",
-  "notifications": "bell", "notifications-disabled": "bell-off", "preferences-system-notifications": "bell",
+  "notifications": "bell", "notifications-disabled": "bell-off", "preferences-system-notifications": "bell", "bell-ringing": "bell-ring",
   "insert-link": "link", "document-edit": "pencil", "edit-copy": "copy", "user-trash": "trash-2", "document-save": "download",
   "action-unavailable": "ban", "system-log-out": "log-out", "security-high": "shield-check", "dialog-password": "lock-keyhole",
   "open-menu": "settings-2", "view-more": "ellipsis-vertical", "view-more-horizontal": "ellipsis", "edit-find": "search", "sidebar-show-right": "panel-right",
