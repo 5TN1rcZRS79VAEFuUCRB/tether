@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 /// Some of WebRTC's switches, set as on the other systems. LiveKit sets its
 /// own just before it starts WebRTC, and has no way to add to them, so these
@@ -27,6 +28,13 @@ enum WebRTC {
     /// How often a connection was told not to wait for a path that's gone.
     private(set) nonisolated(unsafe) static var hurried = 0
 
+    private static let lately = OSAllocatedUnfairLock(initialState: Hurry())
+
+    /// The iPhone is in another network, or in one again.
+    static func moved() {
+        lately.withLock { $0.moved(at: ProcessInfo.processInfo.systemUptime) }
+    }
+
     /// Before anything of LiveKit's is used.
     static func addSwitches() { _ = (added, hurrying) }
 
@@ -51,7 +59,8 @@ enum WebRTC {
     /// ping stays without its answer for a quarter of a second. One must do:
     /// WebRTC only pings the path in use every 2.5 seconds here, and has no
     /// setting for that. Not all the time: over a full connection answers take
-    /// long, too, and nothing is sent over a path that was given up.
+    /// long, too, and nothing is sent over a path that was given up. LiveKit
+    /// connects anew then, so it's done once for each network.
     private static let hurrying: Void = {
         let selector = NSSelectorFromString("setConfiguration:")
         let (wait, tries) = ("iceUnwritableTimeout", "iceUnwritableMinChecks")
@@ -65,9 +74,9 @@ enum WebRTC {
         let set = unsafeBitCast(method_getImplementation(method), to: Set.self)
         let hurry: @convention(block) (NSObject, NSObject) -> Bool = { connection, settings in
             // 0 and 1 are a call that only begins.
-            guard let state = connection.value(forKey: "connectionState") as? Int, state > 1 else {
-                return set(connection, selector, settings)
-            }
+            guard let state = connection.value(forKey: "connectionState") as? Int, state > 1,
+                  let turn = lately.withLock({ $0.starts(at: ProcessInfo.processInfo.systemUptime) })
+            else { return set(connection, selector, settings) }
             settings.setValue(250, forKey: wait)
             settings.setValue(1, forKey: tries)
             let done = set(connection, selector, settings)
@@ -76,10 +85,28 @@ enum WebRTC {
             guard done else { return set(connection, selector, settings) }
             hurried += 1
             DispatchQueue.global().asyncAfter(deadline: .now() + 5) { [weak connection] in
-                if let connection { _ = set(connection, selector, settings) }
+                if let connection, lately.withLock({ $0.turn == turn }) { _ = set(connection, selector, settings) }
             }
             return true
         }
         method_setImplementation(method, imp_implementationWithBlock(hurry))
     }()
+}
+
+/// When a call that connects anew gives up the path from before sooner.
+struct Hurry {
+    /// How often it has connected anew.
+    private(set) var turn = 0
+    private var elsewhere: Double?
+
+    /// The iPhone is in another network, by its clock.
+    mutating func moved(at now: Double) { elsewhere = now }
+
+    /// It connects anew, for this time if it's to hurry: soon after that, and
+    /// once.
+    mutating func starts(at now: Double) -> Int? {
+        defer { elsewhere = nil }
+        turn += 1
+        return elsewhere.flatMap { now - $0 < 10 ? turn : nil }
+    }
 }
