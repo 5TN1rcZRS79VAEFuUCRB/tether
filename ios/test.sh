@@ -12,7 +12,7 @@ kind=${1:-iPhone} label=${NAME:-${1:-iPhone}} port=${PORT:-18095}
 cd "$(dirname "$0")/.."
 work=$(mktemp -d)
 pids=()
-trap 'kill "${pids[@]}" 2>/dev/null || true; echo "--- bob"; cat "$work/bob.log" || true; echo "--- erin"; tail -20 "$work/erin.log" || true; [ -z "${BUILT:-}" ] || xcrun simctl shutdown "${device:-}" || true; mkdir -p ios/build/screenshots; for log in server livekit; do cp "$work/$log.log" "ios/build/screenshots/$label-$log.log" || true; done; rm -rf "$work"' EXIT
+trap 'kill "${pids[@]}" 2>/dev/null || true; echo "--- bob"; cat "$work/bob.log" || true; echo "--- erin"; tail -20 "$work/erin.log" || true; [ -z "${BUILT:-}" ] || xcrun simctl shutdown "${device:-}" || true; mkdir -p ios/build/screenshots; for log in server livekit tests; do cp "$work/$log.log" "ios/build/screenshots/$label-$log.log" || true; done; rm -rf "$work"' EXIT
 
 device=$(xcrun simctl list devices available -j | KIND=$kind python3 -c '
 import json, os, sys
@@ -214,29 +214,58 @@ exif = b"Exif\0\0" + tiff
 open(sys.argv[2], "wb").write(data[:2] + b"\xff\xe1" + (len(exif) + 2).to_bytes(2, "big") + exif + data[2:])
 PY
 xcrun simctl addmedia "$device" "$work/sideways.jpg"
-rm -rf "ios/build/$label.xcresult"
+mkdir -p ios/build/screenshots
+rm -rf "ios/build/$label.xcresult" "ios/build/screenshots/$label-failed-"*.txt
 
-# If the app freezes, keep what it was doing next to the screenshots.
+# keep NAME SECONDS writes what the app is doing right now next to the screenshots.
+keep() {
+    local app
+    app=$(pgrep -f "$device/.*/Tether.app/Tether" | head -1) || return 0
+    # One that has only just started belongs to the next test.
+    case $(ps -o etime= -p "$app" | tr -d ' ') in 00:0[01]) return 0;; esac
+    sudo -n sample "$app" "$2" -mayDie -file "ios/build/screenshots/$label-$1.txt" ||
+        sample "$app" "$2" -mayDie -file "ios/build/screenshots/$label-$1.txt" || true
+}
+
+# It does when the app freezes.
 frozen() {
-    mkdir -p ios/build/screenshots
     busy=0
     while sleep 5; do
         pid=$(pgrep -f "$device/.*/Tether.app/Tether" | head -1) || { busy=0; continue; }
         cpu=$(ps -o %cpu= -p "$pid" | cut -d. -f1 | tr -d ' ') || true
         if [ "${cpu:-0}" -ge 80 ]; then busy=$((busy + 1)); else busy=0; fi
-        if [ "$busy" = 4 ]; then sudo -n sample "$pid" 2 -file "ios/build/screenshots/$label-frozen.txt" || true; fi
+        if [ "$busy" = 4 ]; then keep frozen 2; fi
     done
 }
 frozen > /dev/null 2>&1 &
 pids+=($!)
+
+# And when a test fails, at once: the next one starts the app anew.
+failed() {
+    local line name last= sampling=
+    while IFS= read -r line; do
+        case $line in *": error: "* | "Test "[Cc]"ase "*" failed "*) echo "$line";; *) continue;; esac
+        [[ ${line#*: error: } =~ test[A-Z][A-Za-z0-9_]* ]] || continue
+        name=${BASH_REMATCH[0]}
+        if [ "$name" = "$last" ] || { [ -n "$sampling" ] && kill -0 "$sampling" 2> /dev/null; }; then continue; fi
+        keep "failed-$name" 1 < /dev/null > /dev/null 2>&1 &
+        sampling=$! last=$name
+    done
+    # The last sample may take a little longer than the tests.
+    for _ in $(seq 10); do
+        [ -n "$sampling" ] && kill -0 "$sampling" 2> /dev/null || break
+        sleep 1
+    done
+}
 # Everything, unless told which (then as many as named).
 which=(-skip-testing:TetherUITests/StoreScreenshots -skip-testing:TetherUITests/ChatTests/testQuickly)
 for name in ${SKIP:-}; do which+=("-skip-testing:$name"); done
 if [ -n "${ONLY:-}" ]; then which=(); for name in $ONLY; do which+=("-only-testing:$name"); done; fi
-xcodebuild test-without-building "${test[@]}" -resultBundlePath "ios/build/$label.xcresult" \
-    "${which[@]}" -parallel-testing-enabled NO -quiet || {
+# With -quiet it wouldn't say that a test has failed until all are through.
+NSUnbufferedIO=YES xcodebuild test-without-building "${test[@]}" -resultBundlePath "ios/build/$label.xcresult" \
+    "${which[@]}" -parallel-testing-enabled NO 2>&1 | tee "$work/tests.log" | failed || {
     status=$?
-    # With -quiet it names the tests that failed, but not what went wrong.
+    tail -n 30 "$work/tests.log"
     xcrun xcresulttool get test-results summary --path "ios/build/$label.xcresult" | python3 -c '
 import json, sys
 for failure in json.load(sys.stdin).get("testFailures", []):

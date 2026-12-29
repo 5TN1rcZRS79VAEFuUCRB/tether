@@ -20,6 +20,8 @@ final class CallTests: XCTestCase {
     private var window: UIWindow!
     /// What `Incoming` has said so far.
     private var said: [CallCare] = []
+    /// How often LiveKit has begun to connect anew, and how it did so.
+    private var reconnecting = 0
     private var reconnected: [ReconnectMode] = []
 
     func testAVideoIsNoBiggerThanItsShown() async throws {
@@ -121,16 +123,47 @@ final class CallTests: XCTestCase {
         let video = try await callFrom(friendsKey: Self.key)
         show(video, across: 300)
         try await waitFor("pictures", video) { $0.framesDecoded ?? 0 > 0 }
-        let hurried = WebRTC.hurried
         for time in 1...3 {
-            incoming.connectAgain()
-            try await waitFor("the call, time \(time)") { self.reconnected.count == time }
-            XCTAssertEqual(WebRTC.hurried, hurried + time, "it doesn't wait for a path that's gone")
-            let before = pictures(video)
-            try await waitFor("pictures again, time \(time)", video) { UInt64($0.framesDecoded ?? 0) > before + 10 }
+            let hurries = try await connectsAnew("time \(time)", video) { self.incoming.connectAgain() }
+            XCTAssertTrue(hurries, "time \(time): it waits for a path that's gone")
         }
-        XCTAssertEqual(reconnected, [.quick, .quick, .quick], "nobody had to be connected from the start")
+        // LiveKit does that by itself as well, when a path only seems to be
+        // gone. Hurrying then could go on for ever.
+        let hurries = try await connectsAnew("by itself", video) {
+            try await self.room.debug_simulate(scenario: .quickReconnect)
+        }
+        XCTAssertFalse(hurries)
+        XCTAssertFalse(reconnected.contains(.full), "nobody had to be connected from the start")
         XCTAssertEqual(said.flatMap(\.stopped), [], "nothing had to be asked for anew")
+    }
+
+    /// The call and its pictures go on after that. Says whether the path from
+    /// before was given up sooner.
+    private func connectsAnew(
+        _ what: String, _ video: RemoteVideoTrack, _ connect: @MainActor () async throws -> Void
+    ) async throws -> Bool {
+        // On a busy Mac LiveKit may still be at it by itself.
+        try await waitFor("\(what): an end") { self.reconnecting == self.reconnected.count }
+        let (times, hurried) = (reconnected.count, WebRTC.hurried)
+        try await connect()
+        try await waitFor("\(what): the call") { self.reconnected.count > times }
+        let before = pictures(video)
+        try await waitFor("\(what): pictures", video) { UInt64($0.framesDecoded ?? 0) > before + 10 }
+        return WebRTC.hurried > hurried
+    }
+
+    func testACallOnlyHurriesOnceForEachNetwork() {
+        var hurry = Hurry()
+        XCTAssertNil(hurry.starts(at: 1), "it's where it was")
+        hurry.moved(at: 5)
+        hurry.moved(at: 6)
+        XCTAssertEqual(hurry.starts(at: 15), 2, "out of the house")
+        XCTAssertNil(hurry.starts(at: 15), "the path only seemed to be gone")
+        hurry.moved(at: 20)
+        XCTAssertNil(hurry.starts(at: 30), "that's long ago")
+        XCTAssertEqual(hurry.turn, 4)
+        hurry.moved(at: 31)
+        XCTAssertEqual(hurry.starts(at: 31), 5, "home again")
     }
 
     func testTheServerAnswers() async throws {
@@ -288,6 +321,10 @@ final class CallTests: XCTestCase {
 }
 
 extension CallTests: RoomDelegate {
+    nonisolated func room(_ room: Room, didStartReconnectWithMode mode: ReconnectMode) {
+        Task { @MainActor in reconnecting += 1 }
+    }
+
     nonisolated func room(_ room: Room, didCompleteReconnectWithMode mode: ReconnectMode) {
         Task { @MainActor in reconnected.append(mode) }
     }

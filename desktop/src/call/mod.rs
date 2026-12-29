@@ -49,9 +49,9 @@ const NO_ANSWER_SECONDS: u32 = 60;
 const COME_BACK_SECONDS: u32 = 90;
 /// They hung up, says the call server; Tether's own word for it follows.
 const HUNG_UP_SECONDS: u32 = 5;
-/// LiveKit's own reconnecting gets this long before Tether joins afresh. It
-/// can't manage by itself when the room is gone (the server restarted), and
-/// would try for a minute.
+/// LiveKit's own reconnecting gets this long before Tether joins afresh; it
+/// would try for a minute. It gives up at once when the server says that the
+/// room is gone, as it is after the server was restarted.
 const RECONNECT_FOR: Duration = Duration::from_secs(12);
 /// How long to try joining again after losing the call.
 const REJOIN_FOR: Duration = Duration::from_secs(90);

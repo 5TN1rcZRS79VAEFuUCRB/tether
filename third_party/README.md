@@ -229,6 +229,11 @@ Each change is marked with a `Tether:` comment.
 - `livekit`: a connection that's given up while it's being made is closed at
   once (`CloseOnDrop` in `src/rtc_engine/mod.rs`). Whoever hung up that early
   stayed in the call for some more seconds.
+- `livekit`: when the server says that the room doesn't exist, there are no more
+  attempts to get into it (`room_is_gone` in `src/rtc_engine/mod.rs`), and the
+  app hears at once that the call is lost and can join it anew. LiveKit goes on
+  for a minute, although a call server that was started again knows none of its
+  rooms any more.
 
 Tether uses these for its microphone settings, noise removal, sound that
 survives lost packets and slow connections, video that suits each viewer's

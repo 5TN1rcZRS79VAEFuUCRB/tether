@@ -165,6 +165,8 @@ final class Incoming {
         self.room = room
         networks.pathUpdateHandler = { [weak self] path in
             MainActor.assumeIsolated {
+                // After a moment without any, LiveKit connects anew by itself.
+                WebRTC.moved()
                 // The one that's used comes first. A VPN goes over one of them.
                 let real = path.availableInterfaces.first { $0.type != .other && $0.type != .loopback }
                 guard let self, self.network.became(path.status == .satisfied ? real?.name : nil) else { return }
@@ -223,6 +225,7 @@ final class Incoming {
 
     func connectAgain() {
         guard room.connectionState == .connected else { return }
+        WebRTC.moved()
         Task { [room] in try? await room.debug_simulate(scenario: .quickReconnect) }
     }
 

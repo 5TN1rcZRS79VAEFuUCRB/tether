@@ -428,6 +428,9 @@ impl CallWindow {
         self.choose_microphone.set_visible(silent);
         self.close_note.set_visible(silent);
         self.note_text.set_label(text.as_deref().unwrap_or_default());
+        // Nobody should be under it. Hidden, it's nothing high.
+        let (_, high, ..) = self.note.measure(gtk::Orientation::Vertical, -1);
+        self.stage.leave_room(high);
         self.bar_name.set_label(text.as_deref().unwrap_or(&self.title.label()));
     }
 

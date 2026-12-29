@@ -2189,6 +2189,30 @@ mod tests {
         assert!(!heard(&first), "nothing touches the old one any more");
     }
 
+    /// As the call server answers after it was started again.
+    #[test]
+    fn nobody_keeps_knocking_at_a_room_that_is_gone() {
+        use std::io::{BufRead, BufReader, Write};
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("ws://{}", server.local_addr().unwrap());
+        let (asked, asks) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for mut stream in server.incoming().flatten() {
+                let mut head = BufReader::new(&stream).lines().map_while(Result::ok);
+                asked.send(head.next()).unwrap();
+                head.find(String::is_empty);
+                let answer = "HTTP/1.1 404 Not Found\r\nconnection: close\r\ncontent-length: 29\r\n\r\n\
+                              requested room does not exist";
+                stream.write_all(answer.as_bytes()).unwrap();
+            }
+        });
+        let joining = Room::connect(&url, "token", RoomOptions::default());
+        let error = crate::rt::runtime().block_on(joining).err().unwrap().to_string();
+        assert!(error.contains("requested room does not exist"), "{error}");
+        // Each try ends with asking why it didn't get in.
+        assert_eq!(asks.try_iter().flatten().filter(|line| line.contains("/validate")).count(), 1);
+    }
+
     #[test]
     fn shared_sound_that_fell_behind_catches_up() {
         let mut backlog = Backlog::default();

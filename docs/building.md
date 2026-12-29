@@ -216,6 +216,9 @@ bash ios/test.sh iPhone             # UI tests against a local server
 With a `livekit-server` installed (`brew install livekit`), the tests also hold
 calls, between two pretend people.
 
+The logs end up in `ios/build/screenshots`, and with them what the app was doing
+when a test failed (`iPhone-failed-TEST.txt`, a sample of all its threads).
+
 A Mac with memory to spare can run them all at once, on an iPhone and an iPad and
 on each version of iOS it has simulators for: `ios/everywhere.sh`.
 
