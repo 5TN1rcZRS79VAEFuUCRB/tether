@@ -209,8 +209,28 @@ Each change is marked with a `Tether:` comment.
   session then. LiveKit waits ten seconds for the server's answer first and
   gives up on the track: when a connection broke twice in a row, nobody heard
   that computer any more for the rest of the call.
+- `livekit`: getting into a call takes a fraction of what it took of the line.
+  An offer names only the codecs that the server passes on and somebody in a
+  call may send (`needed` in `src/rtc_engine/rtc_session.rs`), and begins with
+  one place for a sound: the server asks for more by itself. That's 2 kB instead
+  of 17, both when somebody joins and when a camera goes on, and on a slow line
+  the voices don't have to wait behind it.
+- `livekit`, `libwebrtc`, `webrtc-sys`: the microphone goes along with the
+  request to join, which saves two trips to the server. It's encrypted before
+  the connection is even offered (`E2eeOptions::ourselves` and `encrypt_early`
+  in `src/room/e2ee`, with `RtpTransceiver::is` to tell whether the server's
+  answer is about the same one).
+- `livekit`, `webrtc-sys`: what comes in is decrypted from its first packet on.
+  Each place for a sound or video has its decryption before the server knows of
+  the place (`decrypt_early` in `src/room/e2ee/manager.rs`, `on_places` in
+  `src/rtc_engine/peer_transport.rs`), and a sound is off until it's known whose
+  it is. LiveKit waits for that before it decrypts, and whatever comes until
+  then was played as it is: a shared screen's sound began with a loud crackle.
+- `livekit`: a connection that's given up while it's being made is closed at
+  once (`CloseOnDrop` in `src/rtc_engine/mod.rs`). Whoever hung up that early
+  stayed in the call for some more seconds.
 
 Tether uses these for its microphone settings, noise removal, sound that
 survives lost packets and slow connections, video that suits each viewer's
-connection, and each person's and each shared screen's volume in calls. When a release of LiveKit's
-crates offers the same, drop the copies.
+connection, and each person's and each shared screen's volume in calls. When a
+release of LiveKit's crates offers the same, drop the copies.
