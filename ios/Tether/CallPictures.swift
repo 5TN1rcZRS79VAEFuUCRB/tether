@@ -918,19 +918,17 @@ private struct Fingers: UIViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
     func makeUIView(context: Context) -> UIView {
-        let view = UIView()
+        let view = Tapped()
         view.isMultipleTouchEnabled = true
         view.isAccessibilityElement = false
         view.accessibilityElementsHidden = true
         let by = context.coordinator
-        let tap = UITapGestureRecognizer(target: by, action: #selector(Coordinator.tapped))
+        view.onTap = { [unowned by] in by.fingers.onTap($0, $1) }
         let hold = UILongPressGestureRecognizer(target: by, action: #selector(Coordinator.held))
         let pull = UIPanGestureRecognizer(target: by, action: #selector(Coordinator.pulled))
         pull.maximumNumberOfTouches = 2
         let pinch = UIPinchGestureRecognizer(target: by, action: #selector(Coordinator.pinched))
-        // Held means something else than tapped.
-        tap.require(toFail: hold)
-        for touch in [tap, hold, pull, pinch] as [UIGestureRecognizer] {
+        for touch in [hold, pull, pinch] as [UIGestureRecognizer] {
             touch.delegate = by
             view.addGestureRecognizer(touch)
         }
@@ -939,20 +937,36 @@ private struct Fingers: UIViewRepresentable {
 
     func updateUIView(_: UIView, context: Context) { context.coordinator.fingers = self }
 
+    /// Finds the taps itself. A recogniser isn't ready yet for the second of two in a row if the iPhone is busy just then.
+    final class Tapped: UIView {
+        fileprivate var onTap: ((Spot, Double) -> Void)?
+        private var down: Double?
+
+        override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+            super.touchesBegan(touches, with: event)
+            // Two fingers mean something else.
+            down = event?.touches(for: self)?.count == 1 ? touches.first?.timestamp : nil
+        }
+
+        override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+            super.touchesEnded(touches, with: event)
+            // And so does a finger that stays.
+            guard let down, let touch = touches.first, touch.timestamp - down < 0.5 else { return }
+            onTap?(Spot(touch.location(in: self)), down)
+        }
+
+        /// It pulls, holds or zooms.
+        override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+            super.touchesCancelled(touches, with: event)
+            down = nil
+        }
+    }
+
     @MainActor
     final class Coordinator: NSObject, UIGestureRecognizerDelegate {
         fileprivate var fingers: Fingers
 
         fileprivate init(_ fingers: Fingers) { self.fingers = fingers }
-
-        private var down = 0.0
-
-        func gestureRecognizer(_ one: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-            if one is UITapGestureRecognizer { down = touch.timestamp }
-            return true
-        }
-
-        @objc fileprivate func tapped(_ touch: UITapGestureRecognizer) { fingers.onTap(Spot(touch.location(in: touch.view)), down) }
 
         @objc fileprivate func held(_ touch: UILongPressGestureRecognizer) {
             if touch.state == .began { fingers.onHold(Spot(touch.location(in: touch.view))) }
