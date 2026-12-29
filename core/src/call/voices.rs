@@ -1330,7 +1330,7 @@ mod tests {
             assert!(all_whole(&call.run(30)), "{iphone}");
             // Hardly any go out while nothing moves in them.
             call.films = 6_000;
-            assert!(call.run(10).last().is_some_and(|size| size[1] < Whole), "{iphone}");
+            assert!(call.run(3).last().is_some_and(|size| size[1] < Whole), "{iphone}");
             // It does get bigger beside them once there's room.
             call.films = 15_000;
             assert!(share(&call.run(60), |size| size[1] < Whole) > 0.9, "{iphone}");
@@ -1345,7 +1345,7 @@ mod tests {
         for (others, iphone) in [(1, false), (1, true), (4, false), (4, true)] {
             let mut call = Call::with(others, 5e6, 5e6);
             call.voices = Voices::new(None, call.now);
-            (call.iphone, call.pictures, call.films) = (iphone, Some(Most::Whole), 200_000);
+            (call.iphone, call.pictures, call.films, call.room) = (iphone, Some(Most::Whole), 200_000, 500e3);
             call.run(50);
             assert!(all_whole(&call.run(30)), "{others} {iphone}");
         }
@@ -1359,6 +1359,16 @@ mod tests {
         let tried = sizes.iter().filter(|size| size[0] == Medium).count();
         assert!((1..12).contains(&tried), "for {tried} looks: {sizes:?}");
         assert_eq!(call.bad, 0);
+        // The same goes for one's own, also when they're only counted at every
+        // other look.
+        for iphone in [false, true] {
+            let mut call = Call::new(5e6, 115e3);
+            call.voices = Voices::new(None, call.now);
+            (call.iphone, call.films) = (iphone, 15_000);
+            let sizes = call.run(60);
+            assert!(sizes.iter().any(|size| size[1] == Medium), "{iphone}: {sizes:?}");
+            assert_eq!(share(&sizes, |size| size[1] == Least), 0.0, "{iphone}: {sizes:?}");
+        }
     }
 
     /// Pictures that begin just then may leave less room than that.
@@ -1436,14 +1446,14 @@ mod tests {
         for iphone in [false, true] {
             let mut call = Call::new(5e6, 5e6);
             (call.iphone, call.films) = (iphone, 1_000);
-            let sizes = [390e3, 90e3, 190e3, 210e3, 590e3, 610e3, 410e3, 390e3].map(|room| {
+            let sizes = [390e3, 110e3, 90e3, 190e3, 210e3, 590e3, 610e3, 410e3, 390e3].map(|room| {
                 call.room = room;
                 call.run(10);
                 let sizes = call.run(10);
                 assert_eq!(share(&sizes, |size| *size == [Whole, sizes[0][1]]), 1.0, "{iphone} {room}: {sizes:?}");
                 sizes[0][1]
             });
-            assert_eq!(sizes, [Medium, Small, Small, Medium, Medium, Whole, Whole, Medium], "{iphone}");
+            assert_eq!(sizes, [Medium, Medium, Small, Small, Medium, Medium, Whole, Whole, Medium], "{iphone}");
             // They may only have to wait.
             call.films = 0;
             assert_eq!(share(&call.run(8), |size| size[1] == Medium), 1.0, "{iphone}");
@@ -1508,6 +1518,18 @@ mod tests {
             call.run(20);
             (call.here.room, call.here.loses) = if loses { (5e6, 4) } else { (128e3, u32::MAX) };
             assert!(call.run(5).last().is_some_and(|size| size[0] < Whole), "{left} {loses}");
+        }
+    }
+
+    /// A bigger one would come late as soon as somebody says something again.
+    #[test]
+    fn voices_dont_get_bigger_while_nobody_talks() {
+        for iphone in [false, true] {
+            let mut call = Call::new(115e3, 5e6);
+            call.iphone = iphone;
+            assert_eq!(call.run(30).last(), Some(&[Small, Whole]), "{iphone}");
+            call.others[0].muted = true;
+            assert_eq!(share(&call.run(600), |size| size[0] == Small), 1.0, "{iphone}");
         }
     }
 
@@ -1929,7 +1951,8 @@ mod tests {
         assert_eq!(said(Small, &bob, 5, 40), [5.0, 7.0, 9.0, 11.0, 13.0, 23.0, 33.0]);
         // It's new for kim, and for whoever comes back.
         assert_eq!(said(Small, &both, 40, 60), [40.0, 42.0, 44.0, 46.0, 48.0, 58.0]);
-        assert_eq!(said(Small, &bob, 60, 70), [68.0]);
+        assert!(said(Small, &people(&["kim", "bob"]), 60, 61).is_empty(), "they come in any order");
+        assert_eq!(said(Small, &bob, 61, 70), [68.0]);
         assert_eq!(said(Small, &both, 70, 72), [70.0]);
         assert_eq!(said(Least, &both, 72, 73), [72.0]);
         // Whole ones are what everybody sends who hears nothing.
