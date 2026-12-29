@@ -774,11 +774,7 @@ final class ChatTests: XCTestCase {
         shot("12-video-quiet")
         XCTAssertEqual(bob.frame.width, app.frame.width, accuracy: 1, "his picture fills the display")
         XCTAssertEqual(bob.frame.height, app.frame.height, accuracy: 1)
-        let middle = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.4))
-        middle.tap()
-        XCTAssert(leave.wait(for: \.isHittable, toEqual: true, timeout: 10), "a tap brings them back")
-        // Yours is small, and can be put into another corner.
-        sleep(1)
+        // Yours is small, and can be put into another corner. It only stays where it is as long as the buttons don't come or go.
         XCTAssertGreaterThan(you.frame.midX, app.frame.midX, "you're at the right")
         XCTAssertGreaterThan(you.frame.midY, app.frame.midY, "and at the bottom")
         let corner = app.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.2))
@@ -787,6 +783,9 @@ final class ChatTests: XCTestCase {
         shot("12-video-corner")
         XCTAssertLessThan(you.frame.midX, app.frame.midX, "you're at the left")
         XCTAssertLessThan(you.frame.midY, app.frame.midY, "and at the top")
+        let middle = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.4))
+        middle.tap()
+        XCTAssert(leave.wait(for: \.isHittable, toEqual: true, timeout: 10), "a tap brings them back")
         // Holding a finger on somebody sets how loud they are.
         middle.press(forDuration: 1.5)
         wait(app.sliders["Volume"], 10)
