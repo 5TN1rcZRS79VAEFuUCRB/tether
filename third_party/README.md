@@ -141,9 +141,12 @@ Each change is marked with a `Tether:` comment.
     fill a slow connection for seconds;
   - while pictures still have to be sent, `LayeredVp9Encoder` makes the next
     ones with fewer bits, but not smaller: the connection isn't any slower;
-  - when the queue doesn't get shorter by that, it's someone else's, and WebRTC
-    is left alone for a while. If all packets just take longer by the same time,
-    there's no queue at all, but the way itself has got longer.
+  - when the queue doesn't get shorter by that, and less and less comes out of
+    it, it's someone else's, and WebRTC is left alone for a while. If all packets
+    just take longer by the same time, there's no queue at all, but the way
+    itself has got longer;
+  - WebRTC isn't told what arrives while video waits. It would think that no
+    more gets through, and take half a minute to find out that it does.
 - `webrtc-sys`: VP9 video goes through `LayeredVp9Encoder`
   (`include/livekit/layered_vp9_encoder.h`, `src/layered_vp9_encoder.cpp`,
   `src/video_encoder_factory.cpp`): libvpx as WebRTC uses it, but

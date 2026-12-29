@@ -71,13 +71,16 @@ constexpr double kAtLeast = 0.5;
 constexpr double kWorthTelling = 0.03;
 
 // It's measured anew what the connection carries when that's got much less, or
-// when the queue is still there this long after it should be gone. If it still
-// isn't gone when that's been done so many times, it isn't ours. Someone else is
-// sending something big, and less video wouldn't help. WebRTC gets on with that
-// best, for twice as long each time that's found out.
+// when the queue is still there this long after it should be gone. If that's been
+// done so many times, the queue still isn't gone, and much less comes out of it
+// than at first, it isn't ours: someone else is sending something big. Next to
+// them we get a share of what we send, so less video wouldn't help. The same goes
+// if so little video is sent by then that there's nothing to measure for so long.
+// WebRTC gets on with that best, for twice as long each time that's found out.
 constexpr double kMuchLess = 0.8;
 constexpr TimeDelta kGoneAfter = TimeDelta::Seconds(1);
 constexpr int kTimes = 2;
+constexpr TimeDelta kUnmeasured = TimeDelta::Seconds(2);
 constexpr TimeDelta kLeftAloneFor = TimeDelta::Seconds(20);
 constexpr TimeDelta kLeftAloneAtMost = TimeDelta::Seconds(160);
 
@@ -92,6 +95,9 @@ constexpr TimeDelta kRare = TimeDelta::Seconds(60);
 // behind it. Then no more video follows until next to nothing is left of it.
 constexpr TimeDelta kTooLong = TimeDelta::Millis(100);
 constexpr TimeDelta kShort = TimeDelta::Millis(20);
+// But not for longer than this. What has been measured may be wrong, and only
+// what's sent can tell.
+constexpr TimeDelta kAtMost = TimeDelta::Seconds(6);
 
 // LiveKit's server gives word of what arrived when that's this many packets of
 // video, and at most this often. If there's none although there should have been,
@@ -232,6 +238,8 @@ class Queue {
   // Whether the last packet that arrived was in it, and when that one was sent.
   bool there() const { return !queued_.empty(); }
   Timestamp last_sent() const { return last_->sent.at; }
+  // How long that one was in it.
+  TimeDelta waited() const { return last_->waited; }
 
   // How fast it moves, once that can be told. That's what the connection
   // carries.
@@ -435,8 +443,14 @@ class VoicesFirst final : public webrtc::NetworkControllerInterface {
   NetworkControlUpdate OnTransportPacketsFeedback(
       webrtc::TransportPacketsFeedback feedback) override {
     queue_.Arrived(feedback);
+    bool waited = waits_;
     Look(feedback.feedback_time);
     Hold(feedback.feedback_time, true);
+    if (waited) {
+      // Next to nothing was sent, but WebRTC would think that no more gets
+      // through, and take half a minute to find out that it does.
+      return With(NetworkControlUpdate());
+    }
     return With(rates_->OnTransportPacketsFeedback(std::move(feedback)));
   }
 
@@ -545,6 +559,10 @@ class VoicesFirst final : public webrtc::NetworkControllerInterface {
     }
     std::optional<DataRate> rate = queue_.rate();
     if (!rate) {
+      if (gone_by_ && queue_.last_sent() > *gone_by_ + kUnmeasured &&
+          queue_.waited() > kMuchLess * first_waited_) {
+        LeaveAlone(now);
+      }
       return;
     }
     if (gone_by_) {
@@ -552,10 +570,13 @@ class VoicesFirst final : public webrtc::NetworkControllerInterface {
       if (!still && *rate > kMuchLess * queue_.carries()) {
         return;
       }
-      // Next to someone else we get a share of what we send, so it'd be less
-      // each time.
       if (times_ >= kTimes || left_alone_for_ > kLeftAloneFor) {
-        if (still && queue_.steady() && now - longer_ > kRare) {
+        if (still && *rate > kMuchLess * first_) {
+          // It's ours after all, and measured anew from the beginning.
+          gone_by_.reset();
+          gone_ = now;
+          times_ = 0;
+        } else if (still && queue_.steady() && now - longer_ > kRare) {
           queue_.TakesLonger();
           longer_ = gone_ = now;
           Forget(now);
@@ -566,6 +587,9 @@ class VoicesFirst final : public webrtc::NetworkControllerInterface {
         return;
       }
       ++times_;
+    } else {
+      first_ = *rate;
+      first_waited_ = queue_.waited();
     }
     if (!queue_.steady()) {
       sure_ = *rate;
@@ -620,7 +644,7 @@ class VoicesFirst final : public webrtc::NetworkControllerInterface {
       return now_ + kTryAfter;
     }
     double left = std::max(1 - voices_ / queue_.carries(), kLeftAtLeast);
-    return now_ + (queue_.wait() - kShort) / left;
+    return now_ + std::min((queue_.wait() - kShort) / left, kAtMost);
   }
 
   void LeaveAlone(Timestamp now) {
@@ -705,6 +729,10 @@ class VoicesFirst final : public webrtc::NetworkControllerInterface {
   Timestamp gone_ = Timestamp::MinusInfinity();
   Timestamp longer_ = Timestamp::MinusInfinity();
   DataRate sure_ = DataRate::PlusInfinity();
+  // How fast the queue moved when it was measured first, and how long the last
+  // packet had been in it.
+  DataRate first_ = DataRate::Zero();
+  TimeDelta first_waited_ = TimeDelta::Zero();
   // Until when it's not looked at because it wasn't ours.
   std::optional<Timestamp> left_alone_until_;
   TimeDelta left_alone_for_ = kLeftAloneFor;
