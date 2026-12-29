@@ -757,6 +757,10 @@ impl Line {
         if asked == Most::Nothing || (asked == Most::Few && !state.much_lost && state.late < 2.0 * LATE) {
             return;
         }
+        // Nothing comes at all, so it isn't that.
+        if state.room == 0.0 {
+            return;
+        }
         let tried = self.raised.take().is_some();
         if tried {
             self.failed[self.most as usize] += 1;
@@ -892,6 +896,8 @@ mod tests {
         noise: f64,
         /// Whether anybody looks.
         shown: bool,
+        /// Whether everybody is muted.
+        muted: bool,
         /// The share of what a game takes that this takes.
         moves: f64,
         /// How long the server's answers wait before an upload, and everything
@@ -925,6 +931,7 @@ mod tests {
                 waiting: 0.0,
                 noise: 0.0,
                 shown: true,
+                muted: false,
                 moves: 1.0,
                 upload: 0.0,
                 others: 0.0,
@@ -949,8 +956,9 @@ mod tests {
                 self.comes = self.most;
             }
             let videos = if self.shown { vec![screen(self.comes)] } else { vec![] };
-            let (voice, video) = (0.2e6 * seconds, takes(&videos, self.comes) * self.moves * seconds);
-            let sent = voice + video;
+            let voice = if self.muted { 0.0 } else { 0.2e6 * seconds };
+            let video = takes(&videos, self.comes) * self.moves * seconds;
+            let sent = (voice + video).max(1e-9);
             let too_much = (self.waiting + sent - (self.room * seconds + self.queue)).max(0.0);
             let lost = (too_much / sent + self.noise).min(1.0);
             let comes = (self.waiting + sent * (1.0 - lost)).min(self.room * seconds);
@@ -1077,6 +1085,19 @@ mod tests {
         net.run(30);
         net.upload = 1500.0;
         assert_eq!(share(&net.run(120), Most::Whole), 1.0);
+    }
+
+    /// Everybody is muted, and the page that's shared stands still.
+    #[test]
+    fn a_line_isnt_too_slow_for_nothing() {
+        for (quiet, late) in [(1, 300.0), (2, 400.0), (5, 1500.0), (30, 400.0)] {
+            let mut net = Net::new(50e6, 5e6);
+            net.run(30);
+            (net.moves, net.muted) = (0.0, true);
+            net.run(quiet);
+            net.others = late;
+            assert_eq!(share(&net.run(60), Most::Whole), 1.0, "{quiet} {late}");
+        }
     }
 
     #[test]
