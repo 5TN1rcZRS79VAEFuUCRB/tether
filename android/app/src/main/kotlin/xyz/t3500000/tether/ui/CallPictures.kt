@@ -94,6 +94,7 @@ import androidx.compose.ui.unit.toOffset
 import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.livekit.android.room.Room
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -152,7 +153,10 @@ internal class Eyes {
         dark = eyes.filter { it.on && it.shape == null }.associate { it.id to (dark[it.id] ?: now) }
         shapes = eyes.mapNotNull { eye ->
             val late = dark[eye.id]?.let { now - it >= DARK } == true
-            val shape = eye.shape ?: shapes[eye.id].takeIf { lost || eye.on } ?: UPRIGHT.takeIf { late }
+            val last = shapes[eye.id]
+            // The same picture in another size can be off by a pixel.
+            val same = last?.takeIf { eye.shape != null && abs(eye.shape / it - 1) < .02f }
+            val shape = same ?: eye.shape ?: last.takeIf { lost || eye.on } ?: UPRIGHT.takeIf { late }
             shape?.let { eye.id to it }
         }.toMap()
         // Whoever has just come may have a camera on as well: that takes a moment longer, and its first picture another one.

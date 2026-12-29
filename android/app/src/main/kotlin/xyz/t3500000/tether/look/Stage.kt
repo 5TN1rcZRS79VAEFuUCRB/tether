@@ -249,7 +249,7 @@ class Stage : Moves() {
 
     /** It goes on to where it belongs from now on, coming from that way. */
     fun release(id: String, speed: Offset) {
-        pane(id)?.takeIf { it.held != null }?.thrown(if (still) Offset.Zero else speed)
+        pane(id)?.takeIf { it.held != null }?.thrown(speed)
         wake()
     }
 

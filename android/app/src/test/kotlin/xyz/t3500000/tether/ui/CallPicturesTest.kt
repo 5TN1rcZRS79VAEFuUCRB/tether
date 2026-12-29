@@ -122,6 +122,14 @@ class CallPicturesTest {
     }
 
     @Test
+    fun aPixelMoreOrLessChangesNothing() {
+        look(0, Eyes.Eye("bob", 1280 / 720f))
+        assertEquals(1280 / 720f, look(1, Eyes.Eye("bob", 321 / 180f)).shapes["bob"])
+        assertEquals(1280 / 720f, look(2, Eyes.Eye("bob", 319 / 180f)).shapes["bob"])
+        assertEquals(1.5f, look(3, Eyes.Eye("bob", 1.5f)).shapes["bob"])
+    }
+
+    @Test
     fun aSecondTapSoonAfterIsOne() {
         var now = 1000L
         val taps = Taps { now }
