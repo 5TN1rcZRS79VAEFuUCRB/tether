@@ -7,7 +7,7 @@ import { mkdirSync } from "node:fs";
 
 const eyes = (ink) => `<g fill="${ink}"><ellipse cx="43" cy="45" rx="2.1" ry="2.6"/><ellipse cx="57" cy="45" rx="2.1" ry="2.6"/></g>`;
 const smile = (ink, d = "M44,54 Q50,59 56,54") => `<path d="${d}" fill="none" stroke="${ink}" stroke-width="2.2" stroke-linecap="round"/>`;
-const body = (fill) => `<path d="M10,100 C11,80 30,73 50,73 C70,73 89,80 90,100 Z" fill="${fill}"/>`;
+const body = (fill) => `<path d="M10,160 V100 C11,80 30,73 50,73 C70,73 89,80 90,100 V160 Z" fill="${fill}"/>`;
 const neck = (fill) => `<path d="M42,58 h16 v14 c0,6 -16,6 -16,0 Z" fill="${fill}"/>`;
 const head = (fill) => `<ellipse cx="50" cy="45" rx="18.5" ry="21" fill="${fill}"/>`;
 const ears = (fill) => `<g fill="${fill}"><circle cx="31.5" cy="47" r="4"/><circle cx="68.5" cy="47" r="4"/></g>`;
@@ -111,12 +111,11 @@ function photo(name, [wide, high, inside], across) {
 
 /** What a camera shows of somebody at home: a phone's is upright, a computer's isn't. */
 function camera([, wall, floor, person], upright) {
-  const [wide, high, frame] = upright ? [720, 960, [470, 96]] : [1280, 720, [930, 80]];
-  const [x, y] = frame;
+  const [wide, high, [x, y], place] = upright ? [720, 1280, [470, 130], "translate(-90 75) scale(9)"] : [1280, 720, [930, 80], "translate(280 10) scale(7.2)"];
   return svg(wide, high, `<rect width="${wide}" height="${high}" fill="${wall}"/>
     <rect x="${x}" y="${y}" width="210" height="160" rx="6" fill="${floor}"/><rect x="${x + 18}" y="${y + 18}" width="174" height="124" fill="#f4ead2" opacity=".6"/>
     <rect y="${high - 120}" width="${wide}" height="120" fill="${floor}"/>
-    <svg x="${(wide - 720) / 2}" y="${high - 710}" width="720" height="720" viewBox="0 0 100 100">${person}</svg>`);
+    <g transform="${place}">${person}</g>`);
 }
 
 mkdirSync(here("cameras"), { recursive: true });

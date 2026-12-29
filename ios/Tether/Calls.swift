@@ -13,6 +13,8 @@ struct Tile: Identifiable {
     let local: Bool
     let screen: Bool
     var video: VideoTrack?
+    /// It's on, or they share it. For moments there's no `video` all the same.
+    var on = false
     /// In what shape it comes, once that's known.
     var size: CGSize?
     let muted: Bool
@@ -37,7 +39,7 @@ extension Tile: Equatable {
     /// What there's to see of it. How loud it is changes all the time.
     static func == (a: Tile, b: Tile) -> Bool {
         a.id == b.id && a.identity == b.identity && a.name == b.name && a.local == b.local && a.screen == b.screen
-            && a.video === b.video && a.size == b.size && a.muted == b.muted
+            && a.video === b.video && a.on == b.on && a.size == b.size && a.muted == b.muted
             && a.undecryptable == b.undecryptable && a.sound == b.sound && a.trouble == b.trouble
     }
 }
@@ -70,6 +72,10 @@ final class Call {
     fileprivate(set) var callId: String?
     /// This iPhone's connection can't take any video just now.
     fileprivate(set) var tooSlow = false
+    /// Whose camera there's something to see of, and whether they get the display.
+    private(set) var cameras = Cameras()
+    /// What its page keeps while another one is there.
+    @ObservationIgnored let page = CallPage()
     /// What there's to watch, once Tether is left.
     @ObservationIgnored let small = SmallWindow()
     @ObservationIgnored fileprivate var room: Room?
@@ -89,12 +95,25 @@ final class Call {
     @ObservationIgnored fileprivate var rejoining = false
     /// Been in the room.
     @ObservationIgnored fileprivate var connected = false
+    /// The room has got your camera.
+    @ObservationIgnored fileprivate var filming = false
+    /// It films you, and not what you're looking at.
+    @ObservationIgnored fileprivate var front = true
     /// This iPhone is the one that started it, not finding one going on.
     @ObservationIgnored fileprivate var started = false
     /// Counts who comes and goes, so a wait for someone to come back knows
     /// that it's out of date.
     @ObservationIgnored fileprivate var comings = 0
     @ObservationIgnored fileprivate var undecryptable: Set<String> = []
+    /// Everybody who's been there, in the order they came.
+    @ObservationIgnored private var came: [String] = []
+    /// Find out in what shape others' videos come, by their tiles.
+    @ObservationIgnored private var measuring: [String: Measuring] = [:]
+    @ObservationIgnored private var eyes = Eyes()
+    /// Looks at the cameras again, although nothing has happened.
+    @ObservationIgnored private var again: Task<Void, Never>? {
+        didSet { oldValue?.cancel() }
+    }
 
     fileprivate init(uuid: UUID, conversation: Conversation, callId: String?, video: Bool) {
         self.uuid = uuid
@@ -119,8 +138,15 @@ final class Call {
 
     /// Rebuild the tiles from the room as it is now.
     fileprivate func refresh() {
+        defer {
+            small.show(tiles)
+            look()
+        }
         if reconnecting || rejoining {
-            if rejoining { voices = [:] }
+            if rejoining {
+                voices = [:]
+                measure([:])
+            }
             // Everyone stays on screen until it's known who is still there,
             // but their videos are gone with the old connection.
             tiles = tiles.filter { !$0.screen }.map { tile in
@@ -129,11 +155,11 @@ final class Call {
                 tile.loud = 0
                 return tile
             }
-            small.show(tiles)
             return
         }
         guard let room else { return }
-        var tiles: [Tile] = []
+        var there: [Tile] = []
+        var videos: [String: RemoteVideoTrack] = [:]
         func add(_ participant: Participant, local: Bool) {
             guard let identity = participant.identity?.stringValue else { return }
             func publication(_ source: Track.Source) -> TrackPublication? {
@@ -144,37 +170,82 @@ final class Call {
             let voice = publication(.microphone)
             let camera = publication(.camera)
             let broken = undecryptable.contains(identity)
-            func size(_ video: VideoTrack?) -> CGSize? {
-                guard let size = video?.dimensions, size.width > 0, size.height > 0 else { return nil }
-                return CGSize(width: CGFloat(size.width), height: CGFloat(size.height))
-            }
-            let filmed = camera?.isMuted == false ? camera?.track as? VideoTrack : nil
+            let films = camera?.isMuted == false
+            let filmed = films ? camera?.track as? VideoTrack : nil
+            videos[identity] = filmed as? RemoteVideoTrack
             let trouble: String? = switch participant.connectionQuality {
             case .poor: "Weak connection"
             case .lost: "Connection lost"
             default: nil
             }
-            tiles.append(Tile(
-                id: identity, identity: identity, name: name, local: local, screen: false,
-                video: filmed, size: size(filmed),
+            there.append(Tile(
+                id: identity, identity: identity, name: name, local: local, screen: false, video: filmed, on: films,
+                // Of somebody's camera only its sender's word is known before that, and a phone always says that it's
+                // lying on its side.
+                size: local ? Self.size((filmed as? LocalVideoTrack)?.capturer.dimensions) : measuring[identity]?.size(of: filmed),
                 muted: voice == nil || voice?.isMuted == true, undecryptable: broken, sound: !local,
                 trouble: trouble, loud: participant.isSpeaking && voice?.isMuted == false ? max(Heard.said(participant.audioLevel), 0.3) : 0
             ))
-            if let screen = publication(.screenShareVideo)?.track as? VideoTrack {
-                tiles.append(Tile(
-                    id: identity + "/screen", identity: identity, name: local ? "Your screen" : "\(name)'s screen",
-                    local: local, screen: true, video: screen, size: size(screen), muted: false, undecryptable: broken,
-                    sound: !local && publication(.screenShareAudio)?.track != nil
+            if let screen = publication(.screenShareVideo) {
+                let id = identity + "/screen"
+                let video = screen.track as? VideoTrack
+                videos[id] = video as? RemoteVideoTrack
+                there.append(Tile(
+                    id: id, identity: identity, name: local ? "Your screen" : "\(name)'s screen",
+                    local: local, screen: true, video: video, on: true,
+                    size: measuring[id]?.size(of: video) ?? Self.size(video?.dimensions ?? screen.dimensions),
+                    muted: false, undecryptable: broken, sound: !local && publication(.screenShareAudio)?.track != nil
                 ))
             }
         }
-        room.remoteParticipants.values
-            .sorted { ($0.joinedAt ?? .distantPast) < ($1.joinedAt ?? .distantPast) }
-            .forEach { add($0, local: false) }
+        let others = room.remoteParticipants.values.sorted { ($0.joinedAt ?? .distantPast) < ($1.joinedAt ?? .distantPast) }
+        inTheirOrder(others, &came) { $0.identity?.stringValue }.forEach { add($0, local: false) }
         add(room.localParticipant, local: true)
-        self.tiles = tiles
-        small.show(tiles)
+        measure(videos)
+        tiles = there
         listen(room)
+    }
+
+    // MARK: What there's to see
+
+    private static func size(_ size: Dimensions?) -> CGSize? {
+        guard let size, size.width > 0, size.height > 0 else { return nil }
+        return CGSize(width: CGFloat(size.width), height: CGFloat(size.height))
+    }
+
+    /// Each of these is there now. The same one after it was off begins anew: a phone may have been turned meanwhile.
+    private func measure(_ videos: [String: RemoteVideoTrack]) {
+        for (id, before) in measuring where videos[id] !== before.video {
+            before.stop()
+            measuring[id] = nil
+        }
+        for (id, video) in videos where measuring[id] == nil {
+            measuring[id] = Measuring(video) { [weak self] in self?.refresh() }
+        }
+    }
+
+    /// Whose cameras there's something to see of just now.
+    private func look() {
+        let others = tiles.filter { !$0.local && !$0.screen }.map { Eyes.Eye(id: $0.id, shape: $0.shape, on: $0.on && !$0.undecryptable) }
+        // There's room for yours before it has started.
+        let yours = tiles.first { $0.local && !$0.screen }?.shape ?? cameras.shapes[CallMate.yours] ?? Self.usual
+        let now = ProcessInfo.processInfo.systemUptime
+        let found = eyes.look(
+            others, you: Eyes.Eye(id: CallMate.yours, shape: camera ? yours : nil, on: camera), lost: reconnecting || rejoining, now: now
+        )
+        if cameras != found { cameras = found }
+        again = found.until.map { until in
+            Task { [weak self] in
+                guard (try? await Task.sleep(for: .seconds(max(until - now, 0) + 0.01))) != nil else { return }
+                self?.look()
+            }
+        }
+    }
+
+    /// The camera turns with what it's in.
+    private static var usual: Double {
+        let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene
+        return scene?.interfaceOrientation.isLandscape == true ? 1 / Eyes.upright : Eyes.upright
     }
 
     // MARK: How loud everybody talks
@@ -206,7 +277,8 @@ final class Call {
 
     fileprivate func stopListening() {
         if let mine { AudioManager.shared.remove(localAudioRenderer: mine) }
-        (mine, voices) = (nil, [:])
+        (mine, voices, again) = (nil, [:], nil)
+        measure([:])
     }
 
     /// From 0 to 1, just now. If there's no sound to go by, what the server says.
@@ -258,6 +330,8 @@ final class Calls: NSObject {
     @ObservationIgnored private unowned let model: AppModel
     @ObservationIgnored private var ringing: Ringing?
     @ObservationIgnored private var starting: [UUID: (Conversation, String?, Bool)] = [:]
+    /// The camera, to the other side.
+    @ObservationIgnored private var turning: Task<Void, Never>?
     @ObservationIgnored private let provider: CXProvider
     @ObservationIgnored private let controller = CXCallController()
     @ObservationIgnored private let registry = PKPushRegistry(queue: .main)
@@ -342,6 +416,9 @@ final class Calls: NSObject {
         guard let client = model.client else { return }
         VoicePlayer.stopCurrent()
         let call = Call(uuid: uuid, conversation: conversation, callId: callId, video: video)
+        // It may still have to be asked for.
+        call.camera = video && [.authorized, .notDetermined].contains(AVCaptureDevice.authorizationStatus(for: .video))
+        call.refresh()
         active = call
         model.useChanged()
         configureAudio(call)
@@ -465,7 +542,6 @@ final class Calls: NSObject {
         }
         // The keys may have changed while connecting.
         epochChanged(call.conversationId)
-        let camera = call.connected ? call.camera : call.video
         call.connected = true
         call.rejoining = false
         call.reconnecting = false
@@ -478,7 +554,7 @@ final class Calls: NSObject {
         }
         if call.over { return }
         if call.microphone { await setMicrophone(call, on: true) }
-        if camera { await setCamera(call, on: true) }
+        startCamera(call)
         applyVolumes()
         call.refresh()
         Task { await lookAfter(call, room) }
@@ -551,6 +627,7 @@ final class Calls: NSObject {
     private func leaveRoom(_ call: Call) async {
         let room = call.room
         call.room = nil
+        call.filming = false
         call.refresh()
         await room?.disconnect()
     }
@@ -613,29 +690,60 @@ final class Calls: NSObject {
     func toggleCamera() {
         guard let active else { return }
         Task {
-            if !active.camera { _ = await AVCaptureDevice.requestAccess(for: .video) }
             await setCamera(active, on: !active.camera)
             // Nobody holds a video call to their ear.
             if active.camera, !active.speaker { toggleSpeaker() }
         }
     }
 
+    /// It's on, or off, right away as far as the call's page goes, and really once there's a connection for it.
     private func setCamera(_ call: Call, on: Bool) async {
-        do {
-            let camera = try await call.room?.localParticipant.setCamera(enabled: on)
-            camera?.track?.add(delegate: self)
-            call.camera = on
-        } catch {
+        if on, AVCaptureDevice.authorizationStatus(for: .video) != .authorized, await !AVCaptureDevice.requestAccess(for: .video) {
             call.camera = false
-            if !call.over { notice = "The camera didn't start." }
+            if !call.over { notice = "Allow the camera in Settings to be seen." }
+            return call.refresh()
+        }
+        call.camera = on
+        call.refresh()
+        guard let room = call.room, call.connected, !call.rejoining else { return }
+        do {
+            let camera = try await room.localParticipant.setCamera(
+                enabled: on, captureOptions: CameraCaptureOptions(position: call.front ? .front : .back)
+            )
+            (camera?.track as? LocalVideoTrack)?.capturer.delegates.add(delegate: self)
+            if call.room === room { call.filming = on }
+            if on { turnCamera(call) }
+        } catch {
+            // Back in the call, it's tried again.
+            if !on || call.over || call.room !== room || call.reconnecting || call.rejoining { return }
+            call.camera = false
+            notice = "The camera didn't start."
         }
         call.refresh()
     }
 
+    /// In the call, for the first time or again: the camera as it's to be. It may have to be asked for, and nothing else
+    /// waits for the answer.
+    private func startCamera(_ call: Call) {
+        Task { if call.camera != call.filming { await setCamera(call, on: call.camera) } }
+    }
+
+    /// Film with the other one, also in the next room if the connection is lost.
     func switchCamera() {
-        let camera = active?.room?.localParticipant.trackPublications.values.first { $0.source == .camera }
-        guard let capturer = (camera?.track as? LocalVideoTrack)?.capturer as? CameraCapturer else { return }
-        Task { _ = try? await capturer.switchCameraPosition() }
+        guard let active else { return }
+        active.front.toggle()
+        turnCamera(active)
+    }
+
+    /// One turn after the other, and to where it's to be by then. Before there's a camera, that's only for later.
+    private func turnCamera(_ call: Call) {
+        turning = Task { [before = turning] in
+            await before?.value
+            let camera = call.room?.localParticipant.trackPublications.values.first { $0.source == .camera }
+            let position: AVCaptureDevice.Position = call.front ? .front : .back
+            guard let capturer = (camera?.track as? LocalVideoTrack)?.capturer as? CameraCapturer, capturer.position != position else { return }
+            _ = try? await capturer.set(cameraPosition: position)
+        }
     }
 
     func toggleSpeaker() {
@@ -715,7 +823,7 @@ final class Calls: NSObject {
             for news in care.decryption {
                 if news.works { call.undecryptable.remove(news.identity) } else { call.undecryptable.insert(news.identity) }
             }
-            // LiveKit doesn't tell when a picture has got another shape.
+            // Now and then also in case LiveKit has kept something to itself.
             if !care.decryption.isEmpty || looks.isMultiple(of: 3) { call.refresh() }
         }
     }
@@ -996,9 +1104,9 @@ extension Calls: PKPushRegistryDelegate {
 
 // MARK: - The call's room
 
-extension Calls: TrackDelegate {
-    /// Somebody turned their phone, or shares another window: the room for it changes with it.
-    nonisolated func track(_ track: VideoTrack, didUpdateDimensions dimensions: Dimensions?) {
+extension Calls: VideoCapturerDelegate {
+    /// You turned your phone, or the camera: the room for your picture changes with it.
+    nonisolated func capturer(_ capturer: VideoCapturer, didUpdate dimensions: Dimensions?) {
         Task { @MainActor in active?.refresh() }
     }
 }
@@ -1042,6 +1150,7 @@ extension Calls: RoomDelegate {
             if call.rejoining { return }
             call.reconnecting = false
             if room.remoteParticipants.isEmpty, call.someoneCame { self.nobodyLeft(call) } else { self.showStatus(call) }
+            self.startCamera(call)
         }
     }
 
@@ -1072,7 +1181,6 @@ extension Calls: RoomDelegate {
     nonisolated func room(_ room: Room, participant: RemoteParticipant, didSubscribeTrack publication: RemoteTrackPublication) {
         changed(room) { call in
             call.incoming?.subscribed(publication, of: participant)
-            publication.track?.add(delegate: self)
             self.applyVolumes()
         }
     }
@@ -1104,37 +1212,46 @@ extension Data {
 
 #if DEBUG
 extension Call {
-    /// Looks like a call with whoever is in the chat. They share a screen, but not in a video call; "ring": nobody is
-    /// there yet; "talk", "cameras" and "share": all of them are, for pictures.
+    /// Looks like a call with whoever is in the chat, for tests and pictures. "ring": nobody is there yet; "talk" and
+    /// "share": all of them are, and in the second one the first of them shares a screen. After that, whose cameras are
+    /// on, with yours at the end: "talk uw-u" (upright, wide, not at all, upright). "1" is what most tests are about: a
+    /// shared screen, or if it's a video call, all of your cameras.
     fileprivate static func pretended(_ scene: String, _ conversation: Conversation, video: Bool) -> Call {
         let call = Call(uuid: UUID(), conversation: conversation, callId: nil, video: false)
-        call.camera = scene == "cameras"
-        let you = Tile(
-            id: "you", identity: "you", name: "You", local: true, screen: false, muted: false, undecryptable: false, sound: false,
-            still: call.camera ? still("you", 480, 640) : nil
-        )
-        call.tiles = [you]
-        if scene == "ring" {
-            call.status = "Ringing…"
-            return call
-        }
-        call.status = nil
-        call.since = .now.addingTimeInterval(-83)
-        for (at, person) in conversation.members.enumerated().reversed() {
-            func tile(_ screen: Bool, _ still: UIImage?) -> Tile {
-                Tile(
-                    id: person.userId + (screen ? "/screen" : ""), identity: person.userId,
-                    name: person.username + (screen ? "'s screen" : ""), local: false, screen: screen, size: still?.size,
-                    muted: at == 2 && !screen, undecryptable: false, sound: true,
-                    loud: at == 0 && !screen && scene != "1" ? 0.7 : 0, still: still
-                )
+        let words = (scene == "1" ? video ? "talk uu" : "share" : scene).split(separator: " ")
+        let films = words.count > 1 ? Array(words[1]) : []
+        func tile(_ id: String, _ name: String, _ film: Character?, loud: Double = 0, muted: Bool = false) -> Tile {
+            let still = switch film {
+            case "u": still(name, 720, 1280)
+            case "w": still(name, 1280, 720)
+            default: nil as UIImage?
             }
-            let films = scene == "1" || scene == "cameras" && at % 3 != 2
-            let shares = at == 0 && (scene == "1" && !video || scene == "share")
-            if shares { call.tiles.insert(tile(true, still("screen", 1280, 720)), at: 0) }
-            call.tiles.insert(tile(false, films ? still(person.username, 720, at % 2 == 0 ? 960 : 405) : nil), at: 0)
+            return Tile(
+                id: id, identity: id, name: id == "you" ? "You" : name, local: id == "you", screen: false, on: still != nil, size: still?.size,
+                muted: muted, undecryptable: false, sound: id != "you", loud: loud, still: still
+            )
+        }
+        call.camera = films.last.map { $0 != "-" } ?? false
+        call.tiles = [tile("you", "you", films.last)]
+        if words.first == "ring" {
+            call.status = "Ringing…"
+        } else {
+            call.status = nil
+            call.since = .now.addingTimeInterval(-83)
+            for (at, person) in conversation.members.enumerated().reversed() {
+                if at == 0, words.first == "share" {
+                    let still = still("screen", 1280, 720)
+                    call.tiles.insert(Tile(
+                        id: person.userId + "/screen", identity: person.userId, name: "\(person.username)'s screen", local: false, screen: true,
+                        on: true, size: still.size, muted: false, undecryptable: false, sound: true, still: still
+                    ), at: 0)
+                }
+                let film = films.dropLast().dropFirst(at).first
+                call.tiles.insert(tile(person.userId, person.username, film, loud: at == 0 && scene != "1" ? 0.7 : 0, muted: at == 2), at: 0)
+            }
         }
         call.small.show(call.tiles)
+        call.look()
         return call
     }
 
@@ -1143,7 +1260,7 @@ extension Call {
         let folder = ProcessInfo.processInfo.environment["TETHER_TEST_PICTURES"] ?? ""
         if let picture = UIImage(contentsOfFile: "\(folder)/\(name).png") { return picture }
         return UIGraphicsImageRenderer(size: CGSize(width: wide, height: high)).image { context in
-            UIColor(red: 0.35, green: 0.5, blue: 0.48, alpha: 1).setFill()
+            UIColor(Hues.of(name).high).setFill()
             context.fill(CGRect(x: 0, y: 0, width: wide, height: high))
         }
     }

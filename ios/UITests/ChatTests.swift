@@ -756,8 +756,64 @@ final class ChatTests: XCTestCase {
         app.buttons["Leave"].tap()
         wait(message, 10)
 
+        videoCall(message)
         recordByHolding()
         largestTextInTheDark()
+    }
+
+    /// Cameras fill the display. What's over them gets out of the way after a moment, and a tap brings it back.
+    private func videoCall(_ message: XCUIElement) {
+        tapTop(head.buttons["Video Call"])
+        let leave = app.buttons["Leave"], bob = app.buttons["bob"], you = app.otherElements["You"]
+        wait(bob)
+        shot("12-video")
+        XCTAssert(leave.waitForNonExistence(timeout: 30), "the buttons get out of the way")
+        sleep(1)
+        shot("12-video-quiet")
+        XCTAssertEqual(bob.frame.width, app.frame.width, accuracy: 1, "his picture fills the display")
+        XCTAssertEqual(bob.frame.height, app.frame.height, accuracy: 1)
+        let middle = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.4))
+        middle.tap()
+        wait(leave, 10)
+        // Yours is small, and can be put into another corner.
+        sleep(1)
+        XCTAssertGreaterThan(you.frame.midX, app.frame.midX, "you're at the right")
+        XCTAssertGreaterThan(you.frame.midY, app.frame.midY, "and at the bottom")
+        let corner = app.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.2))
+        you.coordinate(withNormalizedOffset: CGVector(dx: 0.4, dy: 0.3)).press(forDuration: 0.1, thenDragTo: corner)
+        sleep(2)
+        shot("12-video-corner")
+        XCTAssertLessThan(you.frame.midX, app.frame.midX, "you're at the left")
+        XCTAssertLessThan(you.frame.midY, app.frame.midY, "and at the top")
+        // Holding a finger on somebody sets how loud they are.
+        middle.press(forDuration: 1.5)
+        wait(app.sliders["Volume"], 10)
+        sleep(1)
+        shot("12-video-volume")
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.95)).tap()
+        XCTAssert(app.sliders["Volume"].waitForNonExistence(timeout: 10), "it goes with a tap beside it")
+        bob.pinch(withScale: 2, velocity: 2)
+        sleep(1)
+        shot("12-video-close")
+        bob.pinch(withScale: 0.3, velocity: -2)
+        XCUIDevice.shared.orientation = .landscapeLeft
+        sleep(3)
+        shot("12-video-sideways")
+        XCUIDevice.shared.orientation = .portrait
+        sleep(3)
+        if !leave.exists { middle.tap() }
+        tapBeside(app.buttons["Back to Chat"], dx: 0, dy: 16)
+        let watched = app.buttons["Watching bob's camera"]
+        wait(watched, 10)
+        sleep(1)
+        shot("12-video-watched")
+        watched.tap()
+        wait(bob, 10)
+        XCTAssertLessThan(you.frame.midX, app.frame.midX, "you're still where you were")
+        if !leave.waitForExistence(timeout: 2) { middle.tap() }
+        wait(leave, 10)
+        leave.tap()
+        wait(message, 10)
     }
 
     /// A chat opens with its newest message right over where you write, however you get there. Now and then it was a message too
@@ -1064,16 +1120,6 @@ final class ChatTests: XCTestCase {
             exit.tap()
             wait(app.buttons["Full Screen"])
         }
-        // Someone's camera, under the shared screen, can have the display too.
-        let camera = app.buttons["Full Screen for bob"]
-        wait(camera)
-        tapBeside(camera, dx: -10, dy: 0)
-        wait(exit)
-        sleep(1)
-        shot("3-full-screen-camera")
-        XCTAssertFalse(app.buttons["Full Screen"].exists, "the camera has the whole display")
-        exit.tap()
-        wait(app.buttons["Full Screen"])
         // Deafened, you hear nobody and are muted; undeafened, the microphone is as it was.
         let talking = app.buttons["Mute"].exists
         app.buttons["Deafen"].tap()

@@ -2,7 +2,7 @@ import XCTest
 
 /// The App Store's screenshots, for ios/screenshots.sh, which has the app
 /// linked to the account that design/people/week.py made. Not part of the
-/// usual tests.
+/// usual tests. And if that's asked for, pictures of all kinds of video calls.
 final class StoreScreenshots: XCTestCase {
     private let app = XCUIApplication()
 
@@ -22,9 +22,9 @@ final class StoreScreenshots: XCTestCase {
         app.launch()
     }
 
-    private func shot(_ name: String) {
-        // Until its pictures are there and the line has come to rest.
-        sleep(5)
+    /// Its pictures have to be there, and the line has to come to rest.
+    private func shot(_ name: String, after seconds: UInt32 = 5) {
+        sleep(seconds)
         let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
         attachment.name = name
         attachment.lifetime = .keepAlways
@@ -71,9 +71,42 @@ final class StoreScreenshots: XCTestCase {
         app.buttons["Call"].tap()
         shot("4-call")
 
-        launch(call: "cameras")
+        launch(call: "talk uuuuu")
         open("Cabin trip")
         app.buttons["Video Call"].tap()
-        shot("5-video")
+        shot("5-video", after: 3)
+    }
+
+    /// To look at: with how many people, with a screen that's shared, with somebody large, and on its side.
+    func testVideoCalls() throws {
+        try XCTSkipIf(ProcessInfo.processInfo.environment["TETHER_LOOK"] != "1", "nobody asked for them")
+        func call(_ scene: String, _ chat: String, _ name: String, then: () -> Void = {}) {
+            launch(call: scene)
+            open(chat)
+            app.buttons["Video Call"].tap()
+            shot("\(name)-buttons", after: 3)
+            then()
+            shot(name, after: 8)
+        }
+        let middle = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.45))
+        call("ring u", "mira", "a-ring")
+        call("talk uu", "mira", "b-two")
+        call("talk uu--u", "Cabin trip", "c-three")
+        call("talk uuu-u", "Cabin trip", "d-four")
+        call("talk uuuuu", "Cabin trip", "e-five") {
+            // Somebody large, with everybody else on the line.
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.3)).doubleTap()
+            shot("f-large", after: 3)
+            middle.doubleTap()
+        }
+        call("share uuuuu", "Cabin trip", "g-share")
+        XCUIDevice.shared.orientation = .landscapeLeft
+        defer { XCUIDevice.shared.orientation = .portrait }
+        shot("h-share-sideways", after: 3)
+        call("talk uuuuu", "Cabin trip", "i-sideways")
+        call("talk uu", "mira", "j-two-sideways")
+        XCUIDevice.shared.orientation = .portrait
+        call("talk ----u", "Cabin trip", "k-only-you")
+        call("share ----u", "Cabin trip", "l-share-only-you")
     }
 }

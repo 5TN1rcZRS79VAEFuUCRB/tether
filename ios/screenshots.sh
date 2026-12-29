@@ -1,7 +1,7 @@
 #!/bin/bash
 # The App Store's screenshots: the app in a simulator, linked to the account of
 # a made-up person whose friends have been writing for a week (design/people).
-# Needs ios/core.sh first.
+# Needs ios/core.sh first. With LOOK=1, also all kinds of video calls.
 #   ios/screenshots.sh [iPhone|iPad]
 # They end up in ios/build/store/<kind>.
 set -euo pipefail
@@ -48,7 +48,7 @@ approve() {
 }
 approve &
 friend=$!
-export TEST_RUNNER_TETHER_CODE=$work/code TEST_RUNNER_TETHER_CAMERAS=$PWD/design/people/cameras
+export TEST_RUNNER_TETHER_CODE=$work/code TEST_RUNNER_TETHER_CAMERAS=$PWD/design/people/cameras TEST_RUNNER_TETHER_LOOK=${LOOK:-}
 rm -rf "ios/build/store-$kind.xcresult"
 xcodebuild test-without-building "${test[@]}" -resultBundlePath "ios/build/store-$kind.xcresult" \
     -only-testing:TetherUITests/StoreScreenshots -parallel-testing-enabled NO -quiet || status=$?

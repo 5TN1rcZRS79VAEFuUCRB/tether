@@ -144,29 +144,52 @@ final class LookTests: XCTestCase {
         XCTAssertEqual(seats[3].into, Spot(1, 0))
     }
 
-    /// In a call everybody has room, whatever the screen is like and whoever has a camera on.
+    private let screens = [
+        Spot(320, 380), Spot(375, 520), Spot(402, 640), Spot(700, 240), Spot(820, 1000), Spot(1180, 640), Spot(375, 300), Spot(900, 330),
+    ]
+
+    /// In a call everybody has room, whatever the screen is like, and whether your camera is on or not.
     func testEverybodyHasRoomInACall() {
-        let screens = [Spot(320, 380), Spot(375, 520), Spot(402, 640), Spot(700, 240), Spot(820, 1000), Spot(1180, 640)]
         for size in screens {
             for count in 1...9 {
-                for with in 0...count {
-                    // Computers' cameras, phones' ones, and both.
-                    for shapes in [[0.5625, 0.5625], [1.78, 1.78], [1.78, 0.5625], [0.5625, 1.78]] {
-                        let cameras = (0..<count).map { $0 < with ? shapes[$0 % 2] : nil }
-                        check(Seats.inCall(cameras, size: size), size, "\(cameras) in \(size)")
-                        let strip = Spot(size.x, 122)
-                        check(Seats.strip(cameras, size: strip), strip, "\(cameras) under a screen in \(strip)")
-                    }
+                for mine in [nil, 0.5625, 0.75, 1, 1.34, 1.78] {
+                    let seats = Seats.inCall(count, mine: mine, size: size)
+                    XCTAssertEqual(seats.count, count)
+                    XCTAssertEqual(seats.last?.height != nil, mine != nil)
+                    check(seats, size, "\(count), \(mine ?? 0) in \(size)")
+                    let strip = Spot(size.x, 122)
+                    check(Seats.strip(count, mine: mine, size: strip), strip, "\(count), \(mine ?? 0) under a screen in \(strip)")
                 }
             }
         }
+    }
+
+    /// It's where it would be beside others' pictures.
+    func testYourPictureIsInTheCorner() {
+        for size in screens {
+            for count in 2...6 {
+                let you = Seats.inCall(count, mine: 1.78, size: size).last!
+                XCTAssertEqual(size.x - (you.at.x + you.width / 2), 14, accuracy: 0.01)
+                XCTAssertEqual(size.y - (you.at.y + you.high / 2), 10, accuracy: 0.01)
+                XCTAssertEqual(you.high / you.width, 1.5, accuracy: 0.01)
+            }
+        }
+        let two = Seats.inCall(2, mine: 1.78, size: Spot(390, 640))
+        XCTAssertEqual(two[1].width, 104, accuracy: 0.01)
+        XCTAssertEqual(two[0].out, Spot(0, 1), "the line comes from above")
+        XCTAssertEqual(two[1].into, Spot(0, -1))
+        XCTAssertEqual(Seats.inCall(3, mine: 1.78, size: Spot(390, 640))[2].width, 86, accuracy: 0.01)
+        // Held sideways, you're beside them, and the line comes from there.
+        let side = Seats.inCall(2, mine: 0.5625, size: Spot(800, 300))
+        XCTAssertLessThan(side[0].at.x + side[0].width / 2, side[1].at.x - side[1].width / 2)
+        XCTAssertEqual(side[1].into, Spot(-1, 0))
     }
 
     /// Under a shared screen their names don't run into each other.
     func testNamesHaveRoomUnderAScreen() {
         for wide in [320.0, 375, 402, 820] {
             for count in 1...12 {
-                let seats = Seats.strip(Array(repeating: nil, count: count), size: Spot(wide, 122))
+                let seats = Seats.strip(count, size: Spot(wide, 122))
                 let names = seats.map { seat in
                     let most = Seats.nameInStrip(seat.at.x, count, wide)
                     return seat.at.x - most / 2...seat.at.x + most / 2

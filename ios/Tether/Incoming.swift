@@ -30,6 +30,11 @@ enum Shown {
 
     private static let small = UUID()
 
+    /// Those whose first picture is waited for: only once it has come there's room for them somewhere.
+    static var awaited: Set<ObjectIdentifier> = [] {
+        didSet { if awaited != oldValue { changed?() } }
+    }
+
     /// What the small window over other apps shows, if it's there.
     static func inSmallWindow(_ video: (any VideoTrack)?, _ size: CGSize) {
         let place = video.map { Place(video: ObjectIdentifier($0), size: size, fit: true, overOthers: true) }
@@ -46,7 +51,49 @@ enum Shown {
             let across = view.width / CGFloat(picture.width), down = view.height / CGFloat(picture.height)
             return CGFloat(min(picture.width, picture.height)) * (place.fit ? min(across, down) : max(across, down))
         }
-        return sides.max() ?? 0
+        let side = sides.max() ?? 0
+        // Behind other apps the iPhone unpacks no pictures, so the first one wouldn't come either.
+        return side == 0 && !away && awaited.contains(ObjectIdentifier(video)) ? 1080 : side
+    }
+}
+
+/// Finds out in what shape a video comes, with its first picture. LiveKit only knows what its sender said, until one of
+/// its own views has shown it: of a phone's camera, always that it's lying on its side.
+final class Measuring: NSObject, VideoRenderer, @unchecked Sendable {
+    /// LiveKit waits for WebRTC when somebody begins or stops to look.
+    private static let queue = DispatchQueue(label: "xyz.t3500000.tether.measuring")
+    let video: RemoteVideoTrack
+    private let changed: @MainActor () -> Void
+    @MainActor private var size: CGSize?
+    @MainActor var isAdaptiveStreamEnabled: Bool { false }
+    @MainActor var adaptiveStreamSize: CGSize { .zero }
+
+    @MainActor
+    init(_ video: RemoteVideoTrack, _ changed: @escaping @MainActor () -> Void) {
+        (self.video, self.changed) = (video, changed)
+        super.init()
+        Shown.awaited.insert(ObjectIdentifier(video))
+        Self.queue.async { [self] in video.add(videoRenderer: self) }
+    }
+
+    @MainActor
+    func stop() {
+        Shown.awaited.remove(ObjectIdentifier(video))
+        Self.queue.async { [self] in video.remove(videoRenderer: self) }
+    }
+
+    /// Of this one, and not of another one that has taken its place.
+    @MainActor
+    func size(of video: VideoTrack?) -> CGSize? { video === self.video ? size : nil }
+
+    /// WebRTC says so with the first picture, and whenever it's another one.
+    func set(size: CGSize) {
+        Task { @MainActor in
+            if size.width <= 0 || size.height <= 0 || size == self.size { return }
+            self.size = size
+            Shown.awaited.remove(ObjectIdentifier(video))
+            changed()
+        }
     }
 }
 

@@ -14,20 +14,35 @@ extension Path {
     }
 }
 
-/// The knot, ready to be drawn, for each thickness of a line there is.
+/// What a line this thick is tied with round something that's as wide: a knot, ready to be drawn.
 @MainActor
-private struct DrawnKnot {
-    let pieces: [Path]
-    let half: Double
-    let gap: Double
-    private static var known: [Double: DrawnKnot] = [:]
+struct Cord {
+    let thick: Double
+    private let pieces: [Path]
+    private let half: Double
+    private let gap: Double
+    private static var known: [Double: Cord] = [:]
 
-    static func of(_ thick: Double) -> DrawnKnot {
+    static func of(_ thick: Double) -> Cord {
         if let drawn = known[thick] { return drawn }
         let hitch = Hitch(post: thick, line: thick)
-        let drawn = DrawnKnot(pieces: hitch.pieces.map { Path($0) }, half: hitch.half, gap: hitch.gap)
+        let drawn = Cord(thick: thick, pieces: hitch.pieces.map { Path($0) }, half: hitch.half, gap: hitch.gap)
         known[thick] = drawn
         return drawn
+    }
+
+    /// The knot, there on that ground. The line leaves it that way: at 0 to the right, round something that stands upright.
+    func tie(_ context: GraphicsContext, at: Spot, angle: Double, colour: Color, ground: Color, grown: Double = 1) {
+        var context = context
+        context.translateBy(x: at.x, y: at.y)
+        context.rotate(by: .radians(angle))
+        context.scaleBy(x: grown, y: grown)
+        let wide = thick + 1.2
+        context.fill(Path(CGRect(x: -wide / 2, y: -half, width: wide, height: half * 2)), with: .color(ground))
+        for piece in pieces {
+            context.stroke(piece, with: .color(ground), lineWidth: gap * 2)
+            context.fill(piece, with: .color(colour))
+        }
     }
 }
 
@@ -36,9 +51,8 @@ extension Line {
     /// The pieces of the line, and the knots round what they're tied to, on that ground.
     func draw(_ context: GraphicsContext, ground: Color) {
         for at in links.indices { drawPiece(context, at) }
-        let knot = DrawnKnot.of(thick)
         for at in links.indices {
-            for who in [at, at + 1] { drawKnot(context, link: at, who: who, knot, ground) }
+            for who in [at, at + 1] { drawKnot(context, link: at, who: who, ground) }
         }
     }
 
@@ -105,26 +119,17 @@ extension Line {
     }
 
     /// Where a piece meets somebody, it's tied to the ring round them.
-    private func drawKnot(_ context: GraphicsContext, link: Int, who: Int, _ drawn: DrawnKnot, _ ground: Color) {
+    private func drawKnot(_ context: GraphicsContext, link: Int, who: Int, _ ground: Color) {
         let knot = knots[who]
         guard !knot.end, !knot.who.away, knot.grown >= 0.75, let hue = knot.who.hue else { return }
         let (from, to) = tips(link)
         let (at, side) = link == who ? (from, knot.seat.out) : (to, knot.seat.into)
         let off = knot.seat.height == nil ? at - knot.at : side
         let angle = atan2(off.y, off.x)
-        let scale = min((knot.grown - 0.75) * 4, 1)
-        var context = context
-        context.translateBy(x: at.x - cos(angle) * thick / 2, y: at.y - sin(angle) * thick / 2)
-        context.rotate(by: .radians(angle))
-        context.scaleBy(x: scale, y: scale)
-        let wide = thick + 1.2
-        context.fill(
-            Path(CGRect(x: -wide / 2, y: -drawn.half, width: wide, height: drawn.half * 2)), with: .color(ground)
+        Cord.of(thick).tie(
+            context, at: at - Spot(cos(angle), sin(angle)) * (thick / 2), angle: angle, colour: hue.line, ground: ground,
+            grown: min((knot.grown - 0.75) * 4, 1)
         )
-        for piece in drawn.pieces {
-            context.stroke(piece, with: .color(ground), lineWidth: drawn.gap * 2)
-            context.fill(piece, with: .color(hue.line))
-        }
     }
 }
 

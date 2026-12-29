@@ -165,7 +165,8 @@ Windows need it in fixed weights, which `design/fonts/cut.py` makes.
 The people in the README's and the App Store's pictures are in `design/people`:
 `draw.mjs` draws them, and `week.py` has them write to each other for a week, on
 a server of its own. `ios/screenshots.sh` links the iPhone app to one of them and
-takes the App Store's pictures (`gh workflow run ios-screenshots.yml`).
+takes the App Store's pictures (`gh workflow run ios-screenshots.yml`; with `-f look=true` also pictures of all kinds
+of video calls, to look at).
 
 ## The Android app
 

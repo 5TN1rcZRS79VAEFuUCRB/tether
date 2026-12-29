@@ -1,8 +1,8 @@
 import LiveKit
 import SwiftUI
 
-/// Somebody in a call, as they're on the line.
-private struct Mate: Identifiable, Equatable {
+/// Somebody in a call, as they're on its page.
+struct CallMate: Identifiable, Equatable {
     let id: String
     let name: String
     /// For their letter picture: yours isn't "You".
@@ -12,6 +12,7 @@ private struct Mate: Identifiable, Equatable {
     /// None: they aren't there yet.
     var tile: Tile?
     var you = false
+    var muted = false
     /// Hearing nobody. Known only of you.
     var deafened = false
     var sharing = false
@@ -21,46 +22,147 @@ private struct Mate: Identifiable, Equatable {
     var talks = false
 
     var away: Bool { tile == nil && !you }
-    var muted: Bool { tile?.muted == true }
-    /// There's a picture that moves, and how high it is for its width.
-    @MainActor var shape: Double? { tile?.shape }
 
     /// What there's to see of them.
-    static func == (a: Mate, b: Mate) -> Bool {
-        a.id == b.id && a.name == b.name && a.called == b.called && a.hue == b.hue && a.picture === b.picture
-            && a.tile == b.tile && a.you == b.you && a.deafened == b.deafened && a.sharing == b.sharing && a.said == b.said
+    static func == (a: CallMate, b: CallMate) -> Bool {
+        a.id == b.id && a.name == b.name && a.called == b.called && a.hue == b.hue && a.picture === b.picture && a.tile == b.tile
+            && a.you == b.you && a.muted == b.muted && a.deafened == b.deafened && a.sharing == b.sharing && a.said == b.said
+    }
+
+    /// For a screen reader.
+    var state: String {
+        [
+            said, muted && !away ? "Muted" : nil, deafened ? "Deafened" : nil, sharing ? "Sharing their screen" : nil,
+            talks ? "Talking" : nil,
+        ].compactMap { $0 }.joined(separator: ", ")
+    }
+
+    /// Everybody in the call, and you at the end.
+    @MainActor
+    static func all(in call: Call, _ model: AppModel, mine: Hue) -> [CallMate] {
+        let people = call.tiles.filter { !$0.screen }
+        let sharing = Set(call.tiles.filter(\.screen).map(\.identity))
+        var ids: Set<String> = []
+        var found = people.filter { !$0.local }.map { tile in
+            // The same as before they were there. Somebody can be in it with two devices.
+            let id = ids.insert(tile.userId).inserted ? tile.userId : tile.identity
+            return CallMate(
+                id: id, name: tile.name, called: tile.name, hue: Hues.of(tile.name), picture: model.picture(tile.userId), tile: tile,
+                muted: tile.muted, sharing: sharing.contains(tile.identity), said: tile.undecryptable ? "Can't decrypt" : tile.trouble,
+                talks: tile.speaking
+            )
+        }
+        if found.isEmpty {
+            found = [CallMate(
+                id: call.pictureId ?? call.conversationId, name: call.title, called: call.title, hue: Hues.of(call.title),
+                picture: model.picture(call.pictureId), said: call.status
+            )]
+        }
+        let account = model.client?.account()
+        let own = people.first(where: \.local)
+        found.append(CallMate(
+            id: yours, name: "You", called: account?.username ?? "You", hue: mine, picture: model.picture(account?.userId), tile: own,
+            you: true, muted: !call.microphone, deafened: call.deafened, talks: call.microphone && own?.speaking == true
+        ))
+        return found
     }
 }
 
 @MainActor
 extension Tile {
-    /// There's something to see.
-    var shows: Bool { shape != nil }
-
-    /// How high the moving picture is for its width, if there is one that can be seen.
-    fileprivate var shape: Double? {
+    /// There's something to see of it, or will be in a moment.
+    var shows: Bool {
         #if DEBUG
-        if let still { return still.size.height / still.size.width }
+        if still != nil { return true }
         #endif
-        guard video != nil, !undecryptable else { return nil }
-        // Until it's known: phones are held upright, and computers have wide cameras.
-        guard let size else { return local && UIDevice.current.userInterfaceIdiom == .phone ? 16 / 9 : 9 / 16 }
-        return size.height / size.width
+        return video != nil && !undecryptable
+    }
+
+    /// How high the picture is for its width, once that's known.
+    var shape: Double? { undecryptable ? nil : size.map { $0.height / $0.width } }
+}
+
+/// What a call's page keeps while something else is there: the chat, or only the small window.
+@MainActor @Observable
+final class CallPage {
+    /// Everybody's pictures; everybody on one line; and that line under a shared screen.
+    @ObservationIgnored let pictures = StageMotion()
+    @ObservationIgnored let line = Motion(Line(thick: 5, slack: 1.09), sways: 0.7, lasts: 12)
+    @ObservationIgnored let strip = Motion(Line(thick: 3.2, slack: 1.09), sways: 0.7, lasts: 12)
+    /// The corner you're in, and whoever has no camera on beside you.
+    var right = true
+    var low = true
+    /// Whose picture is large, by their tile.
+    var large: String?
+    /// How many things are open over it: the buttons stay for as long.
+    var open = 0
+}
+
+/// Whose voice moves whom on a call's page.
+@MainActor
+final class Voices {
+    /// The call's name for them, by the page's.
+    private var names: [String: String] = [:]
+    /// Who shines, and when they were last heard: only if nothing may move.
+    private var heard: [String: Date] = [:]
+
+    /// These are there now. Whoever isn't heard is quiet at once.
+    func follow(_ mates: [CallMate], still: Bool, _ show: (String, Double) -> Void) {
+        names = Dictionary(mates.compactMap { mate in mate.tile.map { (mate.id, $0.identity) } }) { one, _ in one }
+        heard = still ? heard.filter { names[$0.key] != nil } : [:]
+        for mate in mates where mate.tile == nil || still && heard[mate.id] == nil { show(mate.id, 0) }
+    }
+
+    /// Everybody as loud as they talk. Whether anybody does.
+    @discardableResult
+    func hear(_ call: Call, _ show: (String, Double) -> Void) -> Bool {
+        var some = false
+        for (id, identity) in names {
+            let loud = call.loudness(identity)
+            show(id, loud)
+            some = some || loud > 0.02
+        }
+        return some
+    }
+
+    /// Whoever talks has a shine around them, that stays between two words. Whether that's different now.
+    func shine(_ call: Call, _ show: (String, Double) -> Void) -> Bool {
+        let now = Date.now
+        var other = false
+        for (id, identity) in names {
+            if call.loudness(identity) > 0.15 {
+                if heard.updateValue(now, forKey: id) != nil { continue }
+                show(id, 0.6)
+            } else if let last = heard[id], now.timeIntervalSince(last) > 0.6 {
+                heard[id] = nil
+                show(id, 0)
+            } else { continue }
+            other = true
+        }
+        return other
+    }
+
+    /// What a page listens to, and when.
+    struct Hearing: Equatable {
+        let call: ObjectIdentifier
+        let still, hidden: Bool
     }
 }
 
-/// Everybody in a call, on one line that ends with you. Whoever isn't there yet hangs on dots.
+/// Everybody in a call, on one line that ends with you. Whoever isn't there yet hangs on dots. Nobody but you has a
+/// camera on: with others' pictures a call looks different (CallPictures).
 struct CallLine: View {
     let call: Call
+    let motion: Motion
+    let mates: [CallMate]
+    /// How high your own picture is for its width, if it moves.
+    var mine: Double?
     /// In one row, under a shared screen.
     var strip = false
-    /// Show that one on the whole display.
-    let onFull: (Tile) -> Void
-    @Environment(AppModel.self) private var model
-    @Environment(\.mine) private var mine
+    /// Film with the other camera.
+    let onTurn: () -> Void
     @Environment(\.still) private var still
     @Environment(\.scenePhase) private var phase
-    @State private var motion = Motion(Line(thick: 5, slack: 1.09), sways: 0.7, lasts: 12)
     @State private var awake = true
     /// Goes up to draw it once more although it rests.
     @State private var drawn = 0
@@ -68,57 +170,50 @@ struct CallLine: View {
     @State private var chosen: String?
     /// Who's being pulled at, and where a finger holds them.
     @State private var held: (id: String, off: Spot)?
-    /// Whose voice shakes whom: the call's name for them, by the line's.
-    @State private var voices: [String: String] = [:]
-    /// Who shines, and when they were last heard: only if nothing may shake.
-    @State private var heard: [String: Date] = [:]
+    @State private var voices = Voices()
 
     private var line: Line { motion.line }
     /// The ring round a picture, and the room between them.
     private var ring: Double { strip ? 5.2 : 9 }
 
     var body: some View {
-        let mates = mates
         GeometryReader { geometry in
             let size = Spot(geometry.size.width, geometry.size.height)
-            let seats = seats(mates, size)
+            let seats = strip ? Seats.strip(mates.count, mine: mine, size: size) : Seats.inCall(mates.count, mine: mine, size: size)
             TimelineView(.animation(minimumInterval: 1 / 60, paused: !awake)) { timeline in
                 let _ = step(to: timeline.date)
                 ZStack(alignment: .topLeading) {
                     ForEach(mates) { person($0) }
-                    lines(mates, seats, size, timeline.date)
+                    lines(seats, size, timeline.date)
                 }
             }
-            .overlay(alignment: .topLeading) { cards(mates, seats) }
+            .overlay(alignment: .topLeading) { cards(seats) }
             .coordinateSpace(.named("line"))
             .onChange(of: Asked(mates: mates, seats: seats, still: still), initial: true) { before, asked in
                 seat(asked, size, new: before.mates)
             }
         }
-        .task(id: Hearing(call: ObjectIdentifier(call), still: still, hidden: phase == .background)) {
+        .task(id: Voices.Hearing(call: ObjectIdentifier(call), still: still, hidden: phase == .background)) {
             // While the line moves, it asks before each picture.
             while phase != .background, (try? await Task.sleep(for: .milliseconds(30))) != nil {
-                if still { shine() } else if !awake, hear() { wake() }
+                if still {
+                    if voices.shine(call, line.setLoud) { drawn += 1 }
+                } else if !awake, voices.hear(call, line.setLoud) { wake() }
             }
         }
-        .task(id: mates.contains(where: \.away)) {
+        .task(id: mates.first(where: \.away)?.id) {
             // It's ringing at the other end.
-            while let away = self.mates.first(where: \.away), (try? await Task.sleep(for: .seconds(1.5))) != nil {
+            while let away = mates.first(where: \.away), (try? await Task.sleep(for: .seconds(1.5))) != nil {
                 pluck(away, 210)
             }
         }
     }
 
-    private func seats(_ mates: [Mate], _ size: Spot) -> [Line.Seat] {
-        let shapes = mates.map(\.shape)
-        return strip ? Seats.strip(shapes, size: size) : Seats.inCall(shapes, size: size)
-    }
-
     /// The line itself, the rings and the names, over the pictures.
-    private func lines(_ mates: [Mate], _ seats: [Line.Seat], _ size: Spot, _ now: Date) -> some View {
-        Canvas { [drawn] context, size in draw(context, size, mates, now, drawn) } symbols: {
+    private func lines(_ seats: [Line.Seat], _ size: Spot, _ now: Date) -> some View {
+        Canvas { [drawn] context, size in draw(context, size, now, drawn) } symbols: {
             ForEach(Array(zip(mates, seats)), id: \.0.id) { mate, seat in
-                NameTag(mate: mate, inside: !strip && mate.shape != nil, small: strip, most: room(mate, seat, mates.count, size)).tag(mate.id)
+                NameTag(mate: mate, small: strip, most: room(seat, size)).tag(mate.id)
             }
         }
         .allowsHitTesting(false)
@@ -126,103 +221,26 @@ struct CallLine: View {
     }
 
     /// How wide a name can be there.
-    private func room(_ mate: Mate, _ seat: Line.Seat, _ count: Int, _ size: Spot) -> Double {
-        if strip { return Seats.nameInStrip(seat.at.x, count, size.x) }
-        if mate.shape != nil { return max(seat.width - 2 * Self.edge(seat.width) - (seat.width >= Self.roomy && !mate.you ? 40 : 0), 40) }
-        return count == 2 ? 260 : seat.width * 1.45
-    }
-
-    /// A moving picture this wide has room for a name and a button. In a
-    /// smaller one, both would cover who's in it: a tap shows it large all
-    /// the same.
-    private static let roomy = 170.0
-
-    /// How far from the edges of a picture they are.
-    private static func edge(_ width: Double) -> Double { width >= roomy ? 10 : 6 }
-
-    // MARK: Who's there
-
-    private var mates: [Mate] {
-        let people = call.tiles.filter { !$0.screen }
-        let sharing = Set(call.tiles.filter(\.screen).map(\.identity))
-        var ids: Set<String> = []
-        var found = people.filter { !$0.local }.map { tile in
-            // The same as before they were there. Somebody can be in it with two devices.
-            let id = ids.insert(tile.userId).inserted ? tile.userId : tile.identity
-            return Mate(
-                id: id, name: tile.name, called: tile.name, hue: Hues.of(tile.name), picture: model.picture(tile.userId), tile: tile,
-                sharing: sharing.contains(tile.identity), said: tile.undecryptable ? "Can't decrypt" : tile.trouble,
-                talks: tile.speaking
-            )
-        }
-        if found.isEmpty {
-            found = [Mate(
-                id: call.pictureId ?? call.conversationId, name: call.title, called: call.title, hue: Hues.of(call.title),
-                picture: model.picture(call.pictureId), said: call.status
-            )]
-        }
-        let account = model.client?.account()
-        let own = people.first(where: \.local)
-        found.append(Mate(
-            id: "you", name: "You", called: account?.username ?? "You", hue: mine, picture: model.picture(account?.userId),
-            tile: own, you: true, deafened: call.deafened, talks: call.microphone && own?.speaking == true
-        ))
-        return found
+    private func room(_ seat: Line.Seat, _ size: Spot) -> Double {
+        strip ? Seats.nameInStrip(seat.at.x, mates.count, size.x) : mates.count == 2 ? 260 : seat.width * 1.45
     }
 
     /// What decides where everybody belongs.
     private struct Asked: Equatable {
-        let mates: [Mate]
+        let mates: [CallMate]
         let seats: [Line.Seat]
         let still: Bool
     }
 
-    private func seat(_ asked: Asked, _ size: Spot, new before: [Mate]) {
-        line.thick = strip ? 3.2 : 5
+    private func seat(_ asked: Asked, _ size: Spot, new before: [CallMate]) {
         let people = zip(asked.mates, asked.seats).map { (Line.Tied(id: $0.id, hue: $0.hue, away: $0.away), $1) }
         line.set(size: size, people: people, calm: asked.still)
         // Somebody has just come.
         for mate in asked.mates where !mate.away && !mate.you {
             if before.first(where: { $0.id == mate.id })?.away != false, !before.isEmpty { line.pluck(mate.id, power: 330) }
         }
-        voices = Dictionary(asked.mates.compactMap { mate in mate.tile.map { (mate.id, $0.identity) } }) { one, _ in one }
-        heard = asked.still ? heard.filter { voices[$0.key] != nil } : [:]
-        for mate in asked.mates where mate.tile == nil || asked.still && heard[mate.id] == nil { line.setLoud(mate.id, 0) }
+        voices.follow(asked.mates, still: asked.still, line.setLoud)
         wake()
-    }
-
-    // MARK: Voices
-
-    /// What the line listens to, and when.
-    private struct Hearing: Equatable {
-        let call: ObjectIdentifier
-        let still, hidden: Bool
-    }
-
-    /// Let everybody shake as loud as they talk. Whether anybody does.
-    private func hear() -> Bool {
-        var some = false
-        for (id, identity) in voices {
-            let loud = call.loudness(identity)
-            line.setLoud(id, loud)
-            some = some || loud > 0.02
-        }
-        return some
-    }
-
-    /// Whoever talks has a shine around them, that stays between two words.
-    private func shine() {
-        let now = Date.now
-        for (id, identity) in voices {
-            if call.loudness(identity) > 0.15 {
-                if heard.updateValue(now, forKey: id) != nil { continue }
-                line.setLoud(id, 0.6)
-            } else if let last = heard[id], now.timeIntervalSince(last) > 0.6 {
-                heard[id] = nil
-                line.setLoud(id, 0)
-            } else { continue }
-            drawn += 1
-        }
     }
 
     // MARK: Moving
@@ -235,17 +253,17 @@ struct CallLine: View {
 
     private func step(to now: Date) {
         guard awake else { return }
-        if hear() { motion.stay() }
+        if voices.hear(call, line.setLoud) { motion.stay() }
         if !motion.step(to: now) { Task { awake = false } }
     }
 
-    private func pluck(_ mate: Mate, _ power: Double) {
+    private func pluck(_ mate: CallMate, _ power: Double) {
         line.pluck(mate.id, power: power)
         wake()
     }
 
     /// Whoever's pulled at comes along, and takes the others with them.
-    private func pull(_ mate: Mate) -> some Gesture {
+    private func pull(_ mate: CallMate) -> some Gesture {
         DragGesture(minimumDistance: 8, coordinateSpace: .named("line"))
             .onChanged { drag in
                 guard !still, let place = line.place(mate.id) else { return }
@@ -262,12 +280,14 @@ struct CallLine: View {
 
     // MARK: What there's to see
 
+    /// Your camera, instead of your picture.
+    private func films(_ mate: CallMate) -> Bool { mate.you && mine != nil }
+
     @ViewBuilder
-    private func person(_ mate: Mate) -> some View {
+    private func person(_ mate: CallMate) -> some View {
         if let place = line.place(mate.id) {
             let size = CGSize(width: place.width, height: place.height)
-            let large = !strip && mate.shape != nil && !mate.you && place.width >= Self.roomy
-            MatePicture(mate: mate, size: size, ring: ring)
+            MatePicture(mate: mate, films: films(mate), size: size, ring: ring)
                 .equatable()
                 .frame(width: size.width, height: size.height)
                 .contentShape(.rect)
@@ -275,46 +295,35 @@ struct CallLine: View {
                 .onLongPressGesture { if mate.tile?.sound == true { chosen = mate.id } }
                 .gesture(pull(mate))
                 .accessibilityElement(children: .ignore)
-                .accessibilityLabel(mate.shape != nil && !mate.you ? "Full Screen for \(mate.name)" : mate.name)
-                .accessibilityValue(state(mate))
+                .accessibilityLabel(mate.name)
+                .accessibilityValue(mate.state)
                 .accessibilityAddTraits(mate.away || mate.you ? [] : .isButton)
                 .accessibilityAction { tap(mate) }
                 .accessibilityActions { if mate.tile?.sound == true { Button("Volume") { chosen = mate.id } } }
-                .overlay(alignment: .bottomTrailing) {
-                    if large { Image(sign: .maximize2).across(16).modifier(Chip()).padding(10).allowsHitTesting(false).accessibilityHidden(true) }
+                .overlay {
+                    if films(mate), !strip { YourSigns(mate: mate, onTurn: onTurn) }
                 }
                 .scaleEffect(place.scale)
                 .position(place.at.point)
         }
     }
 
-    private func tap(_ mate: Mate) {
+    private func tap(_ mate: CallMate) {
         pluck(mate, 330)
-        guard let tile = mate.tile, !mate.you else { return }
-        if mate.shape != nil { onFull(tile) } else if tile.sound { chosen = mate.id }
+        if mate.tile?.sound == true { chosen = mate.id }
     }
 
-    private func state(_ mate: Mate) -> String {
-        [
-            mate.said, mate.muted ? "Muted" : nil, mate.deafened ? "Deafened" : nil,
-            mate.sharing ? "Sharing their screen" : nil, mate.talks ? "Talking" : nil,
-        ].compactMap { $0 }.joined(separator: ", ")
-    }
-
-    private func draw(_ context: GraphicsContext, _ size: CGSize, _ mates: [Mate], _: Date, _: Int) {
+    private func draw(_ context: GraphicsContext, _ size: CGSize, _: Date, _: Int) {
         for mate in mates { line.drawRing(context, mate.id, mate.hue, shine: strip ? 6 : 9) }
         line.draw(context, ground: .ground)
         let crowded = strip && Seats.crowded(mates.count, size.width)
-        for (at, mate) in mates.enumerated() {
+        for (at, mate) in mates.enumerated() where strip || !films(mate) {
             guard let place = line.place(mate.id), let name = context.resolveSymbol(id: mate.id) else { continue }
             var here = context
             here.translateBy(x: place.at.x, y: place.at.y)
             here.opacity = min(place.scale, 1)
-            let (across, down) = (place.width / 2 * place.scale, place.height / 2 * place.scale)
-            if !strip, !place.round {
-                let edge = Self.edge(place.width)
-                here.draw(name, at: CGPoint(x: edge - across, y: down - edge), anchor: .bottomLeading)
-            } else if crowded ? at % 2 == 0 : !strip && place.upright && at == 0 {
+            let down = place.height / 2 * place.scale
+            if crowded ? at % 2 == 0 : !strip && place.upright && at == 0 {
                 // The line goes on under it, or the names beside it are there.
                 here.draw(name, at: CGPoint(x: 0, y: -down - (strip ? 5 : 9)), anchor: .bottom)
             } else {
@@ -324,7 +333,7 @@ struct CallLine: View {
     }
 
     /// What opens where somebody is when nothing moves.
-    private func cards(_ mates: [Mate], _ seats: [Line.Seat]) -> some View {
+    private func cards(_ seats: [Line.Seat]) -> some View {
         ForEach(Array(zip(mates, seats)), id: \.0.id) { mate, seat in
             Color.clear
                 .allowsHitTesting(false)
@@ -338,18 +347,23 @@ struct CallLine: View {
     }
 }
 
-/// Somebody's picture, or what their camera sees.
+/// Somebody's picture, or what your camera sees.
 private struct MatePicture: View, Equatable {
-    let mate: Mate
+    let mate: CallMate
+    let films: Bool
     let size: CGSize
     let ring: Double
 
     var body: some View {
-        if mate.shape != nil {
-            moving
-                .frame(width: size.width, height: size.height)
-                .background(.side)
-                .clipShape(.rect(cornerRadius: Line.corner(size.height)))
+        if films {
+            ZStack {
+                mate.hue.low
+                if mate.tile?.shows == true { moving } else {
+                    Avatar(name: mate.called, size: min(size.width, size.height) * 0.6, picture: mate.picture)
+                }
+            }
+            .frame(width: size.width, height: size.height)
+            .clipShape(.rect(cornerRadius: Line.corner(size.height)))
         } else {
             Avatar(name: mate.called, size: max(size.width - 2 * ring, 1), picture: mate.picture)
                 .saturation(mate.away ? 0.15 : 1)
@@ -363,50 +377,42 @@ private struct MatePicture: View, Equatable {
         if let still = mate.tile?.still { Image(uiImage: still).resizable().scaledToFill() }
         #endif
         if let video = mate.tile?.video {
-            SwiftUIVideoView(video, layoutMode: .fill, mirrorMode: mate.you ? .auto : .off).shows(video, fit: false)
+            SwiftUIVideoView(video, layoutMode: .fill, mirrorMode: .auto).shows(video, fit: false)
         }
     }
 }
 
-/// Something on a picture: dark, so it can be read whatever is under it.
+/// A sign on a picture.
 struct Chip: ViewModifier {
-    func body(content: Content) -> some View {
-        content.foregroundStyle(.ink).frame(width: 34, height: 34).background(.side.opacity(0.82), in: .rect(cornerRadius: 10))
-    }
+    func body(content: Content) -> some View { content.foregroundStyle(.ink).frame(width: 34, height: 34).onPicture() }
 }
 
-/// Under somebody's picture, or in the corner of a moving one.
+/// Beside somebody's picture.
 private struct NameTag: View {
-    let mate: Mate
-    let inside: Bool
+    let mate: CallMate
     let small: Bool
     /// How wide it can be.
     let most: Double
 
     var body: some View {
-        let words = VStack(spacing: 1) {
-            HStack(spacing: 6) {
-                Text(mate.name).foregroundStyle(mate.hue.name).lineLimit(1)
-                if mate.sharing { Image(sign: .monitorUp).across(15) }
-                if mate.deafened { Image(sign: .headphoneOff).across(15) } else if mate.muted { Image(sign: .micOff).across(15) }
-            }
-            .font(.look(inside || small ? 13.5 : 15, .semibold, like: .subheadline))
-            if let said = mate.said {
-                Text(said)
-                    .font(.look(13, like: .footnote))
-                    .foregroundStyle(mate.away ? .dim : mate.tile?.undecryptable == true ? .bad : .warned)
-                    .multilineTextAlignment(.center)
-            }
-        }
-        .foregroundStyle(mate.hue.name)
-        // Any larger, and it covers who it's about.
-        .dynamicTypeSize(...CallView.fits)
         AtMost(width: most) {
-            if inside {
-                words.padding(.horizontal, 10).padding(.vertical, 5).background(.side.opacity(0.82), in: .rect(cornerRadius: 9))
-            } else {
-                words
+            VStack(spacing: 1) {
+                HStack(spacing: 6) {
+                    Text(mate.name).lineLimit(1)
+                    if mate.sharing { Image(sign: .monitorUp).across(15) }
+                    if mate.deafened { Image(sign: .headphoneOff).across(15) } else if mate.muted, !mate.away { Image(sign: .micOff).across(15) }
+                }
+                .font(.look(small ? 13.5 : 15, .semibold, like: .subheadline))
+                .foregroundStyle(mate.hue.name)
+                if let said = mate.said {
+                    Text(said)
+                        .font(.look(13, like: .footnote))
+                        .foregroundStyle(mate.away ? .dim : mate.tile?.undecryptable == true ? .bad : .warned)
+                        .multilineTextAlignment(.center)
+                }
             }
+            // Any larger, and it covers who it's about.
+            .dynamicTypeSize(...CallView.fits)
         }
     }
 }
@@ -435,6 +441,8 @@ struct VolumeCard: View {
     let name: String
     let hue: Hue
     @Environment(AppModel.self) private var model
+    /// Of the call it was opened in.
+    @State private var page: CallPage?
 
     var body: some View {
         let volume = model.calls.volume(tile)
@@ -460,5 +468,10 @@ struct VolumeCard: View {
         .foregroundStyle(.ink)
         .presentationBackground(.up)
         .presentationCompactAdaptation(.popover)
+        .onAppear {
+            page = model.calls.active?.page
+            page?.open += 1
+        }
+        .onDisappear { page?.open -= 1 }
     }
 }

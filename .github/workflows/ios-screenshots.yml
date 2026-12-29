@@ -3,6 +3,11 @@ name: iOS screenshots
 # By hand, when the App Store needs new ones.
 on:
   workflow_dispatch:
+    inputs:
+      look:
+        description: Also all kinds of video calls, to look at
+        type: boolean
+        default: false
 
 # No signing here: Apple keys never go to GitHub.
 permissions:
@@ -43,9 +48,13 @@ jobs:
       - name: iPhone
         id: iphone
         run: bash ios/screenshots.sh iPhone
+        env:
+          LOOK: ${{ inputs.look && 1 || '' }}
       - name: iPad
         if: ${{ !cancelled() && steps.iphone.outcome != 'skipped' }}
         run: bash ios/screenshots.sh iPad
+        env:
+          LOOK: ${{ inputs.look && 1 || '' }}
       - uses: actions/upload-artifact@v5
         if: always()
         with:

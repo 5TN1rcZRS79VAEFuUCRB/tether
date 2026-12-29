@@ -9,7 +9,7 @@ import XCTest
 @MainActor
 final class MessageListTests: XCTestCase {
     private var window: UIWindow!
-    private var eyes: Eyes!
+    private var eyes: Watcher!
     private var dice = Dice(state: 3)
     private var made = 0
 
@@ -326,7 +326,7 @@ final class MessageListTests: XCTestCase {
         window.frame = CGRect(x: 0, y: 0, width: 390, height: Self.high + Self.bar)
         window.rootViewController = UIHostingController(rootView: Showing(chat: chat, bar: Self.bar))
         window.isHidden = false
-        eyes = Eyes(window)
+        eyes = Watcher(window)
         return chat
     }
 
@@ -490,7 +490,7 @@ private struct Picture {
 
 /// Looks at every picture where the rows are.
 @MainActor
-private final class Eyes: NSObject {
+private final class Watcher: NSObject {
     var each: ((Picture) -> Void)?
     private(set) var pictures = 0
     /// The highest there was, and what there was to see then.
